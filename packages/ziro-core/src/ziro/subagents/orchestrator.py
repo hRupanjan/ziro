@@ -30,8 +30,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, cast
 
 from langchain_core.messages import HumanMessage
 from langgraph.errors import GraphBubbleUp, GraphRecursionError
@@ -39,7 +41,10 @@ from loguru import logger
 
 from ziro.core.agent_profiles import get_subagent_profile, list_subagent_profiles
 from ziro.graph.graph import build_graph
-from ziro.graph.state import collect_turn_reply, extract_text
+from ziro.graph.state import collect_turn_reply, extract_text, is_synthetic_human
+from ziro.memory.models import MemoryConfig
+from ziro.memory.write_scopes import ALL_KINDS, child_write_kinds, kinds_from
+from ziro.subagents.ceiling import SpawnCeiling, default_spawn_ceiling
 from ziro.subagents.models import SpawnPolicy, SubagentModelDefault, SubagentRunResult
 
 if TYPE_CHECKING:
@@ -49,7 +54,9 @@ if TYPE_CHECKING:
     from langgraph.store.base import BaseStore
 
     from ziro.hooks import HookRunner
+    from ziro.memory.provider import ScopeKind
     from ziro.tools.registry import ToolRegistry
+    from ziro.sources import ProfileLike, SkillLibrary, SubagentLibrary
 
 
 @dataclass
@@ -71,13 +78,28 @@ class SpawnContext:
     # Phase 2 completion push: (run_id, agent_id, status) → None. Fired by a
     # detached bg subagent's done-callback. None ⇒ poll-only (Phase 1).
     on_subagent_done: Callable[[str, str, str], None] | None = None
+    subagents: "SubagentLibrary | None" = None
+    skills: "SkillLibrary | None" = None
+    # Memory write ceiling (C3): the scope kinds THIS run may write. A child's
+    # ceiling is threaded into its config ("memory_write_kinds") and never
+    # widens the parent's, mirroring the permission intersection.
+    memory_write_kinds: "frozenset[ScopeKind]" = frozenset(ALL_KINDS)
+    # Spawn permission ceiling (5.3): the parent's permission policy + mode
+    # overlay, applied at spawn so a HITL-gated parent never yields a shell- or
+    # write-capable child. Built where the parent graph is built; the default is
+    # fail-closed (library PermissionPolicy, no mode overlay).
+    ceiling: SpawnCeiling = field(default_factory=default_spawn_ceiling)
 
 
 # Process-lifetime cache: compiling a child graph per spawn is the dominant cost
 # risk (the XL concern). Keyed by (agent_id, permission_fingerprint, provider, model)
 # so repeat spawns under identical rights + provider/model are free, while distinct
 # rights or a different failover candidate compile distinctly.
-_GRAPH_CACHE: dict[tuple[str, str, "str | None", str, "str | None"], object] = {}
+_GRAPH_CACHE: OrderedDict[
+    tuple[str, str, str | None, str, str | None, int, str],
+    tuple[object, "SubagentLibrary | None"],
+] = OrderedDict()
+_GRAPH_CACHE_MAX = 64
 
 
 def reset_subagent_cache() -> None:
@@ -158,6 +180,7 @@ def get_child_graph(
     provider: str | None,
     model: str,
     reasoning_effort: str | None = None,
+    subagents: "SubagentLibrary | None" = None,
 ):
     """An already-compiled child graph (cached) for ``agent_id`` under
     ``parent_rights``, built on the ACTIVE ``provider`` + a specific ``model``
@@ -169,9 +192,17 @@ def get_child_graph(
     from ziro.core.config import get_llm
 
     fp = _fingerprint(parent_rights)
-    key = (agent_id, fp, provider, model, reasoning_effort)
+    token = subagents.token if subagents is not None else 0
+    version = subagents.version() if subagents is not None else ""
+    key = (agent_id, fp, provider, model, reasoning_effort, token, version)
+    if key in _GRAPH_CACHE:
+        _GRAPH_CACHE.move_to_end(key)
+        return _GRAPH_CACHE[key][0]
+    for cached_key in list(_GRAPH_CACHE):
+        if cached_key[0] == agent_id and cached_key[5] == token and cached_key[6] != version:
+            del _GRAPH_CACHE[cached_key]
     if key not in _GRAPH_CACHE:
-        profile = get_subagent_profile(agent_id)
+        profile = _child_profile(agent_id, subagents)
         allowed = resolve_child_allowed(registry, profile.load_tool_policy(), parent_rights)
         child_registry = registry.view(allowed)
         max_out = resolve_output_budget(model, profile.load_compaction_config(), provider)
@@ -180,25 +211,65 @@ def get_child_graph(
             reasoning_effort=reasoning_effort,
             provider=provider, retry_cfg=profile.load_retry_config(),
         )
-        _GRAPH_CACHE[key] = build_graph(
+        graph = build_graph(
             child_llm, store, checkpointer, registry=child_registry, profile=profile,
             model=model, provider=provider, register_interrupt_runner=False,
         )
-    return _GRAPH_CACHE[key]
+        _GRAPH_CACHE[key] = (graph, subagents)
+        while len(_GRAPH_CACHE) > _GRAPH_CACHE_MAX:
+            _GRAPH_CACHE.popitem(last=False)
+    return _GRAPH_CACHE[key][0]
+
+
+def _child_profile(agent_id: str, subagents: "SubagentLibrary | None") -> "ProfileLike":
+    return subagents.profile(agent_id) if subagents is not None else get_subagent_profile(agent_id)
+
+
+def _child_memory_config(child_profile: "ProfileLike") -> MemoryConfig:
+    """The child's own ``MemoryConfig`` when its profile exposes the loader (YAML
+    and SDK profiles do), else library defaults (test doubles)."""
+    load = getattr(child_profile, "load_memory_config", None)
+    return load() if callable(load) else MemoryConfig()
+
+
+def _spawnable_profiles(subagents: "SubagentLibrary | None") -> list["ProfileLike"]:
+    if subagents is not None:
+        return subagents.profiles(include_disabled=False)
+    return cast(list["ProfileLike"], list_subagent_profiles())
+
+
+def _child_skill_library(
+    parent_configurable: Mapping[str, object],
+    spawn_ctx: SpawnContext,
+    child_profile: "ProfileLike",
+) -> "SkillLibrary":
+    from ziro.sources.skills import SkillLibrary, default_skill_library
+
+    child_library = getattr(child_profile, "skill_library", None)
+    default_library = default_skill_library()
+    if isinstance(child_library, SkillLibrary) and child_library is not default_library:
+        return child_library
+    parent_library = parent_configurable.get("skill_library")
+    if not isinstance(parent_library, SkillLibrary):
+        parent_library = spawn_ctx.skills
+    if not isinstance(parent_library, SkillLibrary):
+        parent_library = default_library
+    child_skills = list(getattr(child_profile, "skills", []) or [])
+    return parent_library.scoped(child_skills) if child_skills else parent_library
 
 
 # ---------------------------------------------------------------------------
 # Allow / deny gating
 # ---------------------------------------------------------------------------
 
-def _is_allowed_child(agent_id: str, policy: SpawnPolicy) -> bool:
+def _is_allowed_child(agent_id: str, policy: SpawnPolicy, subagents: "SubagentLibrary | None" = None) -> bool:
     if agent_id in policy.denylist:
         return False
     if policy.allowed_children and agent_id not in policy.allowed_children:
         return False
     # Disabled child profiles (or unknown ids) are rejected.
     try:
-        profile = get_subagent_profile(agent_id)
+        profile = _child_profile(agent_id, subagents)
     except Exception:
         return False
     return bool(getattr(profile, "enabled", True))
@@ -233,6 +304,8 @@ def _persist_transcript(store, parent_thread: str, run_id: str, agent_id: str, m
     try:
         rendered = []
         for m in messages:
+            if is_synthetic_human(m):
+                continue
             role = getattr(m, "type", "?")
             line = f"[{role}] {extract_text(getattr(m, 'content', ''))}"
             fallback = (getattr(m, "response_metadata", None) or {}).get("ziro_fallback")
@@ -329,12 +402,12 @@ async def run_subagent(
             run_id="-", agent_id=agent_id, status="depth_blocked",
             summary="Subagent dispatch not permitted at this depth.",
         )
-    if not _is_allowed_child(agent_id, policy):
+    if not _is_allowed_child(agent_id, policy, spawn_ctx.subagents):
         # Name the valid ids: a parent that guessed a child (e.g. a top-level
         # agent's name) otherwise gave up on delegating and did the work itself.
         allowed = [
-            p.agent_id for p in list_subagent_profiles()
-            if _is_allowed_child(p.agent_id, policy)
+            p.agent_id for p in _spawnable_profiles(spawn_ctx.subagents)
+            if _is_allowed_child(p.agent_id, policy, spawn_ctx.subagents)
         ]
         return SubagentRunResult(
             run_id="-", agent_id=agent_id, status="denied",
@@ -358,7 +431,7 @@ async def run_subagent(
 
     run_id = f"{parent_thread}::sub::{agent_id}::{spawns_used + 1}"
     active_provider = cfg.get("provider") or get_default_provider()
-    child_profile = get_subagent_profile(agent_id)
+    child_profile = _child_profile(agent_id, spawn_ctx.subagents)
     candidates, reasoning_effort = resolve_subagent_run_config(
         agent_id, active_provider, child_profile, policy
     )
@@ -366,21 +439,64 @@ async def run_subagent(
     # ``skills:`` allowlist. Threaded into the child config so its search_skills /
     # load_skill_ref see only those skills. Empty list ⇒ unscoped (full library).
     child_skills = list(getattr(child_profile, "skills", []) or [])
+    # Memory write ceiling (C3): the child's kinds = its own write_scopes
+    # (default: its own agent scope) intersected with this run's kinds, plus its
+    # own agent scope. A parent that is itself a child passes its own threaded
+    # ceiling down instead of the (wider) SpawnContext default.
+    child_mem_write_kinds = child_write_kinds(
+        _child_memory_config(child_profile),
+        kinds_from(cfg["memory_write_kinds"]) if "memory_write_kinds" in cfg else spawn_ctx.memory_write_kinds,
+    )
+    # --- spawn permission ceiling (5.3): a HITL-gated parent must never yield a
+    # shell- or write-capable child that bypasses its gate. Evaluated per spawn
+    # (mode and grants can change after the graph was built); the child graph is
+    # keyed on the ceiling-filtered rights so differently-gated spawns never
+    # share a compiled child. Fail-closed: loading the parent's durable grants
+    # with a broken store yields no grants (more withholding), never no ceiling.
+    from ziro.subagents.ceiling import ceiling_withheld, load_parent_durable_grants
+
+    withheld_rights = ceiling_withheld(
+        spawn_ctx.ceiling,
+        parent_rights,
+        config=config,
+        source_of=spawn_ctx.registry.source_of,
+        thread_grants=set(state.get("tool_permissions") or []),
+        durable_grants=load_parent_durable_grants(spawn_ctx.store, config, spawn_ctx.ceiling),
+    )
+    ceiling_rights = parent_rights - withheld_rights
+    # Reported over the FULL parent rights: the message names what the child
+    # actually declared, not what survived the ceiling.
+    reported: list[str] = []
+    if withheld_rights:
+        reported = sorted(
+            withheld_rights
+            & resolve_child_allowed(
+                spawn_ctx.registry, child_profile.load_tool_policy(), parent_rights
+            )
+        )
+        logger.info(
+            "spawn {}: tools withheld by parent ceiling: {}", agent_id, ", ".join(reported)
+        )
     last_error: Exception | None = None
     for i, model in enumerate(candidates):
         # --- cached compile + isolated, per-attempt thread ---
         child_graph = get_child_graph(
-            agent_id, parent_rights, store=spawn_ctx.store,
+            agent_id, ceiling_rights, store=spawn_ctx.store,
             checkpointer=spawn_ctx.checkpointer, registry=spawn_ctx.registry,
             provider=active_provider, model=model, reasoning_effort=reasoning_effort,
+            subagents=spawn_ctx.subagents,
         )
         child_config: "RunnableConfig" = {
             "configurable": {
                 "thread_id": f"{run_id}::m{i}",   # FRESH thread per attempt — no cross-attempt resume
                 "user_id": cfg.get("user_id", "default"),
                 "agent_id": agent_id,                 # memory keyed ("memory", user_id, agent_id)
+                **({"workspace": cfg["workspace"]} if cfg.get("workspace") else {}),
                 "subagent_depth": depth + 1,
+                "omit_agents_md": getattr(child_profile, "omit_agents_md", False),
                 "scoped_skills": child_skills,
+                "memory_write_kinds": child_mem_write_kinds,
+                "skill_library": _child_skill_library(cfg, spawn_ctx, child_profile),
                 # Thread-scoped plugins: the child inherits the PARENT thread's active
                 # set (its own `::` thread is never indexed, so the resolver couldn't
                 # recover it). active_ids_from_configurable reads this first.
@@ -397,7 +513,7 @@ async def run_subagent(
         except GraphRecursionError:
             return SubagentRunResult(
                 run_id=run_id, agent_id=agent_id, status="recursion",
-                summary="Child hit its step limit before finishing.",
+                summary="Child hit its step limit before finishing.", withheld=reported,
             )
         except GraphBubbleUp:
             raise   # HITL interrupt / command — propagate, never fail over
@@ -428,13 +544,14 @@ async def run_subagent(
                 pass
         return SubagentRunResult(
             run_id=run_id, agent_id=agent_id, status="completed",
-            summary=summary, artifacts=artifacts,
+            summary=summary, artifacts=artifacts, withheld=reported,
         )
 
     return SubagentRunResult(
         run_id=run_id, agent_id=agent_id, status="error",
         summary=f"All {len(candidates)} candidate model(s) failed.",
         error=str(last_error) if last_error else "unknown",
+        withheld=reported,
     )
 
 

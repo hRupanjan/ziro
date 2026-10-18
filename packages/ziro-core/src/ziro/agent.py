@@ -23,6 +23,7 @@ import asyncio
 import threading
 import warnings
 from contextlib import AsyncExitStack
+from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -45,12 +46,18 @@ if TYPE_CHECKING:
     from langgraph.store.base import BaseStore
 
     from ziro.compaction.models import CompactionConfig
+    from ziro.agents_md import AgentsMdConfig
+    from ziro.context import ContextProvider
     from ziro.hooks.models import HooksConfig, HookSpec
     from ziro.llm.adapter import LLMAdapter
     from ziro.memory.models import MemoryConfig
+    from ziro.memory.provider import MemoryProvider
     from ziro.permissions.models import PermissionPolicy
+    from ziro.queue.models import QueuedJob
+    from ziro.queue.worker import JobRegistry, WorkerPool
     from ziro.runtime.runner import TurnResult, TurnRunner
     from ziro.graph.interrupts import InterruptRequest, InterruptResponse
+    from ziro.sources import SkillDiscovery, Source
     from ziro.subagents.models import SpawnPolicy
 
     InterruptHandler = Callable[[InterruptRequest], InterruptResponse]
@@ -111,6 +118,11 @@ class Agent:
         self._on_interrupt = on_interrupt
         self._stack: Optional[AsyncExitStack] = None
         self._opened = False
+        # Background jobs (3.2): one lazily built worker pool + its registry, and
+        # the host-job handles this Agent registered (dropped at close).
+        self._pool: "WorkerPool | None" = None
+        self._jobs: "JobRegistry | None" = None
+        self._handles: set[str] = set()
         # A private daemon loop so the SYNC API can drive the async core without the
         # caller being on an event loop (the TUI's pattern).
         self._loop = asyncio.new_event_loop()
@@ -138,14 +150,18 @@ class Agent:
         extra: dict = {}
         effort = self._effort_arg
         if self._spec is not None:
-            from ziro.memory.models import MemoryConfig
+            from langgraph.store.base import BaseStore
+
             from ziro.profiles.spec_profile import SpecProfile
 
             spec = self._spec
             extra["profile"] = SpecProfile(spec)
             if spec.llm is not None and not isinstance(spec.llm, str):
                 extra["llm"] = spec.llm
-            if spec.memory is not None and not isinstance(spec.memory, MemoryConfig):
+            # Only a BaseStore is THE long-term store. A MemoryProvider stays with
+            # the profile (SpecProfile.host_memory_provider) and the session opens
+            # its own store for everything else; a MemoryConfig is pure policy.
+            if isinstance(spec.memory, BaseStore):
                 extra["store"] = spec.memory
             if spec.checkpointer is not None:
                 extra["checkpointer"] = spec.checkpointer
@@ -212,6 +228,16 @@ class Agent:
         return self
 
     async def _aclose(self) -> None:
+        if self._pool is not None:
+            await self._pool.stop()
+            self._pool = None
+            self._jobs = None
+        if self._handles:
+            from ziro.queue.host_jobs import drop_host_job
+
+            for handle in self._handles:
+                drop_host_job(handle)
+            self._handles.clear()
         if self._stack is not None:
             await self._stack.aclose()
             self._stack = None
@@ -312,6 +338,69 @@ class Agent:
             except StopAsyncIteration:
                 break
 
+    # ---- background jobs (embeddable sources 3.2) ---------------------------
+
+    async def asubmit(self, prompt: str, *, thread: str | None = None) -> str:
+        """Enqueue ``prompt`` as a durable background job and return its job id.
+
+        Opens the session first and lazily builds ONE worker pool. A spec-driven
+        agent (any ``create_agent``) always submits a HOST job carrying its own
+        profile/llm/libraries: a spec agent has no config identity a restart could
+        resolve. A YAML agent (``agent=``) submits a config job.
+        ``QueueConfig.enabled`` is not consulted: calling submit is the host's
+        opt-in."""
+        await self._aopen()
+        runner = self._ensure_runner()
+        user = self._user or "default"
+        if self._pool is None or self._jobs is None:
+            from ziro.queue.worker import JobRegistry, WorkerPool
+
+            store = cast("BaseStore", runner._store)
+            self._jobs = JobRegistry(store)
+            self._pool = WorkerPool(
+                runner.profile.load_queue_config(),
+                self._jobs,
+                store=store,
+                checkpointer=cast("BaseCheckpointSaver", runner._checkpointer),
+            )
+            await self._pool.start(user)
+        # One provider/model pair for the job (the runner's own llm resolution).
+        host_handle: str | None = None
+        agent_id = runner.profile.agent_id
+        if self._spec is not None:
+            from ziro.queue.host_jobs import HostJobBinding, register_host_job
+
+            host_handle = register_host_job(
+                HostJobBinding(
+                    skill_library=runner.profile.skill_library,
+                    subagent_library=runner.profile.subagent_library,
+                    profile=runner.profile,
+                    llm=runner._build_llm(),
+                )
+            )
+            self._handles.add(host_handle)
+        elif self._agent_arg is not None:
+            agent_id = self._agent_arg
+        job = await self._pool.submit(
+            user_id=user,
+            agent_id=agent_id,
+            message=prompt,
+            thread_id=thread,
+            workspace=runner._build_config()["configurable"].get("workspace"),
+            host_handle=host_handle,
+        )
+        return job.job_id
+
+    def submit(self, prompt: str, *, thread: str | None = None) -> str:
+        """Sync ``asubmit`` over the private loop."""
+        return self._submit(self.asubmit(prompt, thread=thread))
+
+    def job(self, job_id: str) -> "QueuedJob | None":
+        """The job record for ``job_id`` under this agent's user, or ``None``."""
+        if self._jobs is None:
+            return None
+        return self._jobs.get(self._user or "default", job_id)
+
     # ---- session control -----------------------------------------------------
 
     @property
@@ -369,7 +458,7 @@ class Agent:
         r = self._ensure_runner()
         assert r.graph is not None  # self.open() above ran session(), which builds it
         gate = _resolve_plugin_gate(r.profile)
-        return r.graph.with_config({"configurable": {"plugin_gate": gate}})
+        return r.graph.with_config({"configurable": _bound_configurable(r.profile, gate)})
 
     def as_runnable(self) -> Any:
         """A compiled LangGraph Runnable with **no checkpointer**, for composition
@@ -392,7 +481,21 @@ class Agent:
             r._build_llm(), r._store, None, registry=r._registry, profile=r.profile,
             model=r.active_model, provider=r.active_provider,
         )
-        return graph.with_config({"configurable": {"plugin_gate": gate}})
+        return graph.with_config({"configurable": _bound_configurable(r.profile, gate)})
+
+
+def _bound_configurable(profile: object, gate: object) -> dict:
+    """The configurable keys this agent pre-binds on a mounted graph: the plugin
+    gate (the host must not supply it) and the profile's skill library when it has
+    one (test doubles and bare profiles fall back to the default singleton in the
+    skill tools)."""
+    from ziro.sources.skills import SkillLibrary
+
+    configurable: dict = {"plugin_gate": gate}
+    library = getattr(profile, "skill_library", None)
+    if isinstance(library, SkillLibrary):
+        configurable["skill_library"] = library
+    return configurable
 
 
 def _normalize_plugins(
@@ -427,7 +530,7 @@ def create_agent(
     soul_prompt: Optional[str] = None,
     tools: "Union[ToolConfig, Sequence[Union[str, BaseTool]], None]" = None,
     guardrails: Optional[Guardrails] = None,
-    memory: "Union[BaseStore, MemoryConfig, None]" = None,
+    memory: "Union[BaseStore, MemoryConfig, MemoryProvider, None]" = None,
     checkpointer: "Optional[BaseCheckpointSaver]" = None,
     compaction: "Optional[CompactionConfig]" = None,
     permissions: "Optional[PermissionPolicy]" = None,
@@ -436,6 +539,13 @@ def create_agent(
     hooks: "Union[HooksConfig, Sequence[HookSpec], None]" = None,
     reasoning_effort: Optional[str] = None,
     plugins: "Union[PluginConfig, bool, Sequence[str], None]" = None,
+    context: "Sequence[ContextProvider] | None" = None,
+    agents_md: "AgentsMdConfig | None" = None,
+    sources: "Sequence[Source] | None" = None,
+    skills: "Sequence[str | Path] | None" = None,
+    agents: "Sequence[AgentSpec | str | Path] | None" = None,
+    skill_discovery: "SkillDiscovery | None" = None,
+    skill_catalog_limits: tuple[int, int] | None = None,
     name: str = "custom",
     description: str = "",
     user: Optional[str] = None,
@@ -444,12 +554,25 @@ def create_agent(
 ) -> Agent:
     """Build an :class:`Agent` from pluggable objects. Everything omitted keeps
     today's defaults (env model, sqlite store/checkpointer, library policies).
+    ``memory=`` takes a ``BaseStore`` (the long-term store for the default
+    provider), a ``MemoryConfig`` (memory policy), or a ``MemoryProvider`` (a
+    host memory backend). A host provider receives and must return
+    scope-qualified ids (``kind:key``); it owns ranking, deduplication and the
+    accept policy; ziro validates drafts first.
+    ``sources=`` takes ``Source`` objects and ``skills=`` / ``agents=`` take
+    directory paths (``agents=`` also takes ``AgentSpec`` objects); the three are
+    concatenated in that order and, when any is given, form the agent's FULL
+    skill/subagent set (``ZiroDefaults()`` is the only way to include the ambient
+    layers). ``skill_discovery=`` picks the catalog delivery mode
+    (legacy|auto|catalog|search) and ``skill_catalog_limits=`` its ``auto``
+    bounds; both ``None`` keep the spec defaults (``"legacy"``, ``(30, 6000)``).
     ``create_agent(spec=spec)`` accepts a prebuilt :class:`AgentSpec` directly
     (mutually exclusive with the per-field kwargs)."""
     field_kwargs = (
         llm, system_prompt, soul_prompt, tools, guardrails, memory, checkpointer,
         compaction, permissions, subagents, mcp_servers, hooks, reasoning_effort,
-        plugins,
+        plugins, context, agents_md, sources, skills, agents, skill_discovery,
+        skill_catalog_limits,
     )
     if spec is not None:
         if any(v is not None for v in field_kwargs) or name != "custom" or description:
@@ -480,8 +603,62 @@ def create_agent(
             mcp_servers=mcp_servers, hooks=cast("HooksConfig | None", hooks_cfg),
             reasoning_effort=reasoning_effort,
             plugins=_normalize_plugins(plugins),
+            context=tuple(context or ()), agents_md=agents_md,
+            sources=tuple(sources) if sources is not None else None,
+            skills=tuple(skills) if skills is not None else None,
+            agents=tuple(agents) if agents is not None else None,
+            skill_discovery=skill_discovery if skill_discovery is not None else "legacy",
+            skill_catalog_limits=(
+                skill_catalog_limits if skill_catalog_limits is not None else (30, 6000)
+            ),
         )
+    _validate_sources(spec)
     return Agent(spec, user=user, thread=thread, on_interrupt=on_interrupt)
+
+
+def _validate_sources(spec: AgentSpec) -> None:
+    """Fail fast on a bad host-source argument (2.3, 5.2): the shorthands take
+    directory paths, ``sources=`` takes ``Source`` objects, and a missing
+    directory is an error here rather than a silently empty library later."""
+    from ziro.sources.impl import DirectorySource
+
+    for source in spec.sources or ():
+        if isinstance(source, (str, Path)):
+            raise TypeError(
+                "sources= takes Source objects; pass directory paths via skills= or agents="
+            )
+        if isinstance(source, DirectorySource) and not source.root.is_dir():
+            raise ValueError(f"source directory does not exist: {source.root}")
+    for path in spec.skills or ():
+        if not isinstance(path, (str, Path)):
+            raise TypeError(
+                "skills= takes directory paths (str or Path); pass Source objects via sources="
+            )
+        if not Path(path).is_dir():
+            raise ValueError(f"source directory does not exist: {path}")
+    for child in spec.agents or ():
+        if isinstance(child, AgentSpec):
+            continue
+        if not isinstance(child, (str, Path)):
+            raise TypeError(
+                "agents= takes AgentSpec objects or directory paths (str or Path)"
+            )
+        if not Path(child).is_dir():
+            raise ValueError(f"source directory does not exist: {child}")
+    if spec.skill_discovery not in ("legacy", "auto", "catalog", "search"):
+        raise ValueError(
+            "skill_discovery must be one of legacy, auto, catalog, search; got "
+            + repr(spec.skill_discovery)
+        )
+    limits = spec.skill_catalog_limits
+    if (
+        not isinstance(limits, (tuple, list))
+        or len(limits) != 2
+        or any(not isinstance(v, int) or isinstance(v, bool) or v <= 0 for v in limits)
+    ):
+        raise ValueError(
+            "skill_catalog_limits must be two positive ints (max skills, max chars)"
+        )
 
 
 class Ziro(Agent):

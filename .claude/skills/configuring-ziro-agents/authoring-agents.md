@@ -373,6 +373,42 @@ tree `ziro.profiles.load(<agent-id-or-path>)` parses YAML into. Useful shapes:
 enables it). So the same script behaves identically on two machines — it never
 inherits whatever the developer happens to have installed.
 
+### Embedding ziro-core
+
+Hosts that embed the engine decide which skills and subagent definitions each
+agent sees.
+
+- `sources=` takes `Source` objects (`DirectorySource`, `MappingSource`,
+  `StoreSource`, `ZiroDefaults`), `skills=` takes directory paths (each becomes
+  `DirectorySource(path, layout="skills")`), and `agents=` takes `AgentSpec`
+  objects or directory paths (each path becomes `layout="agents"`). The three are
+  concatenated in that order, the first source wins a duplicate id, and when any
+  is given that is the full set. `ZiroDefaults()` is the only way to include the
+  ambient layers (project `.ziro`, user `~/.ziro`, bundled, enabled plugins). A
+  missing path raises `ValueError`.
+- `StoreSource(store, namespace)` reads one host-chosen `BaseStore` namespace:
+  keys are relative posix paths (`skills/<id>/SKILL.md` plus reference files, and
+  `agents/<id>.agent.md`), values are `{"text": "<file contents>"}`, and
+  `StoreSource.put(store, namespace, path, text)` writes one file in that shape.
+  A write is picked up on the agent's next turn.
+- `skill_discovery` is `legacy` (default, today's prompt exactly), `catalog`
+  (`- <id>: <description>` lines, descriptions cut to 200 chars), `search`
+  (`N skills available; call search_skills before producing any artifact`) or
+  `auto` (catalog within `skill_catalog_limits=(30, 6000)`, search above). The
+  catalog rides the context channel at the turn's first model call and is pinned
+  for the turn: a skill removed mid-turn answers `skill '<id>' was removed after
+  this turn started`, and one added mid-turn answers `skill '<id>' is not
+  available yet; it will appear next turn`.
+- The spawn permission ceiling withholds a mutating or dangerous tool whose
+  parent verdict is `ask` or `deny`, so an approval-gated parent never gets a
+  shell- or write-capable child; read-only ask-gated tools pass through and
+  `inherit_permissions` is a no-op. The full rule is in `docs/subagents.md`,
+  section "The spawn permission ceiling".
+- `agent.submit(prompt)` / `await agent.asubmit(prompt)` enqueue a durable
+  background job and return its job id; `agent.job(job_id)` reads the record. A
+  job of a spec-driven agent fails with `host sources unavailable after restart`
+  if it is recovered after a process restart.
+
 ---
 
 ## 8. Model tiers (`${TIER_MODEL}` tokens)

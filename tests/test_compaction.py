@@ -431,6 +431,7 @@ def test_node_no_orphan_with_interleaved_tools():
     msgs = _msgs(spec)
     out = _node(cfg)({"messages": msgs, "running_summary": ""}, {})
     assert "messages" in out  # node fired
+    assert out["context_reset"] is True
     dropped_ids = {m.id for m in out["messages"] if isinstance(m, RemoveMessage)}
     kept = [m for m in msgs if m.id not in dropped_ids]
     # No kept ToolMessage may precede its parent: first kept is not a tool msg.

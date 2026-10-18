@@ -15,7 +15,6 @@ search behind it; see ``ziro/rag/lexical.py``.
 import hashlib
 import os
 import threading
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -23,6 +22,7 @@ from langchain_core.documents import Document
 
 if TYPE_CHECKING:
     from ziro.rag.lexical import BM25Index
+    from ziro.sources import SkillLibrary
 
 
 def collect_skill_documents(
@@ -108,59 +108,33 @@ def skills_fingerprint(roots: list[str | Path]) -> str:
     return h.hexdigest()
 
 
-_CHUNK_SIZE, _CHUNK_OVERLAP = 1000, 200  # same chunks the embedding index used
+_roots_key: tuple[str, ...] | None = None
+_roots_library: "SkillLibrary | None" = None
+_roots_lock = threading.Lock()
 
 
-@dataclass(frozen=True)
-class _Built:
-    fingerprint: str
-    index: "BM25Index[Document]"
-    skills: int  # SKILL.md files behind the index
+def _library(roots: list[str | Path] | None = None) -> "SkillLibrary":
+    from ziro.sources import DirectorySource, SkillLibrary, default_skill_library
 
+    if roots is None:
+        from ziro.plugins.discovery import combined_skill_roots
 
-_lock = threading.Lock()
-_built: _Built | None = None
-
-
-def _default_roots() -> list[str | Path]:
-    # F33.1: native layer chain + enabled plugins' skill dirs.
-    from ziro.plugins.discovery import combined_skill_roots
-
-    return list(combined_skill_roots())
-
-
-def _build(roots: list[str | Path], fingerprint: str) -> _Built:
-    from langchain_text_splitters import RecursiveCharacterTextSplitter
-
-    from ziro.rag.lexical import BM25Index
-
-    skill_docs = collect_skill_documents(roots, verbose=False)
-    chunks = RecursiveCharacterTextSplitter(
-        chunk_size=_CHUNK_SIZE, chunk_overlap=_CHUNK_OVERLAP
-    ).split_documents(skill_docs)
-    # The skill id rides in the text too: "pdf" in pdf-report's name counts.
-    index = BM25Index(
-        chunks, [f"{d.metadata.get('skill_name', '')} {d.page_content}" for d in chunks]
-    )
-    return _Built(fingerprint, index, len(skill_docs))
-
-
-def _current(roots: list[str | Path], *, force: bool) -> tuple[_Built, bool]:
-    """(index for ``roots``, whether it was rebuilt by this call)."""
-    global _built
-    fingerprint = skills_fingerprint(roots)
-    with _lock:
-        if force or _built is None or _built.fingerprint != fingerprint:
-            _built = _build(roots, fingerprint)
-            return _built, True
-        return _built, False
+        combined_skill_roots()
+        return default_skill_library()
+    global _roots_key, _roots_library
+    key = tuple(str(root) for root in roots)
+    with _roots_lock:
+        if key != _roots_key:
+            _roots_key = key
+            _roots_library = SkillLibrary([DirectorySource(root, layout="skills") for root in roots])
+        assert _roots_library is not None
+        return _roots_library
 
 
 def skills_index(roots: list[str | Path] | None = None) -> "BM25Index[Document]":
     """The BM25 index over SKILL.md chunks, rebuilt only when the library's
     fingerprint changes. Items are ``Document`` chunks with ``skill_name`` metadata."""
-    built, _ = _current(list(roots) if roots is not None else _default_roots(), force=False)
-    return built.index
+    return _library(roots).index()
 
 
 def reindex_skills(force: bool = False, *, roots: list[str | Path] | None = None) -> dict:
@@ -170,14 +144,14 @@ def reindex_skills(force: bool = False, *, roots: list[str | Path] | None = None
     this exists to pay the build up front and report counts. ``force`` rebuilds
     even when the fingerprint matches. Returns ``status`` ("rebuilt"/"skipped"),
     ``skills`` (SKILL.md files), ``chunks`` and ``roots``."""
-    roots = list(roots) if roots is not None else _default_roots()
-    built, rebuilt = _current(roots, force=force)
-    return {
-        "status": "rebuilt" if rebuilt else "skipped",
-        "skills": built.skills,
-        "chunks": len(built.index),
-        "roots": len(roots),
-    }
+    library = _library(roots)
+    rebuilt = library.refresh(force=force)
+    stats = library.stats()
+    if roots is None:
+        from ziro.plugins.discovery import combined_skill_roots
+
+        stats["roots"] = len(combined_skill_roots())
+    return {"status": "rebuilt" if rebuilt else "skipped", **stats}
 
 
 if __name__ == "__main__":

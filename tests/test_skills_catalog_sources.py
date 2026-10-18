@@ -31,12 +31,10 @@ def test_list_skills_labels_sources(tmp_path: Path, monkeypatch) -> None:
     _mk_skill(workspace, "shadowed", "Sw")
 
     # native roots: workspace (more specific) then bundled (last)
-    monkeypatch.setattr(sc, "skill_roots", lambda: [workspace, bundled])
-    monkeypatch.setattr(sc, "BUNDLED_SKILLS_DIR", bundled)
-    monkeypatch.setattr(sc, "_plugin_skill_roots", lambda: [plugin])
-    monkeypatch.setattr(
-        sc, "_plugin_skill_owners_safe", lambda: {"p_skill": "market/acme"}
-    )
+    monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [workspace, bundled])
+    monkeypatch.setattr("ziro.sources.defaults.BUNDLED_SKILLS_DIR", bundled)
+    monkeypatch.setattr("ziro.plugins.discovery.enabled_plugin_skill_roots", lambda: [plugin])
+    monkeypatch.setattr("ziro.plugins.discovery.plugin_skill_owners", lambda: {"p_skill": "market/acme"})
 
     by_id = {s.skill_id: s for s in sc.list_skills()}
     assert by_id["b_skill"].source == "bundled"

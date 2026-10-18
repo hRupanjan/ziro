@@ -39,11 +39,11 @@ from ziro.tools.meta_tools import make_meta_tools
 from ziro.tools.registry import ToolRegistry
 
 if TYPE_CHECKING:
-    from ziro.core.agent_profiles import AgentProfile
+    from ziro.sources import ProfileLike
 
 
 def _build_compaction_node(
-    profile: AgentProfile,
+    profile: ProfileLike,
     registry,
     core_tools,
     meta_tools,
@@ -75,7 +75,7 @@ def _build_compaction_node(
     from ziro.compaction.tokenizer import count_tokens
     from ziro.compaction.window import resolve_context_window
     from ziro.core.config import get_default_model, get_summary_llm
-    from ziro.graph.nodes import BASE_SYSTEM
+    from ziro.graph.nodes import BASE_SYSTEM, skill_discovery_wording
 
     _prov = provider or profile.provider
     model = model or profile.model or get_default_model(_prov)
@@ -109,18 +109,13 @@ def _build_compaction_node(
         namespace_str = ", ".join(namespaces) if namespaces else "none registered"
         from ziro.graph.nodes import DEFAULT_INTRO
 
-        base_prompt = BASE_SYSTEM.format(
-            intro=(agent_cfg.intro or DEFAULT_INTRO).strip(),
-            memories="None yet.",
-            namespaces=namespace_str,
-            soul_prompt=agent_cfg.soul_prompt.strip(),
-            # Approximation like memories="None yet." above — the actual
-            # AGENTS.md block size (F31) isn't counted here, mirroring the
-            # pre-existing simplification for per-user memories.
-            project_instructions="",
-            # Same approximation for the project-memory index block — not
-            # counted here, mirroring project_instructions="" above.
-            project_memory="",
+        base_prompt = skill_discovery_wording(
+            BASE_SYSTEM.format(
+                intro=(agent_cfg.intro or DEFAULT_INTRO).strip(),
+                namespaces=namespace_str,
+                soul_prompt=agent_cfg.soul_prompt.strip(),
+            ),
+            getattr(profile, "skill_discovery", "legacy"),
         )
         custom = agent_cfg.system_prompt
         if custom:
@@ -157,7 +152,9 @@ def _build_reflect_node(profile, store):
         ),
         cfg,
     )
-    return make_reflect_memory_node(reflector, cfg, store)
+    from ziro.memory.ziro_provider import memory_provider_for
+
+    return make_reflect_memory_node(memory_provider_for(profile, store, reflector=reflector), cfg, profile)
 
 
 def _is_empty_reply(msg) -> bool:
@@ -277,7 +274,7 @@ def build_graph(
     store: BaseStore,
     checkpointer,
     registry: ToolRegistry | None = None,
-    profile: AgentProfile | None = None,
+    profile: ProfileLike | None = None,
     model: str | None = None,
     provider: str | None = None,
     register_interrupt_runner: bool = True,
@@ -292,7 +289,7 @@ def build_graph(
         registry: Pre-built ToolRegistry (local + MCP tools already ingested).
                   If None, a local-only registry is built automatically — useful
                   for tests and offline runs where MCP is not needed.
-        profile: AgentProfile selecting per-agent config (persona, tool policy,
+        profile: ProfileLike selecting per-agent config (persona, tool policy,
                  guardrails). If None, the default agent (project-root config
                  files) is used — identical to single-agent behavior.
         model: ACTIVE model id sizing the compaction window (e.g. after a
@@ -454,6 +451,16 @@ def build_graph(
         model=model, provider=provider, runner=runner,
     )
 
+    from ziro.context.node import make_context_node
+    from ziro.context.providers import builtin_providers, merge_providers
+    from ziro.memory.ziro_provider import memory_provider_for
+
+    host_providers = getattr(getattr(profile, "spec", None), "context", ())
+    context_node = make_context_node(
+        merge_providers(builtin_providers(memory_provider_for(profile, store), modes_config), host_providers),
+        profile,
+    )
+
     # --- Reflect-memory node (optional, gated by memory_policy.yaml `enabled`) ---
     # Self-Improving Memory: one node on the terminal reply edge before END. A
     # genuine assistant reply routes through it; blocked input and empty-reply
@@ -463,6 +470,8 @@ def build_graph(
 
     graph = StateGraph(AgentState)
     graph.add_node("agent", agent_node)
+    graph.add_node("context", context_node)
+    graph.add_edge("context", "agent")
     graph.add_node("tools", tool_node)
     # Empty-reply guard: nudge once, then serve a non-blank fallback.
     graph.add_node("reprompt", make_reprompt_node())
@@ -477,10 +486,10 @@ def build_graph(
     # The allowed entry branch routes through `compaction` (when enabled) before
     # reaching `agent`; otherwise straight to `agent`. Both START→ and
     # input_guard→ branches must be wired identically.
-    entry_target = "compaction" if compaction_node is not None else "agent"
+    entry_target = "compaction" if compaction_node is not None else "context"
     if compaction_node is not None:
         graph.add_node("compaction", compaction_node)
-        graph.add_edge("compaction", "agent")
+        graph.add_edge("compaction", "context")
 
     # @refs: expand non-media references into a read_file/glob_files pair before
     # the first model call. A no-op on ordinary turns (no ziro_refs tag).

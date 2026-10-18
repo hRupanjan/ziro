@@ -57,6 +57,8 @@ def _ideal_ai_after(conv: list[dict], user_turn_no: int) -> str:
 
 async def run_scenario(graph, langfuse_handler, scenario_path: str, session_id: str,
                        user_id: str, outdir: str) -> dict:
+    from ziro.core.paths import resolve_workspace_root
+
     data = json.load(open(scenario_path, encoding="utf-8"))
     conv = data.get("conversation", [])
     sid = data.get("scenario_id", os.path.basename(scenario_path))
@@ -67,7 +69,11 @@ async def run_scenario(graph, langfuse_handler, scenario_path: str, session_id: 
         turn_no = int(ut.get("turn", len(transcript) * 2 + 1))
 
         config: RunnableConfig = {
-            "configurable": {"thread_id": session_id, "user_id": user_id},
+            "configurable": {
+                "thread_id": session_id,
+                "user_id": user_id,
+                "workspace": str(resolve_workspace_root()),
+            },
         }
         if langfuse_handler:
             config["callbacks"] = [langfuse_handler]

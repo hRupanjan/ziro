@@ -130,82 +130,18 @@ def test_resolve_spec_passthrough_and_disabled_have_empty_note():
     assert resolve_spec({"configurable": {}}, disabled).note == ""
 
 
-def test_make_agent_node_injects_active_mode_note(monkeypatch, tmp_path):
-    """End-to-end: the active mode's note lands in the assembled system prompt on
-    a top-level turn, mirrors tests/test_flavour_persona.py's integration harness."""
-    import importlib
-
-    monkeypatch.chdir(tmp_path)
-
-    from langchain_core.messages import HumanMessage, SystemMessage
-
-    import ziro.core.config as config
-
-    importlib.reload(config)
-
-    import ziro.graph.nodes as nodes_mod
-
-    importlib.reload(nodes_mod)
-
-    import ziro.state.threads_index as ti
-
-    monkeypatch.setattr(ti, "index_path", lambda: tmp_path / "threads.json")
-    ti.set_thread_mode("t1", "plan")
-
-    from tests.test_nodes import _make_node
-
-    modes_cfg = ModesConfig(
-        enabled=True,
-        modes=[ModeSpec(name="plan", preset="readonly", note="PLAN MODE: read-only.")],
-    )
-    node, fake_llm = _make_node(nodes_mod, tmp_path, modes_config=modes_cfg)
-
-    state = {"messages": [HumanMessage(content="hello")], "active_tools": []}
-    node(state, {"configurable": {"user_id": "u1", "thread_id": "t1"}})
-
-    call_args = fake_llm.invoke.call_args[0][0]
-    system_msg = next(m for m in call_args if isinstance(m, SystemMessage))
-    assert "PLAN MODE: read-only." in system_msg.content
+async def test_make_agent_node_injects_active_mode_note():
+    from ziro.context.providers import ModeProvider
+    from ziro.context.types import TurnContext
+    cfg = ModesConfig(enabled=True, modes=[ModeSpec(name="plan", preset="readonly", note="PLAN MODE: read-only.")])
+    turn = TurnContext(config={"configurable": {"mode": "plan"}}, profile=object(), user_message="hello", todos=[])
+    result = await ModeProvider(cfg).snapshot(turn)
+    assert result is not None and "PLAN MODE: read-only." in result.text
 
 
-def test_make_agent_node_subagent_config_never_gets_mode_note(monkeypatch, tmp_path):
-    """A subagent config (carries `scoped_skills`) must never see the mode note —
-    same gate as AGENTS.md/project-memory."""
-    import importlib
-
-    monkeypatch.chdir(tmp_path)
-
-    from langchain_core.messages import HumanMessage, SystemMessage
-
-    import ziro.core.config as config
-
-    importlib.reload(config)
-
-    import ziro.graph.nodes as nodes_mod
-
-    importlib.reload(nodes_mod)
-
-    from tests.test_nodes import _make_node
-
-    modes_cfg = ModesConfig(
-        enabled=True,
-        modes=[ModeSpec(name="plan", preset="readonly", note="PLAN MODE: read-only.")],
-    )
-    node, fake_llm = _make_node(nodes_mod, tmp_path, modes_config=modes_cfg)
-
-    state = {"messages": [HumanMessage(content="hello")], "active_tools": []}
-    node(
-        state,
-        {
-            "configurable": {
-                "user_id": "u1",
-                "mode": "plan",
-                "subagent_depth": 1,
-                "scoped_skills": [],
-            }
-        },
-    )
-
-    call_args = fake_llm.invoke.call_args[0][0]
-    system_msg = next(m for m in call_args if isinstance(m, SystemMessage))
-    assert "PLAN MODE" not in system_msg.content
+async def test_make_agent_node_subagent_config_never_gets_mode_note():
+    from ziro.context.providers import ModeProvider
+    from ziro.context.types import TurnContext
+    cfg = ModesConfig(enabled=True, modes=[ModeSpec(name="plan", preset="readonly", note="PLAN MODE: read-only.")])
+    turn = TurnContext(config={"configurable": {"mode": "plan", "subagent_depth": 1}}, profile=object(), user_message="hello", todos=[])
+    assert await ModeProvider(cfg).snapshot(turn) is None

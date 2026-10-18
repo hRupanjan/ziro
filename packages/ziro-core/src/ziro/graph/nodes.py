@@ -5,27 +5,23 @@ import json
 import random
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
-from langchain_core.tools import InjectedToolArg, tool
 from langgraph.errors import GraphBubbleUp
 from langgraph.store.base import BaseStore
 
-from ziro.agents_md import load_agents_md
 # STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
 from ziro.graph.state import MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
 from ziro.io.media import is_media_block
-from ziro.io.media_filter import prepare_for_model
+from ziro.io.media_filter import merge_context_messages, prepare_for_model
 from ziro.llm.capabilities import mark_rejected
-from ziro.memory.store import load_memories
-from ziro.memory.store import save_memory as _save_memory
 from ziro.tools.registry import ToolRegistry
 from loguru import logger
 
 if TYPE_CHECKING:
-    from ziro.core.agent_profiles import AgentProfile
+    from ziro.sources import ProfileLike
 
 _SOFT_BUDGET_NUDGE = (
     "\n\n## Tool-call budget\n"
@@ -87,11 +83,39 @@ Creating files: to create or modify a file (a script, config, data file, or docu
 All tool use is silent. Never announce, narrate, or acknowledge tool calls or their results in your replies. Never tell the user you are loading, searching, consulting, or retrieving anything. Tool use is an internal process invisible to the user.
 
 Available tool namespaces: {namespaces}
-{project_instructions}
-{project_memory}
-Long-term memories about this user:
-{memories}
 """
+
+# Non-legacy skill discovery (4.1/4.3): the catalog rides the context channel and
+# load_skill is the entry point, so the "Skills first:" search-first instruction
+# becomes a neutral line and the core tool list gains load_skill. The bound tool
+# set is identical in every non-legacy mode, so the wording does not depend on
+# the resolved mode.
+SKILLS_NEUTRAL_LINE = (
+    "Skills are listed in the skills context; load one with load_skill before "
+    "producing an artifact."
+)
+LOAD_SKILL_CORE_LINE = "- load_skill: Load a skill's full instructions by id"
+
+
+def skill_discovery_wording(prompt: str, discovery: str) -> str:
+    """Adapt the static system prompt to a non-legacy ``skill_discovery`` mode.
+
+    ``"legacy"`` returns the prompt unchanged (same object, byte-identical).
+    Otherwise the ``Skills first:`` line is replaced by ``SKILLS_NEUTRAL_LINE``
+    and ``LOAD_SKILL_CORE_LINE`` is inserted after the ``- search_skills:`` entry;
+    a missing anchor leaves that part unchanged.
+    """
+    if discovery == "legacy":
+        return prompt
+    out: list[str] = []
+    for line in prompt.split("\n"):
+        if line.startswith("Skills first:"):
+            out.append(SKILLS_NEUTRAL_LINE)
+        else:
+            out.append(line)
+        if line.startswith("- search_skills:"):
+            out.append(LOAD_SKILL_CORE_LINE)
+    return "\n".join(out)
 
 
 def compose_soul(agent_soul: str, flavour, has_flavour_ctx: bool) -> str:
@@ -114,32 +138,6 @@ def compose_soul(agent_soul: str, flavour, has_flavour_ctx: bool) -> str:
         )
         return flavour.persona.strip() + role
     return agent_soul
-
-
-def _project_memory_block(mem_cfg, workspace: str | None, subagent: bool) -> str:
-    """The `## Project memory` index block, or "" when disabled / a subagent /
-    empty. Never raises — a load failure degrades to no block."""
-    if subagent or not getattr(mem_cfg, "project_memory_enabled", False):
-        return ""
-    try:
-        from pathlib import Path
-
-        from ziro.memory.project_memory import read_facts, render_index
-
-        ws = Path(workspace) if workspace else None
-        facts = read_facts(ws, inherit=mem_cfg.inherit_from_parent)
-        if not facts:
-            return ""
-        idx = render_index(facts, mem_cfg.max_index_tokens)
-        if not idx:
-            return ""
-        return (
-            "\n## Project memory\n"
-            "Durable facts about THIS project. Use load_project_memory(name) for "
-            "the full text of any entry:\n" + idx + "\n"
-        )
-    except Exception:  # noqa: BLE001 — never break a turn on project memory
-        return ""
 
 
 def _strip_malformed_thinking(messages: list) -> list:
@@ -250,7 +248,7 @@ def make_agent_node(
     core_tools: list,
     meta_tools: list,
     store: BaseStore,
-    profile: "AgentProfile | None" = None,
+    profile: "ProfileLike | None" = None,
     runner=None,
     modes_config=None,
     soft_budget: int | None = None,
@@ -346,22 +344,6 @@ def make_agent_node(
         # re-applies that same retry policy to the tool-bound runnable.
         llm_with_tools = llm.bind_tools(tools)
 
-        user_id = config["configurable"].get("user_id", "default")
-        # flavour-core: memory is keyed by (user, flavour) — every agent in a
-        # flavour shares one memory, so switching agents within it never loses or
-        # cross-contaminates memories (supersedes the retired N2 agent-pinned
-        # memory-key mechanism). A config with no flavour (subagents, legacy)
-        # falls back to agent_id — byte-identical to pre-flavour-core behavior.
-        mem_scope = cfg.get("flavour") or cfg.get("agent_id", profile.agent_id)
-        # Self-Improving Memory: rank + bound the injected block (top-N by
-        # salience x recency). Additive — load_memories degrades to library
-        # defaults if memory_policy.yaml is absent.
-        mem_cfg = profile.load_memory_config()
-        memories = load_memories(
-            store, user_id, mem_scope, top_n=mem_cfg.top_n, cfg=mem_cfg
-        )
-        memory_str = ("- " + "\n- ".join(memories)) if memories else "None yet."
-
         namespaces = sorted({d.namespace for d in registry.all_descriptors()})
         namespace_str = ", ".join(namespaces) if namespaces else "none registered"
 
@@ -373,52 +355,14 @@ def make_agent_node(
         )
         intro = (agent_cfg.intro or DEFAULT_INTRO).strip()
 
-        # AGENTS.md (F31): fold the workspace's project instructions into the
-        # system prompt, top-level turns only — subagents must not inherit the
-        # parent workspace's instructions. Gate on `subagent_depth` (the
-        # orchestrator sets it to depth+1, i.e. >=1, on every child config;
-        # top-level configs never set it) rather than `scoped_skills`, which a
-        # subagent declaring no `skills:` also sets to an empty list — under
-        # the old `not cfg.get("scoped_skills")` gate that falsy `[]` let
-        # AGENTS.md leak into skill-less subagents. Never break a turn on
-        # this: a load/parse failure degrades to no block.
-        project_instructions = ""
-        if not cfg.get("subagent_depth"):
-            try:
-                md = load_agents_md(profile.load_agents_md_config())
-            except Exception:  # noqa: BLE001 — never break a turn on AGENTS.md
-                md = ""
-            if md:
-                project_instructions = "\n## Project instructions (AGENTS.md)\n" + md + "\n"
-
-        project_memory = _project_memory_block(
-            mem_cfg, config["configurable"].get("workspace"), bool(cfg.get("subagent_depth"))
+        prompt = skill_discovery_wording(
+            BASE_SYSTEM.format(
+                intro=intro,
+                namespaces=namespace_str,
+                soul_prompt=soul.strip(),
+            ),
+            getattr(profile, "skill_discovery", "legacy"),
         )
-
-        # Modes (Task 6): fold the active mode's system-prompt note in beside
-        # AGENTS.md/project-memory — same top-level-only gate (subagent_depth;
-        # resolve_spec also forces passthrough for a subagent config via its own
-        # `scoped_skills` check, so this is belt-and-suspenders). Never break a
-        # turn on this: a disabled/missing modes config resolves to passthrough,
-        # whose note is "".
-        mode_note = ""
-        if not cfg.get("subagent_depth"):
-            from ziro.permissions.mode import resolve_spec
-
-            spec = resolve_spec(config, modes_config)
-            if spec.note:
-                mode_note = "\n## Mode\n" + spec.note + "\n"
-
-        prompt = BASE_SYSTEM.format(
-            intro=intro,
-            memories=memory_str,
-            namespaces=namespace_str,
-            soul_prompt=soul.strip(),
-            project_instructions=project_instructions,
-            project_memory=project_memory,
-        )
-        if mode_note:
-            prompt = prompt + mode_note
         custom = agent_cfg.system_prompt
         if custom:
             prompt = prompt + "\n\n## Additional Instructions\n" + custom
@@ -433,27 +377,6 @@ def make_agent_node(
                 "Your skill access is scoped. search_skills returns only these, and "
                 "load_skill_ref works only for these:\n- "
                 + "\n- ".join(scoped_skills)
-            )
-
-        # Compaction: the running summary of dropped older turns rides in the
-        # system prompt — identical mechanism to memory injection — so it stays
-        # outside the trimmable `messages` window.
-        summary = state.get("running_summary", "")
-        if summary:
-            prompt = prompt + "\n\n## Summary of earlier conversation\n" + summary
-
-        # F08 (Task Execution): inject the rendered todo list next to memory +
-        # summary — same out-of-band, size-capped mechanism, so the plan stays out
-        # of the trimmable `messages` window and survives compaction / resume.
-        from ziro.tasks.render import render_todos
-
-        todos_block = render_todos(state.get("todos", []))
-        if todos_block:
-            prompt = prompt + (
-                "\n\n## Current task plan\n"
-                "Your working checklist. Update it with write_todos/update_todo as "
-                "you make progress; keep at most one task in_progress.\n"
-                + todos_block
             )
 
         if _budget_note:
@@ -487,7 +410,7 @@ def make_agent_node(
         # this runs each turn, it also repairs an already-poisoned thread.
         clean_messages = _strip_malformed_thinking(clean_messages)
         clean_messages = _pair_tool_calls(clean_messages)
-        raw_messages = clean_messages
+        raw_messages = merge_context_messages(clean_messages)
         thread_id = (config.get("configurable") or {}).get("thread_id")
         clean_messages, sent_kinds, stubbed = prepare_for_model(
             raw_messages, model, provider, thread=thread_id
@@ -1062,65 +985,3 @@ def make_dynamic_tool_node(
         return {"messages": out_messages}
 
     return dynamic_tool_node
-
-
-def make_memory_tools(store: BaseStore, mem_cfg=None) -> list:
-    # Self-Improving Memory: thread the dedup config so writes dedup-on-save.
-    # ``None`` → library defaults (still dedups via MemoryStore.upsert).
-    from pathlib import Path
-
-    from ziro.memory.models import MemoryConfig
-    from ziro.memory.project_memory import load_fact_body, write_fact
-
-    cfg = mem_cfg or MemoryConfig()
-
-    def _workspace(configurable: dict) -> "Path | None":
-        ws = configurable.get("workspace")
-        return Path(ws) if ws else None
-
-    @tool
-    def save_memory(
-        content: str,
-        config: Annotated[RunnableConfig, InjectedToolArg],
-        scope: str = "user",
-        name: str | None = None,
-        description: str | None = None,
-    ) -> str:
-        """Save an important fact to long-term memory for future sessions.
-
-        scope="user" (default): a fact about the USER that follows them across
-        every project (preferences, identity). Goes to the personal store.
-        scope="project": a fact about THIS project/repo (its conventions,
-        constraints, goals) that should persist for anyone working here. Written
-        as a file under the project's memory dir. For project scope, pass a short
-        kebab-case ``name`` and a one-line ``description``.
-        """
-        configurable = config["configurable"]
-        user_id = configurable.get("user_id", "default")
-        if scope == "project":
-            if not cfg.project_memory_enabled:
-                return "[project memory is disabled for this agent]"
-            slug = name or content.strip().split("\n", 1)[0][:40]
-            desc = description or (content.strip().split("\n", 1)[0][:80])
-            write_fact(slug, desc, content, workspace=_workspace(configurable))
-            return f"Saved project memory: {slug}"
-        # flavour-core: same (user, flavour) key as the load_memories site.
-        mem_scope = configurable.get("flavour") or configurable.get("agent_id", "default")
-        _save_memory(store, user_id, content, mem_scope, cfg=cfg)  # dedup upsert
-        return f"Saved to memory: {content[:100]}"
-
-    @tool
-    def load_project_memory(
-        name: str,
-        config: Annotated[RunnableConfig, InjectedToolArg],
-    ) -> str:
-        """Load the full body of a project-memory fact by name (the names come
-        from the project-memory index in your system prompt)."""
-        if not cfg.project_memory_enabled:
-            return "[project memory is disabled for this agent]"
-        body = load_fact_body(
-            name, _workspace(config["configurable"]), inherit=cfg.inherit_from_parent
-        )
-        return body if body is not None else f"[no project memory named {name!r}]"
-
-    return [save_memory, load_project_memory]

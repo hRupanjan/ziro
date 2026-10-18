@@ -25,6 +25,7 @@ from langgraph.store.base import BaseStore
 from loguru import logger
 
 from ziro.core.resources import job_setting
+from ziro.queue.host_jobs import drop_host_job, get_host_job
 from ziro.queue.models import JobStatus, QueueConfig, QueuedJob
 
 
@@ -65,6 +66,11 @@ class JobRegistry:
                 setattr(job, k, v)
             self._cache[job.job_id] = job
             self._store.put(self._ns(job.user_id), job.job_id, job.to_value())
+            # Host jobs (3.2): every terminal path drops its binding here, so the
+            # strong reference cannot outlive the job (queue-full rejection and
+            # restart recovery included: both go through mark).
+            if status in (JobStatus.DONE, JobStatus.ERROR, JobStatus.REJECTED) and job.host_handle:
+                drop_host_job(job.host_handle)
             return job
 
     def get(self, user_id: str, job_id: str) -> QueuedJob | None:
@@ -132,6 +138,8 @@ class WorkerPool:
         message: str,
         thread_id: str | None = None,
         flavour: str | None = None,
+        workspace: str | None = None,
+        host_handle: str | None = None,
     ) -> QueuedJob:
         job = QueuedJob(
             job_id=uuid.uuid4().hex,
@@ -140,6 +148,8 @@ class WorkerPool:
             thread_id=thread_id or f"job::{user_id}::{uuid.uuid4().hex[:8]}",
             message=message,
             flavour=flavour,
+            workspace=workspace,
+            host_handle=host_handle,
             created_at=_now(),
         )
         await self._reg.create(job)  # persisted BEFORE enqueue → survives a crash here
@@ -172,6 +182,7 @@ class WorkerPool:
                 # flavour-core: carried so graph nodes can key memory/threads by
                 # flavour (Phase C), matching the TurnRunner/ChatSession config.
                 "flavour": job.flavour,
+                **({"workspace": job.workspace} if job.workspace is not None else {}),
             },
             "recursion_limit": job_setting(self._cfg, "job_recursion_limit"),
         }
@@ -194,6 +205,14 @@ class WorkerPool:
         from ziro.tools.bootstrap import build_local_registry
         from ziro.tools.mcp_manager import McpManager
 
+        # Host jobs (3.2): a job whose binding is gone (process restart) fails
+        # explicitly BEFORE any build: it never falls back to config resolution.
+        binding = get_host_job(job.host_handle) if job.host_handle else None
+        if job.host_handle and binding is None:
+            await self._reg.mark(
+                job, JobStatus.ERROR, error="host sources unavailable after restart"
+            )
+            return
         await self._reg.mark(job, JobStatus.RUNNING)
         mcp_manager: McpManager | None = None
         try:
@@ -209,7 +228,12 @@ class WorkerPool:
             async with self._build_lock:
                 _activate_flavour(job.flavour)
                 agent_id, cfg = self._job_config(job)
-                profile = get_agent_profile(agent_id)
+                if binding is not None:
+                    # Host job (3.2): run on the binding's own profile/llm/libraries.
+                    profile = binding.profile
+                    cfg["configurable"]["skill_library"] = binding.skill_library
+                else:
+                    profile = get_agent_profile(agent_id)
                 # plugin-config: THIS job's policy ceiling, resolved once per job
                 # build from its own profile (mirrors TurnRunner.__init__ /
                 # ChatSession.__post_init__) and threaded into the job's
@@ -229,8 +253,30 @@ class WorkerPool:
                 # a background job never installs plugins, so there is nothing
                 # for a registered marketplace fetch origin to serve. Omission
                 # by decision, not an oversight.
-                llm = get_agent_llm(profile)
+                llm = binding.llm if binding is not None else get_agent_llm(profile)
                 registry = build_local_registry(self._store, profile=profile)
+                if binding is not None:
+                    # Host jobs spawn the agent's declared children like an
+                    # interactive turn, under the same spawn permission ceiling and
+                    # write scopes (config jobs have never registered spawn tools).
+                    from ziro.memory.write_scopes import profile_write_kinds
+                    from ziro.subagents.ceiling import build_spawn_ceiling
+                    from ziro.subagents.orchestrator import SpawnContext
+                    from ziro.tools.bootstrap import register_subagent_tools
+
+                    register_subagent_tools(
+                        registry,
+                        SpawnContext(
+                            llm=llm, store=self._store, checkpointer=self._cp,
+                            registry=registry,
+                            parent_core=list(profile.load_tool_policy().core_tools),
+                            subagents=binding.subagent_library,
+                            skills=binding.skill_library,
+                            memory_write_kinds=profile_write_kinds(profile),
+                            ceiling=build_spawn_ceiling(profile),
+                        ),
+                        profile,
+                    )
                 # F18: a per-job McpManager owns sessions and (re)ingests tools
                 # idempotently; connect_all is non-fatal. Torn down in finally so a
                 # long-running worker never leaks stdio subprocesses / sockets.
@@ -314,3 +360,12 @@ class WorkerPool:
         await self._queue.join()
         for w in self._workers:
             w.cancel()
+
+    async def stop(self) -> None:
+        """Cancel every worker task and AWAIT the cancellations, so nothing is
+        left pending at loop close (an unjoined cancel can print "Task was
+        destroyed" to stderr). Idempotent."""
+        workers, self._workers = self._workers, []
+        for w in workers:
+            w.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)

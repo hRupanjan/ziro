@@ -8,6 +8,8 @@ index over those documents, cached in memory by the library's fingerprint.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from pathlib import Path
 
 import pytest
@@ -15,10 +17,13 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _fresh_index(monkeypatch):
-    """Each test starts with no cached index (module-level cache)."""
+    """Each test starts with fresh default and explicit-root libraries."""
     import ziro.skills.loader as loader
+    import ziro.sources.skills as skills
 
-    monkeypatch.setattr(loader, "_built", None)
+    monkeypatch.setattr(skills, "_default_library", None)
+    monkeypatch.setattr(loader, "_roots_key", None)
+    monkeypatch.setattr(loader, "_roots_library", None)
 
 def _make_skill(root: Path, skill_id: str, body: str) -> None:
     d = root / skill_id
@@ -79,6 +84,28 @@ def test_collect_skips_missing_roots(tmp_path: Path):
     _make_skill(real, "a", "x")
     skill_docs = collect_skill_documents([tmp_path / "nope", real])
     assert [d.metadata["skill_name"] for d in skill_docs] == ["a"]
+
+
+def test_explicit_root_library_creation_is_locked(tmp_path: Path, monkeypatch):
+    import ziro.skills.loader as loader
+    import ziro.sources as sources
+
+    entered, release = Event(), Event()
+    real_library = sources.SkillLibrary
+
+    def slow_library(*args, **kwargs):
+        entered.set()
+        assert release.wait(2)
+        return real_library(*args, **kwargs)
+
+    monkeypatch.setattr(sources, "SkillLibrary", slow_library)
+    roots: list[str | Path] = [tmp_path]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(loader._library, roots)
+        assert entered.wait(2)
+        second = pool.submit(loader._library, roots)
+        release.set()
+        assert first.result() is second.result()
 
 
 # --- F40: staleness fingerprint --------------------------------------------

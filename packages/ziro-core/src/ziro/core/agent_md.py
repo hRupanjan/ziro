@@ -30,11 +30,19 @@ metadata.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
 AGENT_MD_SUFFIX = ".agent.md"
+
+
+@dataclass(frozen=True)
+class AgentDefinition:
+    frontmatter: dict[str, object]
+    body: str
+    source_id: str
 
 
 def find_agent_mds(directory: Path) -> list[Path]:
@@ -49,14 +57,18 @@ def subagent_id_from_path(path: Path) -> str:
     return path.name[: -len(AGENT_MD_SUFFIX)]
 
 
-def parse_agent_md(path: Path) -> tuple[dict, str]:
+def parse_agent_md(path: Path) -> tuple[dict[str, object], str]:
     """Split an ``*.agent.md`` file into ``(frontmatter dict, body str)``.
 
     Frontmatter is a leading ``---`` fenced YAML block. Missing/empty/malformed
     frontmatter degrades to ``({}, <whole file>)`` — never raises on content.
     """
-    text = path.read_text(encoding="utf-8")
-    frontmatter: dict = {}
+    return parse_agent_md_text(path.read_text(encoding="utf-8"))
+
+
+def parse_agent_md_text(text: str) -> tuple[dict[str, object], str]:
+    """Split text into frontmatter and body, degrading malformed YAML to empty."""
+    frontmatter: dict[str, object] = {}
     body = text
 
     stripped = text.lstrip()
@@ -72,7 +84,7 @@ def parse_agent_md(path: Path) -> tuple[dict, str]:
                 body = body[1:]
             try:
                 loaded = yaml.safe_load(fm_text)
-                if isinstance(loaded, dict):
+                if isinstance(loaded, dict) and all(isinstance(key, str) for key in loaded):
                     frontmatter = loaded
             except yaml.YAMLError:
                 frontmatter = {}

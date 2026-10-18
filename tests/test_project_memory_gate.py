@@ -1,10 +1,12 @@
 """D8 hermeticity: project-memory tools must honor MemoryConfig.project_memory_enabled.
 
-Regression for the bug where ``make_memory_tools(store)`` was called from
+Regression for the bug where ``make_memory_tools`` was called from
 ``build_local_registry`` WITHOUT the profile's real memory config, so an
 SDK-hermetic agent (SpecProfile forces ``project_memory_enabled=False``) could
 still have its model call ``save_memory(scope="project")`` /
 ``load_project_memory`` and touch ``~/.ziro/projects/<key>/memory`` on disk.
+With the C3 surface the disabled config resolves no ``project`` scope at all,
+so both calls are refused and nothing is read or written.
 """
 
 from pathlib import Path
@@ -12,9 +14,10 @@ from pathlib import Path
 import pytest
 from langchain_core.runnables import RunnableConfig
 
-import ziro.graph.nodes as nodes
 import ziro.memory.project_memory as pm
 from ziro.memory.models import MemoryConfig
+from ziro.memory.tools import make_memory_tools
+from ziro.memory.ziro_provider import ZiroMemoryProvider
 
 
 @pytest.fixture(autouse=True)
@@ -27,7 +30,7 @@ class _FakeStore:
     def __init__(self):
         self.puts = []
 
-    def search(self, ns, query=None, limit=None):
+    def search(self, ns, query=None, limit=None, offset=0):
         return []
 
     def put(self, ns, key, value):
@@ -35,30 +38,31 @@ class _FakeStore:
 
 
 def _tools(store, mem_cfg=None):
-    return {t.name: t for t in nodes.make_memory_tools(store, mem_cfg)}
+    cfg = mem_cfg or MemoryConfig()
+    return {t.name: t for t in make_memory_tools(ZiroMemoryProvider(store, cfg), cfg)}
 
 
-def test_save_memory_project_scope_disabled_does_not_write(tmp_path: Path):
+async def test_save_memory_project_scope_disabled_does_not_write(tmp_path: Path):
     store = _FakeStore()
     ws = tmp_path / "proj"
     ws.mkdir()
     cfg = RunnableConfig(configurable={"user_id": "u", "workspace": str(ws)})
     tools = _tools(store, MemoryConfig(project_memory_enabled=False))
-    out = tools["save_memory"].invoke(
+    out = await tools["save_memory"].ainvoke(
         {
             "content": "uv sync installs deps",
             "scope": "project",
             "name": "uses-uv",
             "description": "deps via uv",
         },
-        config=cfg,
+        cfg,
     )
-    assert out == "[project memory is disabled for this agent]"
+    assert out == "rejected: scope 'project' is not writable here"
     assert pm.read_facts(ws) == []
     assert not store.puts
 
 
-def test_load_project_memory_disabled_does_not_read(tmp_path: Path):
+async def test_load_project_memory_disabled_does_not_read(tmp_path: Path):
     store = _FakeStore()
     ws = tmp_path / "proj"
     ws.mkdir()
@@ -67,33 +71,33 @@ def test_load_project_memory_disabled_does_not_read(tmp_path: Path):
     pm.write_fact("n", "d", "the body", workspace=ws)
     cfg = RunnableConfig(configurable={"user_id": "u", "workspace": str(ws)})
     tools = _tools(store, MemoryConfig(project_memory_enabled=False))
-    out = tools["load_project_memory"].invoke({"name": "n"}, config=cfg)
-    assert out == "[project memory is disabled for this agent]"
+    out = await tools["load_project_memory"].ainvoke({"name": "n"}, cfg)
+    assert out == "not found: project:n"
 
 
-def test_save_memory_project_scope_default_enabled_still_writes(tmp_path: Path):
+async def test_save_memory_project_scope_default_enabled_still_writes(tmp_path: Path):
     """Regression guard: the gate must not break the enabled (default) path."""
     store = _FakeStore()
     ws = tmp_path / "proj"
     ws.mkdir()
     cfg = RunnableConfig(configurable={"user_id": "u", "workspace": str(ws)})
     tools = _tools(store, MemoryConfig(project_memory_enabled=True))
-    out = tools["save_memory"].invoke(
+    out = await tools["save_memory"].ainvoke(
         {
             "content": "uv sync installs deps",
             "scope": "project",
             "name": "uses-uv",
             "description": "deps via uv",
         },
-        config=cfg,
+        cfg,
     )
-    assert out == "Saved project memory: uses-uv"
+    assert out == "saved: project:uses-uv"
     facts = pm.read_facts(ws)
     assert [f.name for f in facts] == ["uses-uv"]
     assert not store.puts
 
 
-def test_build_local_registry_threads_profile_memory_config(tmp_path: Path):
+async def test_build_local_registry_threads_profile_memory_config(tmp_path: Path):
     """End-to-end: build_local_registry(store, profile) must pass the
     PROFILE's real MemoryConfig into make_memory_tools, not a bare default.
 
@@ -117,9 +121,9 @@ def test_build_local_registry_threads_profile_memory_config(tmp_path: Path):
     ws = tmp_path / "proj"
     ws.mkdir()
     cfg = RunnableConfig(configurable={"user_id": "u", "workspace": str(ws)})
-    out = save_memory.invoke(
+    out = await save_memory.ainvoke(
         {"content": "x", "scope": "project", "name": "n", "description": "d"},
-        config=cfg,
+        cfg,
     )
-    assert out == "[project memory is disabled for this agent]"
+    assert out == "rejected: scope 'project' is not writable here"
     assert pm.read_facts(ws) == []

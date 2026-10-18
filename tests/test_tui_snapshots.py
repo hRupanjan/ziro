@@ -92,6 +92,22 @@ def test_idle_ui(snap_compare):
     assert snap_compare(snap_app_factory(), terminal_size=(100, 30))
 
 
+@dataclass
+class _ReplayRunner(_SnapRunner):
+    async def get_state_messages(self) -> list:
+        from langchain_core.messages import AIMessage, HumanMessage
+        return [HumanMessage("hi"), HumanMessage("<ziro-context>\n## Memory\n- agent:k: SECRET-CTX\n</ziro-context>",
+                additional_kwargs={"ziro_context": "full"}), AIMessage("hello")]
+
+
+def test_resumed_thread_hides_context_messages(snap_compare):
+    async def run_before(pilot):
+        await pilot.pause()
+        await pilot.app._replay_history()
+        await pilot.pause()
+    assert snap_compare(snap_app_factory(_ReplayRunner()), terminal_size=(100, 30), run_before=run_before)
+
+
 def test_sidepane_populated(snap_compare):
     from ziro_cli.tui.messages import StateChanged
 

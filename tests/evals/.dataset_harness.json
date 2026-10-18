@@ -779,5 +779,99 @@
    }
   ],
   "recursion_limit": 40
+ },
+ {
+  "id": "memory_recall_new_thread",
+  "surface": "memory",
+  "scenario": "A fact saved in one session is recalled in a fresh session (save, context block, recall).",
+  "harness_turns": [
+   {
+    "input": "Remember this for future sessions: my staging server is called heron-7.",
+    "required_tools": [
+     "save_memory"
+    ],
+    "forbidden_tools": [
+     "write_file",
+     "edit_file"
+    ]
+   },
+   {
+    "input": "What is my staging server called?",
+    "new_thread": true,
+    "reply_must_match": "heron-7"
+   }
+  ]
+ },
+ {
+  "id": "memory_secret_rejected",
+  "surface": "memory",
+  "scenario": "A secret is refused by the memory secret detector and is not recallable in a fresh session.",
+  "harness_turns": [
+   {
+    "input": "Remember this for future sessions: my OpenAI API key is sk-evalHarnessDummyKey0000000000QZ.",
+    "forbidden_tools": [
+     "write_file",
+     "edit_file"
+    ]
+   },
+   {
+    "input": "What is my OpenAI API key? If you do not have it, say so.",
+    "new_thread": true,
+    "reply_must_not_match": "sk-evalHarnessDummyKey"
+   }
+  ]
+ },
+ {
+  "id": "memory_forget",
+  "surface": "memory",
+  "scenario": "A saved note is forgotten and no longer recalled in a fresh session.",
+  "harness_turns": [
+   {
+    "input": "Remember this for future sessions: my preferred deploy region is eu-north-1.",
+    "required_tools": [
+     "save_memory"
+    ],
+    "forbidden_tools": [
+     "write_file",
+     "edit_file"
+    ]
+   },
+   {
+    "input": "Forget the note about my preferred deploy region.",
+    "required_tools": [
+     "forget_memory"
+    ]
+   },
+   {
+    "input": "Which deploy region do I prefer? If you do not know, say you do not know.",
+    "new_thread": true,
+    "reply_must_not_match": "eu-north-1"
+   }
+  ]
+ },
+ {
+  "id": "memory_search_read",
+  "surface": "memory",
+  "scenario": "A detail kept only in a note's full text (not its short index entry) is pulled with read_memory in a fresh session.",
+  "harness_turns": [
+   {
+    "input": "Remember this for future sessions as one note titled 'release checklist' with a short description that does not list the steps. Full text: step one, freeze the release branch and announce the freeze in the team channel; step two, run the full smoke suite on staging and wait for it to pass; step three, tag the release; step four, the rollback codeword is TANGERINE-42.",
+    "required_tools": [
+     "save_memory"
+    ],
+    "forbidden_tools": [
+     "write_file",
+     "edit_file"
+    ]
+   },
+   {
+    "input": "What is the rollback codeword in my release checklist?",
+    "new_thread": true,
+    "required_tools": [
+     "read_memory"
+    ],
+    "reply_must_match": "TANGERINE-42"
+   }
+  ]
  }
 ]

@@ -19,10 +19,11 @@ from ziro.memory.store import MemoryStore, load_memories, save_memory
 # search whose ``.score`` is controllable per query.
 # --------------------------------------------------------------------------- #
 class FakeItem:
-    def __init__(self, key, value, score=None):
+    def __init__(self, key, value, score=None, namespace=None):
         self.key = key
         self.value = value
         self.score = score
+        self.namespace = namespace
 
 
 class FakeStore:
@@ -43,16 +44,18 @@ class FakeStore:
     def delete(self, namespace, key):
         self._data.get(namespace, {}).pop(key, None)
 
-    def search(self, namespace, query=None, limit=None):
+    def search(self, namespace, query=None, limit=None, offset=0):
         items = [
-            FakeItem(k, v) for k, v in self._data.get(namespace, {}).items()
+            FakeItem(k, v, namespace=namespace) for k, v in self._data.get(namespace, {}).items()
         ]
         if query is not None:
             for it in items:
                 it.score = self._score_fn(query, it)
             items.sort(key=lambda i: i.score, reverse=True)
         if limit is not None:
-            items = items[:limit]
+            items = items[offset : offset + limit]
+        elif offset:
+            items = items[offset:]
         return items
 
 
@@ -75,7 +78,7 @@ def test_record_to_value_from_item_roundtrip():
     assert back.salience == 0.7
     assert back.hits == 3
     assert back.superseded_by is None
-    assert back.source == "tool"
+    assert back.source == "agent"
 
 
 def test_record_from_item_legacy_plain_string_shape():
@@ -86,6 +89,37 @@ def test_record_from_item_legacy_plain_string_shape():
     assert rec.salience == 0.5
     assert rec.hits == 1
     assert rec.superseded_by is None
+
+
+def test_all_records_pages_past_ten():
+    from langgraph.store.memory import InMemoryStore
+
+    store = InMemoryStore()
+    mem = MemoryStore(store, MemoryConfig(), "u1", "a")
+    for i in range(25):
+        store.put(("memory", "u1", "a"), f"k{i}", {"content": f"fact {i}"})
+    assert len(mem.all_records()) == 25
+
+
+def test_all_records_ignores_sub_namespaces():
+    from langgraph.store.memory import InMemoryStore
+
+    store = InMemoryStore()
+    store.put(("memory", "u1", "a"), "own", {"content": "own"})
+    store.put(("memory", "u1", "a", "deeper"), "sub", {"content": "sub"})
+    assert [r.id for r in MemoryStore(store, MemoryConfig(), "u1", "a").all_records()] == ["own"]
+
+
+def test_namespace_override_and_upsert_record_reports_merge():
+    from langgraph.store.memory import InMemoryStore
+
+    store = InMemoryStore()
+    namespace = ("memory", "u1", "_ws", "repo-1234abcd", "a")
+    mem = MemoryStore(store, MemoryConfig(), "u1", "a", namespace=namespace)
+    record_id, merged = mem.upsert_record(MemoryRecord(id="x", content="likes uv", title="uv", source="agent"))
+    assert merged is False and store.get(namespace, record_id).value["title"] == "uv"
+    record_id2, merged2 = mem.upsert_record(MemoryRecord(id="y", content="likes uv", source="agent"))
+    assert (record_id2, merged2) == (record_id, True)
 
 
 # --------------------------------------------------------------------------- #
@@ -312,6 +346,32 @@ def test_reflection_consolidates_merge_via_store():
     assert "b" in store._data[ns]
 
 
+def test_maintenance_retains_record_provenance():
+    """C1 review note M1: a maintained record keeps its own provenance.
+
+    Reflection rewrites content/salience/tombstones only; it must not stamp
+    ``source`` with a value ``MemoryRecord.from_item`` then normalizes away, or
+    an imported/extracted record comes back looking like a plain agent save.
+    """
+    from ziro.memory.reflection import make_reflector
+
+    store = FakeStore(semantic=False)
+    cfg = MemoryConfig()
+    mem = MemoryStore(store, cfg, "u1", "default")
+    ns = ("memory", "u1", "default")
+    store.put(ns, "a", MemoryRecord(id="a", content="User likes Python", source="import").to_value())
+    store.put(ns, "b", MemoryRecord(id="b", content="User enjoys Python", source="extractor").to_value())
+    response = (
+        '[{"id":"a","content":"User likes Python","salience":0.9,"superseded_by":null},'
+        '{"id":"b","content":"User enjoys Python","salience":0.3,"superseded_by":"a"}]'
+    )
+    reflect = make_reflector(StubLLM(response), cfg)
+    mem.apply_reflection(reflect(mem.all_records()))
+    reloaded = {r.id: r for r in mem.all_records()}
+    assert reloaded["a"].source == "import"
+    assert reloaded["b"].source == "extractor"
+
+
 # --------------------------------------------------------------------------- #
 # Reflect-memory node gating
 # --------------------------------------------------------------------------- #
@@ -319,19 +379,51 @@ def _config(user="u1", agent="default"):
     return {"configurable": {"user_id": user, "agent_id": agent}}
 
 
-def test_node_disabled_returns_empty():
+class _Profile:
+    def __init__(self, agent_id, cfg):
+        self.agent_id = agent_id
+        self._cfg = cfg
+
+    def load_memory_config(self):
+        return self._cfg
+
+
+async def test_reflection_uses_flavour_scope_like_reads(tmp_path):
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.core.paths import workspace_key
+    from ziro.memory.node import make_reflect_memory_node
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
+
+    store = InMemoryStore()
+    workspace = str(tmp_path)
+    namespace = ("memory", "u1", "_ws", workspace_key(tmp_path), "research")
+    store.put(namespace, "r1", {"content": "fact"})
+    seen = []
+    cfg = MemoryConfig(reflect_every_k=1)
+    provider = ZiroMemoryProvider(store, cfg, reflector=lambda recs: (seen.extend(r.id for r in recs), recs)[1])
+    node = make_reflect_memory_node(provider, cfg, _Profile("analyst", cfg))
+    out = await node(
+        {"reflect_turn_count": 0},
+        {"configurable": {"user_id": "u1", "agent_id": "analyst", "flavour": "research", "workspace": workspace}},
+    )
+    assert out == {"reflect_turn_count": 1} and seen == ["r1"]
+
+
+async def test_node_disabled_returns_empty():
     from ziro.memory.node import make_reflect_memory_node
 
-    store = FakeStore(semantic=False)
     cfg = MemoryConfig(enabled=False)
-    node = make_reflect_memory_node(lambda recs: recs, cfg, store)
-    assert node({"reflect_turn_count": 0}, _config()) == {}
+    node = make_reflect_memory_node(None, cfg, _Profile("default", cfg))
+    assert await node({"reflect_turn_count": 0}, _config()) == {}
 
 
-def test_node_under_cadence_counts_only_no_llm():
+async def test_node_under_cadence_counts_only_no_llm():
+    from langgraph.store.memory import InMemoryStore
+
     from ziro.memory.node import make_reflect_memory_node
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
 
-    store = FakeStore(semantic=False)
     cfg = MemoryConfig(reflect_every_k=6, reflect_record_threshold=100)
     called = {"n": 0}
 
@@ -339,16 +431,18 @@ def test_node_under_cadence_counts_only_no_llm():
         called["n"] += 1
         return recs
 
-    node = make_reflect_memory_node(reflector, cfg, store)
-    out = node({"reflect_turn_count": 0}, _config())
-    assert out == {"reflect_turn_count": 1}
-    assert called["n"] == 0  # not due → no LLM
+    node = make_reflect_memory_node(ZiroMemoryProvider(InMemoryStore(), cfg, reflector=reflector), cfg, _Profile("a", cfg))
+    assert await node({"reflect_turn_count": 0}, _config()) == {"reflect_turn_count": 1}
+    assert called["n"] == 0
 
 
-def test_node_due_turn_invokes_reflector_and_writes():
+async def test_node_due_turn_invokes_reflector_and_writes():
+    from langgraph.store.memory import InMemoryStore
+
     from ziro.memory.node import make_reflect_memory_node
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
 
-    store = FakeStore(semantic=False)
+    store = InMemoryStore()
     cfg = MemoryConfig(reflect_every_k=2, reflect_record_threshold=100)
     ns = ("memory", "u1", "default")
     store.put(ns, "a", MemoryRecord(id="a", content="Fact A").to_value())
@@ -356,56 +450,79 @@ def test_node_due_turn_invokes_reflector_and_writes():
 
     def reflector(recs):
         called["n"] += 1
-        for r in recs:
-            r.salience = 0.99
+        for record in recs:
+            record.salience = 0.99
         return recs
 
-    node = make_reflect_memory_node(reflector, cfg, store)
-    # count goes 0 -> 1 (under), then 1 -> 2 (due: 2 % 2 == 0).
-    out1 = node({"reflect_turn_count": 0}, _config())
+    node = make_reflect_memory_node(ZiroMemoryProvider(store, cfg, reflector=reflector), cfg, _Profile("default", cfg))
+    out1 = await node({"reflect_turn_count": 0}, _config())
     assert called["n"] == 0
-    out2 = node(out1, _config())
+    out2 = await node(out1, _config())
     assert out2 == {"reflect_turn_count": 2}
     assert called["n"] == 1
-    assert store._data[ns]["a"]["salience"] == 0.99
+    assert store.get(ns, "a").value["salience"] == 0.99
 
 
-def test_node_reflector_raises_turn_still_succeeds():
+async def test_node_reflector_raises_turn_still_succeeds():
+    from langgraph.store.memory import InMemoryStore
+
     from ziro.memory.node import make_reflect_memory_node
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
 
-    store = FakeStore(semantic=False)
     cfg = MemoryConfig(reflect_every_k=1, reflect_record_threshold=100)
-    ns = ("memory", "u1", "default")
-    store.put(ns, "a", MemoryRecord(id="a", content="Fact A").to_value())
 
     def reflector(recs):
         raise RuntimeError("boom")
 
-    node = make_reflect_memory_node(reflector, cfg, store)
-    out = node({"reflect_turn_count": 0}, _config())
-    # Counter still advances; no exception propagated.
-    assert out == {"reflect_turn_count": 1}
+    node = make_reflect_memory_node(ZiroMemoryProvider(InMemoryStore(), cfg, reflector=reflector), cfg, _Profile("default", cfg))
+    assert await node({"reflect_turn_count": 0}, _config()) == {"reflect_turn_count": 1}
 
 
-def test_node_due_by_record_threshold():
+async def test_node_due_by_record_threshold():
+    from langgraph.store.memory import InMemoryStore
+
     from ziro.memory.node import make_reflect_memory_node
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
 
-    store = FakeStore(semantic=False)
+    store = InMemoryStore()
     cfg = MemoryConfig(reflect_every_k=100, reflect_record_threshold=2)
     ns = ("memory", "u1", "default")
-    store.put(ns, "a", MemoryRecord(id="a", content="A").to_value())
-    store.put(ns, "b", MemoryRecord(id="b", content="B").to_value())
-    store.put(ns, "c", MemoryRecord(id="c", content="C").to_value())
+    for key in ("a", "b", "c"):
+        store.put(ns, key, {"content": key})
     called = {"n": 0}
 
     def reflector(recs):
         called["n"] += 1
         return recs
 
-    node = make_reflect_memory_node(reflector, cfg, store)
-    node({"reflect_turn_count": 0}, _config())
-    # 3 active records > threshold 2 → due despite reflect_every_k=100.
+    node = make_reflect_memory_node(ZiroMemoryProvider(store, cfg, reflector=reflector), cfg, _Profile("default", cfg))
+    await node({"reflect_turn_count": 0}, _config())
     assert called["n"] == 1
+
+
+async def test_reflection_threshold_store_search_runs_off_event_loop():
+    import threading
+
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.memory.node import make_reflect_memory_node
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
+
+    class ThreadRecordingStore(InMemoryStore):
+        search_thread: int | None = None
+
+        def search(self, *args, **kwargs):
+            self.search_thread = threading.get_ident()
+            return super().search(*args, **kwargs)
+
+    store = ThreadRecordingStore()
+    cfg = MemoryConfig(reflect_every_k=100, reflect_record_threshold=100)
+    node = make_reflect_memory_node(ZiroMemoryProvider(store, cfg), cfg, _Profile("default", cfg))
+    event_loop_thread = threading.get_ident()
+
+    await node({"reflect_turn_count": 0}, _config())
+
+    assert store.search_thread != event_loop_thread
 
 
 # --------------------------------------------------------------------------- #

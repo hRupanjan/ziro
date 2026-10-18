@@ -82,7 +82,9 @@ def make_reflector(reflect_llm, cfg: MemoryConfig) -> ReflectFn:
                 except (TypeError, ValueError):
                     pass
                 rec.superseded_by = obj.get("superseded_by") or rec.superseded_by
-                rec.source = "reflection"
+                # Provenance is retained (C1 review note M1): ``source`` is not
+                # rewritten here, so an imported/extracted record keeps its own
+                # origin through maintenance instead of being normalized away.
         return list(by_id.values())
 
     return reflect

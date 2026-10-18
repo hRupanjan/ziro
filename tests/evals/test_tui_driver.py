@@ -79,3 +79,43 @@ def test_busy_cleared_dead_session_is_not_a_finished_turn(monkeypatch):
     results = iter([0, 3])
     monkeypatch.setattr(tui_driver, "_tuitest", lambda *a, check=True: next(results))
     assert tui_driver._busy_cleared("60000") is False
+
+
+def test_new_thread_turn_relaunches_with_a_fresh_thread_same_user(monkeypatch):
+    calls: list[tuple] = []
+    monkeypatch.setattr(tui_driver, "_tuitest", lambda *a, check=True, **k: calls.append(a) or 0)
+    monkeypatch.setattr(tui_driver, "_reset_workspace", lambda: calls.append(("reset",)))
+    monkeypatch.setattr(tui_driver, "_drive_turn", lambda turn, tid: {"status": "ok"})
+    golden = {"turns": [{"input": "remember x"}, {"input": "what is x?", "new_thread": True}]}
+    row = tui_driver._drive_one(0, golden)
+    launches = [a for a in calls if a[:1] == ("run",)]
+    assert len(launches) == 2
+    tids = [a[a.index("--thread") + 1] for a in launches]
+    users = {a[a.index("--user") + 1] for a in launches}
+    assert tids[0] != tids[1] and len(users) == 1
+    assert [t["thread_id"] for t in row["turns"]] == tids
+    assert calls.count(("reset",)) == 1  # memory and workspace survive the relaunch
+
+
+def test_each_golden_gets_its_own_ziro_home_kept_across_a_new_thread(monkeypatch):
+    # Project memory lives under the user root, so goldens must not share one: a fact
+    # saved by one conversation would otherwise answer another's recall question.
+    homes: list[tuple[int, str]] = []
+
+    def fake_tuitest(*a, check=True, **k):
+        if a[:1] == ("run",):
+            env = k.get("extra_env") or {}
+            homes.append((len(homes), env.get("ZIRO_HOME", "")))
+            # a fresh home has no trusted.json, which would stop the launch at the trust prompt
+            assert env.get("ZIRO_TRUST_ALL") == "1"
+            assert Path(homes[-1][1]).is_dir()
+        return 0
+
+    monkeypatch.setattr(tui_driver, "_tuitest", fake_tuitest)
+    monkeypatch.setattr(tui_driver, "_reset_workspace", lambda: None)
+    monkeypatch.setattr(tui_driver, "_drive_turn", lambda turn, tid: {"status": "ok"})
+    tui_driver._drive_one(0, {"turns": [{"input": "a"}, {"input": "b", "new_thread": True}]})
+    tui_driver._drive_one(1, {"turns": [{"input": "c"}]})
+    first, relaunch, other = (h for _, h in homes)
+    assert first and first == relaunch and other and other != first
+    assert not Path(first).exists() and not Path(other).exists()  # cleaned up
