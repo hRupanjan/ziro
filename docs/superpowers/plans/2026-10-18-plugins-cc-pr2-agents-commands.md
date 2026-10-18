@@ -15,8 +15,8 @@
 - PR 1 is finished on `feat/plugins-cc-1-manifest`. Create this PR's branch from it: `git switch feat/plugins-cc-1-manifest && git switch -c feat/plugins-cc-2-agents-commands`.
 - PR 1 interface check (stop rule if it fails, the plan depends on these names):
   `uv run python -c "from ziro.plugins.manifest import RawManifest, load_manifest, resolve_components, resolve_path; from ziro.plugins.vars import expand_plugin_vars, plugin_data_dir, sanitize_plugin_id; from ziro.plugins.models import Plugin; assert {'import_errors','origin'} <= set(Plugin.model_fields)"` exits 0.
-- Record in the run log: "PR 2 start commit" (`git rev-parse HEAD`), and the scan baseline: `uv run python scripts/plugins_cc_scan.py --json > .nightly/pr2-scan-before.json` (default root `~/.claude/plugins`, the server's real install; read-only).
-- Baseline failures: `.nightly/baseline-failures.txt` from the run's setup (same procedure as `2026-10-16-nightly-runbook.md` "Setup"). If it is absent, create it now from a full-suite run on the start commit.
+- Record in the run log: "PR 2 start commit" (`git rev-parse HEAD`), and the scan baseline: `python scripts/plugins_cc_scan.py --json > .nightly/pr2-scan-before.json` (default root `~/.claude/plugins`, the server's real install; read-only).
+- Baseline failures: `.nightly/baseline-failures.txt` from the runbook's "Setup (once)" (`docs/superpowers/plans/2026-10-18-plugins-cc-runbook.md`); it exists before PR 1 starts.
 
 ## Global Constraints
 
@@ -25,7 +25,7 @@
 - `RunnableConfig` injects only when annotated exactly `RunnableConfig`. Tests pass config as the second `invoke`/`ainvoke` argument.
 - Provider and model resolve as one pair: plugin agents and forked skills set `model` to a tier token and `provider=None`, never a provider.
 - A subagent evaluates its own permission policy. Nothing in this PR widens a child past `resolve_child_allowed` (request intersected with parent rights) and `ceiling_withheld` (HITL-gated parent's mutating tools withheld). Inheritance means "request = parent rights", never more.
-- Trust: plugin agent tools and plugin shell blocks only when `ziro.core.trust.plugin_dangerous_allowed(plugin_id, plugin_dir)` is true; unattended queue jobs (`SpawnContext.plugins_headless=True`) spawn plugin agents toolless.
+- Trust: plugin agent tools and plugin shell blocks only when `ziro.core.trust.plugin_dangerous_allowed(plugin_id, plugin_dir)` is true; an unattended run (run-config key `plugins_headless` true or missing, D66) spawns plugin agents toolless.
 - `ziro-core` never imports `ziro_cli`. New `ziro/plugins/*` modules are import-light (stdlib, pydantic, yaml); anything heavier is imported inside functions.
 - Keep `uv run mypy .` green; no new declared `Any` (use `object`, concrete types, or `Mapping[str, object]`).
 - Tests are hermetic: hand-built tmp fixture plugins shaped like real ones; never read the real `~/.claude`; keep the conftest empty-registry seed (`tests/conftest.py::_reset_plugin_registry`); a test that needs plugins does `monkeypatch.setattr(discovery, "_REGISTRY", None)` and `discovery.reload_registry(native_roots=[...], claude_code_dir=tmp_path / "no-cc", enabled_state={})`. Trust is recorded with `trust.record_plugin_trust(plugin_id, plugin_dir)` (the conftest points `ZIRO_HOME` at a tmp dir).
@@ -40,7 +40,9 @@
 - `Plugin.import_errors: list[str]` and `Plugin.origin`; `PluginComponent.payload` keys of spec section 2 (skill `root`/`origin`; command `argument_hint`, `model`, `allowed_tools`, `disable_model_invocation`, `origin`).
 - Nested naming (M4, D39): command component `name` is the relative path joined with `:` (`commands/db/migrate.md` -> `db:migrate`); plugin agent ids from `discovery.enabled_plugin_agent_specs()` / `plugin_subagent_owners()` are `<seg>:<subfolders...>:<name>` with `<seg> = plugin.id.rsplit("/", 1)[-1]`.
 - PR 1's plugin-origin body expansion in `sources/defaults.py::ZiroDefaults.read` and in `SubagentLibrary.profile` for plugin agents. This plan adds to those call sites, never replaces them.
-- Today's payload body keys, which PR 1 keeps: skill `payload["body"]`, command `payload["template"]`. This plan reads `payload.get("template") or payload.get("content") or ""` for commands so an object-map `content` command also works.
+- Today's payload body keys, which PR 1 keeps: skill `payload["body"]`, command `payload["template"]` (PR 1 stores an object-map `content` command's text in `template` too). This plan reads `payload.get("template") or ""` for commands.
+- PR 1 skill payload `skill_id` and `single`, and `ZiroDefaults._skill_dir(skill_id) -> Path | None` (PR 1 Task 12), which resolves both multi-skill roots and single-skill dirs.
+- PR 1 agent payload `payload["frontmatter"]` (the raw agent frontmatter dict).
 
 ## Decisions made where the spec is open
 
@@ -51,9 +53,9 @@
 5. **Inheritance mechanism.** `AgentProfile` gains `plugin_owner`, `plugin_dir`, `plugin_tools` (`None` = inherit), `disallowed_tools`, `max_turns`, `preload_skills`, `force_background`, `color`, a cached `plugin_trusted()` and a property `inherit_tools` (true only for a trusted plugin profile with `plugin_tools is None`). `load_tool_policy` for a plugin profile returns `core_tools = []` when untrusted, `INHERIT_CORE` (every namespace any `CC_TOOL_MAP` target uses, as `ns:*` tokens) when inheriting, else `plugin_tools`. `resolve_child_allowed(..., *, inherit=False, exclude=())` returns `set(parent_rights)` when `inherit`, else today's intersection, then subtracts `registry.expand(exclude)`. Binding `INHERIT_CORE` against the child's view binds exactly the parent rights in those namespaces; other rights (MCP) stay discoverable through the view.
 6. **`disallowedTools` / `disallowed-tools`** subtract after expansion (`exclude`), so `Bash` also removes the `read_shell`/`kill_shell` companions and works against `ns:*` requests.
 7. **Child graph cache key.** `get_child_graph` now resolves the child profile and `allowed` before the cache lookup and keys on `_fingerprint(parent_rights) + _fingerprint(allowed)` (kept parent-rights part so `tests/test_subagents.py::test_graph_cache_distinct_for_different_rights` stays valid). A trust grant or revoke therefore never reuses a toolless or tool-holding compile.
-8. **Headless.** `SpawnContext.plugins_headless: bool = False`; `TurnRunner._wire_graph` sets it from `self._plugins_headless()`, `queue/worker.py` sets `True`, `ChatSession._bind_graph` leaves `False` (the REPL is interactive). `get_child_graph(..., headless=True)` gives a plugin profile `allowed = set()`.
+8. **Headless (D66).** This PR introduces the one run-config key `configurable["plugins_headless"]: bool` (PR 6 and later consume it, never re-add it): `TurnRunner._build_config` sets `self._plugins_headless()` (so `-p` with TUI parity is `False`, a queue job is `True`), `ChatSession._make_config` sets `False` (the REPL is interactive), and `orchestrator.run_subagent` copies the parent's value into `child_config` as `cfg.get("plugins_headless", True)`. A missing key means headless (inert); the queue `WorkerPool` config sets nothing and so stays headless. `SpawnContext` gets no headless field: `run_subagent` derives `headless = cfg.get("plugins_headless", True) is not False` from the parent config and passes it to `get_child_graph(..., headless=headless)`, which gives a plugin profile `allowed = set()`.
 9. **Plugin agent tools are a consent fact.** Every plugin agent component whose `tools` maps to a non-empty set, or is absent (inherit), gets a `permission_widen` grant (`agent <name> uses tools: <ziro names>` / `agent <name> inherits the parent's tools`), so the installer's consent manifest asks for trust and `installer.commit(..., "install")` records it. Without this a plugin with only agents never records trust and D7 could never hand tools over.
-10. **Trusting discovered plugins.** Claude-Code-installed plugins have no trust path today (`/plugins trust` only confirms a staged install). This PR adds `/plugins trust <id>` and `/plugins untrust <id>` (TUI and REPL) and `ziro plugin trust|untrust <id>` for discovered plugins: print the consent manifest, then `trust.record_plugin_trust` / `trust.revoke_plugin_trust`. Typing the id is the consent. Under `ZIRO_STRICT_SECURITY` the record is still written and the notice says dangerous parts stay inert.
+10. **Trusting discovered plugins (D65).** Claude-Code-installed plugins have no trust path today (`/plugins trust` is an alias of the staged-install confirm). This PR owns the one trust command for every discovered plugin, whatever its `origin` (`claude-code`, `marketplace` (Ziro installed or native root), `inline`, `skills-dir`): `/plugins trust <id>` and `/plugins untrust <id>` (TUI and REPL) and `ziro plugin trust <id>` / `ziro plugin untrust <id>`. They look the id up in the registry, print the consent manifest (`render_consent_manifest(build_consent_manifest(plugin))`), then call `trust.record_plugin_trust(plugin.id, <plugin dir>)` (keyed by `plugin_content_hash`, so any later edit revokes it) or `trust.revoke_plugin_trust(plugin.id)`. Typing the id is the consent. Under `ZIRO_STRICT_SECURITY` the record is still written and the notice says dangerous parts stay inert. `/plugins confirm` (and `yes`) keep the staged-install meaning; `/plugins trust` with no argument or with `safe`/`safe-only`/`safeonly` also keeps it (today's alias). PR 7 adds no trust command and uses this one for `inline/<name>` plugins.
 11. **`model` aliases.** `opus`, `fable` -> `${PLANNING_MODEL}`; `sonnet` -> `${EXECUTION_MODEL}`; `haiku` -> `${FAST_EXECUTION_MODEL}`; a trailing `[...]` (as in `sonnet[1m]`) is stripped first; a `claude-` id maps by the first of `opus`, `fable`, `sonnet`, `haiku` that is one of its `-` separated parts; `inherit`, missing, anything else -> `None`. Tokens come from `ziro.llm.model_tiers.TIER_TOKENS` and the alias table is checked against `ziro.state.env_store.MODEL_TIERS` at import.
 12. **`effort`**: `low`->`low`, `medium`->`medium`, `high`/`xhigh`/`max`->`high`, else `None`; a test asserts every value is in `ziro.core.config.VALID_REASONING_EFFORTS` (the module itself does not import `ziro.core.config`, which freezes env).
 13. **Agent `skills`** are preloaded (D40), not a scope: plugin profiles keep `skills=[]` and store the first 32 names in `preload_skills`. `run_subagent` prepends `Skill '<id>':\n<SKILL.md body>` blocks (one per found skill, `<id>` = the part after the last `:`) before the task in the child's first message; a name the child library does not have is skipped with `logger.info`.
@@ -65,18 +67,20 @@
 19. **`disable-model-invocation: true`** skills are dropped in `SkillLibrary._read_source`, which is the one place every model-facing path reads (search index, catalog, context provider, `load_skill_ref`, `load_skill`). They stay runnable from `#` (the palette reads plugin components, not the library). `/skills` listings no longer show them either.
 20. **`when_to_use`** is appended to the catalog description with one space; combined text capped at 1,536 characters. The search index already contains the whole SKILL.md text, so search needs no change.
 21. **`#` naming (D37).** Prefix `<seg>` = `plugin.id.rsplit("/", 1)[-1]`; skills `#<seg>:<name>` (`name` = frontmatter `name` or the component name); commands `#<seg>:<component name>` with the last `:` segment replaced by frontmatter `name` when set; no second prefix when the name already starts with `<seg>:`; all lowercased (`CommandRegistry.dispatch` lowercases). Same-plugin skill and command clash: the skill is registered, the command skipped and noted. Two plugins producing one name: first registered wins (unchanged).
-22. **Substitution semantics (D36).** `$ARGUMENTS[N]` and `$N` are 0-based (`$0` is the first argument), as in current CC. This changes today's `prompt_macros.expand_template` (`$1` was first); its three positional tests are rewritten in Task 9. `$name` uses the `arguments` frontmatter positionally. `\$` yields a literal `$` and is never a placeholder. Unconsumed non-empty args append `\n\nARGUMENTS: <args>`. `@path` inlining (`prompt_macros._inline_files`) runs after substitution on non-shell text only.
+22. **Substitution semantics (D36, D71).** For plugin skills and commands only, `$ARGUMENTS[N]` and `$N` are 0-based (`$0` is the first argument), as in current CC; they render through `invocables.render_invocable` and `frontmatter._substitute`. Native Ziro prompt macros keep their `$1`-first behavior: `prompt_macros.expand_template` is not changed and its tests in `tests/test_prompt_macros.py` stay unchanged; plugin commands simply stop calling it. `$name` uses the `arguments` frontmatter positionally. `\$` yields a literal `$` and is never a placeholder. Unconsumed non-empty args append `\n\nARGUMENTS: <args>`. `@path` inlining (`prompt_macros._inline_files`) runs after substitution on non-shell text only.
 23. **Variables in `#` bodies:** order is escape-protect, `expand_plugin_vars` (PR 1), then `${CLAUDE_SKILL_DIR}` (skill dir, forward slashes; empty for commands), `${CLAUDE_SESSION_ID}` (thread id), `${CLAUDE_EFFORT}` (session `reasoning_effort` or empty), then shell-block split, then arguments. For model reads, `ZiroDefaults.read` additionally replaces `${CLAUDE_SKILL_DIR}` in plugin skill files; session id and effort stay literal there (no thread at read time).
 24. **Shell blocks.** Forms: `` !`cmd` `` and a fenced ```` ```! ... ``` ```` block. Trusted plugin: each block becomes one command, args substituted with shell quoting (`shlex.quote` for `bash`; PowerShell single quotes `'...'` with `'` doubled for `shell: powershell`), a `powershell` block is sent as `pwsh -NoProfile -NonInteractive -Command <shlex-quoted text>`. Untrusted: `discovery._strip_shell_blocks` (today's behavior). Verdict per block: `apply_mode` over the agent's `load_permissions()` and modes overlay for `shell:run_shell` (durable grants honored, thread grants not consulted), plus the git overlay (`classify_git` `commit` or `destructive` -> ask) except in `auto` mode. `deny` aborts, `ask` shows `ApprovalModal` (options `allow`, `deny` only, never remembered) with payload `{"tool": "shell:run_shell", "args": {"command": <redacted>}, "chip": "plugin command", "plugin_id": <id>}`, `allow` runs. The run calls the registry's own `shell:run_shell` tool with `{"command": cmd}` and config `{"configurable": {**session.config["configurable"], "interactive": False}}` (a timeout kills, never escalates) on the graph loop. Non-zero exit, a timeout, a gate refusal or `shell:run_shell` not registered aborts the macro with a visible notice and no turn. Output (stdout section of the result, trailing newline stripped) replaces the block with every `@` escaped as `\@` (`io/references._REF` needs whitespace before `@`, so `\@path` is never a reference).
 25. **Inline runs** ignore `model`, `effort`, `disallowed-tools` (D34); `/plugins info` prints `runs inline: model, effort and disallowed-tools are ignored` for such a skill or command.
-26. **Fork (D34).** Only `#` runs fork. A model-loaded `context: fork` skill (`load_skill`, `search_skills`) still returns its body inline, because the skill tools have no `SpawnContext`; recorded as a known gap in the PR body. Child selection: frontmatter `agent` as a library id, else `<seg>:<agent>`, else the generic child. The generic child has id `fork`, the parent's persona (`parent_profile.load_agent_config().system_prompt`), and is a plugin profile owned by the skill's plugin with `plugin_tools=None` (inherit, trust-gated like D7); `allowed_children` is extended by `fork` for this run only (`denylist` containing `fork` still blocks it; `max_depth`, spawn caps and both ceilings apply). `model`/`effort`/`disallowed-tools` override a named `AgentProfile` child through `dataclasses.replace`; a non-`AgentProfile` child (SDK `SpecProfile`) gets no override. `background` default `true`: detached run on an interactive session (TUI), its completion arrives through the existing `SubagentDone` notice; on the REPL (no `interactive` key) and with `background: false` it blocks, and the result becomes the next turn's prompt `Result of #<name>:\n<rendered result>`.
+26. **Fork (D34, D69).** Only `#` runs fork. A model-loaded `context: fork` skill (`load_skill_ref`, `load_skill`) runs inline (its body is the tool result), and `/plugins info` prints `#<name>: context: fork applies only when run from #` for every `context: fork` skill (D69 wording, Task 8 `component_detail_lines`). Child selection: frontmatter `agent` as a library id, else `<seg>:<agent>`, else the generic child. The generic child has id `fork`, the parent's persona (`parent_profile.load_agent_config().system_prompt`), and is a plugin profile owned by the skill's plugin with `plugin_tools=None` (inherit, trust-gated like D7); `allowed_children` is extended by `fork` for this run only (`denylist` containing `fork` still blocks it; `max_depth`, spawn caps and both ceilings apply). `model`/`effort`/`disallowed-tools` override a named `AgentProfile` child through `dataclasses.replace`; a non-`AgentProfile` child (SDK `SpecProfile`) gets no override. `background` default `true`: detached run on an interactive session (TUI), its completion arrives through the existing `SubagentDone` notice; on the REPL (no `interactive` key) and with `background: false` it blocks, and the result becomes the next turn's prompt `Result of #<name>:\n<rendered result>`.
 27. **Front-end hand-off.** A macro with no shell commands and no fork keeps today's `pending_human` path. Otherwise the handler sets `pending_macro: PendingMacro` (new attribute on `TurnRunner` and `ChatSession`), and `ziro_cli/commands/macro_runner.py::finish_pending_macro` runs blocks and fork: the TUI from an exclusive worker (`approve=self._approve`, `submit=self._submit`), the REPL inline (`approve` runs `render_interactive` in `asyncio.to_thread`).
 28. **`argument-hint`** is a new `Command.argument_hint: str = ""` field; the `#` palette row label is `<short> <hint>`.
+29. **Shell in plugin agents (D70).** A mapped `Bash`/`PowerShell` (`shell:run_shell`) reaches a plugin child only through `resolve_child_allowed`, the spawn ceiling (`ceiling_withheld`) and the child's own permission policy, exactly like a native subagent; nothing here adds a plugin-specific allow. Where a native child would be denied shell, a plugin child is too. This is a known limitation versus Claude Code, stated in `/plugins info` (Task 8 `component_detail_lines`, wording `agent <id>: shell follows Ziro's subagent rules (parent rights, spawn ceiling, the child's own permission policy) and can be denied where Claude Code allows it`, printed for every plugin agent whose mapped tools include `shell:run_shell` or that inherits) and in AGENTS.md (Task 14).
+30. **Tool map `LSP` (D57, D76).** `CC_TOOL_MAP["LSP"] == ("lsp:*",)` (decision 1); PR 8 registers the namespace.
 
 ## Review Focus
 
 1. A plugin agent with `tools:` absent under a HITL-gated parent must not get `shell:*` or `fs_write:*`, and under any parent must not get a tool outside the parent's rights. Tests: Task 6 `test_inherit_under_hitl_parent_loses_shell_and_write`, `test_inherit_never_exceeds_parent_rights`.
-2. An untrusted plugin agent spawns toolless whatever `tools:` says, and so does a trusted one in a queue job. Tests: Task 5 `test_untrusted_plugin_agent_requests_nothing`, Task 6 `test_headless_plugin_agent_gets_nothing`.
+2. An untrusted plugin agent spawns toolless whatever `tools:` says, and so does a trusted one in a queue job or any run whose config lacks `plugins_headless: False`. Tests: Task 5 `test_untrusted_plugin_agent_requests_nothing`, Task 6 `test_headless_plugin_agent_gets_nothing`, `test_missing_headless_key_means_headless`.
 3. Granting trust after a toolless spawn must not reuse the cached toolless child graph. Test: Task 6 `test_trust_change_rebuilds_child_graph`.
 4. A shell block never runs without the plugin being trusted, never bypasses a `deny`, never skips the modal on `ask`, and its output can never become an `@` reference. Tests: Task 8 `test_untrusted_blocks_are_stripped`, Task 10 `test_deny_aborts_without_running`, `test_ask_shows_chip_and_deny_aborts`, Task 8 `test_fill_escapes_at`.
 5. `disable-model-invocation` skills never reach the model (search, catalog, `load_skill_ref`) yet still run from `#`. Tests: Task 7, Task 8.
@@ -419,7 +423,7 @@ def test_idempotent(tmp_path):
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_plugin_frontmatter_import.py -q -p no:cacheprovider`. Expected: FAIL, `KeyError: 'frontmatter'`.
 - [ ] **Step 3: Implement** `apply_frontmatter`. Shell-block detection uses `"!`" in body or "```!" in body` on `payload["body"]` (skills). Frontmatter source order: existing `payload["frontmatter"]` dict; else `parse_agent_md(plugin_dir / comp.path)[0]` when `comp.path` ends in `.md` and the file exists; else `{k: v for k, v in {"description": payload.get("description"), "argument-hint": payload.get("argument_hint"), "model": payload.get("model"), "allowed-tools": payload.get("allowed_tools")}.items() if v}`. Agents read `payload["frontmatter"]` (set by the importer today). Wrap each component in `try/except Exception` with `logger.warning`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_frontmatter_import.py tests/test_plugins_import.py tests/test_plugin_trust_consent.py tests/test_plugin_installer.py -q -p no:cacheprovider`. Expected: PASS. If an existing installer test asserted `"install"` for an agent-only plugin via `auto_deny_dangerous`, the new grant makes it `safe_only`; update only that expected value and name the test in the run log (decision 9).
+- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_frontmatter_import.py tests/test_plugins_import.py tests/test_plugin_trust_consent.py tests/test_plugin_installer.py -q -p no:cacheprovider`. Expected: PASS (no installer test fixture has agents, verified 2026-10-18, so decision 9's new grant changes no existing expectation).
 - [ ] **Step 5: Commit** `feat(plugins): store skill and command frontmatter, consent grants and import notes` (trailer).
 
 ### Task 5: Plugin agent profiles (A1 parse, A2, A3, A4)
@@ -546,7 +550,7 @@ def test_plugin_root_expanded_in_persona(tmp_path, monkeypatch):
 
     d = _load(tmp_path, monkeypatch, {"code-reviewer": REVIEWER})
     prompt = get_subagent_profile("fd:code-reviewer").load_agent_config().system_prompt
-    assert "${CLAUDE_PLUGIN_ROOT}" not in prompt and d.resolve().as_posix() in prompt
+    assert "${CLAUDE_PLUGIN_ROOT}" not in prompt and d.as_posix() in prompt  # PR 1 expands to the locator path as given
 
 
 def test_native_agent_md_unchanged():
@@ -559,22 +563,22 @@ def test_native_agent_md_unchanged():
 ```
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_plugin_agent_profile.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'AgentProfile' object has no attribute 'plugin_tools'`. (`test_plugin_root_expanded_in_persona` covers A4 on PR 1's expansion and may already pass; `test_native_agent_md_unchanged` already passes except for the new attributes.)
-- [ ] **Step 3: Implement** the interfaces above. `test_plugin_root_expanded_in_persona` relies on PR 1's plugin-body expansion; if PR 1 expanded only `definition` bodies and plugin profiles are built with `agent_md_path`, make `plugin_agent_profile` build `definition=AgentDefinition(fm_dict, expand_plugin_vars(body, plugin_root=base, plugin_id=owner, project_dir=None), str(agent_md_path))` from `parse_agent_md(agent_md_path)` whenever `base` is set, keeping `agent_md_path` on the profile.
+- [ ] **Step 3: Implement** the interfaces above. `test_plugin_root_expanded_in_persona` relies on PR 1 Decision 13: `SubagentLibrary.profile` builds the expanded `AgentDefinition` for a plugin-origin entry and passes it as `definition=`; `plugin_agent_profile` keeps that `definition` (and `agent_md_path`) on the profile unchanged, so `load_agent_config()` returns the expanded body.
 - [ ] **Step 4: Run** `uv run pytest tests/test_plugin_agent_profile.py tests/test_plugin_agents.py tests/test_subagent_md.py tests/test_subagent_library.py tests/test_subagent_sources.py tests/test_plugin_subagent_gate.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
 - [ ] **Step 5: Commit** `feat(subagents): plugin agent tools, model, effort and frontmatter fields (trust-gated)` (trailer).
 
 ### Task 6: Spawn path: inherit, exclude, headless, cache key, preload, forced background
 
 **Files:**
-- Modify: `packages/ziro-core/src/ziro/subagents/orchestrator.py` (`SpawnContext.plugins_headless`, `resolve_child_allowed`, `get_child_graph`, `run_subagent`, new `_preloaded_task`), `packages/ziro-core/src/ziro/subagents/tool.py` (`spawn_subagent` forced background, `_enumerate_children` inherit label), `packages/ziro-core/src/ziro/runtime/runner.py` (`TurnRunner._wire_graph`: `plugins_headless=self._plugins_headless()`; store `self.spawn_ctx = spawn_ctx`; `__init__` adds `self.spawn_ctx: "SpawnContext | None" = None` next to `self._registry`), `packages/ziro-core/src/ziro/queue/worker.py` (the `SpawnContext(` literal gets `plugins_headless=True`), `packages/ziro-cli/src/ziro_cli/commands/session.py` (`ChatSession` field `spawn_ctx: "SpawnContext | None" = None`; `_bind_graph` assigns it)
-- Test: `tests/test_plugin_agent_spawn.py`
+- Modify: `packages/ziro-core/src/ziro/subagents/orchestrator.py` (`resolve_child_allowed`, `get_child_graph`, `run_subagent` incl. its `child_config` literal, new `_preloaded_task`), `packages/ziro-core/src/ziro/subagents/tool.py` (`spawn_subagent` forced background, `_enumerate_children` inherit label), `packages/ziro-core/src/ziro/runtime/runner.py` (`TurnRunner._build_config`: `"plugins_headless": self._plugins_headless()` after `plugin_gate` in the `configurable` literal; `_wire_graph` stores `self.spawn_ctx = spawn_ctx`; `__init__` adds `self.spawn_ctx: "SpawnContext | None" = None` next to `self._registry`), `packages/ziro-cli/src/ziro_cli/commands/session.py` (`ChatSession._make_config`: `"plugins_headless": False` in `configurable`, comment: the REPL is an interactive session; `ChatSession` field `spawn_ctx: "SpawnContext | None" = None`; `_bind_graph` assigns it). `queue/worker.py` is not changed (its config has no key, so it is headless).
+- Test: `tests/test_plugin_agent_spawn.py`, `tests/test_plugins_headless_key.py`
 
 **Interfaces:**
 - Produces:
-  - `SpawnContext.plugins_headless: bool = False`.
+  - Run-config key `configurable["plugins_headless"]: bool` (decision 8, D66): set by `TurnRunner._build_config` and `ChatSession._make_config`, copied by `run_subagent` into `child_config["configurable"]` as `cfg.get("plugins_headless", True)`; missing means headless. `SpawnContext` gains no field.
   - `resolve_child_allowed(registry, child_policy, parent_rights, *, inherit: bool = False, exclude: Iterable[str] = ()) -> set[str]` (decision 5, 6).
-  - `get_child_graph(agent_id, parent_rights, *, store, checkpointer, registry, provider, model, reasoning_effort=None, subagents=None, headless: bool = False)`: profile and `allowed` first (`allowed = set()` when `headless and getattr(profile, "plugin_owner", None) is not None`, else `resolve_child_allowed(..., inherit=getattr(profile, "inherit_tools", False), exclude=getattr(profile, "disallowed_tools", ()))`), `fp = _fingerprint(parent_rights) + _fingerprint(allowed)`, cache lookup, build with `registry.view(allowed)` on a miss (decision 7).
-  - `run_subagent`: passes `headless=spawn_ctx.plugins_headless` to `get_child_graph`; the `reported` computation passes the same `inherit`/`exclude`; computes `skill_lib = _child_skill_library(cfg, spawn_ctx, child_profile)` once (used for `"skill_library"` in `child_config` too) and sends `HumanMessage(content=_preloaded_task(task, child_profile, skill_lib))`.
+  - `get_child_graph(agent_id, parent_rights, *, store, checkpointer, registry, provider, model, reasoning_effort=None, subagents=None, headless: bool = True)`: profile and `allowed` first (`allowed = set()` when `headless and getattr(profile, "plugin_owner", None) is not None`, else `resolve_child_allowed(..., inherit=getattr(profile, "inherit_tools", False), exclude=getattr(profile, "disallowed_tools", ()))`), `fp = _fingerprint(parent_rights) + _fingerprint(allowed)`, cache lookup, build with `registry.view(allowed)` on a miss (decision 7). The default `True` is fail-closed for any caller that does not pass it.
+  - `run_subagent`: passes `headless=(cfg.get("plugins_headless", True) is not False)` to `get_child_graph` (`cfg` = the parent's `config["configurable"]`); the `reported` computation passes the same `inherit`/`exclude`; computes `skill_lib = _child_skill_library(cfg, spawn_ctx, child_profile)` once (used for `"skill_library"` in `child_config` too) and sends `HumanMessage(content=_preloaded_task(task, child_profile, skill_lib))`.
   - `_preloaded_task(task: str, child_profile: ProfileLike, library: SkillLibrary) -> str` (decision 13; strips frontmatter with `parse_agent_md_text`).
   - `spawn_subagent`: `forced = bool(getattr(_child_profile(agent_id, spawn_ctx.subagents), "force_background", False))` inside `try/except Exception` (False on error), then `detach = interactive and resolve_background(policy.background, background or forced)`.
   - `_enumerate_children`: a profile with `inherit_tools` renders `"<id>: <desc> [tools: inherited from parent]"`.
@@ -596,7 +600,10 @@ from ziro.subagents.orchestrator import SpawnContext, resolve_child_allowed, run
 from ziro.tools.registry import ToolRegistry
 
 HITL = PermissionPolicy(allow=["shell:run_shell"], ask=["shell:*", "fs_write:*"])
-CFG = {"configurable": {"thread_id": "p1", "user_id": "u1", "agent_id": "default", "subagent_depth": 0}}
+CFG = {"configurable": {"thread_id": "p1", "user_id": "u1", "agent_id": "default", "subagent_depth": 0,
+                        "plugins_headless": False}}
+HEADLESS_CFG = {"configurable": {**CFG["configurable"], "plugins_headless": True}}
+NO_KEY_CFG = {"configurable": {k: v for k, v in CFG["configurable"].items() if k != "plugins_headless"}}
 
 
 def _reg():
@@ -702,7 +709,7 @@ def _capture(monkeypatch):
     return seen
 
 
-def _ctx(ceiling_policy=HITL, headless=False):
+def _ctx(ceiling_policy=HITL):
     from ziro.sources.subagents import default_subagent_library
 
     return SpawnContext(
@@ -711,7 +718,6 @@ def _ctx(ceiling_policy=HITL, headless=False):
         subagents=default_subagent_library(),
         ceiling=SpawnCeiling(policy=ceiling_policy, modes_config=None,
                              mutating_globs=("fs_write:*", "shell:*"), agent_id="default"),
-        plugins_headless=headless,
     )
 
 
@@ -732,7 +738,13 @@ async def test_mapped_tools_only(plugin_env, monkeypatch):
 
 async def test_headless_plugin_agent_gets_nothing(plugin_env, monkeypatch):
     seen = _capture(monkeypatch)
-    await run_subagent("fd:reader", "go", state={}, config=CFG, spawn_ctx=_ctx(headless=True), policy=SpawnPolicy())
+    await run_subagent("fd:reader", "go", state={}, config=HEADLESS_CFG, spawn_ctx=_ctx(), policy=SpawnPolicy())
+    assert seen["allowed"][-1] == set()
+
+
+async def test_missing_headless_key_means_headless(plugin_env, monkeypatch):
+    seen = _capture(monkeypatch)
+    await run_subagent("fd:reader", "go", state={}, config=NO_KEY_CFG, spawn_ctx=_ctx(), policy=SpawnPolicy())
     assert seen["allowed"][-1] == set()
 
 
@@ -767,10 +779,65 @@ def test_menu_marks_inherited_tools(plugin_env):
 
 Add one test to `tests/test_background_subagents.py` beside its existing `spawn_subagent` background tests, reusing that file's helpers: a child profile with `force_background=True` under `SpawnPolicy(background="auto")` and an interactive config returns the "Started subagent ... in the background" message with `background=False`; under `SpawnPolicy(background="never")` it blocks.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_agent_spawn.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: resolve_child_allowed() got an unexpected keyword argument 'inherit'` and `SpawnContext.__init__() got an unexpected keyword argument 'plugins_headless'`.
+```python
+# tests/test_plugins_headless_key.py
+"""D66: one run-config key carries 'no human can answer'; missing means headless."""
+import types
+
+
+def _stub_runner(**attrs):
+    from ziro.runtime.runner import TurnRunner
+
+    r = object.__new__(TurnRunner)
+    base = dict(thread_id="t", user_id="u", flavour=None, active_provider="openrouter",
+                plugin_gate=None, _extra_callbacks=[], _mode_override=None,
+                profile=types.SimpleNamespace(agent_id="coder"))
+    for k, v in {**base, **attrs}.items():
+        setattr(r, k, v)
+    return r
+
+
+def test_runner_config_carries_plugins_headless(monkeypatch):
+    import ziro.runtime.runner as R
+
+    monkeypatch.setattr(R, "get_langfuse_handler", lambda: None)
+    assert _stub_runner(interactive=True, tui_parity=False)._build_config()["configurable"]["plugins_headless"] is False
+    assert _stub_runner(interactive=False, tui_parity=True)._build_config()["configurable"]["plugins_headless"] is False
+    assert _stub_runner(interactive=False, tui_parity=False)._build_config()["configurable"]["plugins_headless"] is True
+
+
+def test_repl_config_is_not_headless():
+    from ziro_cli.commands.session import ChatSession
+
+    s = object.__new__(ChatSession)
+    for k, v in dict(thread_id="t", user_id="u", profile=types.SimpleNamespace(agent_id="coder"),
+                     flavour=None, active_provider="openrouter", plugin_gate=None,
+                     langfuse_handler=None).items():
+        setattr(s, k, v)
+    assert s._make_config()["configurable"]["plugins_headless"] is False
+```
+
+Append to `tests/test_subagents.py`, beside `test_run_subagent_inherits_parent_workspace` (it uses that file's `_FakeChildGraph`, `_config`, `_spawn_ctx`, `_policy` helpers and its autouse `_stub_subagent_profile` fixture):
+
+```python
+async def test_run_subagent_copies_plugins_headless(monkeypatch):
+    from ziro.subagents import orchestrator
+
+    for parent, expected in ((False, False), (None, True)):
+        fake = _FakeChildGraph()
+        monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake)
+        config = _config(thread_id="parent")
+        if parent is not None:
+            config["configurable"]["plugins_headless"] = parent
+        await orchestrator.run_subagent("researcher", "task", state={"subagent_runs": []}, config=config,
+                                        spawn_ctx=_spawn_ctx(), policy=_policy())
+        assert fake.calls[0][1]["configurable"]["plugins_headless"] is expected
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_agent_spawn.py tests/test_plugins_headless_key.py tests/test_subagents.py::test_run_subagent_copies_plugins_headless -q -p no:cacheprovider`. Expected: FAIL, `TypeError: resolve_child_allowed() got an unexpected keyword argument 'inherit'` and `KeyError: 'plugins_headless'` from the three config-key tests.
 - [ ] **Step 3: Implement** the interfaces above. `get_child_graph` keeps its second positional parameter `parent_rights` (tests elsewhere monkeypatch it as `fake(agent_id, parent_rights, **kw)`).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_agent_spawn.py tests/test_subagents.py tests/test_spawn_ceiling.py tests/test_background_subagents.py tests/test_subagent_failover.py tests/test_subagent_model_policy.py tests/test_queue.py tests/test_tui_background_subagents.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(subagents): inherited and excluded plugin agent rights, headless and trust-aware child cache` (trailer).
+- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_agent_spawn.py tests/test_plugins_headless_key.py tests/test_runner.py tests/test_subagents.py tests/test_spawn_ceiling.py tests/test_background_subagents.py tests/test_subagent_failover.py tests/test_subagent_model_policy.py tests/test_queue.py tests/test_tui_background_subagents.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [ ] **Step 5: Commit** `feat(subagents): inherited and excluded plugin agent rights, plugins_headless run-config key, trust-aware child cache` (trailer).
 
 ### Task 7: Skill library honors `disable-model-invocation`, `when_to_use`, `${CLAUDE_SKILL_DIR}`
 
@@ -779,7 +846,7 @@ Add one test to `tests/test_background_subagents.py` beside its existing `spawn_
 - Test: `tests/test_skill_frontmatter_library.py`
 
 **Interfaces:**
-- Produces: `_read_source` parses `parse_skill_frontmatter(frontmatter)`; a `disable_model_invocation` skill is skipped before the `seen` counter; `description = sfm.catalog_description()`. `ZiroDefaults.read(path)`: when `path` starts with `skills/` and `self.skill_origin(<skill id>)[0] == "plugin"`, the text (after PR 1's expansion) gets `.replace("${CLAUDE_SKILL_DIR}", (root / skill_id).resolve().as_posix())`.
+- Produces: `_read_source` parses `parse_skill_frontmatter(frontmatter)`; a `disable_model_invocation` skill is skipped before the `seen` counter; `description = sfm.catalog_description()`. `ZiroDefaults.read(path)`: when `path` starts with `skills/` and `self.skill_origin(<skill id>)[0] == "plugin"`, the text (after PR 1's expansion) gets `.replace("${CLAUDE_SKILL_DIR}", self._skill_dir(skill_id).resolve().as_posix())` (PR 1's `_skill_dir`, so single-skill dirs and a root `SKILL.md` resolve to their own dir).
 - Consumes: Task 3.
 
 - [ ] **Step 1: Write the failing tests**
@@ -838,7 +905,7 @@ def test_plugin_skill_dir_expanded_on_read(tmp_path, monkeypatch):
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_skill_frontmatter_library.py -q -p no:cacheprovider`. Expected: FAIL (`hidden` in catalog; description `Does A.`; literal `${CLAUDE_SKILL_DIR}`).
 - [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_skill_frontmatter_library.py tests/test_skills_loader.py tests/test_skills_snapshot.py tests/test_plugin_skill_scope.py tests/test_sources_defaults.py tests/test_subagent_sources.py -q -p no:cacheprovider` (omit any file name that does not exist: `ls tests/test_sources_*`). Expected: PASS.
+- [ ] **Step 4: Run** `uv run pytest tests/test_skill_frontmatter_library.py tests/test_skills_loader.py tests/test_skills_snapshot.py tests/test_plugin_skill_scope.py tests/test_ziro_defaults.py tests/test_subagent_sources.py -q -p no:cacheprovider`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(skills): hide disable-model-invocation skills from the model, when_to_use in the catalog` (trailer).
 
 ### Task 8: `ziro/plugins/invocables.py` (the `#` entries and rendering)
@@ -857,7 +924,7 @@ def test_plugin_skill_dir_expanded_on_read(tmp_path, monkeypatch):
   - `shell_marker(i: int) -> str` (`f"\x01ZIRO_SHELL_{i}\x01"`).
   - `render_invocable(inv: PluginInvocable, args: str, *, thread_id: str, effort: str, project_dir: Path | None, trusted: bool, inline: Callable[[str], str] | None = None) -> RenderedInvocable` (decisions 22, 23, 24).
   - `fill_shell_outputs(rendered: RenderedInvocable, outputs: Sequence[str]) -> str` (output `rstrip("\n")`, `@` -> `\@`, replaces markers in order).
-  - `component_detail_lines(plugin: Plugin) -> list[str]` for `/plugins info` (used in Task 13): for each skill/command with `allowed-tools`, `#<name>: allowed-tools <raw> -> <mapped> (recorded for consent, never auto-approved)`; for each inline skill/command setting any of `model`, `effort`, `disallowed-tools`, `#<name>: runs inline: model, effort and disallowed-tools are ignored`; for each `context: fork` entry `#<name>: runs as a subagent (<agent or "generic child">, background <true|false>)`; for each agent `agent <id>: tools <mapped or "inherited from parent">, needs trust`.
+  - `component_detail_lines(plugin: Plugin) -> list[str]` for `/plugins info` (used in Task 13): for each skill/command with `allowed-tools`, `#<name>: allowed-tools <raw> -> <mapped> (recorded for consent, never auto-approved)`; for each inline skill/command setting any of `model`, `effort`, `disallowed-tools`, `#<name>: runs inline: model, effort and disallowed-tools are ignored`; for each `context: fork` entry `#<name>: runs as a subagent (<agent or "generic child">, background <true|false>)`, and for each `context: fork` skill also `#<name>: context: fork applies only when run from #` (D69); for each agent `agent <id>: tools <mapped or "inherited from parent">, needs trust`, and for each agent whose mapped tools include `shell:run_shell` or that inherits, also the decision 29 line (D70).
 - Consumes: Tasks 1, 3, 4; PR 1 `expand_plugin_vars`; `discovery._strip_shell_blocks`, `_surface_plugins`, `_plugin_dir`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -918,7 +985,7 @@ def test_render_variables_and_arguments(tmp_path):
                          "a b", thread_id="t9", effort="high", project_dir=None, trusted=False)
     assert r.commands == ()
     assert r.text == (f"in {(tmp_path / 'skills' / 'x').as_posix()} s=t9 e=high "
-                      f"root={tmp_path.resolve().as_posix()} a")
+                      f"root={tmp_path.as_posix()} a")  # PR 1 renders plugin_root.as_posix() as given
 
 
 def test_untrusted_blocks_are_stripped(tmp_path):
@@ -953,19 +1020,19 @@ def test_escaped_dollar_survives(tmp_path):
 The PowerShell expectation is `shlex.quote("Get-Item 'it''s'")`; compute it in the test as `"pwsh -NoProfile -NonInteractive -Command " + shlex.quote("Get-Item 'it''s'")` instead of the literal if the literal is hard to read.
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_plugin_invocables.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.invocables'`.
-- [ ] **Step 3: Implement.** Block regex `re.compile(r"```!(.*?)```|!`([^`]*)`", re.DOTALL)`; a fenced command is `group(1).strip("\n")`. Escape sentinel `"\x00"` for `\$`, restored to `$` in text and commands at the end. Inline (`inline`) runs on each non-block segment after `_substitute`. Expected text in `test_render_variables_and_arguments` relies on PR 1 rendering `${CLAUDE_PLUGIN_ROOT}` as the resolved posix path; if PR 1 renders the unresolved path, change only the expectation to `tmp_path.as_posix()` and note it in the run log.
+- [ ] **Step 3: Implement.** Block regex `re.compile(r"```!(.*?)```|!`([^`]*)`", re.DOTALL)`; a fenced command is `group(1).strip("\n")`. Escape sentinel `"\x00"` for `\$`, restored to `$` in text and commands at the end. Inline (`inline`) runs on each non-block segment after `_substitute`. `${CLAUDE_PLUGIN_ROOT}` comes from PR 1's `expand_plugin_vars` (PR 1 Decision 16: `plugin_root.as_posix()`, not resolved).
 - [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
 - [ ] **Step 5: Commit** `feat(plugins): # palette entries for plugin skills and commands, CC naming and rendering` (trailer).
 
 ### Task 9: CLI: register invocables under `#`, argument hint, `pending_macro`
 
 **Files:**
-- Modify: `packages/ziro-cli/src/ziro_cli/commands/prompt_macros.py` (`expand_template` delegates; new `make_invocable_command`; `make_prompt_command` becomes a wrapper; `register_plugin_prompt_commands` iterates `plugin_invocables()`), `packages/ziro-cli/src/ziro_cli/commands/registry.py` (`Command.argument_hint: str = ""`), `packages/ziro-cli/src/ziro_cli/tui/widgets.py` (`CommandSuggestions._compute_plugin` row label), `packages/ziro-cli/src/ziro_cli/commands/session.py` (`ChatSession.pending_macro: "PendingMacro | None" = None`), `packages/ziro-core/src/ziro/runtime/runner.py` (`TurnRunner.__init__`: `self.pending_macro: "PendingMacro | None" = None` beside `pending_human`)
-- Test: `tests/test_prompt_macros.py` (rewrite three positional tests, add new ones), `tests/test_plugin_hash_palette.py`
+- Modify: `packages/ziro-cli/src/ziro_cli/commands/prompt_macros.py` (new `make_invocable_command`; `make_prompt_command` becomes a wrapper; `register_plugin_prompt_commands` iterates `plugin_invocables()`; `expand_template` and its native `$1`-first numbering stay unchanged, D71), `packages/ziro-cli/src/ziro_cli/commands/registry.py` (`Command.argument_hint: str = ""`), `packages/ziro-cli/src/ziro_cli/tui/widgets.py` (`CommandSuggestions._compute_plugin` row label), `packages/ziro-cli/src/ziro_cli/commands/session.py` (`ChatSession.pending_macro: "PendingMacro | None" = None`), `packages/ziro-core/src/ziro/runtime/runner.py` (`TurnRunner.__init__`: `self.pending_macro: "PendingMacro | None" = None` beside `pending_human`)
+- Test: `tests/test_prompt_macros.py` (append only; the existing tests, including the three `$1`-first positional ones, stay unchanged), `tests/test_plugin_hash_palette.py`
 
 **Interfaces:**
 - Produces:
-  - `expand_template(template: str, arg: str) -> str` = `_inline_files(substitute_arguments(template, arg, names=()))`.
+  - `expand_template(template: str, arg: str) -> str`: unchanged (native `$1`-first macros, D71); no plugin path calls it after this task.
   - `make_invocable_command(inv: PluginInvocable) -> Command`: `name=inv.name`, `help=(inv.description or "plugin prompt macro").strip().splitlines()[0][:80]`, `usage=f"#{inv.name} {inv.argument_hint}".rstrip()`, `argument_hint=inv.argument_hint`, `category="tools"`, `source="plugin"`. Handler: the existing active-plugin gate; `trusted = has_shell_blocks(inv.body) and trust.plugin_dangerous_allowed(inv.plugin_id, inv.plugin_root)`; `conf = (getattr(session, "config", None) or {}).get("configurable", {})`; `rendered = render_invocable(inv, arg, thread_id=str(getattr(session, "thread_id", "") or ""), effort=str(getattr(session, "reasoning_effort", None) or ""), project_dir=Path(conf["workspace"]) if conf.get("workspace") else None, trusted=trusted, inline=_inline_files)`; when `rendered.commands` or `inv.frontmatter.context == "fork"`: `session.pending_macro = PendingMacro(inv, arg, rendered)`; else `session.pending_human = HumanMessage(content=rendered.text, additional_kwargs={"ziro_plugin_command": inv.name, "ziro_plugin_args": arg})`.
   - `make_prompt_command(name, template, description, plugin_id) -> Command` unchanged signature: builds `PluginInvocable(name=name, kind="command", plugin_id=plugin_id, plugin_root=Path("."), body=template, frontmatter=SkillFrontmatter(description=description), description=description, argument_hint="", skill_dir=None)` and returns `make_invocable_command(...)`.
   - `CommandSuggestions._compute_plugin`: `label = f"{short} {cmd.argument_hint}".rstrip()`; row `(f"{label:<20} {cmd.help}", f"#{cmd.name} ")`.
@@ -973,24 +1040,20 @@ The PowerShell expectation is `shlex.quote("Get-Item 'it''s'")`; compute it in t
 
 - [ ] **Step 1: Write the failing tests**
 
-In `tests/test_prompt_macros.py` rewrite exactly these three (decision 22, 0-based):
+Append to `tests/test_prompt_macros.py` (decision 22: plugin commands are 0-based, native `expand_template` keeps `$1` first and its tests are not touched):
 
 ```python
-def test_expand_positional():
-    assert expand_template("$0 loves $1", "alice bob") == "alice loves bob"
+def test_plugin_macro_is_zero_based_native_template_is_not(monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {"mp/mp"})
+    cmd = make_prompt_command("mp:pair", "$0 loves $1", "pair", "mp/mp")
+    session = SimpleNamespace(pending_human=None, pending_macro=None, thread_id="t1")
+    cmd.handler(session, "alice bob", console=None)  # type: ignore[arg-type]
+    assert session.pending_human.content == "alice loves bob"
+    assert expand_template("$1 loves $2", "alice bob") == "alice loves bob"
 
 
-def test_expand_missing_positional_is_empty():
-    assert expand_template("[$0][$1]", "solo") == "[solo][]"
-
-
-def test_expand_quoted_positional():
-    assert expand_template("$0 / $1", '"two words" tail') == "two words / tail"
-```
-
-and append:
-
-```python
 def test_unconsumed_arguments_appended_to_macro(monkeypatch):
     from ziro.plugins import discovery
 
@@ -1057,7 +1120,7 @@ async def test_plugin_skill_listed_under_hash_with_hint_and_gated(tmp_path: Path
     assert s.pending_human is None and printed
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_prompt_macros.py tests/test_plugin_hash_palette.py -q -p no:cacheprovider`. Expected: FAIL (positional `$0` unknown; no `make_invocable_command`; skill not registered).
+- [ ] **Step 2: Run** `uv run pytest tests/test_prompt_macros.py tests/test_plugin_hash_palette.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError: cannot import name 'make_invocable_command'`; the plugin macro renders `$0` literally; the skill is not registered).
 - [ ] **Step 3: Implement** the interfaces above. Keep `register_plugin_prompt_commands`'s existing clash rule (`registry.get(name) is not None` -> skip) and its blanket `except Exception: return 0` around discovery.
 - [ ] **Step 4: Run** `uv run pytest tests/test_prompt_macros.py tests/test_plugin_hash_palette.py tests/test_plugin_macro_gate.py tests/test_plugins_discovery.py tests/test_plugin_config_seams.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k "plugin or palette or hash or macro"`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(cli): plugin skills and commands under #, argument hints, CC positional arguments` (trailer).
@@ -1411,18 +1474,18 @@ In `tests/test_tui.py` add, beside `test_prompt_macro_command_expands_and_runs_t
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_macro_runner.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k shell_block`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro_cli.commands.macro_runner'`.
 - [ ] **Step 3: Implement** the interfaces above. `finish_pending_macro` looks up `shell_blocks.run_shell_blocks` and `fork.run_skill_fork` through their modules at call time (the tests patch module attributes).
-- [ ] **Step 4: Run** `uv run pytest tests/test_macro_runner.py tests/test_tui.py tests/test_main_repl.py -q -p no:cacheprovider` (omit `tests/test_main_repl.py` if absent: `ls tests | grep -i repl`). Expected: PASS.
+- [ ] **Step 4: Run** `uv run pytest tests/test_macro_runner.py tests/test_tui.py tests/test_repl_banner.py -q -p no:cacheprovider`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(cli): run plugin shell steps and forked skills before the turn in TUI and REPL` (trailer).
 
 ### Task 13: `/plugins info` details, trusting discovered plugins, colour badge
 
 **Files:**
-- Modify: `packages/ziro-cli/src/ziro_cli/commands/builtins.py` (`_plugins_info`: after the consent manifest, `for line in component_detail_lines(plugin): console.print(f"[dim]{escape(line)}[/dim]")` with `from rich.markup import escape`; `/plugins` dispatcher: `trust`/`untrust` with an id and nothing staged go to new `_plugins_trust(session, rest, console, trust_it: bool)`), `packages/ziro-cli/src/ziro_cli/cli/plugin.py` (`_info` prints the same lines; `trust`/`untrust` subparsers and `_trust(args, trust_it)`), `packages/ziro-cli/src/ziro_cli/tui/app.py` (`_handle_subagent_done` prefixes a colour dot; new module-level `_SUBAGENT_RICH_COLOR` and `def subagent_badge(color: str | None) -> str`)
+- Modify: `packages/ziro-cli/src/ziro_cli/commands/builtins.py` (`_plugins_info`: after the consent manifest, `for line in component_detail_lines(plugin): console.print(f"[dim]{escape(line)}[/dim]")` with `from rich.markup import escape`; `/plugins` dispatcher (decision 10, D65): `trust <id>` and `untrust <id>` go to new `_plugins_trust(session, rest, console, trust_it: bool)`; `trust` with no argument or with `safe`/`safe-only`/`safeonly`, `confirm` and `yes` keep calling `_plugins_confirm`), `packages/ziro-cli/src/ziro_cli/cli/plugin.py` (`_info` prints the same lines; `trust`/`untrust` subparsers and `_trust(args, trust_it)`), `packages/ziro-cli/src/ziro_cli/tui/app.py` (`_handle_subagent_done` prefixes a colour dot; new module-level `_SUBAGENT_RICH_COLOR` and `def subagent_badge(color: str | None) -> str`)
 - Test: `tests/test_plugin_info_trust.py`
 
 **Interfaces:**
 - Produces:
-  - `_plugins_trust`: unknown id -> `[yellow]No such plugin: <id>[/yellow]`; no dir -> `[yellow]Plugin <id> has no directory on disk.[/yellow]`; trust: print `render_consent_manifest(build_consent_manifest(plugin))`, `trust.record_plugin_trust(plugin.id, base)`, `[green]trusted[/green] <id>`, plus `[dim]ZIRO_STRICT_SECURITY is set: dangerous parts stay inert.[/dim]` when strict; untrust: `trust.revoke_plugin_trust(plugin.id)`, `[green]untrusted[/green] <id>`. When a staged install exists, `trust` keeps its current meaning (`_plugins_confirm`).
+  - `_plugins_trust`: looks the id up in `discovery.get_registry().plugins()` (every origin: `claude-code`, `marketplace`, `inline`, `skills-dir`); unknown id -> `[yellow]No such plugin: <id>[/yellow]`; no dir -> `[yellow]Plugin <id> has no directory on disk.[/yellow]`; trust: print `render_consent_manifest(build_consent_manifest(plugin))`, `trust.record_plugin_trust(plugin.id, base)` (content-hash keyed), `[green]trusted[/green] <id>`, plus `[dim]ZIRO_STRICT_SECURITY is set: dangerous parts stay inert.[/dim]` when strict; untrust: `trust.revoke_plugin_trust(plugin.id)`, `[green]untrusted[/green] <id>`; both then queue `session.pending_coro = _plugin_hotload_coro(session, console)` when the session has a `pending_coro` attribute (so trusted MCP servers and hooks surface without a restart).
   - `ziro plugin trust <id>` / `ziro plugin untrust <id>`: same, plain `print`, exit 1 for an unknown id.
   - `subagent_badge(color)`: `""` for `None`/unknown, else `f"[{rich}]●[/{rich}] "` with decision 14's Rich names. `_handle_subagent_done` looks the colour up with `getattr(getattr(self.runner.profile, "subagent_library", None), "profile", None)` inside `try/except Exception` and writes `f"[dim]⤷ [/dim]{badge}[dim]{notice}[/dim]"` when a badge exists, else the current line unchanged.
 - Consumes: Task 8 `component_detail_lines`.
@@ -1445,6 +1508,9 @@ def _setup(tmp_path: Path, monkeypatch) -> Path:
     (d / "commands" / "ship.md").write_text("---\nallowed-tools: Bash(git push:*), Read\nmodel: opus\n---\nShip\n", encoding="utf-8")
     (d / "agents").mkdir()
     (d / "agents" / "rev.md").write_text("---\nname: rev\ntools: Read\n---\nR\n", encoding="utf-8")
+    (d / "agents" / "ops.md").write_text("---\nname: ops\ntools: Read, Bash\n---\nO\n", encoding="utf-8")
+    (d / "skills" / "deep").mkdir(parents=True)
+    (d / "skills" / "deep" / "SKILL.md").write_text("---\nname: deep\ncontext: fork\n---\nD\n", encoding="utf-8")
     monkeypatch.setattr(discovery, "_REGISTRY", None)
     discovery.reload_registry(native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "no-cc", enabled_state={})
     return d
@@ -1465,6 +1531,25 @@ def test_info_lists_allowed_tools_and_inline_note(tmp_path, monkeypatch):
     assert "allowed-tools Bash(git push:*), Read -> shell:run_shell, fs:read_file" in text
     assert "never auto-approved" in text and "runs inline: model, effort and disallowed-tools are ignored" in text
     assert "permission_widen" in text and "agent mp:rev: tools fs:read_file" in text
+    assert "#mp:deep: context: fork applies only when run from #" in text  # D69
+    assert "agent mp:ops: shell follows Ziro's subagent rules" in text  # D70
+    assert "agent mp:rev: shell follows" not in text
+
+
+def test_trust_covers_skills_dir_origin(tmp_path, monkeypatch):
+    from ziro.core import trust
+    from ziro.plugins import discovery
+    from ziro_cli.commands.builtins import _plugins_trust
+
+    sd = tmp_path / "skills"
+    d = sd / "tool"
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text('{"name": "tool"}', encoding="utf-8")
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    discovery.reload_registry(native_roots=[], claude_code_dir=tmp_path / "no-cc", enabled_state={}, skills_dirs=[sd])
+    out, console = _console()
+    _plugins_trust(SimpleNamespace(pending_plugin_install=None), "skills-dir/tool", console, True)  # type: ignore[arg-type]
+    assert trust.is_plugin_trusted("skills-dir/tool", d) and any("trusted" in line for line in out)
 
 
 def test_trust_and_untrust_discovered_plugin(tmp_path, monkeypatch):
@@ -1511,11 +1596,12 @@ def test_subagent_badge():
 - [ ] **Step 2: Types.** `uv run mypy .` -> `Success: no issues found`; `git diff <PR 2 start commit> -- packages | grep -nE "^\+.*\bAny\b"` prints nothing.
 - [ ] **Step 3: Schemas.** `uv run ziro schema --check` exits 0 (no config model changed in this PR; do not run `--write`). `uv run pytest tests/test_config_schemas.py -q -p no:cacheprovider` passes.
 - [ ] **Step 4: AGENTS.md.** In "## Plugins - Track J", replace the "Surfacing" bullet's agents/commands wording and add one bullet, keeping the file's terse style and no em-dashes:
-  - Surfacing: skills (root chain; `disable-model-invocation` skills never reach the model, `SkillLibrary._read_source`), agents (spawn-only subagents `<plugin>:<sub>:<name>`; `tools`/`disallowedTools` map through `plugins/tool_map.py::CC_TOOL_MAP`, no `tools` inherits the parent's rights, both only when the plugin is trusted; capped by `resolve_child_allowed` then `ceiling_withheld`; `model`/`effort` map to tiers in `plugins/model_map.py`; queue jobs spawn them toolless via `SpawnContext.plugins_headless`), skills and commands under `#` (`plugins/invocables.py`, CC naming, skill wins a clash, CC substitutions `$ARGUMENTS`/`$N` 0-based/`$name`, `context: fork` via `subagents/fork.py`).
+  - Surfacing: skills (root chain; `disable-model-invocation` skills never reach the model, `SkillLibrary._read_source`), agents (spawn-only subagents `<plugin>:<sub>:<name>`; `tools`/`disallowedTools` map through `plugins/tool_map.py::CC_TOOL_MAP`, no `tools` inherits the parent's rights, both only when the plugin is trusted; capped by `resolve_child_allowed` then `ceiling_withheld`; `model`/`effort` map to tiers in `plugins/model_map.py`; runs whose config has no `plugins_headless: False` (queue jobs) spawn them toolless), skills and commands under `#` (`plugins/invocables.py`, CC naming, skill wins a clash, CC substitutions `$ARGUMENTS`/`$N` 0-based/`$name`, `context: fork` via `subagents/fork.py`).
   - New bullet "Plugin shell steps": trusted `!` blocks run UI-side before the turn through the agent's own `shell:run_shell` and F06 verdict (`plugins/shell_blocks.py`), `ask` shows `ApprovalModal` with the `plugin command` chip, output `@` escaped; untrusted blocks are stripped. `/plugins trust|untrust <id>` and `ziro plugin trust|untrust <id>` trust a discovered (CC-installed) plugin. Frontmatter lives in `plugins/frontmatter.py` (`apply_frontmatter` runs at import; skill `hooks` stored as `payload["hooks"]`, registered by PR 3).
-  Run `uv run pytest tests/test_agents_md*.py -q -p no:cacheprovider` if such a file exists (`ls tests | grep -i agents_md`).
+  Also add, in the same section, the D70 limitation: `Plugin agents get shell only through Ziro's native subagent rules (resolve_child_allowed, the spawn ceiling, the child's own permission policy); where a native child is denied shell, a plugin child is too (a known gap versus Claude Code)`, and the D66 key: `configurable["plugins_headless"]` (missing means headless) is the one source of "no human can answer" for plugin trust.
+  Run `uv run pytest tests/test_agents_md.py tests/test_agents_md_injection.py -q -p no:cacheprovider`.
 - [ ] **Step 5: Acceptance against the server's real install (outside pytest, read-only).**
-  - `uv run python scripts/plugins_cc_scan.py --json > .nightly/pr2-scan-after.json`; `diff .nightly/pr2-scan-before.json .nightly/pr2-scan-after.json` is empty (the scan counts plugin files, which this PR does not touch; record the `agent_tools_fm`, `agent_model_alias`, `cmd_allowed_tools`, `total` counts as the affected population).
+  - `python scripts/plugins_cc_scan.py --json > .nightly/pr2-scan-after.json`; `diff .nightly/pr2-scan-before.json .nightly/pr2-scan-after.json` is empty (the scan counts plugin files, which this PR does not touch; record the `agent_tools_fm`, `agent_model_alias`, `cmd_allowed_tools`, `total` counts as the affected population).
   - `uv run ziro plugin list` and `uv run ziro plugin info <id>` for one plugin with agents (`claude-plugins-official/feature-dev` when installed; else the first id listed whose `info` shows `Agents`): the output shows `agent ...: tools ...` lines and `permission_widen`.
   - Run this read-only script and save its output to `.nightly/pr2-accept.txt`:
 
@@ -1549,5 +1635,5 @@ PY
     Expected: `disable-model-invocation skills leaked to catalog 0`; `agents with mapped tools` at least the scan's `agent_tools_fm` plugin count; no traceback.
   - Optional live-model check (manual, marked optional in the PR body, never part of the gates): in the TUI on the server, `/plugins trust <feature-dev id>`, then ask the agent to spawn `feature-dev:code-explorer` on a small question and confirm in `/tasks` or the transcript that the child used `read_file`/`grep`.
 - [ ] **Step 6: Commit** `docs(agents): plugins section for agent tools, # skills and shell steps` (trailer) with AGENTS.md and this plan file.
-- [ ] **Step 7: Push and open the PR.** `git push -u origin feat/plugins-cc-2-agents-commands`. Write `.nightly/pr2-body.md` with: a summary paragraph; "Decisions implemented" listing D6, D7, D8, D11, D32, D33, D34, D35 (parse and store only; registration in PR 3), D36, D37, D38, D39 (consumed from PR 1), D40, D41, each with one line on where; "Decisions made where the spec was open" (this plan's list, numbered); "Known gaps" (model-loaded `context: fork` skills run inline; plugin agents' own F06 policy is the library default, so a mapped `Bash` still meets `dangerous_default_deny` in the child unless a `permissions.yaml` exists for that id; `dispatch_subagents` ignores agent `background`); "Scan before/after" (the two JSON count blocks, identical, plus `.nightly/pr2-accept.txt` verbatim); "Tests" (the Step 1 counts, new test files); "Manual follow-ups" (the optional live check; PR 3 registers `payload["hooks"]` skill hooks with `once`; PR 3 maps hook matchers with `ziro_to_cc`, which returns `Agent` not `Task`). End the body with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Then `gh pr create --base feat/plugins-cc-1-manifest --head feat/plugins-cc-2-agents-commands --title "feat(plugins): CC parity PR 2, agent tools, # skills and commands, shell steps" --body-file .nightly/pr2-body.md`. If `gh` answers `Could not resolve to a Repository`, rerun the same command prefixed with `GH_TOKEN=$(gh auth token --user hRupanjan)`. Never merge, never force-push, never push to `feat/plugins-cc-parity`.
+- [ ] **Step 7: Push and open the PR.** `git push -u origin feat/plugins-cc-2-agents-commands`. Write `.nightly/pr2-body.md` with: a summary paragraph; "Decisions implemented" listing D6, D7, D8, D11, D32, D33, D34, D35 (parse and store only; registration in PR 3), D36, D37, D38, D39 (consumed from PR 1), D40, D41, D65 (trust command), D66 (`plugins_headless` key), D69 (fork only from `#`), D70 (shell limitation), D71 (0-based only for plugin invocables), D76 (`LSP` to `lsp:*`), each with one line on where; "Decisions made where the spec was open" (this plan's list, numbered); "Known gaps" (model-loaded `context: fork` skills run inline, D69; D70: plugin agents' own F06 policy is the library default, so a mapped `Bash` still meets `dangerous_default_deny` in the child unless a `permissions.yaml` exists for that id; `dispatch_subagents` ignores agent `background`); "Scan before/after" (the two JSON count blocks, identical, plus `.nightly/pr2-accept.txt` verbatim); "Tests" (the Step 1 counts, new test files); "Manual follow-ups" (the optional live check; PR 3 registers `payload["hooks"]` skill hooks with `once`; PR 3 maps hook matchers with `ziro_to_cc`, which returns `Agent` not `Task`). End the body with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Then `gh pr create --base feat/plugins-cc-1-manifest --head feat/plugins-cc-2-agents-commands --title "feat(plugins): CC parity PR 2, agent tools, # skills and commands, shell steps" --body-file .nightly/pr2-body.md`. `gh` auth is the operator's precondition (runbook, D84); never construct a token. Never merge, never force-push, never push to `feat/plugins-cc-parity`.
 - [ ] **Step 8:** Append the PR 2 entry to the run log (tasks, commits, decisions list, deviations, gate results, PR URL) and commit it on this branch with `docs(nightly): plugins-cc PR 2 log` (trailer); `git push`.

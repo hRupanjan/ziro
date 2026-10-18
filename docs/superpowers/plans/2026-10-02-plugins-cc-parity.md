@@ -728,7 +728,7 @@ One reader module (`plugins/cc_settings.py`) used by K7, K8, U1, D2.
   plugin is active for the thread. Dangerous (`shell_exec` grant), trust-gated.
   Watch: the shell tool resolves bash once; PATH must be per-call env.
 - **X2 output styles**: `output-styles/*.md` surface as selectable styles appended to
-  the persona prompt; flavour mapping vs `/output-style` decided at PR 6 start.
+  the persona prompt; flavour mapping vs `/output-style`: closed by spec D54.
 - **X3 LSP servers**: moved to PR 8 (below).
 - **X4 monitors**: background process per monitor, interactive only, trust-gated;
   could reuse durable background shells. Output must go through the UI store, never
@@ -778,7 +778,7 @@ New `ziro/lsp/`: strict `lspServers` / `.lsp.json` parse (PR 1 already reads the
 trust-gated `process_spawn`, lazy start per extension, stdio JSON-RPC on a dedicated
 loop thread, `didOpen`/`didChange` after write/edit tools, `publishDiagnostics`
 appended (capped) to the tool result, restart policy per config, `requestTimeout` (default 60000 ms), `/lsp` command and
-TUI badge. Client library chosen at PR 8 start (`lsprotocol` + small client, or
+TUI badge. Client library closed by spec D57 (`lsprotocol` + small client, or
 `pygls`). Acceptance: pyright-lsp plugin, trusted, reports a type error in a Python
 file the agent just edited, within the same turn.
 

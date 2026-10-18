@@ -1,7 +1,7 @@
 # Claude Code plugin parity
 
 Design. Written 2026-10-02 on `feat/plugins-cc-parity` (the integration branch for
-this work, see section 9). Decisions D1 to D62 agreed (D33 to D62 closed 2026-10-18 for the unattended run, section 13) with the user 2026-10-02;
+this work, see section 9). Decisions D1 to D85 agreed (D33 to D85 closed 2026-10-18 for the unattended run, section 13) with the user 2026-10-02;
 re-verified against the branch after the 2026-10-18 `master` merge (`6e6b520`). Fix-level detail lives in the companion plan
 `docs/superpowers/plans/2026-10-02-plugins-cc-parity.md`; this spec fixes the
 decisions, architecture and contracts that plan relies on.
@@ -324,7 +324,7 @@ has no per-macro permission scope; out of scope here). `model` uses the D8 table
 | `additionalContext`, `systemMessage` | `context` |
 | other exit code | `spec.on_error` (plugins: allow) |
 
-Field list re-checked against `https://code.claude.com/docs/en/hooks` at PR 3 start.
+Field list frozen as read on 2026-10-18 (D42 to D51, D78, D79).
 
 A Stop hook that forces continuation routes back to `agent` before `output_guard`
 and `memory_post`, so background memory extraction (#148) runs only on the real end
@@ -340,7 +340,7 @@ discards the result. Since #147 the seam AGENTS.md uses is the context channel
 `context_text` as its snapshot; firing them in `agent_node` would land the text one
 turn late. A `UserPromptSubmit` block from that provider must still stop the turn
 before the model call (existing interrupt path). Whether the channel's diff-on-version
-rule or a per-turn re-send matches CC best is confirmed at PR 3 start. Cap: per hook (D20), truncation
+rule or a per-turn re-send matches CC best is closed by D47. Cap: per hook (D20), truncation
 marked. PR 3 first measures every trusted local plugin hook's output per event (seen
 in this session: caveman about 2 KB, ponytail about 4 KB, claude-mem about 8 KB,
 remember about 10 KB, which Claude Code itself truncated) and sets the default from
@@ -437,7 +437,7 @@ All trust-gated where they run code; all inert when untrusted or strict.
   first `load_skill_ref` of that plugin skill.
 - **Output styles**: `output-styles/*.md` (frontmatter + body) surface as selectable
   styles; the body is appended to the persona prompt while selected. Mapping onto
-  flavours or a separate `/output-style` command is decided at PR 6 start.
+  flavours or a separate `/output-style` command: closed by D54 (`/output-style`).
 - **`.mcpb`/`.dxt` bundles**: extracted to `<plugin>/.mcpb-cache/` (zip-slip guard,
   size cap), bundle manifest translated to a server config, then handled like any
   plugin MCP server. A URL bundle downloads once; its hash joins the trust hash.
@@ -464,7 +464,7 @@ active plugins.
 - **Threading**: servers live on a dedicated asyncio loop thread (like MCP), never the
   TUI thread.
 - **UI**: `/lsp` lists servers, state, restart count; TUI side pane shows a badge.
-- **Dependencies**: decide at PR 8 start between `lsprotocol` types + a small
+- **Dependencies**: closed by D57 (`lsprotocol` types plus a small Ziro client); options were `lsprotocol` types + a small
   JSON-RPC client, or `pygls`'s client; recorded in the PR 8 plan.
 
 ## 9. Branch and PR workflow (stacked, decided 2026-10-18)
@@ -569,7 +569,7 @@ installs into the plugin cache, the redaction seam (own project), hook `priority
 
 | # | Decision |
 |---|---|
-| D42 | **Event map.** `SessionStart` to `session_start`; `UserPromptSubmit` to `pre_turn`; `PreToolUse` to `pre_tool`; `PostToolUse` to `post_tool` (successful results only); `PostToolUseFailure` to `post_tool` (error results only); `Stop` to `post_turn`; `SubagentStart` to a new `HookEvent.subagent_start`; `SubagentStop` to `subagent_stop`; `PreCompact` to `pre_compact`; `PostCompact` to a new `HookEvent.post_compact`; `Notification` to `notification`; `SessionEnd` to `session_end`; `PermissionRequest` to a new `HookEvent.permission_request`, fired before a HITL approval prompt, whose `decision.behavior` `allow` or `deny` answers the prompt (a Ziro deny policy still wins). Every other CC event is skipped with the import note `hook event <Event> is not supported in Ziro`. |
+| D42 | **Event map.** `SessionStart` to `session_start`; `UserPromptSubmit` to `pre_turn`; `PreToolUse` to `pre_tool`; `PostToolUse` to `post_tool` (successful results only); `PostToolUseFailure` to `post_tool` (error results only); `Stop` to `post_turn`; `SubagentStart` to a new `HookEvent.subagent_start`; `SubagentStop` to `subagent_stop`; `PreCompact` to `pre_compact`; `PostCompact` to a new `HookEvent.post_compact`; `Notification` to `notification`; `SessionEnd` to `session_end`; `PermissionRequest` to a new `HookEvent.permission_request`, fired before a HITL approval prompt, whose `decision.behavior` `allow` or `deny` answers the prompt (a Ziro deny policy still wins). Every other CC event is skipped with the import note `hook event <Event> is not supported in Ziro` (D78 adds 11 more events; D80 lists the 9 that stay unsupported). |
 | D43 | **Matcher semantics (CC, exact):** `*`, empty or absent matches all; a matcher made only of letters, digits, `_`, `-`, space, `,` and `|` is an exact name or a `|`/`,` separated list; anything else is an unanchored regex (`re.search`). Tool events match the CC tool name from `ziro_to_cc`; MCP tools as `mcp__<server>__<tool>`, plugin MCP servers as `mcp__plugin_<plugin>_<server>__<tool>`. SessionStart sources: `startup`, `resume`, `clear`, `compact`. PreCompact and PostCompact: `manual` or `auto`. SubagentStart and SubagentStop: the agent id. Notification: the CC type (`permission_prompt` for a HITL prompt). Events without matcher support ignore the matcher. |
 | D44 | **Exit codes and output (CC table).** Exit 2 blocks on `PreToolUse`, `UserPromptSubmit`, `PreCompact`, and on `Stop`/`SubagentStop` continues the conversation with stderr fed back; on `PostToolUse`/`PostToolUseFailure` stderr is fed to the model without blocking; on `SessionStart`, `SubagentStart`, `SessionEnd`, `PostCompact` stderr is shown to the user only; ignored on `PermissionRequest` and `Notification`. Other non-zero exits are non-blocking errors with a `<hook name> hook error` notice. JSON is parsed only when the whole stdout is one JSON object. Top level: `continue: false` stops the turn with `stopReason`; `systemMessage` is a user-visible notice; `decision: "block"` with `reason`; `suppressOutput` and `terminalSequence` ignored. `hookSpecificOutput`: PreToolUse `permissionDecision` `allow`/`deny`/`ask`/`defer` (`defer` means no verdict, Ziro policy decides) with `permissionDecisionReason`, `updatedInput`, `additionalContext`; PostToolUse `updatedToolOutput` and `additionalContext`; PermissionRequest `decision.behavior` and `decision.updatedInput`; SessionStart, SubagentStart, Stop, SubagentStop `additionalContext`; SessionStart `initialUserMessage`, `watchPaths`, `sessionTitle`, `reloadSkills` ignored. |
 | D45 | **Plain stdout becomes context** only for `SessionStart` and `UserPromptSubmit`. |
@@ -605,6 +605,63 @@ installs into the plugin cache, the redaction seam (own project), hook `priority
 |---|---|
 | D61 | **Root `plugin.json` is not a manifest** (CC reads only `.claude-plugin/plugin.json`). Eight `dotnet-*` plugins ship one; they load by the default layout (their `skills/`), and the importer adds the note `plugin.json at the plugin root is ignored; the manifest belongs in .claude-plugin/plugin.json`. The validator reports the same text as a warning. |
 | D62 | **Marketplace entry as manifest for Claude Code installs, in PR 1** (moves this part of K3 forward). For a CC-installed plugin, discovery reads its entry from `~/.claude/plugins/marketplaces/<marketplace>/.claude-plugin/marketplace.json` (the entry whose `name` is the install key's plugin part) and passes it as `entry=` to `resolve_components`, which applies the full `strict` rules of section 3.4 (no manifest: the entry is the manifest; `strict` true: entry components append, entry hook matchers replace per event; `strict: false` with entry components and a manifest: conflict). `scientific-skills` (no manifest, `strict: false`, entry `skills` list) depends on it. PR 5 reuses the same code for Ziro installs and adds the marketplace-root `skills` rule. A missing or unreadable marketplace file means no entry, never an error. |
+
+### 13.7 Reconciled after the per-PR plans (2026-10-18)
+
+These settle conflicts between the eight plans and between the spec and the code.
+They override sections 1 to 13.6 and the fix list.
+
+| # | Decision |
+|---|---|
+| D63 | **Reserved plugin names** stay a validator error (CC's own validator rule). Ziro still loads such plugins, as CC does. PR 7's acceptance over the real install lists them by name as the only allowed error class on a plugin CC loads. |
+| D64 | **Ids for session and skills-dir plugins.** Registry ids keep Ziro's `<prefix>/<name>` form: `inline/<name>` for `--plugin-dir`, `skills-dir/<name>` for skills-dir plugins; the scope stays `user` (no `session` scope). `<name>@inline` and `<name>@skills-dir` are only the keys used in settings files and log lines. |
+| D65 | **Trust command.** PR 2 owns `/plugins trust <id>`, `/plugins untrust <id>`, `ziro plugin trust <id>` and `ziro plugin untrust <id>` for any discovered plugin (Claude Code installed, Ziro installed, `inline`, `skills-dir`): it shows the consent manifest and records `trust.record_plugin_trust` keyed by content hash. PR 7 adds no trust command of its own and uses PR 2's. `/plugins confirm` keeps its staged-install meaning. |
+| D66 | **"Headless" means no human can answer.** It follows the code: `TurnRunner._plugins_headless()` (queue jobs and other unattended runs). `-p` is treated like the TUI for plugin trust (existing TUI parity). One run-config key `plugins_headless: bool` carries it; `TurnRunner`, `ChatSession` and the subagent orchestrator set it explicitly, a missing key means headless (inert). `run_subagent` derives a child's headless value from the parent's config key and copies the key into the child config; `SpawnContext` carries no headless field (it is built once, before per-turn config exists). Monitors use their own `monitors` key, set only by the TUI launcher and `ChatSession` (never `-p`, queue or SDK). Every earlier "inert when headless" in the spec uses this meaning. |
+| D67 | **`pluginConfigs`** is read from the user CC settings file only (`~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json`), never project or local files, so a cloned repo cannot inject values (CC behavior). Corrects D58 for this key only. The CC user dir honors `CLAUDE_CONFIG_DIR` everywhere, including `discover_plugins`. |
+| D68 | **`strict: false` conflicts** only when the manifest's component values differ from the entry's; an equal copy (CC writes the entry into the cached `plugin.json`) loads normally. |
+| D69 | **Fork scope.** `context: fork` forks only when the skill runs from `#`. When the model loads a fork skill (`load_skill_ref`, `load_skill`), it runs inline and `/plugins info` notes `context: fork applies only when run from #`. Amends D34. |
+| D70 | **Shell in plugin agents** follows the native subagent rules unchanged: a mapped `Bash` reaches the child only through `resolve_child_allowed`, the spawn ceiling, and the child's own permission policy. Where a native child would be denied shell, a plugin child is too. Recorded as a known limitation versus CC in `/plugins info` and AGENTS.md. |
+| D71 | **Argument numbering.** CC's 0-based `$0`/`$ARGUMENTS[0]` applies to plugin skills and commands only. The existing `$1`-first `prompt_macros.expand_template` (only plugin commands used it) is kept unchanged with its tests as legacy; plugin invocables use the new 0-based substitution. |
+| D72 | **LSP placement.** The LSP manager runs on its own `ziro-lsp` loop thread (MCP does not; the spec's "like MCP" was wrong). The diagnostics step is a direct awaited call in `make_dynamic_tool_node` right after the `post_tool` hook, not a hook. Success of a write or edit is read from the tool result text prefix. `requestTimeout` is a CC key and PR 1's strict LSP key set includes it. |
+| D73 | **LSP user config.** PR 8 expands LSP `command`, `args`, `env`, `workspaceFolder` with PR 4's `get_values(plugin_id, include_sensitive=True)` and `expand_plugin_vars(..., allow_sensitive=True)`, and skips a server PR 4's `component_blocked` reports. |
+| D74 | **Themes** appear in the `/settings` theme picker (`/theme` is retired). A `base: "light"` theme starts from a new built-in light palette. |
+| D75 | **Hook sources that Ziro cannot produce.** SessionStart `source` is `startup`, `resume` or `compact` (there is no `/clear`); PreCompact and PostCompact `trigger` is always `auto` (no manual compaction). |
+| D76 | **Names.** The existing `ziro/hooks/registry.py::Hook` is renamed `BuiltHook` so `Hook` in `hooks/models.py` is the code hook. `marketplace_allowed` is implemented in PR 4; PR 5 wires it in. PR 2's tool map maps `LSP` to `lsp:*`. |
+| D77 | **Section 14 is extended** by the public names each plan's "Interfaces" blocks introduce. A plan that consumes a name introduced by an earlier plan uses that plan's exact spelling; the earlier plan is authoritative. |
+
+### 13.7b Reconciled after review (2026-10-18)
+
+| # | Decision |
+|---|---|
+| D81 | **Bundles of Claude Code installs** extract under `<USER_ROOT>/plugins/data/<sanitised-id>/mcpb-cache/`, never inside `~/.claude/plugins/...` (D5 isolation; Ziro never writes Claude Code's files). Ziro-installed plugins keep `<plugin>/.mcpb-cache/`. |
+| D82 | **LSP `diagnostics`** is a CC LSP key (default `true`) and is in PR 1's strict LSP key set; `false` turns off the diagnostics append for that server only. |
+| D83 | **LSP user config values** use PR 4's `code_values` (declared but unset optional keys become `""`, as for MCP), not `get_values`; amends D73. |
+| D84 | **`gh` auth:** plans never construct a token (`GH_TOKEN=$(gh auth token ...)` is not used); the operator provides auth before the run (runbook Preconditions). |
+| D85 | **`CLAUDE_CONFIG_DIR`** is honored by every Ziro path that reads Claude Code's directory, including `scripts/plugins_cc_scan.py` and the runbook preconditions. |
+
+### 13.8 Hook scope extended (2026-10-18, user decision)
+
+| # | Decision |
+|---|---|
+| D78 | **24 of CC's 33 hook events.** D42's 13 plus these 11, each on an existing Ziro seam (PR 3). CC stdin, matcher and output semantics as listed; unlisted CC fields are omitted. |
+| D79 | **Handler types per event (CC matrix).** `command`, `http`, `mcp_tool`, `prompt` on: `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PostToolBatch`, `PermissionDenied`, `Stop`, `SubagentStop`, `TaskCreated`, `TaskCompleted`, `UserPromptSubmit`, `UserPromptExpansion`, `PermissionRequest`. `command`, `http`, `mcp_tool` only on: `Notification`, `PreCompact`, `PostCompact`, `PreModelSwitch`, `PostModelSwitch`, `SessionEnd`, `StopFailure`, `SubagentStart`, `InstructionsLoaded`, `MessageDisplay`. `command` and `mcp_tool` only on `SessionStart`; `command` only on `Setup`. A handler of an unsupported type for its event is skipped with the note `<type> hooks are not supported on <Event>`. The `agent` type is never run: note `agent hooks are not run in Ziro; use a prompt hook for a model decision` (amends D48). |
+| D80 | **Still unsupported (9):** `TeammateIdle`, `WorktreeCreate`, `WorktreeRemove`, `DirectoryAdded`, `CwdChanged`, `FileChanged`, `ConfigChange`, `Elicitation`, `ElicitationResult` (each needs a Ziro feature that does not exist). Note per D42. SessionStart `watchPaths` stays ignored. Hooks in CC settings files are never imported (D58). |
+
+**The 11 new events (D78):**
+
+| CC event | Ziro seam and semantics |
+|---|---|
+| `Setup` | New `HookEvent.setup`. Trigger `init`: once per plugin version, on the first interactive session in which the plugin is active (recorded in plugin state). Trigger `maintenance`: after `ziro plugin update <id>` completes. Stdin `trigger`. Matcher on `trigger`. `command` only; output and exit code discarded; never blocks. `CLAUDE_ENV_FILE` not provided (note on first use). |
+| `UserPromptExpansion` | New `HookEvent.prompt_expansion`, fired when a `#` plugin command or skill expands, before the turn starts (PR 2 expansion seam). Stdin `expansion_type: "slash_command"`, `command_name` (`<plugin>:<name>`), `command_args`, `command_source: "plugin"`, `prompt` (expanded text). Matcher on `command_name`. Exit 2 or `decision: "block"` cancels the turn with `reason`/stderr shown to the user; `additionalContext` is added to that turn. |
+| `PermissionDenied` | New `HookEvent.permission_denied`, fired when Ziro's own permission policy or mode denies a tool call without a human prompt (the CC "auto-mode denial" equivalent; not for hook blocks or a user saying no). Stdin `tool_name`, `tool_input`, `tool_use_id`, `reason`, `mcp_server` for MCP tools. Matcher on tool name. `hookSpecificOutput.retry: true` appends `The hook allows a retry of this call.` to the denial result; the denial itself stands. |
+| `PostToolBatch` | New `HookEvent.post_tool_batch`, fired once after every tool call of one model round has finished in `make_dynamic_tool_node`, before the next model call. Stdin `tool_calls: [{tool_name, tool_input, tool_use_id, tool_response}]` (CC names; `tool_response` is the result text). No matcher. `additionalContext` injected once before the next model call; `decision: "block"`, `continue: false` or exit 2 ends the turn before the next model call with the reason as a notice. |
+| `MessageDisplay` | New `HookEvent.message_display`, fired once per final assistant answer after it finished streaming (CC's non-interactive form: `index: 0`, `final: true`, the whole answer in `delta`, plus `turn_id`, `message_id`). No matcher. `hookSpecificOutput.displayContent` replaces only what the TUI/REPL/`-p` prints; state, checkpoint and the model keep the original. 10 s default timeout; failure shows the original. |
+| `TaskCreated` | New `HookEvent.task_created`, fired per todo item a `tasks:` tool call creates. Stdin `task_id`, `task_subject` (item text), `task_description` (when present), `agent_id` inside subagents. No matcher. Exit 2 or `decision: "block"` rejects the item: it is not added and stderr/`reason` goes back in the tool result. `continue: false` ignored. |
+| `TaskCompleted` | New `HookEvent.task_completed`, fired when a todo item changes to completed. Same stdin as `TaskCreated`. Exit 2 or `decision: "block"` keeps the item incomplete, stderr/`reason` to the model in the tool result. `continue: false` ignored. |
+| `StopFailure` | New `HookEvent.stop_failure`, fired when a turn ends because the model call failed after Ziro's retries and failover. Stdin `error` (CC type mapped from the provider error: HTTP 429 `rate_limit`, 529/overloaded `overloaded`, 401/403 `authentication_failed`, 400 `invalid_request`, 404 model `model_not_found`, 5xx `server_error`, length stop `max_output_tokens`, else `unknown`), `error_details`, `last_assistant_message` (the error text shown). Matcher on `error`. Notification only; output and exit code ignored. |
+| `InstructionsLoaded` | New `HookEvent.instructions_loaded`, fired when the `agents_md` context provider loads an AGENTS.md file. Stdin `file_path`, `memory_type` (`Project` for workspace files, `User` for user-level), `load_reason` (`session_start` on first load, `compact` after compaction). Matcher on `load_reason`. Runs async, observability only; output ignored. |
+| `PreModelSwitch` | New `HookEvent.pre_model_switch`, fired for a user-requested `/model` change (picker or command) before it applies. Stdin `from_model`, `to_model`, `requested_model`, `source` (`command` or `picker`), `context_tokens` (last usage total, else 0), `prompt_cache_warm: false`, `cache_ttl: "5m"`, `estimated_cache_write_usd: 0`, `pricing: "default"`. Matcher on the target model id with any `[1m]` suffix removed. Exit 2, `decision: "block"` or `permissionDecision: "deny"` refuses the switch with the reason; `ask` shows a confirm prompt; `allow` proceeds. |
+| `PostModelSwitch` | New `HookEvent.post_model_switch`, fired after the session model changed: user switch (`source` as above), provider failover (`auto`), thread resume restoring a model (`resume`). Same stdin and matcher. Plain stdout or `additionalContext` is delivered once with the next model request through the `hooks` context provider. Cannot block. |
 
 ## 14. Cross-PR interface contract
 

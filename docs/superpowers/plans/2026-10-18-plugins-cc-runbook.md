@@ -3,7 +3,7 @@
 Runbook for an unattended agent implementing eight plans on a Linux server. Read
 this file first, then the spec, then each plan in order. Nobody is available to
 answer questions. Every design decision is already made: spec section 13 (D33 to
-D60) and section 14 (interface contract) override any earlier wording, and each
+D85, including the reconciliations in 13.6, 13.7, 13.7b and the hook scope in 13.8) and section 14 (interface contract) override any earlier wording, and each
 plan's "Decisions made where the spec is open" closes the code-level choices. If
 something is still not covered, make the smallest choice consistent with the spec,
 record it in the run log, and continue (see Stop rules for when not to).
@@ -12,10 +12,10 @@ record it in the run log, and continue (see Stop rules for when not to).
 
 | What | Path |
 |---|---|
-| Spec (decisions D1 to D60, contracts) | `docs/superpowers/specs/2026-10-02-plugins-cc-parity-design.md` |
+| Spec (decisions D1 to D85, contracts) | `docs/superpowers/specs/2026-10-02-plugins-cc-parity-design.md` |
 | Fix list (evidence, per-PR scope) | `docs/superpowers/plans/2026-10-02-plugins-cc-parity.md` |
 | Run log (append) | `docs/superpowers/plans/2026-10-18-plugins-cc-log.md` |
-| Impact scan (real install, read-only) | `python scripts/plugins_cc_scan.py --json` (default root `~/.claude/plugins`) |
+| Impact scan (real install, read-only) | `python scripts/plugins_cc_scan.py --json` (default root `${CLAUDE_CONFIG_DIR:-~/.claude}/plugins`) |
 
 ## Order and branches
 
@@ -42,14 +42,14 @@ git fetch origin
 git switch feat/plugins-cc-parity && git pull --ff-only
 test -z "$(git status --short)"                       # clean tree
 ls docs/superpowers/plans/2026-10-18-plugins-cc-pr{1,2,3,4,5,6,7,8}-*.md
-test -f ~/.claude/plugins/installed_plugins.json         # real Claude Code plugins installed
+test -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json"         # real Claude Code plugins installed
 gh auth status                                        # must be logged in
 gh repo view --json nameWithOwner -q .nameWithOwner   # must print hRupanjan/ziro
 ```
 
 `gh` must act as the repo owner's account. If `gh repo view` cannot see the repo,
 the operator exports `GH_TOKEN` for an account that can before starting; the run
-never asks for or prints a token. Record `git rev-parse HEAD` as the run start
+never constructs, asks for or prints a token (spec D84). Record `git rev-parse HEAD` as the run start
 commit in the log.
 
 ## Setup (once)
@@ -99,6 +99,9 @@ uv run ziro schema --check                                     # exit 0
 python scripts/plugins_cc_scan.py --json > .nightly/scan-pr<N>.json
 ```
 
+Scan pairs: before is `.nightly/scan-pr<N-1>.json` (`.nightly/scan-baseline.json` for
+PR 1), after is `.nightly/scan-pr<N>.json`. The PR body shows their diff.
+
 If the plan changed a config model, run `uv run ziro schema --write` first and
 commit the regenerated `apps/web/public/schemas/v1/*.schema.json`, then `--check`
 must pass. UI snapshot changes: regenerate only the snapshot the plan names, by node
@@ -109,7 +112,7 @@ file; inspect the SVG diff is the intended change; commit it.
 
 1. One code-review subagent over `git diff <cut-from branch>...HEAD` (correctness
    and contract adherence against spec sections 13 and 14).
-2. For PR 1, 3, 5, 6 and 8 (they touch trust, code execution, paths or downloads),
+2. For PR 1, 3, 5, 6, 7 and 8 (they touch trust, code execution, paths, archives or downloads),
    a second security-review subagent over the same diff: path traversal and symlinks,
    trust gates (`plugin_dangerous_allowed`, strict and headless), subprocess argument
    handling, SSRF and redirect guards, secret handling, the spawn ceilings.
@@ -134,7 +137,7 @@ manual follow-ups (live checks not run). End the body with:
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 ```
 
-Record the PR URL in the log. Never merge a PR, never push to
+Record the PR URL in the log with one follow-up commit (`docs(plugins-cc): record PR <N> URL`), pushed normally. Never merge a PR, never push to
 `feat/plugins-cc-parity` or `master`, never force-push (a restarted run that finds
 its branch already pushed pushes new commits normally).
 

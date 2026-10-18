@@ -4,11 +4,11 @@
 
 **Goal:** Ship `ziro plugin validate <path>` (fix list L1: plugin dirs and marketplace dirs, errors and warnings with Claude Code wording, `--strict`, `--json`, exit codes 0/1) and `--plugin-dir <path>` (fix list L2, spec D23 and D60: a directory or `.zip`, repeatable, `ZIRO_PLUGIN_DIRS`, loaded for the session as `<name>@inline`, replacing a same-named installed plugin with a log line, disabled by `"<name>@inline": false`, trust still keyed by content hash, re-read by `/reload-plugins`, working for the TUI, the REPL and `-p`).
 
-**Architecture:** A new pure module `ziro.plugins.validate` layers strict checks on top of PR 1's lenient parser: it calls `load_manifest` and `import_claude_code` (which runs `resolve_components`), classifies every `Plugin.import_errors` string, then adds its own manifest, name, hook, MCP and marketplace checks, and returns `ValidationReport`s that the CLI renders as text or JSON. A second new module `ziro.plugins.inline` turns `ZIRO_PLUGIN_DIRS` entries into `Plugin`s (extracting zips into `<USER_ROOT>/plugins/.inline/`), applies the `@inline` disable flags, and `discovery.discover_plugins` folds them in last, replacing same-named plugins. `ziro_cli.main` maps `--plugin-dir` onto `ZIRO_PLUGIN_DIRS` before any front-end branch, so the TUI, the REPL, `-p` and `/reload-plugins` all see the same set through the one discovery entry point. `/plugins trust <id>` records trust for an inline plugin.
+**Architecture:** A new pure module `ziro.plugins.validate` layers strict checks on top of PR 1's lenient parser: it calls `load_manifest` and `import_claude_code` (which runs `resolve_components`), classifies every `Plugin.import_errors` string, then adds its own manifest, name, hook, MCP and marketplace checks, and returns `ValidationReport`s that the CLI renders as text or JSON. A second new module `ziro.plugins.inline` turns `ZIRO_PLUGIN_DIRS` entries into `Plugin`s (extracting zips into `<USER_ROOT>/plugins/.inline/`), applies the `@inline` disable flags, and `discovery.discover_plugins` folds them in last, replacing same-named plugins. `ziro_cli.main` maps `--plugin-dir` onto `ZIRO_PLUGIN_DIRS` before any front-end branch, so the TUI, the REPL, `-p` and `/reload-plugins` all see the same set through the one discovery entry point. Trust uses PR 2's `/plugins trust <id>` and `ziro plugin trust <id>` (D65), which cover inline plugins like every other discovered plugin; this PR adds no trust command. Zip extraction uses PR 5's `fetchers.safe_extract`; the `@inline` disable flag reads PR 4's `CCSettings.enabled_plugins`.
 
 **Tech Stack:** Python 3.11/3.12, pydantic v2 (the PR 1 models), stdlib `json`/`zipfile`/`ipaddress`/`urllib.parse`, loguru, argparse, pytest, mypy, uv.
 
-**Spec:** `docs/superpowers/specs/2026-10-02-plugins-cc-parity-design.md`: D2, D3, D19, D23, D60, D61 (sections 13 and 14 override everything earlier). Fix list `docs/superpowers/plans/2026-10-02-plugins-cc-parity.md`: PR 7 L1, L2 and "Cross-cutting rules for every PR".
+**Spec:** `docs/superpowers/specs/2026-10-02-plugins-cc-parity-design.md`: D2, D3, D19, D23, D60, D61, D63 (reserved names), D64 (inline ids), D65 (trust command is PR 2's), D67 (`CLAUDE_CONFIG_DIR`) (sections 13 and 14 override everything earlier). Fix list `docs/superpowers/plans/2026-10-02-plugins-cc-parity.md`: PR 7 L1, L2 and "Cross-cutting rules for every PR".
 
 **Preconditions:**
 - PR 1 to PR 6 are built and pushed as the stack; branch `feat/plugins-cc-6-extras` exists locally. Follow `docs/superpowers/plans/2026-10-18-plugins-cc-runbook.md` (order, gates, review gate, push rules). Create this PR's branch before Task 1: `git switch -c feat/plugins-cc-7-validator feat/plugins-cc-6-extras`. `git status --short` must print nothing (stop otherwise).
@@ -47,9 +47,9 @@
 12. **`--plugin-dir` transport.** `ziro_cli.main` resolves each `--plugin-dir` value to an absolute path and writes `ZIRO_PLUGIN_DIRS` = the flag values followed by any pre-existing env entries (deduped, `os.pathsep`, which is `:` on POSIX and `;` on Windows, as D60 states) before the `-p`, TUI and REPL branches. One env var means `discovery.discover_plugins` reads the same list for every front-end and on every `/reload-plugins` (`reload_registry()` with no args). A flag path that does not exist exits 2 with `error: --plugin-dir <path> does not exist` on stderr (main thread, before any engine work). `ziro plugin ...` subcommands honor `ZIRO_PLUGIN_DIRS` too (same discovery).
 13. **Inline id.** Ziro ids are `<market>/<name>` and every surface namespaces by the last `/` segment (`discovery.enabled_plugin_agent_specs` and siblings), so the registry id is `inline/<name>` (components surface as `<name>:<component>`, like CC) and `<name>@inline` is the CC-form key used for the disable flag and in log lines. `Plugin.origin = "inline"`; `scope` stays `"user"` (the `Scope` literal has no `session` value; `origin` marks the session-only load).
 14. **Replacement.** After native, CC and skills-dir plugins are collected, each inline plugin removes every collected plugin whose `Plugin.name` equals its own and logs `--plugin-dir <name>@inline replaces installed plugin <id> for this session` (loguru `info`). Two inline entries with one name: the first wins, the second is logged and skipped.
-15. **Disable.** `"<name>@inline": false` is honored from CC `enabledPlugins` in `<claude_code_dir.parent>/settings.json`, `<workspace>/.claude/settings.json`, `<workspace>/.claude/settings.local.json` (local over project over user, key by key; workspace = `ziro.core.paths.resolve_workspace_root()`), and from Ziro's `plugins_state.json` under `<name>@inline` or `inline/<name>`. Section 14 does not name `CCSettings` fields, so `ziro.plugins.inline` reads `enabledPlugins` itself (read-only, plugin key only, same three files as D58). A disabled inline plugin is not loaded at all, so the installed plugin of that name stays.
-16. **Zip.** Extracted once per content into `<USER_ROOT>/plugins/.inline/<sha256[:12]>/<zip stem>/` (the leading dot keeps the native-root scan from listing it), through a `.tmp` sibling renamed into place after a `.complete` marker is written. Caps from D60: at most 100,000 entries, 512 MiB per file, 1 GiB total, and total uncompressed size at most 50 times the archive size; absolute names, drive letters, `..` segments and any target resolving outside the destination are refused. Plugin root: the stem dir when it looks like a plugin, else its single non-dot subdirectory when that looks like a plugin, else an error. The trust hash is the extracted dir's content hash (`trust.plugin_content_hash`), so an edited zip is a new hash and asks again. PR 5's archive extractor is not a section 14 name, so this is a separate small helper.
-17. **Granting trust.** `/plugins trust <id>` (and `/plugins confirm <id>`; the bare forms and `confirm safe` keep today's staged-install meaning) renders the consent manifest and records `trust.record_plugin_trust(id, dir)` for a plugin whose `origin` is `inline`; any other plugin gets `Only --plugin-dir plugins are trusted here; installed plugins are trusted at install time.` A `-p` run then honors that record like the TUI (existing rule), and `ZIRO_STRICT_SECURITY` still forces it inert.
+15. **Disable.** `"<name>@inline": false` is honored from CC `enabledPlugins` as PR 4 reads it: `cc_settings.load_cc_settings(project_dir).enabled_plugins` (user file in `cc_settings.user_settings_dir()`, which honors `CLAUDE_CONFIG_DIR` (D67), then `<project>/.claude/settings.json`, then `settings.local.json`, local over project over user, key by key; `project_dir` = `cc_settings.default_project_dir()`), and from Ziro's `plugins_state.json` under `<name>@inline` or `inline/<name>`. `ziro.plugins.inline` never parses a settings file itself (D77: PR 4's `CCSettings` field names are authoritative). A disabled inline plugin is not loaded at all, so the installed plugin of that name stays.
+16. **Zip.** Extracted once per content into `<USER_ROOT>/plugins/.inline/<sha256[:12]>/<zip stem>/` (the leading dot keeps the native-root scan from listing it), through a `.tmp` sibling renamed into place after a `.complete` marker is written. Extraction is PR 5's `ziro.plugins.fetchers.safe_extract(zip_path, <tmp>/<zip stem>, strip_top=False)`: the D60 caps (100,000 entries, 512 MiB per file, 1 GiB total, ratio 50), every name through `check_rel_path` (absolute names, backslashes, any colon, `..` refused), symlinks, hard links and devices refused, all checked before anything is written; its `FetchError` becomes `InlinePluginError`. No second copy of the caps exists. Plugin root: the stem dir when it looks like a plugin, else its single non-dot subdirectory when that looks like a plugin, else an error. The trust hash is the extracted dir's content hash (`trust.plugin_content_hash`), so an edited zip is a new hash and asks again.
+17. **Granting trust (D65).** This PR adds no trust command. PR 2's `/plugins trust <id>` / `/plugins untrust <id>` (TUI and REPL) and `ziro plugin trust|untrust <id>` look the id up among all discovered plugins, so `inline/<name>` works as is: they render the consent manifest, record `trust.record_plugin_trust(id, dir)` keyed by content hash and queue the plugin hot-load. `/plugins confirm` keeps its staged-install meaning. A `-p` run then honors that record like the TUI (D66), and `ZIRO_STRICT_SECURITY` still forces it inert.
 18. **Acceptance on real plugins, outside pytest.** Pytest stays hermetic (hand-built tmp plugin and marketplace dirs only, never the real `~/.claude`). The final acceptance runs `uv run ziro plugin validate <dir> --json` as a subprocess over every plugin dir under the server's real `~/.claude/plugins/cache/` (a plugin dir is `cache/<marketplace>/<plugin>/<version>/`, or `cache/<marketplace>/<plugin>/` when that level itself holds `.claude-plugin/plugin.json` or a plugin marker) and every dir directly under `~/.claude/plugins/marketplaces/`, and records pass/warn/fail counts per report kind. Real plugins are expected to pass or warn. Any error on a plugin Claude Code loads is a validator bug, fixed in this PR with a hermetic regression test, with one documented exception: the reserved-name error (`Plugin name "<name>" is reserved: it passes as one of Anthropic's own`) is a publishing rule of Claude Code's own validator that its loader does not enforce, so installed plugins such as Anthropic's official `claude-*` plugins or the third-party `claude-mem` legitimately carry it; each such plugin is listed by name in the PR body. No other class of error is exempt.
 
 ## Review Focus
@@ -198,7 +198,7 @@ def check_name(name: str, *, what: str = "Plugin", reserved: bool = True) -> lis
 - Produces:
   - Constants `PLUGIN_JSON_AT_ROOT`, `CLAUDE_MD_AT_ROOT`, `NO_MANIFEST` (Decision 3 texts), `KNOWN_MANIFEST_KEYS: frozenset[str]` (Decision 5).
   - `def classify_import_note(message: str, *, from_manifest: bool) -> Level` (Decision 2).
-  - `def validate_plugin_dir(plugin_dir: Path) -> ValidationReport`, in this order: (1) missing dir: `<path> does not exist`, return; (2) `manifest, merrs = load_manifest(plugin_dir)`; (3) when `.claude-plugin/plugin.json` is absent: note `NO_MANIFEST`; when it exists and `manifest is not None`: re-read it with `json.loads` into `raw: dict[str, object]` (skip if not a dict) and run unknown-key warnings (sorted), the missing-`name` error, and the three `plugin.json has no "<f>"` warnings (falsy value counts as missing); (4) `report.name` = the manifest `name` when it is a non-empty string, else the directory name; `check_name(report.name)` findings are added unless the manifest exists without a `name`; (5) root `plugin.json`: warning `PLUGIN_JSON_AT_ROOT`; root `CLAUDE.md`: warning `CLAUDE_MD_AT_ROOT`; (6) when `raw` has `userConfig`: every `parse_user_config` error string as an error; (7) every `merrs` string with `classify_import_note(m, from_manifest=True)`; (8) `plugin = import_claude_code(plugin_dir, source=PluginSource(kind="local", locator=str(plugin_dir)), scope="user")` inside `try/except Exception as exc` (error `Import failed: <exc>`), then every `plugin.import_errors` string with `from_manifest=False`. Task 3 adds the component checks after step 8.
+  - `def validate_plugin_dir(plugin_dir: Path) -> ValidationReport`, in this order: (1) missing dir: `<path> does not exist`, return; (2) `manifest, merrs = load_manifest(plugin_dir)`; (3) when `.claude-plugin/plugin.json` is absent: note `NO_MANIFEST`; when it exists and `manifest is not None`: re-read it with `json.loads` into `raw: dict[str, object]` (skip if not a dict) and run unknown-key warnings (sorted), the missing-`name` error, and the three `plugin.json has no "<f>"` warnings (falsy value counts as missing); (4) `report.name` = the manifest `name` when it is a non-empty string, else the directory name; `check_name(report.name)` findings are added unless the manifest exists without a `name`; (5) root `plugin.json`: warning `PLUGIN_JSON_AT_ROOT`; root `CLAUDE.md`: warning `CLAUDE_MD_AT_ROOT`; (6) when `raw` has `userConfig`: every `parse_user_config` error string as an error; (7) every `merrs` string with `classify_import_note(m, from_manifest=True)`; (8) `plugin = import_claude_code(plugin_dir, source=PluginSource(kind="local", locator=str(plugin_dir)), scope="user", origin=_origin_for(plugin_dir))` inside `try/except Exception as exc` (error `Import failed: <exc>`), then every `plugin.import_errors` string with `from_manifest=False`. Task 3 adds the component checks after step 8. `_origin_for(plugin_dir) -> PluginOrigin`: `"claude-code"` when `plugin_dir.resolve()` lies inside `cc_settings.user_settings_dir().resolve()` (honors `CLAUDE_CONFIG_DIR`, D67/D85), else `"marketplace"`; so a bundle of a Claude Code install extracts under the Ziro data dir (D81), never inside `~/.claude`. `import_claude_code` is imported at module top of `validate.py` (a `ziro.plugins` module, import-light).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -293,6 +293,18 @@ def test_user_config_parse_errors_are_errors(tmp_path):
     assert uerrs  # PR 4 U1: an unknown option key is an import error
     r = validate_plugin_dir(_plugin(tmp_path, {**GOOD, "userConfig": uc}))
     assert set(uerrs) <= set(r.errors)
+
+
+def test_cc_install_dir_is_imported_as_claude_code(tmp_path, monkeypatch):
+    import ziro.plugins.validate as V
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cc"))
+    seen: dict[str, object] = {}
+    real = V.import_claude_code
+    monkeypatch.setattr(V, "import_claude_code", lambda d, **kw: (seen.update(kw), real(d, **kw))[1])
+    validate_plugin_dir(_plugin(tmp_path / "cc" / "plugins" / "cache", GOOD))
+    assert seen["origin"] == "claude-code"
+    validate_plugin_dir(_plugin(tmp_path / "elsewhere", GOOD))
+    assert seen["origin"] == "marketplace"
 
 
 def test_missing_dir(tmp_path):
@@ -738,15 +750,15 @@ def test_validate_does_not_build_the_registry(tmp_path):
 - Test: `tests/test_plugin_inline.py`
 
 **Interfaces:**
-- Consumes: `import_claude_code` (existing; PR 1 sets `Plugin.origin` and `import_errors`), `ziro.core.paths.resolve_user_root`, `ziro.plugins.discovery._looks_like_plugin` (imported inside functions: `discovery` imports this module lazily, Task 7).
+- Consumes: `import_claude_code` (PR 1 sets `Plugin.origin` and `import_errors`), `ziro.core.paths.resolve_user_root`, `ziro.plugins.discovery._looks_like_plugin`; PR 5 `ziro.plugins.fetchers.safe_extract(archive, dest, *, strip_top)` and `FetchError`; PR 4 `ziro.plugins.cc_settings.load_cc_settings` (`CCSettings.enabled_plugins`). All imported inside functions (`discovery` imports this module lazily, Task 7).
 - Produces (module `ziro.plugins.inline`):
-  - `INLINE_MARKET = "inline"`; `ENV_VAR = "ZIRO_PLUGIN_DIRS"`; caps `_MAX_ENTRIES = 100_000`, `_MAX_FILE_BYTES = 512 * 1024 * 1024`, `_MAX_TOTAL_BYTES = 1024 * 1024 * 1024`, `_MAX_RATIO = 50`.
+  - `INLINE_MARKET = "inline"`; `ENV_VAR = "ZIRO_PLUGIN_DIRS"` (no caps here: they are PR 5's).
   - `class InlinePluginError(ValueError)`.
   - `def plugin_dirs_from_env(environ: Mapping[str, str] | None = None) -> list[Path]` (split on `os.pathsep`, strip, skip empty, `expanduser()`).
   - `def extract_plugin_zip(zip_path: Path, *, cache_root: Path | None = None) -> Path` (Decision 16; `cache_root` defaults to `resolve_user_root() / "plugins" / ".inline"`).
   - `def materialize_plugin_path(path: Path, *, cache_root: Path | None = None) -> Path` (a dir that looks like a plugin is returned resolved; a `.zip` file (case-insensitive suffix) is extracted; anything else raises `InlinePluginError(f"{path}: not a plugin directory or .zip")`).
-  - `def disabled_inline_names(*, claude_dir: Path, project_dir: Path | None, enabled_state: Mapping[str, bool]) -> set[str]` (Decision 15).
-  - `def load_inline_plugins(paths: Sequence[Path], *, claude_dir: Path, project_dir: Path | None, enabled_state: Mapping[str, bool], cache_root: Path | None = None) -> list[Plugin]` (Decisions 13 to 15; per path `try/except Exception` logs `logger.warning("--plugin-dir {}: {}", path, exc)` and continues; a name that is empty or matches `[\s/\\:@]` is logged and skipped; disabled names log `logger.info("--plugin-dir {}@inline is disabled by settings", name)`; duplicates log `logger.warning("--plugin-dir {}@inline is given twice; keeping {}", name, first_dir)`).
+  - `def disabled_inline_names(*, project_dir: Path | None, enabled_state: Mapping[str, bool]) -> set[str]` (Decision 15).
+  - `def load_inline_plugins(paths: Sequence[Path], *, project_dir: Path | None, enabled_state: Mapping[str, bool], cache_root: Path | None = None) -> list[Plugin]` (Decisions 13 to 15; per path `try/except Exception` logs `logger.warning("--plugin-dir {}: {}", path, exc)` and continues; a name that is empty or matches `[\s/\\:@]` is logged and skipped; disabled names log `logger.info("--plugin-dir {}@inline is disabled by settings", name)`; duplicates log `logger.warning("--plugin-dir {}@inline is given twice; keeping {}", name, first_dir)`).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -812,13 +824,14 @@ def test_zip_slip_refused_before_writing(tmp_path, bad):
     assert not (tmp_path / "evil.txt").exists() and not any((tmp_path / "c").rglob("*.txt"))
 
 
-def test_zip_caps(tmp_path, monkeypatch):
+def test_zip_caps_are_pr5s(tmp_path, monkeypatch):
+    from ziro.plugins import fetchers
     z = _zip(tmp_path / "zp.zip", ZIP_PLUGIN)
-    monkeypatch.setattr(inline, "_MAX_ENTRIES", 1)
+    monkeypatch.setattr(fetchers, "MAX_ENTRIES", 1)
     with pytest.raises(inline.InlinePluginError, match="entries"):
         inline.extract_plugin_zip(z, cache_root=tmp_path / "c1")
-    monkeypatch.setattr(inline, "_MAX_ENTRIES", 100_000)
-    monkeypatch.setattr(inline, "_MAX_RATIO", 0)
+    monkeypatch.setattr(fetchers, "MAX_ENTRIES", 100_000)
+    monkeypatch.setattr(fetchers, "MAX_RATIO", 0)
     with pytest.raises(inline.InlinePluginError, match="ratio"):
         inline.extract_plugin_zip(z, cache_root=tmp_path / "c2")
 
@@ -829,13 +842,14 @@ def test_not_a_plugin_raises(tmp_path):
         inline.materialize_plugin_path(tmp_path / "empty")
 
 
-def test_disabled_names_from_cc_settings_and_ziro_state(tmp_path):
+def test_disabled_names_from_cc_settings_and_ziro_state(tmp_path, monkeypatch):
     claude = tmp_path / ".claude"; claude.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))   # PR 4's user settings dir (D67)
     (claude / "settings.json").write_text(json.dumps({"enabledPlugins": {"a@inline": False, "b@inline": False}}), encoding="utf-8")
     proj = tmp_path / "ws"; (proj / ".claude").mkdir(parents=True)
     (proj / ".claude" / "settings.json").write_text(json.dumps({"enabledPlugins": {"c@inline": False}}), encoding="utf-8")
     (proj / ".claude" / "settings.local.json").write_text(json.dumps({"enabledPlugins": {"b@inline": True}}), encoding="utf-8")
-    got = inline.disabled_inline_names(claude_dir=claude, project_dir=proj,
+    got = inline.disabled_inline_names(project_dir=proj,
                                        enabled_state={"d@inline": False, "inline/e": False, "inline/f": True})
     assert got == {"a", "c", "d", "e"}
 
@@ -849,7 +863,7 @@ def test_load_inline_plugins(tmp_path):
     hid = logger.add(lambda m: seen.append(str(m)), level="INFO")
     try:
         plugins = inline.load_inline_plugins(
-            [a, b, off, z, tmp_path / "missing"], claude_dir=tmp_path / ".claude", project_dir=None,
+            [a, b, off, z, tmp_path / "missing"], project_dir=None,
             enabled_state={"off@inline": False}, cache_root=tmp_path / "cache")
     finally:
         logger.remove(hid)
@@ -861,55 +875,31 @@ def test_load_inline_plugins(tmp_path):
 ```
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_plugin_inline.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'inline' from 'ziro.plugins'`.
-- [ ] **Step 3: Implement** per Interfaces and Decisions 13 to 16. Zip core (validate every entry before writing anything):
+- [ ] **Step 3: Implement** per Interfaces and Decisions 13 to 16. Zip core (PR 5's extractor validates every entry before writing anything):
 
 ```python
 def extract_plugin_zip(zip_path: Path, *, cache_root: Path | None = None) -> Path:
+    from ziro.plugins.fetchers import FetchError, safe_extract
+
     base = cache_root if cache_root is not None else resolve_user_root() / "plugins" / ".inline"
     root = base / hashlib.sha256(zip_path.read_bytes()).hexdigest()[:12]
     dest = root / zip_path.stem
     if (root / ".complete").is_file():
         return _plugin_root(dest)
-    with zipfile.ZipFile(zip_path) as zf:
-        infos = zf.infolist()
-        if len(infos) > _MAX_ENTRIES:
-            raise InlinePluginError(f"{zip_path.name}: more than {_MAX_ENTRIES} entries")
-        total = 0
-        for info in infos:
-            parts = PurePosixPath(info.filename.replace("\\", "/")).parts
-            if (info.filename.startswith(("/", "\\")) or ".." in parts
-                    or (parts and ":" in parts[0])):
-                raise InlinePluginError(f"{zip_path.name}: unsafe entry {info.filename}")
-            if info.file_size > _MAX_FILE_BYTES:
-                raise InlinePluginError(f"{zip_path.name}: {info.filename} is larger than 512 MiB")
-            total += info.file_size
-        if total > _MAX_TOTAL_BYTES:
-            raise InlinePluginError(f"{zip_path.name}: more than 1 GiB uncompressed")
-        if total > _MAX_RATIO * max(zip_path.stat().st_size, 1):
-            raise InlinePluginError(f"{zip_path.name}: compression ratio above {_MAX_RATIO}")
-        tmp = root.with_name(root.name + ".tmp")
+    tmp = root.with_name(root.name + ".tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        safe_extract(zip_path, tmp / zip_path.stem, strip_top=False)
+    except (FetchError, OSError) as exc:
         shutil.rmtree(tmp, ignore_errors=True)
-        tmp_dest = tmp / zip_path.stem
-        tmp_dest.mkdir(parents=True)
-        anchor = tmp_dest.resolve()
-        for info in infos:
-            target = (anchor / info.filename).resolve()
-            if not target.is_relative_to(anchor):
-                shutil.rmtree(tmp, ignore_errors=True)
-                raise InlinePluginError(f"{zip_path.name}: unsafe entry {info.filename}")
-            if info.is_dir():
-                target.mkdir(parents=True, exist_ok=True)
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(info) as src, target.open("wb") as out:
-                shutil.copyfileobj(src, out)
-        (tmp / ".complete").write_text("", encoding="utf-8")
+        raise InlinePluginError(f"{zip_path.name}: {exc}") from exc
+    (tmp / ".complete").write_text("", encoding="utf-8")
     shutil.rmtree(root, ignore_errors=True)
     tmp.replace(root)
     return _plugin_root(dest)
 ```
 
-  `_plugin_root(dest)`: `dest` when `_looks_like_plugin(dest)`; else the single non-dot subdirectory when there is exactly one and it looks like a plugin; else `InlinePluginError(f"{dest.name}: no plugin found in the archive")`. `disabled_inline_names` reads the three files with `json.loads` (skip `OSError`/`ValueError`/non-dict), merges `enabledPlugins` dicts user, project, local (later wins), keeps keys ending `@inline` whose value `is False`, then adds the Ziro-state keys. `load_inline_plugins` sets `plugin.id = f"{INLINE_MARKET}/{plugin.name}"` and `plugin.origin = "inline"`; it never writes any state file.
+  `_plugin_root(dest)`: `dest` when `_looks_like_plugin(dest)`; else the single non-dot subdirectory when there is exactly one and it looks like a plugin; else `InlinePluginError(f"{dest.name}: no plugin found in the archive")`. `disabled_inline_names` takes `load_cc_settings(project_dir).enabled_plugins` (PR 4 already merged user, project and local), keeps keys ending `@inline` whose value `is False`, then adds the Ziro-state keys. `load_inline_plugins` sets `plugin.id = f"{INLINE_MARKET}/{plugin.name}"` and `plugin.origin = "inline"`; it never writes any state file.
 - [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
 - [ ] **Step 5: Commit** `feat(plugins): session-only inline plugins from dirs and zips` (trailer).
 
@@ -921,7 +911,7 @@ def extract_plugin_zip(zip_path: Path, *, cache_root: Path | None = None) -> Pat
 
 **Interfaces:**
 - Consumes: Task 6; `trust.record_plugin_trust`, `trust.plugin_dangerous_allowed` (existing); `discovery.enabled_plugin_mcp_servers(*, headless, active_ids)` (existing public name).
-- Produces: `discover_plugins(*, native_roots=None, claude_code_dir=None, enabled_state=None, inline_dirs: list[Path] | None = None) -> list[Plugin]` (keep every keyword PR 1 to 6 added). `inline_dirs=None` means `inline.plugin_dirs_from_env()`. After all other sources are merged into the `seen` dict and before the enabled-flag pass: `load_inline_plugins(inline_dirs, claude_dir=Path(claude_code_dir).parent, project_dir=resolve_workspace_root(), enabled_state=enabled_state)`, then for each inline plugin delete every `seen` entry whose `Plugin.name` equals its name with `logger.info("--plugin-dir {}@inline replaces installed plugin {} for this session", name, pid)`, then `seen[ip.id] = ip`. Import `inline` and `resolve_workspace_root` inside the function. `reload_registry` and `/reload-plugins` are unchanged: they call `discover_plugins()` with defaults, which re-reads the env list and re-extracts a changed zip.
+- Produces: `discover_plugins(*, native_roots=None, claude_code_dir=None, enabled_state=None, inline_dirs: list[Path] | None = None) -> list[Plugin]` (keep every keyword PR 1 to 6 added). `inline_dirs=None` means `inline.plugin_dirs_from_env()`. After all other sources are merged into the `seen` dict and before the enabled-flag pass: `load_inline_plugins(inline_dirs, project_dir=cc_settings.default_project_dir(), enabled_state=enabled_state)`, then for each inline plugin delete every `seen` entry whose `Plugin.name` equals its name with `logger.info("--plugin-dir {}@inline replaces installed plugin {} for this session", name, pid)`, then `seen[ip.id] = ip`. Import `inline` and `cc_settings` inside the function. `reload_registry` and `/reload-plugins` are unchanged: they call `discover_plugins()` with defaults, which re-reads the env list and re-extracts a changed zip.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1003,11 +993,12 @@ def test_env_default_and_reload_rereads(tmp_path, monkeypatch):
     assert [p.description for p in reg.plugins()] == ["v2"]
 
 
-def test_disabled_inline_keeps_installed(tmp_path):
+def test_disabled_inline_keeps_installed(tmp_path, monkeypatch):
     native = tmp_path / "native"
     _plugin(native, "foo", desc="installed")
     claude = tmp_path / "cc"
     claude.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))   # PR 4's user settings dir (D67)
     (claude / "settings.json").write_text(json.dumps({"enabledPlugins": {"foo@inline": False}}), encoding="utf-8")
     plugins = _discover(tmp_path, native_roots=[native], inline_dirs=[_plugin(tmp_path / "dev", "foo")])
     assert [(p.id, p.description) for p in plugins] == [("local/foo", "installed")]
@@ -1032,20 +1023,18 @@ def test_inline_trust_is_keyed_by_content_hash(tmp_path, monkeypatch):
 - [ ] **Step 4: Run** `uv run pytest tests/test_plugin_inline_discovery.py tests/test_plugins_discovery.py tests/test_plugin_mcp_scope.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
 - [ ] **Step 5: Commit** `feat(plugins): --plugin-dir plugins replace same-named installs per session` (trailer).
 
-### Task 8: `--plugin-dir` flag and `/plugins trust <id>`
+### Task 8: `--plugin-dir` flag (trust through PR 2's `/plugins trust <id>`)
 
 **Files:**
-- Modify: `packages/ziro-cli/src/ziro_cli/main.py` (`_build_parser`, new `_apply_plugin_dirs`, `main` right after `args = _build_parser().parse_args()`), `packages/ziro-cli/src/ziro_cli/commands/builtins.py` (`_plugins_confirm`, new `_plugins_trust_inline`, the `/plugins` docstring line for `trust <id>`)
+- Modify: `packages/ziro-cli/src/ziro_cli/main.py` (`_build_parser`, new `_apply_plugin_dirs`, `main` right after `args = _build_parser().parse_args()`). `builtins.py` is not modified: PR 2's `_plugins_trust` already trusts any discovered plugin, `inline/<name>` included (D65).
 - Test: `tests/test_plugin_dir_flag.py`
 
 **Interfaces:**
-- Consumes: Tasks 6, 7; `trust.record_plugin_trust`; `consent.build_consent_manifest` / `render_consent_manifest`; `discovery._plugin_dir`; `_plugin_hotload_coro` (existing).
+- Consumes: Tasks 6, 7; PR 2's `/plugins trust <id>` (`ziro_cli/commands/builtins.py::_plugins_trust`, reached through `_plugins`) and `ziro plugin trust <id>`; `trust.is_plugin_trusted`.
 - Produces:
   - `main._build_parser()` gains `parser.add_argument("--plugin-dir", dest="plugin_dir", action="append", default=None, metavar="PATH", help="Load a plugin folder or .zip for this session only (repeatable; also ZIRO_PLUGIN_DIRS).")`.
   - `def _apply_plugin_dirs(paths: list[str] | None, environ: MutableMapping[str, str] | None = None) -> str | None` (Decision 12; returns the error line for the first missing path, else writes the env and returns `None`; `None`/empty `paths` changes nothing).
   - In `main()`: `err = _apply_plugin_dirs(args.plugin_dir)`; on `err`, `print(err, file=sys.stderr)` and `sys.exit(2)`. Placed before the `-p` branch, so `-p`, the TUI and the REPL all run with it.
-  - `_plugins_confirm(session, rest, console)`: when `rest.strip()` is non-empty and its lowercase is not `safe`, `safe-only` or `safeonly`, return `_plugins_trust_inline(session, rest.strip(), console)`; otherwise today's staged-install body unchanged.
-  - `_plugins_trust_inline(session, plugin_id, console) -> CommandResult` (Decision 17): unknown id prints `[yellow]No such plugin: <id>[/yellow]`; a non-inline plugin (or no dir) prints `[yellow]Only --plugin-dir plugins are trusted here; installed plugins are trusted at install time.[/yellow]`; else prints the consent manifest, calls `trust.record_plugin_trust(plugin.id, base)`, prints `[green]trusted[/green] <id> [dim](until any file in it changes)[/dim]`, sets `session.pending_coro = _plugin_hotload_coro(session, console)`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1119,44 +1108,22 @@ def test_main_sets_env_before_headless_branch(tmp_path, monkeypatch):
 
 def _registry(tmp_path, d):
     reg = PluginRegistry()
-    for p in load_inline_plugins([d], claude_dir=tmp_path / ".claude", project_dir=None, enabled_state={}):
+    for p in load_inline_plugins([d], project_dir=None, enabled_state={}):
         reg.add(p)
     return reg
 
 
-def test_trust_inline_records_hash_and_hotloads(tmp_path, monkeypatch):
+def test_pr2_trust_command_trusts_an_inline_plugin(tmp_path, monkeypatch):
+    """D65: no PR 7 trust command; PR 2's /plugins trust <id> covers inline/<name>."""
     d = _plugin(tmp_path)
     monkeypatch.setattr(disc, "_REGISTRY", _registry(tmp_path, d))
     session = types.SimpleNamespace(thread_id="t", pending_coro=None, pending_plugin_install=None)
     con = _Console()
     b._plugins(session, "trust inline/foo", con)
     assert trust.is_plugin_trusted("inline/foo", d.resolve())
-    assert session.pending_coro is not None
     assert any("trusted" in line for line in con.lines)
-
-
-def test_trust_refuses_non_inline_and_unknown(tmp_path, monkeypatch):
-    d = _plugin(tmp_path)
-    reg = _registry(tmp_path, d)
-    reg.plugins()[0].origin = "claude-code"
-    monkeypatch.setattr(disc, "_REGISTRY", reg)
-    session = types.SimpleNamespace(thread_id="t", pending_coro=None, pending_plugin_install=None)
-    con = _Console()
-    b._plugins(session, "trust inline/foo", con)
-    b._plugins(session, "trust nobody/x", con)
-    assert not trust.is_plugin_recorded("inline/foo")
-    assert any("Only --plugin-dir plugins are trusted here" in line for line in con.lines)
-    assert any("No such plugin: nobody/x" in line for line in con.lines)
-
-
-def test_bare_confirm_keeps_staged_meaning(tmp_path):
-    session = types.SimpleNamespace(thread_id="t", pending_coro=None, pending_plugin_install=None)
-    con = _Console()
-    b._plugins(session, "confirm", con)
-    assert any("Nothing staged" in line for line in con.lines)
 ```
 
-  Note: `reg.plugins()` returns a copy of the list but the same `Plugin` objects, so setting `origin` on the element mutates the registered plugin.
 - [ ] **Step 2: Run** `uv run pytest tests/test_plugin_dir_flag.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'Namespace' object has no attribute 'plugin_dir'` (first test) and `AttributeError: module 'ziro_cli.main' has no attribute '_apply_plugin_dirs'`.
 - [ ] **Step 3: Implement** the Produces above. `_apply_plugin_dirs` body:
 
@@ -1184,8 +1151,8 @@ def _apply_plugin_dirs(
 ```
 
   (`MutableMapping` from `collections.abc` at module top.) Keep `import ziro_cli.main` torch-free: no new module-level engine imports.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_dir_flag.py tests/test_plugins_command_thread_scope.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider` plus every test file matching `grep -l "_build_parser\|ziro_cli.main" tests/*.py`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(cli): --plugin-dir flag and /plugins trust for inline plugins` (trailer).
+- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_dir_flag.py tests/test_plugin_info_trust.py tests/test_plugins_command_thread_scope.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider` plus every test file matching `grep -l "_build_parser\|ziro_cli.main" tests/*.py`. Expected: PASS. `uv run mypy .`: `Success`.
+- [ ] **Step 5: Commit** `feat(cli): --plugin-dir flag for session-only plugins` (trailer).
 
 ### Task 9: Acceptance over the server's real Claude Code plugins (outside pytest)
 
@@ -1194,16 +1161,17 @@ def _apply_plugin_dirs(
 - Create (untracked): `.nightly/pr7-acceptance.txt`
 
 **Interfaces:**
-- Consumes: Tasks 1 to 5 and the server's real `~/.claude/plugins/cache/` and `~/.claude/plugins/marketplaces/` (read-only; nothing here writes to `~/.claude`).
+- Consumes: Tasks 1 to 5 and the server's real `<CLAUDE_CONFIG_DIR or ~/.claude>/plugins/cache/` and `.../plugins/marketplaces/` (read-only; nothing here writes there: CC-dir plugins import as `claude-code`, whose bundle cache is the Ziro data dir, D81).
 
-- [ ] **Step 1: Run the CLI over every real target** and save the output:
+- [ ] **Step 1: Run the CLI over every real target** and save the output. The validator imports plugins under the CC dir with `origin="claude-code"`, so bundle extraction goes to the Ziro data dir (D81) and nothing is written under `~/.claude`; `ZIRO_HOME` points at a throwaway dir so those writes stay out of the real Ziro home too:
 
 ```bash
+export ZIRO_HOME="$(mktemp -d)"
 uv run python - <<'EOF' | tee .nightly/pr7-acceptance.txt
-import collections, json, subprocess
+import collections, json, os, subprocess
 from pathlib import Path
 
-base = Path.home() / ".claude" / "plugins"
+base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "plugins"   # D67, D85
 MARKERS = (".claude-plugin/plugin.json", "plugin.json", "skills", "agents", "commands", "hooks", ".mcp.json")
 
 
@@ -1254,7 +1222,7 @@ EOF
 
   Expected: no `CRASH` line (a crash is a bug: fix it as in Step 2). An empty or missing `~/.claude/plugins` prints no targets: record that in the PR body and the run log and skip to Step 3.
 - [ ] **Step 2: Triage every `FAILED` line.** For each error:
-  - A reserved-name error (Decision 18) is the documented exception: list the plugin by name in the PR body, no change.
+  - A reserved-name error (Decision 18, D63) is the documented exception and the only allowed error class: list the plugin by name in the PR body, no change.
   - Any other error on a plugin under `cache/` (Claude Code loads it) or on a marketplace under `marketplaces/` (Claude Code reads it) is a validator bug. Reproduce the shape in a hand-built tmp fixture, add a failing test to the matching `tests/test_plugin_validate_*.py`, fix the rule (narrow the check, or move it to `warning` when Claude Code tolerates the shape at load), and re-run Step 1 until only reserved-name errors remain. When the cause is a PR 1 to 6 import string that Decision 2's table classifies as an error although Claude Code loads the plugin, move that exact substring to the warning markers, with a test.
   - Expected warnings (seen on a dev machine's installed set on 2026-10-18, so similar shapes are likely here): plugins without `version` or `author`; marketplace-entry fields (`category`, `source`, `strict`) or listing fields (`documentationUrl`, `icon`, `privacyPolicyUrl`, `supportUrl`, `termsOfServiceUrl`) at the top of `plugin.json`; D61 for plugins that ship a root `plugin.json` (the `dotnet-*` family); unquoted `${CLAUDE_PLUGIN_ROOT}` in a few shell-form hooks; plugins without any manifest (notes only); for `marketplaces/`, `http(s)` and `git-subdir` sources skipped, local `./...` sources present. Every warning text must be one of Decision 3's strings or a classified PR 1 to 6 string.
 - [ ] **Step 3: Smoke the real entry point once** on a hand-built dir (no dependency on `~/.claude`): create `/tmp/pr7-smoke/demo/.claude-plugin/plugin.json` with `{"name": "demo"}`, run `uv run ziro plugin validate /tmp/pr7-smoke/demo; echo "exit=$?"`. Expected: last line `Validation passed with warnings` (no `version`, `description`, `author`) and `exit=0`; with `--strict`, `Validation failed` and `exit=1`.
@@ -1276,11 +1244,12 @@ ziro plugin validate <dir> [--strict] [--json]                  # check a plugin
 python -m ziro_cli.main --plugin-dir <dir|zip> ...              # session-only plugin (repeatable; ZIRO_PLUGIN_DIRS)
 ```
 
-  In "Plugins - Track J", add one bullet after "Installer": `- **Validator + --plugin-dir** (`ziro/plugins/validate.py`, `ziro/plugins/inline.py`): `ziro plugin validate` layers strict checks (CC name rules, D61, MCP and hook checks, marketplace entries and renames) on the lenient PR 1 parser; standalone, never `config doctor`. `--plugin-dir` / `ZIRO_PLUGIN_DIRS` load `inline/<name>` (CC key `<name>@inline`) for the session, last, replacing a same-named plugin; zips extract to `<USER_ROOT>/plugins/.inline/`; `/plugins trust inline/<name>` records hash-keyed trust; `/reload-plugins` re-reads the list.` Commit `docs(agents): plugin validator and --plugin-dir` (trailer).
+  In "Plugins - Track J", add one bullet after "Installer": `- **Validator + --plugin-dir** (`ziro/plugins/validate.py`, `ziro/plugins/inline.py`): `ziro plugin validate` layers strict checks (CC name rules, D61, MCP and hook checks, marketplace entries and renames) on the lenient PR 1 parser; standalone, never `config doctor`. `--plugin-dir` / `ZIRO_PLUGIN_DIRS` load `inline/<name>` (CC key `<name>@inline`) for the session, last, replacing a same-named plugin; zips extract to `<USER_ROOT>/plugins/.inline/` through PR 5's `fetchers.safe_extract`; PR 2's `/plugins trust inline/<name>` records hash-keyed trust; `/reload-plugins` re-reads the list.` Commit `docs(agents): plugin validator and --plugin-dir` (trailer).
 - [ ] **Step 5: Scan after.** `python scripts/plugins_cc_scan.py --json > .nightly/scan-pr7.json`; `diff .nightly/scan-pr6.json .nightly/scan-pr7.json`. Expected: no difference (this PR changes no import behavior); paste both counter sets (or "unchanged" plus the after set) into the PR body.
-- [ ] **Step 6: Review gate** (runbook): one code-review subagent over `git diff feat/plugins-cc-6-extras...HEAD` against spec sections 13 and 14, plus a security-review subagent (this PR extracts zips and records trust): zip-slip and caps in `inline.extract_plugin_zip`, symlink and path handling in `materialize_plugin_path`, that loading never writes trust or state, that `/plugins trust` only accepts `origin == "inline"`, `ZIRO_STRICT_SECURITY` still forcing inert. Fix every finding rated important or higher (with a test for a behavior bug), re-run Steps 1 to 3, list lower findings under "Known follow-ups".
-- [ ] **Step 7: PR body** `.nightly/pr7-body.md` (never committed): sections Summary (L1, L2, D19, D23, D60, D61), Decisions (the list above, one line each, with D-numbers D19, D23, D60, D61), Tests (new test files and counts), Real-plugin validation (the counts table from `.nightly/pr7-acceptance.txt`, every failed report with its errors and the explanation, every reserved-name exception by name, and the most common warning messages with counts), Impact scan (before/after), Gates (suite vs baseline, mypy, schema check), Review findings fixed, Known follow-ups (PR 5's archive extractor and the inline zip helper can share code once PR 5's helper has a public name; `ziro plugin trust` for `-p`-only users). End the body with the line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. No em-dashes.
-- [ ] **Step 8: Push and open the PR** (never merge, never force-push, never push `feat/plugins-cc-parity` or `master`; `gh` acts as the account the operator configured, the run never reads or prints a token):
+- [ ] **Step 6: Review gate** (runbook): one code-review subagent over `git diff feat/plugins-cc-6-extras...HEAD` against spec sections 13 and 14, plus a security-review subagent (this PR extracts zips and loads session plugins that may carry code): that `inline.extract_plugin_zip` reaches PR 5's extractor for every zip (no unguarded path), symlink and path handling in `materialize_plugin_path`, that loading never writes trust or state, that an inline plugin never inherits the replaced plugin's trust record, `ZIRO_STRICT_SECURITY` still forcing inert. Fix every finding rated important or higher (with a test for a behavior bug), re-run Steps 1 to 3, list lower findings under "Known follow-ups".
+- [ ] **Step 7: PR body** `.nightly/pr7-body.md` (never committed): sections Summary (L1, L2, D19, D23, D60, D61, D63, D64, D65, D67), Decisions (the list above, one line each, with D-numbers), Tests (new test files and counts), Real-plugin validation (the counts table from `.nightly/pr7-acceptance.txt`, every failed report with its errors and the explanation, every reserved-name exception by name, and the most common warning messages with counts), Impact scan (before/after), Gates (suite vs baseline, mypy, schema check), Review findings fixed, Known follow-ups (lower review findings). End the body with the line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. No em-dashes.
+- [ ] **Step 8: Run log.** Append the PR 7 entry to `docs/superpowers/plans/2026-10-18-plugins-cc-log.md` (tasks, commits, decisions, any marker strings added in Task 9, gate results, review findings, scan before/after) and commit it with the ticked plan: `docs(nightly): PR 7 log` (trailer).
+- [ ] **Step 9: Push and open the PR** (never merge, never force-push, never push `feat/plugins-cc-parity` or `master`; `gh` acts as the account the operator configured, the run never reads or prints a token):
 
 ```bash
 git push -u origin feat/plugins-cc-7-validator
@@ -1290,4 +1259,4 @@ gh pr create \
   --body-file .nightly/pr7-body.md
 ```
 
-- [ ] **Step 9:** Append the PR 7 entry to `docs/superpowers/plans/2026-10-18-plugins-cc-log.md` (tasks, commits, the PR URL, decisions, any marker strings added in Task 9, gate results) and commit `docs(nightly): PR 7 log` (trailer); push that commit to the same branch.
+- [ ] **Step 10:** Add the PR URL to the PR 7 log entry, commit `docs(nightly): PR 7 URL` (trailer) and push it to the same branch.

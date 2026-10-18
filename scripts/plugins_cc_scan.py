@@ -1,3 +1,4 @@
+import os
 """Count which Claude Code plugin spec features the locally installed CC plugins use.
 
 Evidence for docs/superpowers/plans/2026-10-02-plugins-cc-parity.md. Read-only.
@@ -6,7 +7,7 @@ e.g. tests/fixtures/cc_plugin_corpus. --json prints the counters as sorted JSON.
 """
 import argparse, json, re, pathlib, collections
 ap = argparse.ArgumentParser()
-ap.add_argument("--root", type=pathlib.Path, default=pathlib.Path.home()/".claude/plugins")
+ap.add_argument("--root", type=pathlib.Path, default=pathlib.Path(os.environ.get("CLAUDE_CONFIG_DIR") or pathlib.Path.home()/".claude")/"plugins")
 ap.add_argument("--json", action="store_true")
 args = ap.parse_args()
 cc = args.root

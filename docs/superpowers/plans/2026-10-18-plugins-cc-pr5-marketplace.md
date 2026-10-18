@@ -41,23 +41,23 @@
 ## Consumes (owned by other PRs; names from spec section 14 only)
 
 - PR 1 `ziro/plugins/manifest.py`: `resolve_components(plugin_dir, manifest, *, plugin_name, entry=None)` implements the full `strict` merge of spec 3.4 (D62). This PR never re-implements it; it passes the Ziro marketplace entry through `import_claude_code`.
-- PR 1 `ziro/plugins/models.py`: `Plugin.display_name`, `Plugin.default_enabled`, `Plugin.import_errors`, `Plugin.dependencies: list[PluginDependency]`, `Plugin.origin`; skill component `payload["origin"]`.
-- PR 1 `ziro/plugins/vars.py`: `plugin_data_dir(plugin_id)`.
-- PR 4 `ziro/plugins/cc_settings.py`: `CCSettings` (frozen), `load_cc_settings(project_dir: Path | None) -> CCSettings`, and `marketplace_allowed(source, settings) -> tuple[bool, str]` (the PR 4 plan implements the matcher; spec 14 lists the module as "4 (reader), 5 (policy use)"). This PR wires it everywhere and fills any D58 rule the PR 4 matcher lacks (Task 9).
+- PR 1 `ziro/plugins/models.py`: `Plugin.display_name`, `Plugin.default_enabled`, `Plugin.import_errors`, `Plugin.origin`; skill component `payload["origin"]` (`default` or `manifest-path`).
+- PR 4 `ziro/plugins/models.py`: `Plugin.dependencies: list[PluginDependency]`.
+- PR 1 `ziro/plugins/vars.py`: `plugin_data_dir(plugin_id)`, `sanitize_plugin_id(plugin_id)`.
+- PR 4 `ziro/plugins/cc_settings.py`: `CCSettings` (frozen), `load_cc_settings(project_dir: Path | None) -> CCSettings`, `default_project_dir() -> Path | None`, `user_settings_dir() -> Path`, and `marketplace_allowed(source, settings) -> tuple[bool, str]`. PR 4 implements and tests every D58 matching rule (D76); this PR only wires the matcher in and never edits `cc_settings.py`. `load_cc_settings` already reads `pluginConfigs` from the user file only (D67) and drops project and local `extraKnownMarketplaces` for an untrusted workspace (D58); this PR reads neither key itself.
 - PR 1 `import_claude_code(plugin_dir, *, source=None, scope="user", entry=None, name_hint=None, origin="marketplace")`: already applies entry precedence (entry `displayName`/`defaultEnabled` win, `version` manifest then entry) and records `hooks not yet supported in a marketplace entry` for a non-dict entry `hooks`. This PR only checks those behaviors for Ziro installs.
-- PR 4 dependency activation (`effective_active_ids` enables deps, a missing dep keeps the dependent off). This PR only installs dependencies.
+- PR 4 dependency activation (`effective_active_ids` enables deps through `_resolve_dependencies`, which applies `apply_plugin_gate`; a missing dep keeps the dependent off). This PR only installs dependencies.
 
-Names this plan needs that section 14 does not fix (Task 0 records the real names found on the PR 4 branch in the run log, and every later task uses those):
+Names this plan reads from earlier plans (the earlier plan is authoritative, D77; Task 0 prints them and stops when one differs):
 
-| Needed | Expected name | Rule if PR 4/PR 1 named it differently |
+| Needed | Exact name | Read where |
 |---|---|---|
-| CC `extraKnownMarketplaces` (alias resolved) | `CCSettings.extra_known_marketplaces: Mapping[str, Mapping[str, object]]` (PR 4 plan) | read only inside `marketplace._extra_marketplaces` |
-| CC `strictKnownMarketplaces` | `CCSettings.strict_known_marketplaces: tuple[Mapping[str, object], ...] \| None` (None = unset; PR 4 plan) | read only by `marketplace_allowed` |
-| CC `blockedMarketplaces` | `CCSettings.blocked_marketplaces: tuple[Mapping[str, object], ...]` (PR 4 plan) | same |
-| dependency entry | `PluginDependency(name: str, marketplace: str = "", version: str = "")` (PR 4 plan; empty = unset) | read only through `installer._dep_fields(dep) -> tuple[str, str \| None, str \| None]` (empty becomes `None`) |
-| entry pass-through | `import_claude_code(..., entry=..., name_hint=..., origin=...)` (PR 1 plan) | if missing, add `entry` and forward it to `resolve_components(..., entry=entry)` |
-| default-folder skill marker | skill `payload["origin"] == "default"` | Task 8 uses PR 1's marker for "came from the default `skills/` folder" |
-| a CC settings home isolation for tests | none | Task 0 adds `tests/plugin_fx.py::plugin_env` (HOME/USERPROFILE to tmp) |
+| CC `extraKnownMarketplaces` (alias resolved) | `CCSettings.extra_known_marketplaces: Mapping[str, Mapping[str, object]]` (PR 4) | only inside `marketplace._extra_marketplaces` and `marketplace.auto_update_enabled` |
+| CC `strictKnownMarketplaces` | `CCSettings.strict_known_marketplaces: tuple[Mapping[str, object], ...] \| None` (None = unset; PR 4) | only by PR 4's `marketplace_allowed` |
+| CC `blockedMarketplaces` | `CCSettings.blocked_marketplaces: tuple[Mapping[str, object], ...]` (PR 4) | same |
+| dependency entry | `PluginDependency(name: str, marketplace: str = "", version: str = "")` (PR 4; empty = unset) | only through `installer._dep_fields(dep) -> tuple[str, str \| None, str \| None]` (empty becomes `None`) |
+| default-folder skill marker | skill `payload["origin"] == "default"` (PR 1) | Task 8, for "came from the default `skills/` folder" |
+| tests' CC home isolation | PR 4's autouse `_isolate_claude_code_settings` sets `CLAUDE_CONFIG_DIR` per test | Task 0's `plugin_env` re-points `CLAUDE_CONFIG_DIR` at `<tmp>/userhome/.claude` and adds HOME/USERPROFILE |
 
 ## Decisions made where the spec is open
 
@@ -79,9 +79,9 @@ Names this plan needs that section 14 does not fix (Task 0 records the real name
 16. **Marketplace sources.** `marketplace.source_dict_for(source, ref)` maps a registry string to a CC source dict: `owner/repo` (not an existing path) is `github`; `https://...json` is `url`; git-looking is `git`; an existing `.json` file is `file`; anything else `directory` (absolute path). `add_marketplace` stores it as `spec`. `url` marketplaces resolve only absolute plugin sources (relative ones are skipped with the note `relative plugin sources need a git or local marketplace`). Relative entry sources must pass `check_rel_path` (after stripping `./`) and stay inside the marketplace dir, else skipped with `plugin "<name>" source escapes the marketplace directory`.
 17. **Refresh keeps the checkout (D59).** `_ensure_fetched(force=True)` fetches into `<cache>.new` and swaps only on success.
 18. **Reserved names (K4):** `claude-code-marketplace`, `claude-code-plugins`, `claude-plugins-official`, `anthropic-marketplace`, `anthropic-plugins`, `agent-skills`, `knowledge-work-plugins`, `life-sciences`, plus any name containing `official` together with `claude` or `anthropic`. Allowed only when the source is a `github` repo or git URL under the `anthropics` GitHub org.
-19. **Policy matching (D58)** is PR 4's `cc_settings.marketplace_allowed(source, settings)`; this PR relies on these semantics and adds any that are missing. `source` is a CC source dict plus an optional `name` key used only in messages. Blocklist first, compared on a canonical key (git URLs and `github` repos become `host/owner/repo`, lowercase, no `.git`); then the allowlist (`None` = no restriction, `[]` = nothing allowed): exact entries compare `source` kind and the identifying field (`repo`, `url`, `path`, `package`) with `ref` and `path` equal or absent on both sides (github repo compare is case-insensitive), `github` `repo: "org/*"` matches any repo of that owner, `hostPattern` is `re.search` on the source host (`github.com` for github), `pathPattern` is `re.search` on the absolute posix path of `file`/`directory` sources, `{"source": "skills-dir"}` matches only a `skills-dir` source. Raw (non-marketplace) installs are checked with `{"source": "git", "url": ...}` or `{"source": "directory", "path": ...}` and named by the source string.
-20. **Session-start enforcement** happens in `discovery.discover_plugins` for ledger entries that carry a `marketplace`: a disallowed one gets the policy message in `import_errors` and its id goes into `discovery.POLICY_BLOCKED`, which `effective_active_ids` subtracts before the gate. The policy is read only when such entries exist (no CC settings read in unrelated tests). CC-installed plugins are left to Claude Code's own enforcement.
-21. **Extra known marketplaces (D24/D58).** User-file entries always count; project and local file entries only when `trust.is_trusted(workspace)`. Names already registered or declined (`<USER_ROOT>/marketplace_prompts.json`, `{"declined": [...]}`) are not offered. The "one consent prompt" is a startup notice in interactive sessions (TUI notify, REPL print) naming them, answered by `/plugins marketplace accept` or `/plugins marketplace decline` (CLI: `ziro plugin marketplace accept|decline`). Never offered headless or under strict.
+19. **Policy matching (D58, D76)** is PR 4's `cc_settings.marketplace_allowed(source, settings)`, used as is (blocklist first with canonical git URLs, then the allowlist; `None` = no restriction, `[]` = nothing allowed). `source` is a CC source dict plus an optional `name` key used only in messages. Raw (non-marketplace) installs are checked with `{"source": "git", "url": ...}` or `{"source": "directory", "path": ...}` and named by the source string. The CC settings used for policy always come from `load_cc_settings(cc_settings.default_project_dir())` (tests: PR 4's conftest makes that `None`, so no repo `.claude/settings.json` is read).
+20. **Session-start enforcement** happens in `discovery.discover_plugins` for ledger entries that carry a `marketplace`: a disallowed one gets the policy message in `import_errors` and its id goes into `discovery.POLICY_BLOCKED`. `effective_active_ids` treats a `POLICY_BLOCKED` id exactly like a gate-denied id, at the point where PR 4's `_resolve_dependencies` applies `apply_plugin_gate`, so the dependency closure never re-adds it and a dependent of a blocked plugin stays off. The policy is read only when such entries exist (no CC settings read in unrelated tests). CC-installed plugins are left to Claude Code's own enforcement.
+21. **Extra known marketplaces (D24/D58).** The entries are `load_cc_settings(project_dir).extra_known_marketplaces`; PR 4 already keeps project and local file entries only for a trusted workspace, so this PR adds no trust check of its own. Names already registered or declined (`<USER_ROOT>/marketplace_prompts.json`, `{"declined": [...]}`) are not offered. The "one consent prompt" is a startup notice in interactive sessions (TUI notify, REPL print) naming them, answered by `/plugins marketplace accept` or `/plugins marketplace decline` (CLI: `ziro plugin marketplace accept|decline`). Never offered headless or under strict.
 22. **Auto-update toggle storage:** `marketplaces.json[<name>]["auto_update"]`. Resolution (D59): CC `extraKnownMarketplaces[<name>].autoUpdate`, then the Ziro record, then `name == "claude-plugins-official"`. The `/plugins` panel toggles the selected plugin's marketplace with key `a`.
 23. **Auto-update scope:** only ledger plugins that came from a marketplace whose auto-update is on and allowed. Raw installs and CC-installed plugins are never auto-updated. `renames` re-point the ledger `entry_name` (id unchanged); `forceRemoveDeletedPlugins: true` (top-level `marketplace.json` key) removes installs whose entry is gone, with notice `Plugin "<name>" was removed because marketplace "<m>" no longer lists it`.
 24. **Re-consent (D15/D59/K9).** An auto-update of a trusted plugin with dangerous grants commits with `safe_only` and `pending_trust=True`: the old trust record is kept (it no longer matches the new hash, so the plugin is inert), the ledger shows `pending_trust`, and lists show `update pending trust`. `installer.retrust(id, consent=...)` (CLI `ziro plugin retrust <id>`, TUI `/plugins retrust <id>`) re-consents the installed tree without refetching.
@@ -91,7 +91,7 @@ Names this plan needs that section 14 does not fix (Task 0 records the real name
 28. **Node note (D60):** `package.json` plus any of `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`, and neither `<plugin>/node_modules` nor `<plugin_data_dir>/node_modules` exists: import note `dependencies not installed`. Applied to every imported plugin.
 29. **Marketplace-root `skills` rule (K10):** an entry whose `source` is `"./"`, `"."` or `""` and that lists `skills` drops every skill component whose `payload["origin"] == "default"` after `resolve_components` ran.
 30. **Entry precedence (K3, D60):** entry `displayName` and `defaultEnabled` win; `version` = manifest, else entry. Implemented by PR 1 in `import_claude_code`; Task 8 only checks it for Ziro installs.
-31. **Tests isolation:** a shared fixture `tests/plugin_fx.py::plugin_env` sets `ZIRO_HOME`, `HOME`, `USERPROFILE` to tmp, `ZIRO_PLUGIN_PREFER_HTTPS=1`, clears every switch in decision 26 and `ZIRO_STRICT_SECURITY`/`ZIRO_TRUST_ALL`, chdirs to tmp, resets `discovery._REGISTRY` and the probe cache. `tests/conftest.py` gains an autouse fixture that points `HOME`/`USERPROFILE` at a tmp dir for every test module whose name starts with `test_plugin` or `test_marketplace` (existing installer tests call `reload_registry()`, which otherwise scans the real `~/.claude/plugins`).
+31. **Tests isolation:** a shared fixture `tests/plugin_fx.py::plugin_env` sets `ZIRO_HOME`, `HOME`, `USERPROFILE` to tmp, `CLAUDE_CONFIG_DIR` to `<tmp>/userhome/.claude` (PR 4's reader follows it, D67), `ZIRO_PLUGIN_PREFER_HTTPS=1`, clears every switch in decision 26 and `ZIRO_STRICT_SECURITY`/`ZIRO_TRUST_ALL`, chdirs to tmp, resets `discovery._REGISTRY` and the probe cache. `tests/conftest.py` gains an autouse fixture that points `HOME`/`USERPROFILE` at a tmp dir for every test module whose name starts with `test_plugin` or `test_marketplace` (existing installer tests call `reload_registry()`, which otherwise scans the real `~/.claude/plugins`).
 
 ## Review Focus
 
@@ -120,12 +120,12 @@ Names this plan needs that section 14 does not fix (Task 0 records the real name
 git fetch origin
 git switch feat/plugins-cc-4-user-config && git pull --ff-only
 git switch -c feat/plugins-cc-5-marketplace
-mkdir -p .nightly
-uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr5-baseline.log
-grep -E "^(FAILED|ERROR) " .nightly/pr5-baseline.log | sed 's/ - .*//' | sort > .nightly/pr5-baseline-failures.txt
+test -f .nightly/baseline-failures.txt     # the runbook's one-time failure baseline
+test -f .nightly/scan-pr4.json || python scripts/plugins_cc_scan.py --json > .nightly/scan-pr4.json   # scan before (PR 4's gate wrote it); outside pytest
 uv run mypy .
-python scripts/plugins_cc_scan.py --json > .nightly/pr5-scan-before.json   # outside pytest: the server's real ~/.claude/plugins
 ```
+
+Record the PR 5 start commit (`git rev-parse HEAD`) in the run log.
 
 - [ ] **Step 2: Record the consumed names.** Run and paste the output into the run log named by the runbook:
 
@@ -136,7 +136,7 @@ uv run python -c "import inspect; from ziro.plugins.adapters.import_claude_code 
 grep -n "\"origin\"" packages/ziro-core/src/ziro/plugins/manifest.py | head
 ```
 
-Map each "Expected name" row of the Consumes table to what you found; later tasks use the found names in the single accessor each row names. If `resolve_components` lacks `entry=` or `CCSettings`/`load_cc_settings` are missing, stop (runbook stop rule: a missing seam).
+Each printed name must equal the "Exact name" column of the Consumes table (and `import_claude_code` / `resolve_components` must take `entry`). A difference is a missing seam: stop (runbook stop rule).
 
 - [ ] **Step 3: Write `tests/plugin_fx.py`.**
 
@@ -167,6 +167,7 @@ def plugin_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "ziro"))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))   # PR 4's cc_settings reads here
     monkeypatch.setenv("ZIRO_PLUGIN_PREFER_HTTPS", "1")
     for k in SWITCHES:
         monkeypatch.delenv(k, raising=False)
@@ -263,7 +264,7 @@ def _isolate_claude_home_for_plugin_tests(request, tmp_path_factory, monkeypatch
     yield
 ```
 
-(Skip this step if PR 4 already added an equivalent fixture; record which in the run log.)
+(PR 4's `_isolate_claude_code_settings` isolates `CLAUDE_CONFIG_DIR` only; this fixture adds HOME/USERPROFILE for the `Path.home()` callers. Both stay.)
 
 - [ ] **Step 5: Run** `uv run pytest tests/test_plugin_installer.py tests/test_plugin_marketplace.py tests/test_plugin_cli.py tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: PASS (same as baseline).
 - [ ] **Step 6: Commit** `test(plugins): offline fixtures for marketplace and installer work` (trailer).
@@ -662,7 +663,8 @@ def _fetch_git_subdir(spec: SourceSpec, dest: Path) -> str:
   - `_HTTP_TRANSPORT: httpx.BaseTransport | None = None` (test hook; `None` uses the default transport).
   - `vet_download_url(url: str) -> tuple[str | None, str | None]`: `(refusal reason, vetted ip)`.
   - `download(url: str, *, headers: Mapping[str, str] | None = None, max_bytes: int, timeout: float) -> bytes`.
-  - `safe_extract(archive: Path, dest: Path) -> None` (zip by `zipfile.is_zipfile`, else `tarfile.open(mode="r:*")`).
+  - `safe_extract(archive: Path, dest: Path, *, strip_top: bool = True) -> None` (zip by `zipfile.is_zipfile`, else `tarfile.open(mode="r:*")`; `strip_top=False` keeps a single top-level directory as is). This is the one shared extractor: PR 6 (`.mcpb`/`.dxt` bundles) and PR 7 (`--plugin-dir` zips) call it with `strip_top=False` and catch `FetchError`; neither copies the caps.
+  - `download` is likewise the one shared https downloader: PR 6 fetches URL bundles with `download(url, max_bytes=ARCHIVE_MAX_BYTES, timeout=ARCHIVE_TIMEOUT_S)`.
   - `fetch` handles `archive`: `data = download(spec.url, headers=dict(spec.headers) | helper_headers, max_bytes=ARCHIVE_MAX_BYTES, timeout=ARCHIVE_TIMEOUT_S)`; `spec.sha256` mismatch raises `FetchError("archive sha256 mismatch")`; writes to a temp file, `safe_extract` into `dest`; returns `hashlib.sha256(data).hexdigest()`. (Helper headers: Task 5.)
   - `fetch_marketplace_json(url: str, dest_dir: Path) -> None`: downloads with the market caps, requires a JSON object, writes `dest_dir/.claude-plugin/marketplace.json`.
 
@@ -759,6 +761,8 @@ def test_safe_extract_strips_single_top_dir(tmp_path):
     a = tmp_path / "a.zip"; a.write_bytes(_zip({"repo-abc/.claude-plugin/plugin.json": b"{}", "repo-abc/README.md": b"r"}))
     safe_extract(a, tmp_path / "out")
     assert (tmp_path / "out" / ".claude-plugin" / "plugin.json").is_file()
+    safe_extract(a, tmp_path / "kept", strip_top=False)
+    assert (tmp_path / "kept" / "repo-abc" / ".claude-plugin" / "plugin.json").is_file()
 
 
 @pytest.mark.parametrize("entries,symlink", [({"../evil": b"x"}, None), ({"/abs": b"x"}, None),
@@ -811,7 +815,7 @@ def test_url_marketplace_json_caps(tmp_path, monkeypatch):
 - [ ] **Step 3: Implement.**
   - `vet_download_url`: parse; scheme must be `https` (reason `only https downloads are allowed`); host name in `{"metadata.google.internal", "metadata"}` refused; `socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)`; unwrap `ipv4_mapped`; refuse when `ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip == ipaddress.ip_address("fd00:ec2::254")` with reason `host '<h>' resolves to a refused address (<addr>)`; return `(None, first_addr)`.
   - `download`: loop at most `MAX_REDIRECTS + 1` requests; each hop calls `vet_download_url` (raise `FetchError(reason)`); build the pinned URL as `webfetch/tool.py::_pinned_get` does (IP literal authority, `Host` header with the original host, `extensions={"sni_hostname": host}`), merged with the caller's headers; `httpx.Client(transport=_HTTP_TRANSPORT, timeout=timeout, follow_redirects=False)`; `client.stream("GET", ...)`; on 301/302/303/307/308 take `urljoin(current, location)` and continue; on the sixth redirect raise `FetchError("too many redirects")`; non-2xx raises `FetchError(f"download failed: HTTP {status}")`; accumulate `iter_bytes()` and raise `FetchError("download too large")` past `max_bytes`. Copy the pin logic rather than import webfetch (its module imports langchain at top). Mark it `# ponytail: copy of webfetch _pinned_get with custom headers; share a helper if a third caller appears`.
-  - `safe_extract`: collect members first. Zip: name, `info.file_size`, `info.is_dir()`, link = `stat.S_ISLNK(info.external_attr >> 16)`. Tar: refuse `issym() or islnk() or isdev() or isfifo()`. For each: count > `MAX_ENTRIES` raises `FetchError("archive has too many entries")`; name with trailing `/` stripped must pass `check_rel_path` (`FetchError("archive entry escapes the plugin directory: <n>")`); size > `MAX_FILE_BYTES` raises `... file too large`; total > `MAX_TOTAL_BYTES` raises `... too large`; `total / max(archive.stat().st_size, 1) > MAX_RATIO` raises `FetchError("archive compression ratio too high")`. Extract each member by streaming into `dest / name` (never `extractall`). Then if `dest` holds exactly one entry and it is a dir, move its children up and remove it.
+  - `safe_extract`: collect members first. Zip: name, `info.file_size`, `info.is_dir()`, link = `stat.S_ISLNK(info.external_attr >> 16)`. Tar: refuse `issym() or islnk() or isdev() or isfifo()`. For each: count > `MAX_ENTRIES` raises `FetchError("archive has too many entries")`; name with trailing `/` stripped must pass `check_rel_path` (`FetchError("archive entry escapes the plugin directory: <n>")`); size > `MAX_FILE_BYTES` raises `... file too large`; total > `MAX_TOTAL_BYTES` raises `... too large`; `total / max(archive.stat().st_size, 1) > MAX_RATIO` raises `FetchError("archive compression ratio too high")`. Extract each member by streaming into `dest / name` (never `extractall`). Then, when `strip_top` is true and `dest` holds exactly one entry and it is a dir, move its children up and remove it.
   - `fetch_marketplace_json`: `json.loads` must give a dict (`FetchError("marketplace.json is not a JSON object")`).
 - [ ] **Step 4: Run** `uv run pytest tests/test_plugin_fetchers_archive.py tests/test_plugin_fetchers_git.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
 - [ ] **Step 5: Commit** `feat(plugins): https-only guarded downloads, archive sources and safe extraction` (trailer).
@@ -1200,7 +1204,7 @@ def test_slot_collision_refused(acme, plugin_env):
 ```
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_plugin_installer_versions.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.plugins.installer' has no attribute 'install_from_arg'`.
-- [ ] **Step 3: Implement** the interfaces above. Call `import_claude_code(staging, source=..., scope=scope, entry=entry, name_hint=entry_name, origin="marketplace")` for listings (PR 1 signature; if Task 0 found no `entry` kwarg, add it and forward it to `resolve_components(..., entry=entry)`). The K10 root-skills rule and the Node note are Task 8. Existing tests in `tests/test_plugin_installer.py` that read `res.path` keep working (it is the versioned dir); if one asserts `dest == plugins/<name>`, change only the expected path and record it in the run log.
+- [ ] **Step 3: Implement** the interfaces above. Call `import_claude_code(staging, source=..., scope=scope, entry=entry, name_hint=entry_name, origin="marketplace")` for listings (PR 1 signature). The K10 root-skills rule and the Node note are Task 8. Existing tests in `tests/test_plugin_installer.py` that read `res.path` keep working (it is the versioned dir); if one asserts `dest == plugins/<name>`, change only the expected path and record it in the run log.
 - [ ] **Step 4: Run** `uv run pytest tests/test_plugin_installer_versions.py tests/test_plugin_installer.py tests/test_plugin_cli.py tests/test_plugins_discovery.py tests/test_plugin_marketplace.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
 - [ ] **Step 5: Commit** `feat(plugins): versioned installs with ledger ids, version pins, orphan cleanup, pending trust` (trailer).
 
@@ -1288,7 +1292,7 @@ def test_node_dependencies_note(plugin_env):
     assert "dependencies not installed" not in import_claude_code(d2).import_errors
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_entry_rules.py -q -p no:cacheprovider`. Expected: FAIL (the hooks note and the root skills rule are missing; `TypeError: unexpected keyword argument 'entry'` if Task 7 did not add the kwarg).
+- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_entry_rules.py -q -p no:cacheprovider`. Expected: FAIL on `test_marketplace_root_skills_list_loads_only_those` (`decoy` still loads) and `test_node_dependencies_note` (no note yet); the hooks-inline and precedence tests already pass on PR 1's code.
 - [ ] **Step 3: Implement.** At the end of `import_claude_code`, after the `Plugin` is built: `_apply_root_skills_rule(plugin, entry)`, then append `_node_note(plugin_dir, plugin.id)` when not `None`. `_node_note` must not create the data dir: it checks `resolve_user_root() / "plugins" / "data" / sanitize_plugin_id(plugin_id) / "node_modules"` (the D5 path) and `plugin_dir / "node_modules"`.
 - [ ] **Step 4: Run** `uv run pytest tests/test_plugin_entry_rules.py tests/test_plugins_import.py tests/test_plugin_installer_versions.py -q -p no:cacheprovider` plus PR 1's manifest tests (`grep -l resolve_components tests/*.py`). Expected: PASS.
 - [ ] **Step 5: Commit** `feat(plugins): marketplace entry rules, entry precedence and the Node dependencies note` (trailer).
@@ -1298,20 +1302,20 @@ def test_node_dependencies_note(plugin_env):
 ### Task 9: Marketplace policy: `marketplace_allowed` and enforcement everywhere (D24, D58, K8)
 
 **Files:**
-- Modify: `packages/ziro-core/src/ziro/plugins/cc_settings.py` (only to add a D58 rule the PR 4 matcher lacks), `packages/ziro-core/src/ziro/plugins/marketplace.py` (`_market_policy`, `marketplace_source_spec`, `check_marketplace`, `add_marketplace`), `packages/ziro-core/src/ziro/plugins/installer.py` (`_stage_spec`, `update`), `packages/ziro-core/src/ziro/plugins/discovery.py` (`POLICY_BLOCKED`, `discover_plugins`, `effective_active_ids`)
+- Modify: `packages/ziro-core/src/ziro/plugins/marketplace.py` (`_market_policy`, `marketplace_source_spec`, `check_marketplace`, `add_marketplace`), `packages/ziro-core/src/ziro/plugins/installer.py` (`_stage_spec`, `update`), `packages/ziro-core/src/ziro/plugins/discovery.py` (`POLICY_BLOCKED`, `discover_plugins`, `effective_active_ids`)
 - Test: `tests/test_plugin_marketplace_policy.py`
 
 **Interfaces:**
+- Consumes: PR 4 `cc_settings.marketplace_allowed`, `load_cc_settings`, `default_project_dir` (D76: PR 4 owns and tests the matcher; this task never edits `cc_settings.py`).
 - Produces:
-  - Consumes PR 4 `marketplace_allowed`. The test table below pins decision 19; a row that fails because PR 4's matcher lacks that D58 rule (for example `hostPattern`, `pathPattern`, `org/*`, or git URL canonicalization in the blocklist) is fixed by adding the rule to `cc_settings.py`, keeping PR 4's tests green.
-  - `marketplace._market_policy(project_dir: Path | None = None) -> CCSettings` = `load_cc_settings(project_dir if project_dir is not None else resolve_workspace_root())` (the single place that loads CC settings for policy checks).
+  - `marketplace._market_policy() -> CCSettings` = `load_cc_settings(cc_settings.default_project_dir())` (the single place that loads CC settings for policy checks and auto-update toggles).
   - `marketplace.marketplace_source_spec(name) -> dict[str, object]` (registry `spec` or `source_dict_for`, plus `"name": name`).
   - `marketplace.check_marketplace(name: str, spec: Mapping[str, object] | None = None) -> str | None`: refusal message or `None`.
   - `add_marketplace` raises `MarketplaceRefused(msg)` when `check_marketplace(name, source_dict_for(source, ref))` refuses.
   - Installer: `_stage_spec` refuses (`status="refused"`, message = policy text) a marketplace listing whose market fails `check_marketplace`, and a raw source whose CC dict (decision 19) fails `marketplace_allowed`; `update` re-checks first.
-  - Discovery: module-level `POLICY_BLOCKED: set[str]`; `discover_plugins` clears it, and when any ledger entry carries a `marketplace`, computes `check_marketplace` once per marketplace, appends the message to that plugin's `import_errors` and adds the id; `effective_active_ids` returns `apply_plugin_gate(out - POLICY_BLOCKED, gate)`.
+  - Discovery: module-level `POLICY_BLOCKED: set[str]`; `discover_plugins` clears it, and when any ledger entry carries a `marketplace`, computes `check_marketplace` once per marketplace, appends the message to that plugin's `import_errors` and adds the id; `effective_active_ids` passes `POLICY_BLOCKED` into PR 4's `_resolve_dependencies` so those ids are removed where `apply_plugin_gate` runs (decision 20).
 
-- [ ] **Step 1: Write the failing tests**
+- [ ] **Step 1: Write the failing tests** (the matching rules themselves are PR 4's tests in `tests/test_plugin_cc_marketplace_policy.py`; these tests pin only the wiring)
 
 ```python
 import json
@@ -1326,43 +1330,10 @@ def _settings(home, **keys):
     (home / ".claude" / "settings.json").write_text(json.dumps(keys), encoding="utf-8")
 
 
-def _allowed(source, **keys):
-    from ziro.plugins.cc_settings import CCSettings, load_cc_settings, marketplace_allowed
-    return marketplace_allowed(source, load_cc_settings(None))
-
-
-GH = {"source": "github", "repo": "Acme/Tools", "name": "acme"}
-
-
-@pytest.mark.parametrize("keys,source,ok", [
-    ({}, GH, True),
-    ({"strictKnownMarketplaces": []}, GH, False),
-    ({"strictKnownMarketplaces": [{"source": "github", "repo": "acme/tools"}]}, GH, True),
-    ({"strictKnownMarketplaces": [{"source": "github", "repo": "acme/tools", "ref": "v1"}]}, GH, False),
-    ({"strictKnownMarketplaces": [{"source": "github", "repo": "acme/*"}]}, GH, True),
-    ({"strictKnownMarketplaces": [{"source": "github", "repo": "other/*"}]}, GH, False),
-    ({"strictKnownMarketplaces": [{"source": "hostPattern", "hostPattern": "^git\\.corp\\.example$"}]},
-     {"source": "git", "url": "https://git.corp.example/m.git", "name": "c"}, True),
-    ({"strictKnownMarketplaces": [{"source": "pathPattern", "pathPattern": "/approved/"}]},
-     {"source": "directory", "path": "/srv/approved/m", "name": "d"}, True),
-    ({"strictKnownMarketplaces": [{"source": "skills-dir"}]}, GH, False),
-    ({"blockedMarketplaces": [{"source": "git", "url": "git@github.com:acme/tools.git"}],
-      "strictKnownMarketplaces": [{"source": "github", "repo": "acme/tools"}]}, GH, False),
-])
-def test_matching(plugin_env, keys, source, ok):
-    _settings(plugin_env / "userhome", **keys)
-    allowed, msg = _allowed(source)
-    assert allowed is ok
-    if not ok:
-        assert msg in ('Marketplace "acme" is not in the allowed marketplace list',
-                       'Marketplace "acme" is blocked by enterprise policy',
-                       'Marketplace "c" is not in the allowed marketplace list',
-                       'Marketplace "d" is not in the allowed marketplace list')
-
-
-def test_blocklist_message_wins(plugin_env):
+def test_policy_reads_the_user_settings_file(plugin_env):
+    from ziro.plugins import marketplace
     _settings(plugin_env / "userhome", blockedMarketplaces=[{"source": "github", "repo": "acme/tools"}])
-    assert _allowed(GH) == (False, 'Marketplace "acme" is blocked by enterprise policy')
+    assert marketplace._market_policy().blocked_marketplaces == ({"source": "github", "repo": "acme/tools"},)
 
 
 def test_enforced_on_add_install_update_and_session_start(plugin_env):
@@ -1388,10 +1359,23 @@ def test_raw_install_checked_against_blocklist(plugin_env):
     src = plugin_tree(plugin_env / "src", "raw")
     _settings(plugin_env / "userhome", blockedMarketplaces=[{"source": "directory", "path": src.resolve().as_posix()}])
     assert installer.install(str(src), consent=lambda m: "install").status == "refused"
+
+
+def test_dependent_of_blocked_plugin_stays_off(plugin_env, monkeypatch):
+    from ziro.plugins import discovery
+    from ziro.plugins.models import Plugin, PluginDependency
+    from ziro.plugins.registry import PluginRegistry
+    reg = PluginRegistry()
+    reg.add(Plugin(id="acme/base", name="base"))
+    reg.add(Plugin(id="acme/app", name="app", dependencies=[PluginDependency(name="base")]))
+    monkeypatch.setattr(discovery, "_REGISTRY", reg)
+    assert {"acme/base", "acme/app"} <= discovery.effective_active_ids(None)
+    monkeypatch.setattr(discovery, "POLICY_BLOCKED", {"acme/base"})
+    assert discovery.effective_active_ids(None) & {"acme/base", "acme/app"} == set()
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_marketplace_policy.py -q -p no:cacheprovider`. Expected: the matcher table passes except rows for rules PR 4 lacks; `test_enforced_on_add_install_update_and_session_start` and `test_raw_install_checked_against_blocklist` FAIL (nothing calls the policy yet).
-- [ ] **Step 3: Implement** the interfaces above. PR 4's settings fields are read only by `marketplace_allowed` (blocked, strict) and by Task 10's `_extra_marketplaces` (extra). Never change `marketplace_allowed`'s signature or its PR 4 behavior; only add missing D58 rules.
+- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_marketplace_policy.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.plugins.marketplace' has no attribute '_market_policy'` (nothing calls the policy yet).
+- [ ] **Step 3: Implement** the interfaces above. PR 4's settings fields are read only by `marketplace_allowed` (blocked, strict) and by Task 10's `_extra_marketplaces` and Task 12's `auto_update_enabled` (extra). `cc_settings.py` is not modified in this PR. A wiring test that fails because PR 4's matcher answers wrongly is a PR 4 defect: stop per the runbook.
 - [ ] **Step 4: Run** `uv run pytest tests/test_plugin_marketplace_policy.py tests/test_plugin_installer_versions.py tests/test_plugin_marketplace_entries.py tests/test_plugins_discovery.py -q -p no:cacheprovider` plus PR 4's settings tests (`grep -l load_cc_settings tests/*.py`). Expected: PASS.
 - [ ] **Step 5: Commit** `feat(plugins): enforce Claude Code marketplace allowlist and blocklist on add, install, update and session start` (trailer).
 
@@ -1405,11 +1389,12 @@ def test_raw_install_checked_against_blocklist(plugin_env):
 
 **Interfaces:**
 - Produces:
-  - `_extra_marketplaces(project_dir: Path) -> dict[str, dict[str, object]]`: `load_cc_settings(project_dir)` extra entries when `trust.is_trusted(project_dir)`, else `load_cc_settings(None)` extra entries (user file only).
-  - `pending_extra_marketplaces(project_dir: Path) -> dict[str, dict[str, object]]`: minus registered names, minus declined names (`<USER_ROOT>/marketplace_prompts.json`).
-  - `register_extra_marketplaces(project_dir: Path) -> list[str]`: registers every pending entry (`source` dict to a registry string: `github` repo as `owner/repo`, `git`/`url` as `url`, `directory`/`file` as `path`; `ref` kept; `autoUpdate` copied to `auto_update`); returns one line per name: `added marketplace <name>` or the `MarketplaceRefused` text.
-  - `decline_extra_marketplaces(project_dir: Path) -> list[str]`: persists the pending names as declined; returns them.
-  - `session_start_notices(project_dir: Path, *, interactive: bool) -> list[str]`: (a) for each ledger plugin blocked by policy: `f"{msg} ({plugin_id} stays off)"`; (b) when `interactive` and not strict and pending is non-empty: `Claude Code settings list marketplaces not registered in Ziro: a, b. Run /plugins marketplace accept to add them or /plugins marketplace decline to skip.` Never raises (returns `[]` on any error, logged).
+  - `_extra_marketplaces(project_dir: Path | None) -> dict[str, dict[str, object]]`: `dict(load_cc_settings(project_dir).extra_known_marketplaces)` (PR 4 keeps project and local entries only for a trusted workspace; no trust check here).
+  - `pending_extra_marketplaces(project_dir: Path | None) -> dict[str, dict[str, object]]`: minus registered names, minus declined names (`<USER_ROOT>/marketplace_prompts.json`).
+  - `register_extra_marketplaces(project_dir: Path | None) -> list[str]`: registers every pending entry (`source` dict to a registry string: `github` repo as `owner/repo`, `git`/`url` as `url`, `directory`/`file` as `path`; `ref` kept; `autoUpdate` copied to `auto_update`); returns one line per name: `added marketplace <name>` or the `MarketplaceRefused` text.
+  - `decline_extra_marketplaces(project_dir: Path | None) -> list[str]`: persists the pending names as declined; returns them.
+  - Every caller outside tests passes `cc_settings.default_project_dir()` as `project_dir`.
+  - `session_start_notices(project_dir: Path | None, *, interactive: bool) -> list[str]`: (a) for each ledger plugin blocked by policy: `f"{msg} ({plugin_id} stays off)"`; (b) when `interactive` and not strict and pending is non-empty: `Claude Code settings list marketplaces not registered in Ziro: a, b. Run /plugins marketplace accept to add them or /plugins marketplace decline to skip.` Never raises (returns `[]` on any error, logged).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1581,7 +1566,7 @@ def test_cross_marketplace_allowed_when_listed(deps):
 
 **Interfaces:**
 - Produces:
-  - `marketplace.set_auto_update(name: str, on: bool) -> bool` (False when not registered) and `marketplace.auto_update_enabled(name: str, settings: CCSettings | None = None) -> bool` (decision 22).
+  - `marketplace.set_auto_update(name: str, on: bool) -> bool` (False when not registered) and `marketplace.auto_update_enabled(name: str, settings: CCSettings | None = None) -> bool` (decision 22; `settings=None` means `_market_policy()`).
   - `autoupdate.updates_disabled_by_env() -> bool` (decision 26).
   - `autoupdate.run_auto_update_once() -> list[str]`: returns `[]` when disabled by env; else for each registered marketplace with auto-update on and `check_marketplace` clean: `refresh(name)` (failure: `logger.info`, keep checkout, continue with the cached index); for each ledger entry with that `marketplace`: `find_listing` (rename: update ledger `entry_name`, add the rename notice once; removed: when `force_remove_deleted_plugins`, `installer.remove(id)` and add the removal notice), skip listings whose spec has `headers_helper` or `kind == "command"`, `stage_listing(listing, plugin_id=id, approve_command=None)`; `unchanged` and errors are logged only; otherwise `commit(staged, "safe_only" if staged.manifest.has_dangerous else "install", pending_trust=True)` and append `Plugin updated: <name>. Run /reload-plugins to apply` (`name` = id last segment). Every exception is caught and logged (never raises).
   - `autoupdate.schedule_auto_update(*, interactive: bool) -> None`: no-op unless `interactive`; once per process (`_SCHEDULED` flag under a lock); starts `_THREAD = threading.Thread(target=_worker, name="ziro-plugin-autoupdate", daemon=True)`; `_worker` runs `installer.cleanup_orphans()`, returns if disabled by env, waits `random.uniform(0, _DELAY_MAX_S)` on `_STOP` (an `Event`; set means quit), then extends `_NOTICES` with `run_auto_update_once()`.
@@ -1725,13 +1710,15 @@ def test_schedule_once_interactive_only_no_output(setup, monkeypatch, capfd):
   - `_approve_command(args) -> ApproveFn | None`: `None` when stdin is not a TTY; else a callback that prints `This plugin source runs a command on this machine:` and the exact text, then `input("Run it? [y/N] ")`, True only for `y`/`yes`. `--yes` does not change it.
   - `install <source> [ref]` uses `installer.install_from_arg(..., approve_command=_approve_command(args))`; `needs_approval` prints `COMMAND_REFUSED` and exits 1; prints each of `res.notes`; `refused` exits 1.
   - `update|remove|enable|disable|info|retrust <id>` accept `plugin@market` and `market:plugin` (`normalize_plugin_id`); `update` prints `unchanged: <id> (already at <version>)` and exits 0.
+  - After `update <id>` commits a changed version, `_update` calls PR 3's fire point as `from ziro.hooks import setup as hook_setup; hook_setup.fire_setup(plugin_id, "maintenance")` (module attribute, so the test's monkeypatch applies) (spec D78 `Setup`); it never raises and runs only a trusted plugin's Setup hooks, so a hash change that needs re-consent fires nothing. Not called on `unchanged`.
   - `retrust <id> [--yes]` calls `installer.retrust(id, consent=_consent_for(args))`.
   - `list` adds `  update pending trust` to a row whose ledger entry has `pending_trust`.
-  - `marketplace add` prints the `MarketplaceRefused` text and exits 1; `marketplace auto-update <name> on|off` (prints `auto-update on for <name>` / `off`, plus `note: Claude Code settings set autoUpdate for "<name>" and win` when the CC entry sets it; unknown name exits 1); `marketplace accept` / `decline` call Task 10 with `resolve_workspace_root()` and print each line.
+  - `marketplace add` prints the `MarketplaceRefused` text and exits 1; `marketplace auto-update <name> on|off` (prints `auto-update on for <name>` / `off`, plus `note: Claude Code settings set autoUpdate for "<name>" and win` when the CC entry sets it; unknown name exits 1); `marketplace accept` / `decline` call Task 10 with `cc_settings.default_project_dir()` and print each line.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```python
+import json
 import json
 import sys
 
@@ -1749,6 +1736,20 @@ def acme(plugin_env):
     plugin_tree(d / "plugins", "tools")
     assert run(["marketplace", "add", "acme", str(d)]) == 0
     return d
+
+
+def test_update_fires_setup_maintenance(acme, monkeypatch):
+    calls = []
+    monkeypatch.setattr("ziro.hooks.setup.fire_setup", lambda pid, trig, **kw: calls.append((pid, trig)) or 0)
+    assert run(["install", "tools@acme", "--yes"]) == 0
+    mf = acme / "plugins" / "tools" / ".claude-plugin" / "plugin.json"
+    data = json.loads(mf.read_text(encoding="utf-8")); data["version"] = "1.1.0"
+    mf.write_text(json.dumps(data), encoding="utf-8")   # local source: version comes from the manifest
+    assert run(["update", "tools@acme", "--yes"]) == 0
+    assert calls and calls[-1][1] == "maintenance"
+    calls.clear()
+    assert run(["update", "tools@acme", "--yes"]) == 0   # unchanged: no Setup
+    assert calls == []
 
 
 def test_install_both_id_forms_and_update_unchanged(acme, capsys):
@@ -1810,9 +1811,9 @@ def test_accept_and_decline(plugin_env, capsys):
   - `/plugins update <id>` normalizes the id, stages through `installer` (`update`'s staging path exposed as `installer.stage_update(plugin_id, *, approve_command=None) -> StagedInstall | InstallResult`, which `update()` itself now uses) and prints `unchanged` without staging.
   - `/plugins retrust <id>`: prints the consent manifest and stores `session.pending_plugin_retrust = id`; `/plugins confirm` then calls `installer.retrust(id, consent=lambda m: decision)`.
   - `/plugins marketplace auto-update <name> on|off`, `/plugins marketplace accept`, `/plugins marketplace decline` (same behavior as the CLI).
-  - `_render_plugin_list` and `PluginPanel._trust_cell` show `update pending trust` for a ledger entry with `pending_trust`. `PluginPanel` adds binding `("a", "toggle_auto_update", "Auto-update")`; it toggles `marketplace.set_auto_update(<ledger marketplace>, not auto_update_enabled(...))` for the selected plugin and the detail line ends with `  auto-update: on (<market>)` or `off`; plugins without a ledger marketplace show nothing and the key is a no-op. Hint line: `E enable · D disable · Space toggle · A auto-update · Enter info      F refresh · Esc close`.
+  - `_render_plugin_list` and `PluginPanel._trust_cell` show `update pending trust` for a ledger entry with `pending_trust`. `PluginPanel` adds binding `("a", "toggle_auto_update", "Auto-update")`; it toggles `marketplace.set_auto_update(<ledger marketplace>, not auto_update_enabled(...))` for the selected plugin and the detail line ends with `  auto-update: on (<market>)` or `off`; plugins without a ledger marketplace show nothing and the key is a no-op. Hint line (today's line with ` A auto-update ·` inserted): `↑↓  select      E enable · D disable · Space toggle · A auto-update · Enter info      F refresh · Esc close`.
   - `TurnRunner.run_turn`: after `record_turn`, `if self.interactive: schedule_auto_update(interactive=True)` (function-local import, wrapped in `try/except Exception`).
-  - TUI `attach_runner`: `self.run_worker(self._plugin_startup_notices(), group="plugin-startup")`, where `_plugin_startup_notices` awaits `asyncio.to_thread(marketplace.session_start_notices, resolve_workspace_root(), interactive=True)` and calls `self.notify(line, timeout=15)` per line. TUI `_finalize_turn` ends with `for n in autoupdate.drain_notices(): self.notify(n, timeout=15)`.
+  - TUI `attach_runner`: `self.run_worker(self._plugin_startup_notices(), group="plugin-startup")`, where `_plugin_startup_notices` awaits `asyncio.to_thread(marketplace.session_start_notices, cc_settings.default_project_dir(), interactive=True)` and calls `self.notify(line, timeout=15)` per line. TUI `_finalize_turn` ends with `for n in autoupdate.drain_notices(): self.notify(n, timeout=15)`.
   - REPL (`ziro_cli/main.py`): after the banner, print each `session_start_notices(..., interactive=True)` line dim; after printing `turn_notices`, print each `drain_notices()` line dim and call `schedule_auto_update(interactive=True)` (imports function-local so `import ziro_cli.main` stays light).
 
 - [ ] **Step 1: Write the failing tests**
@@ -2043,7 +2044,7 @@ def test_single_plugin_root_marketplace(plugin_env):
 - Modify: `AGENTS.md` ("Plugins - Track J" section), this plan (ticks)
 - Create (untracked, not committed): `.nightly/pr5-body.md`
 
-- [ ] **Step 1: Full suite.** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr5-after.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr5-after.log | sed 's/ - .*//' | sort > .nightly/pr5-after-failures.txt`; `comm -13 .nightly/pr5-baseline-failures.txt .nightly/pr5-after-failures.txt` prints nothing.
+- [ ] **Step 1: Full suite.** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr5-after.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr5-after.log | sed 's/ - .*//' | sort > .nightly/pr5-after-failures.txt`; `comm -13 .nightly/baseline-failures.txt .nightly/pr5-after-failures.txt` prints nothing.
 - [ ] **Step 2: Types.** `uv run mypy .`: `Success: no issues found`; `git diff feat/plugins-cc-4-user-config -- packages | grep -n "^+.*\bAny\b"` prints nothing.
 - [ ] **Step 3: Schemas.** No config model changed in this PR (`marketplaces.json`, `installed.json`, `marketplace_prompts.json` are state). Run `uv run ziro schema --check` (exit 0). If it reports drift, a model changed by mistake: run `uv run ziro schema --write`, inspect, and commit the regenerated `apps/web/public/schemas/v1/*.schema.json` only if the change is intended.
 - [ ] **Step 4: AGENTS.md.** In "Plugins - Track J", replace the **Installer** bullet's ledger description and add three bullets (no em-dashes):
@@ -2054,16 +2055,17 @@ def test_single_plugin_root_marketplace(plugin_env):
 - [ ] **Step 5: Acceptance against the real install (outside pytest, read-only).** The server has real Claude Code plugins and marketplaces installed; these commands only read them:
 
 ```bash
-python scripts/plugins_cc_scan.py --json > .nightly/pr5-scan-after.json
-diff .nightly/pr5-scan-before.json .nightly/pr5-scan-after.json   # expected: identical (no importer counter changes in PR 5)
+python scripts/plugins_cc_scan.py --json > .nightly/scan-pr5.json
+diff .nightly/scan-pr4.json .nightly/scan-pr5.json   # expected: identical (no importer counter changes in PR 5)
 uv run python - <<'PY' > .nightly/pr5-marketplaces.txt
 import json, shutil, tempfile, collections, os
 from pathlib import Path
 os.environ["ZIRO_HOME"] = tempfile.mkdtemp(prefix="pr5-accept-")   # throwaway registry, real files untouched
 os.environ.setdefault("ZIRO_PLUGIN_PREFER_HTTPS", "1")
 from ziro.plugins import marketplace
+from ziro.plugins.cc_settings import user_settings_dir   # honors CLAUDE_CONFIG_DIR (D67)
 kinds, entries, skipped = collections.Counter(), 0, 0
-for mj in sorted((Path.home() / ".claude/plugins/marketplaces").glob("*/.claude-plugin/marketplace.json")):
+for mj in sorted((user_settings_dir() / "plugins" / "marketplaces").glob("*/.claude-plugin/marketplace.json")):
     name = mj.parent.parent.name
     copy = Path(os.environ["ZIRO_HOME"]) / "src" / name / ".claude-plugin"
     copy.mkdir(parents=True); shutil.copy(mj, copy / "marketplace.json")
@@ -2085,15 +2087,19 @@ cat .nightly/pr5-marketplaces.txt
 
 Expected: every marketplace parses (no `PARSE FAILED`); `skipped` counts only entries whose notes say why (relative sources escaping the dir or unsupported kinds); record the per-marketplace lines and totals in the PR body. A parse failure or an unexplained skip is a defect to fix before the PR.
 - [ ] **Step 6: Optional live public-marketplace install (not a gate; skip when offline).** In a throwaway home: `export ZIRO_HOME=$(mktemp -d) && uv run ziro plugin marketplace add claude-plugins-official anthropics/claude-plugins-official && uv run ziro plugin marketplace search lsp && uv run ziro plugin install --safe <one safe plugin from the search>@claude-plugins-official && uv run ziro plugin list`. Record the commands and outcome as "optional live check" in the PR body, then `rm -rf "$ZIRO_HOME"`.
-- [ ] **Step 7: Commit** `docs(agents): plugins marketplace, sources, policy and auto-update` (trailer), including this plan with every box ticked.
-- [ ] **Step 8: Push and open the PR.** Write `.nightly/pr5-body.md` with: Summary (K1 to K10, D14, D15, D18, D58 to D60 coverage), Decisions made (the list above), the contradictions found (see the run log), test plan (new test files and the gate results), the scan before/after and the real-install marketplace parse results from Step 5, the optional live check outcome, and the closing line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Then:
+- [ ] **Step 7: Review gate** (runbook "Review gate"): one code-review subagent and one security-review subagent over `git diff feat/plugins-cc-4-user-config...HEAD` (downloads, redirects and SSRF guards, archive extraction, git argument handling, ask-first commands, trust records). Fix every finding rated important or higher (with a test for a behavior bug), re-run Steps 1 to 3; lower findings go to the PR body under "Known follow-ups".
+- [ ] **Step 8: Run log and commit.** Append the PR 5 entry to `docs/superpowers/plans/2026-10-18-plugins-cc-log.md` (tasks, commits, decisions, deviations, gate results, review findings, scan before/after). Commit `docs(agents): plugins marketplace, sources, policy and auto-update` (trailer), including AGENTS.md, the log and this plan with every box ticked.
+- [ ] **Step 9: Push and open the PR.** Write `.nightly/pr5-body.md` with: Summary (K1 to K10, D14, D15, D18, D58 to D60, D76 coverage), Decisions made (the list above), the contradictions found (see the run log), test plan (new test files and the gate results), review findings fixed and follow-ups, the scan before/after and the real-install marketplace parse results from Step 5, the optional live check outcome, and the closing line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Then:
 
 ```bash
 git push -u origin feat/plugins-cc-5-marketplace
-GH_TOKEN=$(gh auth token --user hRupanjan) gh pr create --repo hRupanjan/ziro \
-  --base feat/plugins-cc-4-user-config --head feat/plugins-cc-5-marketplace \
+gh pr create --base feat/plugins-cc-4-user-config --head feat/plugins-cc-5-marketplace \
   --title "feat(plugins): CC marketplace and installer parity (PR 5 of 8)" \
   --body-file .nightly/pr5-body.md
 ```
+
+`gh` acts as the account the operator configured (runbook); the run never reads or prints a token.
+
+- [ ] **Step 10:** Add the PR URL to the PR 5 log entry, commit `docs(nightly): PR 5 URL` (trailer) and push it to the same branch.
 
 Never merge it, never push to `feat/plugins-cc-parity`.
