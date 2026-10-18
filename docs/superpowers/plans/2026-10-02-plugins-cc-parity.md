@@ -13,10 +13,18 @@ headless.
 components, env vars, layout) and `https://code.claude.com/docs/en/plugin-marketplaces`
 (entries, sources). Read 2026-10-02.
 
-**Baseline:** master @ `542a0f1`. Code: `packages/ziro-core/src/ziro/plugins/`
+**Baseline:** master @ `2c34c55`, merged into the branch as `6e6b520` on 2026-10-18
+(originally `542a0f1`; the merge brought in F48, the sources library and the
+context channel, #141 to #149). Code: `packages/ziro-core/src/ziro/plugins/`
 (`adapters/import_claude_code.py`, `discovery.py`, `marketplace.py`, `installer.py`,
-`models.py`), `ziro/hooks/callables.py`, `ziro/core/agent_profiles.py`,
-`app/commands/prompt_macros.py`.
+`models.py`), `ziro/core/trust.py`, `ziro/hooks/callables.py`,
+`ziro/core/agent_profiles.py`, `ziro/sources/defaults.py`, `ziro/subagents/ceiling.py`,
+`ziro/context/`, `packages/ziro-cli/src/ziro_cli/commands/prompt_macros.py`.
+
+**Re-verified 2026-10-18 against `6e6b520`:** `ziro/plugins/` and `hooks/callables.py`
+are unchanged in substance since `542a0f1`, so M1-M6, V2, V3, H1, H3-H6, V4, D1, D2,
+K2-K7 stand as written. A1, A2, V1, M1 (surfacing), H2 and C4 were rewritten below
+for the moved read sites.
 
 ## Impact evidence
 
@@ -109,9 +117,19 @@ user-facing text, AGENTS.md "Plugins" section updated.
 **Also fix the surfacing side, which hardcodes `skills/`:**
 `discovery.enabled_plugin_skill_roots()` and `plugin_skill_owners()` look only at
 `base / "skills"`. Change both to derive roots from the skill components
-(`Path(comp.path).parent.parent` for `<root>/<name>/SKILL.md`, or a root-level single
-skill). Single-skill dirs need the skill loader to accept a root that is itself a
-skill dir; check `ziro/skills/loader.py` and add that mode if absent.
+(`Path(comp.path).parent.parent` for `<root>/<name>/SKILL.md`). Consumers of those
+roots: `sources/defaults.py::ZiroDefaults` (skill reads, origin, file listing) and
+`rag/retriever.py` (per-thread plugin skill filter).
+
+Single-skill dirs (a declared dir that holds `SKILL.md` itself, and X7's root
+`SKILL.md`): `ZiroDefaults` assumes `<root>/<skill_id>/SKILL.md` in `_skill_root`,
+`files()` and `local_path()`, and `skills/loader.py` scans the same shape. Using the
+parent dir as the root is wrong (it would also surface undeclared sibling skills,
+and for a root `SKILL.md` the parent is the plugin cache). Add one explicit mode:
+`enabled_plugin_skill_dirs() -> dict[skill_id, Path]` for single-skill dirs, consulted
+by `ZiroDefaults._skill_root`/`files`/`local_path` and the loader next to the
+`<root>/<id>/` roots. Keep the path-escape check in `local_path` relative to the
+skill dir. Tests in `tests/test_sources_*` for both layouts.
 
 **Tests** (`tests/test_plugin_import_manifest.py`, new): one fixture plugin per row
 of the table above, plus: `commands` set means `commands/` ignored; `skills` set means
@@ -164,9 +182,11 @@ Namespaced id becomes `<plugin>:<sub>:<name>`. Verify the exact separator agains
 lands, a manifest can name `../../somewhere`.
 
 **Fix.** `_resolve_component_path` resolves against the plugin root, rejects anything
-that does not start with `./` (except `skills: "."` and https bundle URLs), rejects
-`..`, rejects a resolved path outside the root (`Path.resolve()` + `is_relative_to`,
-handles symlinks), rejects missing paths. Rejections become import errors (M6),
+that does not start with `./` (except `skills: "."` and https bundle URLs), then runs
+the remainder through `ziro/sources/base.py::check_rel_path` (rejects `..`, empty
+segments, absolute paths, backslashes, drive colons), then rejects a resolved path
+outside the root (`Path.resolve()` + `is_relative_to`, handles symlinks;
+`check_rel_path` is lexical only), rejects missing paths. Catch `UnsafePathError`. Rejections become import errors (M6),
 never exceptions.
 
 **Tests.** traversal, symlink escape (skip on Windows without symlink privilege),
@@ -196,9 +216,13 @@ plugin_data, project_dir, user_config=None)` replacing `${CLAUDE_PLUGIN_ROOT}`,
 `${CLAUDE_PLUGIN_DATA}`, `${CLAUDE_PROJECT_DIR}` (and `${user_config.KEY}` once PR 4
 lands, non-sensitive only, sensitive -> placeholder). Paths rendered with forward
 slashes on Windows (spec). Apply at:
-- skill body load for plugin-owned skills (find the read site in `ziro/skills/`; the
-  owner map from `plugin_skill_owners()` says which skills are plugin skills),
-- `_load_plugin_subagent_md` system prompt,
+- skill body reads for plugin-owned skills: `sources/defaults.py::ZiroDefaults.read()`
+  when `skill_origin()` is `"plugin"` (the owner gives the plugin id). Also check
+  `rag/retriever.py::load_skill_ref` and the context channel `skills` provider
+  (`context/skills.py`) for their own body reads; all must see expanded text,
+- plugin agent bodies: the `AgentDefinition` built for `"plugin"` entries from
+  `_subagent_md_entries` (`core/agent_profiles.py`), at the point the body becomes
+  the persona prompt,
 - `enabled_plugin_command_specs` template.
 
 Unknown `${...}` left untouched.
@@ -237,13 +261,20 @@ Create lazily on first expansion. Remove on `installer.remove` unless `keep_data
 
 ### A1. Agent `tools` / `disallowedTools`
 
-**Problem.** `AgentProfile.load_tool_policy` does `list(fm.get("tools", []))`.
-Claude Code writes `tools: Glob, Grep, Read` as a comma string, so it is split into
-characters and nothing matches. The child is built on
+**Problem.** `AgentProfile.load_tool_policy` (`core/agent_profiles.py`) builds
+`core_tools` from `_fm_list(fm, "tools") + _fm_list(fm, "namespaces")`. `_fm_list`
+returns `[]` for anything that is not a YAML list, and Claude Code writes
+`tools: Glob, Grep, Read` as a comma string, so the request is empty (before the
+merge it was split into characters; same outcome). The child is built on
 `registry.view(requested & parent_rights)` (`subagents/orchestrator.py`), so it gets
 an empty registry. Agents with no `tools:` also request nothing. Every plugin agent
 spawns toolless. No permission-widening gap exists (the view is the ceiling); keep it
 that way. See spec section 5.
+
+Since the merge there are two ceilings, both must stay in force:
+`resolve_child_allowed` (request intersected with parent rights) and
+`subagents/ceiling.py::ceiling_withheld`, which strips mutating tools
+(`fs_write:*`, `shell:*` by default) a HITL-gated parent may not hand down.
 
 **Fix.**
 - `plugins/tool_map.py`: `CC_TOOL_MAP: dict[str, list[str]]` from CC tool names to Ziro
@@ -254,17 +285,23 @@ that way. See spec section 5.
   `NotebookEdit -> (none)`. Confirm every Ziro name against the tool registry when
   coding (only `shell:run_shell`, `fs_write:write_file`, `subagent:*` were verified).
   `mcp__<server>__<tool>` maps to the namespaced plugin MCP tool name.
-- Plugin agents only: parse `tools` as comma string or list, map, drop unknowns,
-  subtract `disallowedTools`; result is `core_tools`.
+- Plugin agents only (entries with origin `"plugin"` in `_subagent_md_entries`):
+  parse `tools` as comma string or list, map, drop unknowns, subtract
+  `disallowedTools`; result is `core_tools`. Do it in a plugin-specific branch of
+  `load_tool_policy` (or a plugin helper it calls), not by changing `_fm_list`, which
+  native agents and `subagent_profile` also use.
 - `tools` absent: `inherit_tools=True` on the plugin profile; `resolve_child_allowed`
-  treats it as request = parent rights.
+  treats it as request = parent rights. The spawn ceiling still applies afterwards.
 - Trust gate (spec D7): untrusted plugin -> the profile requests no tools at all,
-  whatever `tools:` says (today's toolless behavior).
-- Enforcement unchanged (intersection + `registry.view`).
+  whatever `tools:` says (today's toolless behavior). The owner comes from
+  `plugin_subagent_owners()`, as in `subagents/tool.py::_plugin_gate`.
+- Enforcement unchanged (intersection, `ceiling_withheld`, `registry.view`).
+- `_enumerate_children` (spawn menu) must show the same tool surface the spawn gets.
 
 **Tests.** untrusted plugin agent gets no tools; feature-dev-shaped agent gets exactly its mapped read tools; unknown tool
 dropped; `disallowedTools` wins; absent `tools` inherits parent rights and never
-exceeds them; native `.agent.md` behavior unchanged.
+exceeds them; inheriting under a HITL-gated parent still loses `shell:*` and
+`fs_write:*` (ceiling); native `.agent.md` behavior unchanged.
 
 ### A2. Agent `model` aliases
 
@@ -277,7 +314,10 @@ one pair" invariant.
 `sonnet`/`claude-sonnet-*` -> `${EXECUTION_MODEL}`, `haiku`/`claude-haiku-*` ->
 `${FAST_EXECUTION_MODEL}`; `inherit`, missing, unknown -> `None`. `provider` stays
 `None` (active provider) so the pair rule holds. Table in `plugins/model_map.py`,
-keyed by `MODEL_TIERS`.
+keyed by `MODEL_TIERS` (`ziro/state/env_store.py`). Rewrite site: `subagent_profile`
+reads `model=_fm_str(frontmatter, "model")` (`core/agent_profiles.py`); apply the
+mapping there for plugin-origin agents only (the old `_load_plugin_subagent_md` is
+gone).
 
 **Tests.** each alias resolves to the active provider's tier env var; tier env unset
 falls back to `<PROVIDER>_MODEL`; inherit/unknown -> None; full ids map by family.
@@ -322,7 +362,10 @@ plugin: run each block at expansion time through `shell:run_shell` and the norma
 approval prompt, with a `plugin command` chip and the plugin id. Output replaces the
 block. Denied or failed block aborts the macro visibly; the turn does not start.
 `$ARGUMENTS` shell-quoted inside blocks. Expansion runs UI-side before the turn, so
-approval is a normal modal.
+approval is a normal modal. It must finish before the message is submitted, so the
+graph's `expand_refs` node (`graph/refs_node.py`) sees the final text; block output
+containing `@path` is therefore treated as an `@` reference. Decide at PR 2 whether
+to escape `@` in block output (recommended: escape, output is data, not user intent).
 
 **Tests.** untrusted strips; trusted runs and substitutes output; approval prompt
 carries the chip; deny aborts; quoting of `$ARGUMENTS`.
@@ -351,6 +394,12 @@ falls back to `allow`. Every decision a plugin hook makes is lost.
 - `suppressOutput` -> ignore.
 Fetch exact field list from `https://code.claude.com/docs/en/hooks` before coding.
 
+`Stop` "keep going" vs memory extraction (#148): `post_turn` fires in `agent_node` on
+a final reply, before `output_guard` and `memory_post`. A Stop hook that forces
+continuation must route back to `agent` instead of ending the turn, so `memory_post`
+runs only on the real end of turn. Test that extraction does not
+run on a continued turn.
+
 **Tests.** one per field, both exit-code and JSON paths.
 
 ### H2. Context injection for SessionStart and UserPromptSubmit
@@ -359,16 +408,33 @@ Fetch exact field list from `https://code.claude.com/docs/en/hooks` before codin
 to the model context. caveman, ponytail, remember, claude-mem all depend on it.
 `HookDecision` has nowhere to carry it.
 
-**Fix.** Add `HookDecision.context: str = ""` and accumulate in `HookOutcome`. At
-`session_start` and `pre_turn` call sites, append as a system/user-context message
-(find the existing injection seam used for `AGENTS.md`). Cap size (CC caps
-additionalContext; use a config knob, default 10k chars) to protect the context window.
+**Fix.** Add `HookDecision.context: str = ""` and accumulate in `HookOutcome`. The
+injection seam is now the context channel (`ziro/context/`, #147): built-in
+providers `agents_md`, `mode`, `memory`, `todos`, rendered by the `context` node,
+which runs **before** `agent` (`graph.add_edge("context", "agent")`). Today
+`session_start` and `pre_turn` fire inside `agent_node` (`graph/nodes.py`, the two
+`runner.run` calls near the top) and their outcome is discarded, so output produced
+there is too late for this turn's context block.
+
+Plan: add a `hooks` `ContextProvider` (key `hooks`, ordered after `agents_md`) whose
+`snapshot(turn)` runs the `session_start` (first turn only) and `pre_turn` hooks and
+returns their `context_text`, then remove those two `runner.run` calls from
+`agent_node` so they fire once. `TurnContext.user_message` feeds the CC `prompt`
+field. The provider's `version` is a hash of the text, so the channel's diff rule
+re-sends only on change (matches CC, which injects every turn; confirm the diff
+behavior is acceptable for per-turn hooks like caveman, else set `version` per
+turn). Native hooks that only act (no context) behave as before. Ordering vs
+`expand_refs` and `input_guard` (both upstream of `context`) unchanged. Cap per
+hook (D20): `hooks.max_context_chars_per_hook`, default set from measurement.
 
 **Threading constraint.** Hooks run on the graph background thread: never print the
 output, only return it (AGENTS.md: no stdout/stderr from the bg thread).
 
 **Tests.** stdout text injected on session_start; JSON additionalContext on pre_turn;
-size cap.
+size cap; hooks fire exactly once per turn after the move out of `agent_node`; a
+`UserPromptSubmit` block stops the turn before the model call (the provider must be
+able to end the turn, not only add text: route a deny to the existing interrupt
+path).
 
 ### H3. Tool-name matcher translation
 
@@ -526,7 +592,7 @@ still wins once written.
 - **X4 monitors**: background process per monitor, interactive only, trust-gated;
   could reuse durable background shells. Output must go through the UI store, never
   stdout (bg thread rule).
-- **X5 themes**: CC theme JSON translated to Ziro `PaletteModel` where keys map;
+- **X5 themes**: CC theme JSON translated to Ziro `PaletteModel` (`ziro_cli/tui/theme.py`) where keys map;
   unmapped keys as import notes. **Workflows**: open item, pending user decision
   (spec section 12).
 - **X6 `.mcpb`/`.dxt` bundles**: extract to `<plugin>/.mcpb-cache/`, read manifest.
@@ -582,6 +648,8 @@ file the agent just edited, within the same turn.
 - All extras in scope, LSP as PR 8 (D16, D17).
 - `command` source: ask first (D18).
 - Validator standalone (D19).
-- One final PR to `master`, squash-merge into the branch, no `master` sync (D1).
+- One final PR to `master`, squash-merge into the branch. `master` may be merged into
+  the branch deliberately (done once, 2026-10-18); child PRs then rebase on the new
+  tip (D1).
 
 Still open: workflows (spec section 12).
