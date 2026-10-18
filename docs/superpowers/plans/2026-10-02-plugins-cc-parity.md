@@ -572,13 +572,23 @@ the outcome to the caller only. `Agent.astream` emits per-turn display events
   `depth`/`parent_id` set by the orchestrator.
 - Detect "deciding subscriber on the loop driving the turn" at subscribe time and
   raise (would deadlock).
+- **Verb matrix.** Today only `pre_tool` (deny, modify args, interrupt as deny) and
+  `post_tool` (modify result) act on a decision; every other call site in
+  `graph/nodes.py` discards it. Add `hooks/models.py::HONORED_VERBS:
+  dict[HookEvent, frozenset[verb]]` as the single source of truth, filled from what
+  PR 3 actually wires (H1/H2 add `pre_turn` deny + context, `session_start` context,
+  `post_turn` continue for Stop). `subscribe(decide=True)` and `Hook(...)` on an event
+  whose set is only `allow` raise at registration; a returned verb outside the set is
+  logged once and treated as `allow`. `pre_model`/`post_model` stay notify-only here
+  (message rewriting is the redaction project's call).
 
 **Tests.** callable hook denies/modifies; async callable; observer gets every event
 in order and never blocks (slow observer, turn latency unchanged); bounded queue
 drops and counts; deciding subscriber denies; timeout -> `on_error`; subscriber
 `allow` cannot beat a permission deny; code hook runs before a plugin hook and a code
 deny skips it; subagent events tagged; `stream()` unsubscribes on exit; nothing
-written to stdout/stderr from the graph thread; same-loop deciding subscribe raises.
+written to stdout/stderr from the graph thread; same-loop deciding subscribe raises. Registration on a notify-only event raises; an
+unhonored verb is treated as allow.
 
 ---
 
