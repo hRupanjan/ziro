@@ -7,7 +7,7 @@ stay inert until trusted, and stay force-inert under `ZIRO_STRICT_SECURITY` or
 headless.
 
 **Design spec:** `docs/superpowers/specs/2026-10-02-plugins-cc-parity-design.md`
-(decisions D1 to D26, contracts, branch workflow). This plan is the fix-level detail.
+(decisions D1 to D30, contracts, branch workflow). This plan is the fix-level detail.
 
 **Reference spec:** `https://code.claude.com/docs/en/plugins-reference` (manifest,
 components, env vars, layout) and `https://code.claude.com/docs/en/plugin-marketplaces`
@@ -60,7 +60,7 @@ workflows, `.mcpb` bundles, `git-subdir`/`npm`/`archive` sources, `strict` entri
 |---|---|---|---|
 | PR 1 manifest parser | M1-M6, V1, V2, V3 | low, pure parse + string substitution | unblocks the most real plugins, no runtime behavior change elsewhere |
 | PR 2 agent and command frontmatter | A1-A4, C1-C4 | medium | plugin agents are toolless today |
-| PR 3 hook parity | H1-H6, V4 | high, touches shared hook runner | biggest behavior surface; needs PR 1's env vars |
+| PR 3 hook parity, code hooks, events channel | H1-H7, V4 | high, touches shared hook runner | biggest behavior surface; needs PR 1's env vars |
 | PR 4 user config + dependencies + defaults | U1-U3, D1, D2, S1 | medium, needs TUI prompts | low local demand (1 plugin) |
 | PR 5 marketplace and installer | K1-K10 | medium | only matters for installs through ziro |
 | PR 6 extras | X1-X7 | medium | in scope (D16); needs PR 2 for shell runs |
@@ -503,6 +503,40 @@ Honor hook `timeout` (seconds) and `shell: "powershell"`.
 
 ---
 
+### H7. Code hooks and the host events channel (spec 6.5, D27 to D30)
+
+**Today.** `create_agent(hooks=)` (`agent.py`) takes `HooksConfig | Sequence[HookSpec]`;
+a `HookSpec` names code only by dotted path (`python: "pkg.mod:callable"`).
+`HookRunner.run` (`hooks/runner.py`) is synchronous on the graph thread and returns
+the outcome to the caller only. `Agent.astream` emits per-turn display events
+(`io/turn_stream.py::StreamEvent`), not lifecycle events. Nothing is subscribable.
+
+**Fix.**
+- `hooks/models.py`: `Hook(event, matcher="*", fn=..., name=..., on_error="allow",
+  timeout_s=None)` holding a callable (excluded from YAML schema); `create_agent`
+  accepts it beside `HookSpec`. `hooks/callables.py` wraps it like a `python:` hook;
+  async `fn` is awaited on the host loop (same rule as deciding subscribers).
+- New `hooks/events.py`: `LifecycleEvent` (frozen dataclass), `EventChannel` with
+  `subscribe(fn, *, events=None, matcher="*", decide=False, timeout_s=5.0,
+  on_error="allow") -> Callable[[], None]`, `stream(*, events=None, maxsize=1000)`
+  (async iterator), `dropped` counter.
+- `HookRunner.run` becomes the single publisher: run the chain (code hooks,
+  deciding subscribers, plugin hooks per D30, native kept in place), then publish the
+  final outcome to observers. Fast path: no hooks and no subscribers -> unchanged.
+- `Agent.events` exposes the channel; child graphs share the parent's channel with
+  `depth`/`parent_id` set by the orchestrator.
+- Detect "deciding subscriber on the loop driving the turn" at subscribe time and
+  raise (would deadlock).
+
+**Tests.** callable hook denies/modifies; async callable; observer gets every event
+in order and never blocks (slow observer, turn latency unchanged); bounded queue
+drops and counts; deciding subscriber denies; timeout -> `on_error`; subscriber
+`allow` cannot beat a permission deny; code hook runs before a plugin hook and a code
+deny skips it; subagent events tagged; `stream()` unsubscribes on exit; nothing
+written to stdout/stderr from the graph thread; same-loop deciding subscribe raises.
+
+---
+
 ## PR 4: user config, dependencies, defaults
 
 ### U1. `userConfig`
@@ -718,6 +752,8 @@ file the agent just edited, within the same turn.
 - All extras in scope, LSP as PR 8 (D16, D17).
 - `command` source: ask first (D18).
 - Validator standalone (D19).
+- `create_agent(hooks=)` takes callables; `agent.events` channel with observing and
+  deciding subscribers; code hooks before plugin hooks, `priority` deferred (D27-D30).
 - One final PR to `master`, squash-merge into the branch. `master` may be merged into
   the branch deliberately (done once, 2026-10-18); child PRs then rebase on the new
   tip (D1).

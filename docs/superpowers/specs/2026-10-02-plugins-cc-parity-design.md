@@ -1,7 +1,7 @@
 # Claude Code plugin parity
 
 Design. Written 2026-10-02 on `feat/plugins-cc-parity` (the integration branch for
-this work, see section 9). Decisions D1 to D26 agreed with the user 2026-10-02;
+this work, see section 9). Decisions D1 to D30 agreed with the user 2026-10-02;
 re-verified against the branch after the 2026-10-18 `master` merge (`6e6b520`). Fix-level detail lives in the companion plan
 `docs/superpowers/plans/2026-10-02-plugins-cc-parity.md`; this spec fixes the
 decisions, architecture and contracts that plan relies on.
@@ -65,12 +65,16 @@ installed on the dev machine (baseline counts in the plan):
 | D18 | `command` plugin source | Ask first: show the exact command, require a yes, then the normal consent manifest. Always refused when headless or under `ZIRO_STRICT_SECURITY`. |
 | D19 | Validator | Standalone `ziro plugin validate` only; no `ziro config doctor` integration. |
 | D20 | Hook cap granularity | Per hook (see D10). |
+| D21 | Workflows | Not run. `workflows/*.js` and the `workflows` manifest key are parsed and listed in `/plugins info` with the import note `workflows are not supported in Ziro`. A JS workflow runtime is a separate project, started only if a real plugin needs it (decided 2026-10-18). |
 | D22 | `ws` MCP | Maps to Ziro's `websocket` transport (live round-trip verified 2026-10-18). A plugin `ws` server with `headers` is refused with an import error: the SDK websocket client cannot send headers, and connecting unauthenticated is worse than not connecting. |
 | D23 | `--plugin-dir` | Session-only load of a plugin folder for testing (PR 7, L2). Trust still applies, keyed by content hash. |
 | D24 | Org marketplaces | `extraKnownMarketplaces` offered for registration with one consent prompt (never headless); `strictKnownMarketplaces` enforced on add and install (PR 5, K8). |
 | D25 | Auto-update | Marketplaces and plugins, public and private, update in the background, throttled, version pins honored, tokens never persisted; an update that changes a trusted plugin's hash needs re-consent before its code runs again (PR 5, K9). |
 | D26 | Plugin evals | Out of scope (`experimental.evals`, `claude plugin eval`). |
-| D21 | Workflows | Not run. `workflows/*.js` and the `workflows` manifest key are parsed and listed in `/plugins info` with the import note `workflows are not supported in Ziro`. A JS workflow runtime is a separate project, started only if a real plugin needs it (decided 2026-10-18). |
+| D27 | Code hooks | `create_agent(hooks=[...])` also takes Python callables (`Hook(event, matcher, fn)`, sync or async), not only dotted-path `HookSpec`s. Same decision verbs. Built in PR 3. |
+| D28 | Events channel | `agent.events`: every lifecycle event is published to host subscribers, through `subscribe(fn, ...)` and `async for ev in agent.events.stream(...)`. One channel carries native, code and plugin hook activity. Built in PR 3. |
+| D29 | Deciding subscribers | A subscriber may decide (`subscribe(fn, decide=True)`): the graph waits for its verdict, bounded by a per-subscriber timeout; timeout or error falls back to its `on_error` (default `allow`). Default subscribers only observe and never block a turn. |
+| D30 | Order | Code hooks and deciding subscribers run before plugin hooks; a deny stops the chain. A `priority` field for cases where a plugin hook must run first is deferred (section 12). Ziro permission policy stays the ceiling. |
 
 ## 1. Architecture
 
@@ -361,6 +365,38 @@ an import note. Exec form (`args`) runs argv directly with per-argument expansio
 `http` hooks POST the stdin JSON under the same trust gate. Hook `timeout` and
 `shell: "powershell"` honored.
 
+### 6.5 Code hooks and the events channel (D27 to D30)
+
+```python
+agent = create_agent(hooks=[Hook(HookEvent.pre_tool, matcher="shell:*", fn=guard)])
+off = agent.events.subscribe(audit, events={HookEvent.post_tool})           # observe
+agent.events.subscribe(approve, events={HookEvent.pre_tool}, decide=True,   # decide
+                       timeout_s=5.0, on_error="deny")
+async for ev in agent.events.stream(events={HookEvent.post_turn}): ...
+```
+
+- **Payload:** typed `LifecycleEvent` (frozen): `event`, `thread_id`, `agent_id`,
+  `depth`, `parent_id`, `tool_name`, redacted `tool_args`, `result_preview`,
+  `decision` (verb, reason, decided by `native|code|subscriber|plugin:<id>`), `ts`.
+  Deciding subscribers receive the pre-decision event and return `HookDecision | None`.
+- **Coverage:** every `HookEvent`, published whether or not any hook is registered;
+  the runner's no-op fast path skips only hook invocation, never publication when a
+  subscriber exists. Subagent events reach the parent's channel tagged `depth` and
+  `parent_id`.
+- **Chain per event:** code hooks, then deciding subscribers (registration order),
+  then plugin hooks, then native YAML hooks keep their current slot ahead of plugins.
+  Observers are notified after the final decision.
+- **Threading:** the graph runs on a background thread. Observers are delivered
+  through a thread-safe bounded queue onto the host's loop (drops counted on
+  `agent.events.dropped`); the graph never waits on them. A deciding subscriber is
+  awaited from the graph thread with `run_coroutine_threadsafe(...).result(timeout)`
+  on the host loop (sync `fn` runs inline); it must not be the loop that is driving
+  the turn, which the channel detects and refuses at subscribe time. No stdout or
+  stderr from the graph thread.
+- **Unsubscribe:** `subscribe` returns a callable; `stream()` unsubscribes on exit.
+- **Security:** a subscriber `allow` never overrides a Ziro permission deny. Args are
+  redacted with the same redactor the TUI tool cards use.
+
 ## 7. User config, dependencies, defaults (PR 4)
 
 - `userConfig`: strict schema parse; non-sensitive values in
@@ -485,6 +521,8 @@ active plugins.
 - **Output style surface** (flavour vs `/output-style`): decided at PR 6 start.
 - **LSP client library**: decided at PR 8 start.
 - **Hook context cap default**: measured in PR 3.
+- **Hook `priority` field** (D30): deferred until a plugin hook needs to run before
+  host code.
 - **Hook context re-send rule** (channel diff vs every turn): decided at PR 3 start.
 - **`@` in command shell output** (escape vs pass through to `expand_refs`):
   confirmed at PR 2 start, recommended escape.
