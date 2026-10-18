@@ -120,6 +120,7 @@ async def submit(
     resolved by the caller) is stored on the job so the worker scopes its build to
     the same flavour a foreground turn would."""
     from ziro.queue.worker import JobRegistry, WorkerPool
+    from ziro.core.paths import resolve_workspace_root
 
     profile = select_profile(agent, interactive=False)
     qcfg = profile.load_queue_config()
@@ -133,6 +134,7 @@ async def submit(
             job = await pool.submit(
                 user_id=user_id, agent_id=profile.agent_id,
                 message=message, thread_id=thread_id, flavour=flavour,
+                workspace=str(resolve_workspace_root()),
             )
             await pool.drain()  # run to completion (single-shot CLI)
             job = reg.get(user_id, job.job_id) or job  # re-read terminal status

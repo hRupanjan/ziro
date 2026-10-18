@@ -315,6 +315,8 @@ bought back with deterministic, HITL-free containment:
 - **HITL-boundary invariant**: a subagent evaluates its OWN F06 policy, so a child can drop a parent's
   `ask` gate. A HITL-gated agent must NOT list a shell/write-capable child in `allowed_children`.
   `default` pins `[scout, fact_checker, reflector, reviewer, summarizer]` (read-only). `[]` = bypass, never use.
+  The spawn ceiling (`ziro/subagents/ceiling.py`) now enforces the invariant in code: a mutating or
+  dangerous tool whose parent verdict is `ask`/`deny` is withheld at spawn, whatever the allowlist says.
 - Coverage: `tests/test_autonomous_agent_hardening.py`.
 
 ## LLM adapter & provider registry (`ziro/llm/`)
@@ -631,6 +633,7 @@ list plus the files whose location surprises people.
 | `ziro_cli/tui/` | Textual front-end (`app`/`store`/`messages`/`widgets`/`theme`/`demo`, `screens/`) |
 | `ziro_cli/onboarding/` | F28 flow, torch-free + config-free |
 | `ziro/skills/` | Bundled SKILL.md files, read by path; `loader.py` builds the skills index |
+| `ziro/sources/` | Skill/subagent sources (`DirectorySource`/`MappingSource`/`StoreSource`/`ZiroDefaults`) and per-instance `SkillLibrary`/`SubagentLibrary`; skill tools read `configurable["skill_library"]` (fallback: the `ZiroDefaults` pair); children resolve via `SpawnContext.subagents` |
 
 ## Planning docs
 

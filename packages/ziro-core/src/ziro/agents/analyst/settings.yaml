@@ -55,6 +55,9 @@ tools:
   - rag:search_skills
   - rag:load_skill_ref
   - memory:save_memory
+  - memory:search_memory
+  - memory:read_memory
+  - memory:forget_memory
   - memory:load_project_memory
   - tasks:write_todos
   - tasks:update_todo

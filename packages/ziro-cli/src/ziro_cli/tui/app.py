@@ -15,6 +15,7 @@ import asyncio
 import concurrent.futures
 import dataclasses
 import time
+from functools import partial
 from typing import TYPE_CHECKING, Any, Callable, TypeVar, cast
 
 from textual.app import App, ComposeResult
@@ -1277,6 +1278,18 @@ class ZiroTUI(App):
         except Exception:  # noqa: BLE001 - popup not mounted
             pass
 
+    def _memory_worker(self, arg: str) -> None:
+        """Thread worker for ``/memory``: run the provider command under its
+        budget off the UI thread, then post the text into the transcript. The
+        UI thread never blocks on a memory provider (``_run_memory`` owns the
+        timeout and turns any failure into ``memory provider unavailable``)."""
+        from ziro_cli.commands.builtins import _run_memory, memory_view
+
+        assert self.runner is not None
+        runner = self.runner
+        text = _run_memory(lambda: memory_view(runner, arg), loop=self._graph_loop)  # type: ignore[arg-type]
+        self.call_from_thread(self.query_one(TranscriptLog).write, text)
+
     def _apply_suggestion(self, insert: str) -> None:
         """Replace only the @token before the cursor (keeps text before and after)."""
         prompt = self.query_one(ChatInput)
@@ -1677,6 +1690,12 @@ class ZiroTUI(App):
 
             self._hide_suggestions()
             self.push_screen(TasksModal(self.runner.thread_id))
+            return True
+        if name == "memory":
+            # Thread worker (never the UI thread): the provider call runs under
+            # its own budget, so a slow or wedged memory backend cannot block
+            # painting (see _memory_worker).
+            self.run_worker(partial(self._memory_worker, arg), thread=True, group="memory")
             return True
         if name == "mcp":
             self.action_open_mcp()
@@ -2343,6 +2362,7 @@ class ZiroTUI(App):
         from pathlib import Path
 
         from ziro.graph.state import extract_text
+        from ziro.graph.state import is_synthetic_human
         from ziro.core.paths import resolve_workspace_data_dir
 
         assert self.runner is not None  # /save command handler — reached when build_ready
@@ -2353,7 +2373,7 @@ class ZiroTUI(App):
         )
         target.parent.mkdir(parents=True, exist_ok=True)
         msgs = await self._submit(self.runner.get_state_messages())
-        rows = [{"type": m.type, "content": extract_text(m.content)} for m in msgs]
+        rows = [{"type": m.type, "content": extract_text(m.content)} for m in msgs if not is_synthetic_human(m)]
         target.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
         log.write(f"[dim]Saved {len(rows)} messages → {target}[/dim]")
 

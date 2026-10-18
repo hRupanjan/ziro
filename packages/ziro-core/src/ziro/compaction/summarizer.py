@@ -18,7 +18,7 @@ from langchain_core.messages import BaseMessage
 
 from ziro.compaction.models import CompactionConfig
 from ziro.io.media_filter import media_description
-from ziro.graph.state import extract_text, is_step_limit_notice
+from ziro.graph.state import extract_text, is_step_limit_notice, is_synthetic_human
 
 SUMMARY_PROMPT = """\
 You are compacting a conversation to fit a context budget.
@@ -41,7 +41,7 @@ _ROLE = {"human": "User", "ai": "Assistant", "tool": "Tool", "system": "System"}
 def _render_transcript(messages: Sequence[BaseMessage]) -> str:
     lines: list[str] = []
     for m in messages:
-        if is_step_limit_notice(m):
+        if is_step_limit_notice(m) or is_synthetic_human(m):
             continue  # never reaches the model, by either route
         role = _ROLE.get(getattr(m, "type", ""), getattr(m, "type", "msg").title())
         text = extract_text(m.content)

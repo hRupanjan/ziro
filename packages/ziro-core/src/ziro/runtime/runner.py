@@ -386,6 +386,14 @@ class TurnRunner:
             }
         if callbacks:
             cfg["callbacks"] = callbacks
+        # Embeddable sources: the profile's skill library rides the run config, so
+        # skill tools resolve against THIS agent's set (a test double without the
+        # property keeps the tools' default-library fallback).
+        from ziro.sources.skills import SkillLibrary
+
+        library = getattr(self.profile, "skill_library", None)
+        if isinstance(library, SkillLibrary):
+            cfg["configurable"]["skill_library"] = library
         return cfg
 
     def _load_modes_config(self) -> "ModesConfig":
@@ -638,6 +646,8 @@ class TurnRunner:
         over the live ``self._registry``. Re-registering subagent tools is idempotent
         (the registry keys by qualified name), so this is safe to call repeatedly."""
         from ziro.hooks import HookRegistry, HookRunner
+        from ziro.memory.write_scopes import profile_write_kinds
+        from ziro.subagents.ceiling import build_spawn_ceiling
         from ziro.subagents.orchestrator import SpawnContext
         from ziro.tools.bootstrap import register_subagent_tools
 
@@ -658,6 +668,10 @@ class TurnRunner:
             # build runs on the bg thread, before attach_runner can set the actual
             # sink), so a TUI setting self._subagent_done_sink later still fires.
             on_subagent_done=self._emit_subagent_done,
+            subagents=getattr(self.profile, "subagent_library", None),
+            skills=getattr(self.profile, "skill_library", None),
+            memory_write_kinds=profile_write_kinds(self.profile),
+            ceiling=build_spawn_ceiling(self.profile),
         )
         register_subagent_tools(self._registry, spawn_ctx, self.profile)
         self.graph = build_graph(
@@ -712,6 +726,11 @@ class TurnRunner:
             try:
                 yield self
             finally:
+                # C4: finish or cancel background memory extractions while the loop is
+                # alive, so none is left pending at loop close ("Task was destroyed").
+                from ziro.memory.extract import drain_extractions
+
+                await drain_extractions()
                 self._fire_session_end()  # F30: teardown hook, before MCP cleanup
                 # Kill persistent bash sessions while the loop is still alive, else
                 # their asyncio subprocess transports get GC'd after loop close and
@@ -999,6 +1018,12 @@ class TurnRunner:
     @property
     def store(self) -> "BaseStore | None":
         return self._store
+
+    @property
+    def config(self) -> "RunnableConfig":
+        """The live run config (the ChatSession-shaped surface the shared
+        command handlers read)."""
+        return self._config
 
     @property
     def active_flavour(self) -> str | None:

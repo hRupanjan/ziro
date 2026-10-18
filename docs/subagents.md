@@ -402,6 +402,114 @@ Same ergonomics as `tool_policy.yaml`: edit YAML, no code changes to tune behavi
 3. **Parallel result ordering vs. streaming**: gather-and-batch (chosen) vs. `astream` per-child events surfaced as they finish — the latter edges toward the rejected "incremental" mode but could be a parent-side UX nicety without changing context semantics.
 4. **Per-agent RAG scoping**: should an agent be able to restrict `search_rag` to a collection/namespace (e.g., a `collections:` frontmatter field)? Out of scope now; easy add if collections multiply.
 
+## Embedding ziro-core
+
+`ziro.create_agent(...)` is the embedding entry point: it builds an `Agent` from
+pluggable objects and runs the same graph the CLI does, with the host deciding
+exactly which skills and subagent definitions each agent sees.
+
+### Skill and subagent sources
+
+- `sources=` takes `Source` objects (`DirectorySource`, `MappingSource`,
+  `StoreSource`, `ZiroDefaults`).
+- `skills=` takes directory paths (`str` or `Path`); each becomes a
+  `DirectorySource(path, layout="skills")`.
+- `agents=` takes `AgentSpec` objects or directory paths; each path becomes a
+  `DirectorySource(path, layout="agents")`, each `AgentSpec` a code-defined child.
+- Order is `sources` first, then `skills`, then `agents`, each in the given
+  order. The first source wins a duplicate skill or agent id, and a code-defined
+  `AgentSpec` beats any file with the same id.
+- When any of the three is given, that is the full set. `ZiroDefaults()` is the
+  only way to include the ambient layers (project `.ziro`, user `~/.ziro`,
+  bundled, enabled plugins). Host libraries never read ambient settings.
+- A path that does not exist raises `ValueError` at `create_agent` time.
+
+### The StoreSource contract
+
+`StoreSource(store, namespace)` reads one host-chosen `namespace` of a LangGraph
+`BaseStore`:
+
+- Keys are relative posix paths: `skills/<id>/SKILL.md` (plus `references/`,
+  `scripts/` and sibling files) and `agents/<id>.agent.md`.
+- Values are `{"text": "<file contents>"}`; an entry without a string `text` is
+  skipped with a diagnostic.
+- `StoreSource.put(store, namespace, path, text)` writes one file in that shape
+  and validates the path.
+- `version()` fingerprints the listing (cached for `ttl` seconds, so pass
+  `ttl=0` to see a write immediately): a skill added after build appears on the
+  agent's next turn.
+
+### Skill discovery and the catalog
+
+`skill_discovery` picks what the model is told about the library and how it
+reaches a skill; `skill_catalog_limits=(30, 6000)` is `(max skills, max rendered
+chars)` for `auto`.
+
+| mode | what the model sees |
+|---|---|
+| `legacy` (default) | nothing new; today's system prompt byte for byte |
+| `catalog` | one line per skill: `- <id>: <description>`, sorted by id, descriptions cut to 200 chars |
+| `search` | one line: `N skills available; call search_skills before producing any artifact` |
+| `auto` | `catalog` while the library is within the limits, else `search` |
+
+An empty library always renders `no skills available`. In non-legacy modes the
+three skill tools (`search_skills`, `load_skill`, `load_skill_ref`) are always
+bound, so the tool schema never changes when skills come and go.
+
+### Context delivery and per-turn pinning
+
+The catalog is delivered by the context channel at the turn's first model call,
+not by the system prompt, and is pinned for the rest of the turn, so nothing
+changes mid-turn. A skill removed after the turn started answers
+`skill '<id>' was removed after this turn started`, and a skill added mid-turn
+answers `skill '<id>' is not available yet; it will appear next turn`.
+
+### The spawn permission ceiling
+
+A subagent evaluates its own permission policy, so an approval-gated parent must
+never yield a shell-capable or write-capable child that bypasses its gate. Ziro
+enforces that in code at spawn (`ziro/subagents/ceiling.py`):
+
+- A tool the child would inherit is withheld when it matches the mutating globs
+  (`fs_write:*`, `shell:*`) or the parent policy's `dangerous_default_deny`, AND
+  the parent's effective verdict (execution-mode overlay included) is `ask` or
+  `deny`.
+- Read-only ask-gated tools pass through (an MCP tool under `mcp_default_ask`,
+  for example), where the child's own policy still gates them.
+- Thread grants and durable allow-always grants are honoured, so a tool the human
+  already approved is not withheld.
+- The verdict runs per spawn, so a parent in `auto` mode (which lifts `ask`) can
+  pass more than the same parent in default mode. The child graph is cached on
+  the ceiling-filtered rights, so differently gated spawns never share a compiled
+  child.
+- The spawn result lists `tools withheld by parent ceiling: ...` and the spawn
+  menu marks those tools `(withheld)`.
+- `SpawnPolicy.inherit_permissions` turns none of this off: it is a no-op.
+- A child binds only tools inside its allowed view: a concrete tool it declares
+  (`shell:run_shell`) that the ceiling withheld, or that its parent never held, is
+  not bound, so it can neither be called nor discovered.
+- A profile with no permission loader gets a default ceiling that withholds both
+  `shell:*` and `fs_write:*`.
+
+Residual: the risk set is the glob list above. A mutating tool outside those
+globs, such as a host `write_file` tool registered under `custom:` or an MCP tool
+like `fs:write_file`, is not stripped by the ceiling; it is gated only by the
+child's own policy. Widen `mutating_globs` (the modes config) to cover such tools.
+Extending the ceiling to any tool the parent gates and the child would allow is
+a follow-up, not current behaviour.
+
+### Background jobs
+
+`agent.submit(prompt)` (or `await agent.asubmit(prompt)`) enqueues a durable
+background job and returns its job id; `agent.job(job_id)` reads the record. A
+spec-driven agent submits a host job that carries its own profile, llm and
+libraries, and is bound to this process: such a job recovered after a restart
+fails with `host sources unavailable after restart` and never falls back to
+config resolution. A host job can spawn the agent's declared children, under the
+same spawn permission ceiling as an interactive turn. A YAML agent
+(`Agent(agent=...)`) submits a config job, which re-resolves and runs after a
+restart as before.
+
 ## Dependencies to add
 
 None new. Everything composes from current deps: `langgraph` (subgraphs, `Command`, checkpointer), `langchain-core` (tools/messages), `pydantic` (models), `pyyaml` (frontmatter), the existing FAISS/PGVector store, and `langchain-mcp-adapters` (already integrated for MCP tools). Frontmatter parsing can use a tiny hand-rolled `---`-split + `yaml.safe_load` (consistent with `config.py`) to avoid pulling in `python-frontmatter`.

@@ -408,6 +408,9 @@ async def chat(
             finally:
                 stop.set()
                 producer.cancel()
+                from ziro.memory.extract import drain_extractions
+
+                await drain_extractions()  # C4: no extraction task outlives the loop
                 print("\nGoodbye.")
 
 

@@ -71,17 +71,34 @@ def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
     ``profile`` (optional ``AgentProfile``) selects per-agent config; without it
     the project-root config files / library defaults are used.
     """
-    from ziro.graph.nodes import make_memory_tools
     from ziro.handoff.tools import make_handoff_tools
+    from ziro.memory.models import MemoryConfig
+    from ziro.memory.tools import make_memory_tools
+    from ziro.memory.ziro_provider import ZiroMemoryProvider, memory_provider_for
     from ziro.rag.retriever import make_rag_tools
     from ziro.tasks.tools import make_todo_tools
 
     registry = ToolRegistry()
     for t in make_rag_tools():
         registry.register(t, "rag")
-    mem_cfg = profile.load_memory_config() if profile is not None else None
-    for t in make_memory_tools(store, mem_cfg):
-        registry.register(t, "memory")
+    # Non-legacy skill discovery (4.1/4.2): load_skill is core alongside
+    # search_skills / load_skill_ref. A legacy registry stays identical.
+    if profile is not None and getattr(profile, "skill_discovery", "legacy") != "legacy":
+        from ziro.rag.retriever import make_load_skill_tool
+
+        registry.register(make_load_skill_tool(), "rag")
+    # Memory tools register only when memory is enabled (C3 decision 6); the
+    # provider is the profile's host provider when it has one, else the default
+    # store-backed provider.
+    mem_cfg = profile.load_memory_config() if profile is not None else MemoryConfig()
+    if mem_cfg.enabled:
+        provider = (
+            memory_provider_for(profile, store)
+            if profile is not None
+            else ZiroMemoryProvider(store, mem_cfg)
+        )
+        for t in make_memory_tools(provider, mem_cfg, profile):
+            registry.register(t, "memory")
     for t in make_todo_tools():
         registry.register(t, "tasks")
     # read_file / grep / glob_files: cross-platform local file tools under "fs".

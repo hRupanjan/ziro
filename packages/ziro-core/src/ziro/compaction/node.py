@@ -228,6 +228,7 @@ def make_compaction_node(
             "messages": [RemoveMessage(id=str(m.id)) for m in to_drop],
             "running_summary": new_summary,
             "last_compaction_index": prev_index + len(to_drop),
+            "context_reset": True,
         }
 
     compaction_node.needs_compaction = needs_compaction  # type: ignore[attr-defined]

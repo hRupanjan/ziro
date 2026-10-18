@@ -10,13 +10,20 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 from rich.console import Console
 
 from ziro_cli.commands.registry import Command, CommandRegistry, CommandResult
 from ziro_cli.commands.session import ChatSession
 from ziro.core.agent_profiles import list_agent_profiles
-from ziro.graph.state import extract_text
+from ziro.graph.state import extract_text, is_synthetic_human
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Coroutine
+    from concurrent.futures import Future
+
+    from ziro.memory.provider import MemoryEntry, MemoryIndex, MemoryItem, MemoryProvider, Scope
 
 
 # ----- non-mutating utilities -----
@@ -71,7 +78,7 @@ def _save(session: ChatSession, arg: str, console: Console) -> CommandResult:
         assert session.graph is not None  # only callable inside an active session
         snapshot = session.graph.get_state(session.config)
         msgs = snapshot.values.get("messages", []) if snapshot else []
-        rows = [{"type": m.type, "content": extract_text(m.content)} for m in msgs]
+        rows = [{"type": m.type, "content": extract_text(m.content)} for m in msgs if not is_synthetic_human(m)]
     except Exception as exc:  # never let a transcript export crash the session
         console.print(f"[yellow]Could not read thread state: {exc}[/yellow]")
     target.write_text(
@@ -107,6 +114,8 @@ def is_stop_command(line: str) -> bool:
 # the busy guard for these MUST defer that commit to the next clean turn boundary
 # rather than applying it immediately (see ZiroTUI._defer_or_run in ziro_cli/tui/app.py).
 # Shared so every front-end agrees on the set.
+# ``memory`` is deliberately absent: ``/memory forget`` mutates the store at once,
+# so a mid-turn ``/memory`` queues until the turn ends.
 SAFE_WHILE_BUSY_COMMANDS = frozenset({
     "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
     "user", "voice", "agent", "model", "capability", "cap", "new", "sidebar",
@@ -744,43 +753,180 @@ def _skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
-def _memory_command_text(arg: str, workspace: Path) -> str:
-    """Pure text helper for ``/memory``: list facts (bare), ``forget <name>``
-    (layer 0 only), or ``path`` (layer 0's directory). No console/session
-    dependency so it is directly unit-testable."""
-    from ziro.memory.project_memory import forget_fact, read_facts
+MEMORY_UNAVAILABLE = "memory provider unavailable"
+MEMORY_DISABLED = "memory is disabled for this agent"
+MEMORY_USAGE = "/memory [search <q>|show <id>|forget <id>|path]"
 
-    arg = arg.strip()
-    if arg.startswith("forget "):
-        name = arg[len("forget ") :].strip()
-        ok = forget_fact(name, workspace)
-        return f"Forgot project memory: {name}" if ok else f"No project memory named {name!r}"
-    if arg == "path":
+
+def _memory_path_text(provider: object, workspace: Path) -> str:
+    """``/memory path``: where the default provider keeps its files, or the
+    literal ``host provider`` when a host backend serves memory."""
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
+
+    if isinstance(provider, ZiroMemoryProvider):
         from ziro.core.paths import memory_layers
 
         return str(memory_layers(workspace)[0])
-    facts = read_facts(workspace)
-    if not facts:
-        return "No project memory yet. The agent saves it with save_memory(scope=\"project\")."
-    lines = [
-        f"- {f.name}: {f.description}  (layer {f.layer})" if f.description
-        else f"- {f.name}  (layer {f.layer})"
-        for f in facts
-    ]
-    return "Project memory:\n" + "\n".join(lines)
+    return "host provider"
+
+
+async def memory_command_text(
+    arg: str,
+    provider: "MemoryProvider",
+    scopes: "list[Scope]",
+    workspace: Path,
+    *,
+    budget_tokens: int,
+) -> str:
+    """Pure async text for ``/memory`` over a memory provider (C3).
+
+    Bare lists the resolved scopes grouped by kind (each entry with its
+    origin), ``search <q>`` searches, ``show <id>`` reads one note, ``forget
+    <id>`` deletes one (a bare name means ``project:<name>``), ``path`` shows
+    the default provider's directory. No console/session dependency so it is
+    directly unit-testable."""
+    from ziro.core.aio import call
+    from ziro.memory.provider import split_id
+    from ziro.memory.tools import PROVIDER_TIMEOUT_S, forget_text, read_text, search_text
+
+    arg = arg.strip()
+    if arg.startswith("search "):
+        return await search_text(
+            provider, scopes, arg[len("search ") :].strip(), scope="all", k=10
+        )
+    if arg.startswith("show "):
+        return await read_text(provider, scopes, arg[len("show ") :].strip())
+    if arg.startswith("forget "):
+        qid = arg[len("forget ") :].strip()
+        if split_id(qid) is None and ":" not in qid:
+            qid = f"project:{qid}"  # a bare name is a project fact name
+        return await forget_text(provider, scopes, qid)
+    if arg == "path":
+        return _memory_path_text(provider, workspace)
+    if arg:
+        return f"Usage: {MEMORY_USAGE}"
+    index: "MemoryIndex" = await asyncio.wait_for(
+        call(provider.index, scopes, budget_tokens), PROVIDER_TIMEOUT_S
+    )
+
+    async def _row(entry: "MemoryEntry") -> "tuple[MemoryEntry, MemoryItem | None]":
+        item: "MemoryItem | None" = await asyncio.wait_for(
+            call(provider.get, entry.scope, entry.id), PROVIDER_TIMEOUT_S
+        )
+        return entry, item
+
+    items = await asyncio.gather(*(_row(entry) for entry in index.entries))
+    groups: dict[str, list[str]] = {}
+    for entry, item in items:
+        if item is None:  # removed between the index and the read
+            continue
+        groups.setdefault(entry.scope.kind, []).append(
+            f"- {entry.id}: {entry.title}  ({item.origin})"
+        )
+    lines: list[str] = []
+    for kind in ("agent", "user", "project"):
+        rows = groups.get(kind)
+        if rows:
+            lines.append(f"[{kind}]")
+            lines.extend(rows)
+    return "\n".join(lines) if lines else "No memory yet."
+
+
+def _run_memory(
+    coro_fn: "Callable[[], Awaitable[str]]",
+    *,
+    loop: "asyncio.AbstractEventLoop | None" = None,
+    timeout: float = 6.0,
+) -> str:
+    """Run one ``/memory`` subcommand under a hard timeout.
+
+    With a live graph loop (TUI) the coroutine is scheduled onto it and awaited
+    with a timeout, cancelling on expiry; without one (REPL off-loop, scripts)
+    it runs on its own loop. Any failure or timeout logs and returns
+    ``MEMORY_UNAVAILABLE``: ``/memory`` must never crash or block its surface."""
+    from loguru import logger
+
+    try:
+        if loop is None:
+            return asyncio.run(asyncio.wait_for(coro_fn(), timeout))
+        future: "Future[str]" = asyncio.run_coroutine_threadsafe(
+            cast("Coroutine[object, object, str]", coro_fn()), loop
+        )
+    except Exception as exc:  # noqa: BLE001 - a memory view never fails the UI
+        logger.warning("memory command failed: {}", exc)
+        return MEMORY_UNAVAILABLE
+    try:
+        return future.result(timeout)
+    except Exception as exc:  # noqa: BLE001 - includes the timeout itself
+        future.cancel()
+        logger.warning("memory command failed: {}", exc)
+        return MEMORY_UNAVAILABLE
+
+
+def _memory_inputs(
+    session: ChatSession,
+) -> "tuple[MemoryProvider, list[Scope], Path, int] | None":
+    """(provider, scopes, workspace, index budget) for one ``/memory`` call,
+    resolved exactly like the memory tools resolve them; ``None`` when the
+    agent has memory disabled. Blocking (config load): call it off the loop."""
+    from ziro.core.paths import resolve_workspace_root
+    from ziro.memory.scopes import resolve_scopes
+    from ziro.memory.ziro_provider import memory_provider_for
+
+    profile = session.profile
+    cfg = profile.load_memory_config()
+    if not cfg.enabled:
+        return None
+    provider = memory_provider_for(profile, session.store)
+    scopes = resolve_scopes(session.config, profile, cfg)
+    configurable = session.config.get("configurable") or {}
+    workspace_value = configurable.get("workspace")
+    workspace = (
+        Path(workspace_value)
+        if isinstance(workspace_value, str) and workspace_value
+        else resolve_workspace_root()
+    )
+    return provider, scopes, workspace, cfg.max_index_tokens
+
+
+async def memory_view(session: ChatSession, arg: str) -> str:
+    """The ``/memory`` text for ``session``: inputs are resolved off the loop,
+    then the subcommand runs (a disabled memory short-circuits to a notice)."""
+    from ziro.core.aio import call
+
+    inputs = await call(_memory_inputs, session)
+    if inputs is None:
+        return MEMORY_DISABLED
+    provider, scopes, workspace, budget = inputs
+    return await memory_command_text(arg, provider, scopes, workspace, budget_tokens=budget)
 
 
 def _memory(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    """/memory: list project memory facts / forget one / show the layer-0 path.
+    """/memory: show, search or forget memory (or show the path).
 
-    Reads the on-disk project-memory files directly (no graph/model call),
-    mirroring ``/skills``. ``forget <name>`` only ever deletes from this
-    workspace's own layer (layer 0) — an inherited parent-repo fact is never
-    touched from here."""
-    from ziro.core.paths import resolve_workspace_root
+    Talks to the session's memory provider (the host one or the default),
+    never to the graph: no model call. Every subcommand is queued on
+    ``session.pending_coro`` when this thread already runs an event loop (the
+    REPL dispatch loop awaits it there), and runs under the same 6 s budget as
+    the TUI otherwise."""
+    from loguru import logger
 
-    ws = resolve_workspace_root()
-    console.print(_memory_command_text(arg, ws))
+    arg = arg.strip()
+
+    async def _show() -> None:
+        try:
+            text = await asyncio.wait_for(memory_view(session, arg), 6.0)
+        except Exception as exc:  # noqa: BLE001 - provider down: say so, no crash
+            logger.warning("memory command failed: {}", exc)
+            text = MEMORY_UNAVAILABLE
+        console.print(text)
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        console.print(_run_memory(lambda: memory_view(session, arg)))
+    else:
+        session.pending_coro = _show()
     return CommandResult()
 
 
@@ -788,7 +934,7 @@ def _scratch_command_text(arg: str, thread_id: str, workspace: Path) -> str:
     """Pure text helper for ``/scratch``: list the current thread's scratch
     files w/ sizes (bare), ``clear`` (wipe it), or ``path`` (its real
     directory). No console/session dependency so it is directly
-    unit-testable, mirroring ``_memory_command_text``."""
+    unit-testable, mirroring ``memory_command_text``."""
     from ziro.fs.scratch import (
         clear_thread_scratch,
         resolve_scratch_path,  # noqa: F401 (kept for symmetry / future use)
@@ -1315,9 +1461,9 @@ def register_builtins(registry: CommandRegistry) -> None:
                 _reload_skills, usage="/reload-skills", category="tools")
     )
     registry.register(
-        Command("memory", "List / forget project memory facts (or show the path).",
-                _memory, usage="/memory [forget <name>|path]", interactive_only=True,
-                category="tools")
+        Command("memory", "Show, search or forget memory (or show the path).",
+                _memory, usage="/memory [search <q>|show <id>|forget <id>|path]",
+                interactive_only=True, category="tools")
     )
     registry.register(
         Command("scratch", "List / clear the thread's tmp:// scratch files (or show the path).",

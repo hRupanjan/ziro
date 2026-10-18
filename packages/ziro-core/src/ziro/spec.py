@@ -18,16 +18,23 @@ from typing import TYPE_CHECKING, Annotated, Mapping, Union
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from langchain_core.tools import BaseTool
     from langgraph.checkpoint.base import BaseCheckpointSaver
     from langgraph.store.base import BaseStore
 
     from ziro.compaction.models import CompactionConfig
+    from ziro.agents_md import AgentsMdConfig
+    from ziro.context import ContextProvider
     from ziro.guardrails.models import GuardrailBackend, PolicyConfig
     from ziro.hooks.models import HooksConfig
     from ziro.llm.adapter import LLMAdapter
+    from ziro.memory.extract import ExtractFn
     from ziro.memory.models import MemoryConfig
+    from ziro.memory.provider import MemoryProvider
     from ziro.permissions.models import PermissionPolicy
+    from ziro.sources import SkillDiscovery, Source
     from ziro.subagents.models import SpawnPolicy
 
 __all__ = ["AgentSpec", "ToolConfig", "Guardrails", "PluginConfig"]
@@ -119,8 +126,10 @@ class AgentSpec:
 
     ``llm`` is an ``LLMAdapter`` object (used as-is), a model-id string (built via
     the normal env/provider path), or ``None`` (env default model). ``memory`` is a
-    ``BaseStore`` object (injected as THE long-term store) or a ``MemoryConfig``
-    (reflection policy; store stays the sqlite/postgres default) or ``None``.
+    ``BaseStore`` object (injected as THE long-term store), a ``MemoryConfig``
+    (reflection policy; store stays the sqlite/postgres default), a
+    ``MemoryProvider`` (a host memory backend: it serves index, search, read, save
+    and forget and no ziro store is involved), or ``None``.
     ``guardrails`` (injected backend objects) takes precedence over
     ``guardrail_policy`` (a YAML-shaped ``PolicyConfig``, produced by
     ``ziro.profiles.load``).
@@ -140,7 +149,7 @@ class AgentSpec:
     tools: ToolConfig = field(default_factory=ToolConfig)
     guardrails: Guardrails | None = None
     guardrail_policy: "PolicyConfig | None" = None
-    memory: Union["BaseStore", "MemoryConfig", None] = None
+    memory: Union["BaseStore", "MemoryConfig", "MemoryProvider", None] = None
     checkpointer: "BaseCheckpointSaver | None" = None
     compaction: "CompactionConfig | None" = None
     permissions: "PermissionPolicy | None" = None
@@ -149,3 +158,16 @@ class AgentSpec:
     hooks: "HooksConfig | None" = None
     reasoning_effort: str | None = None
     plugins: PluginConfig | None = None
+    context: tuple["ContextProvider", ...] = ()
+    agents_md: "AgentsMdConfig | None" = None
+    # Host sources for skills and subagent definitions (2.3). All three None =
+    # the ambient default pair; any of them set = an explicit host set. Order:
+    # sources, then skills dirs, then agents dirs/specs. ``skill_discovery``
+    # selects the skills delivery mode; ``skill_catalog_limits`` bounds "auto".
+    sources: tuple["Source", ...] | None = None
+    skills: tuple[str | Path, ...] | None = None
+    agents: tuple["AgentSpec | str | Path", ...] | None = None
+    skill_discovery: "SkillDiscovery" = "legacy"
+    skill_catalog_limits: tuple[int, int] = (30, 6000)
+    # Host fact extractor (C4). Runs only when ``MemoryConfig.extract`` is true.
+    extractor: "ExtractFn | None" = None
