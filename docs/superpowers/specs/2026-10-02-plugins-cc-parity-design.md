@@ -1,7 +1,7 @@
 # Claude Code plugin parity
 
 Design. Written 2026-10-02 on `feat/plugins-cc-parity` (the integration branch for
-this work, see section 9). Decisions D1 to D32 agreed with the user 2026-10-02;
+this work, see section 9). Decisions D1 to D62 agreed (D33 to D62 closed 2026-10-18 for the unattended run, section 13) with the user 2026-10-02;
 re-verified against the branch after the 2026-10-18 `master` merge (`6e6b520`). Fix-level detail lives in the companion plan
 `docs/superpowers/plans/2026-10-02-plugins-cc-parity.md`; this spec fixes the
 decisions, architecture and contracts that plan relies on.
@@ -467,29 +467,41 @@ active plugins.
 - **Dependencies**: decide at PR 8 start between `lsprotocol` types + a small
   JSON-RPC client, or `pygls`'s client; recorded in the PR 8 plan.
 
-## 9. Branch and PR workflow
+## 9. Branch and PR workflow (stacked, decided 2026-10-18)
 
 - **Integration branch:** `feat/plugins-cc-parity` (pushed to `origin`), created
   from `master` @ `542a0f1`, with `master` @ `2c34c55` merged in on 2026-10-18
-  (`6e6b520`, intentional), worktree `.claude/worktrees/plugins-cc-parity`. It
-  carries this spec, the plan, and `scripts/plugins_cc_scan.py`.
-- **Each PR** branches from the integration branch tip
-  (`feat/plugins-cc-<n>-<slug>`, e.g. `feat/plugins-cc-1-manifest`) and targets the
-  integration branch, not `master`.
-- **Order** (dependencies in brackets): PR 1 manifest; PR 2 agents and commands [1];
-  PR 3 hooks [1, 2 for `tool_map`]; PR 4 user config [1, 3]; PR 5 marketplace [1];
-  PR 6 extras [1, 2 for D11 shell runs]; PR 7 validator [1]; PR 8 LSP [1]. PR 5, 6, 7,
-  8 can run in parallel after PR 1.
-- **Merging into the branch:** squash-merge every child PR.
-- **Syncing with `master`:** only as a deliberate merge into the branch (never a
-  rebase, never a force-push), decided by the user; done once on 2026-10-18. Child PRs
-  rebase on the integration branch tip only, including after such a merge.
-- **Finish:** exactly one PR from `feat/plugins-cc-parity` to `master`, opened after
-  PR 1 to 8 are all merged into the branch. Conflicts with `master` are resolved once,
-  in that PR. Nothing else from this project lands on `master`.
-- **Per PR gates:** TDD; `mypy .` green; full suite serial or `-n 4`; e2e scan before
-  and after, counts in the PR body; AGENTS.md "Plugins" section updated; no em-dashes
-  in user-facing text; ASCII-only console output.
+  (`6e6b520`, intentional). It carries this spec, the plan, the per-PR implementation
+  plans, the runbook and `scripts/plugins_cc_scan.py`.
+- **Stacked PRs.** The unattended run builds eight PRs as a stack, each branch cut
+  from the previous one:
+
+  | PR | Branch | Branches from and PR base |
+  |---|---|---|
+  | 1 | `feat/plugins-cc-1-manifest` | `feat/plugins-cc-parity` |
+  | 2 | `feat/plugins-cc-2-agents-commands` | PR 1 branch |
+  | 3 | `feat/plugins-cc-3-hooks` | PR 2 branch |
+  | 4 | `feat/plugins-cc-4-user-config` | PR 3 branch |
+  | 5 | `feat/plugins-cc-5-marketplace` | PR 4 branch |
+  | 6 | `feat/plugins-cc-6-extras` | PR 5 branch |
+  | 7 | `feat/plugins-cc-7-validator` | PR 6 branch |
+  | 8 | `feat/plugins-cc-8-lsp` | PR 7 branch |
+
+  The run pushes each branch and opens its PR with `gh pr create --base <PR base>`.
+  It never merges a PR, never pushes to `feat/plugins-cc-parity`, never touches
+  `master`, never force-pushes.
+- **Merging (user, after review):** bottom-up, squash. After PR k is squash-merged
+  into `feat/plugins-cc-parity`, retarget PR k+1 to `feat/plugins-cc-parity` and
+  rebase it with `git rebase --onto feat/plugins-cc-parity <PR k branch> <PR k+1
+  branch>` (its old base still holds PR k's unsquashed commits).
+- **Syncing with `master`:** only as a deliberate merge into the integration branch,
+  decided by the user; done once on 2026-10-18.
+- **Finish:** exactly one PR from `feat/plugins-cc-parity` to `master`, after PR 1 to
+  8 are merged into it. Nothing else from this project lands on `master`.
+- **Per PR gates:** TDD; `uv run mypy .` green; full suite `-n 4` (never `-n auto`);
+  impact scan before and after against the server's real `~/.claude/plugins`, counts in the PR body;
+  AGENTS.md "Plugins" section updated; no em-dashes in user-facing text; ASCII-only
+  console output.
 
 ## 10. Testing
 
@@ -520,13 +532,100 @@ active plugins.
 
 ## 12. Open items
 
-- **Output style surface** (flavour vs `/output-style`): decided at PR 6 start.
-- **LSP client library**: decided at PR 8 start.
-- **Hook context cap default**: measured in PR 3.
-- **Skill frontmatter** (G2): which fields to honor is a separate discussion before
-  PR 2.
-- **Hook `priority` field** (D30): deferred until a plugin hook needs to run before
-  host code.
-- **Hook context re-send rule** (channel diff vs every turn): decided at PR 3 start.
-- **`@` in command shell output** (escape vs pass through to `expand_refs`):
-  confirmed at PR 2 start, recommended escape.
+None. Every item that was "decided at PR start" is closed in section 13, and section
+14 fixes the cross-PR interfaces. The runner does not re-read the Claude Code docs:
+the facts below are frozen as read on 2026-10-18. Where section 13 or 14 disagrees
+with earlier wording in this spec or the plan, sections 13 and 14 win.
+
+Explicit non-goals (decided, not deferred): JS workflows runtime (D21), plugin
+evals (D26), mods and `types`, channels runtime, `agent` hook type, CC managed and
+server-managed settings, claude.ai synced plugins (`@synced`), seed directories
+(`CLAUDE_CODE_PLUGIN_SEED_DIR`), plugin relevance suggestions, automatic Node package
+installs into the plugin cache, the redaction seam (own project), hook `priority`
+(D30, add when a plugin needs it), a CC-format transcript file.
+
+## 13. Decisions closed 2026-10-18 (D33 to D60)
+
+### 13.1 Skills and commands
+
+| # | Decision |
+|---|---|
+| D33 | **Skill and command frontmatter** (G2). Commands take the same frontmatter as skills (CC). Honored: `name` (replaces the last name segment), `description`, `when_to_use` (appended to the description for search and catalog, combined cap 1,536 chars), `argument-hint` (shown in the `#` palette), `arguments` (names for `$name`), `disable-model-invocation: true` (never offered to the model: excluded from `search_skills`, the skills catalog and `load_skill_ref`; `#` still runs it), `user-invocable: false` (hidden from `#`; the model can still load it), `allowed-tools` (mapped through `CC_TOOL_MAP`, shown in `/plugins info`, recorded as a `permission_widen` consent grant, auto-approves nothing), `disallowed-tools`, `model` (tier map, D8), `effort` (D41), `context: fork` with `agent` and `background`, `hooks` (with `once`), `shell` (`bash` or `powershell` for shell blocks). Parsed and ignored silently: `metadata`, `license`, `compatibility`. Parsed and ignored with an import note: `paths` (Ziro has no file-activity signal to gate on). |
+| D34 | **Inline vs fork.** A skill runs inline (its body becomes the turn prompt when run from `#`, or a tool result when the model loads it) unless `context: fork`. Inline runs ignore `model`, `effort` and `disallowed-tools` (Ziro has no per-skill tool or model scope inside a turn); `/plugins info` says so. `context: fork` runs the substituted body as a subagent task through the existing spawn path: `agent` names the child (a plugin or native subagent id; absent means the generic child built from the parent profile), `model` and `effort` apply to that child, `disallowed-tools` subtracts from the child's request, the spawn ceilings apply, `background: false` waits for the result, default `true` runs it as a background subagent. |
+| D35 | **Skill hooks.** A skill's `hooks` register when the skill first runs in a thread and stay for that thread; `once: true` removes a hook after its first success. Trust-gated like plugin hooks (inert when untrusted). Allowed events: the plugin hook set (D42). |
+| D36 | **Substitutions** in skill and command bodies: `$ARGUMENTS` (all args; when no placeholder consumes them they are appended as `ARGUMENTS: <value>`), `$ARGUMENTS[N]`, `$N`, `$name` (from `arguments`, positional), `${CLAUDE_SKILL_DIR}`, `${CLAUDE_SESSION_ID}` (thread id), `${CLAUDE_EFFORT}` (effective effort or empty), `${CLAUDE_PROJECT_DIR}`, `${CLAUDE_PLUGIN_ROOT}`, `${CLAUDE_PLUGIN_DATA}`; a backslash before `$` escapes it. Arguments split shell-style (`shlex.split`, POSIX mode; on a parse error the whole string is one argument). |
+| D37 | **`#` palette naming and clashes** (replaces the C0 clash rule). Plugin skills appear as `#<plugin>:<name>`; commands as `#<plugin>:<file>` with subfolders as extra `:` segments (`commands/db/migrate.md` is `#<plugin>:db:migrate`). A frontmatter `name` that already starts with the plugin prefix is not prefixed again. When a skill and a command of one plugin resolve to the same name, the **skill wins** (CC: skills supersede commands) and the command gets the import note `command "<name>" is shadowed by a skill of the same name`. |
+| D38 | **Shell blocks in skills** follow D11 (trusted plugin only, `shell:run_shell` with approval and the `plugin command` chip; untrusted stripped) and use the frontmatter `shell`. Every `@` in block output is escaped as `\@` before `expand_refs` sees the text: output is data, not a reference. |
+
+### 13.2 Agents
+
+| # | Decision |
+|---|---|
+| D39 | **Plugin agent naming:** `<plugin>:<subfolders...>:<name>`, with `name` from frontmatter or the file stem; files listed by the manifest `agents` key load without subfolder segments. |
+| D40 | **Plugin agent frontmatter.** Honored: `name`, `description`, `tools`, `disallowedTools`, `model` (`opus` and `fable` to `planning`, `sonnet` to `execution`, `haiku` to `fast_execution`, full ids by family, `inherit` or unknown means no override), `effort` (D41), `maxTurns` (the child's `hard_tool_round_budget`), `skills` (preloaded into the child's first turn, first 32 names), `background: true` (forces a background spawn), `color` (TUI badge, one of the CC eight), `omitClaudeMd: true` (the child skips the `agents_md` context provider). Ignored for plugin agents, never honored (CC rule): `permissionMode`, `hooks`, `mcpServers`, `initialPrompt`. Ignored with an import note: `isolation`, `memory`, `autoCompactWindow`, `experimental`. Frontmatter that fails to parse: the agent still loads, named after the file, description `Agent from <plugin> plugin`, every field ignored. In `tools`, `Agent` and `Task` (any form, parentheses ignored) map to `subagent:*`; `AskUserQuestion`, `EnterPlanMode`, `ExitPlanMode`, `ScheduleWakeup` and `Workflow` are always dropped. |
+| D41 | **Effort map** (CC to Ziro `VALID_REASONING_EFFORTS`): `low` to `low`, `medium` to `medium`; `high`, `xhigh`, `max` to `high`; anything else means no override. |
+
+### 13.3 Hooks (supersedes plan H1 to H6 where they differ)
+
+| # | Decision |
+|---|---|
+| D42 | **Event map.** `SessionStart` to `session_start`; `UserPromptSubmit` to `pre_turn`; `PreToolUse` to `pre_tool`; `PostToolUse` to `post_tool` (successful results only); `PostToolUseFailure` to `post_tool` (error results only); `Stop` to `post_turn`; `SubagentStart` to a new `HookEvent.subagent_start`; `SubagentStop` to `subagent_stop`; `PreCompact` to `pre_compact`; `PostCompact` to a new `HookEvent.post_compact`; `Notification` to `notification`; `SessionEnd` to `session_end`; `PermissionRequest` to a new `HookEvent.permission_request`, fired before a HITL approval prompt, whose `decision.behavior` `allow` or `deny` answers the prompt (a Ziro deny policy still wins). Every other CC event is skipped with the import note `hook event <Event> is not supported in Ziro`. |
+| D43 | **Matcher semantics (CC, exact):** `*`, empty or absent matches all; a matcher made only of letters, digits, `_`, `-`, space, `,` and `|` is an exact name or a `|`/`,` separated list; anything else is an unanchored regex (`re.search`). Tool events match the CC tool name from `ziro_to_cc`; MCP tools as `mcp__<server>__<tool>`, plugin MCP servers as `mcp__plugin_<plugin>_<server>__<tool>`. SessionStart sources: `startup`, `resume`, `clear`, `compact`. PreCompact and PostCompact: `manual` or `auto`. SubagentStart and SubagentStop: the agent id. Notification: the CC type (`permission_prompt` for a HITL prompt). Events without matcher support ignore the matcher. |
+| D44 | **Exit codes and output (CC table).** Exit 2 blocks on `PreToolUse`, `UserPromptSubmit`, `PreCompact`, and on `Stop`/`SubagentStop` continues the conversation with stderr fed back; on `PostToolUse`/`PostToolUseFailure` stderr is fed to the model without blocking; on `SessionStart`, `SubagentStart`, `SessionEnd`, `PostCompact` stderr is shown to the user only; ignored on `PermissionRequest` and `Notification`. Other non-zero exits are non-blocking errors with a `<hook name> hook error` notice. JSON is parsed only when the whole stdout is one JSON object. Top level: `continue: false` stops the turn with `stopReason`; `systemMessage` is a user-visible notice; `decision: "block"` with `reason`; `suppressOutput` and `terminalSequence` ignored. `hookSpecificOutput`: PreToolUse `permissionDecision` `allow`/`deny`/`ask`/`defer` (`defer` means no verdict, Ziro policy decides) with `permissionDecisionReason`, `updatedInput`, `additionalContext`; PostToolUse `updatedToolOutput` and `additionalContext`; PermissionRequest `decision.behavior` and `decision.updatedInput`; SessionStart, SubagentStart, Stop, SubagentStop `additionalContext`; SessionStart `initialUserMessage`, `watchPaths`, `sessionTitle`, `reloadSkills` ignored. |
+| D45 | **Plain stdout becomes context** only for `SessionStart` and `UserPromptSubmit`. |
+| D46 | **Context cap** (closes D10 and D20): 10,000 characters per field per hook (`additionalContext`, `systemMessage`, plain stdout), CC's fixed value. Over the cap, the full text is written to `<USER_ROOT>/sessions/<thread_id>/hook-output/<hook-name>-<n>.txt` and replaced by that path plus the first 2,000 characters. Knob `hooks.max_context_chars_per_hook`, default 10000. |
+| D47 | **Re-send rule:** CC injects hook context every time the hook fires. The `hooks` context provider uses `session_start` text once per thread (stable version) and `pre_turn` text every turn (its version includes the turn index), so the channel's diff never suppresses a per-turn hook. |
+| D48 | **Handler types:** `command` (shell form and exec form `args`); `http` (POST the stdin JSON; `headers` expand `$VAR`/`${VAR}` only for names listed in `allowedEnvVars`; empty 2xx is success, a 2xx JSON body uses the output schema, non-2xx or a connection failure is non-blocking); `mcp_tool` (calls a connected MCP tool; `server` is `plugin:<plugin>:<server>` or a Ziro server name; string values in `input` expand `${tool_input.<field>}` paths; the result reads like stdout; `isError` is non-blocking); `prompt` (the `fast_execution` tier on the active provider, `$ARGUMENTS` replaced by the stdin JSON, expects a JSON decision, default timeout 30 s). `agent` type: import note, not run. All are trust-gated: `command`, `prompt`, `mcp_tool` as `shell_exec`, `http` as network. |
+| D49 | **Handler fields:** `timeout` in seconds (defaults 600 for command, http and mcp_tool; 30 on `UserPromptSubmit` and for `prompt`); `shell` (`bash` or `powershell`; default bash, powershell on Windows when bash is absent; ignored with `args`); `async` (fire and forget, result ignored); `onFailure` (`continue` default; `block` makes a non-zero exit block); `statusMessage` (shown as a notice while it runs); `once` (skill hooks only); `if` (one permission rule; supported forms `Tool` and `Tool(glob)`, matched on the CC tool name and its primary argument, other forms get an import note and the hook is skipped). `asyncRewake`: import note, treated as `async`. |
+| D50 | **Execution:** all matching CC hooks of one event run concurrently (thread pool, each with its own timeout); results merge in declaration order: any deny wins, the last `updatedInput`/`updatedToolOutput` wins, contexts concatenate in order. Identical handlers (same plugin, same command and args) run once. Chain order per D30. |
+| D51 | **Stdin common fields:** `session_id` (thread id), `cwd`, `hook_event_name`, `permission_mode` (Ziro mode preset `passthrough` to `default`, `readonly` to `plan`, `confirm` to `default`, `auto` to `acceptEdits`), `effort` as `{"level": ...}` when set, `agent_id` and `agent_type` inside subagents, `tool_name`/`tool_input`/`tool_use_id` on tool events, `prompt` on `UserPromptSubmit`, `source` on `SessionStart`, `stop_hook_active` on `Stop`/`SubagentStop`. `transcript_path`, `prompt_id` and `scratchpad_dir` are omitted (Ziro writes no CC transcript). |
+
+### 13.4 MCP, LSP, extras
+
+| # | Decision |
+|---|---|
+| D52 | **`headersHelper` 401/403 retry:** implemented through the existing `mcp_manager` reconnect (`reconnect(server_name)`): on a 401 or 403 tool error from a server that has a helper, re-run the helper, reconnect that server, retry the call once. |
+| D53 | **`bin/`** (corrects plan X1): the trusted, active plugin's `bin/` is **appended** to `PATH` in the per-call env of `shell:run_shell`, after the user's entries, so a plugin cannot shadow system commands (CC). |
+| D54 | **Output styles** (closes X2): a builtin `/output-style [name]` command (TUI and REPL; `-p` takes `--output-style <name>`). Plugin styles are `<plugin>:<name>` from `output-styles/*.md` (frontmatter `name`, `description`, `keep-coding-instructions`, `force-for-plugin`). The selected style's body is appended to the main agent's system prompt, never to subagents. `keep-coding-instructions` is parsed and ignored (Ziro's persona prompt has no separable coding section; `/plugins info` says so). `force-for-plugin: true` applies the style while that plugin is active; the first loaded plugin wins. The selection persists per workspace in Ziro state. |
+| D55 | **Themes** (closes X5): CC theme JSON `{name, base, overrides}` becomes a read-only Ziro theme `<plugin>:<slug>` in `/theme`. `base` `dark` or `light` picks the matching built-in Ziro palette as the starting point; overrides map onto the eight `PaletteModel` slots with a fixed table in `ziro_cli/tui/cc_theme.py` (`claude` to `primary`, `error` to `error`, `text` to `foreground`, `background` to `background`, `secondaryText` and `subtle` to `muted`, `border` to `secondary`); other keys become import notes. |
+| D56 | **Monitors** (closes X4): started per thread when a trusted plugin is active in an interactive session (TUI or REPL, never `-p` or headless): `when: "always"` at the thread's first turn, `on-skill-invoke:<skill>` on that plugin skill's first run. Each runs through the durable background shell machinery in the session cwd, with path variables expanded (never `${user_config.*}`, no `CLAUDE_PLUGIN_OPTION_*`). Each output line is a notification: delivered to the model as a turn notice on its next turn (batched, capped at 4,000 chars per turn) and shown in the TUI. Stopped at session end; disabling a plugin mid-session does not stop a running monitor (CC). |
+| D57 | **LSP** (closes the PR 8 library choice): `lsprotocol` types plus a small Ziro async JSON-RPC stdio client in `ziro/lsp/` (new hard dependency `lsprotocol` in `ziro-core`). Header cap 64 KiB, body cap 32 MiB; non-protocol stdout disconnects the server and counts as a crash. One server per extension: the first registered server owns it, the others get the note `LSP server "<name>" is not used for <ext> files`. A missing binary gets the note `Executable not found in $PATH: "<binary>"`. Diagnostics after a successful write or edit tool: `didOpen` (first time) or `didChange` with the full text, then `didSave`; wait up to 2,000 ms for `publishDiagnostics` on that URI; append errors and warnings (at most 20 items and 4,000 chars) as `LSP diagnostics:` lines to the tool result. Plus a read-only `lsp` tool namespace (CC's `LSP` tool): `lsp:definition`, `lsp:references`, `lsp:hover`, `lsp:document_symbols`, `lsp:workspace_symbols`, `lsp:implementation`, `lsp:call_hierarchy` (incoming and outgoing); position tools take `(file, line, character)`, `workspace_symbols` takes `query`; results are compact text; an error result when no server can start for the file. `CC_TOOL_MAP` maps `LSP` to `lsp:*`. |
+
+### 13.5 Marketplace, install, settings
+
+| # | Decision |
+|---|---|
+| D58 | **CC settings reader** (closes K7 and K8): `enabledPlugins`, `pluginConfigs`, `extraKnownMarketplaces` (alias `additionalMarketplaces`), `strictKnownMarketplaces` (alias `allowedMarketplaces`), `blockedMarketplaces`, read from `~/.claude/settings.json`, `<project>/.claude/settings.json` and `<project>/.claude/settings.local.json`; precedence local over project over user, merged key by key; the canonical key wins over its alias. Project `extraKnownMarketplaces` apply only when the Ziro workspace is trusted (`core/trust.py::is_trusted`). Allowlist and blocklist matching follow CC exactly: exact `github`/`git`/`url`/`file`/`directory` entries (`ref` and `path` must match or be absent on both sides), `github` owner wildcard `org/*`, `hostPattern` and `pathPattern` regex entries, `skills-dir`; the blocklist is checked first and canonicalizes git URLs. Enforced on add, install, update, auto-update, and at session start for installed plugins, with the messages `Marketplace "<name>" is not in the allowed marketplace list` and `Marketplace "<name>" is blocked by enterprise policy`. |
+| D59 | **Auto-update** (closes K9; replaces its token wording): per-marketplace `autoUpdate`, resolved from the CC settings entry, then Ziro's marketplace record, then the default: on for `claude-plugins-official`, off for every other marketplace (CC default). Toggle: `ziro plugin marketplace auto-update <name> on|off` and the `/plugins` panel. Runs in interactive sessions only, once per session, at a random delay of up to 10 minutes after the first message, on a background thread (no stdout). Off when `ZIRO_DISABLE_PLUGIN_AUTOUPDATE=1` or any of CC's `DISABLE_AUTOUPDATER`, `DISABLE_UPDATES`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is set, unless `FORCE_AUTOUPDATE_PLUGINS=1`. Private repos: git runs non-interactively (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, `GIT_SSH_COMMAND` with `-o BatchMode=yes`) with the user's credential helpers and ssh-agent; Ziro reads no tokens itself. A GitHub `owner/repo` clones over SSH when `ssh -T git@github.com` succeeds, else HTTPS; `ZIRO_PLUGIN_PREFER_HTTPS=1` or CC's `CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1` skips the probe. A failed check keeps the existing checkout. A finished update notifies `Plugin updated: <name>. Run /reload-plugins to apply`; the running session keeps the loaded version. An update that changes a trusted plugin's hash needs re-consent before its code runs again (D15). Plugins whose marketplace entry declares `headersHelper` are skipped by auto-update. |
+| D60 | **Install details:** version = manifest `version`, else entry `version`, else the 12-char commit sha (git kinds; `git-subdir` adds a hash of the path), the 12-char archive sha256, or `unknown` (local, npm). `--plugin-dir <path>` (a directory or a `.zip`, repeatable; also `ZIRO_PLUGIN_DIRS`, separated by `:` on POSIX and `;` on Windows) loads `<name>@inline` for the session and replaces an installed plugin with the same manifest name (logged); `"<name>@inline": false` in any settings disables it. Marketplace `renames` honored (chain followed, `null` means removed) with one notice; `forceRemoveDeletedPlugins` honored. Archive sources: `sha256` pin honored, entry `headers` sent, 256 MiB, 120 s, at most 5 https-only redirects, never to loopback, link-local or metadata hosts; extraction caps 100,000 entries, 512 MiB per file, 1 GiB total, ratio 50. A `url` marketplace's `marketplace.json` is capped at 5 MiB and 10 s. An entry `headersHelper` is ask-first (same flow as the `command` source, D18) and runs only on a single-plugin install or update. Dependencies: semver ranges resolve against `<plugin>--v<version>` git tags; a cross-marketplace dependency installs only when the dependent's marketplace lists the other in `allowCrossMarketplaceDependenciesOn`. Plugin Node packages are never installed automatically; a plugin with `package.json` and a lockfile but no `node_modules` gets the note `dependencies not installed`. Previous version directories get an orphan marker and are removed 14 days later. Plugin directories with `.claude-plugin/plugin.json` under `~/.claude/skills/`, `<project>/.claude/skills/`, `~/.ziro/skills/` and `<project>/.ziro/skills/` load as `<name>@skills-dir` (PR 1). |
+
+### 13.6 Found in the 2026-10-18 re-scan
+
+| # | Decision |
+|---|---|
+| D61 | **Root `plugin.json` is not a manifest** (CC reads only `.claude-plugin/plugin.json`). Eight `dotnet-*` plugins ship one; they load by the default layout (their `skills/`), and the importer adds the note `plugin.json at the plugin root is ignored; the manifest belongs in .claude-plugin/plugin.json`. The validator reports the same text as a warning. |
+| D62 | **Marketplace entry as manifest for Claude Code installs, in PR 1** (moves this part of K3 forward). For a CC-installed plugin, discovery reads its entry from `~/.claude/plugins/marketplaces/<marketplace>/.claude-plugin/marketplace.json` (the entry whose `name` is the install key's plugin part) and passes it as `entry=` to `resolve_components`, which applies the full `strict` rules of section 3.4 (no manifest: the entry is the manifest; `strict` true: entry components append, entry hook matchers replace per event; `strict: false` with entry components and a manifest: conflict). `scientific-skills` (no manifest, `strict: false`, entry `skills` list) depends on it. PR 5 reuses the same code for Ziro installs and adds the marketplace-root `skills` rule. A missing or unreadable marketplace file means no entry, never an error. |
+
+## 14. Cross-PR interface contract
+
+Every plan uses these names. A plan may add private helpers but must not rename or
+re-shape these. Paths are under `packages/ziro-core/src/ziro/` unless noted.
+
+| Module | Public names | Owner PR |
+|---|---|---|
+| `plugins/manifest.py` | `RawManifest` (pydantic, `extra="allow"`); `load_manifest(plugin_dir: Path) -> tuple[RawManifest \| None, list[str]]`; `resolve_components(plugin_dir: Path, manifest: RawManifest \| None, *, plugin_name: str, entry: dict \| None = None) -> tuple[list[PluginComponent], list[str]]`; `resolve_path(plugin_dir: Path, rel: str, *, key: str, errors: list[str]) -> Path \| None` | 1 |
+| `plugins/vars.py` | `expand_plugin_vars(text: str, *, plugin_root: Path, plugin_id: str, project_dir: Path \| None, user_config: Mapping[str, str] \| None = None, allow_sensitive: bool = False, extra: Mapping[str, str] \| None = None) -> str`; `plugin_data_dir(plugin_id: str) -> Path`; `sanitize_plugin_id(plugin_id: str) -> str` | 1 |
+| `plugins/models.py` | `Plugin` fields of section 2 plus `origin: Literal["marketplace", "inline", "skills-dir", "claude-code"]`; `ComponentKind` adds `lsp_server`, `output_style`, `monitor`, `theme`, `workflow`; payload keys of section 2 | 1 |
+| `plugins/frontmatter.py` | `SkillFrontmatter`, `AgentFrontmatter` (pydantic, lenient); `parse_skill_frontmatter(fm: Mapping[str, object]) -> SkillFrontmatter`; `parse_agent_frontmatter(fm: Mapping[str, object]) -> AgentFrontmatter`; `substitute_arguments(body: str, args: str, *, names: Sequence[str]) -> str` | 2 |
+| `plugins/tool_map.py` | `CC_TOOL_MAP: dict[str, tuple[str, ...]]`; `cc_to_ziro(names: Iterable[str]) -> list[str]`; `ziro_to_cc(name: str) -> str \| None`; `cc_tool_input(ziro_name: str, args: Mapping[str, object]) -> dict[str, object]`; `ziro_tool_args(cc_name: str, tool_input: Mapping[str, object]) -> dict[str, object]` | 2 |
+| `plugins/model_map.py` | `cc_model_to_token(value: str \| None) -> str \| None`; `cc_effort_to_ziro(value: str \| None) -> str \| None` | 2 |
+| `hooks/cc.py` | `CC_EVENT_MAP`; `cc_decision(event: HookEvent, result: CcHookResult) -> HookDecision`; `cc_stdin(event: HookEvent, ctx: HookContext) -> dict[str, object]`; `match_cc_matcher(matcher: str \| None, value: str) -> bool` | 3 |
+| `hooks/events.py` and `hooks/models.py` | `LifecycleEvent`, `EventChannel` (D27 to D30); `Hook`; `HONORED_VERBS` | 3 |
+| `context/providers.py` | `HooksContextProvider` (key `hooks`) | 3 |
+| `plugins/cc_settings.py` | `CCSettings` (frozen); `load_cc_settings(project_dir: Path \| None) -> CCSettings`; `marketplace_allowed(source: Mapping[str, object], settings: CCSettings) -> tuple[bool, str]` | 4 (reader), 5 (policy use) |
+| `plugins/user_config.py` | `UserConfigOption`; `parse_user_config(raw: object) -> tuple[dict[str, UserConfigOption], list[str]]`; `get_values(plugin_id: str, *, include_sensitive: bool) -> dict[str, str]`; `set_value(plugin_id: str, key: str, value: str) -> None` | 4 |
+| `plugins/autoupdate.py` | `schedule_auto_update(*, interactive: bool) -> None`; `run_auto_update_once() -> list[str]` | 5 |
+| `lsp/` | `LspManager` with `ensure_for(path: Path)`, `diagnostics_after_edit(path: Path) -> str`, `shutdown()`; `make_lsp_tools(manager: LspManager) -> list[BaseTool]` | 8 |
+
+`Plugin.import_errors` holds every note named in sections 3 to 13, worded exactly as
+given there.

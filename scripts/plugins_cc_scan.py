@@ -1,15 +1,22 @@
 """Count which Claude Code plugin spec features the locally installed CC plugins use.
 
 Evidence for docs/superpowers/plans/2026-10-02-plugins-cc-parity.md. Read-only.
+--root <dir> scans another plugins dir (relative installPath values resolve against it),
+e.g. tests/fixtures/cc_plugin_corpus. --json prints the counters as sorted JSON.
 """
-import json, re, pathlib, collections
-cc = pathlib.Path.home()/".claude/plugins"
+import argparse, json, re, pathlib, collections
+ap = argparse.ArgumentParser()
+ap.add_argument("--root", type=pathlib.Path, default=pathlib.Path.home()/".claude/plugins")
+ap.add_argument("--json", action="store_true")
+args = ap.parse_args()
+cc = args.root
 data = json.loads((cc/"installed_plugins.json").read_text(encoding="utf-8"))["plugins"]
-c = collections.Counter(); ex = collections.defaultdict(list)
+c: collections.Counter[str] = collections.Counter(); ex: dict[str, list[str]] = collections.defaultdict(list)
 def hit(k, name): c[k]+=1; ex[k].append(name)
-hook_types = collections.Counter(); events = collections.Counter(); matchers = collections.Counter()
+hook_types: collections.Counter[str | None] = collections.Counter(); events: collections.Counter[str] = collections.Counter(); matchers: collections.Counter[str] = collections.Counter()
 for key, recs in data.items():
     p = pathlib.Path(recs[0]["installPath"])
+    if not p.is_absolute(): p = cc/p
     if not p.is_dir(): continue
     hit("total", key)
     m = {}
@@ -57,5 +64,9 @@ for key, recs in data.items():
                     matchers[e.get("matcher","*")]+=1
                     for hh in e.get("hooks",[]): hook_types[hh.get("type")]+=1
         except Exception: hit("bad_hooks", key)
+if args.json:
+    print(json.dumps({"counts": c, "hook_types": {str(k): v for k, v in hook_types.items()},
+                      "events": events, "matchers": matchers}, indent=1, sort_keys=True))
+    raise SystemExit
 for k,v in sorted(c.items()): print(f"{v:3d} {k}  {', '.join(ex[k][:4]) if k!='total' else ''}")
 print("hook types", dict(hook_types)); print("events", dict(events)); print("matchers", dict(matchers.most_common(12)))

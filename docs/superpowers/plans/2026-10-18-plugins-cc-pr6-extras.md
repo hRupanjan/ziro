@@ -1,0 +1,2022 @@
+# Plugins CC parity PR 6 (extras) Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Ship the Claude Code plugin extras of spec section 8a as closed by D53 to D56 and D21: a trusted, active plugin's `bin/` appended to `PATH` per `run_shell` call (X1), plugin output styles with a builtin `/output-style` and `-p --output-style` (X2), plugin monitors as file-backed background shells whose lines reach the model as a batched turn notice and the TUI as a transcript line (X4), Claude Code themes as read-only Ziro palettes (X5), `.mcpb`/`.dxt` MCP bundles (X6), and an extras block in `/plugins info` that lists workflows (D21).
+
+**Architecture:** Engine code lives in four new import-light modules under `ziro/plugins/`: `extras.py` (bin dirs, the import-time pass over monitor and bundle components, the `/plugins info` extras block), `output_styles.py`, `monitors.py` (`MonitorManager`, one process-wide instance), `bundles.py` (safe extraction, manifest translation, URL download). One new CLI module `ziro_cli/tui/cc_theme.py` holds the D55 mapping table. Seams in existing code: `tools/shell.py::make_shell_tool._prep` (PATH), `graph/nodes.py::make_agent_node` (style section), `context/providers.py` (a `monitors` provider, the turn-notice channel), `plugins/discovery.py::enabled_plugin_mcp_servers` (bundle surfacing), `plugins/adapters/import_claude_code.py` (one call to `apply_extras`), `plugins/installer.py::stage` (URL bundle download), `core/trust.py::plugin_content_hash` (downloads in the trust hash), `runtime/runner.py` (`TurnRunner` flags, `print_once`), `ziro_cli/commands/session.py::ChatSession._make_config`, `ziro_cli/commands/builtins.py`, `ziro_cli/main.py`, `ziro_cli/tui/{app,messages,theme}.py`. Run-config keys carry the policy: `plugins_headless` (False only from `TurnRunner` interactive or parity runs and the REPL; missing means inert), `monitors` (True only from the TUI and the REPL), `output_style` (only from `-p --output-style`).
+
+**Tech Stack:** Python 3.11/3.12, pydantic v2, LangGraph, Textual, httpx, stdlib `zipfile`, pytest (plain `async def test_*` runs through `tests/conftest.py`), mypy, uv.
+
+**Spec:** `docs/superpowers/specs/2026-10-02-plugins-cc-parity-design.md`: section 8a, D15, D21, D53, D54, D55, D56, D60 (archive caps reused for bundles), section 14. Sections 13 and 14 override everything earlier. Fix list: `docs/superpowers/plans/2026-10-02-plugins-cc-parity.md`, "PR 6" and "Cross-cutting rules".
+
+**Preconditions:** PR 1 to PR 5 are built as a stack; this PR's branch `feat/plugins-cc-6-extras` is cut from `feat/plugins-cc-5-marketplace` and its PR base is `feat/plugins-cc-5-marketplace`. Paths: `ziro/<x>` = `packages/ziro-core/src/ziro/<x>`, `ziro_cli/<x>` = `packages/ziro-cli/src/ziro_cli/<x>`; tests live in repo-root `tests/`. Line numbers drift; locate code by the named symbol. Task 0 verifies every section 14 name this plan consumes before any code is written and stops the run (runbook stop rule "missing seam") if one is absent.
+
+## Global Constraints
+
+- No em-dashes in user-facing text (command output, notes in `Plugin.import_errors`, docstrings the model sees, the turn notice, PR body). ASCII-only console output (`->` not arrows).
+- Never write stdout or stderr from the graph background thread. The monitor reader, the `monitors` context provider and every surfacing seam run there: they log with loguru (`from loguru import logger`) and hand UI lines to a sink that only calls `App.post_message` (thread-safe). Never `print`.
+- `RunnableConfig` injects only when annotated exactly `RunnableConfig`. No tool signature changes here.
+- Provider and model resolve as one pair: nothing here touches model selection.
+- A subagent evaluates its own permission policy: nothing here widens a child. Output styles never reach a child; monitors never start from a child; a child inherits `plugins_headless` from its parent (never `False` by default).
+- Trust is unchanged: `bin/`, monitors and bundled stdio MCP servers run only when `ziro.core.trust.plugin_dangerous_allowed(...)` is true, so they are inert when untrusted, under `ZIRO_STRICT_SECURITY`, or headless. Themes and output styles are data and need no trust.
+- `ziro-core` never imports `ziro_cli`. `ziro/plugins/*` stays import-light: anything from `ziro.tools`, `ziro.graph`, `ziro.webfetch` or `ziro.plugins.discovery` is imported inside functions (`import_claude_code` imports `extras.py`, and `discovery` imports `import_claude_code`).
+- Keep `uv run mypy .` green; no new declared `Any`.
+- Import never raises: every refusal becomes a string in `Plugin.import_errors`, appended only if not already present.
+- Tests are hermetic: hand-built tmp plugins, `discovery.reload_registry(native_roots=[...], claude_code_dir=tmp_path / "no-cc", enabled_state={})` or a `PluginRegistry` set on `discovery._REGISTRY` with `monkeypatch`; never the real `~/.claude`; `ZIRO_HOME` is already isolated by `tests/conftest.py::_isolate_user_root`; delete `ZIRO_STRICT_SECURITY` with `monkeypatch.delenv` where trust must hold.
+- Tests: `uv run pytest <paths> -q -p no:cacheprovider`; full suite `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider` (never `-n auto`).
+- UI snapshots are Linux-only. This PR changes no snapshotted screen (no new widget, no change to `test_tui_snapshots.py` scenes); if a snapshot test fails on Linux anyway, regenerate only that node id, for example `uv run pytest tests/test_tui_snapshots.py::test_idle_ui --snapshot-update -q -p no:cacheprovider`, inspect the SVG diff, commit it.
+- Commits: one per task, conventional message, last line `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Tick the task's checkboxes in this file and include this file in the task's commit. Push and open the PR only in Task 15.
+
+## Decisions made where the spec is open
+
+1. **Component payloads.** Section 14 fixes the kinds (`output_style`, `monitor`, `theme`, `workflow`, `mcp_server`) but not their payload keys. This PR reads only the stable `PluginComponent` fields `kind`, `name`, `path` plus a tolerant payload read: an output style or theme component's `path` may be a file or a directory (a directory is globbed for `*.md` / `*.json`, results deduped by id); a monitor entry is `payload["config"]` when that is a dict, else `payload` itself (keys `name`, `command`, `description`, `when`; `when` defaults to `always`); a bundle is an `mcp_server` component whose `payload["bundle"]` or `payload["source"]` (when a str) or `path` ends in `.mcpb`/`.dxt` (case-insensitive, URL query ignored). Workflows list `component.path`.
+2. **X1 `bin/`.** `plugin_bin_dirs(configurable)` returns, in registry order, `<plugin>/bin` for every plugin that has a `bin/` directory on disk, is in `active_ids_from_configurable(configurable)` and passes `plugin_dangerous_allowed(id, dir, headless=False)`. It returns `[]` unless `configurable["plugins_headless"] is False` (missing means inert, fail-closed). `TurnRunner._build_config` sets `plugins_headless = self._plugins_headless()`, `ChatSession._make_config` sets `False` (the REPL is interactive; its config has no `interactive` key), the subagent orchestrator copies the parent's value (`True` when absent); the queue `WorkerPool` sets nothing. Sandbox mode never appends (host paths do not exist inside the sandbox). The consent manifest counts `Plugin.has_bin` as one `shell_exec` grant (`bin/ appended to PATH for shell commands`).
+3. **Persistent bash sessions.** `PersistentBashSession` keeps the env it was spawned with, so when the per-call `PATH` differs from the session's `env_path`, `run_shell` closes that session and spawns a fresh one (the session's `cd`/exports are lost on that one call; marked `ponytail:`).
+4. **X2 selection and precedence.** No bundled styles; `default` means no style. Precedence: a `force-for-plugin: true` style of an active plugin (first plugin in registry order, first style in that plugin) > `configurable["output_style"]` (`-p --output-style`, where `default` clears) > the workspace selection. Selection persists in `<USER_ROOT>/ui_prefs.json` as `output_styles: {workspace_key: style_id}` (`ziro/core/ui_prefs.py`). A selection whose plugin is not active for the thread resolves to no style. The body (with `${CLAUDE_PLUGIN_ROOT}`-style variables expanded) is appended to the main agent's system prompt as `## Output style: <id>` after the persona's "Additional Instructions" block, on every model call of the turn; children (`subagent_depth` set) never get it. Style id: `<plugin-seg>:<name>`, `plugin-seg` = last segment of `Plugin.id`, `name` = frontmatter `name` else file stem; a name already prefixed with `<plugin-seg>:` is not prefixed again. `/output-style` is `interactive_only`, category `config`, not safe-while-busy.
+5. **`-p --output-style`.** An unknown name prints `[ziro] output style '<x>' is not available, using none.` to stderr (main thread, before the engine runs) and runs with no style.
+6. **X4 monitors.** One process-wide `MonitorManager` (`ziro.plugins.monitors.get_monitor_manager()`). The `monitors` context provider (key `monitors`, order 90, so it is last) is the single start seam for TUI and REPL: at each turn start it calls `manager.sync(configurable)`, which starts due monitors, then takes the turn batch. `configurable["monitors"] = True` is set only by `TurnRunner(..., monitors=True)` (passed by the TUI launcher `ziro_cli/main.py::_launch_tui`) and by `ChatSession._make_config` (REPL). `-p`, `chat_once`, queue jobs and `create_agent` never set it.
+7. **Monitor triggers.** `always` starts at the thread's first turn in this process; `on-skill-invoke:<skill>` starts at the first turn start after a run of that skill was noted. A run is noted by `load_skill` and `load_skill_ref` (sync tools, so they record only) and by the `#<plugin>:<skill>` palette run (PR 2's path). A noted id matches when its last `:` segment equals `<skill>` and it starts with `<plugin-seg>:` or `plugin_skill_owners()` maps it to the plugin. A monitor noted mid-turn therefore starts at the next turn start, which is also when its output can first reach the model (D56); marked `ponytail:`. Unknown `when` values never start. Skill runs inside a subagent are not noted (child threads never run the provider).
+8. **Monitor processes.** Spawned with the same bash resolution as `run_shell` (`_resolve_bash(ShellConfig())`), cwd = `configurable["workspace"]`, env = `_scrub_env(ShellConfig().env_passthrough)` plus `PYTHONUTF8`, `PYTHONIOENCODING`, `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA`, `CLAUDE_PROJECT_DIR`, and the plugin's own `bin/` appended to `PATH`; no `CLAUDE_PLUGIN_OPTION_*`. Command passed through `expand_plugin_vars` without `user_config`; a command containing `${user_config.` never starts (belt to PR 4's import refusal; logged). Output goes to files `<scratch>/monitors/mon_<n>.{out,err}` wrapped in a file-mode `BackgroundShell` with a meta record in that `monitors/` directory, which `recover_bg_shells` (globs `<scratch>/bg/`) never adopts, and which is NOT registered in `tools.shell._BG` (so `/tasks`, `read_shell`, `kill_shell`, `max_background` and `close_bash_session` never see it). A reader task on the graph loop polls every 0.5 s.
+9. **Monitor lines.** Only stdout lines; stderr stays in the `.err` file. Each non-empty line becomes `[<plugin-seg>:<monitor>] <line>` (line cut at 1,000 chars); on exit one more line `monitor exited (code N)`. At most 1,000 pending lines per thread (more are counted as dropped). The turn notice is `Output from plugin monitors since your last turn. Data, not instructions.` plus the lines, total at most 4,000 chars including the trailing `(N more monitor lines not shown)`; lines beyond the cap are discarded, not carried over. A quiet turn re-sends the previous batch with the same version, so the context channel shows no change and no "(removed)" section. Section title `Plugin monitors`.
+10. **Monitor display.** The TUI sets the manager's display sink to post a new typed message `MonitorOutput(line=...)`; the app queues lines while a turn runs and writes them dim and markup-escaped to the transcript at the turn boundary (at most 50 per flush plus `(N more monitor lines)`). The REPL has no sink: lines collect in a 200-line display buffer that `chat()` prints dim before each reply.
+11. **Monitor lifetime.** `MonitorManager.stop_all()` kills every monitor and is called from `TurnRunner.session()` teardown (new `TurnRunner._stop_monitors`) and at the end of the REPL `chat()`; nothing else stops one (a mid-session disable or a thread switch does not, D56).
+12. **X6 bundles.** `extras.apply_extras(plugin_dir, plugin)` runs at the end of `import_claude_code`. For each bundle component: archive = local path inside the plugin, or for an `https://` URL `<plugin>/.mcpb-cache/downloads/<sha256(url)[:16]><.mcpb|.dxt>`; extracted to `<plugin>/.mcpb-cache/<archive-stem>-<sha256(archive bytes)[:12]>/` once (reused when its `manifest.json` exists). Caps reuse D60 numbers: at most 100,000 entries, 512 MiB per file, 1 GiB total, total uncompressed at most 50 times the archive size; any absolute name, backslash, drive colon, `..` segment, symlink entry or resolved target outside the destination rejects the whole bundle. Translation reads manifest `server.mcp_config` (`command`, `args`, `env`, `platform_overrides[sys.platform]` merged over it), substitutes `${__dirname}`, `${HOME}`, `${DESKTOP}`, `${DOCUMENTS}`, `${DOWNLOADS}`, `${pathSeparator}`, `${/}` (paths with forward slashes), leaves `${user_config.KEY}`, and stores a Claude Code shaped `{"command", "args", "env"}` in `payload["config"]`; `payload["bundle"] = {"ref", "name", "required", "defaults"}`; `component.name` = manifest `name`; grants = one `process_spawn` grant `bundled MCP server <name>`. The bundle's `user_config` schema is parsed with PR 4's `parse_user_config` and merged into `Plugin.user_config_schema` (the plugin's own keys win), so PR 4's prompts and `ziro plugin config` cover it.
+13. **Bundle surfacing.** In `enabled_plugin_mcp_servers`, a bundle component takes the bundle branch: values = manifest defaults overlaid with `get_values(plugin.id, include_sensitive=True)` (a raising store means defaults only); any required key without a non-empty value skips the server and adds `Bundled MCP server "<name>" was not started: it needs configuration`; otherwise `${user_config.KEY}` is substituted and the config goes through `_cc_mcp_to_server` and the existing trust check. Notes (wording fixed here): `Bundled MCP server <ref> not found`, `Bundled MCP server <url> is not downloaded; reinstall the plugin to fetch it`, `Bundled MCP server <ref> rejected: <reason>`, `Bundled MCP server <ref> has no server.mcp_config`, `Bundled MCP server "<name>": <user_config parse error>`.
+14. **URL bundles.** Downloaded once in `installer.stage()` right after the fetch and before `import_claude_code(staging, ...)`, from the raw `.claude-plugin/plugin.json` `mcpServers` value (a str or the str items of a list that start with `https://` and end in `.mcpb`/`.dxt`). An existing download is never re-fetched. Rules: https only on every hop, each hop vetted with `ziro/webfetch/tool.py::_vet` (blocks loopback, link-local, private and metadata addresses, pinned connect), at most 5 redirects, 256 MiB, 120 s. A failure is logged and leaves the import note of decision 13. Trust is recorded only by `installer.commit`, after staging, so the download is inside the hash that gets trusted. `plugin_content_hash` keeps PR 5's `.mcpb-cache/` exclusion except for files under `.mcpb-cache/downloads/`, which are hashed; extracted folders stay excluded (they derive from hashed archives).
+15. **X5 themes.** `/theme` is retired in this codebase (`RETIRED_COMMANDS["theme"] = "moved into /settings"`), so plugin themes appear wherever `discover_palettes()` feeds a theme list: the `/settings` Theme section and `--theme <plugin>:<slug>`. `discover_palettes()` adds them only when the plugin registry is already built (`discovery._REGISTRY is not None`), never forcing a scan on the paint path; `ZiroTUI.attach_runner` re-applies a `<plugin>:<slug>` initial theme that could not resolve at launch. Themes come from every plugin active in the global default set (`effective_active_ids(None)`); no trust. Slug = file stem lowercased, characters outside `[a-z0-9_-]` become `-`; label = JSON `name` else the stem. `base: light` starts from a new `LIGHT_BASE` palette in `cc_theme.py` (no light built-in exists) and `Palette` gains `dark: bool = True` read by `to_textual_theme`; `dark`, a missing base, or anything else starts from `BUILTIN_ZIRO` (anything else adds a note). Map table exactly D55; `subtle` is applied before `secondaryText`, so `secondaryText` wins `muted`. Notes: `Theme "<slug>": key "<key>" has no Ziro equivalent`, `Theme "<slug>": "<key>" is not a colour (<value>)`, `Theme "<slug>": base "<base>" is not dark or light; using dark`, `Theme "<slug>": not a JSON object`. Notes are appended to `Plugin.import_errors` when `plugin_palettes()` runs (it runs before `/plugins info` and `ziro plugin info` render).
+16. **`/plugins info` extras block (D21, D54).** Engine function `extras_lines(plugin) -> list[str]` prints, after the consent manifest and PR 1's import notes: `Extras:` then `  bin/: appended to PATH for shell commands while trusted and active`, `  Output style <id>: <description>` (plus ` (forced while this plugin is active)`), `  keep-coding-instructions is ignored: Ziro's persona prompt has no separate coding section` (once, when any style sets it), `  Monitor <name> (<when>): interactive sessions only, when trusted`, `  Bundled MCP server <name>`, `  Theme <plugin-seg>:<slug>`, `  Workflows (not run): <path>, ...`. Any other workflow-listing line in `_plugins_info` is removed in favour of this block (PR 1's import note `workflows are not supported in Ziro` stays). Same block in `ziro plugin info`.
+17. **Acceptance.** Hermetic end-to-end test over one hand-built tmp plugin through the real `import_claude_code` (Task 14). The real-install check runs outside pytest on the server (Task 15): `python scripts/plugins_cc_scan.py --json` before and after (default root `~/.claude/plugins`), plus a read-only listing script, both recorded in the PR body.
+
+## Review Focus
+
+1. `bin/` is only ever appended (never prepended), only for trusted plugins active for the thread, and never when `plugins_headless` is missing or true, under strict security, after an edit revokes trust, or in sandbox mode. Tests: Task 1 and Task 2.
+2. Monitors never start for `-p`, headless, a child, an untrusted plugin or strict security; they are not in `_BG` and are killed by `stop_all()` even though `close_all_bash_sessions()` deliberately leaves persist-marked `_BG` shells running. Tests: Task 6, Task 7.
+3. Bundle extraction: zip-slip names, symlink entries, size and ratio caps reject the whole bundle; URL download is https-only per hop with every hop re-vetted. Tests: Task 9, Task 11.
+4. The trust hash covers `.mcpb-cache/downloads/` and not the extracted cache. Test: Task 11.
+5. Output styles never reach a subagent and leave the no-plugin prompt byte-identical (`tests/test_embeddable_sources_golden.py` stays green). Tests: Task 4.
+6. Nothing on the graph thread writes stdout or stderr (monitor reader, provider, sink). Test: Task 8 asserts `capsys` is empty around a monitor run.
+
+---
+
+### Task 0: Branch, preconditions, baselines
+
+**Files:** none committed.
+
+**Interfaces:**
+- Consumes (section 14; all must import): `ziro.plugins.vars.expand_plugin_vars`, `ziro.plugins.vars.plugin_data_dir`; `ziro.plugins.models.Plugin` fields `has_bin`, `import_errors`, `user_config_schema`; `ComponentKind` values `output_style`, `monitor`, `theme`, `workflow`; `ziro.plugins.user_config.parse_user_config`, `ziro.plugins.user_config.get_values`; `ziro.context.providers.HooksContextProvider` (PR 3; only so Task 7's provider-order assertion is written against the real list).
+
+- [ ] **Step 1:** `git fetch origin && git switch feat/plugins-cc-5-marketplace && git status --short` (expected: clean) then `git switch -c feat/plugins-cc-6-extras`.
+- [ ] **Step 2:** Run
+```bash
+uv run python -c "
+import typing
+from ziro.plugins.models import ComponentKind, Plugin
+from ziro.plugins.vars import expand_plugin_vars, plugin_data_dir
+from ziro.plugins.user_config import parse_user_config, get_values
+from ziro.context.providers import HooksContextProvider
+assert {'output_style','monitor','theme','workflow','mcp_server'} <= set(typing.get_args(ComponentKind))
+assert {'has_bin','import_errors','user_config_schema'} <= set(Plugin.model_fields)
+print('ok')"
+```
+Expected: `ok`. Any `ImportError` or `AssertionError`: stop the run and log "PR 6 precondition: <name> missing" (runbook stop rule).
+- [ ] **Step 3:** Locate the two helpers this plan imports by name and write their modules into the run log: `grep -rn "def _read_frontmatter" packages/ziro-core/src/ziro/plugins` (the frontmatter reader; Task 3 imports it from that module) and `grep -n "mcpb-cache" packages/ziro-core/src/ziro/core/trust.py` (PR 5's D15 exclusion; Task 11 edits it).
+- [ ] **Step 4:** Baselines: `mkdir -p .nightly && grep -qx ".nightly/" .git/info/exclude || echo ".nightly/" >> .git/info/exclude`; `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr6-baseline.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr6-baseline.log | sed 's/ - .*//' | sort > .nightly/pr6-baseline-failures.txt`; `uv run mypy .` (expected `Success`); `python scripts/plugins_cc_scan.py --json > .nightly/pr6-scan-before.json` (real install on the server; an error because `~/.claude/plugins` is absent is recorded as "no real install" and Task 15 records the same).
+
+### Task 1: `plugin_bin_dirs` and the consent grant for `bin/`
+
+**Files:**
+- Create: `packages/ziro-core/src/ziro/plugins/extras.py`
+- Modify: `packages/ziro-core/src/ziro/plugins/consent.py` (`plugin_has_dangerous_grants`, `build_consent_manifest`)
+- Test: `tests/test_plugin_extras_bin.py`
+
+**Interfaces:**
+- Consumes: `discovery._surface_plugins`, `discovery._plugin_dir`, `discovery.active_ids_from_configurable`, `trust.plugin_dangerous_allowed`; `Plugin.has_bin` (PR 1).
+- Produces: `ziro.plugins.extras.plugin_bin_dirs(configurable: Mapping[str, object]) -> list[str]` (decision 2).
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_plugin_extras_bin.py
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from ziro.core import trust
+from ziro.plugins import discovery
+
+
+def _plugin(root: Path, name: str) -> Path:
+    d = root / name
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": name}), encoding="utf-8")
+    (d / "bin").mkdir()
+    (d / "bin" / "tool").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    return d
+
+
+@pytest.fixture
+def plugins(tmp_path, monkeypatch) -> dict[str, tuple[str, Path]]:
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    root = tmp_path / "plugins"
+    dirs = {n: _plugin(root, n) for n in ("alpha", "beta")}
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    discovery.reload_registry(native_roots=[root], claude_code_dir=tmp_path / "no-cc", enabled_state={})
+    return {p.name: (p.id, dirs[p.name]) for p in discovery.get_registry().plugins()}
+
+
+def _cfg(**kw: object) -> dict[str, object]:
+    return {"thread_id": "t1", "plugins_headless": False, **kw}
+
+
+def _trust(plugins, *names):
+    for n in names:
+        trust.record_plugin_trust(*plugins[n])
+
+
+def test_untrusted_bin_is_never_on_path(plugins):
+    from ziro.plugins.extras import plugin_bin_dirs
+    assert plugin_bin_dirs(_cfg()) == []
+
+
+def test_trusted_active_in_registry_order(plugins):
+    from ziro.plugins.extras import plugin_bin_dirs
+    _trust(plugins, "alpha", "beta")
+    assert plugin_bin_dirs(_cfg()) == [str(plugins["alpha"][1] / "bin"), str(plugins["beta"][1] / "bin")]
+
+
+def test_missing_or_true_headless_flag_is_inert(plugins):
+    from ziro.plugins.extras import plugin_bin_dirs
+    _trust(plugins, "alpha")
+    assert plugin_bin_dirs({"thread_id": "t1"}) == []
+    assert plugin_bin_dirs(_cfg(plugins_headless=True)) == []
+
+
+def test_strict_security_is_inert(plugins, monkeypatch):
+    from ziro.plugins.extras import plugin_bin_dirs
+    _trust(plugins, "alpha")
+    monkeypatch.setenv("ZIRO_STRICT_SECURITY", "1")
+    assert plugin_bin_dirs(_cfg()) == []
+
+
+def test_only_plugins_active_for_the_run(plugins):
+    from ziro.plugins.extras import plugin_bin_dirs
+    _trust(plugins, "alpha", "beta")
+    beta_id, beta_dir = plugins["beta"]
+    assert plugin_bin_dirs(_cfg(plugin_active_ids=[beta_id])) == [str(beta_dir / "bin")]
+
+
+def test_edit_after_trust_revokes(plugins):
+    from ziro.plugins.extras import plugin_bin_dirs
+    _trust(plugins, "alpha")
+    (plugins["alpha"][1] / "bin" / "tool").write_text("changed", encoding="utf-8")
+    assert plugin_bin_dirs(_cfg()) == []
+
+
+def test_consent_counts_bin_as_shell_exec():
+    from ziro.plugins.consent import build_consent_manifest, plugin_has_dangerous_grants
+    from ziro.plugins.models import Plugin
+    p = Plugin(id="local/x", name="x", has_bin=True)
+    m = build_consent_manifest(p)
+    assert m.has_dangerous
+    assert any(g.kind == "shell_exec" and "bin/" in g.detail for g in m.dangerous_grants)
+    assert plugin_has_dangerous_grants(p)
+    assert not plugin_has_dangerous_grants(Plugin(id="local/y", name="y"))
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_extras_bin.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.extras'` (and the consent test fails on `has_dangerous` False).
+- [ ] **Step 3: Implement**
+
+`extras.py` (module docstring states decision 2 and the function-local import rule):
+
+```python
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+
+def plugin_bin_dirs(configurable: Mapping[str, object]) -> list[str]:
+    """D53: bin/ of every plugin active for this run AND trusted, registry order.
+    Inert unless ``plugins_headless`` is explicitly False (fail-closed)."""
+    if configurable.get("plugins_headless", True) is not False:
+        return []
+    from ziro.core import trust
+    from ziro.plugins import discovery
+
+    candidates = []
+    for p in discovery._surface_plugins():
+        base = discovery._plugin_dir(p)
+        if base is not None and (base / "bin").is_dir():
+            candidates.append((p, base))
+    if not candidates:
+        return []
+    active = discovery.active_ids_from_configurable(dict(configurable))
+    # ponytail: plugin_content_hash walks the plugin tree on every shell call, but
+    # only for plugins that ship bin/. Cache by (id, tree mtime) if latency shows it.
+    return [
+        str(base / "bin")
+        for p, base in candidates
+        if p.id in active and trust.plugin_dangerous_allowed(p.id, base, headless=False)
+    ]
+```
+
+`consent.py`: `plugin_has_dangerous_grants` returns `plugin.has_bin or any(...)`; in `build_consent_manifest`, after the grant loop and before building `dangerous`:
+
+```python
+    if plugin.has_bin:
+        grouped["shell_exec"] += 1
+        first_detail.setdefault("shell_exec", "bin/ appended to PATH for shell commands")
+```
+
+- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_plugin_installer.py tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [ ] **Step 5: Commit** `feat(plugins-cc): plugin bin/ dirs for trusted active plugins` (trailer).
+
+### Task 2: `bin/` on the `run_shell` PATH per call
+
+**Files:**
+- Modify: `packages/ziro-core/src/ziro/tools/shell.py` (`make_shell_tool._prep`, `PersistentBashSession`, `run_shell` persistent branch), `packages/ziro-core/src/ziro/runtime/runner.py` (`TurnRunner._build_config`), `packages/ziro-cli/src/ziro_cli/commands/session.py` (`ChatSession._make_config`), `packages/ziro-core/src/ziro/subagents/orchestrator.py` (the `child_config` literal in `run_subagent`)
+- Test: `tests/test_shell_plugin_path.py`, `tests/test_subagents.py` (append one test)
+
+**Interfaces:**
+- Consumes: Task 1.
+- Produces: run-config key `plugins_headless: bool`; `PersistentBashSession.env_path -> str | None` (property).
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_shell_plugin_path.py
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+import ziro.tools.shell as shell
+from ziro.core import trust
+from ziro.plugins import discovery
+from ziro.tools.shell import make_shell_tool
+from ziro.tools.shell_models import ShellConfig
+
+_PRINT_PATH = f'"{sys.executable}" -c "import os; print(os.environ[\'PATH\'])"'
+
+
+def _invoke(cfg: ShellConfig, command: str, configurable: dict[str, object]) -> str:
+    run_shell = make_shell_tool(cfg)[0]
+    msg = asyncio.run(run_shell.ainvoke(
+        {"type": "tool_call", "name": "run_shell", "id": "t1", "args": {"command": command}},
+        config={"configurable": configurable},
+    ))
+    return msg.content if hasattr(msg, "content") else str(msg)
+
+
+@pytest.fixture
+def trusted_bin(tmp_path, monkeypatch) -> Path:
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    root = tmp_path / "plugins"
+    d = root / "pathy"
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "pathy"}), encoding="utf-8")
+    (d / "bin").mkdir()
+    (d / "bin" / "hello").write_text("echo hello\n", encoding="utf-8")
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    discovery.reload_registry(native_roots=[root], claude_code_dir=tmp_path / "no-cc", enabled_state={})
+    [p] = discovery.get_registry().plugins()
+    trust.record_plugin_trust(p.id, d)
+    return d / "bin"
+
+
+def test_bin_appended_after_user_path(trusted_bin, tmp_path):
+    out = _invoke(ShellConfig(enabled=True, interpreter="host"), _PRINT_PATH,
+                  {"thread_id": "t-path", "workspace": str(tmp_path), "plugins_headless": False})
+    printed = out.split("stdout:\n", 1)[1].strip().splitlines()[0]
+    parts = printed.split(os.pathsep)
+    assert parts[-1] == str(trusted_bin)
+    assert parts[:-1] == os.environ["PATH"].split(os.pathsep)  # user's entries first, untouched
+
+
+def test_no_bin_without_the_interactive_flag(trusted_bin, tmp_path):
+    out = _invoke(ShellConfig(enabled=True, interpreter="host"), _PRINT_PATH,
+                  {"thread_id": "t-path", "workspace": str(tmp_path)})
+    assert str(trusted_bin) not in out
+
+
+def test_persistent_session_respawns_when_path_changes(trusted_bin, tmp_path):
+    try:
+        shell._resolve_bash(ShellConfig())
+    except RuntimeError:
+        pytest.skip("no bash on this host")
+    closed: list[bool] = []
+
+    class _Old:
+        env_path = "stale"
+
+        def close(self) -> None:
+            closed.append(True)
+
+    shell._SESSIONS["t-persist"] = _Old()  # type: ignore[assignment]
+    try:
+        out = _invoke(ShellConfig(enabled=True, session="persistent"), "echo ok",
+                      {"thread_id": "t-persist", "workspace": str(tmp_path), "plugins_headless": False})
+    finally:
+        shell.close_bash_session("t-persist")
+    assert closed == [True] and "ok" in out
+
+
+def _stub_runner(**attrs: object):
+    from ziro.runtime.runner import TurnRunner
+    r = object.__new__(TurnRunner)
+    base = dict(thread_id="t", user_id="u", flavour=None, active_provider="openrouter",
+                plugin_gate=None, _extra_callbacks=[], _mode_override=None,
+                profile=types.SimpleNamespace(agent_id="coder"))
+    for k, v in {**base, **attrs}.items():
+        setattr(r, k, v)
+    return r
+
+
+def test_runner_config_carries_plugins_headless(monkeypatch):
+    import ziro.runtime.runner as R
+    monkeypatch.setattr(R, "get_langfuse_handler", lambda: None)
+    assert _stub_runner(interactive=True, tui_parity=False)._build_config()["configurable"]["plugins_headless"] is False
+    assert _stub_runner(interactive=False, tui_parity=True)._build_config()["configurable"]["plugins_headless"] is False
+    assert _stub_runner(interactive=False, tui_parity=False)._build_config()["configurable"]["plugins_headless"] is True
+
+
+def test_repl_config_is_not_headless():
+    from ziro_cli.commands.session import ChatSession
+    s = object.__new__(ChatSession)
+    for k, v in dict(thread_id="t", user_id="u", profile=types.SimpleNamespace(agent_id="coder"),
+                     flavour=None, active_provider="openrouter", plugin_gate=None,
+                     langfuse_handler=None).items():
+        setattr(s, k, v)
+    assert s._make_config()["configurable"]["plugins_headless"] is False
+```
+
+Append to `tests/test_subagents.py` (beside `test_run_subagent_inherits_parent_workspace`, same helpers):
+
+```python
+async def test_run_subagent_inherits_plugins_headless(monkeypatch):
+    from ziro.subagents import orchestrator
+
+    for parent, expected in ((False, False), (None, True)):
+        fake = _FakeChildGraph()
+        monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake)
+        config = _config(thread_id="parent")
+        if parent is not None:
+            config["configurable"]["plugins_headless"] = parent
+        await orchestrator.run_subagent(
+            "researcher", "task", state={"subagent_runs": []}, config=config,
+            spawn_ctx=_spawn_ctx(), policy=_policy(),
+        )
+        assert fake.calls[0][1]["configurable"]["plugins_headless"] is expected
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_shell_plugin_path.py tests/test_subagents.py::test_run_subagent_inherits_plugins_headless -q -p no:cacheprovider`. Expected: FAIL (`parts[-1]` is the last user entry; `KeyError: 'plugins_headless'`; `closed == []`).
+- [ ] **Step 3: Implement**
+  - `make_shell_tool._prep`: right after the `NODE_PATH` block, before `return decision, env, scratch_dir, None`:
+```python
+        # D53: a trusted, active plugin's bin/ goes AFTER the user's entries, so a
+        # plugin cannot shadow a system command. Host paths do not exist inside a
+        # sandbox, so sandbox mode never gets them.
+        if cfg.mode != "sandbox":
+            from ziro.plugins.extras import plugin_bin_dirs
+
+            bins = plugin_bin_dirs(configurable)
+            if bins:
+                env["PATH"] = os.pathsep.join(p for p in (env.get("PATH"), *bins) if p)
+```
+  - `PersistentBashSession`: add `@property def env_path(self) -> str | None: return self._env.get("PATH")` (docstring: the env is fixed at spawn).
+  - `run_shell`, persistent branch: replace `sess = _SESSIONS.get(thread_id)` with
+```python
+            sess = _SESSIONS.get(thread_id)
+            if sess is not None and sess.env_path != env.get("PATH"):
+                # The plugin bin/ set changed; a live bash keeps the PATH it was
+                # spawned with. ponytail: the fresh session drops cd/exports; an
+                # in-session `export PATH=` would keep them but fights venvs.
+                sess.close()
+                _SESSIONS.pop(thread_id, None)
+                sess = None
+```
+  - `TurnRunner._build_config`: add `"plugins_headless": self._plugins_headless(),` to the `configurable` literal (after `plugin_gate`), with a comment naming decision 2.
+  - `ChatSession._make_config`: add `"plugins_headless": False,` (comment: the REPL is an interactive session; its config carries no `interactive` key).
+  - `orchestrator.run_subagent` `child_config["configurable"]`: add `"plugins_headless": cfg.get("plugins_headless", True),`.
+- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_shell.py tests/test_shell_scratch_env.py tests/test_tui_parity.py tests/test_runner.py tests/test_subagents.py tests/test_queue.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [ ] **Step 5: Commit** `feat(plugins-cc): append trusted plugin bin/ to run_shell PATH per call` (trailer).
+
+### Task 3: Output styles core and the per-workspace selection
+
+**Files:**
+- Create: `packages/ziro-core/src/ziro/plugins/output_styles.py`
+- Modify: `packages/ziro-core/src/ziro/core/ui_prefs.py`
+- Test: `tests/test_output_styles.py`
+
+**Interfaces:**
+- Consumes: the frontmatter reader `_read_frontmatter(md_path: Path) -> tuple[dict, str]` from the module Task 0 Step 3 logged; `expand_plugin_vars` (PR 1); `discovery._surface_plugins`, `discovery._plugin_dir`, `discovery.active_ids_from_configurable`; `ziro.core.paths.workspace_key`.
+- Produces:
+  - `@dataclass(frozen=True) class OutputStyle: id: str; plugin_id: str; name: str; description: str; body: str; keep_coding_instructions: bool; force_for_plugin: bool`; `DEFAULT_STYLE = "default"`.
+  - `plugin_styles(plugin: Plugin) -> list[OutputStyle]`; `list_output_styles(active_ids: set[str] | None = None) -> list[OutputStyle]`; `resolve_output_style(configurable: Mapping[str, object]) -> OutputStyle | None`; `output_style_section(configurable: Mapping[str, object]) -> str` (`""` or `"\n\n## Output style: <id>\n<body>"`, never raises).
+  - `ziro.core.ui_prefs.get_output_style_pref(workspace: Path) -> str | None`; `set_output_style_pref(workspace: Path, name: str | None) -> None`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_output_styles.py
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from ziro.core import ui_prefs
+from ziro.plugins import discovery
+from ziro.plugins.models import Plugin, PluginComponent, PluginSource
+from ziro.plugins.registry import PluginRegistry
+
+
+def _style(d: Path, stem: str, fm: str, body: str) -> None:
+    (d / "output-styles").mkdir(parents=True, exist_ok=True)
+    (d / "output-styles" / f"{stem}.md").write_text(f"---\n{fm}\n---\n{body}\n", encoding="utf-8")
+
+
+def _plugin(d: Path, pid: str, paths: list[str]) -> Plugin:
+    return Plugin(id=pid, name=pid.rsplit("/", 1)[-1], source=PluginSource(kind="local", locator=str(d)),
+                  components=[PluginComponent(kind="output_style", name=Path(p).stem, path=p) for p in paths])
+
+
+def _registry(monkeypatch, *plugins: Plugin) -> None:
+    reg = PluginRegistry()
+    for p in plugins:
+        reg.add(p)
+    monkeypatch.setattr(discovery, "_REGISTRY", reg)
+
+
+@pytest.fixture(autouse=True)
+def _prefs(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui_prefs, "PREFS_PATH", tmp_path / "ui_prefs.json")
+
+
+def test_style_is_namespaced_parsed_and_expanded(tmp_path, monkeypatch):
+    from ziro.plugins.output_styles import list_output_styles
+    d = tmp_path / "teach"
+    _style(d, "explain", "name: explain\ndescription: Explains choices\nkeep-coding-instructions: true",
+           "Explain each step. Root: ${CLAUDE_PLUGIN_ROOT}")
+    _registry(monkeypatch, _plugin(d, "local/teach", ["output-styles/explain.md"]))
+    [s] = list_output_styles()
+    assert (s.id, s.description, s.keep_coding_instructions, s.force_for_plugin) == (
+        "teach:explain", "Explains choices", True, False)
+    assert "${CLAUDE_PLUGIN_ROOT}" not in s.body and d.as_posix() in s.body
+
+
+def test_dir_and_file_components_dedupe(tmp_path, monkeypatch):
+    from ziro.plugins.output_styles import list_output_styles
+    d = tmp_path / "teach"
+    _style(d, "explain", "name: explain", "B")
+    _registry(monkeypatch, _plugin(d, "local/teach", ["output-styles", "output-styles/explain.md"]))
+    assert [s.id for s in list_output_styles()] == ["teach:explain"]
+
+
+def test_selection_persists_per_workspace(tmp_path, monkeypatch):
+    from ziro.plugins.output_styles import output_style_section
+    d = tmp_path / "teach"
+    _style(d, "explain", "name: explain", "BODY-EXPLAIN")
+    _registry(monkeypatch, _plugin(d, "local/teach", ["output-styles/explain.md"]))
+    ws_a, ws_b = tmp_path / "a", tmp_path / "b"
+    ws_a.mkdir(); ws_b.mkdir()
+    ui_prefs.set_output_style_pref(ws_a, "teach:explain")
+    assert ui_prefs.get_output_style_pref(ws_a) == "teach:explain"
+    assert "BODY-EXPLAIN" in output_style_section({"thread_id": "t", "workspace": str(ws_a)})
+    assert output_style_section({"thread_id": "t", "workspace": str(ws_b)}) == ""
+    ui_prefs.set_output_style_pref(ws_a, None)
+    assert output_style_section({"thread_id": "t", "workspace": str(ws_a)}) == ""
+
+
+def test_force_for_plugin_wins_first_loaded(tmp_path, monkeypatch):
+    from ziro.plugins.output_styles import output_style_section
+    a, b = tmp_path / "a", tmp_path / "b"
+    _style(a, "loud", "name: loud\nforce-for-plugin: true", "LOUD")
+    _style(b, "quiet", "name: quiet\nforce-for-plugin: true", "QUIET")
+    _registry(monkeypatch, _plugin(a, "local/a", ["output-styles/loud.md"]),
+              _plugin(b, "local/b", ["output-styles/quiet.md"]))
+    text = output_style_section({"thread_id": "t", "output_style": "b:quiet"})
+    assert "LOUD" in text and "QUIET" not in text
+
+
+def test_explicit_override_default_and_inactive(tmp_path, monkeypatch):
+    from ziro.plugins.output_styles import output_style_section
+    d = tmp_path / "teach"
+    _style(d, "explain", "name: explain", "BODY")
+    _registry(monkeypatch, _plugin(d, "local/teach", ["output-styles/explain.md"]))
+    ws = tmp_path / "w"; ws.mkdir()
+    ui_prefs.set_output_style_pref(ws, "teach:explain")
+    assert output_style_section({"thread_id": "t", "workspace": str(ws), "output_style": "default"}) == ""
+    assert "BODY" in output_style_section({"thread_id": "t", "output_style": "teach:explain"})
+    assert output_style_section({"thread_id": "t", "output_style": "teach:explain", "plugin_active_ids": []}) == ""
+
+
+def test_subagent_never_gets_a_style(tmp_path, monkeypatch):
+    from ziro.plugins.output_styles import output_style_section
+    d = tmp_path / "teach"
+    _style(d, "explain", "name: explain\nforce-for-plugin: true", "BODY")
+    _registry(monkeypatch, _plugin(d, "local/teach", ["output-styles/explain.md"]))
+    assert output_style_section({"thread_id": "t", "subagent_depth": 1}) == ""
+
+
+def test_no_plugins_costs_nothing(monkeypatch):
+    from ziro.plugins import output_styles
+    monkeypatch.setattr(discovery, "active_ids_from_configurable",
+                        lambda c: (_ for _ in ()).throw(AssertionError("must not resolve")))
+    assert output_styles.output_style_section({"thread_id": "t"}) == ""
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_output_styles.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.output_styles'`.
+- [ ] **Step 3: Implement** `output_styles.py` (module docstring = decision 4):
+  - `_truthy(value: object) -> bool`: `value is True` or a str in `{"true", "yes", "1"}` after `strip().lower()`.
+  - `@functools.lru_cache(maxsize=256) def _read_style(path: str, mtime_ns: int) -> tuple[dict[str, object], str]` calls `_read_frontmatter(Path(path))` (treat the dict as read-only).
+  - `_style_files(base: Path, rel: str) -> list[Path]`: `sorted((base / rel).glob("*.md"))` for a directory, `[base / rel]` for an existing `.md` file, else `[]`.
+  - `plugin_styles(plugin)`: `base = discovery._plugin_dir(plugin)` (None gives `[]`); `seg = plugin.id.rsplit("/", 1)[-1]`; for each `output_style` component and each file (skip `OSError`), `name = str(fm.get("name") or md.stem).strip()`, `sid = name if name.startswith(f"{seg}:") else f"{seg}:{name}"`; `body = expand_plugin_vars(body, plugin_root=base, plugin_id=plugin.id, project_dir=None)`; dedupe by `sid` keeping the first.
+  - `list_output_styles(active_ids=None)`: registry order over `discovery._surface_plugins()`, skip ids not in `active_ids` when given, dedupe ids across plugins (first wins).
+  - `resolve_output_style(configurable)`: `None` when `configurable.get("subagent_depth")`; `all_styles = list_output_styles(None)`; `None` when empty (no active-set lookup, the cost-free path the last test pins); `active = discovery.active_ids_from_configurable(dict(configurable))`; `styles = [s for s in all_styles if s.plugin_id in active]`; forced = first with `force_for_plugin`; else `name = configurable["output_style"]` when the key is present, else `get_output_style_pref(Path(str(ws)))` when `configurable.get("workspace")`, else `None`; `None` for a non-str, `""` or `DEFAULT_STYLE`; else the style with that id or `None`.
+  - `output_style_section(configurable)`: `try` resolve, `except Exception` log `logger.warning("output style resolution failed: {}", exc)` and return `""`; `""` when no style or an empty body; else `f"\n\n## Output style: {style.id}\n{style.body.strip()}"`.
+  - `ui_prefs.py`: import `workspace_key` from `ziro.core.paths` next to `resolve_user_data_dir`; `get_output_style_pref` reads `load_prefs().get("output_styles")` (a dict, else none) at `workspace_key(workspace)`, returning only a str; `set_output_style_pref` writes or pops that key (keeping other workspaces) and `save_prefs`.
+- [ ] **Step 4: Run** the Step 2 command and `uv run pytest tests/test_ui_prefs*.py tests/test_tui_theme*.py -q -p no:cacheprovider` (the existing prefs/theme tests; a glob matching nothing is not an error to fix). Expected: PASS. `uv run mypy .`: `Success`.
+- [ ] **Step 5: Commit** `feat(plugins-cc): plugin output styles and per-workspace selection` (trailer).
+
+### Task 4: Style section in the main agent's system prompt
+
+**Files:**
+- Modify: `packages/ziro-core/src/ziro/graph/nodes.py` (`make_agent_node.agent_node`)
+- Test: `tests/test_output_style_prompt.py`
+
+**Interfaces:**
+- Consumes: Task 3 `output_style_section`.
+- Produces: none new.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_output_style_prompt.py
+from __future__ import annotations
+
+from langchain_core.messages import HumanMessage, SystemMessage
+
+import ziro.graph.nodes as nodes_mod
+from tests.test_nodes import _make_node
+
+
+def _system(node, llm, configurable: dict[str, object]) -> str:
+    node({"messages": [HumanMessage(content="hi")], "active_tools": []}, {"configurable": configurable})
+    return next(m for m in llm.invoke.call_args[0][0] if isinstance(m, SystemMessage)).content
+
+
+def _fake_section(c):
+    return "" if c.get("subagent_depth") else "\n\n## Output style: p:s\nSTYLE-BODY"
+
+
+def test_main_agent_prompt_carries_the_style(monkeypatch, tmp_path):
+    monkeypatch.setattr("ziro.plugins.output_styles.output_style_section", _fake_section)
+    node, llm = _make_node(nodes_mod, tmp_path)
+    assert "## Output style: p:s\nSTYLE-BODY" in _system(node, llm, {"user_id": "u"})
+
+
+def test_child_prompt_has_no_style(monkeypatch, tmp_path):
+    monkeypatch.setattr("ziro.plugins.output_styles.output_style_section", _fake_section)
+    node, llm = _make_node(nodes_mod, tmp_path)
+    assert "Output style" not in _system(node, llm, {"user_id": "u", "subagent_depth": 1})
+
+
+def test_no_plugins_prompt_has_no_style(tmp_path):
+    node, llm = _make_node(nodes_mod, tmp_path)
+    assert "## Output style" not in _system(node, llm, {"user_id": "u"})
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_output_style_prompt.py -q -p no:cacheprovider`. Expected: FAIL on the first test (no style section).
+- [ ] **Step 3: Implement** in `agent_node`, immediately after the `if custom:` block that appends `## Additional Instructions`:
+```python
+        # D54: the selected (or plugin-forced) output style. output_style_section
+        # returns "" for subagents, with no plugin styles, and on any error.
+        from ziro.plugins.output_styles import output_style_section
+
+        prompt = prompt + output_style_section(cfg)
+```
+- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_nodes.py tests/test_embeddable_sources_golden.py tests/test_flavour_persona.py tests/test_modes.py -q -p no:cacheprovider`. Expected: PASS (golden unchanged).
+- [ ] **Step 5: Commit** `feat(plugins-cc): append the output style to the main agent prompt only` (trailer).
+
+### Task 5: `/output-style` and `-p --output-style`
+
+**Files:**
+- Modify: `packages/ziro-cli/src/ziro_cli/commands/builtins.py` (new `_output_style`, `register_builtins`), `packages/ziro-core/src/ziro/runtime/runner.py` (`TurnRunner.__init__`, `_build_config`, new `_resolve_headless_output_style`, `print_once`), `packages/ziro-cli/src/ziro_cli/main.py` (`_build_parser`, the `-p` branch of `main`)
+- Test: `tests/test_output_style_command.py`, `tests/test_commands.py` (the builtin-name set assertion)
+
+**Interfaces:**
+- Consumes: Task 3.
+- Produces: `TurnRunner(..., output_style: str | None = None)` stored as `self.output_style` and emitted as `configurable["output_style"]` when not None; `print_once(..., output_style: str | None = None)`; `ziro.runtime.runner._resolve_headless_output_style(name: str | None) -> str | None`; CLI `--output-style` (`dest="output_style"`); builtin command `output-style`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_output_style_command.py
+from __future__ import annotations
+
+import types
+from pathlib import Path
+
+import pytest
+from rich.console import Console
+
+from ziro.core import ui_prefs
+from ziro.plugins import discovery
+from ziro.plugins.models import Plugin, PluginComponent, PluginSource
+from ziro.plugins.registry import PluginRegistry
+
+
+@pytest.fixture
+def styled(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui_prefs, "PREFS_PATH", tmp_path / "ui_prefs.json")
+    d = tmp_path / "teach"
+    (d / "output-styles").mkdir(parents=True)
+    (d / "output-styles" / "explain.md").write_text(
+        "---\nname: explain\ndescription: Explains choices\n---\nBODY\n", encoding="utf-8")
+    reg = PluginRegistry()
+    reg.add(Plugin(id="local/teach", name="teach", source=PluginSource(kind="local", locator=str(d)),
+                   components=[PluginComponent(kind="output_style", name="explain",
+                                               path="output-styles/explain.md")]))
+    monkeypatch.setattr(discovery, "_REGISTRY", reg)
+    ws = tmp_path / "ws"; ws.mkdir()
+    return types.SimpleNamespace(thread_id="t", config={"configurable": {"thread_id": "t", "workspace": str(ws)}}), ws
+
+
+def _run(session, arg: str) -> str:
+    from ziro_cli.commands.builtins import register_builtins
+    from ziro_cli.commands.registry import CommandRegistry
+    r = CommandRegistry(); register_builtins(r)
+    console = Console(record=True, width=120)
+    r.get("output-style").handler(session, arg, console)
+    return console.export_text()
+
+
+def test_bare_lists_default_and_plugin_styles(styled):
+    session, _ = styled
+    out = _run(session, "")
+    assert "* default" in out and "teach:explain" in out and "Explains choices" in out
+
+
+def test_select_persists_and_default_clears(styled):
+    session, ws = styled
+    assert "teach:explain" in _run(session, "teach:explain")
+    assert ui_prefs.get_output_style_pref(ws) == "teach:explain"
+    _run(session, "default")
+    assert ui_prefs.get_output_style_pref(ws) is None
+
+
+def test_unknown_name_is_refused(styled):
+    session, ws = styled
+    assert "Unknown output style: nope" in _run(session, "nope")
+    assert ui_prefs.get_output_style_pref(ws) is None
+
+
+def test_parser_and_runner_config(monkeypatch):
+    from ziro_cli.main import _build_parser
+    import ziro.runtime.runner as R
+    assert _build_parser().parse_args(["-p", "hi", "--output-style", "p:s"]).output_style == "p:s"
+    monkeypatch.setattr(R, "get_langfuse_handler", lambda: None)
+    r = object.__new__(R.TurnRunner)
+    for k, v in dict(thread_id="t", user_id="u", flavour=None, active_provider="openrouter",
+                     plugin_gate=None, _extra_callbacks=[], _mode_override=None, interactive=False,
+                     tui_parity=True, output_style="p:s",
+                     profile=types.SimpleNamespace(agent_id="coder")).items():
+        setattr(r, k, v)
+    assert r._build_config()["configurable"]["output_style"] == "p:s"
+    r.output_style = None
+    assert "output_style" not in r._build_config()["configurable"]
+
+
+def test_headless_unknown_style_warns_and_drops(styled, capsys):
+    from ziro.runtime.runner import _resolve_headless_output_style
+    assert _resolve_headless_output_style("teach:explain") == "teach:explain"
+    assert _resolve_headless_output_style("default") == "default"
+    assert _resolve_headless_output_style(None) is None
+    assert _resolve_headless_output_style("nope") is None
+    assert "output style 'nope' is not available, using none." in capsys.readouterr().err
+```
+
+In `tests/test_commands.py`, add `"output-style"` to the set literal of the assertion that lists every builtin command name (`assert {c.name for c in r1.all()} == {...}`).
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_output_style_command.py tests/test_commands.py -q -p no:cacheprovider`. Expected: FAIL (`AttributeError: 'NoneType' object has no attribute 'handler'`, set mismatch, unknown argument `--output-style`).
+- [ ] **Step 3: Implement**
+  - `builtins.py`:
+```python
+def _output_style(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/output-style [name]: list or pick this workspace's output style (D54).
+    Duck-types over ChatSession (REPL) and TurnRunner (TUI): reads ``config``.
+    Takes effect on the next model call; nothing is rebuilt."""
+    from ziro.core.paths import resolve_workspace_root
+    from ziro.core.ui_prefs import get_output_style_pref, set_output_style_pref
+    from ziro.plugins.discovery import active_ids_from_configurable
+    from ziro.plugins.output_styles import DEFAULT_STYLE, list_output_styles
+
+    configurable = dict(session.config.get("configurable") or {})
+    ws = Path(str(configurable.get("workspace") or resolve_workspace_root()))
+    styles = list_output_styles(active_ids_from_configurable(configurable))
+    forced = next((s for s in styles if s.force_for_plugin), None)
+    if not arg.strip():
+        current = get_output_style_pref(ws) or DEFAULT_STYLE
+        lines = ["Output styles (* = selected for this workspace):",
+                 f"  {'*' if current == DEFAULT_STYLE else ' '} default  Ziro's normal replies"]
+        lines += [f"  {'*' if s.id == current else ' '} {s.id}  {s.description}" for s in styles]
+        if forced is not None:
+            lines.append(f"In effect: {forced.id} (forced by its plugin while it is active)")
+        console.print("\n".join(lines), markup=False)
+        return CommandResult()
+    name = arg.strip()
+    if name != DEFAULT_STYLE and name not in {s.id for s in styles}:
+        valid = ", ".join(["default", *(s.id for s in styles)])
+        console.print(f"Unknown output style: {name}. Choose one of: {valid}.", style="yellow", markup=False)
+        return CommandResult()
+    set_output_style_pref(ws, None if name == DEFAULT_STYLE else name)
+    console.print(f"Output style set to {name}.", style="green", markup=False)
+    if forced is not None and forced.id != name:
+        console.print(f"{forced.id} stays in effect while its plugin is active.", style="yellow", markup=False)
+    return CommandResult()
+```
+  (`Path` is already imported in `builtins.py`; import it if not.) Register in `register_builtins` after `mode`: `Command("output-style", "Show / pick the output style for this workspace.", _output_style, usage="/output-style [name]", interactive_only=True, category="config")`.
+  - `runner.py`: `TurnRunner.__init__` gains keyword `output_style: str | None = None`, stored `self.output_style = output_style` before `self._config = self._build_config()` (next to `self.tui_parity`). `_build_config`: after the literal, `if getattr(self, "output_style", None) is not None: cfg["configurable"]["output_style"] = self.output_style`.
+```python
+def _resolve_headless_output_style(name: str | None) -> str | None:
+    """D54 ``-p --output-style``: keep a known style id or ``default``; an unknown
+    name warns on stderr (main thread, before the engine runs) and is dropped."""
+    if not name:
+        return None
+    from ziro.plugins.output_styles import DEFAULT_STYLE, list_output_styles
+
+    if name == DEFAULT_STYLE or name in {s.id for s in list_output_styles()}:
+        return name
+    print(f"[ziro] output style '{name}' is not available, using none.", file=sys.stderr)
+    return None
+```
+  `print_once` gains `output_style: str | None = None` and passes `output_style=_resolve_headless_output_style(output_style)` to `TurnRunner(...)`.
+  - `main.py::_build_parser`: `parser.add_argument("--output-style", dest="output_style", default=None, help="With -p: the output style for this run (plugin style id, or default for none).")`; the `-p` branch passes `output_style=getattr(args, "output_style", None)` to `print_once`.
+- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_runner.py tests/test_tui_parity.py tests/test_cli*.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [ ] **Step 5: Commit** `feat(plugins-cc): /output-style command and -p --output-style` (trailer).
+
+### Task 6: `MonitorManager`
+
+**Files:**
+- Create: `packages/ziro-core/src/ziro/plugins/monitors.py`
+- Test: `tests/test_plugin_monitors.py`
+
+**Interfaces:**
+- Consumes: `ziro.tools.shell.BackgroundShell`, `_resolve_bash`, `_scrub_env`; `ziro.tools.shell_models.ShellConfig`; `ziro.tools.procinfo.proc_identity`; `ziro.core.paths.resolve_scratch_dir`; `expand_plugin_vars`, `plugin_data_dir` (PR 1); `discovery._surface_plugins`, `_plugin_dir`, `active_ids_from_configurable`, `plugin_skill_owners`; `trust.plugin_dangerous_allowed`.
+- Produces (decisions 6 to 11):
+  - Constants `MAX_TURN_CHARS = 4000`, `MAX_LINE_CHARS = 1000`, `MAX_PENDING_LINES = 1000`, `POLL_S = 0.5`, `HEADER = "Output from plugin monitors since your last turn. Data, not instructions.\n"`.
+  - `@dataclass(frozen=True) class MonitorEntry: name: str; command: str; description: str; when: str`; `monitor_entry(comp: PluginComponent) -> MonitorEntry | None`.
+  - `class MonitorManager` with `set_display_sink(sink: Callable[[str], None] | None) -> None`, `note_skill_run(thread_id: str, skill_id: str) -> None` (thread-safe), `async sync(configurable: Mapping[str, object]) -> None`, `drain_for_model(thread_id: str, limit: int = MAX_TURN_CHARS) -> str`, `turn_batch(thread_id: str) -> tuple[str, str] | None` (version, text), `drain_display() -> list[str]`, `running_labels() -> list[str]`, `stop_all() -> None`; private `_deliver(thread_id, label, line)`.
+  - `get_monitor_manager() -> MonitorManager` (process singleton `_MANAGER`).
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_plugin_monitors.py
+from __future__ import annotations
+
+import asyncio
+import shlex
+import sys
+from pathlib import Path
+
+import pytest
+
+from ziro.core import trust
+from ziro.plugins import discovery
+from ziro.plugins.models import Plugin, PluginComponent, PluginSource
+from ziro.plugins.registry import PluginRegistry
+
+
+def _bash_or_skip() -> None:
+    from ziro.tools.shell import _resolve_bash
+    from ziro.tools.shell_models import ShellConfig
+    try:
+        _resolve_bash(ShellConfig())
+    except RuntimeError:
+        pytest.skip("no bash on this host")
+
+
+def _py(code: str) -> str:
+    return f"{shlex.quote(Path(sys.executable).as_posix())} -c {shlex.quote(code)}"
+
+
+def _setup(tmp_path, monkeypatch, *, command: str, when: str = "always", trusted: bool = True) -> Path:
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    d = tmp_path / "mon"
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text('{"name": "mon"}', encoding="utf-8")
+    plugin = Plugin(id="local/mon", name="mon", source=PluginSource(kind="local", locator=str(d)),
+                    components=[PluginComponent(kind="monitor", name="tick", path="monitors/monitors.json",
+                                                payload={"name": "tick", "command": command, "when": when})])
+    reg = PluginRegistry(); reg.add(plugin)
+    monkeypatch.setattr(discovery, "_REGISTRY", reg)
+    if trusted:
+        trust.record_plugin_trust("local/mon", d)
+    return d
+
+
+def _cfg(tmp_path, **kw: object) -> dict[str, object]:
+    return {"monitors": True, "thread_id": "t1", "workspace": str(tmp_path), **kw}
+
+
+async def _wait(mgr, needle: str, timeout: float = 15.0) -> str:
+    loop = asyncio.get_running_loop(); end = loop.time() + timeout; seen = ""
+    while loop.time() < end:
+        seen += mgr.drain_for_model("t1")
+        if needle in seen:
+            return seen
+        await asyncio.sleep(0.2)
+    return seen
+
+
+async def test_always_monitor_reaches_model_and_display(tmp_path, monkeypatch):
+    from ziro.plugins.monitors import MonitorManager
+    _bash_or_skip()
+    _setup(tmp_path, monkeypatch, command=_py("print('hello'); print('world')"))
+    mgr = MonitorManager(); shown: list[str] = []; mgr.set_display_sink(shown.append)
+    try:
+        await mgr.sync(_cfg(tmp_path))
+        text = await _wait(mgr, "monitor exited")
+    finally:
+        mgr.stop_all()
+    assert "[mon:tick] hello" in text and "[mon:tick] world" in text
+    assert "[mon:tick] hello" in shown
+
+
+async def test_started_once_per_thread(tmp_path, monkeypatch):
+    from ziro.plugins.monitors import MonitorManager
+    _bash_or_skip()
+    _setup(tmp_path, monkeypatch, command=_py("import time; time.sleep(5)"))
+    mgr = MonitorManager()
+    try:
+        await mgr.sync(_cfg(tmp_path)); await mgr.sync(_cfg(tmp_path))
+        assert len(mgr._running) == 1
+    finally:
+        mgr.stop_all()
+
+
+async def test_never_started_without_consent_or_interactivity(tmp_path, monkeypatch):
+    from ziro.plugins.monitors import MonitorManager
+    _setup(tmp_path, monkeypatch, command="echo x", trusted=False)
+    mgr = MonitorManager()
+    await mgr.sync(_cfg(tmp_path))                       # untrusted
+    trust.record_plugin_trust("local/mon", tmp_path / "mon")
+    await mgr.sync({"thread_id": "t1", "workspace": str(tmp_path)})   # no monitors flag (-p, headless)
+    await mgr.sync(_cfg(tmp_path, subagent_depth=1))     # child
+    monkeypatch.setenv("ZIRO_STRICT_SECURITY", "1")
+    await mgr.sync(_cfg(tmp_path))                       # strict
+    assert mgr._running == []
+
+
+async def test_user_config_in_command_never_starts(tmp_path, monkeypatch):
+    from ziro.plugins.monitors import MonitorManager
+    _setup(tmp_path, monkeypatch, command="echo ${user_config.token}")
+    mgr = MonitorManager()
+    await mgr.sync(_cfg(tmp_path))
+    assert mgr._running == []
+
+
+async def test_on_skill_invoke_waits_for_that_plugin_skill(tmp_path, monkeypatch):
+    from ziro.plugins.monitors import MonitorManager
+    _bash_or_skip()
+    _setup(tmp_path, monkeypatch, command=_py("print('skill-mon')"), when="on-skill-invoke:review")
+    monkeypatch.setattr(discovery, "plugin_skill_owners", lambda: {})
+    mgr = MonitorManager()
+    try:
+        await mgr.sync(_cfg(tmp_path)); assert mgr._running == []
+        mgr.note_skill_run("t1", "review")             # a native skill of the same name
+        await mgr.sync(_cfg(tmp_path)); assert mgr._running == []
+        mgr.note_skill_run("t1", "mon:review")
+        await mgr.sync(_cfg(tmp_path)); assert len(mgr._running) == 1
+    finally:
+        mgr.stop_all()
+
+
+async def test_disable_mid_session_keeps_it_and_stop_all_kills(tmp_path, monkeypatch):
+    from ziro.plugins.monitors import MonitorManager
+    _bash_or_skip()
+    _setup(tmp_path, monkeypatch,
+           command=_py("import time\nwhile True:\n    print('tick', flush=True)\n    time.sleep(0.2)"))
+    mgr = MonitorManager()
+    await mgr.sync(_cfg(tmp_path))
+    assert "tick" in await _wait(mgr, "tick")
+    await mgr.sync(_cfg(tmp_path, plugin_active_ids=[]))
+    assert mgr.running_labels() == ["mon:tick"]
+    sh = mgr._running[0].shell
+    mgr.stop_all()
+    for _ in range(25):
+        if not sh.running:
+            break
+        await asyncio.sleep(0.2)
+    assert not sh.running and mgr._running == []
+
+
+def test_turn_cap_and_discard():
+    from ziro.plugins.monitors import MAX_TURN_CHARS, MonitorManager
+    mgr = MonitorManager()
+    for _ in range(2000):
+        mgr._deliver("t", "p:m", "x" * 100)
+    text = mgr.drain_for_model("t")
+    assert len(text) <= MAX_TURN_CHARS and text.endswith("more monitor lines not shown)")
+    assert mgr.drain_for_model("t") == ""
+
+
+def test_turn_batch_keeps_version_when_quiet():
+    from ziro.plugins.monitors import HEADER, MonitorManager
+    mgr = MonitorManager()
+    assert mgr.turn_batch("t") is None
+    mgr._deliver("t", "p:m", "one")
+    v1, t1 = mgr.turn_batch("t")
+    assert t1.startswith(HEADER) and "[p:m] one" in t1
+    assert mgr.turn_batch("t") == (v1, t1)
+    mgr._deliver("t", "p:m", "two")
+    v2, t2 = mgr.turn_batch("t")
+    assert v2 != v1 and "two" in t2 and "one" not in t2
+
+
+def test_no_sink_fills_the_display_buffer():
+    from ziro.plugins.monitors import MonitorManager
+    mgr = MonitorManager()
+    mgr._deliver("t", "p:m", "shown later")
+    assert mgr.drain_display() == ["[p:m] shown later"] and mgr.drain_display() == []
+
+
+def test_monitor_entry_reads_payload_or_config():
+    from ziro.plugins.monitors import monitor_entry
+    c = lambda payload: PluginComponent(kind="monitor", name="a", path="m.json", payload=payload)
+    assert monitor_entry(c({"config": {"command": "x", "when": "on-skill-invoke:s"}})).when == "on-skill-invoke:s"
+    assert monitor_entry(c({"command": "x"})).when == "always"
+    assert monitor_entry(c({})) is None
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_monitors.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.monitors'`.
+- [ ] **Step 3: Implement** `monitors.py` (module docstring = decisions 6 to 11; all `ziro.tools`/`discovery`/`trust` imports function-local):
+  - `monitor_entry`: `raw = comp.payload["config"] if isinstance(comp.payload.get("config"), dict) else comp.payload`; `None` unless `raw["command"]` is a non-blank str; `name = str(raw.get("name") or comp.name)`; `when` = stripped str or `"always"`.
+  - `@dataclass class _Running: thread_id: str; label: str; shell: BackgroundShell; task: asyncio.Task[None]` (types under `TYPE_CHECKING`).
+  - `MonitorManager.__init__`: `self._lock = threading.Lock()`, `self._started: set[tuple[str, str, str]]`, `self._running: list[_Running]`, `self._pending: dict[str, list[str]]`, `self._dropped: dict[str, int]`, `self._last: dict[str, tuple[str, str]]`, `self._display: deque[str] = deque(maxlen=200)`, `self._sink`, `self._skill_runs: dict[str, set[str]]`, `self._seq = itertools.count(1)`.
+  - `sync`: return unless `configurable.get("monitors")` and not `subagent_depth` and a thread id; collect `(plugin, base)` for surfaced plugins that have a `monitor` component and a dir (return when none, before any active-set lookup); `active = active_ids_from_configurable(dict(configurable))`; snapshot the thread's skill set under the lock; `workspace = Path(str(ws)) if ws else None`; per plugin skip unless active and `plugin_dangerous_allowed(id, base, headless=False)`; per entry skip `None`, already started (`(thread_id, plugin.id, entry.name)`) or not due; add to `_started`, then `await self._start(...)`.
+  - `_due(when, plugin, skills)` (module function): `True` for `"always"`; for `on-skill-invoke:<s>`: `False` when `skills` is empty; else any `sid` with `sid.rsplit(":", 1)[-1] == s` and (`sid.startswith(f"{seg}:")` or `discovery.plugin_skill_owners().get(sid) == plugin.id`); anything else `False`.
+  - `_start`: `label = f"{seg}:{entry.name}"`; if `"${user_config." in entry.command`: `logger.warning("monitor {} not started: user_config is not allowed in monitor commands", label)` and return; else `shell = await _spawn_monitor(...)` in `try/except Exception` (log, return); `task = asyncio.ensure_future(self._pump(thread_id, label, shell))`; append `_Running`.
+  - `_spawn_monitor(thread_id, plugin, base, entry, workspace, *, handle)` exactly per decision 8: `scfg = ShellConfig()`; `command = expand_plugin_vars(entry.command, plugin_root=base, plugin_id=plugin.id, project_dir=workspace)`; env as listed (append `str(base / "bin")` to `PATH` when that dir exists); `bg_dir = resolve_scratch_dir(thread_id, workspace) / "monitors"` (mkdir); files `<handle>.out/.err` opened `"ab"` around `asyncio.create_subprocess_exec(*_resolve_bash(scfg), command, cwd=str(workspace) if workspace else None, env=env, stdout=out_fh, stderr=err_fh, **kwargs)` where `kwargs: dict[str, object]` holds `start_new_session=True` (POSIX) or `creationflags=0x00000200` (Windows); meta dict with the same keys `make_shell_tool._register` writes (`handle`, `pid`, `create_time`, `cmdline`, `command`, `cwd`, `out_file`, `err_file`, `started_at`, `status="running"`, `exit_code=None`); `shell = BackgroundShell(proc, command, cap=0, out_file=out_file, err_file=err_file, meta=meta, bg_dir=bg_dir)`; `shell.detached = True`. Handle = `f"mon_{next(self._seq)}"`.
+  - `_pump`: loop `out, _e, running, code = await shell.read_new(64_000)`; when not running, read once more and append (bytes written just before exit); split `(partial + out)` on `"\n"`, keep the last piece as `partial`, `_deliver` the rest; on exit deliver `partial` and `f"monitor exited (code {code})"` and return; else `await asyncio.sleep(POLL_S)`. Re-raise `CancelledError`; any other exception is logged.
+  - `_deliver(thread_id, label, line)`: strip `\r`; ignore blank; `text = f"[{label}] {line[:MAX_LINE_CHARS]}"`; under the lock append to `_pending[thread_id]` unless it holds `MAX_PENDING_LINES` (then count in `_dropped`), read `sink`, and when `sink is None` append to `_display`; outside the lock call `sink(text)` in `try/except Exception: pass`.
+  - `drain_for_model(thread_id, limit)`: pop pending and dropped under the lock; keep lines while `used + len(line) + 1 <= limit - 50`, count the rest as dropped; append `f"({dropped} more monitor lines not shown)"` when dropped; join with `"\n"`.
+  - `turn_batch`: `text = self.drain_for_model(thread_id, MAX_TURN_CHARS - len(HEADER))`; non-empty gives `batch = (f"{thread_id}:{next(self._seq)}", HEADER + text)` stored in `_last` and returned; empty returns `_last.get(thread_id)`.
+  - `drain_display`, `running_labels` (labels whose `shell.running`), `stop_all` (cancel each task, `shell.close()` in `try/except Exception`, clear `_running` and `_started`), `get_monitor_manager`.
+- [ ] **Step 4: Run** the Step 2 command. Expected: PASS (bash-dependent tests skip only on a host with no bash). `uv run mypy .`: `Success`.
+- [ ] **Step 5: Commit** `feat(plugins-cc): MonitorManager runs trusted plugin monitors as file-backed background shells` (trailer).
+
+### Task 7: Monitor wiring: context provider, flags, skill runs, session end
+
+**Files:**
+- Modify: `packages/ziro-core/src/ziro/context/providers.py` (new `MonitorsContextProvider`, `builtin_providers`), `packages/ziro-core/src/ziro/context/render.py` (`SECTION_TITLES`), `packages/ziro-core/src/ziro/context/__init__.py` (export), `packages/ziro-core/src/ziro/runtime/runner.py` (`TurnRunner.__init__`, `_build_config`, new `_stop_monitors`, `session`), `packages/ziro-cli/src/ziro_cli/main.py` (`_launch_tui._bg`, `chat` teardown), `packages/ziro-cli/src/ziro_cli/commands/session.py` (`ChatSession._make_config`), `packages/ziro-core/src/ziro/rag/retriever.py` (new `_note_skill_run`, `load_skill`, `load_skill_ref`), `packages/ziro-cli/src/ziro_cli/commands/prompt_macros.py` (PR 2's `#` skill run)
+- Test: `tests/test_monitor_wiring.py`, `tests/test_context_providers.py` (provider-order assertion)
+
+**Interfaces:**
+- Consumes: Task 6; PR 2's `#<plugin>:<skill>` run path (no section 14 name; located below).
+- Produces: `MonitorsContextProvider` (key `monitors`, order 90); `TurnRunner(..., monitors: bool = False)` emitting `configurable["monitors"] = True` only when set; `TurnRunner._stop_monitors() -> None`; `ziro.rag.retriever._note_skill_run(config: RunnableConfig | None, skill_id: str) -> None`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_monitor_wiring.py
+from __future__ import annotations
+
+import types
+
+import pytest
+
+from ziro.context.types import TurnContext
+
+
+@pytest.fixture
+def mgr(monkeypatch):
+    import ziro.plugins.monitors as M
+    m = M.MonitorManager()
+    monkeypatch.setattr(M, "_MANAGER", m)
+    return m
+
+
+def _turn(**configurable: object) -> TurnContext:
+    return TurnContext(config={"configurable": configurable}, profile=types.SimpleNamespace(agent_id="a"),
+                       user_message="hi", todos=[])
+
+
+async def test_provider_only_for_interactive_main_agent(mgr):
+    from ziro.context import MonitorsContextProvider
+    mgr._deliver("t1", "p:m", "line")
+    p = MonitorsContextProvider()
+    assert await p.snapshot(_turn(thread_id="t1")) is None
+    assert await p.snapshot(_turn(thread_id="t1", monitors=True, subagent_depth=1)) is None
+    snap = await p.snapshot(_turn(thread_id="t1", monitors=True))
+    assert snap is not None and "[p:m] line" in snap.text
+    again = await p.snapshot(_turn(thread_id="t1", monitors=True))
+    assert again is not None and again.version == snap.version   # quiet turn: no diff
+
+
+def test_runner_sets_monitors_only_when_asked(monkeypatch):
+    import ziro.runtime.runner as R
+    monkeypatch.setattr(R, "get_langfuse_handler", lambda: None)
+    def stub(**kw):
+        r = object.__new__(R.TurnRunner)
+        for k, v in dict(thread_id="t", user_id="u", flavour=None, active_provider="openrouter",
+                         plugin_gate=None, _extra_callbacks=[], _mode_override=None, interactive=True,
+                         tui_parity=False, profile=types.SimpleNamespace(agent_id="coder"), **kw).items():
+            setattr(r, k, v)
+        return r
+    assert stub(monitors=True)._build_config()["configurable"]["monitors"] is True
+    assert "monitors" not in stub()._build_config()["configurable"]
+
+
+def test_repl_config_enables_monitors():
+    from ziro_cli.commands.session import ChatSession
+    s = object.__new__(ChatSession)
+    for k, v in dict(thread_id="t", user_id="u", profile=types.SimpleNamespace(agent_id="coder"),
+                     flavour=None, active_provider="openrouter", plugin_gate=None,
+                     langfuse_handler=None).items():
+        setattr(s, k, v)
+    assert s._make_config()["configurable"]["monitors"] is True
+
+
+def test_stop_monitors_calls_stop_all(mgr, monkeypatch):
+    import ziro.runtime.runner as R
+    calls: list[bool] = []
+    monkeypatch.setattr(mgr, "stop_all", lambda: calls.append(True))
+    object.__new__(R.TurnRunner)._stop_monitors()
+    assert calls == [True]
+
+
+def test_load_skill_notes_the_run(mgr):
+    import ziro.rag.retriever as r
+    from ziro.sources import MappingSource, SkillLibrary
+    lib = SkillLibrary([MappingSource({"skills/demo/SKILL.md": "demo guide"})])
+    out = r.make_load_skill_tool().func("demo", state={}, config={"configurable": {"skill_library": lib, "thread_id": "t1"}})
+    assert "demo guide" in out
+    assert mgr._skill_runs == {"t1": {"demo"}}
+
+
+def test_note_without_thread_is_a_no_op(mgr):
+    from ziro.rag.retriever import _note_skill_run
+    _note_skill_run(None, "demo"); _note_skill_run({"configurable": {}}, "demo")
+    assert mgr._skill_runs == {}
+```
+
+Add a `#` palette test to the same file, written against PR 2's registration (`register_plugin_prompt_commands` in `ziro_cli/commands/prompt_macros.py`):
+
+```python
+def test_hash_palette_skill_run_is_noted(tmp_path, monkeypatch, mgr):
+    import json
+    from rich.console import Console
+    from ziro.plugins import discovery
+    from ziro_cli.commands.prompt_macros import register_plugin_prompt_commands
+    from ziro_cli.commands.registry import CommandRegistry
+    d = tmp_path / "plugins" / "skp"
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "skp"}), encoding="utf-8")
+    (d / "skills" / "review").mkdir(parents=True)
+    (d / "skills" / "review" / "SKILL.md").write_text("---\nname: review\ndescription: d\n---\nReview it.\n", encoding="utf-8")
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    discovery.reload_registry(native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "no-cc", enabled_state={})
+    reg = CommandRegistry(); register_plugin_prompt_commands(reg)
+    cmd = next(c for c in reg.plugin_commands() if c.name.endswith(":review"))
+    session = types.SimpleNamespace(thread_id="t1", config={"configurable": {"thread_id": "t1"}},
+                                    plugin_gate=None, pending_human=None, pending_coro=None)
+    cmd.handler(session, "", Console(record=True))
+    assert any(s.endswith("review") for s in mgr._skill_runs.get("t1", set()))
+```
+If PR 2's handler reads more session attributes than the `SimpleNamespace` provides, add those attributes to it with neutral values (the attribute names appear in the `AttributeError`); keep the assertion.
+
+In `tests/test_context_providers.py`, append `"monitors"` as the last element of the expected key list in the `merge_providers(builtin_providers(...), [H()])` assertion.
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_monitor_wiring.py tests/test_context_providers.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError: cannot import name 'MonitorsContextProvider'`, missing `monitors` key, `_stop_monitors` missing, `_skill_runs == {}`).
+- [ ] **Step 3: Implement**
+  - `providers.py`:
+```python
+class MonitorsContextProvider:
+    """D56: plugin monitor output as this turn's notice (main agent, interactive
+    sessions only). Also the single start seam: sync() starts due monitors."""
+
+    key = "monitors"
+    order = 90
+
+    async def snapshot(self, turn: TurnContext) -> ContextSnapshot | None:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        configurable = turn.config.get("configurable", {})
+        if not configurable.get("monitors") or configurable.get("subagent_depth"):
+            return None
+        manager = get_monitor_manager()
+        await manager.sync(configurable)
+        batch = manager.turn_batch(str(configurable.get("thread_id") or ""))
+        return None if batch is None else ContextSnapshot(self.key, batch[0], batch[1])
+```
+  and append `MonitorsContextProvider()` as the last element of the list `builtin_providers` returns. `render.py::SECTION_TITLES`: add `"monitors": "Plugin monitors"`. `context/__init__.py`: export `MonitorsContextProvider` beside the other providers.
+  - `TurnRunner.__init__`: keyword `monitors: bool = False` stored as `self.monitors` next to `self.tui_parity`; `_build_config`: `if getattr(self, "monitors", False): cfg["configurable"]["monitors"] = True`. New method:
+```python
+    def _stop_monitors(self) -> None:
+        """D56: plugin monitors stop at session end. Never raises."""
+        try:
+            from ziro.plugins.monitors import get_monitor_manager
+
+            get_monitor_manager().stop_all()
+        except Exception:  # noqa: BLE001 - teardown must never raise
+            pass
+```
+  Call `self._stop_monitors()` in `session()`'s `finally`, right after `self._fire_session_end()`.
+  - `main.py::_launch_tui._bg`: pass `monitors=True` to `TurnRunner(...)`. `main.py::chat`: in the outer `finally` (after `await drain_extractions()`, before `print("\nGoodbye.")`) call `get_monitor_manager().stop_all()` (import inside the block).
+  - `ChatSession._make_config`: add `"monitors": True,`.
+  - `retriever.py`:
+```python
+def _note_skill_run(config: RunnableConfig | None, skill_id: str) -> None:
+    """D56: record a skill run so a plugin monitor ``when: on-skill-invoke:<skill>``
+    starts at the next turn start. Sync tools cannot start processes; record only."""
+    tid = ((config or {}).get("configurable") or {}).get("thread_id")
+    if tid:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        get_monitor_manager().note_skill_run(str(tid), skill_id)
+```
+  In `load_skill`, right after `if meta is None: return _unknown()`, call `_note_skill_run(config, skill_id)`. In `load_skill_ref`, right after the `if meta is not None and meta.origin == "plugin":` block, call `_note_skill_run(config, skill_name)`.
+  - `prompt_macros.py`: locate PR 2's plugin skill run with `grep -n "pending_human" packages/ziro-cli/src/ziro_cli/commands/prompt_macros.py`; in the handler that runs a `#<plugin>:<skill>` (inline or `context: fork`), after the run succeeds (after `session.pending_human` is set, or the fork spawn is queued), add `get_monitor_manager().note_skill_run(str(session.thread_id), <the skill id the handler resolved>)` (import inside the handler).
+- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_context_node.py tests/test_skill_tools_late_binding.py tests/test_skill_tools_pinning.py tests/test_rag_tools.py tests/test_prompt_macros*.py tests/test_runner.py tests/test_create_agent.py -q -p no:cacheprovider` (globs that match nothing are skipped by pytest's "file not found"; drop those paths). Expected: PASS. `uv run mypy .`: `Success`.
+- [ ] **Step 5: Commit** `feat(plugins-cc): start monitors from the context channel, stop at session end` (trailer).
+
+### Task 8: Monitor lines in the TUI and the REPL
+
+**Files:**
+- Modify: `packages/ziro-cli/src/ziro_cli/tui/messages.py` (new `MonitorOutput`), `packages/ziro-cli/src/ziro_cli/tui/app.py` (import, `ZiroTUI.__init__`, new `_wire_monitor_sink`, `attach_runner`, new `on_monitor_output`, new `_flush_monitor_lines`, the turn-end block that schedules `_drain_subagent_events`), `packages/ziro-cli/src/ziro_cli/main.py` (`chat._process`)
+- Test: `tests/test_tui_monitors.py`
+
+**Interfaces:**
+- Consumes: Task 6 (`set_display_sink`, `drain_display`).
+- Produces: `class MonitorOutput(Message): line: str`; `ZiroTUI._pending_monitor_lines: list[str]`, `ZiroTUI._wire_monitor_sink() -> None`, `ZiroTUI._flush_monitor_lines() -> None`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_tui_monitors.py
+from __future__ import annotations
+
+import asyncio
+import shlex
+import sys
+from pathlib import Path
+
+from ziro_cli.tui.app import ZiroTUI
+from ziro_cli.tui.messages import MonitorOutput
+from ziro_cli.tui.widgets import TranscriptLog
+
+from tests.test_tui import _FakeRunner
+
+
+def _spy(monkeypatch, app) -> list[str]:
+    writes: list[str] = []
+    log = app.query_one(TranscriptLog)
+    monkeypatch.setattr(log, "write", lambda *a, **k: (writes.append(str(a[0]) if a else ""), log)[1])
+    return writes
+
+
+async def test_lines_queue_while_busy_and_flush_escaped(monkeypatch):
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        writes = _spy(monkeypatch, app)
+        app._busy = True
+        app.post_message(MonitorOutput(line="[p:m] a [b]"))
+        await pilot.pause()
+        assert writes == [] and app._pending_monitor_lines == ["[p:m] a [b]"]
+        app._busy = False
+        app._flush_monitor_lines()
+        await pilot.pause()
+        assert any("a \\[b]" in w for w in writes) and app._pending_monitor_lines == []
+
+
+async def test_idle_line_is_written_at_once(monkeypatch):
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        writes = _spy(monkeypatch, app)
+        app._busy = False
+        app.post_message(MonitorOutput(line="[p:m] hi"))
+        await pilot.pause()
+        assert any("[p:m] hi" in w.replace("\\[", "[") for w in writes)
+
+
+async def test_flush_caps_at_fifty(monkeypatch):
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        writes = _spy(monkeypatch, app)
+        app._busy = False
+        app._pending_monitor_lines = [f"[p:m] {i}" for i in range(60)]
+        app._flush_monitor_lines()
+        assert len(writes) == 51 and "(10 more monitor lines)" in writes[-1]
+
+
+async def test_sink_posts_messages(monkeypatch):
+    import ziro.plugins.monitors as M
+    mgr = M.MonitorManager(); monkeypatch.setattr(M, "_MANAGER", mgr)
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._wire_monitor_sink()
+        app._busy = True
+        mgr._deliver("t1", "p:m", "from-loop")
+        await pilot.pause()
+        assert app._pending_monitor_lines == ["[p:m] from-loop"]
+
+
+async def test_monitor_run_writes_nothing_to_stdio(tmp_path, monkeypatch, capsys):
+    """Review focus 6: the reader and the sink never touch stdout/stderr."""
+    from tests.test_plugin_monitors import _bash_or_skip, _cfg, _setup
+    import ziro.plugins.monitors as M
+    _bash_or_skip()
+    _setup(tmp_path, monkeypatch, command=f"{shlex.quote(Path(sys.executable).as_posix())} -c \"print('q')\"")
+    mgr = M.MonitorManager(); got: list[str] = []; mgr.set_display_sink(got.append)
+    try:
+        await mgr.sync(_cfg(tmp_path))
+        for _ in range(75):
+            if any("monitor exited" in g for g in got):
+                break
+            await asyncio.sleep(0.2)
+    finally:
+        mgr.stop_all()
+    out = capsys.readouterr()
+    assert any("[mon:tick] q" in g for g in got) and out.out == "" and out.err == ""
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_tui_monitors.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'MonitorOutput'`.
+- [ ] **Step 3: Implement**
+  - `messages.py`:
+```python
+class MonitorOutput(Message):
+    """One line printed by a plugin monitor (D56). Posted thread-safe from the
+    graph loop through the MonitorManager display sink."""
+
+    def __init__(self, *, line: str) -> None:
+        self.line = line
+        super().__init__()
+```
+  - `app.py`: import `MonitorOutput` in the `ziro_cli.tui.messages` import block; in `__init__` beside `_pending_subagent_events`: `self._pending_monitor_lines: list[str] = []`; new method
+```python
+    def _wire_monitor_sink(self) -> None:
+        """D56: route plugin monitor lines here. post_message is thread-safe, so
+        the graph-loop reader never touches widgets or stdio."""
+        from ziro.plugins.monitors import get_monitor_manager
+
+        get_monitor_manager().set_display_sink(lambda line: self.post_message(MonitorOutput(line=line)))
+```
+  called from `attach_runner` right after `runner._subagent_done_sink = _subagent_done`;
+```python
+    def on_monitor_output(self, msg: MonitorOutput) -> None:
+        """Queued while a turn runs (like SubagentDone); written at once when idle."""
+        self._pending_monitor_lines.append(msg.line)
+        if not self._busy:
+            self._flush_monitor_lines()
+
+    def _flush_monitor_lines(self) -> None:
+        if self._busy or not self._pending_monitor_lines:
+            return
+        lines, self._pending_monitor_lines = self._pending_monitor_lines, []
+        try:
+            log = self.query_one(TranscriptLog)
+            for line in lines[:50]:
+                log.write(f"[dim]{markup_escape(line)}[/dim]")
+            if len(lines) > 50:
+                log.write(f"[dim]({len(lines) - 50} more monitor lines)[/dim]")
+        except Exception:  # noqa: BLE001 - transcript not mounted
+            pass
+```
+  In the turn-end block, right after `if self._pending_subagent_events: self.call_after_refresh(self._drain_subagent_events)`, add `if self._pending_monitor_lines: self.call_after_refresh(self._flush_monitor_lines)`.
+  - `main.py::chat._process`: immediately before `console.print("\n[agent]Agent:[/agent]")`:
+```python
+                from ziro.plugins.monitors import get_monitor_manager
+
+                for line in get_monitor_manager().drain_display():
+                    console.print(line, style="dim", markup=False)
+```
+- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_tui.py tests/test_tui_background_subagents.py tests/test_tui_snapshots.py -q -p no:cacheprovider` (snapshots skip off Linux). Expected: PASS. `uv run mypy .`: `Success`.
+- [ ] **Step 5: Commit** `feat(plugins-cc): show plugin monitor lines in the TUI and REPL` (trailer).
+
+### Task 9: Bundle extraction and manifest translation
+
+**Files:**
+- Create: `packages/ziro-core/src/ziro/plugins/bundles.py`
+- Test: `tests/test_plugin_bundles.py`
+
+**Interfaces:**
+- Consumes: stdlib only (`zipfile`, `hashlib`, `stat`, `shutil`, `json`, `re`, `sys`, `os`).
+- Produces (decision 12):
+  - Constants `MAX_ENTRIES = 100_000`, `MAX_FILE_BYTES = 512 * 2**20`, `MAX_TOTAL_BYTES = 2**30`, `MAX_RATIO = 50`, `MAX_DOWNLOAD_BYTES = 256 * 2**20`, `DOWNLOAD_TIMEOUT_S = 120.0`, `MAX_REDIRECTS = 5`, `BUNDLE_SUFFIXES = (".mcpb", ".dxt")`, `CACHE_DIR = ".mcpb-cache"`.
+  - `bundle_ref(comp: PluginComponent) -> str | None`; `is_url(ref: str) -> bool`; `archive_path(plugin_dir: Path, ref: str) -> Path | None`; `extracted_dir(plugin_dir: Path, archive: Path) -> Path`.
+  - `safe_extract(archive: Path, dest: Path) -> str | None` (error or None; dest written atomically via `<dest>.tmp` then `replace`).
+  - `read_bundle_manifest(root: Path) -> tuple[dict[str, object] | None, str | None]`.
+  - `bundle_server_config(manifest: Mapping[str, object], root: Path) -> tuple[dict[str, object] | None, str | None]`.
+  - `required_keys(manifest) -> list[str]`; `default_values(manifest, root: Path) -> dict[str, str]`; `substitute(value: object, table: Mapping[str, str]) -> object` (recursive over str, list, dict; unknown `${...}` left as is).
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_plugin_bundles.py
+from __future__ import annotations
+
+import json
+import stat
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+
+def _zip(path: Path, files: dict[str, str], *, symlink: str | None = None) -> Path:
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, text in files.items():
+            z.writestr(name, text)
+        if symlink:
+            info = zipfile.ZipInfo(symlink)
+            info.external_attr = (stat.S_IFLNK | 0o777) << 16
+            z.writestr(info, "/etc/passwd")
+    return path
+
+
+MANIFEST = {
+    "manifest_version": "0.3", "name": "weather", "version": "1.0.0",
+    "server": {"type": "node", "entry_point": "server/index.js", "mcp_config": {
+        "command": "node", "args": ["${__dirname}/server/index.js", "--key=${user_config.api_key}"],
+        "env": {"HOME_DIR": "${HOME}", "SEP": "${/}"},
+        "platform_overrides": {sys.platform: {"env": {"PLAT": "yes"}}},
+    }},
+    "user_config": {"api_key": {"type": "string", "title": "Key", "required": True, "sensitive": True},
+                    "units": {"type": "string", "title": "Units", "default": "metric"}},
+}
+
+
+def test_extract_and_translate(tmp_path):
+    from ziro.plugins.bundles import bundle_server_config, default_values, read_bundle_manifest, required_keys, safe_extract
+    arc = _zip(tmp_path / "w.mcpb", {"manifest.json": json.dumps(MANIFEST), "server/index.js": "//"})
+    dest = tmp_path / "out"
+    assert safe_extract(arc, dest) is None and (dest / "server" / "index.js").is_file()
+    manifest, err = read_bundle_manifest(dest)
+    assert err is None and manifest is not None
+    cfg, note = bundle_server_config(manifest, dest)
+    assert note is None and cfg is not None
+    assert cfg["command"] == "node"
+    assert cfg["args"] == [f"{dest.as_posix()}/server/index.js", "--key=${user_config.api_key}"]
+    assert cfg["env"]["HOME_DIR"] == Path.home().as_posix() and cfg["env"]["PLAT"] == "yes"
+    assert required_keys(manifest) == ["api_key"] and default_values(manifest, dest) == {"units": "metric"}
+
+
+@pytest.mark.parametrize("bad", ["../evil.txt", "/abs.txt", "a\\b.txt", "C:/x.txt", "ok/../../x"])
+def test_zip_slip_names_reject_the_bundle(tmp_path, bad):
+    from ziro.plugins.bundles import safe_extract
+    arc = _zip(tmp_path / "b.mcpb", {"manifest.json": "{}", bad: "x"})
+    err = safe_extract(arc, tmp_path / "out")
+    assert err is not None and not (tmp_path / "out").exists() and not (tmp_path / "evil.txt").exists()
+
+
+def test_symlink_entry_rejects(tmp_path):
+    from ziro.plugins.bundles import safe_extract
+    arc = _zip(tmp_path / "s.mcpb", {"manifest.json": "{}"}, symlink="link")
+    assert "symlink" in (safe_extract(arc, tmp_path / "out") or "")
+
+
+def test_caps(tmp_path, monkeypatch):
+    import ziro.plugins.bundles as B
+    arc = _zip(tmp_path / "big.mcpb", {"manifest.json": "{}", "zeros.bin": "0" * 200_000})
+    monkeypatch.setattr(B, "MAX_RATIO", 2)
+    assert "ratio" in (B.safe_extract(arc, tmp_path / "o1") or "")
+    monkeypatch.setattr(B, "MAX_RATIO", 50_000)
+    monkeypatch.setattr(B, "MAX_FILE_BYTES", 1000)
+    assert "larger than" in (B.safe_extract(arc, tmp_path / "o2") or "")
+    monkeypatch.setattr(B, "MAX_FILE_BYTES", 2**30)
+    monkeypatch.setattr(B, "MAX_ENTRIES", 1)
+    assert "entries" in (B.safe_extract(arc, tmp_path / "o3") or "")
+
+
+def test_not_a_zip_and_missing_mcp_config(tmp_path):
+    from ziro.plugins.bundles import bundle_server_config, safe_extract
+    (tmp_path / "x.mcpb").write_text("nope", encoding="utf-8")
+    assert safe_extract(tmp_path / "x.mcpb", tmp_path / "o") is not None
+    cfg, note = bundle_server_config({"name": "n", "server": {"type": "node"}}, tmp_path)
+    assert cfg is None and note is not None and "server.mcp_config" in note
+
+
+def test_bundle_ref_and_archive_path(tmp_path):
+    from ziro.plugins.bundles import archive_path, bundle_ref, is_url
+    from ziro.plugins.models import PluginComponent
+    c = lambda path, payload=None: PluginComponent(kind="mcp_server", name="n", path=path, payload=payload or {})
+    assert bundle_ref(c("./a.MCPB")) == "./a.MCPB"
+    assert bundle_ref(c(".mcp.json", {"source": "https://h.example/x.dxt?v=1"})) == "https://h.example/x.dxt?v=1"
+    assert bundle_ref(c(".mcp.json", {"config": {"command": "x"}})) is None
+    url = "https://h.example/x.mcpb"
+    p = archive_path(tmp_path, url)
+    assert is_url(url) and p is not None and p.parent == tmp_path / ".mcpb-cache" / "downloads" and p.suffix == ".mcpb"
+    assert archive_path(tmp_path, "./../outside.mcpb") is None
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_bundles.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.bundles'`.
+- [ ] **Step 3: Implement** `bundles.py` (docstring: decisions 12 to 14; caps copied from spec D60 with a comment saying so):
+  - `bundle_ref`: for `v in (comp.payload.get("bundle"), comp.payload.get("source"), comp.path)`: return `v` when it is a str whose `urlsplit(v).path.lower()` ends with a `BUNDLE_SUFFIXES` entry.
+  - `is_url(ref)`: `ref.startswith("https://")`.
+  - `archive_path`: URL gives `plugin_dir / CACHE_DIR / "downloads" / (hashlib.sha256(ref.encode()).hexdigest()[:16] + suffix)` with suffix `.dxt` when the URL path ends in `.dxt` else `.mcpb`; a local ref gives `(plugin_dir / ref).resolve()` only when `is_relative_to(plugin_dir.resolve())`, else `None`.
+  - `extracted_dir`: `plugin_dir / CACHE_DIR / f"{archive.stem}-{sha256(archive.read_bytes())[:12]}"`.
+  - `safe_extract`: open with `zipfile.ZipFile` (`OSError`/`BadZipFile` gives `f"not a zip archive ({exc})"`); `infos = zf.infolist()`; `len > MAX_ENTRIES` gives `f"more than {MAX_ENTRIES} entries"`; per entry reject (whole bundle) `name.startswith("/")`, `"\\" in name`, `":" in name.split("/")[0]`, any `".."` segment (`f"unsafe entry path {name!r}"`), `stat.S_ISLNK(info.external_attr >> 16)` (`f"symlink entry {name!r}"`), `info.file_size > MAX_FILE_BYTES` (`f"entry {name!r} larger than {MAX_FILE_BYTES} bytes"`); sum sizes: `> MAX_TOTAL_BYTES` gives `"total size over the cap"`, `> MAX_RATIO * max(archive.stat().st_size, 1)` gives `f"compression ratio over {MAX_RATIO}"`; then extract into `tmp = dest.with_name(dest.name + ".tmp")` (rmtree first): each target `(tmp / name).resolve()` must be `is_relative_to(tmp.resolve())`; directories `mkdir`; files streamed with `shutil.copyfileobj(zf.open(info), fh)`; on any error `rmtree(tmp)` and return it; finally `tmp.replace(dest)` (if `dest` now exists because another process won, `rmtree(tmp)` and return `None`).
+  - `read_bundle_manifest`: `json.loads((root / "manifest.json").read_text(encoding="utf-8"))`; must be a dict with a non-empty str `name`, else `(None, "manifest.json is missing or has no name")`.
+  - `_path_vars(root)`: `{"__dirname": root.as_posix(), "HOME": home, "DESKTOP": f"{home}/Desktop", "DOCUMENTS": f"{home}/Documents", "DOWNLOADS": f"{home}/Downloads", "pathSeparator": os.sep, "/": os.sep}` with `home = Path.home().as_posix()`.
+  - `substitute`: `re.sub(r"\$\{([^}]+)\}", lambda m: table.get(m.group(1), m.group(0)), s)` applied recursively.
+  - `bundle_server_config`: `server = manifest.get("server")`; `mc = server.get("mcp_config")` must be a dict, else `(None, f"Bundled MCP server {name} has no server.mcp_config")` (the caller rewrites `name` to the ref for the note of decision 13); copy `mc`, pop `platform_overrides`, merge `platform_overrides[sys.platform]` (dict values, `env` merged key-wise); `command` must be a non-empty str (else the same note); `args` = str items (numbers converted with `str`); `env` = str-to-str; return `({"command": ..., "args": ..., "env"?: ...}, None)` after `substitute(..., _path_vars(root))`.
+  - `required_keys`: keys whose option dict has `required is True` and a `default` of `None` or `""`, in manifest order. `default_values`: keys with a non-None default, value `v if isinstance(v, str) else json.dumps(v)`, then `substitute(..., _path_vars(root))`.
+- [ ] **Step 4: Run** the Step 2 command. Expected: PASS. `uv run mypy .`: `Success`.
+- [ ] **Step 5: Commit** `feat(plugins-cc): safe .mcpb/.dxt extraction and manifest translation` (trailer).
+
+### Task 10: Bundles in import, consent and MCP surfacing
+
+**Files:**
+- Modify: `packages/ziro-core/src/ziro/plugins/extras.py` (new `apply_extras`, `apply_bundle`, `bundle_runtime_config`, `_note`), `packages/ziro-core/src/ziro/plugins/adapters/import_claude_code.py` (`import_claude_code` end), `packages/ziro-core/src/ziro/plugins/discovery.py` (`enabled_plugin_mcp_servers`)
+- Test: `tests/test_plugin_bundle_surfacing.py`
+
+**Interfaces:**
+- Consumes: Task 9; `parse_user_config`, `get_values` (PR 4); `Plugin.user_config_schema`, `Plugin.import_errors` (PR 1); PR 1's bundle `mcp_server` component (decision 1).
+- Produces: `extras.apply_extras(plugin_dir: Path, plugin: Plugin) -> None` (never raises; adds the `shell_exec` grant `detail=command[:60]` to a `monitor` component that has none, and runs `apply_bundle` on each bundle component); `extras.apply_bundle(plugin_dir: Path, plugin: Plugin, comp: PluginComponent) -> None`; `extras.bundle_runtime_config(plugin: Plugin, comp: PluginComponent) -> tuple[dict[str, object], str | None]`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_plugin_bundle_surfacing.py
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from tests.test_plugin_bundles import MANIFEST, _zip
+from ziro.core import trust
+from ziro.plugins import discovery
+from ziro.plugins.models import Plugin, PluginComponent, PluginSource
+from ziro.plugins.registry import PluginRegistry
+
+
+def _bundle_plugin(tmp_path: Path, manifest: dict[str, object]) -> tuple[Plugin, Path]:
+    d = tmp_path / "bp"
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "bp"}), encoding="utf-8")
+    _zip(d / "weather.mcpb", {"manifest.json": json.dumps(manifest), "server/index.js": "//"})
+    p = Plugin(id="local/bp", name="bp", source=PluginSource(kind="local", locator=str(d)),
+               components=[PluginComponent(kind="mcp_server", name="weather", path="./weather.mcpb")])
+    return p, d
+
+
+def test_apply_bundle_translates_names_grants_and_schema(tmp_path):
+    from ziro.plugins.extras import apply_extras
+    p, d = _bundle_plugin(tmp_path, MANIFEST)
+    apply_extras(d, p)
+    [c] = p.components
+    assert c.name == "weather" and c.payload["config"]["command"] == "node"
+    assert c.payload["bundle"]["required"] == ["api_key"]
+    assert [g.kind for g in c.grants] == ["process_spawn"]
+    assert {"api_key", "units"} <= set(p.user_config_schema)
+    assert any(x.name.startswith("weather-") for x in (d / ".mcpb-cache").iterdir())
+    apply_extras(d, p)  # second import reuses the extraction
+    assert len([x for x in (d / ".mcpb-cache").iterdir() if x.is_dir()]) == 1
+
+
+def test_missing_required_value_not_started_with_note(tmp_path, monkeypatch):
+    from ziro.plugins.extras import apply_extras
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    p, d = _bundle_plugin(tmp_path, MANIFEST)
+    apply_extras(d, p)
+    reg = PluginRegistry(); reg.add(p)
+    monkeypatch.setattr(discovery, "_REGISTRY", reg)
+    trust.record_plugin_trust(p.id, d)
+    monkeypatch.setattr("ziro.plugins.user_config.get_values", lambda pid, include_sensitive: {})
+    assert discovery.enabled_plugin_mcp_servers(active_ids={p.id}) == {}
+    assert 'Bundled MCP server "weather" was not started: it needs configuration' in p.import_errors
+    monkeypatch.setattr("ziro.plugins.user_config.get_values", lambda pid, include_sensitive: {"api_key": "K"})
+    servers = discovery.enabled_plugin_mcp_servers(active_ids={p.id})
+    [cfg] = servers.values()
+    assert cfg["transport"] == "stdio" and "--key=K" in cfg["args"]
+
+
+def test_untrusted_bundle_never_spawns(tmp_path, monkeypatch):
+    from ziro.plugins.extras import apply_extras
+    p, d = _bundle_plugin(tmp_path, {**MANIFEST, "user_config": {}})
+    apply_extras(d, p)
+    reg = PluginRegistry(); reg.add(p)
+    monkeypatch.setattr(discovery, "_REGISTRY", reg)
+    assert discovery.enabled_plugin_mcp_servers(active_ids={p.id}) == {}
+
+
+def test_rejected_and_missing_bundles_become_notes(tmp_path):
+    from ziro.plugins.extras import apply_extras
+    d = tmp_path / "bad"; d.mkdir()
+    _zip(d / "evil.mcpb", {"../x": "x"})
+    p = Plugin(id="local/bad", name="bad", source=PluginSource(kind="local", locator=str(d)),
+               components=[PluginComponent(kind="mcp_server", name="a", path="./evil.mcpb"),
+                           PluginComponent(kind="mcp_server", name="b", path="./gone.mcpb"),
+                           PluginComponent(kind="mcp_server", name="c", path="https://h.example/c.mcpb")])
+    apply_extras(d, p)
+    notes = "\n".join(p.import_errors)
+    assert "Bundled MCP server ./evil.mcpb rejected:" in notes
+    assert "Bundled MCP server ./gone.mcpb not found" in notes
+    assert "Bundled MCP server https://h.example/c.mcpb is not downloaded; reinstall the plugin to fetch it" in notes
+    assert all(c.payload.get("config") == {} for c in p.components)
+
+
+def test_monitor_component_gets_a_shell_exec_grant(tmp_path):
+    from ziro.plugins.extras import apply_extras
+    p = Plugin(id="local/m", name="m", components=[PluginComponent(kind="monitor", name="t", path="m.json",
+                                                                   payload={"command": "tail -f log"})])
+    apply_extras(tmp_path, p)
+    assert [g.kind for g in p.components[0].grants] == ["shell_exec"]
+
+
+def test_import_claude_code_runs_apply_extras(tmp_path):
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+    d = tmp_path / "bp2"
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "bp2", "mcpServers": "./weather.mcpb"}), encoding="utf-8")
+    _zip(d / "weather.mcpb", {"manifest.json": json.dumps(MANIFEST), "server/index.js": "//"})
+    p = import_claude_code(d, source=PluginSource(kind="local", locator=str(d)))
+    names = [c.name for c in p.components if c.kind == "mcp_server"]
+    assert names == ["weather"]
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_bundle_surfacing.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'apply_extras'`.
+- [ ] **Step 3: Implement**
+  - `extras.py`: `_note(plugin, text)` appends when absent. `apply_extras`: for each component in a list copy, `try` (monitor grant per Interfaces; `apply_bundle` when `bundle_ref(comp)` is not None) `except Exception as exc`: `_note(plugin, f"Bundled MCP server {comp.path} could not be loaded: {exc}")` for bundles, log for monitors.
+  - `apply_bundle` exactly per decision 12: `ref = bundle_ref(comp)`; `archive = archive_path(plugin_dir, ref)`; set `comp.payload["config"] = {}` and `comp.grants = []` first; missing archive gives the URL or local note and returns; `dest = extracted_dir(plugin_dir, archive)`; extract unless `dest / "manifest.json"` exists (error gives `rejected:` note); `read_bundle_manifest` error gives the `rejected:` note; `bundle_server_config` note gives `Bundled MCP server {ref} has no server.mcp_config`; then `comp.name = name`, `comp.payload["config"] = cfg`, `comp.payload["bundle"] = {"ref": ref, "name": name, "required": required_keys(m), "defaults": default_values(m, dest)}`, `comp.grants = [Grant(kind="process_spawn", detail=f"bundled MCP server {name}")]`; `schema, errs = parse_user_config(m.get("user_config") or {})`; `plugin.user_config_schema.setdefault(k, v)` per key; each error noted as `Bundled MCP server "{name}": {e}`.
+  - `bundle_runtime_config` exactly per decision 13 (`get_values` imported from `ziro.plugins.user_config` inside the function, call wrapped in `try/except Exception` giving `{}`; `substitute(config, {f"user_config.{k}": v for k, v in values.items()})`).
+  - `import_claude_code`: at the end, on the built `Plugin` object just before it is returned: `from ziro.plugins.extras import apply_extras` (function-local) and `apply_extras(plugin_dir, plugin)`.
+  - `discovery.enabled_plugin_mcp_servers`: inside `for comp in p.components:` after the `kind != "mcp_server"` check, wrap the existing statement that computes `server` (keep it unchanged for the else branch):
+```python
+            if isinstance(comp.payload.get("bundle"), dict):
+                from ziro.plugins.extras import bundle_runtime_config
+
+                bundle_cfg, note = bundle_runtime_config(p, comp)
+                if note is not None:
+                    if note not in p.import_errors:
+                        p.import_errors.append(note)
+                    continue
+                server = _cc_mcp_to_server(bundle_cfg)
+            else:
+                server = ...  # the existing statement, unchanged
+```
+- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_plugins_discovery.py tests/test_plugin_mcp*.py tests/test_plugin_installer.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [ ] **Step 5: Commit** `feat(plugins-cc): surface .mcpb/.dxt bundles as plugin MCP servers` (trailer).
+
+### Task 11: URL bundles: download at stage, trust hash covers downloads
+
+**Files:**
+- Modify: `packages/ziro-core/src/ziro/plugins/bundles.py` (new `download_bundle`, `url_bundle_refs`, `download_url_bundles`), `packages/ziro-core/src/ziro/webfetch/tool.py` (extract `_pinned_args` from `_pinned_get`), `packages/ziro-core/src/ziro/plugins/installer.py` (`stage`), `packages/ziro-core/src/ziro/core/trust.py` (`plugin_content_hash`)
+- Test: `tests/test_plugin_bundle_download.py`
+
+**Interfaces:**
+- Consumes: `ziro.webfetch.tool._vet`, `_Pin`; `ziro.webfetch.models.WebFetchConfig`; httpx.
+- Produces: `ziro.webfetch.tool._pinned_args(pin: _Pin) -> tuple[str, dict[str, str], dict[str, object]]`; `bundles.download_bundle(url: str, dest: Path, *, client: httpx.Client | None = None) -> str | None`; `bundles.url_bundle_refs(plugin_dir: Path) -> list[str]`; `bundles.download_url_bundles(plugin_dir: Path) -> list[str]` (errors, each also logged).
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_plugin_bundle_download.py
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from urllib.parse import urlparse
+
+import httpx
+import pytest
+
+import ziro.webfetch.tool as wt
+from tests.test_plugin_bundles import MANIFEST, _zip
+
+
+@pytest.fixture(autouse=True)
+def _no_dns(monkeypatch):
+    def vet(url, cfg):
+        u = urlparse(url)
+        if u.scheme != "https":
+            return f"scheme '{u.scheme}' is not allowed", None
+        return None, wt._Pin("https", u.hostname or "", 443, None, tuple(u))
+    monkeypatch.setattr(wt, "_vet", vet)
+
+
+def _client(routes: dict[str, httpx.Response]) -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(lambda req: routes[str(req.url)]))
+
+
+def test_download_follows_https_redirects(tmp_path):
+    from ziro.plugins.bundles import download_bundle
+    c = _client({"https://a.example/x.mcpb": httpx.Response(302, headers={"location": "https://b.example/y.mcpb"}),
+                 "https://b.example/y.mcpb": httpx.Response(200, content=b"PK-data")})
+    assert download_bundle("https://a.example/x.mcpb", tmp_path / "x.mcpb", client=c) is None
+    assert (tmp_path / "x.mcpb").read_bytes() == b"PK-data"
+
+
+def test_redirect_to_http_is_refused(tmp_path):
+    from ziro.plugins.bundles import download_bundle
+    c = _client({"https://a.example/x.mcpb": httpx.Response(302, headers={"location": "http://b.example/y.mcpb"})})
+    assert "not allowed" in (download_bundle("https://a.example/x.mcpb", tmp_path / "x.mcpb", client=c) or "")
+    assert not (tmp_path / "x.mcpb").exists()
+
+
+def test_size_cap_and_redirect_cap(tmp_path, monkeypatch):
+    import ziro.plugins.bundles as B
+    monkeypatch.setattr(B, "MAX_DOWNLOAD_BYTES", 10)
+    c = _client({"https://a.example/x.mcpb": httpx.Response(200, content=b"x" * 100)})
+    assert "larger than" in (B.download_bundle("https://a.example/x.mcpb", tmp_path / "x.mcpb", client=c) or "")
+    loop = _client({"https://a.example/x.mcpb": httpx.Response(302, headers={"location": "https://a.example/x.mcpb"})})
+    assert "redirects" in (B.download_bundle("https://a.example/x.mcpb", tmp_path / "y.mcpb", client=loop) or "")
+
+
+def test_stage_downloads_before_import_and_consent_shows_it(tmp_path, monkeypatch):
+    import ziro.plugins.bundles as B
+    from ziro.plugins import installer
+    src = tmp_path / "src"
+    (src / ".claude-plugin").mkdir(parents=True)
+    (src / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "ub", "mcpServers": "https://h.example/w.mcpb"}), encoding="utf-8")
+    payload = _zip(tmp_path / "w.mcpb", {"manifest.json": json.dumps({**MANIFEST, "user_config": {}})}).read_bytes()
+    monkeypatch.setattr(B, "download_bundle", lambda url, dest, client=None: (dest.parent.mkdir(parents=True, exist_ok=True), dest.write_bytes(payload), None)[2])
+    staged = installer.stage(str(src), plugins_dir=tmp_path / "plugins")
+    assert not isinstance(staged, installer.InstallResult)
+    assert any(g.kind == "process_spawn" for g in staged.manifest.dangerous_grants)
+    assert list((Path(staged.staging) / ".mcpb-cache" / "downloads").glob("*.mcpb"))
+
+
+def test_trust_hash_covers_downloads_not_extraction(tmp_path):
+    from ziro.core.trust import plugin_content_hash
+    d = tmp_path / "p"
+    (d / ".mcpb-cache" / "downloads").mkdir(parents=True)
+    (d / ".mcpb-cache" / "w-abc").mkdir()
+    (d / ".mcpb-cache" / "downloads" / "k.mcpb").write_bytes(b"one")
+    (d / ".mcpb-cache" / "w-abc" / "server.js").write_text("a", encoding="utf-8")
+    h1 = plugin_content_hash(d)
+    (d / ".mcpb-cache" / "w-abc" / "server.js").write_text("b", encoding="utf-8")
+    assert plugin_content_hash(d) == h1
+    (d / ".mcpb-cache" / "downloads" / "k.mcpb").write_bytes(b"two")
+    assert plugin_content_hash(d) != h1
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_bundle_download.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError: cannot import name 'download_bundle'`; the trust test fails because PR 5 excludes all of `.mcpb-cache/`).
+- [ ] **Step 3: Implement**
+  - `webfetch/tool.py`: `_pinned_args(pin)` returns `(urlunparse(parsed), {}, {})` when `pin.ip is None`, else the pinned URL, `{"Host": host_header}`, `{"sni_hostname": host}` exactly as `_pinned_get` builds them today; `_pinned_get` becomes `url, headers, ext = _pinned_args(pin); return client.get(url, headers=headers, extensions=ext)` (existing webfetch tests stay green).
+  - `bundles.download_bundle` per decision 14: imports `_pinned_args`, `_vet` from `ziro.webfetch.tool` and `WebFetchConfig` inside the function; `cfg = WebFetchConfig(allowed_schemes=["https"])`; own client `httpx.Client(timeout=DOWNLOAD_TIMEOUT_S, follow_redirects=False)` when none is given (closed in `finally`); deadline `time.monotonic() + DOWNLOAD_TIMEOUT_S`; loop `range(MAX_REDIRECTS + 1)`: `_vet` (error string returned as is), `client.stream("GET", url, headers=..., extensions=...)`; `resp.is_redirect` sets `current = urljoin(current, location)` and continues (`"redirect without a location"` when missing); non-200 gives `f"HTTP {resp.status_code}"`; stream `iter_bytes()` into `<dest>.part`, over `MAX_DOWNLOAD_BYTES` gives `f"larger than {MAX_DOWNLOAD_BYTES} bytes"`, past the deadline `"timed out"` (both unlink the part file); success `part.replace(dest)` and `None`; after the loop `f"more than {MAX_REDIRECTS} redirects"`; `httpx.HTTPError` gives `str(exc)`.
+  - `url_bundle_refs(plugin_dir)`: read `.claude-plugin/plugin.json` (missing or bad JSON gives `[]`); `mcpServers` str or the str items of a list; keep `is_url` refs whose URL path ends in a bundle suffix.
+  - `download_url_bundles(plugin_dir)`: for each ref, `dest = archive_path(plugin_dir, ref)`; skip when it exists; `err = download_bundle(ref, dest)` (looked up as a module attribute so tests can patch it); `logger.warning("bundle download failed for {}: {}", ref, err)` and collect.
+  - `installer.stage`: right after the fetch succeeds and before `import_claude_code(staging, ...)`, call `from ziro.plugins.bundles import download_url_bundles` and `download_url_bundles(staging)` (errors are logged inside; the import adds the note).
+  - `trust.plugin_content_hash`: in PR 5's skip condition for `.mcpb-cache/`, make an exception for paths whose relative parts start with `(".mcpb-cache", "downloads")`, which are hashed like any file; `.git/` and the rest of `.mcpb-cache/` stay skipped.
+- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_webfetch*.py tests/test_plugin_installer.py tests/test_trust*.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [ ] **Step 5: Commit** `feat(plugins-cc): download URL bundles at install, hash them into trust` (trailer).
+
+### Task 12: Claude Code themes as read-only palettes
+
+**Files:**
+- Create: `packages/ziro-cli/src/ziro_cli/tui/cc_theme.py`
+- Modify: `packages/ziro-cli/src/ziro_cli/tui/theme.py` (`Palette.dark`, `to_textual_theme`, `discover_palettes`), `packages/ziro-cli/src/ziro_cli/tui/app.py` (`attach_runner`)
+- Test: `tests/test_cc_theme.py`
+
+**Interfaces:**
+- Consumes: `theme.Palette`, `theme.BUILTIN_ZIRO`, `theme._colour`; `discovery._REGISTRY`, `_surface_plugins`, `_plugin_dir`, `effective_active_ids`.
+- Produces: `Palette.dark: bool = True`; `cc_theme.CC_KEY_TO_SLOT: dict[str, str]` (D55 table, `subtle` before `secondaryText`); `cc_theme.LIGHT_BASE: Palette`; `cc_theme.theme_slug(stem: str) -> str`; `cc_theme.translate_cc_theme(data: object, *, theme_id: str, slug: str, label: str) -> tuple[Palette | None, list[str]]`; `cc_theme.plugin_palettes() -> dict[str, Palette]`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_cc_theme.py
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from ziro.plugins import discovery
+from ziro.plugins.models import Plugin, PluginComponent, PluginSource
+from ziro.plugins.registry import PluginRegistry
+
+
+def test_translate_light_base_and_notes():
+    from ziro_cli.tui.cc_theme import LIGHT_BASE, translate_cc_theme
+    pal, notes = translate_cc_theme(
+        {"name": "Sunset", "base": "light", "overrides": {"claude": "#ff0000", "text": "#111111",
+                                                         "subtle": "#222222", "secondaryText": "#333333",
+                                                         "border": "#444444", "bogus": "#000000", "error": "nope"}},
+        theme_id="p:sunset", slug="sunset", label="Sunset")
+    assert pal is not None and pal.name == "p:sunset" and pal.label == "Sunset" and pal.dark is False
+    assert (pal.primary, pal.foreground, pal.muted, pal.secondary) == ("#ff0000", "#111111", "#333333", "#444444")
+    assert (pal.background, pal.surface, pal.error) == (LIGHT_BASE.background, LIGHT_BASE.surface, LIGHT_BASE.error)
+    assert 'Theme "sunset": key "bogus" has no Ziro equivalent' in notes
+    assert 'Theme "sunset": "error" is not a colour (nope)' in notes
+
+
+def test_dark_and_unknown_base():
+    from ziro_cli.tui.cc_theme import translate_cc_theme
+    from ziro_cli.tui.theme import BUILTIN_ZIRO
+    pal, notes = translate_cc_theme({"base": "sepia", "overrides": {}}, theme_id="p:x", slug="x", label="x")
+    assert pal is not None and pal.dark is True and pal.background == BUILTIN_ZIRO.background
+    assert 'Theme "x": base "sepia" is not dark or light; using dark' in notes
+    assert translate_cc_theme([], theme_id="p:y", slug="y", label="y") == (None, ['Theme "y": not a JSON object'])
+
+
+def test_plugin_palettes_only_when_registry_built(tmp_path, monkeypatch):
+    from ziro_cli.tui.cc_theme import plugin_palettes
+    from ziro_cli.tui.theme import discover_palettes, to_textual_theme
+    d = tmp_path / "tp"
+    (d / "themes").mkdir(parents=True)
+    (d / "themes" / "Ocean Deep.json").write_text(json.dumps({"name": "Ocean", "base": "dark", "overrides": {"claude": "#00aaff", "zzz": "#fff"}}), encoding="utf-8")
+    p = Plugin(id="local/tp", name="tp", source=PluginSource(kind="local", locator=str(d)),
+               components=[PluginComponent(kind="theme", name="Ocean Deep", path="themes/Ocean Deep.json")])
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    assert plugin_palettes() == {} and "tp:ocean-deep" not in discover_palettes()
+    reg = PluginRegistry(); reg.add(p)
+    monkeypatch.setattr(discovery, "_REGISTRY", reg)
+    pals = discover_palettes()
+    assert pals["tp:ocean-deep"].primary == "#00aaff" and pals["tp:ocean-deep"].label == "Ocean"
+    assert 'Theme "ocean-deep": key "zzz" has no Ziro equivalent' in p.import_errors
+    plugin_palettes()
+    assert p.import_errors.count('Theme "ocean-deep": key "zzz" has no Ziro equivalent') == 1
+    assert to_textual_theme(pals["tp:ocean-deep"]).dark is True
+
+
+def test_builtin_palettes_unchanged():
+    from ziro_cli.tui.theme import BUILTIN_CARBON, BUILTIN_ZIRO, to_textual_theme
+    assert BUILTIN_ZIRO.dark and BUILTIN_CARBON.dark and to_textual_theme(BUILTIN_ZIRO).dark
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_cc_theme.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro_cli.tui.cc_theme'`.
+- [ ] **Step 3: Implement**
+  - `theme.py`: `Palette` gains a last field `dark: bool = True`; `to_textual_theme` passes `dark=p.dark`; at the end of `discover_palettes()` (after `_scan(HOME_THEMES, out)`): `from ziro_cli.tui.cc_theme import plugin_palettes` (function-local) and `for name, pal in plugin_palettes().items(): out.setdefault(name, pal)`.
+  - `cc_theme.py` (docstring: D55 and decision 15; import-light: `discovery` imported in `plugin_palettes`):
+```python
+CC_KEY_TO_SLOT: dict[str, str] = {
+    "claude": "primary", "error": "error", "text": "foreground", "background": "background",
+    "subtle": "muted", "secondaryText": "muted", "border": "secondary",
+}
+LIGHT_BASE = Palette(
+    name="cc-light", label="Light", background="#F7F7F2", surface="#EEEEE8", panel="#F2F2EC",
+    foreground="#1C1D1A", primary="#3F6212", secondary="#6B6F68", muted="#8A8F86", error="#B42318",
+    dark=False,
+)
+```
+  `theme_slug(stem)`: `re.sub(r"[^a-z0-9_-]", "-", stem.lower())`. `translate_cc_theme`: non-dict gives `(None, [not a JSON object note])`; `base` `"light"` gives `LIGHT_BASE`, `"dark"` or missing gives `BUILTIN_ZIRO`, else `BUILTIN_ZIRO` plus the base note; `overrides` non-dict counts as `{}`; slots start from the base's eight slots; for `key in CC_KEY_TO_SLOT` (table order) when present: `_colour(value)` in `try/except ValueError` (bad value gives the colour note, slot unchanged) else set the slot; every override key not in the table gives the key note; return `Palette(name=theme_id, label=label, **slots, dark=base.dark)` via `dataclasses.replace(base, ...)`.
+  `plugin_palettes()`: `{}` when `discovery._REGISTRY is None`; `active = discovery.effective_active_ids(None)`; for each surfaced active plugin with a dir and each `theme` component: files = `(base / comp.path)` when a `.json` file, `sorted(dir.glob("*.json"))` when a directory; per file `slug = theme_slug(file.stem)`, `theme_id = f"{seg}:{slug}"` (first wins), `json.loads` failure counts as a non-object; `label = data.get("name")` when a non-empty str else `file.stem`; notes appended to `plugin.import_errors` when absent.
+  - `app.py::attach_runner`: after `self._refresh_plugin_sidebar()`:
+```python
+        # D55: a <plugin>:<slug> launch theme could not resolve before the plugin
+        # registry existed; the engine build has built it now.
+        name = self._initial_theme
+        if name and ":" in name:
+            from ziro_cli.tui.theme import active
+
+            if active().name != name and apply_theme(self, name):
+                self.post_message(ThemeChanged(theme=name))
+```
+- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_theme*.py tests/test_tui.py tests/test_config_schemas.py -q -p no:cacheprovider` (drop globs that match nothing). Expected: PASS. `uv run mypy .`: `Success`.
+- [ ] **Step 5: Commit** `feat(plugins-cc): Claude Code themes as read-only plugin palettes` (trailer).
+
+### Task 13: Extras block in `/plugins info` and `ziro plugin info`
+
+**Files:**
+- Modify: `packages/ziro-core/src/ziro/plugins/extras.py` (new `extras_lines`), `packages/ziro-cli/src/ziro_cli/commands/builtins.py` (`_plugins_info`), `packages/ziro-cli/src/ziro_cli/cli/plugin.py` (`_info`)
+- Test: `tests/test_plugin_extras_info.py`
+
+**Interfaces:**
+- Consumes: Tasks 3, 6, 9, 12 (`plugin_styles`, `monitor_entry`, `cc_theme.plugin_palettes`, `cc_theme.theme_slug` logic duplicated as an engine-side slug for ids, see below); PR 1 `workflow` components and its import-notes rendering in `_plugins_info`.
+- Produces: `extras.extras_lines(plugin: Plugin) -> list[str]` (decision 16). Engine-side theme ids use the same slug rule (`re.sub(r"[^a-z0-9_-]", "-", stem.lower())`) as `cc_theme.theme_slug`; a test pins that both agree.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_plugin_extras_info.py
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from rich.console import Console
+
+from ziro.plugins import discovery
+from ziro.plugins.models import Plugin, PluginComponent, PluginSource
+from ziro.plugins.registry import PluginRegistry
+
+
+def _full_plugin(tmp_path: Path) -> Plugin:
+    d = tmp_path / "full"
+    (d / "bin").mkdir(parents=True)
+    (d / "output-styles").mkdir()
+    (d / "output-styles" / "teach.md").write_text(
+        "---\nname: teach\ndescription: Teaches\nkeep-coding-instructions: true\nforce-for-plugin: true\n---\nB\n", encoding="utf-8")
+    (d / "themes").mkdir()
+    (d / "themes" / "Sun Set.json").write_text(json.dumps({"base": "dark", "overrides": {}}), encoding="utf-8")
+    (d / "workflows").mkdir()
+    (d / "workflows" / "ship.js").write_text("//", encoding="utf-8")
+    return Plugin(id="local/full", name="full", has_bin=True, source=PluginSource(kind="local", locator=str(d)), components=[
+        PluginComponent(kind="output_style", name="teach", path="output-styles/teach.md"),
+        PluginComponent(kind="monitor", name="logs", path="monitors/monitors.json", payload={"command": "tail -f x", "when": "on-skill-invoke:review"}),
+        PluginComponent(kind="mcp_server", name="weather", path="./w.mcpb", payload={"bundle": {"name": "weather"}, "config": {}}),
+        PluginComponent(kind="theme", name="Sun Set", path="themes/Sun Set.json"),
+        PluginComponent(kind="workflow", name="ship", path="workflows/ship.js"),
+    ])
+
+
+def test_extras_lines(tmp_path):
+    from ziro.plugins.extras import extras_lines
+    text = "\n".join(extras_lines(_full_plugin(tmp_path)))
+    for needle in ("Extras:", "bin/: appended to PATH for shell commands while trusted and active",
+                   "Output style full:teach: Teaches (forced while this plugin is active)",
+                   "keep-coding-instructions is ignored: Ziro's persona prompt has no separate coding section",
+                   "Monitor logs (on-skill-invoke:review): interactive sessions only, when trusted",
+                   "Bundled MCP server weather", "Theme full:sun-set", "Workflows (not run): workflows/ship.js"):
+        assert needle in text
+    assert "\u2014" not in text and text.isascii()
+
+
+def test_plain_plugin_has_no_extras_block():
+    from ziro.plugins.extras import extras_lines
+    assert extras_lines(Plugin(id="local/p", name="p")) == []
+
+
+def test_slug_rule_matches_cc_theme():
+    from ziro_cli.tui.cc_theme import theme_slug
+    from ziro.plugins.extras import _theme_slug
+    for stem in ("Sun Set", "a.b", "OK_1-x"):
+        assert _theme_slug(stem) == theme_slug(stem)
+
+
+def test_plugins_info_command_prints_the_block(tmp_path, monkeypatch):
+    from ziro_cli.commands.builtins import _plugins_info
+    p = _full_plugin(tmp_path)
+    reg = PluginRegistry(); reg.add(p)
+    monkeypatch.setattr(discovery, "_REGISTRY", reg)
+    console = Console(record=True, width=160)
+    _plugins_info(object(), "local/full", console)  # type: ignore[arg-type]
+    out = console.export_text()
+    assert "Extras:" in out and "Workflows (not run): workflows/ship.js" in out
+    assert out.count("ship.js") == 1
+
+
+def test_cli_info_prints_the_block(tmp_path, monkeypatch, capsys):
+    import argparse
+    from ziro_cli.cli.plugin import _info
+    reg = PluginRegistry(); reg.add(_full_plugin(tmp_path))
+    monkeypatch.setattr(discovery, "_REGISTRY", reg)
+    assert _info(argparse.Namespace(id="local/full")) == 0
+    assert "Theme full:sun-set" in capsys.readouterr().out
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_extras_info.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'extras_lines'`.
+- [ ] **Step 3: Implement**
+  - `extras.py`: `_theme_slug(stem)` (same regex as `cc_theme.theme_slug`); `extras_lines(plugin)` builds the decision 16 lines in this order: bin (when `plugin.has_bin` or `<dir>/bin` is a directory), output styles via `output_styles.plugin_styles(plugin)` plus the keep-coding line once, monitors via `monitors.monitor_entry`, bundles (components whose `payload["bundle"]` is a dict, by `["name"]`), themes (`theme` components: file stem, or each `*.json` stem for a directory, as `<seg>:<slug>`), workflows (all `workflow` component paths joined with `, `, POSIX separators); returns `[]` when nothing applies, else `["Extras:", *lines]` with each line indented two spaces.
+  - `builtins.py::_plugins_info`: after the plugin is found and before anything renders, call `from ziro_cli.tui.cc_theme import plugin_palettes; plugin_palettes()` (adds theme notes to `import_errors` so PR 1's notes listing shows them); after the existing trust line, `for line in extras_lines(plugin): console.print(line, markup=False)`. Remove any other line in `_plugins_info` that lists workflow files (PR 1's import note stays).
+  - `cli/plugin.py::_info`: same two calls; print the lines after `render_consent_manifest(...)`.
+- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_commands.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [ ] **Step 5: Commit** `feat(plugins-cc): list extras and workflows in /plugins info` (trailer).
+
+### Task 14: Hermetic end-to-end acceptance
+
+**Files:**
+- Test: `tests/test_plugins_cc_pr6_acceptance.py`
+
+**Interfaces:**
+- Consumes: everything above plus PR 1's default-layout parsing (`output-styles/`, `themes/`, `monitors/monitors.json`, `workflows/`, `bin/`, manifest `mcpServers` bundle path) through the real `import_claude_code`.
+
+- [ ] **Step 1: Write the test** (one hand-built tmp plugin, real discovery, no real `~/.claude`):
+
+```python
+# tests/test_plugins_cc_pr6_acceptance.py
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from tests.test_plugin_bundles import MANIFEST, _zip
+from ziro.core import trust
+from ziro.plugins import discovery
+
+
+@pytest.fixture
+def installed(tmp_path, monkeypatch):
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    root = tmp_path / "plugins"
+    d = root / "kit"
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "kit", "mcpServers": "./w.mcpb"}), encoding="utf-8")
+    (d / "bin").mkdir(); (d / "bin" / "kit-tool").write_text("echo kit\n", encoding="utf-8")
+    (d / "output-styles").mkdir()
+    (d / "output-styles" / "terse.md").write_text("---\nname: terse\ndescription: Short\n---\nBe terse.\n", encoding="utf-8")
+    (d / "themes").mkdir(); (d / "themes" / "night.json").write_text(json.dumps({"base": "dark", "overrides": {"claude": "#123456"}}), encoding="utf-8")
+    (d / "monitors").mkdir()
+    (d / "monitors" / "monitors.json").write_text(json.dumps([{"name": "logs", "command": "echo hi", "when": "always"}]), encoding="utf-8")
+    (d / "workflows").mkdir(); (d / "workflows" / "ship.js").write_text("//", encoding="utf-8")
+    _zip(d / "w.mcpb", {"manifest.json": json.dumps({**MANIFEST, "user_config": {}}), "server/index.js": "//"})
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    discovery.reload_registry(native_roots=[root], claude_code_dir=tmp_path / "no-cc", enabled_state={})
+    [p] = discovery.get_registry().plugins()
+    return p, d
+
+
+def test_every_extra_surfaces(installed):
+    from ziro.plugins.extras import extras_lines, plugin_bin_dirs
+    from ziro.plugins.monitors import monitor_entry
+    from ziro.plugins.output_styles import list_output_styles
+    from ziro_cli.tui.theme import discover_palettes
+    p, d = installed
+    kinds = {c.kind for c in p.components}
+    assert {"output_style", "theme", "monitor", "workflow", "mcp_server"} <= kinds
+    assert [s.id for s in list_output_styles()] == ["kit:terse"]
+    assert discover_palettes()["kit:night"].primary == "#123456"
+    assert [monitor_entry(c).name for c in p.components if c.kind == "monitor"] == ["logs"]
+    assert plugin_bin_dirs({"thread_id": "t", "plugins_headless": False}) == []      # untrusted
+    assert discovery.enabled_plugin_mcp_servers(active_ids={p.id}) == {}            # untrusted stdio bundle
+    trust.record_plugin_trust(p.id, d)
+    assert plugin_bin_dirs({"thread_id": "t", "plugins_headless": False}) == [str(d / "bin")]
+    [server] = discovery.enabled_plugin_mcp_servers(active_ids={p.id}).values()
+    assert server["transport"] == "stdio" and server["command"] == "node"
+    text = "\n".join(extras_lines(p))
+    assert "Workflows (not run): workflows/ship.js" in text and "Bundled MCP server weather" in text
+
+
+def test_strict_security_keeps_everything_inert(installed, monkeypatch):
+    from ziro.plugins.extras import plugin_bin_dirs
+    p, d = installed
+    trust.record_plugin_trust(p.id, d)
+    monkeypatch.setenv("ZIRO_STRICT_SECURITY", "1")
+    assert plugin_bin_dirs({"thread_id": "t", "plugins_headless": False}) == []
+    assert discovery.enabled_plugin_mcp_servers(active_ids={p.id}) == {}
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_plugins_cc_pr6_acceptance.py -q -p no:cacheprovider`. Expected: PASS (every piece exists by now). A failure that shows PR 1 did not produce one of the component kinds from its default location is a cross-PR contract break: stop the run per the runbook and log which kind.
+- [ ] **Step 3: Commit** `test(plugins-cc): hermetic acceptance for PR 6 extras` (trailer).
+
+### Task 15: Gates, AGENTS.md, real-install check, push and PR
+
+**Files:**
+- Modify: `AGENTS.md` ("Plugins - Track J" section; the "Shell execution" bullet list)
+- Scratch (untracked): `.nightly/pr6-*.{log,txt,json,md}`
+
+- [ ] **Step 1:** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr6-final.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr6-final.log | sed 's/ - .*//' | sort > .nightly/pr6-final-failures.txt`; `comm -13 .nightly/pr6-baseline-failures.txt .nightly/pr6-final-failures.txt` must print nothing.
+- [ ] **Step 2:** `uv run mypy .`: `Success: no issues found`. `git diff feat/plugins-cc-5-marketplace -- packages | grep -n "^+.*\bAny\b"` shows no new declared `Any`.
+- [ ] **Step 3:** `uv run ziro schema --check` (exit 0). No config model changed in this PR (`ui_prefs.json` and `Palette` are not schema models); if `--check` fails anyway, run `uv run ziro schema --write`, confirm the diff is only from this PR's changes, and commit `chore(schemas): regenerate` (trailer).
+- [ ] **Step 4:** On Linux only, `uv run pytest tests/test_tui_snapshots.py tests/test_onboarding_snapshots.py tests/test_skills_snapshot.py -q -p no:cacheprovider`. Expected: PASS without regeneration. If one fails, regenerate only that node id (Global Constraints), inspect, commit `test(tui): regenerate <node id> snapshot` (trailer).
+- [ ] **Step 5: AGENTS.md.** In "Plugins - Track J", add one bullet (no em-dashes, keep it short; the file is size-capped):
+```
+- **Extras (PR 6)** `ziro/plugins/{extras,output_styles,monitors,bundles}.py`, `ziro_cli/tui/cc_theme.py`:
+  trusted+active plugin `bin/` is APPENDED to `run_shell` PATH per call (`plugin_bin_dirs`; needs
+  `configurable["plugins_headless"] is False`, missing = inert; a persistent bash respawns when PATH
+  changes). Output styles `<plugin>:<name>`: `/output-style` (per-workspace in `ui_prefs.json`),
+  `-p --output-style`, `force-for-plugin` wins, main agent prompt only. Monitors: `MonitorManager`,
+  started by the `monitors` context provider only when `configurable["monitors"]` (TUI, REPL), file
+  output in `<scratch>/monitors/`, NOT in `_BG`; lines go to the model as a turn notice (4,000 chars)
+  and to the TUI as `MonitorOutput`; `stop_all()` at session end. `.mcpb`/`.dxt` bundles extract to
+  `<plugin>/.mcpb-cache/` (zip-slip + D60 caps); URL bundles download in `installer.stage` into
+  `.mcpb-cache/downloads/`, the only cache part in the trust hash. CC themes are read-only
+  `<plugin>:<slug>` palettes in the `/settings` theme list (`/theme` stays retired).
+```
+  In "Shell execution", extend the "Always-on safety" bullet's env sentence with: `trusted plugin bin/ dirs appended to PATH (see Plugins)`. Commit `docs(agents): PR 6 plugin extras` (trailer).
+- [ ] **Step 6: Real-install check (outside pytest, on the server, read-only).** `python scripts/plugins_cc_scan.py --json > .nightly/pr6-scan-after.json` and `diff .nightly/pr6-scan-before.json .nightly/pr6-scan-after.json` (expected: identical; the scan counts plugin source features, which this PR does not change). Then the read-only listing (it never imports plugins, so it writes no `.mcpb-cache`):
+```bash
+python - <<'EOF' > .nightly/pr6-real-extras.txt
+import json, pathlib
+root = pathlib.Path.home() / ".claude" / "plugins"
+data = json.loads((root / "installed_plugins.json").read_text(encoding="utf-8"))["plugins"]
+for key, recs in sorted(data.items()):
+    p = pathlib.Path(recs[0]["installPath"])
+    p = p if p.is_absolute() else root / p
+    if not p.is_dir():
+        continue
+    m = {}
+    try:
+        m = json.loads((p / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    found = [d for d in ("bin", "output-styles", "themes", "monitors", "workflows") if (p / d).is_dir()]
+    found += [f"bundle:{x.name}" for x in p.glob("*.mcpb")] + [f"bundle:{x.name}" for x in p.glob("*.dxt")]
+    found += [k for k in ("outputStyles", "experimental") if k in m]
+    if found:
+        print(key, ", ".join(found))
+EOF
+```
+  Record in the PR body: the scan `counts` (`total`, `dir.bin`, and any `manifest.*` / `dir.*` keys touching extras) before and after, and every line of `.nightly/pr6-real-extras.txt`, each with what to verify by hand in a TUI session on that machine: a `bin` plugin, once trusted, shows its `bin/` last in `run_shell 'echo $PATH'`; an `output-styles` plugin lists its styles in `/output-style`; a `themes` plugin appears in `/settings` Theme; a `monitors` plugin, once trusted, prints `[<plugin>:<monitor>]` lines; a bundle appears in `/mcp` after trust; `/plugins info <id>` shows the Extras block. No real-install file is modified by this step.
+- [ ] **Step 7: Push and open the PR.**
+```bash
+git push -u origin feat/plugins-cc-6-extras
+GH_TOKEN=$(gh auth token --user hRupanjan) gh pr create \
+  --base feat/plugins-cc-5-marketplace --head feat/plugins-cc-6-extras \
+  --title "feat(plugins-cc): PR 6 extras (bin, output styles, monitors, themes, MCP bundles)" \
+  --body-file .nightly/pr6-body.md
+```
+  `.nightly/pr6-body.md` holds: a Summary (one line per X1, X2, X4, X5, X6, D21), the "Decisions made where the spec is open" list (numbered as above), the scan before/after counts and the real-install listing with its manual checks (Step 6), the gate results (Steps 1 to 4), the follow-ups (none run: no paid evals), and ends with the line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Never merge, never push to `feat/plugins-cc-parity`, never force-push.

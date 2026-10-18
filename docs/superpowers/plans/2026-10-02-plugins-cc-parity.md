@@ -7,6 +7,13 @@ stay inert until trusted, and stay force-inert under `ZIRO_STRICT_SECURITY` or
 headless.
 
 **Design spec:** `docs/superpowers/specs/2026-10-02-plugins-cc-parity-design.md`
+
+> **Precedence (2026-10-18).** Spec section 13 (decisions D33 to D60) and section 14
+> (cross-PR interface contract) override this fix list wherever they differ. Every
+> "fetch the docs before coding", "confirm at PR start" or "decided at PR start" note
+> below is closed there; the unattended run does not re-read the Claude Code docs.
+> Task-level steps live in `docs/superpowers/plans/2026-10-18-plugins-cc-pr<N>-*.md`;
+> the run order and rules live in `2026-10-18-plugins-cc-runbook.md`.
 (decisions D1 to D32, contracts, branch workflow). This plan is the fix-level detail.
 
 **Reference spec:** `https://code.claude.com/docs/en/plugins-reference` (manifest,
@@ -28,7 +35,7 @@ for the moved read sites.
 
 ## Impact evidence
 
-Scanned (`python scripts/plugins_cc_scan.py`) the 56 plugins in this machine's `~/.claude/plugins/installed_plugins.json`
+Scanned (`python scripts/plugins_cc_scan.py`) the 56 plugins (58 on the 2026-10-18 re-scan) in this machine's `~/.claude/plugins/installed_plugins.json`
 (2026-10-02). Counts are plugins affected; the fix IDs are below.
 
 | Finding | Plugins | Fix |
@@ -386,9 +393,7 @@ Register every plugin skill there too, as `#<plugin>:<skill>` (CC: `/<plugin>:<s
 name from frontmatter `name` or the dir; no double prefix if `name` already starts
 with the plugin name). Running it loads the skill body as the turn's prompt, with
 `$ARGUMENTS` substituted. Hidden when frontmatter `user-invocable: false`. A command
-and a skill with the same name: the command wins (CC behavior to confirm at PR 2
-start). Nothing is added to the `/` view. Other skill frontmatter fields wait for the
-G2 discussion.
+and a skill with the same name: the skill wins (spec D37). Nothing is added to the `/` view. Skill frontmatter per spec D33 to D36.
 
 **Tests.** skill appears under `#`; `user-invocable: false` hides it; name clash rule;
 activation still gated per thread.
@@ -503,8 +508,8 @@ fire. The stdin `tool_name` is also the ziro name, so scripts that branch on
 `"Bash"` misbehave even when they run.
 
 **Fix.** For `stdin == "claude_code"` specs: translate the ziro tool name to its CC
-name with the reverse of `CC_TOOL_MAP` (PR 2), then match the CC matcher as a regex
-(CC semantics: `*` or empty = all, else regex full match). Send the CC name and a
+name with the reverse of `CC_TOOL_MAP` (PR 2), then match the CC matcher with CC semantics (spec D43: exact name or `|`/`,` list
+for plain matchers, else unanchored regex). Send the CC name and a
 CC-shaped `tool_input` (`command` for Bash, `file_path`/`content` for Write, ...) on
 stdin. Tools without a CC equivalent: send the ziro name, match only `*`.
 
@@ -697,15 +702,12 @@ One reader module (`plugins/cc_settings.py`) used by K7, K8, U1, D2.
   PR 5 start.
 
 ### K9. Auto-update, public and private (G8)
-- Marketplaces and installed plugins update automatically: on startup, in the
-  background (never on the graph thread, never stdout), throttled (default once per
-  24 h, config knob), per-marketplace opt-out. Manual `ziro plugin update` unchanged.
+- Marketplaces and installed plugins update automatically: after the first message of an interactive session (random delay up to 10 min, spec D59), in the
+  background (never on the graph thread, never stdout), once per session, per-marketplace `autoUpdate` (default on only for
+  `claude-plugins-official`, spec D59). Manual `ziro plugin update` unchanged.
 - Respects K6: a pinned `version` updates only when the version string changes.
-- Private repos: git uses the user's existing credential helpers; for non-interactive
-  fetches read the host tokens Claude Code documents (e.g. `GITHUB_TOKEN`/`GH_TOKEN`,
-  GitLab and Bitbucket equivalents; exact names from
-  `https://code.claude.com/docs/en/plugins/host-marketplace` at PR 5 start). Tokens are
-  never written to disk, logs, or the consent manifest.
+- Private repos: non-interactive git with the user's credential helpers and ssh-agent;
+  Ziro reads no tokens itself (spec D59).
 - An update changes the content hash, so a trusted plugin with code-running parts
   needs re-consent (D15); until then its dangerous components stay inert and the UI
   shows `update pending trust`.
@@ -722,7 +724,7 @@ One reader module (`plugins/cc_settings.py`) used by K7, K8, U1, D2.
 
 ## PR 6: extras (in scope, spec D16 and section 8a)
 
-- **X1 `bin/`**: prepend the plugin's `bin/` to PATH for `shell:run_shell` while the
+- **X1 `bin/`**: append the plugin's `bin/` to PATH (after the user's entries, spec D53) for `shell:run_shell` while the
   plugin is active for the thread. Dangerous (`shell_exec` grant), trust-gated.
   Watch: the shell tool resolves bash once; PATH must be per-call env.
 - **X2 output styles**: `output-styles/*.md` surface as selectable styles appended to
@@ -762,7 +764,7 @@ D19), no `ziro config doctor` integration.
 ### L2. `--plugin-dir <path>` (G5)
 `ziro --plugin-dir <path>` (repeatable; TUI, REPL and `-p`) loads a plugin folder for
 that session only: not installed, not written to plugin state, scope `session`, id
-`<name>@local`. Wins over an installed plugin with the same name for that session.
+`<name>@inline` (spec D60). Wins over an installed plugin with the same name for that session.
 Trust is not skipped: code-running components still need consent, keyed by content
 hash, so editing the plugin asks again. `/reload-plugins` re-reads it. Use case:
 plugin authors testing before publishing.
