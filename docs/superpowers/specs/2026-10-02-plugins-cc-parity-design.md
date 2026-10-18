@@ -1,7 +1,7 @@
 # Claude Code plugin parity
 
 Design. Written 2026-10-02 on `feat/plugins-cc-parity` (the integration branch for
-this work, see section 9). Decisions D1 to D21 agreed with the user 2026-10-02;
+this work, see section 9). Decisions D1 to D26 agreed with the user 2026-10-02;
 re-verified against the branch after the 2026-10-18 `master` merge (`6e6b520`). Fix-level detail lives in the companion plan
 `docs/superpowers/plans/2026-10-02-plugins-cc-parity.md`; this spec fixes the
 decisions, architecture and contracts that plan relies on.
@@ -35,6 +35,7 @@ installed on the dev machine (baseline counts in the plan):
 ## Non-goals
 
 - Channels and mod `types`: parsed and reported, not run.
+- Plugin evals (D26).
 - Claude.ai / Cowork distribution rules, Anthropic directory listing fields.
 - `prompt` and `agent` hook types in the first pass (none in local use).
 - Writing Claude Code's own state files (`installed_plugins.json`, `settings.json`).
@@ -56,7 +57,7 @@ installed on the dev machine (baseline counts in the plan):
 | D10 | Hook context | `HookDecision` gains `context: str`; `session_start` and `pre_turn` outcomes inject it into the model context. Cap is **per hook**; the default is set in PR 3 from measured output of real trusted plugin hooks, not guessed. Never printed. |
 | D11 | Shell blocks in commands | Trusted plugin: `` !`cmd` `` and ` ```! ` blocks run during expansion through `shell:run_shell` and the normal shell approval prompt, labelled with a `plugin command` chip. Untrusted plugin: stripped, as today. |
 | D12 | Sensitive `userConfig` | `keyring` becomes a hard dependency of `ziro-core`; sensitive values live in the OS credential store only. A missing backend (headless Linux) refuses to store and leaves the value unset. Never plaintext. |
-| D13 | Claude Code state | Read `enabledPlugins` and `pluginConfigs` from `~/.claude/settings.json` as defaults for CC-installed plugins. Ziro's own state wins once written. |
+| D13 | Claude Code state | Read only plugin keys (`enabledPlugins`, `pluginConfigs`, `extraKnownMarketplaces`, `strictKnownMarketplaces`) from CC's user, project and local settings files (local > project > user), read-only, as defaults. Nothing else from CC settings is read. Ziro's own state wins once written. |
 | D14 | Install id | Accept both `plugin@market` (Claude Code) and `market:plugin` (current). |
 | D15 | Trust hash | Exclude `.git/` and `.mcpb-cache/`. Silent one-time migration: a trusted plugin whose old-algorithm hash still matches is re-recorded with the new hash; a mismatch revokes as usual. |
 | D16 | Extras in scope | `bin/`, monitors, output styles, `.mcpb`/`.dxt` bundles, themes and LSP servers are all built in this project (PR 6, PR 8). |
@@ -64,6 +65,11 @@ installed on the dev machine (baseline counts in the plan):
 | D18 | `command` plugin source | Ask first: show the exact command, require a yes, then the normal consent manifest. Always refused when headless or under `ZIRO_STRICT_SECURITY`. |
 | D19 | Validator | Standalone `ziro plugin validate` only; no `ziro config doctor` integration. |
 | D20 | Hook cap granularity | Per hook (see D10). |
+| D22 | `ws` MCP | Maps to Ziro's `websocket` transport (live round-trip verified 2026-10-18). A plugin `ws` server with `headers` is refused with an import error: the SDK websocket client cannot send headers, and connecting unauthenticated is worse than not connecting. |
+| D23 | `--plugin-dir` | Session-only load of a plugin folder for testing (PR 7, L2). Trust still applies, keyed by content hash. |
+| D24 | Org marketplaces | `extraKnownMarketplaces` offered for registration with one consent prompt (never headless); `strictKnownMarketplaces` enforced on add and install (PR 5, K8). |
+| D25 | Auto-update | Marketplaces and plugins, public and private, update in the background, throttled, version pins honored, tokens never persisted; an update that changes a trusted plugin's hash needs re-consent before its code runs again (PR 5, K9). |
+| D26 | Plugin evals | Out of scope (`experimental.evals`, `claude plugin eval`). |
 | D21 | Workflows | Not run. `workflows/*.js` and the `workflows` manifest key are parsed and listed in `/plugins info` with the import note `workflows are not supported in Ziro`. A JS workflow runtime is a separate project, started only if a real plugin needs it (decided 2026-10-18). |
 
 ## 1. Architecture
@@ -376,7 +382,9 @@ an import note. Exec form (`args`) runs argv directly with per-argument expansio
 Sources: add `url`, `git-subdir`, `archive` (https, size cap, zip-slip guard), `npm`,
 and `command` per D18 (ask first: exact command shown, explicit yes, then consent;
 refused headless or strict). `ref` and `sha` on every git kind (sha uses a non-shallow fetch).
-Install ids per D14. Entry merge per section 3.4. Reserved official marketplace names
+Install ids per D14. Entry merge per section 3.4 (entry `hooks` inline only; a
+marketplace-root entry listing `skills` loads only those). Org settings per D24,
+auto-update per D25. Reserved official marketplace names
 refused on add. Trust hash per D15. Manifest `version` pins updates.
 
 ## 8a. Extras (PR 6)

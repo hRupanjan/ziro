@@ -7,7 +7,7 @@ stay inert until trusted, and stay force-inert under `ZIRO_STRICT_SECURITY` or
 headless.
 
 **Design spec:** `docs/superpowers/specs/2026-10-02-plugins-cc-parity-design.md`
-(decisions D1 to D21, contracts, branch workflow). This plan is the fix-level detail.
+(decisions D1 to D26, contracts, branch workflow). This plan is the fix-level detail.
 
 **Reference spec:** `https://code.claude.com/docs/en/plugins-reference` (manifest,
 components, env vars, layout) and `https://code.claude.com/docs/en/plugin-marketplaces`
@@ -49,7 +49,8 @@ Scanned (`python scripts/plugins_cc_scan.py`) the 56 plugins in this machine's `
 | Hook events used: Stop 6, SessionStart 6, UserPromptSubmit 5, PostToolUse 5, PreToolUse 3, SessionEnd 3, SubagentStop 1, Setup 1 | | H1, H4 |
 | Hook types used: `command` only (38) | | H5 is spec-only |
 
-Not seen locally but in the spec (ship later, or on demand): `bin/`, `settings.json`,
+Plugin evals (`experimental.evals`, `claude plugin eval`) are out of scope (G9,
+2026-10-18). Not seen locally but in the spec (ship later, or on demand): `bin/`, `settings.json`,
 `dependencies`, `defaultEnabled`, `outputStyles`, monitors, channels, themes,
 workflows, `.mcpb` bundles, `git-subdir`/`npm`/`archive` sources, `strict` entries.
 
@@ -61,9 +62,9 @@ workflows, `.mcpb` bundles, `git-subdir`/`npm`/`archive` sources, `strict` entri
 | PR 2 agent and command frontmatter | A1-A4, C1-C4 | medium | plugin agents are toolless today |
 | PR 3 hook parity | H1-H6, V4 | high, touches shared hook runner | biggest behavior surface; needs PR 1's env vars |
 | PR 4 user config + dependencies + defaults | U1-U3, D1, D2, S1 | medium, needs TUI prompts | low local demand (1 plugin) |
-| PR 5 marketplace and installer | K1-K7 | medium | only matters for installs through ziro |
+| PR 5 marketplace and installer | K1-K10 | medium | only matters for installs through ziro |
 | PR 6 extras | X1-X7 | medium | in scope (D16); needs PR 2 for shell runs |
-| PR 7 validator | L1 | low | rides on PR 1's parser |
+| PR 7 validator and `--plugin-dir` | L1, L2 | low | rides on PR 1's parser |
 | PR 8 LSP client | X3 | high, new subsystem | in scope (D17); 3 local LSP plugins |
 
 All PRs target `feat/plugins-cc-parity` and are squash-merged. Only the final PR,
@@ -151,7 +152,11 @@ MCP server appears in `merge_plugin_mcp_servers` output (gated, stdio).
 Show `display_name or name` in `PluginPanel` and `ziro plugin list|info`. Keep
 namespacing on `id` (unchanged rule: never namespace by manifest `name`).
 
-**Tests.** author object, author string, author missing; displayName shown in panel
+`homepage` must parse as a URL; otherwise the plugin loads nothing and gets the import
+error `homepage is not a valid URL` (CC fails the load). A `CLAUDE.md` at the plugin
+root is never loaded as context (validator warns, L1).
+
+**Tests.** author object, author string, author missing; bad homepage; displayName shown in panel
 row (non-snapshot unit test on the row builder).
 
 ### M3. `.mcp.json` without the `mcpServers` wrapper
@@ -238,10 +243,19 @@ native (non-plugin) skills never substituted.
 **Fix.** In `_cc_mcp_to_server(cfg, *, plugin_root, plugin_data)`: expand vars in
 `command`, `args`, `env` (stdio) and `url`, `headers` (http/sse). Export
 `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA` into the stdio env. Also carry
-`headers` through for http/sse (dropped today), and treat `type: "ws"` explicitly
-(unsupported -> skip with import error rather than mis-typing it as streamable_http).
+`headers` through for http/sse (dropped today), and map `type: "ws"` to Ziro's
+`websocket` transport (verified 2026-10-18: a live round-trip through
+`mcp_client._build_connection` + `MultiServerMCPClient` against a local MCP websocket
+server listed and called a tool). Limits found: the SDK's `websocket_client(url)` takes
+no headers, so `_build_connection` drops them, and OAuth is refused on websocket. A
+plugin `ws` server **with** `headers` therefore gets the import error
+`ws server <name>: headers are not supported` and stays off, rather than connecting
+unauthenticated. The SDK marks its websocket transport deprecated (removal planned
+in `mcp` 2.0), so re-check on every `mcp` bump.
 
-**Tests.** telegram-shaped config resolves; headers carried; ws skipped.
+**Tests.** telegram-shaped config resolves; headers carried for http/sse; `ws` maps to
+`websocket`; `ws` with headers is refused with the import error; one live websocket
+round-trip test (local starlette + `mcp.server.websocket`, marked slow).
 
 ### V3. `${CLAUDE_PLUGIN_DATA}` directory
 
@@ -574,10 +588,46 @@ revokes as usual.
 Manifest `version` set: `update` is a no-op until the version string changes (CC
 semantics). Unset: track the ref head.
 
-### K7. Read CC `enabledPlugins` (spec D13, in scope)
-For CC-installed plugins, seed the global default from `~/.claude/settings.json`
-`enabledPlugins` so a plugin disabled in CC is not silently on in ziro. ziro state
-still wins once written.
+### K7. Read CC plugin settings (spec D13, in scope)
+Read only the plugin keys, never anything else, from Claude Code's settings files:
+`enabledPlugins`, `pluginConfigs`, `extraKnownMarketplaces`, `strictKnownMarketplaces`.
+Files: `~/.claude/settings.json` (user), `<project>/.claude/settings.json` (project),
+`<project>/.claude/settings.local.json` (local); precedence local > project > user.
+Read-only. For CC-installed plugins, `enabledPlugins` seeds the default so a plugin
+disabled in CC is not silently on in Ziro; Ziro state still wins once written.
+One reader module (`plugins/cc_settings.py`) used by K7, K8, U1, D2.
+
+### K8. Org marketplace settings (G7)
+- `extraKnownMarketplaces` (from CC settings per K7, or Ziro's own config key): each
+  entry is offered for registration. Interactive: one consent prompt listing the
+  marketplaces to add. Headless or strict: not added, import note.
+- `strictKnownMarketplaces`: when set, `marketplace add` and installs from any
+  marketplace not on the list are refused (`Marketplace <name> is not allowed by
+  strictKnownMarketplaces`). Enforced in `marketplace.py` and `installer.py`.
+- Exact entry shapes fetched from `https://code.claude.com/docs/en/plugins/org` at
+  PR 5 start.
+
+### K9. Auto-update, public and private (G8)
+- Marketplaces and installed plugins update automatically: on startup, in the
+  background (never on the graph thread, never stdout), throttled (default once per
+  24 h, config knob), per-marketplace opt-out. Manual `ziro plugin update` unchanged.
+- Respects K6: a pinned `version` updates only when the version string changes.
+- Private repos: git uses the user's existing credential helpers; for non-interactive
+  fetches read the host tokens Claude Code documents (e.g. `GITHUB_TOKEN`/`GH_TOKEN`,
+  GitLab and Bitbucket equivalents; exact names from
+  `https://code.claude.com/docs/en/plugins/host-marketplace` at PR 5 start). Tokens are
+  never written to disk, logs, or the consent manifest.
+- An update changes the content hash, so a trusted plugin with code-running parts
+  needs re-consent (D15); until then its dangerous components stay inert and the UI
+  shows `update pending trust`.
+- Failure (offline, auth) keeps the installed version and records a note; never blocks
+  startup.
+
+### K10. Marketplace entry rules (G10)
+- Entry `hooks` load only as an inline object; a path or array in an entry gets the
+  import error `hooks not yet supported in a marketplace entry` (CC wording).
+- An entry whose `source` is the marketplace root and lists `skills` loads only those
+  subdirectories; the default `skills/` is not scanned.
 
 ---
 
@@ -605,9 +655,28 @@ still wins once written.
 ### L1. `ziro plugin validate <dir>`
 Reuse the PR 1 parser in a strict mode that collects `import_errors` plus spec
 warnings (unknown top-level field, non-kebab name, missing version/description/author,
-reserved name, unquoted `${CLAUDE_PLUGIN_ROOT}` in shell-form hooks). Exit codes:
+unquoted `${CLAUDE_PLUGIN_ROOT}` in shell-form hooks, a root `CLAUDE.md`). Also:
+- **Name rules:** non-empty, no spaces, `@`, `:`, path separators, control or bidi
+  characters. Reserved (error): starts with `claude-`, `anthropic-`, `anthropics-`,
+  `cc-plugin-`; is `claude`, `anthropic`, `anthropics`, `claude-code`, `claude-mods`;
+  `official` beside `claude`/`anthropic`. Warning: `claude`/`anthropic`/`anthropics`
+  as a whole word elsewhere. Case-insensitive, separator runs collapsed. CC messages
+  verbatim.
+- **MCP checks (G11):** error on an entry the loader would drop, a
+  `${user_config.KEY}` naming an undeclared option, a remote `url` that is not an
+  absolute URL; warning on `http://` or `ws://` to a non-loopback host and on a
+  header value that looks like a literal credential.
+- Validates a marketplace dir too (`marketplace.json`, entry names, `..` in sources). Exit codes:
 0 pass, 1 errors, `--strict` turns warnings into failures. Standalone only (spec
 D19), no `ziro config doctor` integration.
+
+### L2. `--plugin-dir <path>` (G5)
+`ziro --plugin-dir <path>` (repeatable; TUI, REPL and `-p`) loads a plugin folder for
+that session only: not installed, not written to plugin state, scope `session`, id
+`<name>@local`. Wins over an installed plugin with the same name for that session.
+Trust is not skipped: code-running components still need consent, keyed by content
+hash, so editing the plugin asks again. `/reload-plugins` re-reads it. Use case:
+plugin authors testing before publishing.
 
 ---
 
@@ -617,7 +686,7 @@ D19), no `ziro config doctor` integration.
 New `ziro/lsp/`: strict `lspServers` / `.lsp.json` parse (PR 1 already reads them),
 trust-gated `process_spawn`, lazy start per extension, stdio JSON-RPC on a dedicated
 loop thread, `didOpen`/`didChange` after write/edit tools, `publishDiagnostics`
-appended (capped) to the tool result, restart policy per config, `/lsp` command and
+appended (capped) to the tool result, restart policy per config, `requestTimeout` (default 60000 ms), `/lsp` command and
 TUI badge. Client library chosen at PR 8 start (`lsprotocol` + small client, or
 `pygls`). Acceptance: pyright-lsp plugin, trusted, reports a type error in a Python
 file the agent just edited, within the same turn.
