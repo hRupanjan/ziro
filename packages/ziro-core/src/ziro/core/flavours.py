@@ -74,7 +74,10 @@ class FlavourSpec(BaseModel):
     )
     model: _OptionalText = Field(default=None, description="Model the flavour switches to.")
     provider: _OptionalText = Field(default=None, description="Provider for model.")
-    reasoning_effort: _OptionalText = Field(default=None, description="Reasoning effort the flavour sets.")
+    reasoning_effort: _OptionalText = Field(
+        default=None,
+        description="Reasoning effort (low, medium, high, xhigh, max or off) the flavour sets.",
+    )
 
 
 def _overlay_file(key: str) -> str:

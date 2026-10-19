@@ -29,6 +29,10 @@ _THINKING_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 
 
 class AnthropicAdapter(LLMAdapter):
+    @classmethod
+    def supported_efforts(cls, model: str) -> frozenset[str]:
+        return frozenset({"off", "low", "medium", "high", "xhigh", "max"})
+
     def __init__(
         self,
         chat_client,
@@ -113,6 +117,8 @@ class AnthropicAdapter(LLMAdapter):
         new._runnable = apply_retry(bound, self._retry_cfg)
         new._header_templates = self._header_templates
         new._fallback_session = self._fallback_session
+        if hasattr(self, "_ziro_build"):
+            setattr(new, "_ziro_build", getattr(self, "_ziro_build"))
         return new
 
     def context_window(self) -> int | None:

@@ -1310,7 +1310,7 @@
             }
           ],
           "default": null,
-          "description": "high, medium, low or \"off\". Quote \"off\": bare off is YAML false and reads as unset. Unset uses the environment default.",
+          "description": "high, medium, low, xhigh, max or \"off\". Quote \"off\": bare off is YAML false and reads as unset. Unset uses the environment default.",
           "title": "Reasoning Effort"
         },
         "retry": {

@@ -160,7 +160,7 @@ class ZiroTUI(App):
     ]
 
     # F15: the Ctrl+T cycle order (also used to advance from the current value).
-    _THINK_CYCLE = ("off", "low", "medium", "high")
+    _THINK_CYCLE = ("off", "low", "medium", "high", "xhigh", "max")
 
     def __init__(self, runner: "TurnRunner | None" = None,
                  graph_loop: "asyncio.AbstractEventLoop | None" = None,
@@ -1665,12 +1665,12 @@ class ZiroTUI(App):
             # add/remove <id> — unchanged: falls through to the shared registry
             # handler (_capability in ziro_cli/commands/builtins.py) below.
         if name == "think":
-            efforts = ("high", "medium", "low", "off")
+            efforts = ("high", "medium", "low", "off", "xhigh", "max")
             if not arg:
                 log.write(
                     f"[dim]Current reasoning effort: "
                     f"{self.runner.reasoning_effort or 'default'}. "
-                    f"Type /think <high|medium|low|off> (or Ctrl+T to cycle).[/dim]"
+                    f"Type /think <high|medium|low|off|xhigh|max> (or Ctrl+T to cycle).[/dim]"
                 )
                 return True
             effort = arg.strip().lower()

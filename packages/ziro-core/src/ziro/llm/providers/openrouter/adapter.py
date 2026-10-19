@@ -21,6 +21,10 @@ class OpenrouterAdapter(LLMAdapter):
     """Wraps a ``ChatOpenAI`` pointed at OpenRouter, with retry applied once at
     construction (and re-applied on ``bind_tools``)."""
 
+    @classmethod
+    def supported_efforts(cls, model: str) -> frozenset[str]:
+        return frozenset({"off", "low", "medium", "high", "xhigh"})
+
     def __init__(self, chat_model: ChatOpenAI, retry_cfg: RetryConfig | None = None):
         self._chat_model = chat_model
         self._retry_cfg = retry_cfg or RetryConfig()
@@ -109,6 +113,8 @@ class OpenrouterAdapter(LLMAdapter):
         new._chat_model = self._chat_model
         new._retry_cfg = self._retry_cfg
         new._runnable = apply_retry(bound, self._retry_cfg)
+        if hasattr(self, "_ziro_build"):
+            setattr(new, "_ziro_build", getattr(self, "_ziro_build"))
         return new
 
     def context_window(self) -> int | None:

@@ -738,7 +738,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="UI theme name (overrides the saved preference for this launch).",
     )
     parser.add_argument(
-        "--think", default=None, choices=["high", "medium", "low", "off"],
+        "--think", default=None, choices=["high", "medium", "low", "off", "xhigh", "max"],
         help="Seed the reasoning effort for this session (F15; /think to change live).",
     )
     parser.add_argument(

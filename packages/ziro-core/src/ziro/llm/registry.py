@@ -6,7 +6,10 @@ under ``ziro/llm/providers/<name>/`` and add one line to ``_PROVIDERS``.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
+from loguru import logger
 
 from ziro.llm.models import GenParams, ProviderSpec
 from ziro.llm.providers import anthropic, openai, openrouter
@@ -19,6 +22,18 @@ if TYPE_CHECKING:
     from ziro.llm.adapter import LLMAdapter
 
 DEFAULT_PROVIDER = "openrouter"
+EFFORT_ORDER: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+_CLAMP_LOGGED: set[tuple[str, str, str]] = set()
+
+
+@dataclass(frozen=True)
+class AdapterBuild:
+    provider: str | None
+    model: str
+    max_tokens: int | None
+    reasoning_effort: str | None
+    temperature: float | None
+    retry_cfg: RetryConfig | None
 
 _PROVIDERS: dict[str, ProviderSpec] = {
     "openrouter": openrouter.PROVIDER,
@@ -54,6 +69,41 @@ def available_providers() -> list[str]:
     return sorted(name for name, spec in _PROVIDERS.items() if not spec.stub)
 
 
+def clamp_effort(
+    effort: str | None,
+    supported: frozenset[str],
+    *,
+    provider: str,
+    model: str,
+) -> str | None:
+    """Lower a requested effort to the highest supported, non-rejected level."""
+    if effort is None or effort in ("", "off") or effort not in EFFORT_ORDER:
+        return effort
+    from ziro.llm.capabilities import effort_rejected
+
+    requested_index = EFFORT_ORDER.index(effort)
+    selected = next(
+        (
+            level
+            for level in reversed(EFFORT_ORDER[: requested_index + 1])
+            if level in supported and not effort_rejected(model, provider, level)
+        ),
+        "",
+    )
+    if selected != effort:
+        key = (provider, model, effort)
+        if key not in _CLAMP_LOGGED:
+            _CLAMP_LOGGED.add(key)
+            logger.info(
+                "reasoning effort {} not supported {} on {}; using {}",
+                effort,
+                supported,
+                model,
+                selected,
+            )
+    return selected
+
+
 def build_adapter(
     provider: str | None,
     *,
@@ -68,11 +118,65 @@ def build_adapter(
     ``GenParams``."""
     spec = get_provider(provider)
     conn = spec.connection.resolve()
+    adapter_cls = spec.adapter_loader()
+    resolved_effort = clamp_effort(
+        reasoning_effort,
+        adapter_cls.supported_efforts(model),
+        provider=spec.name,
+        model=model,
+    )
     params = GenParams(
         max_tokens=max_tokens,
-        reasoning_effort=reasoning_effort,
+        reasoning_effort=resolved_effort,
         temperature=temperature,
     )
-    return spec.adapter_loader().build(
+    adapter = adapter_cls.build(
         model=model, connection=conn, params=params, retry_cfg=retry_cfg
+    )
+    try:
+        setattr(adapter, "_ziro_build", AdapterBuild(
+            provider=spec.name,
+            model=model,
+            max_tokens=max_tokens,
+            reasoning_effort=resolved_effort,
+            temperature=temperature,
+            retry_cfg=retry_cfg,
+        ))
+    except AttributeError:
+        pass
+    return adapter
+
+
+def lower_effort_adapter(adapter: LLMAdapter, thread: str | None = None) -> LLMAdapter | None:
+    """Record the current effort rejection and rebuild one level lower."""
+    build = getattr(adapter, "_ziro_build", None)
+    if not isinstance(build, AdapterBuild) or build.reasoning_effort not in EFFORT_ORDER:
+        return None
+    from ziro.llm.capabilities import mark_rejected
+
+    # Effort support is learned per model, so the rebuilt adapter's clamp sees
+    # this rejection on later threads too. Keep the optional thread fact for
+    # callers that inspect the per-thread rejection ledger.
+    mark_rejected(
+        build.model,
+        build.provider,
+        {f"effort:{build.reasoning_effort}"},
+    )
+    if thread is not None:
+        mark_rejected(
+            build.model,
+            build.provider,
+            {f"effort:{build.reasoning_effort}"},
+            thread,
+        )
+    index = EFFORT_ORDER.index(build.reasoning_effort)
+    if index == 0:
+        return None
+    return build_adapter(
+        build.provider,
+        model=build.model,
+        max_tokens=build.max_tokens,
+        reasoning_effort=EFFORT_ORDER[index - 1],
+        temperature=build.temperature,
+        retry_cfg=build.retry_cfg,
     )

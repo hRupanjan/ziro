@@ -538,11 +538,11 @@ def _model(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
-_EFFORTS = ("high", "medium", "low", "off")
+_EFFORTS = ("high", "medium", "low", "off", "xhigh", "max")
 
 
 def _think(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    """/think <high|medium|low|off>: set the live reasoning effort and rebuild the
+    """/think <high|medium|low|off|xhigh|max>: set the live reasoning effort and rebuild the
     bound LLM + graph (mirrors /model — queues pending_coro for the loop). Bare
     /think prints the current value. Warns (does not block) on a model that cannot
     reason (F15)."""
@@ -550,7 +550,7 @@ def _think(session: ChatSession, arg: str, console: Console) -> CommandResult:
         console.print(
             f"[dim]Current reasoning effort: "
             f"{session.reasoning_effort or 'env default'}. "
-            f"Use /think <high|medium|low|off>.[/dim]"
+            f"Use /think <high|medium|low|off|xhigh|max>.[/dim]"
         )
         return CommandResult()
     effort = arg.strip().lower()
@@ -1443,8 +1443,8 @@ def register_builtins(registry: CommandRegistry) -> None:
                 usage="/settings", category="config")
     )
     registry.register(
-        Command("think", "Set reasoning effort (high|medium|low|off).", _think,
-                usage="/think <high|medium|low|off>", category="config")
+        Command("think", "Set reasoning effort (high|medium|low|off|xhigh|max).", _think,
+                usage="/think <high|medium|low|off|xhigh|max>", category="config")
     )
     registry.register(
         Command("mode", "Show / switch the agent's execution mode.", _mode,

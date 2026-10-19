@@ -253,7 +253,7 @@ def test_effort_values_are_valid_ziro_efforts():
 - Produces: `LLMAdapter.supported_efforts(model: str) -> frozenset[str]` (classmethod, every adapter, decision 33); `ziro.llm.registry.EFFORT_ORDER: tuple[str, ...]`; `@dataclass(frozen=True) class AdapterBuild: provider: str | None; model: str; max_tokens: int | None; reasoning_effort: str | None; temperature: float | None; retry_cfg: RetryConfig | None`; `clamp_effort(effort: str | None, supported: frozenset[str], *, provider: str, model: str) -> str | None`; `lower_effort_adapter(adapter: LLMAdapter, thread: str | None = None) -> LLMAdapter | None`; `ziro.llm.capabilities.effort_rejected(model: str, provider: str | None, level: str) -> bool` (`(None, provider_name(provider), model, f"effort:{level}") in _REJECTED`).
 - Consumes: Task 2 `VALID_REASONING_EFFORTS`; existing `mark_rejected`, `reset_rejections`, `_is_bad_request`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_llm_effort_support.py
@@ -384,10 +384,10 @@ def test_think_accepts_xhigh_and_max(monkeypatch):
     assert s.pending_coro == "max" and not any("Unknown effort" in line for line in out)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_llm_effort_support.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'EFFORT_ORDER' from 'ziro.llm.registry'`.
-- [ ] **Step 3: Implement** decision 33 and the interfaces above (`registry.py` gains `from loguru import logger` at module top; loguru is import-light). `lower_effort_adapter` is looked up as `ziro.llm.registry.lower_effort_adapter` at call time inside `agent_node` (function-local `from ziro.llm import registry as _llm_registry`), so the test's patch reaches it. The effort branch re-sends `[system] + clean_messages` once with `_llm_box[0].bind_tools(tools)`; `pre_model` is not fired again (same model round, as the media resend). Set the two `reasoning_effort` descriptions of decision 35, then `uv run ziro schema --write` and include the regenerated schema files in the commit.
-- [ ] **Step 4: Run** `uv run pytest tests/test_llm_effort_support.py tests/test_media_filter.py tests/test_llm_adapter.py tests/test_anthropic_adapter.py tests/test_anthropic_adapter_base_url.py tests/test_openai_adapter.py tests/test_openai_provider.py tests/test_custom_providers.py tests/test_nodes.py tests/test_commands.py tests/test_config_schemas.py -q -p no:cacheprovider`. Expected: PASS. `uv run ziro schema --check` exits 0. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(llm): xhigh and max effort, per-adapter support, logged downgrade and one-level fallback (D88)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_llm_effort_support.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'EFFORT_ORDER' from 'ziro.llm.registry'`.
+- [x] **Step 3: Implement** decision 33 and the interfaces above (`registry.py` gains `from loguru import logger` at module top; loguru is import-light). `lower_effort_adapter` is looked up as `ziro.llm.registry.lower_effort_adapter` at call time inside `agent_node` (function-local `from ziro.llm import registry as _llm_registry`), so the test's patch reaches it. The effort branch re-sends `[system] + clean_messages` once with `_llm_box[0].bind_tools(tools)`; `pre_model` is not fired again (same model round, as the media resend). Set the two `reasoning_effort` descriptions of decision 35, then `uv run ziro schema --write` and include the regenerated schema files in the commit.
+- [x] **Step 4: Run** `uv run pytest tests/test_llm_effort_support.py tests/test_media_filter.py tests/test_llm_adapter.py tests/test_anthropic_adapter.py tests/test_anthropic_adapter_base_url.py tests/test_openai_adapter.py tests/test_openai_provider.py tests/test_custom_providers.py tests/test_nodes.py tests/test_commands.py tests/test_config_schemas.py -q -p no:cacheprovider`. Expected: PASS. `uv run ziro schema --check` exits 0. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(llm): xhigh and max effort, per-adapter support, logged downgrade and one-level fallback (D88)` (trailer).
 
 ### Task 3: One frontmatter parser in `ziro/skills/frontmatter.py` (D86), re-exported as `ziro.plugins.frontmatter`
 

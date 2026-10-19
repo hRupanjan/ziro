@@ -24,6 +24,10 @@ class OpenAIAdapter(LLMAdapter):
     ``base_url``), with retry applied once at construction (and re-applied on
     ``bind_tools``)."""
 
+    @classmethod
+    def supported_efforts(cls, model: str) -> frozenset[str]:
+        return frozenset({"off", "low", "medium", "high"})
+
     def __init__(
         self,
         chat_model,
@@ -123,6 +127,8 @@ class OpenAIAdapter(LLMAdapter):
         new._runnable = apply_retry(bound, self._retry_cfg)
         new._header_templates = self._header_templates
         new._fallback_session = self._fallback_session
+        if hasattr(self, "_ziro_build"):
+            setattr(new, "_ziro_build", getattr(self, "_ziro_build"))
         return new
 
     def context_window(self) -> int | None:
