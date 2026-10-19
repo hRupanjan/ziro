@@ -198,6 +198,7 @@ def get_child_graph(
     subagents: "SubagentLibrary | None" = None,
     headless: bool = True,
     agent_shell: bool = False,
+    trusted: bool | None = None,
 ):
     """An already-compiled child graph (cached) for ``agent_id`` under
     ``parent_rights``, built on the ACTIVE ``provider`` + a specific ``model``
@@ -206,17 +207,19 @@ def get_child_graph(
     provider+model+reasoning_effort — two runs on the same model but a
     different resolved effort must not share a cached binding. The key also holds
     the child's resolved ``allowed`` set, so a trust grant or revoke never reuses a
-    compile built under the other answer. ``headless`` defaults to True (fail
+    compile built under the other answer. ``trusted`` (optional) is a precomputed ``plugin_trusted()`` verdict. ``headless`` defaults to True (fail
     closed): a plugin agent in an unattended run gets no tools. ``agent_shell`` (D94)
     lifts the child's own shell default-deny, only for a trusted plugin agent when not headless."""
     from ziro.compaction.window import resolve_output_budget
     from ziro.core.config import get_llm
 
     profile = _child_profile(agent_id, subagents)
-    trusted = getattr(profile, "plugin_trusted", None)
+    if trusted is not None and isinstance(profile, AgentProfile):
+        profile._trusted = trusted  # the verdict the caller computed off the event loop
+    plugin_trusted = getattr(profile, "plugin_trusted", None)
     agent_shell = bool(
         agent_shell and not headless and getattr(profile, "plugin_owner", None) is not None
-        and trusted is not None and trusted()
+        and plugin_trusted is not None and plugin_trusted()
     )
     if agent_shell:
         profile = dataclasses.replace(cast(AgentProfile, profile), agent_shell=True)
@@ -293,9 +296,27 @@ def _child_skill_library(
     return parent_library.scoped(child_skills) if child_skills else parent_library
 
 
+def _own_plugin_skill(child_profile: "ProfileLike", skill_id: str, max_bytes: int) -> str | None:
+    """``skill_id``'s SKILL.md from the agent's OWN plugin tree, so a same-named user,
+    project or other-plugin skill in the merged library cannot stand in for it."""
+    from ziro.sources.base import safe_id
+
+    base = getattr(child_profile, "plugin_dir", None)
+    if base is None or not safe_id(skill_id):
+        return None
+    try:
+        path = (base / "skills" / skill_id / "SKILL.md").resolve()
+        if not path.is_file() or not path.is_relative_to(base.resolve()):
+            return None
+        return path.read_bytes()[:max_bytes].decode("utf-8", errors="replace")
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
 def _preloaded_task(task: str, child_profile: "ProfileLike", library: "SkillLibrary") -> str:
     """The child's first message: its preloaded skills (plugin agent ``skills:``), one
-    ``Skill '<id>':`` block each, then the task. A skill the library lacks is skipped."""
+    ``Skill '<id>':`` block each, then the task. The agent's own plugin's skill wins over
+    the merged library's; a skill neither has is skipped."""
     names = tuple(getattr(child_profile, "preload_skills", ()) or ())
     if not names:
         return task
@@ -305,7 +326,7 @@ def _preloaded_task(task: str, child_profile: "ProfileLike", library: "SkillLibr
     for name in names:
         skill_id = name.rsplit(":", 1)[-1]
         try:
-            text = library.read(skill_id, "SKILL.md")
+            text = _own_plugin_skill(child_profile, skill_id, library.max_file_bytes) or library.read(skill_id, "SKILL.md")
         except Exception as exc:  # noqa: BLE001 - a missing or bad skill must not fail the spawn
             logger.info("preload skill {} skipped: {}", skill_id, type(exc).__name__)
             continue
@@ -488,6 +509,12 @@ async def run_subagent(
     run_id = f"{parent_thread}::sub::{agent_id}::{spawns_used + 1}"
     active_provider = cfg.get("provider") or get_default_provider()
     child_profile = _child_profile(agent_id, spawn_ctx.subagents)
+    # The trust verdict hashes the whole plugin tree: do it once per spawn, off the event loop,
+    # and hand it to get_child_graph (which builds its own profile) rather than re-hashing per attempt.
+    trusted_fn = getattr(child_profile, "plugin_trusted", None)
+    trusted_kw = {}
+    if getattr(child_profile, "plugin_owner", None) and callable(trusted_fn):
+        trusted_kw["trusted"] = await asyncio.to_thread(trusted_fn)
     candidates, reasoning_effort = resolve_subagent_run_config(
         agent_id, active_provider, child_profile, policy
     )
@@ -523,7 +550,9 @@ async def run_subagent(
     # Reported over the FULL parent rights: the message names what the child
     # actually declared, not what survived the ceiling.
     reported: list[str] = []
-    if withheld_rights:
+    # D66: a missing key means no human can answer, so plugin agents stay toolless.
+    headless = cfg.get("plugins_headless", True) is not False
+    if withheld_rights and not (headless and getattr(child_profile, "plugin_owner", None)):
         reported = sorted(
             withheld_rights
             & resolve_child_allowed(
@@ -535,14 +564,13 @@ async def run_subagent(
         logger.info(
             "spawn {}: tools withheld by parent ceiling: {}", agent_id, ", ".join(reported)
         )
-    # D66: a missing key means no human can answer, so plugin agents stay toolless.
-    headless = cfg.get("plugins_headless", True) is not False
     from ziro.plugins.agents import agent_shell_allowed
 
     owner = getattr(child_profile, "plugin_owner", None)
     shell_ok = agent_shell_allowed(owner, cfg.get("plugin_gate")) if owner else False
     skill_lib = _child_skill_library(cfg, spawn_ctx, child_profile)
-    child_memory = getattr(child_profile, "agent_memory", None)
+    # a descendant keeps at least its parent's narrowing
+    child_memory = getattr(child_profile, "agent_memory", None) or cfg.get("agent_memory")
     first_message = _preloaded_task(task, child_profile, skill_lib)
     last_error: Exception | None = None
     for i, model in enumerate(candidates):
@@ -551,7 +579,7 @@ async def run_subagent(
             agent_id, ceiling_rights, store=spawn_ctx.store,
             checkpointer=spawn_ctx.checkpointer, registry=spawn_ctx.registry,
             provider=active_provider, model=model, reasoning_effort=reasoning_effort,
-            subagents=spawn_ctx.subagents, headless=headless, agent_shell=shell_ok,
+            subagents=spawn_ctx.subagents, headless=headless, agent_shell=shell_ok, **trusted_kw,
         )
         child_config: "RunnableConfig" = {
             "configurable": {

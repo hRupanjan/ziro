@@ -437,8 +437,8 @@ class AgentProfile:
         from ziro.core.config import load_compaction_config
 
         cfg = self._cfg("compaction", "compaction_policy.yaml", load_compaction_config)
-        if self.auto_compact_window is not None:  # D99: the window replaces the model's
-            cfg = cfg.model_copy(update={"model_context_window": self.auto_compact_window})
+        if self.auto_compact_window is not None:  # D99: may only lower the model's window
+            cfg = cfg.model_copy(update={"window_cap": self.auto_compact_window})
         return cfg
 
     def load_attachment_config(self) -> "AttachmentConfig":

@@ -439,6 +439,9 @@ def load_plugin_config(
             "ignoring %s: %s; disabling all plugins for this agent until it is fixed", path, exc
         )
         return PluginConfig(enabled=False)
+    globs = [entry for entry in sec.agent_shell if "*" in entry and entry != "*"]
+    if globs:
+        logger.warning("plugin_config.yaml agent_shell takes exact plugin ids or \"*\"; no match for %s", globs)
     return PluginConfig(
         enabled=sec.enabled,
         allow=tuple(sec.allow),

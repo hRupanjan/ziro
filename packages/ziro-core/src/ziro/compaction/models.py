@@ -30,6 +30,7 @@ class CompactionConfig(BaseModel):
     schema_headroom_pct: float = 0.05    # cushion for system prompt + bound tool schemas
 
     # --- Window resolution ---
+    window_cap: int | None = None        # only ever LOWERS the resolved window (agent autoCompactWindow)
     model_context_window: int | None = None   # explicit override; null → resolve from OpenRouter
     default_context_window: int = 32000        # fallback when resolution fails
     absolute_trigger_cap: int | None = None    # optional cost cap: effective = min(pct-budget, cap)

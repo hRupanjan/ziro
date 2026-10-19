@@ -216,3 +216,27 @@ async def test_disallowed_tools_are_excluded_from_the_child(plugin_env, monkeypa
     await run_subagent("fd:helper", "go", state={}, config=CFG,
                        spawn_ctx=_ctx(PermissionPolicy(allow=["shell:*", "fs_write:*"])), policy=SpawnPolicy())
     assert seen["allowed"][-1] == {"fs:read_file", "fs:grep", "fs_write:write_file"}
+
+
+async def test_headless_inert_plugin_child_reports_nothing_withheld(plugin_env, monkeypatch):
+    seen = _capture(monkeypatch)
+    res = await run_subagent("fd:helper", "go", state={}, config=HEADLESS_CFG, spawn_ctx=_ctx(), policy=SpawnPolicy())
+    assert seen["allowed"][-1] == set() and res.withheld == []
+
+
+async def test_trust_hash_runs_off_the_event_loop(plugin_env, monkeypatch):
+    import threading
+
+    from ziro.core import trust
+
+    seen = _capture(monkeypatch)
+    real, threads = trust.plugin_content_hash, []
+
+    def spy(plugin_dir):
+        threads.append(threading.current_thread())
+        return real(plugin_dir)
+
+    monkeypatch.setattr(trust, "plugin_content_hash", spy)
+    await run_subagent("fd:reader", "go", state={}, config=CFG, spawn_ctx=_ctx(), policy=SpawnPolicy())
+    assert seen["allowed"][-1] == {"fs:read_file", "fs:grep"}  # still trusted
+    assert threads and all(t is not threading.main_thread() for t in threads)

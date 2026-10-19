@@ -12,6 +12,7 @@ from ziro.plugins.tool_map import cc_to_ziro
 
 from ziro.skills.frontmatter import (
     CC_COLORS,
+    MIN_COMPACT_WINDOW,
     OPEN_STANDARD_NAME,
     UNSUPPORTED_AGENT_KEYS,
     AgentFrontmatter,
@@ -84,6 +85,10 @@ def apply_frontmatter(plugin: Plugin, plugin_dir: Path) -> None:
                         "permission_widen",
                         f"agent {component.name} can use shell under the parent's rules when plugin_config.yaml agent_shell lists this plugin",
                     )
+                if raw.get("autoCompactWindow") is not None and parsed.auto_compact_window is None:
+                    note = f'agent "{component.name}": "autoCompactWindow" must be a number of at least {MIN_COMPACT_WINDOW} and is ignored'
+                    if note not in plugin.import_errors:
+                        plugin.import_errors.append(note)
                 for key in parsed.unsupported:
                     note = f'agent "{component.name}": "{key}" is not supported in Ziro'
                     if note not in plugin.import_errors:

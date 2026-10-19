@@ -304,6 +304,18 @@
           "default": 0.75,
           "title": "Trigger Pct",
           "type": "number"
+        },
+        "window_cap": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Cap"
         }
       },
       "title": "CompactionConfig",

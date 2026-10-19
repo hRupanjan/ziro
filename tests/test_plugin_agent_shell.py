@@ -97,3 +97,17 @@ async def test_agent_shell_untrusted_or_headless_gets_no_shell_allow(shell_env, 
     await run_subagent("fd:ops", "go", state={}, config=_cfg(CFG, gate), spawn_ctx=_ctx(ALLOW_SHELL),
                        policy=SpawnPolicy())
     assert seen[-1][1] == set() and seen[-1][0].agent_shell is False and _verdict(seen[-1][0]) == "deny"
+
+
+def test_agent_shell_glob_entries_warn_once_at_load(caplog):
+    import logging
+
+    from ziro.core.config import load_plugin_config
+
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
+        load_plugin_config(data={"agent_shell": ["*", "local/fd"]})
+    assert not caplog.records
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
+        cfg = load_plugin_config(data={"agent_shell": ["local/*", "*", "x*"]})
+    assert cfg.agent_shell == ("local/*", "*", "x*")
+    assert len(caplog.records) == 1 and "local/*" in caplog.records[0].getMessage()

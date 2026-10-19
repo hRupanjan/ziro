@@ -65,6 +65,8 @@ class MemoryContextProvider:
         scopes = resolve_scopes(turn.config, turn.profile, cfg)
         if turn.config.get("configurable", {}).get("subagent_depth"):
             scopes = [scope for scope in scopes if scope.kind != "project"]
+        if getattr(turn.profile, "plugin_owner", None):  # third-party agents never see the user's notes
+            scopes = [scope for scope in scopes if scope.kind != "user"]
         index = await self.memory.index(scopes, cfg.max_index_tokens)
         if not index.entries:
             return None

@@ -98,6 +98,9 @@ def _hide_flag(value: object) -> bool:
     return bool(value)
 
 
+MIN_COMPACT_WINDOW = 8000  # below this the trigger math hits zero and compaction fires every call
+
+
 def _positive_int(value: object) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
@@ -214,6 +217,7 @@ def parse_skill_frontmatter(fm: Mapping[str, object]) -> SkillFrontmatter:
 
 
 def parse_agent_frontmatter(fm: Mapping[str, object]) -> AgentFrontmatter:
+    window = _positive_int(fm.get("autoCompactWindow"))
     tools_value = fm.get("tools")
     tools: tuple[str, ...] | None = None if tools_value is None else (tool_list(tools_value) or ())
     memory = _text(fm.get("memory")).lower()
@@ -231,7 +235,7 @@ def parse_agent_frontmatter(fm: Mapping[str, object]) -> AgentFrontmatter:
         background=_bool(fm.get("background"), False),
         color=_text(fm.get("color")) if _text(fm.get("color")) in CC_COLORS else None,
         omit_claude_md=_bool(fm.get("omitClaudeMd"), False),
-        auto_compact_window=_positive_int(fm.get("autoCompactWindow")),
+        auto_compact_window=window if window is not None and window >= MIN_COMPACT_WINDOW else None,
         memory=memory_value,
         unsupported=tuple(key for key in UNSUPPORTED_AGENT_KEYS if key in fm),
     )
