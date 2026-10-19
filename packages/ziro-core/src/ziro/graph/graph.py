@@ -10,7 +10,7 @@ from langgraph.store.base import BaseStore
 from loguru import logger
 
 from ziro.graph.nodes import _schema_bytes, make_agent_node, make_dynamic_tool_node
-from ziro.graph.state import HOOK_BLOCK_TAG, AgentState, extract_text, is_synthetic_human
+from ziro.graph.state import HOOK_BLOCK_TAG, STOP_CONTINUE_TAG, AgentState, extract_text, is_synthetic_human
 
 # How many times to nudge the model after an empty reply before giving up and
 # serving a fallback. 1 = one retry, then fallback. Keeps a stuck reasoning model
@@ -273,6 +273,8 @@ def _make_agent_router(
     def route(state: AgentState) -> str:
         msgs = state["messages"]
         last = msgs[-1]
+        if getattr(last, "additional_kwargs", {}).get(STOP_CONTINUE_TAG):
+            return "agent"  # a Stop hook kept the turn going; output_guard and memory_post wait for the real end
         if getattr(last, "tool_calls", None):
             return "tools"
         if _is_empty_reply(last):
@@ -639,7 +641,7 @@ def build_graph(
     else:
         graph.add_edge(START, entry_target)
 
-    agent_paths: dict = {"tools": "tools", "reprompt": "reprompt"}
+    agent_paths: dict = {"tools": "tools", "reprompt": "reprompt", "agent": "agent"}
     if policies.enable_output_guard:
         agent_paths["output_guard"] = "output_guard"
         agent_paths["reply_fallback"] = "reply_fallback"

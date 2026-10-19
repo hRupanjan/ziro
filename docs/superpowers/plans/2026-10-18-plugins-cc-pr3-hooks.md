@@ -1570,7 +1570,7 @@ The fixture shape matches the code (verified 2026-10-18): `make_dynamic_tool_nod
 **Interfaces:**
 - Produces: `agent_node` fires `post_turn` with `event_data={"stop_hook_active": _stop_hook_active(state["messages"])}`; on `deny` returns `{"messages": [response, HumanMessage(text, additional_kwargs={STOP_CONTINUE_TAG: True})]}` (Decision 20 text; fallback `A Stop hook asked you to continue.`), plus notices into `turn_notices`; on other verbs notices only.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_stop_continue.py
@@ -1618,10 +1618,10 @@ async def test_stop_block_continues_and_memory_post_runs_once(monkeypatch):
     assert collect_turn_reply(out["messages"]) == "first\n\nsecond"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_stop_continue.py -q -p no:cacheprovider`. Expected: FAIL (`assert [False] == [False, True]`).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_stop_continue.py tests/test_hooks.py tests/test_graph_router.py tests/test_context_graph.py tests/test_memory_extract_graph.py tests/test_memory_extract_drain.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): Stop hook continuation loops back to the agent before memory_post` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_stop_continue.py -q -p no:cacheprovider`. Expected: FAIL (`assert [False] == [False, True]`).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_stop_continue.py tests/test_hooks.py tests/test_graph_router.py tests/test_context_graph.py tests/test_memory_extract_graph.py tests/test_memory_extract_drain.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): Stop hook continuation loops back to the agent before memory_post` (trailer).
 
 ### Task 13: Compaction, subagents and the HITL notification
 

@@ -14,7 +14,7 @@ from langgraph.errors import GraphBubbleUp
 from langgraph.store.base import BaseStore
 
 # STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
-from ziro.graph.state import HOOK_BLOCK_TAG, MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
+from ziro.graph.state import HOOK_BLOCK_TAG, MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, STOP_CONTINUE_TAG, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
 from ziro.io.media import is_media_block
 from ziro.io.media_filter import merge_context_messages, prepare_for_model
 from ziro.llm.capabilities import mark_rejected
@@ -526,18 +526,53 @@ def make_agent_node(
                 fb["turn_notices"] = list(state.get("turn_notices") or []) + media_notices
             return fb
 
-        # post_turn: a final reply (no tool calls) ends the turn.
-        if not getattr(response, "tool_calls", None):
-            runner.run(
-                HookEvent.post_turn, _hook_ctx(HookEvent.post_turn, tool_result=response)
-            )
-
         update: dict[str, object] = {"messages": [response]}
-        if media_notices:
-            update["turn_notices"] = list(state.get("turn_notices") or []) + media_notices
+        hook_notices: list[str] = []
+        # post_turn: a final reply (no tool calls) ends the turn, unless a Stop hook denies it.
+        if not getattr(response, "tool_calls", None):
+            continuations = _stop_continuations(msgs)
+            outcome = runner.run(
+                HookEvent.post_turn,
+                _hook_ctx(HookEvent.post_turn, tool_result=response, event_data={"stop_hook_active": _stop_hook_active(msgs)}),
+            )
+            hook_notices = list(outcome.notices)
+            if outcome.verb == "deny" and continuations >= MAX_STOP_CONTINUATIONS:
+                # A plugin cannot hold a turn open forever; the reply stands.
+                logger.warning("Stop hook continuation limit ({}) reached; ending the turn", MAX_STOP_CONTINUATIONS)
+                hook_notices.append(f"A Stop hook asked to continue more than {MAX_STOP_CONTINUATIONS} times; the turn ended.")
+            elif outcome.verb == "deny":
+                update["messages"] = [response, _stop_continue_message(outcome.reason, outcome.context_text)]
+        if media_notices or hook_notices:
+            update["turn_notices"] = list(state.get("turn_notices") or []) + media_notices + hook_notices
         return update
 
     return agent_node
+
+
+MAX_STOP_CONTINUATIONS = 10  # Stop hook continuations per turn, as for a subagent's SubagentStop
+
+
+def _stop_continuations(messages: list) -> int:
+    """Stop-hook continuation messages since the last real human message."""
+    n = 0
+    for m in reversed(messages):
+        if (getattr(m, "additional_kwargs", None) or {}).get(STOP_CONTINUE_TAG):
+            n += 1
+        elif getattr(m, "type", None) == "human" and not is_synthetic_human(m):
+            break
+    return n
+
+
+def _stop_hook_active(messages: list) -> bool:
+    return _stop_continuations(messages) > 0
+
+
+def _stop_continue_message(reason: str, context: str) -> HumanMessage:
+    """The model-facing continuation. Hook text is data: escaped so it cannot close a context block."""
+    from ziro.context.render import escape_context
+
+    text = escape_context((reason or "A Stop hook asked you to continue.") + (f"\n\n{context}" if context else ""))
+    return HumanMessage(text, additional_kwargs={STOP_CONTINUE_TAG: True})
 
 
 def _cap_tool_text(text: str, max_tokens: int | None) -> str:

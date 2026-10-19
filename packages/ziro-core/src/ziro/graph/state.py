@@ -93,7 +93,8 @@ REF_INLINE = "ziro_ref_inline"  # @refs inlined for an agent without fs tools
 REF_EXPAND = "ziro_ref_expand"  # AI tool-call message that reads @refs before the first agent turn
 CONTEXT_TAG = "ziro_context"
 HOOK_BLOCK_TAG = "ziro_hook_block"  # AI refusal a UserPromptSubmit hook produced; the turn ends there
-_SYNTHETIC_HUMAN_TAGS = ("reprompt_nudge", "budget_nudge", MEDIA_FOLLOWUP, REF_INLINE, CONTEXT_TAG)
+STOP_CONTINUE_TAG = "ziro_stop_continue"  # human-role message a Stop hook injected to keep the turn going
+_SYNTHETIC_HUMAN_TAGS = ("reprompt_nudge", "budget_nudge", MEDIA_FOLLOWUP, REF_INLINE, CONTEXT_TAG, STOP_CONTINUE_TAG)
 
 
 def is_synthetic_human(m: object) -> bool:
