@@ -1993,7 +1993,7 @@ In `tests/test_tui.py`, next to `test_approval_modal_button_dismisses_with_respo
   - `def render_fork_result(name: str, outcome: ForkOutcome) -> str`: `f"Result of #{name}:\n" + ziro.subagents.tool._render(outcome.result)`.
 - Consumes: Tasks 5, 6, 8, 10 (`MacroAborted`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_skill_fork.py
@@ -2116,10 +2116,10 @@ async def test_missing_spawn_context_aborts(tmp_path):
                              parent_profile=_Parent(SpawnPolicy()), state={})
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_skill_fork.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.subagents.fork'`.
-- [ ] **Step 3: Implement** the interfaces above. The extended allowlist is `policy.model_copy(update={"allowed_children": [*policy.allowed_children, FORK_AGENT_ID]})` only when the generic child is used and `allowed_children` is non-empty.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_skill_fork.py tests/test_subagents.py tests/test_background_subagents.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(subagents): run context: fork plugin skills through the spawn path` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_skill_fork.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.subagents.fork'`.
+- [x] **Step 3: Implement** the interfaces above. The extended allowlist is `policy.model_copy(update={"allowed_children": [*policy.allowed_children, FORK_AGENT_ID]})` only when the generic child is used and `allowed_children` is non-empty.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_skill_fork.py tests/test_subagents.py tests/test_background_subagents.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(subagents): run context: fork plugin skills through the spawn path` (trailer).
 
 ### Task 12: Front-end wiring (TUI and REPL)
 
