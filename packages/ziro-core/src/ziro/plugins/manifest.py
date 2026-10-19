@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
+from typing import cast
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
@@ -722,12 +723,39 @@ def _workflows(plugin_dir: Path, view: Mapping[str, JsonValue], errors: list[str
             for p in files]
 
 
+def _entry_views(manifest: RawManifest | None, entry: Mapping[str, object] | None, *, plugin_name: str,
+                 errors: list[str]) -> tuple[dict[str, JsonValue], dict[str, JsonValue]] | None:
+    """``(view, extra)`` from the manifest and the marketplace entry (D62), or ``None`` on a conflict.
+
+    Entry ``hooks`` always travel in ``extra`` (they replace per event and must be an inline map), never in the view.
+    """
+    view = component_view(manifest)
+    if entry is None:
+        return view, {}
+    e = {k: cast(JsonValue, entry[k]) for k in ENTRY_COMPONENT_KEYS if entry.get(k) is not None}
+    hooks = {"hooks": e.pop("hooks")} if "hooks" in e else {}
+    if manifest is None:
+        return e, hooks  # no manifest: the entry is the manifest
+    if entry.get("strict", True) is not False:
+        return view, {**e, **hooks}  # strict: entry components append
+    if not e and not hooks:
+        return view, {}
+    declared = {k: view[k] for k in ENTRY_COMPONENT_KEYS if k in view}
+    if declared and any(declared.get(k) != (e | hooks).get(k) for k in set(declared) | set(e) | set(hooks)):
+        errors.append(f"Plugin {plugin_name} has conflicting manifests")
+        return None
+    # strict false: the entry defines the components; an equal manifest copy of its hooks is not applied twice
+    return {**view, **e}, ({} if "hooks" in view else hooks)
+
+
 def resolve_components(plugin_dir: Path, manifest: RawManifest | None, *, plugin_name: str,
-                       entry: dict | None = None) -> tuple[list[PluginComponent], list[str]]:
+                       entry: Mapping[str, object] | None = None) -> tuple[list[PluginComponent], list[str]]:
     """Every component of the plugin plus the notes for rejected pieces."""
     errors: list[str] = []
-    view = component_view(manifest)
-    extra: dict[str, JsonValue] = {}  # Task 9 fills both from ``entry``
+    views = _entry_views(manifest, entry, plugin_name=plugin_name, errors=errors)
+    if views is None:
+        return [], errors
+    view, extra = views
     comps = _skills(plugin_dir, view, extra, plugin_name, errors)
     comps += _agents(plugin_dir, view, extra, errors)
     comps += _commands(plugin_dir, view, extra, errors)

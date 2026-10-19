@@ -851,7 +851,7 @@ def _entry_views(manifest, entry, *, plugin_name, errors):
 
 `resolve_components` calls it first; `None` returns `([], errors)`. `entry` values are typed `object`; cast with `cast(JsonValue, ...)` where needed for mypy.
 
-- [ ] **Step 1: Write the failing tests** (append)
+- [x] **Step 1: Write the failing tests** (append)
 
 ```python
 def _resolve(root, entry, manifest=None, name="sci"):
@@ -907,10 +907,10 @@ def test_entry_hooks_path_is_refused(tmp_path):
     assert errs == ["hooks not yet supported in a marketplace entry"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL (entry ignored: scientific test finds no skills, conflict test gets components).
-- [ ] **Step 3: Implement** `_entry_views` and thread `view`/`extra` from it into every resolver.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): marketplace entry as manifest with strict rules (D62)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL (entry ignored: scientific test finds no skills, conflict test gets components).
+- [x] **Step 3: Implement** `_entry_views` and thread `view`/`extra` from it into every resolver.
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): marketplace entry as manifest with strict rules (D62)` (trailer).
 
 ### Task 10: `import_claude_code` becomes a thin caller (M2, G10, D61, origin)
 

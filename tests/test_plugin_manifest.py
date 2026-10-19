@@ -542,3 +542,62 @@ def test_ws_with_only_headers_helper_is_refused(tmp_path):
     _w(tmp_path, {".mcp.json": {"mcpServers": {"w": {"type": "ws", "url": "ws://h", "headersHelper": "./a.sh"}}}})
     servers, errs = _comps(tmp_path, kind="mcp_server")
     assert servers == [] and errs == ["ws server w: headers are not supported"]
+
+
+def _resolve(root, entry, manifest=None, name="sci"):
+    from ziro.plugins.manifest import load_manifest
+    if manifest is not None:
+        _w(root, {".claude-plugin/plugin.json": manifest})
+    return resolve_components(root, load_manifest(root)[0], plugin_name=name, entry=entry)
+
+
+def test_no_manifest_entry_is_manifest_scientific_shape(tmp_path):
+    _w(tmp_path, {"scientific-skills/adaptyv/SKILL.md": "a", "scientific-skills/aeon/SKILL.md": "b",
+                  "scientific-skills/undeclared/SKILL.md": "c"})
+    entry = {"name": "sci", "strict": False, "source": "./",
+             "skills": ["./scientific-skills/adaptyv", "./scientific-skills/aeon"]}
+    comps, errs = _resolve(tmp_path, entry)
+    assert sorted(c.payload["skill_id"] for c in comps) == ["adaptyv", "aeon"] and errs == []
+
+
+def test_strict_false_equal_copy_is_not_a_conflict(tmp_path):
+    lsp = {"pyright": {"command": "pyright-langserver", "args": ["--stdio"], "extensionToLanguage": {".py": "python"}}}
+    comps, errs = _resolve(tmp_path, {"name": "p", "strict": False, "lspServers": lsp},
+                           manifest={"name": "p", "strict": False, "lspServers": lsp}, name="p")
+    assert [c.name for c in comps] == ["pyright"] and errs == []
+
+
+def test_strict_false_differing_manifest_conflicts(tmp_path):
+    _w(tmp_path, {"skills/a/SKILL.md": "a"})
+    comps, errs = _resolve(tmp_path, {"name": "p", "strict": False, "commands": ["./c.md"]},
+                           manifest={"name": "p", "commands": ["./d.md"]}, name="p")
+    assert comps == [] and errs == ["Plugin p has conflicting manifests"]
+
+
+def test_strict_false_without_entry_components_uses_manifest(tmp_path):
+    _w(tmp_path, {".claude/skills/x/SKILL.md": "x"})
+    comps, errs = _resolve(tmp_path, {"name": "p", "strict": False, "source": "./"},
+                           manifest={"name": "p", "skills": "./.claude/skills/"}, name="p")
+    assert [c.payload["skill_id"] for c in comps] == ["x"] and errs == []
+
+
+def test_strict_true_appends_and_replaces_hook_events(tmp_path):
+    _w(tmp_path, {"commands/a.md": "A", "extra/b.md": "B",
+                  "hooks/hooks.json": {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "old"}]}],
+                                                 "SessionStart": [{"hooks": [{"type": "command", "command": "keep"}]}]}}})
+    entry = {"name": "p", "commands": ["./extra/b.md"],
+             "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "new"}]}]}}
+    comps, errs = _resolve(tmp_path, entry, manifest={"name": "p", "commands": ["./commands/a.md"]}, name="p")
+    assert sorted(c.name for c in comps if c.kind == "command") == ["a", "b"]
+    assert sorted(c.payload["command"] for c in comps if c.kind == "hook") == ["keep", "new"] and errs == []
+
+
+def test_entry_hooks_path_is_refused(tmp_path):
+    _, errs = _resolve(tmp_path, {"name": "p", "hooks": "./hooks/x.json"}, manifest={"name": "p"}, name="p")
+    assert errs == ["hooks not yet supported in a marketplace entry"]
+
+
+def test_entry_hooks_path_is_refused_without_manifest(tmp_path):
+    _w(tmp_path, {"hooks/x.json": {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]}}})
+    comps, errs = _resolve(tmp_path, {"name": "p", "hooks": "./hooks/x.json"}, name="p")
+    assert [c for c in comps if c.kind == "hook"] == [] and errs == ["hooks not yet supported in a marketplace entry"]
