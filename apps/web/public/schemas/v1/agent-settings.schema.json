@@ -555,6 +555,12 @@
           "title": "On Error",
           "type": "string"
         },
+        "parallel": {
+          "default": false,
+          "description": "Run this hook at the same time as the event's other parallel hooks. Results merge: any deny wins, the last modify in declaration order wins, contexts concatenate.",
+          "title": "Parallel",
+          "type": "boolean"
+        },
         "plugin_id": {
           "anyOf": [
             {

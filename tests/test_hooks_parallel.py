@@ -1,0 +1,154 @@
+"""D100: hooks marked parallel run as one concurrent group; unmarked hooks keep the sequential chain."""
+import sys
+import time
+
+from ziro.hooks import Hook, HookRegistry, HookRunner
+from ziro.hooks.models import HookDecision, HookEvent, HooksConfig, HookSpec, hook_context
+from ziro.hooks.runner import merge_parallel, parallel_plan
+
+MOD = sys.modules[__name__]
+
+
+def _py(name, fn, *, event=HookEvent.pre_tool, parallel=False):
+    setattr(MOD, f"_fn_{name}", fn)
+    return HookSpec(name=name, event=event, python=f"{__name__}:_fn_{name}", parallel=parallel)
+
+
+def _run(specs, event=HookEvent.pre_tool, code_hooks=(), **kw):
+    ctx = hook_context(event, {"configurable": {"thread_id": "t"}}, tool_name="run_shell",
+                       qualified_name="shell:run_shell", tool_args={"command": "ls"}, **kw)
+    runner = HookRunner(HookRegistry.from_config(HooksConfig(hooks=specs)), code_hooks=code_hooks)
+    return runner.run(event, ctx)
+
+
+def _sleep_ctx(text):
+    def fn(ctx):
+        time.sleep(0.5)
+        return HookDecision(context=text)
+    return fn
+
+
+def test_parallel_plan_puts_group_at_first_marked_position():
+    items = ["s1", "p1", "s2", "p2", "s3"]
+    assert parallel_plan(items, lambda x: x.startswith("p")) == [["s1"], ["p1", "p2"], ["s2"], ["s3"]]
+    assert parallel_plan(["a", "b"], lambda x: False) == [["a"], ["b"]]
+
+
+def test_merge_parallel_rules():
+    m = merge_parallel([
+        HookDecision(verb="modify", payload={"tool_args": {"a": 1}}, context="one"),
+        HookDecision(verb="modify", payload={"tool_args": {"b": 2}}, context="two"),
+    ])
+    assert (m.verb, m.payload, m.context) == ("modify", {"tool_args": {"b": 2}}, "one\n\ntwo")
+    d = merge_parallel([HookDecision(verb="interrupt", reason="i"), HookDecision(verb="deny", reason="x"),
+                        HookDecision(verb="deny", reason="y")])
+    assert (d.verb, d.reason) == ("deny", "x")
+    assert merge_parallel([HookDecision(), HookDecision()]).verb == "allow"
+
+
+def test_parallel_native_hooks_run_concurrently_and_contexts_concat():
+    t0 = time.monotonic()
+    out = _run([_py("a", _sleep_ctx("A"), parallel=True), _py("b", _sleep_ctx("B"), parallel=True)])
+    assert time.monotonic() - t0 < 0.9 and out.context_text == "A\n\nB"
+
+
+def test_parallel_group_any_deny_wins_and_stops_chain():
+    ran: list[str] = []
+    specs = [
+        _py("m", lambda ctx: HookDecision(verb="modify", payload={"tool_args": {"command": "x"}}), parallel=True),
+        _py("d", lambda ctx: HookDecision(verb="deny", reason="no"), parallel=True),
+        _py("after", lambda ctx: ran.append("after")),
+    ]
+    out = _run(specs)
+    assert (out.verb, out.reason, out.decided_by) == ("deny", "no", "native") and ran == []
+
+
+def test_parallel_group_last_modify_wins_not_folded():
+    def slow_first(ctx):
+        time.sleep(0.3)
+        return HookDecision(verb="modify", payload={"tool_args": {"a": 1}})
+
+    specs = [_py("first", slow_first, parallel=True),
+             _py("second", lambda ctx: HookDecision(verb="modify", payload={"tool_args": {"b": 2}}), parallel=True)]
+    args = _run(specs).context.tool_args
+    assert args == {"command": "ls", "b": 2}
+
+
+def test_group_runs_at_first_marked_position_and_sees_earlier_modify():
+    seen: list[tuple[str, str]] = []
+
+    def rec(name):
+        def fn(ctx):
+            seen.append((name, ctx.tool_args["command"]))
+            return HookDecision()
+        return fn
+
+    specs = [
+        _py("s1", lambda ctx: HookDecision(verb="modify", payload={"tool_args": {"command": "s1"}})),
+        _py("p1", rec("p1"), parallel=True),
+        _py("s2", rec("s2")),
+        _py("p2", lambda ctx: HookDecision(verb="modify", payload={"tool_args": {"command": "p2"}}), parallel=True),
+    ]
+    _run(specs)
+    assert seen[0] == ("p1", "s1") and seen[-1] == ("s2", "p2")
+
+
+def test_unmarked_hooks_keep_sequential_folding_and_first_deny():
+    ran: list[str] = []
+    specs = [
+        _py("a", lambda ctx: HookDecision(verb="modify", payload={"tool_args": {"a": 1}})),
+        _py("b", lambda ctx: HookDecision(verb="modify", payload={"tool_args": {"b": 2}})),
+    ]
+    assert _run(specs).context.tool_args == {"command": "ls", "a": 1, "b": 2}
+    specs = [_py("d", lambda ctx: HookDecision(verb="deny", reason="first")),
+             _py("x", lambda ctx: ran.append("x"))]
+    out = _run(specs)
+    assert (out.verb, out.reason) == ("deny", "first") and ran == []
+
+
+def test_parallel_code_hooks_merge():
+    def slow(text):
+        def fn(ctx):
+            time.sleep(0.5)
+            return HookDecision(context=text)
+        return fn
+
+    hooks = (Hook(HookEvent.pre_tool, fn=slow("C1"), parallel=True),
+             Hook(HookEvent.pre_tool, fn=slow("C2"), parallel=True))
+    t0 = time.monotonic()
+    out = _run([], code_hooks=hooks)
+    assert time.monotonic() - t0 < 0.9 and out.context_text == "C1\n\nC2"
+
+
+def test_parallel_is_in_the_hooks_schema_and_yaml():
+    assert "parallel" in HookSpec.model_json_schema()["properties"]
+    cfg = HooksConfig(**{"hooks": [{"name": "n", "event": "pre_tool", "python": "x:y", "parallel": True}]})
+    assert cfg.hooks[0].parallel is True and HookSpec(name="m", event="pre_tool", python="x:y").parallel is False
+
+
+def test_parallel_hook_that_raises_follows_its_on_error_and_deny_still_wins():
+    def boom(ctx):
+        raise RuntimeError("x")
+
+    out = _run([_py("a", boom, parallel=True),
+                _py("b", lambda ctx: HookDecision(verb="deny", reason="no"), parallel=True)])
+    assert (out.verb, out.reason) == ("deny", "no")
+    h = Hook(HookEvent.pre_tool, fn=boom, on_error="deny", parallel=True)
+    out = _run([_py("ok", lambda ctx: HookDecision(), parallel=True)], code_hooks=(h, Hook(HookEvent.pre_tool, fn=lambda c: None, parallel=True)))
+    assert out.verb == "deny" and out.decided_by == "code"
+
+
+def test_parallel_hooks_get_isolated_tool_args():
+    def mutate(ctx):
+        ctx.tool_args["command"] = "mutated"
+        return HookDecision()
+
+    seen: list[str] = []
+
+    def peek(ctx):
+        time.sleep(0.2)
+        seen.append(ctx.tool_args["command"])
+        return HookDecision()
+
+    _run([_py("m", mutate, parallel=True), _py("p", peek, parallel=True)])
+    assert seen == ["ls"]

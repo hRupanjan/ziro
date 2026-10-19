@@ -143,6 +143,10 @@ class HookSpec(BaseModel):
     # it when its owning plugin is inactive for the current thread. None → native
     # hook (never gated).
     plugin_id: str | None = None
+    parallel: bool = Field(
+        default=False,
+        description="Run this hook at the same time as the event's other parallel hooks. Results merge: any deny wins, "
+                    "the last modify in declaration order wins, contexts concatenate.")
     # Plugin-internal Claude Code handler; never written in hooks.yaml, so not in the schema.
     cc: SkipJsonSchema[CcHandler | None] = None
 
@@ -216,6 +220,7 @@ class Hook:
     name: str = ""
     on_error: Literal["allow", "deny"] = "allow"
     timeout_s: float | None = None
+    parallel: bool = False  # run with the event's other parallel code hooks as one group (D100)
     # shortcut: a sync fn is not interrupted by timeout_s (it only releases the turn), upgrade if hosts need a kill
 
     def __post_init__(self) -> None:

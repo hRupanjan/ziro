@@ -1,8 +1,10 @@
 """The hook runner: ordered execution, short-circuit, no-op fast path.
 
 Order per event: code hooks, then deciding subscribers, then native hooks (all sequential, a deny or
-interrupt stops the chain), then every matching Claude Code hook at once on a thread pool, merged in declaration order (any deny wins). Every decision is
-filtered through ``HONORED_VERBS`` and its text capped. Nothing here raises and nothing is printed.
+interrupt stops the chain; hooks marked ``parallel`` run as one concurrent group, merged by ``merge_parallel``),
+then every matching Claude Code hook at once on a thread pool, merged in declaration order (any deny wins).
+Every decision is filtered through ``HONORED_VERBS`` and its text capped. Nothing here raises and nothing is
+printed.
 
 When no hook applies, ``run`` returns ``HookOutcome.allow`` before any thread work, so the foundation
 costs nothing per turn until a feature registers a hook.
@@ -15,12 +17,13 @@ import copy
 import fnmatch
 import inspect
 import json
+import math
 import threading
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, TypeVar
 
 from loguru import logger
 
@@ -42,6 +45,7 @@ from ziro.hooks.registry import BuiltHook, HookRegistry, drop_thread_hook, threa
 if TYPE_CHECKING:
     from langchain_core.tools import BaseTool
 
+T = TypeVar("T")
 _CC_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="ziro-hook")
 _GRACE_S = 5.0  # a handler enforces its own timeout; this only stops a wedged one from hanging the turn
 _warned: set[tuple[str, str, str]] = set()
@@ -133,6 +137,34 @@ def _fold(ctx: HookContext, d: HookDecision) -> HookContext:
     except Exception as exc:  # noqa: BLE001 - a malformed modify keeps the call as it was
         logger.debug("hook modify ignored: {}", type(exc).__name__)
         return ctx
+
+
+def parallel_plan(items: Sequence[T], is_parallel: Callable[[T], bool]) -> list[list[T]]:
+    """Unmarked items stay one-element steps; every marked item joins one step at the first marked item's position."""
+    steps: list[list[T]] = []
+    group: list[T] | None = None
+    for item in items:
+        if not is_parallel(item):
+            steps.append([item])
+        elif group is None:
+            group = [item]
+            steps.append(group)
+        else:
+            group.append(item)
+    return steps
+
+
+def merge_parallel(decisions: Sequence[HookDecision]) -> HookDecision:
+    """One decision for a concurrent group, in declaration order: the first deny, else the first interrupt, else
+    the last modify (not folded with earlier ones), else allow. Contexts and notices concatenate."""
+    chosen = next((d for verb in ("deny", "interrupt") for d in decisions if d.verb == verb), None)
+    if chosen is None:
+        mods = [d for d in decisions if d.verb == "modify"]
+        chosen = mods[-1] if mods else HookDecision()
+    return chosen.model_copy(update={
+        "context": "\n\n".join(d.context for d in decisions if d.context),
+        "notices": [n for d in decisions for n in d.notices],
+        "failed": any(d.failed for d in decisions)})
 
 
 def _handler_key(h: BuiltHook) -> tuple[object, ...]:
@@ -268,14 +300,8 @@ class HookRunner:
         acc = _Acc(event, ctx)
         native, cc = plan.native, plan.cc
         stop: tuple[HookDecision, str] | None = None
-        for code in plan.code:  # the host's own hooks go first (D30)
-            d = self._finish(event, code.name, run_code_hook(code, acc.ctx), acc.ctx)
-            acc.add(d)
-            if d.verb in ("deny", "interrupt"):
-                stop = (d, "code")
-                break
-            if d.verb == "modify":
-                acc.ctx = _fold(acc.ctx, d)
+        stop = self._segment(event, acc, plan.code, lambda h: h.parallel, run_code_hook,  # the host's own hooks go first (D30)
+                             lambda h: h.name, lambda h: h.on_error, "code", cancel)
         chan = ctx.channel
         if isinstance(chan, EventChannel) and stop is None:
             for sub in plan.deciders:  # same rules as a hook: honored verbs, capped text, deny/interrupt stop the chain
@@ -286,14 +312,9 @@ class HookRunner:
                     break
                 if d.verb == "modify":
                     acc.ctx = _fold(acc.ctx, d)
-        for hook in native if stop is None else ():
-            d = self._finish(event, hook.spec.name, hook.invoke(acc.ctx), acc.ctx)
-            acc.add(d)
-            if d.verb in ("deny", "interrupt"):
-                stop = (d, "native")
-                break
-            if d.verb == "modify":
-                acc.ctx = _fold(acc.ctx, d)
+        if stop is None:
+            stop = self._segment(event, acc, native, lambda h: h.spec.parallel, lambda h, c: h.invoke(c),
+                                 lambda h: h.spec.name, lambda h: h.spec.on_error, "native", cancel)
         if stop is None and cc and not cancel.is_set():
             stop = self._cc_group(event, acc, cc, loop, cancel)
         if stop is not None and stop[0].verb == "deny":
@@ -308,6 +329,45 @@ class HookRunner:
             if reason:
                 return acc.outcome(HookDecision(verb="deny", reason=reason[:MAX_REASON]), "policy")
         return acc.outcome(*stop) if stop is not None else acc.outcome()
+
+    def _segment(self, event: HookEvent, acc: _Acc, items: Sequence[T], is_parallel: Callable[[T], bool],
+                 call: Callable[[T, HookContext], HookDecision], name_of: Callable[[T], str],
+                 on_error_of: Callable[[T], Literal["allow", "deny"]], by: str,
+                 cancel: threading.Event) -> tuple[HookDecision, str] | None:
+        """Walk one chain segment step by step (D100). A one-element step is one sequential hook; a multi-element
+        step runs concurrently on the shared pool and enters the chain as one merged decision."""
+        for step in parallel_plan(items, is_parallel):
+            if len(step) == 1:
+                d = self._finish(event, name_of(step[0]), call(step[0], acc.ctx), acc.ctx)
+                acc.add(d)
+            else:
+                decisions = self._parallel_step(event, acc.ctx, step, call, name_of, on_error_of, cancel)
+                for one in decisions:
+                    acc.add(one)
+                d = merge_parallel(decisions)
+            if d.verb in ("deny", "interrupt"):
+                return d, by
+            if d.verb == "modify":
+                acc.ctx = _fold(acc.ctx, d)
+        return None
+
+    def _parallel_step(self, event: HookEvent, ctx: HookContext, step: list[T],
+                       call: Callable[[T, HookContext], HookDecision], name_of: Callable[[T], str],
+                       on_error_of: Callable[[T], Literal["allow", "deny"]],
+                       cancel: threading.Event) -> list[HookDecision]:
+        jobs: list[tuple[T, Future[HookDecision], list[float]]] = []
+        for h in step:  # each hook gets its own tool_args: one hook mutating in place must not race another
+            hctx = ctx.model_copy(update={"tool_args": copy.deepcopy(ctx.tool_args)})
+            started: list[float] = []
+            jobs.append((h, _CC_POOL.submit(_timed, call, h, hctx, started), started))
+        decisions: list[HookDecision] = []
+        for h, fut, started in jobs:  # declaration order, whatever order they finish in
+            try:
+                d = _await(fut, started, math.inf, cancel)  # each hook enforces its own timeout; only cancel cuts the wait
+            except Exception as exc:  # noqa: BLE001 - a hook that blew up or was cancelled is its on_error, never an escape
+                d = HookDecision(verb=on_error_of(h), reason=f"hook error: {type(exc).__name__}", failed=True)
+            decisions.append(self._finish(event, name_of(h), d, ctx))
+        return decisions
 
     def _finish(self, event: HookEvent, name: str, d: HookDecision, ctx: HookContext) -> HookDecision:
         return _cap(_honor(event, d, name), name, ctx, self.max_context_chars)
@@ -329,7 +389,7 @@ class HookRunner:
             started: list[float] = []
             cctx = acc.ctx.model_copy(update={"runtime": {
                 **runtime, "cancelled": lambda mine=mine: mine.is_set() or cancel.is_set()}})
-            jobs.append((h, _CC_POOL.submit(_timed, h, cctx, started), started, mine))
+            jobs.append((h, _CC_POOL.submit(_timed, _invoke, h, cctx, started), started, mine))
         decisions: list[tuple[BuiltHook, HookDecision]] = []
         for hook, fut, started, mine in jobs:  # declaration order, whatever order they finish in
             handler = hook.spec.cc
@@ -357,9 +417,14 @@ class HookRunner:
         return None
 
 
-def _timed(hook: BuiltHook, ctx: HookContext, started: list[float]) -> HookDecision:
-    started.append(time.monotonic())  # the grace clock starts here, not at submit (the pool may queue it)
+def _invoke(hook: BuiltHook, ctx: HookContext) -> HookDecision:
     return hook.invoke(ctx)
+
+
+def _timed(call: Callable[[T, HookContext], HookDecision], item: T, ctx: HookContext,
+           started: list[float]) -> HookDecision:
+    started.append(time.monotonic())  # the grace clock starts here, not at submit (the pool may queue it)
+    return call(item, ctx)
 
 
 def _await(fut: Future[HookDecision], started: list[float], limit: float, cancel: threading.Event) -> HookDecision:

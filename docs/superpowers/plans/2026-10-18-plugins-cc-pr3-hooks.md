@@ -1044,7 +1044,7 @@ def test_session_end_uses_shared_runner_when_present():
 - Produces (Decision 35): `HookSpec.parallel: bool = False` (with the Decision 35 description); `Hook.parallel: bool = False` (last field of the frozen dataclass); `ziro.hooks.runner.parallel_plan(items: Sequence[T], is_parallel: Callable[[T], bool]) -> list[list[T]]`; `ziro.hooks.runner.merge_parallel(decisions: Sequence[HookDecision]) -> HookDecision`.
 - Consumes: Task 6 (`_CC_POOL`, `_honor`, `cap_hook_text`, chain), Task 8 (`Hook`, `run_code_hook`, `code_hook_matches`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_parallel.py
@@ -1176,10 +1176,10 @@ def test_parallel_is_in_the_hooks_schema_and_yaml():
     assert cfg.hooks[0].parallel is True and HookSpec(name="m", event="pre_tool", python="x:y").parallel is False
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_parallel.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'merge_parallel' from 'ziro.hooks.runner'`.
-- [ ] **Step 3: Implement** Decision 35. In `HookRunner.run`, the code-hook segment iterates `parallel_plan(matching_code_hooks, lambda h: h.parallel)` and the native segment `parallel_plan(self._registry.matching(event, ctx), lambda h: h.spec.parallel)`; a one-element step calls the hook as today; a multi-element step uses `_CC_POOL.submit` per hook (`run_code_hook(h, ctx)` / `h.invoke(ctx)`), `[f.result() for f in futures]` in declaration order, then `merge_parallel`. Then `uv run ziro schema --write` and include the regenerated schema files in the commit.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_parallel.py tests/test_hooks_runner_pr3.py tests/test_code_hooks.py tests/test_hooks.py tests/test_plugin_hook_gate.py tests/test_config_schemas.py -q -p no:cacheprovider` and `uv run ziro schema --check`. Expected: PASS, exit 0. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): opt-in parallel groups for YAML and code hooks (D100)` with the regenerated schemas (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_parallel.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'merge_parallel' from 'ziro.hooks.runner'`.
+- [x] **Step 3: Implement** Decision 35. In `HookRunner.run`, the code-hook segment iterates `parallel_plan(matching_code_hooks, lambda h: h.parallel)` and the native segment `parallel_plan(self._registry.matching(event, ctx), lambda h: h.spec.parallel)`; a one-element step calls the hook as today; a multi-element step uses `_CC_POOL.submit` per hook (`run_code_hook(h, ctx)` / `h.invoke(ctx)`), `[f.result() for f in futures]` in declaration order, then `merge_parallel`. Then `uv run ziro schema --write` and include the regenerated schema files in the commit.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_parallel.py tests/test_hooks_runner_pr3.py tests/test_code_hooks.py tests/test_hooks.py tests/test_plugin_hook_gate.py tests/test_config_schemas.py -q -p no:cacheprovider` and `uv run ziro schema --check`. Expected: PASS, exit 0. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): opt-in parallel groups for YAML and code hooks (D100)` with the regenerated schemas (trailer).
 
 ### Task 9: Plugin hook surfacing through `CcHandler`
 
