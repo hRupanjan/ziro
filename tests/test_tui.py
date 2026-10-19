@@ -3789,3 +3789,126 @@ async def test_trusted_shell_block_denied_starts_no_turn(monkeypatch):
         await pilot.pause()
         assert runner.runs == []
         assert "aborted" in "".join(str(line) for line in app.query_one(TranscriptLog).lines)
+
+
+async def test_stop_cancels_a_running_macro_shell_step(monkeypatch):
+    import asyncio
+
+    from ziro.permissions.models import PermissionDecision
+    from ziro.plugins import shell_blocks
+
+    cmd = _shell_macro_app(monkeypatch)
+    started = asyncio.Event()
+
+    async def allow(session, command):
+        return PermissionDecision(action="allow", reason="r")
+
+    async def hang(session, command):
+        started.set()
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(shell_blocks, "block_verdict", allow)
+    monkeypatch.setattr(shell_blocks, "run_block", hang)
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.commands.register(cmd)
+        app.query_one(ChatInput).value = "#mp:x"
+        await pilot.press("enter")
+        await asyncio.wait_for(started.wait(), 5)
+        assert app._busy and app._turn_active  # the macro phase counts as a running turn
+        app.action_stop_turn()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert not app._busy and not app._turn_active and runner.runs == []
+        assert "stopped" in "".join(str(line) for line in app.query_one(TranscriptLog).lines)
+
+
+def _gated_macro_app(monkeypatch, *, fail: bool = False):
+    """A macro whose shell step blocks on a gate the test opens (no approval modal in the way)."""
+    import asyncio
+
+    from ziro.permissions.models import PermissionDecision
+    from ziro.plugins import shell_blocks
+
+    cmd = _shell_macro_app(monkeypatch)
+    gate, started = asyncio.Event(), asyncio.Event()
+
+    async def allow(session, command):
+        return PermissionDecision(action="allow", reason="r")
+
+    async def run(session, command):
+        started.set()
+        await gate.wait()
+        if fail:
+            raise shell_blocks.MacroAborted("step failed")
+        return "at @home"
+
+    monkeypatch.setattr(shell_blocks, "block_verdict", allow)
+    monkeypatch.setattr(shell_blocks, "run_block", run)
+    return cmd, gate, started
+
+
+async def _start_gated(app, pilot, cmd, started):
+    import asyncio
+
+    app.commands.register(cmd)
+    app.query_one(ChatInput).value = "#mp:x"
+    await pilot.press("enter")
+    await asyncio.wait_for(started.wait(), 5)
+
+
+async def test_line_typed_during_a_macro_is_queued_not_cancelling_it(monkeypatch):
+    cmd, gate, started = _gated_macro_app(monkeypatch)
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await _start_gated(app, pilot, cmd, started)
+        app.query_one(ChatInput).value = "hello"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app._pending_input == ["hello"]
+        gate.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        assert [h.content for h in runner.runs] == [r"X at \@home", "hello"]
+
+
+async def test_aborted_macro_still_replays_a_queued_line(monkeypatch):
+    cmd, gate, started = _gated_macro_app(monkeypatch, fail=True)
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await _start_gated(app, pilot, cmd, started)
+        app.query_one(ChatInput).value = "hello"
+        await pilot.press("enter")
+        await pilot.pause()
+        gate.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        assert [h.content for h in runner.runs] == ["hello"] and not app._busy
+        assert "aborted" in "".join(str(line) for line in app.query_one(TranscriptLog).lines)
+
+
+async def test_queued_macro_is_awaited_by_the_drain_not_a_new_worker(monkeypatch):
+    cmd = _shell_macro_app(monkeypatch)
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.commands.register(cmd)
+        drain = app.run_worker(app._drain_seq(["#mp:x", "second"]), exclusive=True)
+        for _ in range(10):
+            await pilot.pause()
+            if isinstance(app.screen, ApprovalModal):
+                break
+        await pilot.click("#opt-allow")
+        await drain.wait()
+        await app.workers.wait_for_complete()
+        assert [h.content for h in runner.runs] == [r"X at \@home", "second"]
+
