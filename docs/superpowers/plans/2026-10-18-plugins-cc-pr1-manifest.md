@@ -374,7 +374,7 @@ PY
   - `resolve_path(plugin_dir: Path, rel: str, *, key: str, errors: list[str]) -> Path | None` (Decision 7): non-`str` -> note, `None`. `rel in (".", "./")`: `plugin_dir` when `key == "skills"`, else the `./` note. No `./` prefix -> note. `rest = rel[2:].rstrip("/")`; empty -> `plugin_dir` for `skills`, else not-found note. `from ziro.sources.base import UnsafePathError, check_rel_path` (function-local); `check_rel_path(rest)` raising -> escapes note. `target = plugin_dir / rest`; `target.resolve()` not `is_relative_to(plugin_dir.resolve())` -> escapes note; `not target.exists()` -> not-found note. Return `target` (unresolved, so `relative_to(plugin_dir)` works for component paths). Catch `OSError` from `resolve()` as escapes.
   - Private helpers used by later tasks: `_as_list(value: JsonValue) -> list[JsonValue]` (`None` -> `[]`, list -> itself, else `[value]`); `_read_frontmatter = read_frontmatter` (module-level alias of Task 3b's `ziro.skills.frontmatter.read_frontmatter`, Decision 34; the old private copy in `adapters/import_claude_code.py` is deleted in Task 10, which re-exports this alias for any old import); `_rel(plugin_dir: Path, p: Path) -> str` = `p.relative_to(plugin_dir).as_posix()`; `_walk_md(d: Path, suffix: str) -> list[Path]` = sorted `d.rglob(f"*{suffix}")` filtered to files whose relative parts never start with `.`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_manifest.py
@@ -454,10 +454,10 @@ def test_resolve_path_missing_and_non_string(tmp_path):
     assert errs == ["agents path not found: ./nope.md", "agents path must be a string"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.manifest'`.
-- [ ] **Step 3: Implement** the interfaces above. `resolve_components` is a stub raising `NotImplementedError` until Task 5 (no caller yet).
-- [ ] **Step 4: Run** the same command. Expected: PASS (the symlink test skips on Windows without the privilege). `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): manifest loader and path rules` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.manifest'`.
+- [x] **Step 3: Implement** the interfaces above. `resolve_components` is a stub raising `NotImplementedError` until Task 5 (no caller yet).
+- [x] **Step 4: Run** the same command. Expected: PASS (the symlink test skips on Windows without the privilege). `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): manifest loader and path rules` (trailer).
 
 ### Task 5: Skill resolution (M1 skills, X7, single-skill dirs)
 
