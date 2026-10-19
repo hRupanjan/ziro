@@ -7,10 +7,14 @@ owns rule iteration while each rule is just data.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from enum import Enum
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
+
+if TYPE_CHECKING:
+    from ziro.modes.models import ModesConfig
 
 
 class HookEvent(str, Enum):
@@ -25,10 +29,55 @@ class HookEvent(str, Enum):
     pre_compact = "pre_compact"       # F30: before compaction folds/drops
     subagent_stop = "subagent_stop"   # F30: after a child subagent run
     notification = "notification"     # F30: agent needs human attention (HITL raised)
+    subagent_start = "subagent_start"
+    post_compact = "post_compact"
+    permission_request = "permission_request"
+    # D78 events
+    setup = "setup"
+    prompt_expansion = "prompt_expansion"
+    permission_denied = "permission_denied"
+    post_tool_batch = "post_tool_batch"
+    message_display = "message_display"
+    task_created = "task_created"
+    task_completed = "task_completed"
+    stop_failure = "stop_failure"
+    instructions_loaded = "instructions_loaded"
+    pre_model_switch = "pre_model_switch"
+    post_model_switch = "post_model_switch"
 
 
 # Events for which a matcher (tool/namespace glob) is meaningful.
-TOOL_EVENTS = {HookEvent.pre_tool, HookEvent.post_tool}
+TOOL_EVENTS = {HookEvent.pre_tool, HookEvent.post_tool, HookEvent.permission_request,
+               HookEvent.permission_denied}
+
+HonoredVerb = Literal["allow", "deny", "modify", "interrupt", "context"]
+
+# What each event's call site acts on; the runner downgrades anything else to allow.
+# "context" means a non-empty HookDecision.context is used.
+_E = HookEvent
+HONORED_VERBS: dict[HookEvent, frozenset[HonoredVerb]] = {
+    _E.session_start: frozenset({"allow", "context"}),
+    _E.pre_turn: frozenset({"allow", "deny", "interrupt", "context"}),
+    _E.post_turn: frozenset({"allow", "deny", "context"}),
+    _E.pre_tool: frozenset({"allow", "deny", "modify", "interrupt", "context"}),
+    _E.post_tool: frozenset({"allow", "modify", "context"}),
+    _E.permission_request: frozenset({"allow", "deny", "modify"}),
+    _E.pre_compact: frozenset({"allow", "deny"}),
+    _E.subagent_start: frozenset({"allow", "context"}),
+    _E.subagent_stop: frozenset({"allow", "deny", "context"}),
+    _E.prompt_expansion: frozenset({"allow", "deny", "context"}),
+    _E.permission_denied: frozenset({"allow", "modify"}),
+    _E.post_tool_batch: frozenset({"allow", "deny", "interrupt", "context"}),
+    _E.message_display: frozenset({"allow", "modify"}),
+    _E.task_created: frozenset({"allow", "deny"}),
+    _E.task_completed: frozenset({"allow", "deny"}),
+    _E.pre_model_switch: frozenset({"allow", "deny", "interrupt"}),
+    _E.post_model_switch: frozenset({"allow", "context"}),
+    **{e: frozenset({"allow"}) for e in (
+        _E.pre_model, _E.post_model, _E.post_compact, _E.notification, _E.session_end,
+        _E.setup, _E.stop_failure, _E.instructions_loaded)},
+}
+NOTIFY_ONLY: frozenset[HookEvent] = frozenset(e for e, v in HONORED_VERBS.items() if v == {"allow"})
 
 
 class HookSpec(BaseModel):
@@ -61,6 +110,9 @@ class HooksConfig(BaseModel):
     version: str = "1"
     enabled: bool = True  # master flag: false → no hooks registered at all
     hooks: list[HookSpec] = Field(default_factory=list)
+    max_context_chars_per_hook: int = Field(
+        default=10000, ge=1,
+        description="Characters kept per hook output field before the full text moves to a file.")
 
 
 class HookContext(BaseModel):
@@ -75,16 +127,23 @@ class HookContext(BaseModel):
     tool_name: str | None = None
     tool_args: dict[str, Any] | None = None
     tool_result: Any | None = None  # set for post_tool only
+    qualified_name: str | None = None
+    tool_source: str | None = None
+    tool_error: bool = False
+    tool_use_id: str | None = None
+    event_data: dict[str, object] = Field(default_factory=dict)
+    channel: object | None = Field(default=None, exclude=True)
+    runtime: dict[str, object] = Field(default_factory=dict, exclude=True)
 
     def apply(self, decision: "HookDecision") -> "HookContext":
         """Fold a ``modify`` decision's payload back into the context."""
-        data = self.model_dump()
         patch = decision.payload or {}
+        update: dict[str, Any] = {}
         if "tool_args" in patch:
-            data["tool_args"] = {**(self.tool_args or {}), **patch["tool_args"]}
+            update["tool_args"] = {**(self.tool_args or {}), **patch["tool_args"]}
         if "tool_result" in patch:
-            data["tool_result"] = patch["tool_result"]
-        return HookContext(**data)
+            update["tool_result"] = patch["tool_result"]
+        return self.model_copy(update=update)
 
 
 class HookDecision(BaseModel):
@@ -93,6 +152,9 @@ class HookDecision(BaseModel):
     # for deny: a replacement message string; for modify: {tool_args|tool_result};
     # for interrupt: the interrupt request payload handed to LangGraph interrupt()
     payload: dict[str, Any] | None = None
+    context: str = ""
+    notices: list[str] = Field(default_factory=list)
+    failed: bool = False
 
     @classmethod
     def allow(cls) -> "HookDecision":
@@ -106,6 +168,9 @@ class HookOutcome(BaseModel):
     reason: str = ""
     context: HookContext | None = None  # carries accumulated `modify`s on allow
     payload: dict[str, Any] | None = None  # deny replacement / interrupt request
+    context_text: str = ""
+    notices: list[str] = Field(default_factory=list)
+    decided_by: str = ""
 
     @classmethod
     def allow(cls, ctx: "HookContext | None" = None) -> "HookOutcome":
@@ -118,3 +183,37 @@ class HookOutcome(BaseModel):
     @classmethod
     def interrupt(cls, d: HookDecision) -> "HookOutcome":
         return cls(verb="interrupt", reason=d.reason, payload=d.payload)
+
+
+def hook_context(
+    event: HookEvent,
+    config: Mapping[str, object] | None,
+    *,
+    state: Mapping[str, object] | None = None,
+    modes_config: "ModesConfig | None" = None,
+    tool_name: str | None = None,
+    qualified_name: str | None = None,
+    tool_source: str | None = None,
+    tool_args: dict[str, object] | None = None,
+    tool_result: object = None,
+    tool_error: bool = False,
+    tool_use_id: str | None = None,
+    event_data: Mapping[str, object] | None = None,
+) -> HookContext:
+    """Build a HookContext from a run config; the one place call sites share."""
+    conf = (config or {}).get("configurable") or {}
+    assert isinstance(conf, Mapping)
+    ident: dict[str, Any] = {k: conf.get(k) for k in ("user_id", "agent_id", "thread_id")}
+    for k in ("workspace", "subagent_depth"):
+        if conf.get(k):
+            ident[k] = conf[k]
+    runtime: dict[str, object] = {
+        k: conf.get(k) for k in ("provider", "reasoning_effort", "parent_thread_id")}
+    if modes_config is not None:
+        from ziro.permissions.mode import resolve_spec
+        runtime["permission_mode"] = resolve_spec(config, modes_config).preset
+    return HookContext(
+        event=event, state=dict(state or {}), config=ident, tool_name=tool_name,
+        qualified_name=qualified_name, tool_source=tool_source, tool_args=tool_args,
+        tool_result=tool_result, tool_error=tool_error, tool_use_id=tool_use_id,
+        event_data=dict(event_data or {}), channel=conf.get("event_channel"), runtime=runtime)

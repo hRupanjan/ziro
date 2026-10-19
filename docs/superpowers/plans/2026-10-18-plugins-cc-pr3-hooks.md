@@ -137,7 +137,7 @@
   - `HooksConfig.max_context_chars_per_hook: int = Field(10000, ge=1, description="Characters kept per hook output field before the full text moves to a file.")`.
   - `def hook_context(event: HookEvent, config: Mapping[str, object] | None, *, state: Mapping[str, object] | None = None, modes_config: "ModesConfig | None" = None, tool_name: str | None = None, qualified_name: str | None = None, tool_source: str | None = None, tool_args: dict[str, object] | None = None, tool_result: object = None, tool_error: bool = False, tool_use_id: str | None = None, event_data: Mapping[str, object] | None = None) -> HookContext`. `config` is a run config (`{"configurable": {...}}`). `HookContext.config` = `{"user_id", "agent_id", "thread_id"}` (values may be `None`, as today) plus `workspace` and `subagent_depth` only when truthy. `runtime` = `{"provider", "reasoning_effort", "parent_thread_id"}` from configurable plus `"permission_mode": resolve_spec(config, modes_config).preset` when `modes_config` is given (lazy import of `ziro.permissions.mode.resolve_spec`). `channel` = `configurable.get("event_channel")`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_models_pr3.py
@@ -208,10 +208,10 @@ def test_cap_knob_default_and_validation():
         HooksConfig(max_context_chars_per_hook=0)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_models_pr3.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'HONORED_VERBS'`.
-- [ ] **Step 3: Implement** the interfaces above. Then `uv run ziro schema --write` (the `HookEvent` enum and the new `HooksConfig` field change the `hooks` schema; `HookSpec.cc` arrives in Task 2 and is schema-hidden).
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_models_pr3.py tests/test_hooks.py tests/test_config_schemas.py -q -p no:cacheprovider` and `uv run ziro schema --check`. Expected: PASS, exit 0. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): new events, honored-verb matrix, hook_context helper, context cap knob` with the regenerated schemas (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_models_pr3.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'HONORED_VERBS'`.
+- [x] **Step 3: Implement** the interfaces above. Then `uv run ziro schema --write` (the `HookEvent` enum and the new `HooksConfig` field change the `hooks` schema; `HookSpec.cc` arrives in Task 2 and is schema-hidden).
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_models_pr3.py tests/test_hooks.py tests/test_config_schemas.py -q -p no:cacheprovider` and `uv run ziro schema --check`. Expected: PASS, exit 0. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): new events, honored-verb matrix, hook_context helper, context cap knob` with the regenerated schemas (trailer).
 
 ### Task 2: `ziro.hooks.cc` matching, handler model, import notes
 
