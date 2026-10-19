@@ -582,8 +582,9 @@ def test_command_hook_output_never_printed(tmp_path, capfd):
   - `_run_mcp_tool(spec, ctx)`: `tool_lookup = ctx.runtime.get("tool_lookup")`, `loop = ctx.runtime.get("loop")`; missing either gives `CcHookResult(None, error="mcp_tool hooks need an async call site")`; else `asyncio.run_coroutine_threadsafe(tool.ainvoke(args), loop).result(effective_timeout(h))`; result flattened to text (string, `.content`, list of text blocks, else `json.dumps(default=str)`).
   - `_expand_tool_input_refs(value: object, tool_input: Mapping[str, object]) -> object` (recursive over dicts/lists; `${tool_input.a.b}` in strings).
   - `_prompt_llm(provider: str) -> LLMAdapter`; `_run_prompt(spec, ctx)` returns `CcHookResult(0, stdout=json.dumps(<mapped object>))` or a failure.
+  - As built (security amendments, none widens the plan): `_http_post` resolves once, refuses any non-public answer (`ziro.webfetch.tool._vet`, whose `_classify` now also refuses the shared 100.64.0.0/10 range) and connects to the vetted address (`pin_request`), ignores proxy env, never follows a redirect, reads only a 2xx body, refuses encoded bodies and bodies over `_MAX_RESPONSE`, and bounds the whole call by the timeout; the plugin cannot set `Host`, `Content-Length`, `Transfer-Encoding`, `Connection` or `Accept-Encoding`, and a header value with a line break fails the call. `_run_mcp_tool` also needs `ctx.runtime["tool_allowed"]: Callable[[str], bool]` (true only when the F06 verdict for the qualified name is `allow`; a hook cannot ask the human) and fails closed without it; `tool_lookup` must return MCP tools only. **Task 6 supplies both** (`tool_allowed` from `apply_mode(...).action == "allow"` over the same policy, modes and grants as `dynamic_tool_node`). `_run_prompt` sends a short system message (the reply format, hook input is data) before the human message, caps the substituted stdin at `_MAX_PROMPT_ARGS` and the read reply at `_MAX_REPLY`, and abandons a model call that outlives the timeout.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_cc_handlers.py
@@ -678,10 +679,10 @@ def test_prompt_hook_uses_fast_tier_and_ok_false_blocks(monkeypatch):
     assert calls["provider"] == "anthropic" and '"hook_event_name": "Stop"' in calls["prompt"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_cc_handlers.py -q -p no:cacheprovider`. Expected: FAIL (the three handler types return the Task 4 placeholder failure; first failure `assert ("allow", "") == ("deny", "nope")`).
-- [ ] **Step 3: Implement** the interfaces above. `_run_prompt` invokes `_prompt_llm(provider).invoke([HumanMessage(prompt_text)])`.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): http, mcp_tool and prompt hook handlers` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_cc_handlers.py -q -p no:cacheprovider`. Expected: FAIL (the three handler types return the Task 4 placeholder failure; first failure `assert ("allow", "") == ("deny", "nope")`).
+- [x] **Step 3: Implement** the interfaces above. `_run_prompt` invokes `_prompt_llm(provider).invoke([HumanMessage(prompt_text)])`.
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): http, mcp_tool and prompt hook handlers` (trailer).
 
 ### Task 6: The runner: chain order, concurrent merge, honored filter, thread hooks
 
@@ -695,7 +696,7 @@ def test_prompt_hook_uses_fast_tier_and_ok_false_blocks(monkeypatch):
   - Module store: `add_thread_hooks(thread_id: str, specs: Sequence[HookSpec]) -> int` (adds by `spec.name`, existing names kept), `thread_hooks(thread_id: str) -> list[BuiltHook]`, `drop_thread_hook(thread_id: str, name: str) -> None`, `mark_skill_registered(thread_id: str, skill_key: str) -> bool` (`True` the first time); one `threading.Lock`.
   - `HookRunner.__init__(self, registry: HookRegistry, *, code_hooks: Sequence[Hook] = (), max_context_chars: int = 10000, headless: bool = False, top_level: bool = False)`; attributes `tool_lookup: Callable[[str], BaseTool | None] | None = None`, `_last_loop: asyncio.AbstractEventLoop | None = None`, `headless`, `top_level`.
   - `run(event, ctx) -> HookOutcome` and `async arun(event, ctx) -> HookOutcome` (Decision 24; fast path: no matching code hook, decider, native, Claude Code or thread hook and `channel` absent or not wanting the event returns `HookOutcome.allow(ctx)` without a thread hop).
-  - Execution order: code hooks (Task 8 supplies them; empty here), deciding subscribers (Task 7; empty here), native, then the Claude Code group (registry plus `thread_hooks(ctx.config["thread_id"])`) on `_CC_POOL` with dedupe and D50 merge (Decisions 9, 10). Every decision goes through `_honor(event, decision, name)` (Decision 11) and `cap_hook_text` (context and each notice, `self.max_context_chars`). `once` thread hooks with a non-failed decision are dropped. `decided_by`: `code`, `subscriber`, `native`, or `plugin:<plugin_id>`. Before running Claude Code hooks, `ctx.runtime` gets `loop` (`None` when the caller runs on that loop) and `tool_lookup`.
+  - Execution order: code hooks (Task 8 supplies them; empty here), deciding subscribers (Task 7; empty here), native, then the Claude Code group (registry plus `thread_hooks(ctx.config["thread_id"])`) on `_CC_POOL` with dedupe and D50 merge (Decisions 9, 10). Every decision goes through `_honor(event, decision, name)` (Decision 11) and `cap_hook_text` (context and each notice, `self.max_context_chars`). `once` thread hooks with a non-failed decision are dropped. `decided_by`: `code`, `subscriber`, `native`, or `plugin:<plugin_id>`. Before running Claude Code hooks, `ctx.runtime` gets `loop` (`None` when the caller runs on that loop), `tool_lookup` (MCP tools only) and `tool_allowed` (Task 5: the F06 verdict for that qualified name is `allow`; without it an `mcp_tool` hook calls nothing).
   - `ziro.hooks.__init__` exports `BuiltHook` beside today's names.
 
 - [ ] **Step 1: Write the failing tests**

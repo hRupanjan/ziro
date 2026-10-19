@@ -314,3 +314,10 @@ def test_bootstrap_skips_webfetch_tool_when_disabled(monkeypatch):
     registry = bootstrap.build_local_registry(InMemoryStore())
     names = [d.qualified_name for d in registry.all_descriptors()]
     assert "webfetch:web_fetch" not in names
+
+
+def test_classify_refuses_the_shared_address_range_python_calls_not_private():
+    from ziro.webfetch.tool import _classify
+
+    assert _classify("100.100.100.200") and _classify("100.64.0.1") and _classify("::ffff:100.100.100.200")
+    assert not _classify("93.184.216.34")

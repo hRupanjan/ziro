@@ -124,6 +124,7 @@ def _classify(addr: str) -> bool:
         ip = mapped
     return (
         ip.is_private
+        or not ip.is_global  # the shared 100.64.0.0/10 range (carrier NAT, Alibaba metadata) is not "private"
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_reserved
@@ -177,13 +178,13 @@ def _vet(url: str, cfg: WebFetchConfig) -> tuple[str | None, _Pin | None]:
     return None, _Pin(scheme, host, port, vetted[0], tuple(parsed))
 
 
-def _pinned_get(client, pin: _Pin):
-    """Issue ``GET`` for ``pin``. When an IP is pinned, connect to the IP literal
+def pin_request(pin: _Pin) -> tuple[str, dict[str, str], dict[str, str]]:
+    """``(url, headers, extensions)`` for ``pin``. When an IP is pinned, connect to the IP literal
     while presenting the original host (Host header + TLS SNI) so the second DNS
-    lookup that a plain ``client.get(hostname_url)`` would do never happens."""
+    lookup that a plain hostname request would do never happens."""
     scheme, host, port, ip, parsed = pin
     if ip is None:
-        return client.get(urlunparse(parsed))  # guard off → connect normally
+        return urlunparse(parsed), {}, {}  # guard off → connect normally
     ipobj = ipaddress.ip_address(ip.split("%", 1)[0])
     netloc = f"[{ip}]:{port}" if ipobj.version == 6 else f"{ip}:{port}"
     # Rebuild the URL with the vetted IP as the authority; keep path/query/fragment.
@@ -191,11 +192,16 @@ def _pinned_get(client, pin: _Pin):
     # Host header carries the original authority (with explicit non-default port).
     default_port = 443 if scheme == "https" else 80
     host_header = host if port == default_port else f"{host}:{port}"
-    return client.get(
-        pinned_url,
-        headers={"Host": host_header},
-        extensions={"sni_hostname": host},  # TLS verifies against the hostname, not the IP
-    )
+    # sni_hostname: TLS verifies against the hostname, not the IP
+    return pinned_url, {"Host": host_header}, {"sni_hostname": host}
+
+
+def _pinned_get(client, pin: _Pin):
+    """Issue ``GET`` for ``pin`` (see ``pin_request``)."""
+    url, headers, extensions = pin_request(pin)
+    if pin.ip is None:
+        return client.get(url)
+    return client.get(url, headers=headers, extensions=extensions)
 
 
 def make_webfetch_tools(cfg: WebFetchConfig | None = None) -> list:
