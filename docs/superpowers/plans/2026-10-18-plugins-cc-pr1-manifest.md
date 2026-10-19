@@ -1421,7 +1421,7 @@ def test_helper_only_when_trusted(tmp_path, monkeypatch):
   - `_build_connection`: after the sse / streamable_http dicts are built and before the OAuth overlay, `if cfg.get("headers_helper") and transport in ("sse", "streamable_http"):` merge `await _run_headers_helper(cfg)` over `conn["headers"]` and set `helper_auth = any(k.lower() == "authorization" for k in extra)`; the OAuth block runs only when `not helper_auth`. Docstring adds one sentence on the helper.
   - No change to `mcp_manager.py` (Decision 21).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_mcp_headers_helper.py
@@ -1539,10 +1539,10 @@ def test_auth_failure_reruns_helper_and_retries_once_d52(tmp_path, monkeypatch):
     assert calls["helper"] == 2 and seen == ["Bearer t1", "Bearer t2"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_mcp_headers_helper.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'HeadersHelperError'`.
-- [ ] **Step 3: Implement.** Imports added to `mcp_client.py`: `json`, `re`, `subprocess`, `from collections.abc import Mapping`. Run the subprocess with `asyncio.to_thread`; never log `proc.stdout` or `proc.stderr`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_mcp_headers_helper.py tests/test_mcp_client.py tests/test_mcp_manager.py tests/test_mcp_oauth.py tests/test_mcp_loader.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(mcp): run trusted plugin headersHelper at connect, fail closed (D31, D52)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_mcp_headers_helper.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'HeadersHelperError'`.
+- [x] **Step 3: Implement.** Imports added to `mcp_client.py`: `json`, `re`, `subprocess`, `from collections.abc import Mapping`. Run the subprocess with `asyncio.to_thread`; never log `proc.stdout` or `proc.stderr`.
+- [x] **Step 4: Run** `uv run pytest tests/test_mcp_headers_helper.py tests/test_mcp_client.py tests/test_mcp_manager.py tests/test_mcp_oauth.py tests/test_mcp_loader.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(mcp): run trusted plugin headersHelper at connect, fail closed (D31, D52)` (trailer).
 
 ### Task 16: Notes and display names in the UI and CLI (M2, M6)
 
