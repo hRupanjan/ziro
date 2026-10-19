@@ -255,3 +255,92 @@ def test_gate_uses_the_registry_trust_entry(tmp_path, plug, monkeypatch):
     _pre_tool(spec)
     assert marker.exists()
 
+
+
+# --- review fix batch 2 ----------------------------------------------------------------------------
+
+@needs_bash
+def test_shell_form_does_not_inject_through_a_hostile_project_dir(tmp_path, plug):
+    hostile = tmp_path / "a$(touch PWNED)b"
+    hostile.mkdir()
+    out = tmp_path / "dir.txt"
+    spec = _spec(plug, HookEvent.pre_tool, "PreToolUse",
+                 command={"command": f'cat > /dev/null; echo "${{CLAUDE_PROJECT_DIR}}/x" > {out}; echo \'{{}}\''})
+    ctx = hook_context(HookEvent.pre_tool, {"configurable": {"workspace": str(hostile)}}, tool_name="x")
+    assert build_callable(spec)(ctx).verb == "allow"
+    assert out.read_text().strip() == f"{hostile}/x"
+    assert not (hostile / "PWNED").exists() and not (tmp_path / "PWNED").exists()
+    assert not list(Path.cwd().glob("PWNED"))
+
+
+def test_powershell_form_uses_env_variables_not_paths(plug, monkeypatch):
+    monkeypatch.setattr(cc.shutil, "which", lambda n: "/usr/bin/pwsh" if n == "pwsh" else None)
+    spec = _spec(plug, HookEvent.pre_tool, "PreToolUse", command={"command": 'echo "${CLAUDE_PLUGIN_ROOT}/x"',
+                                                                  "shell": "powershell"})
+    ctx = hook_context(HookEvent.pre_tool, {"configurable": {"workspace": "/w"}}, tool_name="x")
+    argv = cc._command_argv(spec, ctx, spec.cc)
+    assert argv is not None and argv[-1] == 'echo "${env:CLAUDE_PLUGIN_ROOT}/x"' and str(plug) not in argv[-1]
+
+
+@needs_bash
+def test_shell_form_is_not_a_login_shell(plug):
+    spec = _spec(plug, HookEvent.pre_tool, "PreToolUse", command={"command": "true"})
+    ctx = hook_context(HookEvent.pre_tool, {"configurable": {}}, tool_name="x")
+    argv = cc._command_argv(spec, ctx, spec.cc)
+    assert argv is not None and argv[-2] == "-c"
+
+
+def test_revoked_trust_takes_effect_immediately(tmp_path, plug):
+    marker, spec = _gated_spec(plug, tmp_path)
+    _pre_tool(spec)
+    assert marker.exists()  # the positive verdict is now cached
+    marker.unlink()
+    trust.revoke_plugin_trust("cc/p")
+    assert _pre_tool(spec).verb == "allow" and not marker.exists()
+
+
+def test_strict_security_beats_a_cached_verdict(tmp_path, plug, monkeypatch):
+    marker, spec = _gated_spec(plug, tmp_path)
+    _pre_tool(spec)
+    marker.unlink()
+    monkeypatch.setenv("ZIRO_STRICT_SECURITY", "1")
+    _pre_tool(spec)
+    assert not marker.exists()
+
+
+def test_exception_after_popen_kills_the_process(tmp_path, plug, monkeypatch):
+    pidfile = tmp_path / "pid"
+    script = _script(plug, f"open(r'{pidfile}', 'w').write(str(os.getpid()))\nimport time; time.sleep(30)\n")
+    spec = _spec(plug, HookEvent.pre_tool, "PreToolUse", script)
+
+    def boom(self):  # the first worker thread fails to start, after Popen succeeded
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(cc.threading.Thread, "start", boom)
+    t0 = time.monotonic()
+    d = _pre_tool(spec)
+    assert d.failed and time.monotonic() - t0 < 10
+    for _ in range(50):
+        if pidfile.exists():
+            break
+        time.sleep(0.1)
+    if pidfile.exists():
+        pid = int(pidfile.read_text())
+        time.sleep(0.3)
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+
+
+def test_pipes_are_closed_after_a_run(plug, monkeypatch):
+    closed: list[bool] = []
+    real = cc.subprocess.Popen
+
+    def spy(*a, **k):
+        p = real(*a, **k)
+        closed.append(p)
+        return p
+
+    monkeypatch.setattr(cc.subprocess, "Popen", spy)
+    script = _script(plug, "sys.stdin.read(); print('{}')\n")
+    _pre_tool(_spec(plug, HookEvent.pre_tool, "PreToolUse", script))
+    assert closed and closed[0].stdout.closed and closed[0].stderr.closed

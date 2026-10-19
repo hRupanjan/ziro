@@ -509,19 +509,22 @@ def cc_decision(event: HookEvent, result: CcHookResult) -> HookDecision:
     except Exception as exc:  # noqa: BLE001 - plugin output must never take a turn down
         logger.debug("cc_decision failed for {}: {}", event.value, type(exc).__name__)
         return HookDecision(verb="allow", failed=True, notices=[f"{result.hook_name or 'hook'} hook error"])
+    from ziro.plugins.text import printable_ascii
+
+    if d.reason:  # shown to the user (D78) and the model: no terminal control bytes, bounded like the context
+        d = d.model_copy(update={"reason": printable_ascii(d.reason)[:_MAX_REASON]})
     honored = HONORED_VERBS[event]
     if d.verb not in honored:
         d = d.model_copy(update={"verb": "allow", "reason": "", "payload": None})
     if "context" not in honored and d.context:
         d = d.model_copy(update={"context": ""})
     if d.notices:
-        from ziro.plugins.text import printable_ascii
-
         d = d.model_copy(update={"notices": [t for n in d.notices if (t := printable_ascii(n))]})
     return d
 
 
 _HEAD_CHARS = 2000
+_MAX_REASON = 2000  # chars of a hook's reason kept; a 256 KiB stderr is not a reason
 
 
 def _segment(s: str) -> str:
@@ -533,7 +536,7 @@ def cap_hook_text(text: str, *, hook_name: str, thread_id: str | None, limit: in
     """D46: text over ``limit`` goes whole to a file under the session dir; the model sees a head and the path."""
     if len(text) <= limit:
         return text
-    head = text[:_HEAD_CHARS]
+    head = text[:min(_HEAD_CHARS, limit)]
     from ziro.core.paths import resolve_user_root
 
     hook = _segment(hook_name)
@@ -640,7 +643,7 @@ def hook_env(spec: HookSpec, ctx: HookContext) -> dict[str, str]:
 
 
 _TRUST_TTL = 30.0
-_trusted_until: dict[tuple[str, str], float] = {}  # shortcut: a trusted verdict is reused 30 s so a tree hash is not paid per call
+_trusted_until: dict[tuple[str, str, int], float] = {}  # shortcut: a trusted verdict is reused 30 s so a tree hash is not paid per call
 
 
 def plugin_may_run(spec: HookSpec) -> bool:
@@ -653,13 +656,15 @@ def plugin_may_run(spec: HookSpec) -> bool:
     handler = spec.cc
     if handler is None or not spec.plugin_id or not handler.plugin_root:
         return False
-    key = (spec.plugin_id, handler.plugin_root)
-    if _trusted_until.get(key, 0.0) > time.monotonic():
-        return True
     try:
         from ziro.core import trust
         from ziro.plugins import discovery
 
+        if trust._strict_security():  # before the cache: strict set mid-session takes effect at once
+            return False
+        key = (spec.plugin_id, handler.plugin_root, trust.trust_revision())  # a grant or revoke misses the cache
+        if _trusted_until.get(key, 0.0) > time.monotonic():
+            return True
         entry = next((p.trust_entry for p in discovery._surface_plugins() if p.id == spec.plugin_id), None)
         allowed = trust.plugin_dangerous_allowed(spec.plugin_id, Path(handler.plugin_root), entry=entry)
     except Exception:  # noqa: BLE001 - a trust lookup fails closed
@@ -694,27 +699,93 @@ def _powershell(command: str) -> list[str] | None:
     return [exe, "-NoProfile", "-NonInteractive", "-Command", command] if exe else None
 
 
+_PATH_VAR = re.compile(r"\$\{(CLAUDE_PLUGIN_ROOT|CLAUDE_PLUGIN_DATA|CLAUDE_PROJECT_DIR)\}")
+
+
+def bash_prefix() -> list[str]:
+    """``bash -c``, not the ``-lc`` ``run_shell`` uses: a login shell re-reads the user's profile and rc files,
+    and a secret exported there would be back in the hook's environment, undoing the ``hook_env`` allowlist."""
+    from ziro.tools.shell import _resolve_bash
+    from ziro.tools.shell_models import ShellConfig
+
+    return [*_resolve_bash(ShellConfig())[:-1], "-c"]
+
+
 def _command_argv(spec: HookSpec, ctx: HookContext, h: CcHandler) -> list[str] | None:
-    """Decisions 5 and 6. The program and arguments come from the plugin only; hook input is stdin, never argv."""
-    from ziro.plugins.vars import expand_plugin_vars
+    """Decisions 5 and 6 (amended). The program and arguments come from the plugin only; hook input is stdin.
 
-    def expand(text: str) -> str:
-        return expand_plugin_vars(text, plugin_root=Path(h.plugin_root), plugin_id=spec.plugin_id or "",
-                                  project_dir=Path(project_dir(ctx)))
-
-    command = expand(h.command)
+    Exec form expands the path variables as text (no shell reads them). Shell form never does: a directory
+    name such as ``a$(cmd)b`` would become code. ``hook_env`` exports the three variables, so bash expands
+    ``${CLAUDE_PLUGIN_ROOT}`` itself (as Claude Code does) and PowerShell gets ``${env:...}``. A relative exec
+    command resolves inside the workspace (the cwd), as in Claude Code.
+    """
     if h.args is not None:
+        from ziro.plugins.vars import expand_plugin_vars
+
+        def expand(text: str) -> str:
+            return expand_plugin_vars(text, plugin_root=Path(h.plugin_root), plugin_id=spec.plugin_id or "",
+                                      project_dir=Path(project_dir(ctx)))
+
+        command = expand(h.command)
         return [shutil.which(command) or command, *(expand(a) for a in h.args)]
     if h.shell != "powershell":
-        from ziro.tools.shell import _resolve_bash
-        from ziro.tools.shell_models import ShellConfig
-
         try:
-            return [*_resolve_bash(ShellConfig()), command]
+            return [*bash_prefix(), h.command]
         except RuntimeError:
             if h.shell == "bash" or os.name != "nt":
                 return None
-    return _powershell(command)
+    return _powershell(_PATH_VAR.sub(r"${env:\1}", h.command))
+
+
+def _close_idle(pairs: list[tuple[IO[bytes], threading.Thread]]) -> None:
+    for stream, worker in pairs:
+        if not worker.is_alive():  # closing under a blocked reader or writer would wait on its lock
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
+
+
+def run_bounded(argv: list[str], stdin: bytes, *, env: Mapping[str, str] | None, cwd: str | None,
+                timeout: float | None) -> tuple[int | None, bytes, bytes, bool]:
+    """Run ``argv`` in its own process group with at most 256 KiB kept per stream.
+
+    Returns ``(exit code, stdout, stderr, timed_out)``. A timeout, or any failure after the spawn, kills the
+    whole group; a grandchild holding the pipes never holds the turn longer than two seconds per stream.
+    """
+    proc = subprocess.Popen(
+        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+        cwd=cwd if cwd and os.path.isdir(cwd) else None,
+        start_new_session=os.name != "nt", creationflags=0x00000200 if os.name == "nt" else 0)  # own group: killable
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+    from ziro.tools.shell import _kill_tree
+
+    out, err = bytearray(), bytearray()
+    pairs = [(proc.stdin, threading.Thread(target=_feed, args=(proc.stdin, stdin), daemon=True)),
+             (proc.stdout, threading.Thread(target=_drain, args=(proc.stdout, out), daemon=True)),
+             (proc.stderr, threading.Thread(target=_drain, args=(proc.stderr, err), daemon=True))]
+    code: int | None = None
+    timed_out = False
+    try:
+        for _, w in pairs:
+            w.start()
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _kill_tree(proc)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        for _, w in pairs:
+            w.join(timeout=2)
+    except BaseException:
+        _kill_tree(proc)
+        raise
+    finally:
+        _close_idle(pairs)
+    return code, bytes(out), bytes(err), timed_out
 
 
 def _run_command(spec: HookSpec, ctx: HookContext, h: CcHandler) -> CcHookResult:
@@ -723,35 +794,10 @@ def _run_command(spec: HookSpec, ctx: HookContext, h: CcHandler) -> CcHookResult
     argv = _command_argv(spec, ctx, h)
     if argv is None:
         return CcHookResult(None, error="no interpreter", hook_name=base.hook_name, on_failure=base.on_failure)
-    cwd = project_dir(ctx)
     stdin = json.dumps(cc_stdin(ctx.event, ctx), default=str).encode("utf-8")
-    proc = subprocess.Popen(
-        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=hook_env(spec, ctx),
-        cwd=cwd if os.path.isdir(cwd) else None,
-        start_new_session=os.name != "nt", creationflags=0x00000200 if os.name == "nt" else 0)  # own group: killable
-    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
-    out, err = bytearray(), bytearray()
-    workers = [threading.Thread(target=_feed, args=(proc.stdin, stdin), daemon=True),
-               threading.Thread(target=_drain, args=(proc.stdout, out), daemon=True),
-               threading.Thread(target=_drain, args=(proc.stderr, err), daemon=True)]
-    for w in workers:
-        w.start()
-    timed_out = False
-    try:
-        code: int | None = proc.wait(timeout=effective_timeout(h))
-    except subprocess.TimeoutExpired:
-        timed_out, code = True, None
-    if timed_out:
-        from ziro.tools.shell import _kill_tree
-
-        _kill_tree(proc)
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
-    for w in workers:  # a grandchild holding the pipes open must not hold the turn
-        w.join(timeout=2)
-    return CcHookResult(code, bytes(out).decode("utf-8", "replace"), bytes(err).decode("utf-8", "replace"),
+    code, out, err, timed_out = run_bounded(argv, stdin, env=hook_env(spec, ctx), cwd=project_dir(ctx),
+                                            timeout=effective_timeout(h))
+    return CcHookResult(code, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"),
                         error="timed out" if timed_out else "", hook_name=base.hook_name,
                         cc_tool_name=base.cc_tool_name, on_failure=base.on_failure)
 

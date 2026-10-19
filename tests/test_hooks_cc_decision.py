@@ -177,10 +177,27 @@ def test_cap_write_failure_keeps_head_only(tmp_path, monkeypatch):
     blocker = tmp_path / "blocker"
     blocker.write_text("file, not a dir")
     monkeypatch.setenv("ZIRO_HOME", str(blocker))
-    out = cap_hook_text("q" * 5000, hook_name="h", thread_id="t", limit=100)
+    out = cap_hook_text("q" * 5000, hook_name="h", thread_id="t", limit=3000)
     assert out == "q" * 2000 + "\n[hook output truncated]"
     # unencodable text (lone surrogate from hostile JSON) also falls back instead of raising
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
     out = cap_hook_text("\ud800" * 5000, hook_name="h", thread_id="t", limit=100)
     assert out.endswith("[hook output truncated]") and "full text" not in out
     assert not list((tmp_path / "sessions").rglob("*.txt"))
+
+
+def test_reason_is_printable_and_capped():
+    r = CcHookResult(0, json.dumps({"decision": "block", "reason": "\x1b]0;x\x07hi"}), "")
+    d = cc_decision(E.pre_tool, r)
+    assert d.verb == "deny" and d.reason == "]0;xhi"
+    d = cc_decision(E.pre_tool, CcHookResult(2, "", "\x1b[31mno\x07"))
+    assert d.verb == "deny" and d.reason == "[31mno"
+    big = cc_decision(E.pre_tool, CcHookResult(2, "", "x" * (256 * 1024)))
+    assert big.verb == "deny" and 0 < len(big.reason) <= 4000
+
+
+def test_cap_never_returns_more_than_the_input(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    text = "z" * 1500
+    out = cap_hook_text(text, hook_name="h", thread_id="t", limit=1000)
+    assert out.endswith("z" * 1000) and "z" * 1001 not in out
