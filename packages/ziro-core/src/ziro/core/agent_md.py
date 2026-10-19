@@ -23,7 +23,7 @@ the system prompt::
     ---
     You are Scout. Your job is to … (this body becomes the system_prompt)
 
-Parsing is intentionally tiny and dependency-light (stdlib + ``yaml``). Both parts
+Parsing lives in the D86 splitter (``ziro.skills.frontmatter``): stdlib and ``yaml`` only. Both parts
 are optional: a file with no frontmatter is all body; a file with no body is all
 metadata.
 """
@@ -60,8 +60,9 @@ def subagent_id_from_path(path: Path) -> str:
 def parse_agent_md(path: Path) -> tuple[dict[str, object], str]:
     """Split an ``*.agent.md`` file into ``(frontmatter dict, body str)``.
 
-    Frontmatter is a leading ``---`` fenced YAML block. Missing/empty/malformed
-    frontmatter degrades to ``({}, <whole file>)`` — never raises on content.
+    Frontmatter is a leading ``---`` fenced YAML block. No closing fence gives
+    ``({}, <whole text>)``; malformed YAML inside a closed fence gives
+    ``({}, <body after the fence>)``. Never raises on content.
     """
     return parse_agent_md_text(path.read_text(encoding="utf-8"))
 
