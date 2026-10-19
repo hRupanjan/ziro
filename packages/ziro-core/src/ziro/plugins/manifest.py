@@ -607,17 +607,23 @@ def _declared_files(plugin_dir: Path, raws: list[JsonValue], key: str, suffix: s
     """``(files, declared)`` for manifest paths that name a ``suffix`` file or a directory of them."""
     files: list[Path] = []
     declared: list[Path] = []
+    seen: set[Path] = set()  # a dir plus a file inside it, or a repeated path, yields each file once
     for raw in raws:
         p = resolve_path(plugin_dir, raw, key=key, errors=errors)  # type: ignore[arg-type]
         if p is None:
             continue
         declared.append(p)
         if _is_dir(p):
-            files += _walk_md(plugin_dir, p, suffix, key, errors)
+            found = _walk_md(plugin_dir, p, suffix, key, errors)
         elif p.suffix == suffix:
-            files.append(p)
+            found = [p]
         else:
             errors.append(f"{key} path must be a {suffix} file or a directory: {raw}")
+            continue
+        for f in found:
+            if (r := f.resolve()) not in seen:
+                seen.add(r)
+                files.append(f)
     return files, declared
 
 

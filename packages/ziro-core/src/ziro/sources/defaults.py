@@ -31,6 +31,7 @@ class ZiroDefaults:
             return {}
         try:
             from ziro.plugins import discovery
+            from ziro.skills.frontmatter import split_frontmatter
 
             return discovery.enabled_plugin_skill_dirs()
         except Exception:
@@ -146,9 +147,15 @@ class ZiroDefaults:
             return text
         try:
             from ziro.plugins import discovery
+            from ziro.skills.frontmatter import split_frontmatter
 
             owner = discovery.plugin_skill_owners().get(skill_id)
-            return discovery.expand_for_plugin(text, owner) if owner else text
+            _, body = split_frontmatter(text)
+            at = text.rfind(body) if body else -1  # the body is the stripped tail of the file
+            if not owner or at < 0:
+                return text
+            # Spec section 4: the body only; frontmatter (name, description) stays literal.
+            return text[:at] + discovery.expand_for_plugin(body, owner) + text[at + len(body):]
         except Exception:
             return text
 

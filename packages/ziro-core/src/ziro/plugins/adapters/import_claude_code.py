@@ -39,7 +39,7 @@ def _author(value: object) -> tuple[str, str, str]:
     if isinstance(value, str):
         return value, "", ""
     if isinstance(value, dict):
-        return tuple(str(value.get(k) or "") for k in ("name", "email", "url"))  # type: ignore[return-value]
+        return str(value.get("name") or ""), str(value.get("email") or ""), str(value.get("url") or "")
     return "", "", ""
 
 
@@ -53,6 +53,8 @@ def _settings(plugin_dir: Path, manifest_value: object, errors: list[str]) -> di
             errors.append("settings.json is not valid JSON")
         elif isinstance(value, dict):
             raw = value
+        else:
+            errors.append("settings.json must be a JSON object")
     if not isinstance(raw, dict):
         return {}
     return {k: v for k, v in raw.items() if k in _SETTINGS_KEYS and isinstance(v, str)}

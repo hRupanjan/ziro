@@ -15,6 +15,7 @@ parse failure is non-fatal. No torch, no graph.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -23,6 +24,8 @@ from ziro.plugins.adapters.import_claude_code import import_claude_code
 from ziro.plugins.models import Plugin, PluginSource
 from ziro.plugins.registry import PluginRegistry
 from ziro.state.threads_index import thread_plugin_overrides
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from ziro.spec import PluginConfig
@@ -117,7 +120,7 @@ def _discover_claude_code(cc_dir: Path) -> list[Plugin]:
     manifest = cc_dir / "installed_plugins.json"
     try:
         data = json.loads(manifest.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # ValueError covers JSONDecodeError and UnicodeDecodeError
         return []
     plugins_map = data.get("plugins") if isinstance(data, dict) else None
     if not isinstance(plugins_map, dict):
@@ -485,8 +488,8 @@ def plugin_runtime_notes(plugin: Plugin, *, headless: bool = False) -> list[str]
         if any(c.kind == "mcp_server" and _has_helper(c.payload.get("config")) for c in plugin.components) \
                 and not trust.plugin_dangerous_allowed(plugin.id, base, headless=headless):
             return ["headersHelper not run (plugin not trusted)"]
-    except Exception:
-        pass
+    except Exception:  # noqa: BLE001 - notes are advisory; never raise, but leave a trace
+        logger.debug("plugin_runtime_notes failed for %s", plugin.id, exc_info=True)
     return []
 
 
@@ -519,11 +522,13 @@ def enabled_plugin_mcp_servers(
             dangerous = any(g.kind == "process_spawn" for g in comp.grants)
             if trusted is None and (dangerous or _has_helper(cfg)):
                 trusted = trust.plugin_dangerous_allowed(p.id, base, headless=headless)
+            if dangerous and not trusted:  # before translating: it mkdirs the plugin data dir
+                continue
             server = _cc_mcp_to_server(
                 cfg, name=comp.name, plugin_root=base, plugin_id=p.id,
                 allow_helper=bool(trusted) and _has_helper(cfg),
             )
-            if server is None or (dangerous and not trusted):
+            if server is None:
                 continue
             out[f"{ns}:{comp.name}"] = server
     return out
