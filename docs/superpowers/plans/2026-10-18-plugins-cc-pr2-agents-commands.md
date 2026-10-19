@@ -408,7 +408,7 @@ def test_think_accepts_xhigh_and_max(monkeypatch):
   - `substitute_arguments(body: str, args: str, *, names: Sequence[str]) -> str` (decision 22) and the private `_substitute(body: str, args: str, parts: Sequence[str], *, names: Sequence[str], quote: Callable[[str], str] | None) -> tuple[str, bool]` (returns the text and whether any argument placeholder was consumed) which Task 8 reuses.
 - Consumes: nothing.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_frontmatter.py
@@ -566,10 +566,10 @@ def test_cc_extension_and_unknown_keys_never_warn():
                                    "user-invocable": False, "whatever": 1}) == []
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_frontmatter.py tests/test_skill_frontmatter_standard.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.frontmatter'` and `ImportError: cannot import name 'parse_skill_frontmatter' from 'ziro.skills.frontmatter'`.
-- [ ] **Step 3: Implement.** Everything goes into `ziro/skills/frontmatter.py`; `ziro/plugins/frontmatter.py` only re-exports. One regex, one `re.sub` callback: `_PLACEHOLDER = re.compile(r"\\\$|\$ARGUMENTS\[(\d+)\]|\$ARGUMENTS(?![A-Za-z0-9_\[])|\$(\d+)|\$([A-Za-z_][A-Za-z0-9_]*)")`. Group 0 `\$` -> `$` (not consumed); `[N]`/`$N` -> `parts[N]` or `""` (consumed); `$ARGUMENTS` -> `args` (consumed); `$name` -> `parts[names.index(name)]` or `""` when `name in names` (consumed), else the match unchanged. `quote`, when given, is applied to every substituted value. `substitute_arguments` = `_substitute(...)` plus the append rule. No imports beyond stdlib, pydantic and yaml.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_frontmatter.py tests/test_skill_frontmatter_standard.py tests/test_skill_frontmatter_split.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(skills): one skill, command and agent frontmatter parser with Agent Skills checks and argument substitution (D86)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_frontmatter.py tests/test_skill_frontmatter_standard.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.frontmatter'` and `ImportError: cannot import name 'parse_skill_frontmatter' from 'ziro.skills.frontmatter'`.
+- [x] **Step 3: Implement.** Everything goes into `ziro/skills/frontmatter.py`; `ziro/plugins/frontmatter.py` only re-exports. One regex, one `re.sub` callback: `_PLACEHOLDER = re.compile(r"\\\$|\$ARGUMENTS\[(\d+)\]|\$ARGUMENTS(?![A-Za-z0-9_\[])|\$(\d+)|\$([A-Za-z_][A-Za-z0-9_]*)")`. Group 0 `\$` -> `$` (not consumed); `[N]`/`$N` -> `parts[N]` or `""` (consumed); `$ARGUMENTS` -> `args` (consumed); `$name` -> `parts[names.index(name)]` or `""` when `name in names` (consumed), else the match unchanged. `quote`, when given, is applied to every substituted value. `substitute_arguments` = `_substitute(...)` plus the append rule. No imports beyond stdlib, pydantic and yaml.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_frontmatter.py tests/test_skill_frontmatter_standard.py tests/test_skill_frontmatter_split.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(skills): one skill, command and agent frontmatter parser with Agent Skills checks and argument substitution (D86)` (trailer).
 
 ### Task 4: Import post-step `apply_frontmatter`
 
