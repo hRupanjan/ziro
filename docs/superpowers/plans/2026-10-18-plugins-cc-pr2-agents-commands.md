@@ -1872,7 +1872,7 @@ async def test_tool_node_refuses_excluded_call():
   - `async def run_shell_blocks(commands: Sequence[str], *, plugin_id: str, session: MacroSession, approve: ApproveFn, submit: SubmitFn) -> list[str]`: per block `block_verdict` (module-level lookup so tests can patch), `deny` -> `MacroAborted(f"shell step {i} is not permitted by policy ({reason})")`, `ask` -> `approve(shell_request(...))`, any answer but `allow` -> `MacroAborted(f"shell step {i} was not approved")`, then `await submit(run_block(session, command))`. `i` is 1-based.
 - Consumes: `ziro.permissions.mode.apply_mode`/`resolve_spec`, `ziro.permissions.git.classify_git`/`script_reader`/`branch_checker`, `ziro.permissions.store.load_durable_grants`, `ziro.permissions.gate.redact_args`, `ziro.subagents.ceiling.DEFAULT_MUTATING_GLOBS`, `ziro.graph.interrupts` types (all imported inside functions except types under `TYPE_CHECKING`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_shell_blocks.py
@@ -1973,10 +1973,10 @@ async def test_no_shell_tool_aborts():
 
 In `tests/test_tui.py`, next to `test_approval_modal_button_dismisses_with_response`, add `test_approval_modal_shows_plugin_command_chip`: push `ApprovalModal(InterruptRequest(kind=InterruptKind.TOOL_PERMISSION, reason="r", payload={"tool": "shell:run_shell", "chip": "plugin command", "plugin_id": "local/mp"}, options=["allow", "deny"], default_action="deny"))` the same way, then assert `"PLUGIN COMMAND" in str(app.screen.query_one("#chip").render())`; a second request without `chip` has no `#chip` (`len(app.screen.query("#chip")) == 0`).
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_shell_blocks.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k chip`. Expected: FAIL, `ModuleNotFoundError` and no `#chip`.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** both commands plus `uv run pytest tests/test_tui_snapshots.py -q -p no:cacheprovider -k approval_modal` (Linux; must pass unchanged). Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): trusted shell blocks through shell:run_shell with a plugin command approval chip` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_shell_blocks.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k chip`. Expected: FAIL, `ModuleNotFoundError` and no `#chip`.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** both commands plus `uv run pytest tests/test_tui_snapshots.py -q -p no:cacheprovider -k approval_modal` (Linux; must pass unchanged). Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): trusted shell blocks through shell:run_shell with a plugin command approval chip` (trailer).
 
 ### Task 11: `ziro/subagents/fork.py` (`context: fork`)
 

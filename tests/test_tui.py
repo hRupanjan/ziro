@@ -855,6 +855,30 @@ async def test_approval_modal_button_dismisses_with_response():
         assert result["value"] == InterruptResponse(action="allow", source="human")
 
 
+async def test_approval_modal_shows_plugin_command_chip():
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+
+        def _req(**extra):
+            return InterruptRequest(
+                kind=InterruptKind.TOOL_PERMISSION, reason="r",
+                payload={"tool": "shell:run_shell", **extra},
+                options=["allow", "deny"], default_action="deny")
+
+        app.run_worker(app.push_screen_wait(ApprovalModal(
+            _req(chip="plugin [b]command", plugin_id="local/mp", args={"command": "echo [/oops]"}))))
+        await pilot.pause()
+        assert "[/oops]" in str(app.screen.query_one("#detail").render())
+        assert "PLUGIN [B]COMMAND" in str(app.screen.query_one("#chip").render())
+        app.screen.action_cancel()
+        await pilot.pause()
+
+        app.run_worker(app.push_screen_wait(ApprovalModal(_req())))
+        await pilot.pause()
+        assert len(app.screen.query("#chip")) == 0
+
+
 async def test_approval_modal_arrow_keys_reach_other_options():
     """The modal must be fully keyboard-operable: arrows move between options so the
     user can reach deny / allow_always without a mouse, and Enter confirms it.

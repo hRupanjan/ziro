@@ -218,7 +218,8 @@ OAuthPromptModal, PluginPanel, PluginInfoModal {
 }
 /* Short chip label (e.g. "AUTH METHOD") anchors the question — quiet, not competing
    with the amber title rule. */
-.question-chip {
+.question-chip,
+.approval-chip {
     color: $secondary;
     text-style: bold;
 }
