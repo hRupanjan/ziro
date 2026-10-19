@@ -1251,7 +1251,7 @@ def test_manifest_skill_root_derived_from_components(tmp_path, monkeypatch):
   - `ZiroDefaults.read(path)`: after reading, when `parts[0] == "skills" and len(parts) == 3 and parts[2] == "SKILL.md"`, `text = self._expand_plugin_skill(parts[1], text)`, where `_expand_plugin_skill` returns `text` unless `self.plugins`, `"${" in text`, `self.skill_origin(skill_id)[0] == "plugin"` and an owner exists in `discovery.plugin_skill_owners()`; then `discovery.expand_for_plugin(text, owner)`; any exception -> `text`.
   - `SubagentLibrary.profile`: the `if path is not None:` branch becomes Decision 13 (plugin-origin entries build an expanded `AgentDefinition`; native entries unchanged).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_vars_read_sites.py
@@ -1320,10 +1320,10 @@ def test_plugin_command_template_expanded(tmp_path, monkeypatch):
 ```
 
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_vars_read_sites.py -q -p no:cacheprovider`. Expected: FAIL, the literal `${CLAUDE_PLUGIN_ROOT}` is returned.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_vars_read_sites.py tests/test_ziro_defaults.py tests/test_subagent_sources.py tests/test_plugin_agents.py tests/test_prompt_macros.py tests/test_plugin_macro_gate.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): expand plugin path variables in skill, agent and command bodies` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_vars_read_sites.py -q -p no:cacheprovider`. Expected: FAIL, the literal `${CLAUDE_PLUGIN_ROOT}` is returned.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_vars_read_sites.py tests/test_ziro_defaults.py tests/test_subagent_sources.py tests/test_plugin_agents.py tests/test_prompt_macros.py tests/test_plugin_macro_gate.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): expand plugin path variables in skill, agent and command bodies` (trailer).
 
 ### Task 14: MCP translation: variables, headers, `ws`, helper gating (V2, D22, V5 surface side)
 

@@ -358,6 +358,28 @@ def plugin_subagent_owners() -> dict[str, str]:
     return out
 
 
+def expand_for_plugin(text: str, plugin_id: str) -> str:
+    """Expand ``${CLAUDE_PLUGIN_ROOT}`` and friends in plugin-origin Markdown. Never raises."""
+    if "${" not in text:
+        return text
+    try:
+        from ziro.core.paths import resolve_workspace_root
+        from ziro.plugins.vars import expand_plugin_vars
+
+        plugin = next((p for p in _surface_plugins() if p.id == plugin_id), None)
+        base = _plugin_dir(plugin) if plugin is not None else None
+        if base is None:
+            return text
+        return expand_plugin_vars(text, plugin_root=base, plugin_id=plugin_id, project_dir=resolve_workspace_root())
+    except Exception:
+        return text
+
+
+def expand_plugin_agent_body(agent_id: str, body: str) -> str:
+    owner = plugin_subagent_owners().get(agent_id)
+    return expand_for_plugin(body, owner) if owner else body
+
+
 _FENCED_BANG = re.compile(r"```!.*?```", re.DOTALL)   # a ```! … ``` execution block
 _INLINE_BANG = re.compile(r"!`[^`]*`")                # inline !`command`
 
@@ -382,7 +404,7 @@ def enabled_plugin_command_specs() -> list[tuple[str, str, str, str]]:
         for comp in p.components:
             if comp.kind != "command":
                 continue
-            template = _strip_shell_blocks(str(comp.payload.get("template", "")))
+            template = expand_for_plugin(_strip_shell_blocks(str(comp.payload.get("template", ""))), p.id)
             description = str(comp.payload.get("description", ""))
             out.append((f"{ns}:{comp.name.lower()}", template, description, p.id))
     return out

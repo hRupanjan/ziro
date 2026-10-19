@@ -212,7 +212,12 @@ class SubagentLibrary:
             raise ValueError(f"Unknown subagent '{agent_id}'. Available: {ids}")
         meta, _, path, frontmatter, body = entry
         if path is not None:
-            frontmatter, _ = parse_agent_md(path)
+            frontmatter, body = parse_agent_md(path)
+            if meta.origin == "plugin":
+                from ziro.plugins.discovery import expand_plugin_agent_body
+
+                definition = AgentDefinition(frontmatter, expand_plugin_agent_body(agent_id, body), meta.source_id)
+                return subagent_profile(agent_id, frontmatter, agent_md_path=path, definition=definition)
             return subagent_profile(agent_id, frontmatter, agent_md_path=path)
         definition = AgentDefinition(frontmatter, body, meta.source_id)
         return subagent_profile(agent_id, frontmatter, definition=definition)

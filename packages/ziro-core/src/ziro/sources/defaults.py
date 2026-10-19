@@ -134,7 +134,23 @@ class ZiroDefaults:
         candidate = self.local_path(path)
         if candidate is None:
             raise FileNotFoundError(path)
-        return candidate.read_text(encoding="utf-8")
+        text = candidate.read_text(encoding="utf-8")
+        parts = path.split("/")
+        if parts[0] == "skills" and len(parts) == 3 and parts[2] == "SKILL.md":
+            text = self._expand_plugin_skill(parts[1], text)
+        return text
+
+    def _expand_plugin_skill(self, skill_id: str, text: str) -> str:
+        # Only plugin-origin SKILL.md bodies expand; native skills never do.
+        if not self.plugins or "${" not in text or self.skill_origin(skill_id)[0] != "plugin":
+            return text
+        try:
+            from ziro.plugins import discovery
+
+            owner = discovery.plugin_skill_owners().get(skill_id)
+            return discovery.expand_for_plugin(text, owner) if owner else text
+        except Exception:
+            return text
 
     def version(self) -> str:
         from ziro.skills.loader import skills_fingerprint
