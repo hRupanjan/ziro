@@ -20,11 +20,14 @@ from __future__ import annotations
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
+from rich.markup import escape
 from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Static
+
+from ziro.plugins.text import printable_ascii
 
 from ziro_cli.tui.theme import active
 
@@ -119,13 +122,15 @@ class PluginPanel(ModalScreen[None]):
         for c in p.components:
             counts[c.kind] = counts.get(c.kind, 0) + 1
             grants.update(g.kind for g in c.grants)
-        abbr = {"skill": "sk", "agent": "ag", "command": "cmd", "hook": "hk", "mcp_server": "mcp"}
+        abbr = {"skill": "sk", "agent": "ag", "command": "cmd", "hook": "hk", "mcp_server": "mcp",
+                "lsp_server": "lsp", "output_style": "sty", "monitor": "mon", "theme": "thm", "workflow": "wf"}
         comp = " ".join(f"{abbr.get(k, k)}{v}" for k, v in sorted(counts.items())) or "-"
 
         dangerous = grants & _DANGEROUS
         grant_cell = f"[{pal.error}]! {' '.join(sorted(dangerous))}[/{pal.error}]" if dangerous else "-"
         trust_cell = self._trust_cell(p, bool(dangerous))
-        return (p.id, state, comp, grant_cell, trust_cell)
+        label = f"{p.id} ({p.display_name})" if p.display_name and p.display_name != p.name else p.id
+        return (escape(printable_ascii(label)), state, comp, grant_cell, trust_cell)
 
     def _trust_cell(self, p: "Plugin", dangerous: bool) -> str:
         if not dangerous:
@@ -229,7 +234,7 @@ class PluginInfoModal(ModalScreen[None]):
         from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
 
         p = self._plugin
-        manifest = render_consent_manifest(build_consent_manifest(p))
+        manifest = escape(render_consent_manifest(build_consent_manifest(p)))
         with Vertical(id="plugin-info"):
             yield Static(p.id, id="plugin-info-title", classes="modal-title")
             with VerticalScroll(id="plugin-info-list"):

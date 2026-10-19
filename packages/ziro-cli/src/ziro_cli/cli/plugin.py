@@ -68,6 +68,7 @@ def _register_preapproved_best_effort() -> None:
 
 def _list() -> int:
     from ziro.plugins import discovery
+    from ziro.plugins.text import printable_ascii
 
     plugins = discovery.get_registry().plugins()
     if not plugins:
@@ -79,7 +80,9 @@ def _list() -> int:
             counts[c.kind] = counts.get(c.kind, 0) + 1
         comp = " ".join(f"{k}:{v}" for k, v in sorted(counts.items())) or "-"
         state = "on " if p.enabled else "off"
-        print(f"  {state} {p.id}{(' v' + p.version) if p.version else ''}  {comp}")
+        label = f"{p.id} ({p.display_name})" if p.display_name and p.display_name != p.name else p.id
+        ver = f" v{p.version}" if p.version else ""
+        print(printable_ascii(f"  {state} {label}{ver}  {comp}"))
     return 0
 
 
@@ -124,14 +127,19 @@ def _enable(args: argparse.Namespace, want: bool) -> int:
 
 
 def _info(args: argparse.Namespace) -> int:
+    import dataclasses
+
     from ziro.plugins import discovery
     from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
+    from ziro.plugins.text import printable_ascii
 
     plugin = next((p for p in discovery.get_registry().plugins() if p.id == args.id), None)
     if plugin is None:
-        print(f"no such plugin: {args.id}")
+        print(printable_ascii(f"no such plugin: {args.id}"))
         return 1
-    print(render_consent_manifest(build_consent_manifest(plugin)))
+    m = build_consent_manifest(plugin)
+    m = dataclasses.replace(m, notes=[*m.notes, *discovery.plugin_runtime_notes(plugin)])
+    print(render_consent_manifest(m))
     return 0
 
 

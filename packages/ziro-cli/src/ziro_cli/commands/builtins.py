@@ -1148,9 +1148,11 @@ def _plugins_install(session: ChatSession, rest: str, console: Console) -> Comma
         console.print(f"[red]install failed:[/red] {staged.message}")
         return CommandResult()
 
+    from rich.markup import escape
+
     from ziro.plugins.consent import render_consent_manifest
 
-    console.print(render_consent_manifest(staged.manifest))
+    console.print(escape(render_consent_manifest(staged.manifest)))
     session.pending_plugin_install = staged
     if staged.manifest.has_dangerous:
         console.print(
@@ -1210,9 +1212,11 @@ def _plugins_update(session: ChatSession, rest: str, console: Console) -> Comman
     if isinstance(staged, installer.InstallResult):
         console.print(f"[red]update failed:[/red] {staged.message}")
         return CommandResult()
+    from rich.markup import escape
+
     from ziro.plugins.consent import render_consent_manifest
 
-    console.print(render_consent_manifest(staged.manifest))
+    console.print(escape(render_consent_manifest(staged.manifest)))
     session.pending_plugin_install = staged
     console.print("[dim]/plugins confirm [safe] to apply · /plugins cancel[/dim]")
     return CommandResult()
@@ -1235,6 +1239,10 @@ def _plugins_remove(session: ChatSession, rest: str, console: Console) -> Comman
 def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandResult:
     from ziro.core import trust
     from ziro.plugins import discovery
+    import dataclasses
+
+    from rich.markup import escape
+
     from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
 
     if not rest:
@@ -1244,7 +1252,9 @@ def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandR
     if plugin is None:
         console.print(f"[yellow]No such plugin: {rest}[/yellow]")
         return CommandResult()
-    console.print(render_consent_manifest(build_consent_manifest(plugin)))
+    m = build_consent_manifest(plugin)
+    m = dataclasses.replace(m, notes=[*m.notes, *discovery.plugin_runtime_notes(plugin)])
+    console.print(escape(render_consent_manifest(m)))
     base = discovery._plugin_dir(plugin)
     if base is not None and plugin.components:
         trusted = trust.is_plugin_trusted(plugin.id, base)

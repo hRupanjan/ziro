@@ -1556,7 +1556,7 @@ def test_auth_failure_reruns_helper_and_retries_once_d52(tmp_path, monkeypatch):
   - `_list`: line `f"  {state} {label}{version}  {comp}"` where `label = f"{p.id} ({p.display_name})" if p.display_name and p.display_name != p.name else p.id`.
   - `PluginPanel._row_cells`: first cell uses the same `label` rule; `abbr` adds `"lsp_server": "lsp", "output_style": "sty", "monitor": "mon", "theme": "thm", "workflow": "wf"`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_info_notes.py
@@ -1612,10 +1612,10 @@ def test_slash_info_prints_notes(tmp_path, monkeypatch):
 
 If `_plugins_info` dereferences `session` attributes, pass a `types.SimpleNamespace()` instead of `object()`; it reads none today.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_info_notes.py -q -p no:cacheprovider`. Expected: FAIL (no notes printed, no display name in `list`).
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_info_notes.py tests/test_plugin_cli.py tests/test_plugin_panel.py tests/test_plugin_panel_thread_state.py tests/test_plugins_command_thread_scope.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): show import notes and display names in /plugins info, ziro plugin, panel` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_info_notes.py -q -p no:cacheprovider`. Expected: FAIL (no notes printed, no display name in `list`).
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_info_notes.py tests/test_plugin_cli.py tests/test_plugin_panel.py tests/test_plugin_panel_thread_state.py tests/test_plugins_command_thread_scope.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): show import notes and display names in /plugins info, ziro plugin, panel` (trailer).
 
 ### Task 17: Real-plugin shapes, end to end through discovery (hermetic)
 

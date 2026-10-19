@@ -183,3 +183,24 @@ def test_consent_without_notes_is_unchanged():
     from ziro.plugins.models import Plugin
 
     assert "Notes:" not in render_consent_manifest(build_consent_manifest(Plugin(id="m/x", name="x")))
+
+
+def test_printable_ascii_drops_controls_and_escapes_non_ascii():
+    from ziro.plugins.text import printable_ascii
+
+    assert printable_ascii("a\x1b[2Jb\rc\nd\te\x7f\x9bf") == "a[2Jbcdef"
+    assert printable_ascii("café ‮") == "caf\\xe9 \\u202e"
+    assert printable_ascii("plain ASCII ok") == "plain ASCII ok"
+
+
+def test_render_consent_manifest_cannot_forge_lines():
+    from ziro.plugins.consent import ConsentManifest, GrantSummary, render_consent_manifest
+
+    m = ConsentManifest(
+        plugin_id="a/b\nPlugin: forged", name="b", version="", ref="v\x1b[31m", locator="/x\ry",
+        component_counts={}, notes=["n\nPlugin: forged\x1b[2J‮"],
+        dangerous_grants=[GrantSummary(kind="shell_exec", count=1, detail="d\nforged")],
+    )
+    out = render_consent_manifest(m)
+    assert not any(c in out for c in "\x1b\r‮")
+    assert [ln for ln in out.split("\n") if ln.startswith("Plugin:")] == [out.split("\n")[0]]

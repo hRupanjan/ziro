@@ -18,6 +18,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from ziro.plugins.models import Plugin
+from ziro.plugins.text import printable_ascii
 
 # Grant kinds that require trust before their components may activate.
 DANGEROUS_GRANT_KINDS: frozenset[str] = frozenset(
@@ -111,11 +112,12 @@ def build_consent_manifest(plugin: Plugin) -> ConsentManifest:
 
 def render_consent_manifest(manifest: ConsentManifest) -> str:
     """Render the manifest as an ASCII block (matches the F34 design spec)."""
-    head = manifest.plugin_id
+    # plugin-controlled text: printable ASCII only, so it cannot forge lines or repaint
+    head = printable_ascii(manifest.plugin_id)
     if manifest.ref:
-        head += f" @ {manifest.ref}"
+        head += f" @ {printable_ascii(manifest.ref)}"
     if manifest.locator:
-        head += f"  ({manifest.locator})"
+        head += f"  ({printable_ascii(manifest.locator)})"
     lines = [f"Plugin: {head}"]
 
     parts = [
@@ -127,13 +129,13 @@ def render_consent_manifest(manifest: ConsentManifest) -> str:
         lines.append("  " + " . ".join(parts))
     if manifest.notes:
         lines.append("  Notes:")
-        lines.extend(f"     - {n}" for n in manifest.notes)
+        lines.extend(f"     - {printable_ascii(n)}" for n in manifest.notes)
 
     if manifest.dangerous_grants:
         lines.append("  ! Grants needing trust:")
         for g in manifest.dangerous_grants:
             blurb = _GRANT_BLURB.get(g.kind, g.kind)
-            detail = f" ({g.detail})" if g.detail else ""
+            detail = f" ({printable_ascii(g.detail)})" if g.detail else ""
             lines.append(f"     {g.kind:<16} x{g.count}  {blurb}{detail}")
     else:
         lines.append("  (no trust-gated grants; safe to load)")
