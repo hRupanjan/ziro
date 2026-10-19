@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.json_schema import SkipJsonSchema
 
 if TYPE_CHECKING:
@@ -81,6 +81,10 @@ HONORED_VERBS: dict[HookEvent, frozenset[HonoredVerb]] = {
 NOTIFY_ONLY: frozenset[HookEvent] = frozenset(e for e, v in HONORED_VERBS.items() if v == {"allow"})
 
 
+def is_http_url(url: str) -> bool:
+    return url.lower().startswith(("http://", "https://"))
+
+
 class CcHandler(BaseModel):
     """One Claude Code hook handler (D48, D49), parsed by ``ziro.hooks.cc.cc_handler``."""
 
@@ -105,6 +109,13 @@ class CcHandler(BaseModel):
     input: dict[str, object] = Field(default_factory=dict)
     prompt: str = ""
     plugin_root: str = ""
+
+    @field_validator("url")
+    @classmethod
+    def _http_only(cls, url: str) -> str:
+        if url and not is_http_url(url):
+            raise ValueError("url must be http or https")
+        return url
 
 
 class HookSpec(BaseModel):
@@ -230,8 +241,7 @@ def hook_context(
     event_data: Mapping[str, object] | None = None,
 ) -> HookContext:
     """Build a HookContext from a run config; the one place call sites share."""
-    conf = (config or {}).get("configurable") or {}
-    assert isinstance(conf, Mapping)
+    conf = c if isinstance(c := (config or {}).get("configurable"), Mapping) else {}
     ident: dict[str, Any] = {k: conf.get(k) for k in ("user_id", "agent_id", "thread_id")}
     for k in ("workspace", "subagent_depth"):
         if conf.get(k):

@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import TYPE_CHECKING, Literal
 
+import regex
 from loguru import logger
+from pydantic import ValidationError
 
-from ziro.hooks.models import HONORED_VERBS, CcHandler, HookContext, HookDecision, HookEvent, HookSpec
+from ziro.hooks.models import HONORED_VERBS, CcHandler, HookContext, HookDecision, HookEvent, HookSpec, is_http_url
 
 if TYPE_CHECKING:
     from ziro.plugins.models import Grant
@@ -65,7 +68,7 @@ _IF_RULE = re.compile(r"^\s*([A-Za-z0-9_]+)\s*(?:\((.*)\))?\s*$")
 _PRIMARY_KEYS = ("command", "file_path", "path", "pattern", "url", "query", "notebook_path")
 _MAX_PATTERN = 200
 _MAX_VALUE = 256
-_MAX_UNBOUNDED = 3
+_MAX_TIMEOUT = 600.0
 _MODEL_SUFFIX = re.compile(r"\[[^\]]*\]$")
 
 
@@ -79,88 +82,75 @@ def cc_event_name(ctx: HookContext) -> str:
     return _EVENT_NAME.get(ctx.event, ctx.event.value)
 
 
-_BRACE_QUANTIFIER = re.compile(r"\{(?=[\d,])\d*,?\d*\}")
+_LITERAL_MATCHER = re.compile(r"[A-Za-z0-9_:.\-*]+(?:\|[A-Za-z0-9_:.\-*]+)*")
+_REGEX_TIMEOUT = 0.05
+_slow: set[str] = set()  # matchers that hit the timeout: never match, warned about once
 
 
-def _quantifier_len(pattern: str, i: int) -> int:
-    """Length of a repeat (``*``, ``+``, ``{n}``, ``{n,}``, ``{n,m}``; not ``?``) at ``i``, else 0."""
-    if pattern[i] in "*+":
-        return 1
-    m = _BRACE_QUANTIFIER.match(pattern, i) if pattern[i] == "{" else None
-    return len(m.group(0)) if m else 0
+def _literal_matches(matcher: str, value: str) -> bool:
+    """Tokens split on ``|``; ``.*`` and ``*`` are wildcards, every other character is literal.
 
+    A token without a wildcard is the exact name; with wildcards its pieces must occur in order
+    (``re.search`` semantics). Plain ``str.find`` scans, so there is no backtracking.
 
-def _unsafe_pattern(pattern: str) -> bool:
-    """Heuristic ReDoS guard: a repeated group holding a repeat or alternation, or too many repeats.
-
-    shortcut: heuristic, not a full analysis (``(a|aa)+`` style overlap through a bounded group
-    can slip past); upgrade to a linear-time engine if plugins start shipping hostile matchers.
+    shortcut: a lone ``.`` is literal here though it is "any character" in a regex; upgrade if a
+    plugin ships such a matcher.
     """
-    risky = [False]  # per open group: contains a repeat or an alternation
-    unbounded = 0
-    i = 0
-    while i < len(pattern):
-        c = pattern[i]
-        if c == "\\":
-            i += 2
-            continue
-        if c == "[":  # skip a character class
-            j = i + 1
-            if j < len(pattern) and pattern[j] == "^":
-                j += 1
-            if j < len(pattern) and pattern[j] == "]":
-                j += 1
-            while j < len(pattern) and pattern[j] != "]":
-                j += 2 if pattern[j] == "\\" else 1
-            i = j + 1
-            continue
-        if c == "(":
-            risky.append(False)
-        elif c == "|":
-            risky[-1] = True
-        elif c == ")":
-            inner = risky.pop() if len(risky) > 1 else False
-            q = _quantifier_len(pattern, i + 1) if i + 1 < len(pattern) else 0
-            if q and inner:
+    for token in matcher.split("|"):
+        pieces = token.replace(".*", "*").split("*")
+        if len(pieces) == 1:
+            if value == token:
                 return True
-            risky[-1] = risky[-1] or inner or bool(q)
-            unbounded += bool(q)
-            i += 1 + q
             continue
-        elif n := _quantifier_len(pattern, i):
-            risky[-1] = True
-            unbounded += 1
-            i += n
-            continue
-        i += 1
-    return unbounded > _MAX_UNBOUNDED
+        pos = 0
+        for piece in pieces:
+            if (i := value.find(piece, pos)) < 0:
+                break
+            pos = i + len(piece)
+        else:
+            return True
+    return False
 
 
 @lru_cache(maxsize=256)
-def _compile_matcher(matcher: str) -> re.Pattern[str] | None:
-    if len(matcher) > _MAX_PATTERN or _unsafe_pattern(matcher):
+def _compile_matcher(matcher: str) -> regex.Pattern[str] | None:
+    if len(matcher) > _MAX_PATTERN:
         return None
     try:
-        return re.compile(matcher)
-    except (re.error, RecursionError, OverflowError, ValueError):
+        return regex.compile(matcher)
+    except (regex.error, RecursionError, OverflowError, ValueError):
         return None
+
+
+def _regex_matches(matcher: str, value: str) -> bool:
+    """Anything beyond the literal grammar: a ``regex`` search bounded by a timeout (a timeout is no match)."""
+    pattern = _compile_matcher(matcher)
+    if pattern is None or len(value) > _MAX_VALUE or matcher in _slow:
+        return False
+    try:
+        return pattern.search(value, timeout=_REGEX_TIMEOUT) is not None
+    except TimeoutError:
+        _slow.add(matcher)
+        logger.warning("hook matcher {!r} timed out and never matches", matcher[:60])
+        return False
 
 
 def match_cc_matcher(matcher: str | None, value: str) -> bool:
-    """D43: empty or ``*`` match all; letters, ``|`` and ``,`` lists are exact; else a regex search."""
+    """D43: empty or ``*`` match all; letters, ``|`` and ``,`` lists are exact; else wildcards or a regex search."""
     if matcher is None or matcher in ("", "*"):
         return True
     if _SIMPLE_MATCHER.fullmatch(matcher):
         return value in [p.strip() for p in re.split(r"[|,]", matcher)]
-    pattern = _compile_matcher(matcher)
-    return pattern is not None and len(value) <= _MAX_VALUE and pattern.search(value) is not None
+    if len(matcher) <= _MAX_PATTERN and _LITERAL_MATCHER.fullmatch(matcher):
+        return _literal_matches(matcher, value)
+    return _regex_matches(matcher, value)
 
 
 def cc_matcher_note(matcher: object) -> str | None:
-    """An import note for a matcher that can never match (invalid, too long or backtracking-prone)."""
+    """An import note for a matcher that can never match (invalid or too long)."""
     if not isinstance(matcher, str) or matcher in ("", "*") or _SIMPLE_MATCHER.fullmatch(matcher):
         return None
-    if _compile_matcher(matcher) is not None:
+    if _compile_matcher(matcher) is not None or (len(matcher) <= _MAX_PATTERN and _LITERAL_MATCHER.fullmatch(matcher)):
         return None
     from ziro.plugins.text import printable_ascii
 
@@ -215,6 +205,25 @@ def _str_list(value: object) -> list[str] | None:
     return [x for x in value if isinstance(x, str)] if isinstance(value, list) else None
 
 
+def _timeout(raw: Mapping[str, object]) -> float | None:
+    """The handler's own timeout in seconds, ``None`` when absent or unusable (the default applies)."""
+    value = raw.get("timeout")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        seconds = float(value)
+    except (OverflowError, ValueError):  # an int too large for a float
+        return None
+    return seconds if math.isfinite(seconds) and 0 < seconds <= _MAX_TIMEOUT else None
+
+
+_REQUIRED = {"command": ("command",), "http": ("url",), "prompt": ("prompt",), "mcp_tool": ("server", "tool")}
+
+
+def _missing_field(kind: str, raw: Mapping[str, object]) -> str:
+    return next((f for f in _REQUIRED[kind] if not _str(raw.get(f))), "")
+
+
 def _hook_type(raw: Mapping[str, object]) -> str:
     kind = raw.get("type", "command")
     return kind if isinstance(kind, str) else ""
@@ -223,41 +232,41 @@ def _hook_type(raw: Mapping[str, object]) -> str:
 def cc_handler(event: str, raw: Mapping[str, object], *, plugin_root: str) -> CcHandler | None:
     """Build a handler from a hooks.json entry, ``None`` when Ziro cannot run it (see the import notes)."""
     kind = _hook_type(raw)
-    if event not in CC_EVENT_MAP or kind not in CC_HANDLER_TYPES[event]:
+    if not isinstance(event, str) or event not in CC_EVENT_MAP or kind not in CC_HANDLER_TYPES[event]:
         return None
     if_rule = raw.get("if", "")
     if if_rule and (not isinstance(if_rule, str) or parse_if_rule(if_rule) is None):
         return None
-    timeout = raw.get("timeout")
     headers = raw.get("headers")
     tool_input = raw.get("input")
     shell = raw.get("shell")
-    handler = CcHandler(
-        cc_event=event,
-        hook_type=kind,  # type: ignore[arg-type]  # narrowed by CC_HANDLER_TYPES above
-        command=_str(raw.get("command")),
-        args=_str_list(raw.get("args")),
-        shell=shell if shell in ("bash", "powershell") else None,  # type: ignore[arg-type]
-        timeout=float(timeout) if isinstance(timeout, (int, float)) and not isinstance(timeout, bool)
-        and timeout > 0 else None,
-        run_async=bool(raw.get("async") or raw.get("asyncRewake")),
-        on_failure="block" if raw.get("onFailure") == "block" else "continue",
-        status_message=_str(raw.get("statusMessage")),
-        once=raw.get("once") is True,
-        if_rule=if_rule if isinstance(if_rule, str) else "",
-        url=_str(raw.get("url")),
-        headers={k: v for k, v in headers.items() if isinstance(k, str) and isinstance(v, str)}
-        if isinstance(headers, dict) else {},
-        allowed_env_vars=_str_list(raw.get("allowedEnvVars")) or [],
-        server=_str(raw.get("server")),
-        tool=_str(raw.get("tool")),
-        input={k: v for k, v in tool_input.items() if isinstance(k, str)} if isinstance(tool_input, dict) else {},
-        prompt=_str(raw.get("prompt")),
-        plugin_root=plugin_root,
-    )
-    required = {"command": handler.command, "http": handler.url, "prompt": handler.prompt,
-                "mcp_tool": handler.server and handler.tool}
-    return handler if required[kind] else None
+    if _missing_field(kind, raw):
+        return None
+    try:
+        return CcHandler(
+            cc_event=event,
+            hook_type=kind,  # type: ignore[arg-type]  # narrowed by CC_HANDLER_TYPES above
+            command=_str(raw.get("command")),
+            args=_str_list(raw.get("args")),
+            shell=shell if shell in ("bash", "powershell") else None,  # type: ignore[arg-type]
+            timeout=_timeout(raw),
+            run_async=bool(raw.get("async") or raw.get("asyncRewake")),
+            on_failure="block" if raw.get("onFailure") == "block" else "continue",
+            status_message=_str(raw.get("statusMessage")),
+            once=raw.get("once") is True,
+            if_rule=if_rule if isinstance(if_rule, str) else "",
+            url=_str(raw.get("url")),
+            headers={k: v for k, v in headers.items() if isinstance(k, str) and isinstance(v, str)}
+            if isinstance(headers, dict) else {},
+            allowed_env_vars=_str_list(raw.get("allowedEnvVars")) or [],
+            server=_str(raw.get("server")),
+            tool=_str(raw.get("tool")),
+            input={k: v for k, v in tool_input.items() if isinstance(k, str)} if isinstance(tool_input, dict) else {},
+            prompt=_str(raw.get("prompt")),
+            plugin_root=plugin_root,
+        )
+    except ValidationError:  # a field the model rejects (e.g. a non-http url): import notes say why
+        return None
 
 
 def effective_timeout(h: CcHandler) -> float:
@@ -275,8 +284,8 @@ def cc_hook_import_notes(event: str, raw: Mapping[str, object]) -> list[str]:
     """Why a handler is skipped or degraded (Decision 4 wording); plugin strings are made printable."""
     from ziro.plugins.text import printable_ascii
 
-    safe_event = printable_ascii(event[:60])
-    if event not in CC_EVENT_MAP:
+    safe_event = printable_ascii(event[:60] if isinstance(event, str) else type(event).__name__)
+    if not isinstance(event, str) or event not in CC_EVENT_MAP:
         return [f"hook event {safe_event} is not supported in Ziro"]
     kind = _hook_type(raw)
     if kind == "agent":
@@ -290,10 +299,16 @@ def cc_hook_import_notes(event: str, raw: Mapping[str, object]) -> list[str]:
         notes.append("asyncRewake is not supported in Ziro; the hook runs as async")
     rule = raw.get("if", "")
     if rule and (not isinstance(rule, str) or parse_if_rule(rule) is None):
-        shown = printable_ascii(rule[:60] if isinstance(rule, str) else "")
+        shown = printable_ascii(rule[:60] if isinstance(rule, str) else type(rule).__name__)
         notes.append(f'hook "if" rule {shown} is not supported in Ziro; the hook is skipped')
     elif event == "Setup" and "CLAUDE_ENV_FILE" in f"{_str(raw.get('command'))} {_str_list(raw.get('args')) or ''}":
         notes.append("CLAUDE_ENV_FILE is not provided to Setup hooks in Ziro")
+    if raw.get("timeout") is not None and _timeout(raw) is None:
+        notes.append("hook timeout is not valid in Ziro; the default applies")
+    if field := _missing_field(kind, raw):
+        notes.append(f"{kind} hook has no {field} and is skipped")
+    elif kind == "http" and not is_http_url(_str(raw.get("url"))):
+        notes.append("http hook url must be http or https and is skipped")
     return notes
 
 

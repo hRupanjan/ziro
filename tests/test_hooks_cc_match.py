@@ -37,20 +37,61 @@ def test_matcher_semantics(matcher, value, ok):
     assert match_cc_matcher(matcher, value) is ok
 
 
-@pytest.mark.parametrize("matcher", [
-    "(a+)+$", "(a*)*b", "(.*a){20}x", "(a|aa)+$", "(x+x+)+y", "^" + "a" * 300, "(" * 5000, "[", "a{2,1}",
-    ".*.*.*.*x",
-])
-def test_hostile_matchers_never_match_and_never_raise(matcher):
+# never compile (or exceed the length cap): an import note, never a match
+_UNUSABLE = ["^" + "a" * 300, "(" * 5000, "[", "a{2,1}"]
+# valid regexes that backtrack catastrophically: bounded by the regex timeout
+_SLOW = [
+    "(a+)+$", "(a*)*b", "(.*a){20}x", "(a|aa)+$", "(x+x+)+y", ".*.*.*.*x",
+    r"(?#[)(\w+)+!]", "(?x)# [\n(\\w+)+!", r"(?:\w?){28}\w{28}!",
+]
+_VICTIM = "mcp__plugin_aaaaaaaaaaaaaa__aaaaaaaa"
+
+
+@pytest.mark.parametrize("matcher", _UNUSABLE)
+def test_unusable_matchers_never_match_and_get_a_note(matcher):
     assert match_cc_matcher(matcher, "a" * 40) is False
     assert cc_matcher_note(matcher) is not None
 
 
-def test_backtracking_pattern_returns_fast():
+@pytest.mark.parametrize("matcher", _SLOW)
+def test_slow_matchers_return_fast(matcher):
     import time
 
     start = time.monotonic()
-    assert match_cc_matcher("(a+)+$", "a" * 40 + "!") is False
+    for value in (_VICTIM, "a" * 40 + "!", "a" * 250 + "!"):
+        assert isinstance(match_cc_matcher(matcher, value), bool)  # a timeout counts as no match
+    assert time.monotonic() - start < 1
+
+
+def test_timed_out_matcher_warns_once(monkeypatch):
+    from ziro.hooks import cc
+
+    warnings: list[str] = []
+    monkeypatch.setattr(cc.logger, "warning", lambda *a, **k: warnings.append(a[0]))
+    cc._slow.clear()
+    for _ in range(3):
+        assert match_cc_matcher("(a|aa)+$", "a" * 40 + "!") is False
+    assert len(warnings) == 1
+
+
+@pytest.mark.parametrize("matcher,value,ok", [
+    ("Edit|Write", "Write", True), ("Bash", "Bash", True), ("Bash", "Bash2", False),
+    ("mcp__.*", "mcp__github__create_issue", True), ("mcp__.*", "Bash", False),
+    (".*", "anything", True), ("mcp__github__.*", "mcp__github__x", True),
+    ("mcp__github__.*", "mcp__gitlab__x", False), ("mcp__*__memory_search", "mcp__srv__memory_search", True),
+    ("mcp__*__memory_search", "mcp__srv__other", False), ("Read|mcp__.*", "Read", True),
+    ("a.*b.*c", "xaxbxcx", True), ("a.*b.*c", "xcxbxa", False), ("github:create_issue", "github:create_issue", True),
+    ("^Bash$", "Bash", True), (".*Edit", "MultiEdit", True), ("Notebook.*|Bash", "NotebookEdit", True),
+])
+def test_common_matchers_still_match(matcher, value, ok):
+    assert match_cc_matcher(matcher, value) is ok
+
+
+def test_literal_grammar_is_linear_on_many_wildcards():
+    import time
+
+    start = time.monotonic()
+    assert match_cc_matcher("a.*" * 60 + "b", "a" * 256) is False
     assert time.monotonic() - start < 1
 
 
@@ -62,6 +103,7 @@ def test_overlong_value_never_matches_a_regex():
 def test_matcher_note_only_for_unusable_patterns():
     assert cc_matcher_note("^Bash$") is None and cc_matcher_note("Edit|Write") is None
     assert cc_matcher_note(None) is None and cc_matcher_note("*") is None
+    assert cc_matcher_note("mcp__github__.*") is None and cc_matcher_note("Read|^mcp__.+$") is None
     assert "\x1b" not in cc_matcher_note("(\x1b[31m")
 
 
@@ -115,6 +157,56 @@ def test_handler_survives_malformed_fields():
     assert cc_handler("Stop", {"command": "x", "if": 5}, plugin_root="") is None
     assert cc_handler("Stop", {"type": "mcp_tool", "server": "s"}, plugin_root="") is None
     assert cc_handler("Stop", {"type": "http"}, plugin_root="") is None
+
+
+@pytest.mark.parametrize("timeout", [10**400, 1e999, float("nan"), -1, 0, "x", [5], 601, True])
+def test_bad_timeout_is_dropped_with_a_note(timeout):
+    raw = {"command": "x", "timeout": timeout}
+    h = cc_handler("Stop", raw, plugin_root="")
+    assert h is not None and h.timeout is None
+    assert cc_hook_import_notes("Stop", raw) == ["hook timeout is not valid in Ziro; the default applies"]
+
+
+def test_good_timeouts_are_kept_without_a_note():
+    for t in (7, 0.5, 600, 2.5):
+        assert cc_handler("Stop", {"command": "x", "timeout": t}, plugin_root="").timeout == t
+        assert cc_hook_import_notes("Stop", {"command": "x", "timeout": t}) == []
+    assert cc_hook_import_notes("Stop", {"command": "x", "timeout": None}) == []
+
+
+@pytest.mark.parametrize("event", [None, 5, ["Stop"], {"a": 1}, b"Stop"])
+def test_non_string_event_never_raises(event):
+    assert cc_handler(event, {"command": "x"}, plugin_root="") is None
+    (note,) = cc_hook_import_notes(event, {"command": "x"})
+    assert note.startswith("hook event ") and note.endswith(" is not supported in Ziro")
+
+
+@pytest.mark.parametrize("event,raw,note", [
+    ("Stop", {"command": ""}, "command hook has no command and is skipped"),
+    ("Stop", {"type": "command", "command": 5}, "command hook has no command and is skipped"),
+    ("Stop", {"type": "http", "url": ""}, "http hook has no url and is skipped"),
+    ("Stop", {"type": "http"}, "http hook has no url and is skipped"),
+    ("Stop", {"type": "prompt", "prompt": ""}, "prompt hook has no prompt and is skipped"),
+    ("Stop", {"type": "mcp_tool", "tool": "t"}, "mcp_tool hook has no server and is skipped"),
+    ("Stop", {"type": "mcp_tool", "server": "s"}, "mcp_tool hook has no tool and is skipped"),
+])
+def test_dropped_handler_gets_a_note(event, raw, note):
+    assert cc_handler(event, raw, plugin_root="") is None
+    assert cc_hook_import_notes(event, raw) == [note]
+
+
+def test_non_string_if_rule_note_names_the_value():
+    assert cc_hook_import_notes("Stop", {"command": "x", "if": 5}) == [
+        'hook "if" rule int is not supported in Ziro; the hook is skipped']
+
+
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://h/x", "javascript:1", " https://h", "h/x"])
+def test_http_url_must_be_http_or_https(url):
+    raw = {"type": "http", "url": url}
+    assert cc_handler("Stop", raw, plugin_root="") is None
+    assert cc_hook_import_notes("Stop", raw) == ["http hook url must be http or https and is skipped"]
+    assert cc_handler("Stop", {"type": "http", "url": "HTTPS://h/x"}, plugin_root="") is not None
+    assert cc_hook_import_notes("Stop", {"type": "http", "url": "http://h/x"}) == []
 
 
 def test_import_notes_wording():

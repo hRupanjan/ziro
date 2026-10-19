@@ -46,6 +46,12 @@ def test_hook_context_helper_picks_identity_and_runtime():
     assert "channel" not in ctx.model_dump() and "runtime" not in ctx.model_dump()
 
 
+@pytest.mark.parametrize("conf", ["x", 5, ["a"], None])
+def test_hook_context_tolerates_a_non_mapping_configurable(conf):
+    ctx = hook_context(HookEvent.pre_turn, {"configurable": conf})
+    assert ctx.config == {"user_id": None, "agent_id": None, "thread_id": None}
+
+
 def test_hook_context_without_extras_matches_todays_subset():
     ctx = hook_context(HookEvent.subagent_stop, {"configurable": {"thread_id": "t1", "user_id": "u1",
                                                                  "agent_id": "parent", "provider": "x"}})
