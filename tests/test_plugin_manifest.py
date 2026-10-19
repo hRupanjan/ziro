@@ -601,3 +601,14 @@ def test_entry_hooks_path_is_refused_without_manifest(tmp_path):
     _w(tmp_path, {"hooks/x.json": {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]}}})
     comps, errs = _resolve(tmp_path, {"name": "p", "hooks": "./hooks/x.json"}, name="p")
     assert [c for c in comps if c.kind == "hook"] == [] and errs == ["hooks not yet supported in a marketplace entry"]
+
+
+def test_skill_dir_symlink_out_with_skill_md_linked_back_in_is_skipped(tmp_path):
+    plug = tmp_path / "plug"; plug.mkdir()
+    out = tmp_path / "outside"; out.mkdir()
+    (out / "secret.txt").write_text("SECRET", encoding="utf-8")
+    _w(plug, {"real/SKILL.md": "fine"})
+    _link(out / "SKILL.md", plug / "real" / "SKILL.md")
+    _link(plug / "skills" / "ask", out)
+    skills, errs = _skills_of(plug)
+    assert skills == {} and errs == ["skills path escapes plugin directory: skills/ask"]

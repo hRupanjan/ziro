@@ -140,3 +140,98 @@ def test_manifest_skill_root_derived_from_components(tmp_path, monkeypatch):
     _install(monkeypatch, plug)
     assert discovery.enabled_plugin_skill_roots() == [plug / "config" / "skills"]
     assert discovery.plugin_skill_owners() == {"lc": "cc/demo"} and discovery.enabled_plugin_skill_dirs() == {}
+
+
+def test_single_dir_symlink_inside_skill_cannot_escape(tmp_path, monkeypatch):
+    from ziro.sources import UnsafePathError
+
+    plug = _w(tmp_path / "p", {".claude-plugin/plugin.json": {"name": "demo", "skills": ["./x/ask"]},
+                               "x/ask/SKILL.md": "a"})
+    (tmp_path / "secret.txt").write_text("s", encoding="utf-8")
+    try:
+        (plug / "x" / "ask" / "leak.txt").symlink_to(tmp_path / "secret.txt")
+    except (OSError, NotImplementedError):
+        pytest.skip("no symlink privilege")
+    _install(monkeypatch, plug)
+    monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [])
+    with pytest.raises(UnsafePathError):
+        ZiroDefaults().local_path("skills/ask/leak.txt")
+
+
+def test_symlinked_skill_dir_with_skill_md_linked_back_is_not_surfaced(tmp_path, monkeypatch):
+    from ziro.plugins import discovery
+
+    plug = _w(tmp_path / "p", {".claude-plugin/plugin.json": {"name": "demo"}, "real/SKILL.md": "fine"})
+    out = tmp_path / "outside"; out.mkdir()
+    (out / "secret.txt").write_text("s", encoding="utf-8")
+    try:
+        (out / "SKILL.md").symlink_to(plug / "real" / "SKILL.md")
+        (plug / "skills").mkdir()
+        (plug / "skills" / "ask").symlink_to(out, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("no symlink privilege")
+    p = _install(monkeypatch, plug)
+    assert discovery.enabled_plugin_skill_roots() == [] and "ask" not in discovery.plugin_skill_owners()
+    # a hand-built component (stale registry) must not expose the dir either
+    from ziro.plugins.models import PluginComponent
+    p.components = [PluginComponent(kind="skill", name="ask", path="skills/ask/SKILL.md", payload={"skill_id": "ask"})]
+    assert discovery.enabled_plugin_skill_roots() == [] and discovery.plugin_skill_owners() == {}
+
+
+def _plugin(tmp_path, name, skills):
+    from ziro.plugins.models import Plugin, PluginComponent, PluginSource
+
+    root = _w(tmp_path / name, {f"{rel}/SKILL.md": "x" for rel, _ in skills})
+    return Plugin(id=f"cc/{name}", name=name, source=PluginSource(kind="local", locator=str(root)),
+                  components=[PluginComponent(kind="skill", name=Path(rel).name, path=f"{rel}/SKILL.md",
+                                              payload={"skill_id": Path(rel).name, "single": single})
+                              for rel, single in skills])
+
+
+def _registry(monkeypatch, *plugins):
+    from ziro.plugins import discovery
+    from ziro.plugins.registry import PluginRegistry
+
+    reg = PluginRegistry()
+    for p in plugins:
+        reg.add(p)
+    monkeypatch.setattr(discovery, "_REGISTRY", reg)
+
+
+def test_skill_dirs_empty_without_registry(monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    assert discovery.enabled_plugin_skill_dirs() == {}
+
+
+def test_two_plugins_same_single_skill_first_wins_dir_and_owner(tmp_path, monkeypatch):
+    from ziro.plugins import discovery
+
+    a, b = _plugin(tmp_path, "aaa", [("x/shared", True)]), _plugin(tmp_path, "bbb", [("x/shared", True)])
+    _registry(monkeypatch, a, b)
+    monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [])
+    assert discovery.enabled_plugin_skill_dirs() == {"shared": tmp_path / "aaa" / "x" / "shared"}
+    assert discovery.plugin_skill_owners() == {"shared": "cc/aaa"}
+    assert ZiroDefaults().skill_origin("shared") == ("plugin", "aaa")
+
+
+def test_skill_root_wins_over_single_dir_for_dir_and_owner(tmp_path, monkeypatch):
+    from ziro.plugins import discovery
+
+    a, b = _plugin(tmp_path, "aaa", [("x/shared", True)]), _plugin(tmp_path, "bbb", [("skills/shared", False)])
+    _registry(monkeypatch, a, b)
+    monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [])
+    assert discovery.plugin_skill_owners() == {"shared": "cc/bbb"}
+    assert ZiroDefaults().skill_origin("shared") == ("plugin", "bbb")
+    assert ZiroDefaults()._skill_dir("shared") == tmp_path / "bbb" / "skills" / "shared"
+
+
+def test_skill_root_in_earlier_plugin_still_owns_over_later_single_dir(tmp_path, monkeypatch):
+    from ziro.plugins import discovery
+
+    a, b = _plugin(tmp_path, "aaa", [("skills/shared", False)]), _plugin(tmp_path, "bbb", [("x/shared", True)])
+    _registry(monkeypatch, a, b)
+    monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [])
+    assert discovery.plugin_skill_owners() == {"shared": "cc/aaa"}
+    assert ZiroDefaults().skill_origin("shared") == ("plugin", "aaa")

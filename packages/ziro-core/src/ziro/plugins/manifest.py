@@ -243,7 +243,8 @@ def _skills(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str,
         except OSError:
             errors.append(f"skills path not found: {_rel(plugin_dir, d) or '.'}")
             continue
-        cands = [(sd, single) for sd, single in cands if _contained(plugin_dir, [sd / "SKILL.md"], "skills", errors)]
+        cands = [(sd, single) for sd, single in cands if _contained(plugin_dir, [sd / "SKILL.md"], "skills", errors)
+                and _contained(plugin_dir, [sd], "skills", errors)]
         for sd, single in cands:
             if sd.resolve() in seen_skill_dirs:  # the same skill reached twice (default scan and a declared dir)
                 continue

@@ -279,7 +279,13 @@ def _skill_entries(p: Plugin) -> list[tuple[str, Path, bool]]:
             continue
         rel = Path(comp.path)
         sid = str(comp.payload.get("skill_id") or rel.parent.name)
-        out.append((sid, base / rel.parent, bool(comp.payload.get("single", False))))
+        d = base / rel.parent
+        try:
+            inside = d.resolve().is_relative_to(base.resolve())
+        except (OSError, ValueError, RuntimeError):  # symlink loop, NUL byte: unusable, never raise
+            inside = False
+        if inside:
+            out.append((sid, d, bool(comp.payload.get("single", False))))
     return out
 
 
@@ -309,11 +315,14 @@ def enabled_plugin_skill_dirs() -> dict[str, Path]:
 def plugin_skill_owners() -> dict[str, str]:
     """``{skill_id: plugin_id}`` for every installed plugin's skills (multi and single),
     used to gate skill search by the thread's active set. Native skills are absent
-    from this map (always allowed). Registry order; later wins an id clash."""
+    from this map (always allowed). Same precedence as the reader (``ZiroDefaults._skill_dir``):
+    roots before single dirs, registry order, first wins an id clash."""
     out: dict[str, str] = {}
-    for p in _surface_plugins():
-        for sid, _, _ in _skill_entries(p):
-            out[sid] = p.id
+    for want_single in (False, True):
+        for p in _surface_plugins():
+            for sid, _, single in _skill_entries(p):
+                if single == want_single:
+                    out.setdefault(sid, p.id)
     return out
 
 
