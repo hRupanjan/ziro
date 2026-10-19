@@ -63,6 +63,48 @@ def test_helper_output_never_in_error(tmp_path):
     assert "LEAKME" not in str(ei.value) and "LEAKERR" not in str(ei.value)
 
 
+_LEAK = "SECRETBYTES"
+
+
+@pytest.mark.parametrize("body", [
+    f"import sys; print('{_LEAK}'); sys.stderr.write('{_LEAK}'); sys.exit(2)",
+    f"import sys, time; print('{_LEAK}', flush=True); sys.stderr.write('{_LEAK}'); sys.stderr.flush(); time.sleep(5)",
+    f"print('{_LEAK} not json')",
+    f"import sys; sys.stdout.buffer.write(b'{_LEAK}\\xff\\xfe')",
+])
+def test_failure_paths_leave_no_output_or_context(tmp_path, monkeypatch, body):
+    monkeypatch.setattr(mcp_client, "_HELPER_TIMEOUT_S", 0.5)
+    with pytest.raises(HeadersHelperError) as ei:
+        asyncio.run(_run_headers_helper(_cfg(_script(tmp_path, body), tmp_path)))
+    e = ei.value
+    assert e.__context__ is None and e.__cause__ is None
+    assert _LEAK not in str(e) and _LEAK not in repr(e)
+
+
+def test_non_utf8_output_is_invalid_json_not_start_failure(tmp_path):
+    cmd = _script(tmp_path, "import sys; sys.stdout.buffer.write(b'\\xff\\xfe')")
+    with pytest.raises(HeadersHelperError, match="not valid JSON"):
+        asyncio.run(_run_headers_helper(_cfg(cmd, tmp_path)))
+
+
+def test_blank_helper_is_absent(tmp_path):
+    cfg = _cfg("   ", tmp_path)
+    assert asyncio.run(_build_connection(cfg))["headers"] == cfg["headers"]
+
+
+@pytest.mark.parametrize("blank", ["   ", "''"])
+def test_empty_argv_fails_closed(tmp_path, blank):
+    with pytest.raises(HeadersHelperError):
+        asyncio.run(_run_headers_helper(_cfg(blank, tmp_path)))
+
+
+def test_huge_output_fails_closed(tmp_path):
+    cmd = _script(tmp_path, "import sys; sys.stdout.write('{\"A\": \"' + 'x' * 1_100_000 + '\"}')")
+    with pytest.raises(HeadersHelperError, match="not valid JSON") as ei:
+        asyncio.run(_run_headers_helper(_cfg(cmd, tmp_path)))
+    assert ei.value.__context__ is None
+
+
 def test_failed_helper_server_is_error_not_connected(tmp_path, monkeypatch):
     from ziro.tools.mcp_manager import McpManager
     from ziro.tools.registry import ToolRegistry

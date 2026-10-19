@@ -122,6 +122,7 @@ class HeadersHelperError(ValueError):
 
 
 _HELPER_TIMEOUT_S = 10.0
+_HELPER_MAX_OUTPUT = 1_000_000  # chars of stdout; more fails closed
 # Names stripped from the helper's environment so it cannot read the user's secrets.
 _SECRET_ENV = re.compile(r"TOKEN|SECRET|PASSWORD|KEY|AUTH", re.IGNORECASE)
 
@@ -143,22 +144,37 @@ async def _run_headers_helper(cfg: Mapping[str, object]) -> dict[str, str]:
     """
     cmd = str(cfg["headers_helper"])
     cwd = cfg.get("headers_helper_cwd")
+    # Errors are raised after leaving each ``except`` so ``__context__`` stays None: the
+    # caught exceptions (TimeoutExpired, UnicodeDecodeError, JSONDecodeError) hold the output.
+    err = ""
+    proc: subprocess.CompletedProcess[str] | None = None
     try:
         argv: str | list[str] = cmd if os.name == "nt" else shlex.split(cmd)
-        proc = await asyncio.to_thread(
-            subprocess.run, argv, shell=False, cwd=str(cwd) if cwd else None, env=_helper_env(cfg),
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=_HELPER_TIMEOUT_S,
-        )
+        if not argv or not argv[0]:
+            err = "headersHelper failed to start: empty command"
+        else:
+            proc = await asyncio.to_thread(
+                subprocess.run, argv, shell=False, cwd=str(cwd) if cwd else None, env=_helper_env(cfg),
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                timeout=_HELPER_TIMEOUT_S,
+            )
     except subprocess.TimeoutExpired:
-        raise HeadersHelperError(f"headersHelper timed out after {_HELPER_TIMEOUT_S:g}s") from None
+        err = f"headersHelper timed out after {_HELPER_TIMEOUT_S:g}s"
     except (OSError, ValueError) as exc:
-        raise HeadersHelperError(f"headersHelper failed to start: {exc}") from None
+        err = f"headersHelper failed to start: {exc}"
+    if proc is None:
+        raise HeadersHelperError(err)
     if proc.returncode != 0:
         raise HeadersHelperError(f"headersHelper exited with code {proc.returncode}")
-    try:
-        out = json.loads(proc.stdout)
-    except ValueError:
-        raise HeadersHelperError("headersHelper output is not valid JSON") from None
+    out: object = None
+    bad = len(proc.stdout) > _HELPER_MAX_OUTPUT
+    if not bad:
+        try:
+            out = json.loads(proc.stdout)
+        except ValueError:
+            bad = True
+    if bad:
+        raise HeadersHelperError("headersHelper output is not valid JSON")
     if not isinstance(out, dict) or not all(isinstance(v, str) for v in out.values()):
         raise HeadersHelperError("headersHelper must print a JSON object of string values")
     return {str(k): v for k, v in out.items()}
@@ -208,7 +224,7 @@ async def _build_connection(cfg: dict[str, Any]) -> _MCPConnection:
         raise ValueError(f"Unknown MCP transport: {transport!r}")
 
     helper_auth = False
-    if cfg.get("headers_helper") and transport in ("sse", "streamable_http"):
+    if str(cfg.get("headers_helper") or "").strip() and transport in ("sse", "streamable_http"):
         extra = await _run_headers_helper(cfg)
         conn_h = cast(dict[str, Any], conn)
         conn_h["headers"] = {**(conn_h.get("headers") or {}), **extra}
