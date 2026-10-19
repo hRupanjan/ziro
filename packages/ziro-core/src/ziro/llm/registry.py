@@ -171,7 +171,14 @@ def lower_effort_adapter(adapter: LLMAdapter, thread: str | None = None) -> LLMA
         )
     index = EFFORT_ORDER.index(build.reasoning_effort)
     if index == 0:
-        return None
+        return build_adapter(
+            build.provider,
+            model=build.model,
+            max_tokens=build.max_tokens,
+            reasoning_effort="off",
+            temperature=build.temperature,
+            retry_cfg=build.retry_cfg,
+        )
     return build_adapter(
         build.provider,
         model=build.model,

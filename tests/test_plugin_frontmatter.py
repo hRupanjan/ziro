@@ -1,5 +1,6 @@
 from ziro.plugins.frontmatter import (
-    parse_agent_frontmatter, parse_skill_frontmatter, substitute_arguments, tool_list,
+    _substitute, parse_agent_frontmatter, parse_skill_frontmatter,
+    substitute_arguments, tool_list,
 )
 
 
@@ -20,6 +21,14 @@ def test_skill_frontmatter_honored_keys():
         "opus", "max", "fork", "Explore", False, "powershell")
     assert fm.paths == ("src/**",) and fm.hooks["PreToolUse"][0]["hooks"][0]["once"] is True
     assert (fm.license, fm.compatibility, fm.metadata) == ("MIT", "any", {"a": "1"})
+
+
+def test_skill_frontmatter_camel_case_aliases():
+    fm = parse_skill_frontmatter({
+        "argumentHint": "[file]", "allowedTools": "Read, Grep", "when-to-use": "Use this.",
+    })
+    assert (fm.argument_hint, fm.allowed_tools, fm.when_to_use) == (
+        "[file]", ("Read", "Grep"), "Use this.")
 
 
 def test_unknown_keys_ignored_and_both_tool_forms():
@@ -83,6 +92,11 @@ def test_agent_memory_and_window_are_lenient():
     assert parse_agent_frontmatter({"memory": ["user"], "autoCompactWindow": "big"}).memory is None
 
 
+def test_agent_numeric_frontmatter_rejects_non_ascii_and_overlong_digits():
+    assert parse_agent_frontmatter({"maxTurns": "²"}).max_turns is None
+    assert parse_agent_frontmatter({"autoCompactWindow": "9" * 5000}).auto_compact_window is None
+
+
 def test_arguments_and_zero_based_indexes():
     assert substitute_arguments("all=$ARGUMENTS first=$ARGUMENTS[0] second=$1", 'a "b c"', names=()) == (
         'all=a "b c" first=a second=b c')
@@ -107,3 +121,29 @@ def test_bad_quoting_is_one_argument():
 
 def test_plugin_vars_and_env_left_alone():
     assert substitute_arguments("${CLAUDE_PLUGIN_ROOT}/x $HOME", "", names=()) == "${CLAUDE_PLUGIN_ROOT}/x $HOME"
+
+
+def test_substitute_quotes_each_substituted_value():
+    result, consumed = _substitute(
+        "$ARGUMENTS $0 $name", "all args", ["first"], names=("name",),
+        quote=lambda value: f"<{value}>",
+    )
+    assert result == "<all args> <first> <first>"
+    assert consumed is True
+
+
+def test_argument_shell_marker_stays_plain_text_for_shell_detector():
+    from ziro.plugins.discovery import _strip_shell_blocks
+
+    result, _ = _substitute(
+        "echo $ARGUMENTS", "!`rm -rf /`", ["!`rm", "-rf", "/`"], names=(),
+        quote=lambda value: value.replace("!`", "!\\`").replace("`", "\\`"),
+    )
+    assert "!`" not in result
+    assert _strip_shell_blocks(result) == result
+
+
+def test_open_standard_allows_absent_license():
+    from ziro.plugins.frontmatter import validate_open_standard
+
+    assert validate_open_standard({"name": "good", "description": "fine", "license": None}) == []

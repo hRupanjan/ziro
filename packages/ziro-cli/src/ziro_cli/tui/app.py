@@ -160,7 +160,7 @@ class ZiroTUI(App):
     ]
 
     # F15: the Ctrl+T cycle order (also used to advance from the current value).
-    _THINK_CYCLE = ("off", "low", "medium", "high", "xhigh", "max")
+    _THINK_CYCLE = ("off", "low", "medium", "high")
 
     def __init__(self, runner: "TurnRunner | None" = None,
                  graph_loop: "asyncio.AbstractEventLoop | None" = None,

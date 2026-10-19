@@ -61,6 +61,19 @@ def test_build_adapter_applies_clamp_and_records_build(monkeypatch):
     assert caps.effort_rejected("x/y", "openrouter", "xhigh")
 
 
+def test_low_effort_rejection_rebuilds_with_reasoning_off(monkeypatch):
+    from ziro.llm import registry
+    from ziro.llm.providers.openrouter import catalog
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
+    monkeypatch.setattr(catalog, "supports_parameter", lambda m, p: True)
+    adapter = registry.build_adapter("openrouter", model="x/y", reasoning_effort="low")
+    lowered = registry.lower_effort_adapter(adapter)
+    assert lowered is not None
+    assert lowered._ziro_build.reasoning_effort == "off"
+    assert lowered.chat_model.extra_body is None
+
+
 class _BadEffort(Exception):
     status_code = 400
 

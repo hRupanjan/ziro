@@ -1,6 +1,6 @@
 """The one YAML-frontmatter splitter (D86) for skills, commands and agents.
 
-Stdlib and ``yaml`` only: the skills loader and the plugin manifest both import it,
+Stdlib, ``pydantic`` and ``yaml`` only: the skills loader and the plugin manifest both import it,
 so it must not pull in ``ziro.sources``, ``ziro.plugins`` or langchain.
 """
 
@@ -93,8 +93,9 @@ def _bool(value: object, default: bool) -> bool:
 def _positive_int(value: object) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
-    if isinstance(value, str) and value.isdigit() and int(value) > 0:
-        return int(value)
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,18}", value):
+        parsed = int(value)
+        return parsed if parsed > 0 else None
     return None
 
 
@@ -244,7 +245,7 @@ def validate_open_standard(fm: Mapping[str, object]) -> list[str]:
         warnings.append("description is missing (the Agent Skills standard requires it)")
     elif len(description) > 1024:
         warnings.append("description is longer than 1024 characters")
-    if "license" in fm and not isinstance(fm["license"], str):
+    if fm.get("license") is not None and not isinstance(fm["license"], str):
         warnings.append("license must be a string")
     compatibility = fm.get("compatibility")
     if compatibility is not None and (not isinstance(compatibility, str) or len(compatibility) > 500):
@@ -279,7 +280,9 @@ def _substitute(body: str, args: str, parts: Sequence[str], *, names: Sequence[s
             return quote(args) if quote else args
         index: int | None = None
         if match.group(1) is not None or match.group(2) is not None:
-            index = int(match.group(1) or match.group(2))
+            raw_index = match.group(1) or match.group(2)
+            if len(raw_index) <= 18:
+                index = int(raw_index)
         elif match.group(3) is not None:
             if match.group(3) == "ARGUMENTS":
                 value = args
