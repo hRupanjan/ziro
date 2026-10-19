@@ -699,7 +699,7 @@ def test_prompt_hook_uses_fast_tier_and_ok_false_blocks(monkeypatch):
   - Execution order: code hooks (Task 8 supplies them; empty here), deciding subscribers (Task 7; empty here), native, then the Claude Code group (registry plus `thread_hooks(ctx.config["thread_id"])`) on `_CC_POOL` with dedupe and D50 merge (Decisions 9, 10). Every decision goes through `_honor(event, decision, name)` (Decision 11) and `cap_hook_text` (context and each notice, `self.max_context_chars`). `once` thread hooks with a non-failed decision are dropped. `decided_by`: `code`, `subscriber`, `native`, or `plugin:<plugin_id>`. Before running Claude Code hooks, `ctx.runtime` gets `loop` (`None` when the caller runs on that loop), `tool_lookup` (MCP tools only) and `tool_allowed` (Task 5: the F06 verdict for that qualified name is `allow`; without it an `mcp_tool` hook calls nothing).
   - `ziro.hooks.__init__` exports `BuiltHook` beside today's names.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_runner_pr3.py
@@ -794,10 +794,10 @@ async def test_arun_fast_path_and_hop():
     assert r._last_loop is None
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_runner_pr3.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'add_thread_hooks'`.
-- [ ] **Step 3: Implement** the interfaces above and the `tests/test_plugin_hook_gate.py` rename. The thread-hook store is process-wide: add an autouse fixture in `tests/test_hooks_runner_pr3.py` that clears it (`registry._THREAD_HOOKS.clear(); registry._THREAD_SKILLS.clear()`) before each test.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_runner_pr3.py tests/test_hooks.py tests/test_plugin_hook_gate.py tests/test_plugin_hooks.py tests/test_hooks_notification.py tests/test_hooks_precompact.py tests/test_hooks_session_end.py tests/test_hooks_subagent_stop.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): ordered chain, concurrent Claude Code hooks with merge, honored verbs, thread hooks` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_runner_pr3.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'add_thread_hooks'`.
+- [x] **Step 3: Implement** the interfaces above and the `tests/test_plugin_hook_gate.py` rename. The thread-hook store is process-wide: add an autouse fixture in `tests/test_hooks_runner_pr3.py` that clears it (`registry._THREAD_HOOKS.clear(); registry._THREAD_SKILLS.clear()`) before each test.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_runner_pr3.py tests/test_hooks.py tests/test_plugin_hook_gate.py tests/test_plugin_hooks.py tests/test_hooks_notification.py tests/test_hooks_precompact.py tests/test_hooks_session_end.py tests/test_hooks_subagent_stop.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): ordered chain, concurrent Claude Code hooks with merge, honored verbs, thread hooks` (trailer).
 
 ### Task 7: `ziro.hooks.events`: `LifecycleEvent`, `EventChannel`, publication and deciding subscribers
 

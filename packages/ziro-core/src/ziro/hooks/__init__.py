@@ -15,7 +15,7 @@ from ziro.hooks.models import (
     HooksConfig,
     HookSpec,
 )
-from ziro.hooks.registry import HookRegistry
+from ziro.hooks.registry import BuiltHook, HookRegistry
 from ziro.hooks.runner import HookRunner
 
 __all__ = [
@@ -25,6 +25,7 @@ __all__ = [
     "HookOutcome",
     "HookSpec",
     "HooksConfig",
+    "BuiltHook",
     "HookRegistry",
     "HookRunner",
 ]

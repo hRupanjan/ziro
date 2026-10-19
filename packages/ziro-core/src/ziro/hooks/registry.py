@@ -9,8 +9,11 @@ a dict-miss returning ``[]`` (the no-op fast path).
 from __future__ import annotations
 
 import fnmatch
+import threading
+from collections.abc import Sequence
 
 from ziro.hooks.callables import build_callable
+from ziro.hooks.cc import cc_hook_matches
 from ziro.hooks.models import (
     HookContext,
     HookDecision,
@@ -21,7 +24,7 @@ from ziro.hooks.models import (
 )
 
 
-class Hook:
+class BuiltHook:
     """A built, ready-to-run hook: spec + bound callable."""
 
     __slots__ = ("spec", "_fn")
@@ -36,6 +39,14 @@ class Hook:
         if tool_name is None:
             return False
         return fnmatch.fnmatch(tool_name, self.spec.matcher)
+
+    def matches_ctx(self, ctx: HookContext) -> bool:
+        """Does this hook apply to the event in ``ctx``? A native hook never sees a failed tool call."""
+        if self.spec.cc is not None:
+            return cc_hook_matches(self.spec, ctx)
+        if ctx.event is HookEvent.post_tool and ctx.tool_error:
+            return False
+        return self.matches(ctx.tool_name)
 
     def invoke(self, ctx: HookContext) -> HookDecision:
         if self.spec.plugin_id and not self._plugin_active(ctx):
@@ -57,12 +68,12 @@ class Hook:
 class HookRegistry:
     """Event → ordered list of Hook. Built once; cheap to query per turn."""
 
-    def __init__(self, by_event: dict[HookEvent, list[Hook]]) -> None:
+    def __init__(self, by_event: dict[HookEvent, list[BuiltHook]]) -> None:
         self._by_event = by_event
 
     @classmethod
     def from_config(cls, cfg: HooksConfig) -> "HookRegistry":
-        by_event: dict[HookEvent, list[Hook]] = {}
+        by_event: dict[HookEvent, list[BuiltHook]] = {}
         if not cfg.enabled:
             return cls(by_event)  # empty → every event is a no-op
         # config order first, then name (deterministic tie-break)
@@ -71,10 +82,10 @@ class HookRegistry:
             key=lambda s: (cfg.hooks.index(s), s.name),
         )
         for spec in ordered:
-            by_event.setdefault(spec.event, []).append(Hook(spec))
+            by_event.setdefault(spec.event, []).append(BuiltHook(spec))
         return cls(by_event)
 
-    def for_event(self, event: HookEvent, tool_name: str | None = None) -> list[Hook]:
+    def for_event(self, event: HookEvent, tool_name: str | None = None) -> list[BuiltHook]:
         hooks = self._by_event.get(event)
         if not hooks:
             return []  # HOT PATH: missing key → empty
@@ -82,5 +93,47 @@ class HookRegistry:
             return [h for h in hooks if h.matches(tool_name)]
         return hooks
 
+    def matching(self, event: HookEvent, ctx: HookContext) -> list[BuiltHook]:
+        """The ordered hooks for ``event`` that apply to ``ctx`` (native and Claude Code alike)."""
+        return [h for h in self._by_event.get(event) or () if h.matches_ctx(ctx)]
+
     def is_empty(self) -> bool:
         return not self._by_event
+
+
+# Thread-scoped hooks (skill hooks, D35). Process-wide so a /model rebuild keeps them.
+# shortcut: never pruned per thread, a few small objects per thread, upgrade if a host runs unbounded threads.
+_LOCK = threading.Lock()
+_THREAD_HOOKS: dict[str, dict[str, BuiltHook]] = {}
+_THREAD_SKILLS: dict[str, set[str]] = {}
+
+
+def add_thread_hooks(thread_id: str, specs: Sequence[HookSpec]) -> int:
+    """Add hooks to a thread by ``spec.name``; a name already present is kept. Returns how many were added."""
+    added = 0
+    with _LOCK:
+        mine = _THREAD_HOOKS.setdefault(thread_id, {})
+        for spec in specs:
+            if spec.name not in mine:
+                mine[spec.name] = BuiltHook(spec)
+                added += 1
+    return added
+
+
+def thread_hooks(thread_id: str) -> list[BuiltHook]:
+    with _LOCK:
+        return list(_THREAD_HOOKS.get(thread_id, {}).values())
+
+
+def drop_thread_hook(thread_id: str, name: str) -> None:
+    with _LOCK:
+        _THREAD_HOOKS.get(thread_id, {}).pop(name, None)
+
+
+def mark_skill_registered(thread_id: str, skill_key: str) -> bool:
+    """``True`` the first time a skill registers for a thread."""
+    with _LOCK:
+        seen = _THREAD_SKILLS.setdefault(thread_id, set())
+        first = skill_key not in seen
+        seen.add(skill_key)
+    return first
