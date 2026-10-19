@@ -291,39 +291,44 @@ async def chat(
                 # rendering the tail, render each request, and resume the SAME thread.
                 invoke_input: "dict | Command" = {"messages": [human], "turn_notices": []}
                 assert session.graph is not None  # built by rebuild_for_agent at startup
-                while True:
-                    try:
-                        result = await session.graph.ainvoke(invoke_input, config=session.config)
-                    except GraphRecursionError:
-                        # F27: stuck loop hit the super-step bound — surface partial
-                        # work + a readable notice instead of an opaque traceback.
-                        from langchain_core.messages import AIMessage
+                from ziro.graph.state import TURN_OVERRIDES_KEY
 
-                        snap = await session.graph.aget_state(session.config)
-                        partial = list((snap.values or {}).get("messages", []))
-                        result = {
-                            "messages": [
-                                *partial,
-                                AIMessage(
-                                    content=(
-                                        "I stopped because I hit the step limit for "
-                                        "this turn without finishing: likely repeating "
-                                        "an approach that wasn't working. Let me know if "
-                                        "you'd like me to continue differently."
-                                    )
-                                ),
-                            ]
-                        }
-                        break
-                    interrupts = result.get("__interrupt__")
-                    if not interrupts:
-                        break
-                    resume_map = {}
-                    for intr in interrupts:
-                        req = InterruptRequest(**intr.value)
-                        resp = render_interactive(req, console)
-                        resume_map[intr.id] = resp.model_dump()
-                    invoke_input = Command(resume=resume_map)
+                async with session.turn_overrides(
+                    getattr(human, "additional_kwargs", {}).get(TURN_OVERRIDES_KEY)
+                ):
+                    while True:
+                        try:
+                            result = await session.graph.ainvoke(invoke_input, config=session.config)
+                        except GraphRecursionError:
+                            # F27: stuck loop hit the super-step bound — surface partial
+                            # work + a readable notice instead of an opaque traceback.
+                            from langchain_core.messages import AIMessage
+
+                            snap = await session.graph.aget_state(session.config)
+                            partial = list((snap.values or {}).get("messages", []))
+                            result = {
+                                "messages": [
+                                    *partial,
+                                    AIMessage(
+                                        content=(
+                                            "I stopped because I hit the step limit for "
+                                            "this turn without finishing: likely repeating "
+                                            "an approach that wasn't working. Let me know if "
+                                            "you'd like me to continue differently."
+                                        )
+                                    ),
+                                ]
+                            }
+                            break
+                        interrupts = result.get("__interrupt__")
+                        if not interrupts:
+                            break
+                        resume_map = {}
+                        for intr in interrupts:
+                            req = InterruptRequest(**intr.value)
+                            resp = render_interactive(req, console)
+                            resume_map[intr.id] = resp.model_dump()
+                        invoke_input = Command(resume=resume_map)
 
                 # On a guardrail block the last message is the sole refusal; surface
                 # it verbatim. Otherwise assemble the whole turn so answer text the

@@ -14,12 +14,15 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Awaitable
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, cast
 
 from langchain_core.runnables import RunnableConfig
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from langchain_core.callbacks import BaseCallbackHandler
     from langchain_core.language_models import BaseChatModel
     from langchain_core.messages import HumanMessage
@@ -487,6 +490,41 @@ class ChatSession:
         manager = build_session_manager(self.profile, self.tool_registry, self.store)
         self._last_flavour = await apply_flavour(manifest, self, manager, mode="auto")
         return self._last_flavour
+
+    @asynccontextmanager
+    async def turn_overrides(self, overrides: "Mapping[str, object] | None") -> AsyncIterator[None]:
+        """D87, REPL twin of ``TurnRunner._turn_overrides``: a ``#`` run's model,
+        effort and disallowed-tools apply to the turn it starts, then restore. The
+        model pins to the active provider (one pair); tools are only ever removed;
+        ``set_thread_llm`` is never called, so the thread's own choice is untouched."""
+        if not overrides:
+            yield
+            return
+        from ziro.core.config import get_default_model
+        from ziro.llm.model_tiers import resolve_model_token
+
+        saved = (self.llm, self.active_model, self.reasoning_effort)
+        model, effort, exclude = (overrides.get(k) for k in ("model", "effort", "exclude_tools"))
+        rebuilt = bool(model or effort)
+        try:
+            if effort:
+                self.reasoning_effort = str(effort)
+            if rebuilt:
+                current = self.active_model or self.profile.model or get_default_model()
+                target = (resolve_model_token(str(model), self.active_provider) if model and self.active_provider else None) or current
+                self._build_override_llm(target, self.active_provider)
+                self.active_model = target
+                self._bind_graph()
+            if exclude:
+                self.config["configurable"]["turn_exclude_tools"] = list(cast("list[str]", exclude))
+            yield
+        finally:
+            try:
+                self.llm, self.active_model, self.reasoning_effort = saved
+                if rebuilt:
+                    self._bind_graph()
+            finally:
+                self.config["configurable"].pop("turn_exclude_tools", None)
 
     def switch_thread(self, thread_id: str) -> None:
         """/thread <id>: resume/switch a thread — restore its stored (provider,

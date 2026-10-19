@@ -1722,7 +1722,7 @@ async def test_plugin_skill_listed_under_hash_with_hint_and_gated(tmp_path: Path
   - `dynamic_tool_node`: after `qname` is resolved and before the F06 gate, a call whose `qname` is in the same `excluded` set gets `ToolMessage("Tool '<name>' is disallowed for this turn by the skill that started it.", tool_call_id=call_id, status="error")` and `continue`.
 - Consumes: Task 8 `turn_overrides`, Task 9 `TURN_OVERRIDES_KEY`; `ziro.llm.model_tiers.resolve_model_token`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_turn_overrides.py
@@ -1849,10 +1849,10 @@ async def test_tool_node_refuses_excluded_call():
     assert msg.status == "error" and "disallowed for this turn" in msg.content
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_turn_overrides.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'TurnRunner' object has no attribute '_turn_overrides'`, `AttributeError: 'ChatSession' object has no attribute 'turn_overrides'`, and the two node tests fail on their assertions (the excluded tool is still bound and runs).
-- [ ] **Step 3: Implement** the interfaces above (`tests/test_session_coupling.py` must still pass).
-- [ ] **Step 4: Run** `uv run pytest tests/test_turn_overrides.py tests/test_runner.py tests/test_session_coupling.py tests/test_provider_model_coupling.py tests/test_nodes.py tests/test_prompt_macros.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(runtime): # skill runs apply model, effort and disallowed-tools to the turn they start (D87)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_turn_overrides.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'TurnRunner' object has no attribute '_turn_overrides'`, `AttributeError: 'ChatSession' object has no attribute 'turn_overrides'`, and the two node tests fail on their assertions (the excluded tool is still bound and runs).
+- [x] **Step 3: Implement** the interfaces above (`tests/test_session_coupling.py` must still pass).
+- [x] **Step 4: Run** `uv run pytest tests/test_turn_overrides.py tests/test_runner.py tests/test_session_coupling.py tests/test_provider_model_coupling.py tests/test_nodes.py tests/test_prompt_macros.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(runtime): # skill runs apply model, effort and disallowed-tools to the turn they start (D87)` (trailer).
 
 ### Task 10: `ziro/plugins/shell_blocks.py` and the `plugin command` chip
 

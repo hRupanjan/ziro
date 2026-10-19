@@ -305,6 +305,11 @@ def make_agent_node(
         active = [t for t in active if t.name not in already_bound]
         tools = core_tools + meta_tools + active
 
+        # D87: a `#` run's disallowed-tools only ever remove tools from this turn.
+        excluded = set(registry.expand(list(cfg["turn_exclude_tools"]))) if cfg.get("turn_exclude_tools") else set()
+        if excluded:
+            tools = [t for t in tools if (registry.resolve_qualified_name(t.name) or t.name) not in excluded]
+
         # Per-turn tool-round budget (tool_policy.yaml). Hard first: at/above the
         # hard budget, offer NO tools so the reply cannot contain tool_calls →
         # guaranteed termination (a blank reply then rides the existing
@@ -686,6 +691,7 @@ def make_dynamic_tool_node(
         # F06: fetch durable allow-always grants once per turn (one store.search),
         # not per call. Skipped entirely when the gate is off.
         cfg = config["configurable"]
+        excluded = set(registry.expand(list(cfg["turn_exclude_tools"]))) if cfg.get("turn_exclude_tools") else set()
         perm_user = cfg.get("user_id", "default")
         perm_agent = cfg.get("agent_id", "default")
         durable_grants: set[str] = set()
@@ -732,6 +738,16 @@ def make_dynamic_tool_node(
                 or name
             )
             tool_source = registry.source_of(qname)
+
+            if qname in excluded:  # D87: checked before the F06 gate, never widens it
+                out_messages.append(
+                    ToolMessage(
+                        f"Tool '{name}' is disallowed for this turn by the skill that started it.",
+                        tool_call_id=call_id,
+                        status="error",
+                    )
+                )
+                continue
 
             # ── F06 permission gate (resolve qualified name, then allow/deny/ask) ──
             if _perm_policy is not None:
