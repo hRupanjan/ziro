@@ -62,7 +62,7 @@ def test_manifest_inline_hooks_surface(tmp_path, monkeypatch):
     trust.record_plugin_trust(next(p.id for p in disc.get_registry().plugins() if p.name == "cave"), d)
     (spec,) = disc.enabled_plugin_hook_specs()
     assert spec.event.value == "pre_turn" and spec.cc.status_message == "Tracking" and spec.timeout_s == 5
-    assert spec.name == "cave:UserPromptSubmit:0"
+    assert spec.name == "local~cave:UserPromptSubmit:0"
 
 
 def test_untrusted_and_headless_hooks_stay_inert(tmp_path, monkeypatch):
@@ -114,7 +114,7 @@ def test_trust_is_entry_aware_for_claude_code_plugins(tmp_path, monkeypatch):
     assert discovery.enabled_plugin_hook_specs() == []
     trust.record_plugin_trust(plugin.id, pdir, plugin.trust_entry)
     (spec,) = discovery.enabled_plugin_hook_specs()
-    assert spec.cc.cc_event == "Stop" and spec.name == "tool:Stop:0"
+    assert spec.cc.cc_event == "Stop" and spec.name == "mk~tool:Stop:0"
 
 
 def test_unusable_matcher_and_duplicate_notes_surface_once(tmp_path, monkeypatch):
@@ -139,5 +139,13 @@ def test_plugin_hook_names_are_unique_and_skipped_handlers_keep_their_slot(tmp_p
         {"type": "agent", "prompt": "p"}, {"type": "command", "command": "a"}, {"type": "command", "command": "b"}]}]})
     disc = _load(tmp_path, monkeypatch)
     trust.record_plugin_trust(next(p.id for p in disc.get_registry().plugins()), d)
-    assert [s.name for s in disc.enabled_plugin_hook_specs()] == ["mp:Stop:1", "mp:Stop:2"]
+    assert [s.name for s in disc.enabled_plugin_hook_specs()] == ["local~mp:Stop:1", "local~mp:Stop:2"]
     assert all(Path(s.cc.plugin_root) == d for s in disc.enabled_plugin_hook_specs())
+
+
+def test_hook_spec_names_use_the_full_plugin_id():
+    from ziro.plugins.discovery import _cc_hook_spec
+    from ziro.plugins.models import Plugin
+    a = _cc_hook_spec(Plugin(id="mk1/tool", name="tool"), Path("/p"), "Stop", "*", {"command": "x"}, 0)
+    b = _cc_hook_spec(Plugin(id="mk2/tool", name="tool"), Path("/p"), "Stop", "*", {"command": "x"}, 0)
+    assert a is not None and b is not None and a.name != b.name and "/" not in a.name

@@ -596,11 +596,12 @@ def _cc_hook_spec(
     (``cc_hook_import_notes`` says why)."""
     from ziro.hooks.cc import CC_EVENT_MAP, cc_handler, effective_timeout
     from ziro.hooks.models import HookSpec
+    from ziro.plugins.text import printable_ascii
 
     h = cc_handler(cc_event, raw, plugin_root=str(base))
     if h is None:
         return None
-    ns = plugin.id.rsplit("/", 1)[-1]
+    ns = printable_ascii(plugin.id).replace("/", "~")  # the full id: `mk1/tool` and `mk2/tool` must not collide
     return HookSpec(
         name=f"{ns}:{cc_event}:{index}" if origin == "hooks" else f"{ns}:{origin}:{cc_event}:{index}",
         event=CC_EVENT_MAP[cc_event], matcher=matcher or "*", shell=h.command or h.url or h.tool or "cc",

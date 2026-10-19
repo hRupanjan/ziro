@@ -325,13 +325,35 @@ def cc_hook_import_notes(event: str, raw: Mapping[str, object]) -> list[str]:
     return notes
 
 
+_GRANT_DETAIL_MAX = 300  # generous: the consent screen must show the command, only a runaway tail is cut
+
+
+def _shown(text: str) -> str:
+    return text if len(text) <= _GRANT_DETAIL_MAX else f"{text[:_GRANT_DETAIL_MAX]}...(+{len(text) - _GRANT_DETAIL_MAX} chars)"
+
+
 def cc_hook_grants(raw: Mapping[str, object]) -> list[Grant]:
+    """What a handler can do, for the consent screen: the full exec argv, an http hook's url, header names and
+    env vars it may send, an ``mcp_tool`` as ``server:tool``. An http hook is trust-gated like a shell one."""
+    import shlex
+
     from ziro.plugins.models import Grant
 
-    if _hook_type(raw) == "http":
-        return [Grant(kind="network", detail=_str(raw.get("url"))[:60])]
-    detail = _str(raw.get("command")) or _str(raw.get("tool")) or _str(raw.get("prompt"))
-    return [Grant(kind="shell_exec", detail=detail[:60])] if detail else []  # nothing runnable, nothing to consent to
+    kind = _hook_type(raw)
+    if kind == "http":
+        headers = raw.get("headers")
+        parts = [_str(raw.get("url"))]
+        if isinstance(headers, Mapping) and headers:
+            parts.append(f"headers: {', '.join(map(str, headers))}")
+        if env := _str_list(raw.get("allowedEnvVars")):
+            parts.append(f"env: {', '.join(env)}")
+        return [Grant(kind="network", detail=_shown("; ".join(parts)))]
+    if kind == "mcp_tool":
+        detail = f"{_str(raw.get('server'))}:{_str(raw.get('tool'))}"
+        return [Grant(kind="shell_exec", detail=_shown(detail))] if _str(raw.get("tool")) else []
+    command = _str(raw.get("command"))
+    detail = shlex.join([command, *args]) if command and (args := _str_list(raw.get("args"))) else command or _str(raw.get("prompt"))
+    return [Grant(kind="shell_exec", detail=_shown(detail))] if detail else []  # nothing runnable, nothing to consent to
 
 
 def _event_target(ctx: HookContext) -> str | None:

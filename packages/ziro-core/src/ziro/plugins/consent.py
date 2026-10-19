@@ -7,9 +7,8 @@ can make an informed decision. No filesystem, no network, no graph.
 
 The DANGEROUS grant kinds — ``shell_exec`` (hooks / ``!bash`` commands run shell),
 ``process_spawn`` (stdio MCP launches a subprocess), ``permission_widen``
-(``permissions.yaml`` grants more authority) — are what the F34 trust gate
-(``ziro.core.trust.plugin_dangerous_allowed``) governs. ``network`` (http MCP) is
-treated as safe.
+(``permissions.yaml`` grants more authority), ``network`` (an http hook sends hook data, possibly env
+secrets, to a URL) — are what the F34 trust gate (``ziro.core.trust.plugin_dangerous_allowed``) governs.
 """
 
 from __future__ import annotations
@@ -22,7 +21,7 @@ from ziro.plugins.text import printable_ascii
 
 # Grant kinds that require trust before their components may activate.
 DANGEROUS_GRANT_KINDS: frozenset[str] = frozenset(
-    {"shell_exec", "process_spawn", "permission_widen"}
+    {"shell_exec", "process_spawn", "permission_widen", "network"}
 )
 
 # Human-readable one-liners for the manifest (kept ASCII for cp1252 consoles).
@@ -30,6 +29,7 @@ _GRANT_BLURB: dict[str, str] = {
     "shell_exec": "runs shell commands",
     "process_spawn": "spawns a subprocess",
     "permission_widen": "widens tool permissions",
+    "network": "sends hook data to a URL",
 }
 
 # Component-kind → plural label for the counts line.
@@ -138,12 +138,8 @@ def render_consent_manifest(manifest: ConsentManifest) -> str:
         lines.append("  ! Grants needing trust:")
         for g in manifest.dangerous_grants:
             blurb = _GRANT_BLURB.get(g.kind, g.kind)
-            if g.kind == "permission_widen":
-                lines.append(f"     {g.kind:<16} x{g.count}  {blurb}")
-                lines.extend(f"       - {printable_ascii(d)}" for d in g.details)
-                continue
-            detail = f" ({printable_ascii(g.detail)})" if g.detail else ""
-            lines.append(f"     {g.kind:<16} x{g.count}  {blurb}{detail}")
+            lines.append(f"     {g.kind:<16} x{g.count}  {blurb}")
+            lines.extend(f"       - {printable_ascii(d)}" for d in g.details)  # every distinct one, never just the first
     else:
         lines.append("  (no trust-gated grants; safe to load)")
     return "\n".join(lines)
