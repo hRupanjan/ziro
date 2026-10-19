@@ -110,7 +110,7 @@ def _update(args: argparse.Namespace) -> int:
 def _remove(args: argparse.Namespace) -> int:
     from ziro.plugins import installer
 
-    ok = installer.remove(args.id)
+    ok = installer.remove(args.id, keep_data=args.keep_data)
     print(f"removed {args.id}" if ok else f"not installed: {args.id}")
     return 0 if ok else 1
 
@@ -189,9 +189,13 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--yes", action="store_true")
     up.add_argument("--safe", action="store_true")
 
-    for name in ("remove", "enable", "disable", "info"):
+    for name in ("enable", "disable", "info"):
         sp = sub.add_parser(name)
         sp.add_argument("id")
+
+    rm = sub.add_parser("remove")
+    rm.add_argument("id")
+    rm.add_argument("--keep-data", action="store_true", help="Keep the plugin's data dir.")
 
     mk = sub.add_parser("marketplace", help="Manage marketplaces.")
     msub = mk.add_subparsers(dest="mcmd")

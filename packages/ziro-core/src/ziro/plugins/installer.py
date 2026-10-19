@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Callable, Literal
 
 from ziro.core import trust
-from ziro.plugins import discovery
+from ziro.plugins import discovery, vars
 from ziro.plugins.adapters.import_claude_code import import_claude_code
 from ziro.plugins.consent import ConsentManifest, build_consent_manifest
 from ziro.plugins.models import PluginSource
@@ -243,7 +243,7 @@ def update(plugin_id: str, *, consent: ConsentFn) -> InstallResult:
     )
 
 
-def remove(plugin_id: str) -> bool:
+def remove(plugin_id: str, *, keep_data: bool = False) -> bool:
     """Delete the plugin tree, its ledger entry, and its trust record. Returns
     False when the plugin is not in the ledger."""
     ledger = _load_ledger()
@@ -253,6 +253,10 @@ def remove(plugin_id: str) -> bool:
     path = entry.get("path")
     if isinstance(path, str):
         _rmtree(Path(path))
+    if not keep_data:
+        data = vars._data_dir_path(plugin_id)
+        if data.is_dir():
+            _rmtree(data)
     _save_ledger(ledger)
     trust.revoke_plugin_trust(plugin_id)
     discovery.reload_registry()

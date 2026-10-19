@@ -1,0 +1,54 @@
+from ziro.plugins.vars import expand_plugin_vars, plugin_data_dir, sanitize_plugin_id
+
+
+def _x(text, root, **kw):
+    return expand_plugin_vars(text, plugin_root=root, plugin_id="mk/demo", project_dir=kw.pop("project", None), **kw)
+
+
+def test_sanitize_like_claude_code():
+    assert sanitize_plugin_id("claude-plugins-official/telegram") == "claude-plugins-official-telegram"
+    assert sanitize_plugin_id("a b@c_d") == "a-b-c_d"
+
+
+def test_root_data_project_expand_with_forward_slashes(tmp_path):
+    root, proj = tmp_path / "p r", tmp_path / "proj"
+    out = _x("${CLAUDE_PLUGIN_ROOT}/s.sh ${CLAUDE_PLUGIN_DATA} ${CLAUDE_PROJECT_DIR}", root, project=proj)
+    data = plugin_data_dir("mk/demo")
+    assert out == f"{root.as_posix()}/s.sh {data.as_posix()} {proj.as_posix()}"
+    assert "\\" not in out
+
+
+def test_data_dir_lazy_and_under_user_root(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    d = (tmp_path / "home" / "plugins" / "data" / "mk-demo").resolve()
+    assert _x("no vars here", tmp_path) == "no vars here" and not d.exists()
+    _x("${CLAUDE_PLUGIN_DATA}", tmp_path)
+    assert d.is_dir()
+
+
+def test_unknown_and_unset_left_untouched(tmp_path):
+    assert _x("${HOME} ${CLAUDE_PROJECT_DIR} ${user_config.K}", tmp_path) == "${HOME} ${CLAUDE_PROJECT_DIR} ${user_config.K}"
+
+
+def test_user_config_and_extra(tmp_path):
+    assert _x("${user_config.K}-${CLAUDE_SKILL_DIR}", tmp_path, user_config={"K": "v"}, extra={"CLAUDE_SKILL_DIR": "/s"}) == "v-/s"
+
+
+def test_remove_deletes_data_unless_kept(tmp_path, monkeypatch):
+    from ziro.plugins import installer
+    from ziro.plugins.vars import _data_dir_path
+
+    led = {"mk/demo": {"path": str(tmp_path / "tree")}, "mk/keep": {"path": str(tmp_path / "tree2")}}
+    monkeypatch.setattr(installer, "_load_ledger", lambda: dict(led))
+    monkeypatch.setattr(installer, "_save_ledger", lambda l: None)
+    monkeypatch.setattr(installer.discovery, "reload_registry", lambda **kw: None)
+    plugin_data_dir("mk/demo"); plugin_data_dir("mk/keep")
+    assert installer.remove("mk/demo") and not _data_dir_path("mk/demo").exists()
+    assert installer.remove("mk/keep", keep_data=True) and _data_dir_path("mk/keep").is_dir()
+
+
+def test_cli_remove_keep_data_flag():
+    from ziro_cli.cli.plugin import build_parser
+
+    assert build_parser().parse_args(["remove", "mk/x", "--keep-data"]).keep_data is True
+    assert build_parser().parse_args(["remove", "mk/x"]).keep_data is False

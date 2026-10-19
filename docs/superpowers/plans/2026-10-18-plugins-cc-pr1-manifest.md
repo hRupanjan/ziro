@@ -193,7 +193,7 @@ def test_consent_without_notes_is_unchanged():
   - `installer.remove(plugin_id: str, *, keep_data: bool = False) -> bool`: after the existing tree removal, `if not keep_data: d = vars._data_dir_path(plugin_id); if d.is_dir(): _rmtree(d)`.
   - CLI: `ziro plugin remove <id> [--keep-data]` (split `remove` out of the `("remove", "enable", "disable", "info")` loop in `build_parser`; `_remove` passes `keep_data=args.keep_data`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_vars.py
@@ -257,10 +257,10 @@ def test_cli_remove_keep_data_flag():
 
 The patched names are the installer's real ones (verified 2026-10-18): `installer._load_ledger`, `installer._save_ledger`, and the module import `from ziro.plugins import discovery` (so `installer.discovery.reload_registry`).
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_vars.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.vars'`.
-- [ ] **Step 3: Implement** the interfaces above. Module docstring: what the three tokens mean, that unknown tokens stay, that paths are posix.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_vars.py tests/test_plugin_installer.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): path variable expansion and Ziro-owned plugin data dir` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_vars.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.vars'`.
+- [x] **Step 3: Implement** the interfaces above. Module docstring: what the three tokens mean, that unknown tokens stay, that paths are posix.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_vars.py tests/test_plugin_installer.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): path variable expansion and Ziro-owned plugin data dir` (trailer).
 
 ### Task 3b: One frontmatter splitter, `ziro/skills/frontmatter.py` (D86, Decision 34)
 
