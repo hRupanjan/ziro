@@ -36,14 +36,16 @@ def agent_shell_allowed(plugin_id: str, gate: PluginConfig | None) -> bool:
     return gate is not None and ("*" in gate.agent_shell or plugin_id in gate.agent_shell)
 
 
-def _own_mcp(names: list[str], *, namespace: str, servers: set[str]) -> list[str]:
+def _own_mcp(entries: tuple[str, ...], *, namespace: str, servers: set[str]) -> list[str]:
+    """Map CC tool names; only names that came from ``mcp__`` entries may be rewritten onto the plugin's own server."""
     result: list[str] = []
-    for name in names:
-        parts = name.split(":")
-        if len(parts) == 2 and parts[0] in servers:
-            name = f"{namespace}:{name}"
-        if name not in result:
-            result.append(name)
+    for entry in entries:
+        for name in cc_to_ziro((entry,)):
+            parts = name.split(":")
+            if entry.startswith("mcp__") and len(parts) == 2 and parts[0] in servers:
+                name = f"{namespace}:{name}"
+            if name not in result:
+                result.append(name)
     return result
 
 
@@ -58,8 +60,8 @@ def plugin_agent_profile(
     segment = agent_id.split(":", 1)[0]
     owner, base, servers = _plugin_details(agent_id)
     namespace = segment
-    tools = None if fm.tools is None else tuple(_own_mcp(list(cc_to_ziro(fm.tools)), namespace=namespace, servers=servers))
-    disallowed = tuple(_own_mcp(list(cc_to_ziro(fm.disallowed_tools)), namespace=namespace, servers=servers))
+    tools = None if fm.tools is None else tuple(_own_mcp(fm.tools, namespace=namespace, servers=servers))
+    disallowed = tuple(_own_mcp(fm.disallowed_tools, namespace=namespace, servers=servers))
     return AgentProfile(
         agent_id=agent_id,
         name=fm.name or agent_id,

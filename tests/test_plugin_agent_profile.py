@@ -106,8 +106,30 @@ def test_plugin_root_expanded_in_persona(tmp_path, monkeypatch):
 
 
 def test_native_agent_md_unchanged():
+    from ziro.core.agent_md import AgentDefinition
     from ziro.core.agent_profiles import subagent_profile
 
     assert subagent_profile("x", {"tools": "Read, Grep"}).load_tool_policy().core_tools == []
-    p = subagent_profile("y", {"tools": ["fs:read_file"], "model": "sonnet", "skills": ["s"]})
+    fm = {"tools": ["fs:read_file"], "model": "sonnet", "skills": ["s"]}
+    # built the way production does (SubagentLibrary passes the parsed definition), so the tool list is honored
+    p = subagent_profile("y", fm, definition=AgentDefinition(fm, "body", "y"))
     assert (p.model, p.skills, p.plugin_owner, p.inherit_tools) == ("sonnet", ["s"], None, False)
+    assert p.load_tool_policy().core_tools == ["fs:read_file"]
+
+
+def test_untrusted_agent_without_tools_gets_no_tools(tmp_path, monkeypatch):
+    from ziro.core.agent_profiles import get_subagent_profile
+
+    _load(tmp_path, monkeypatch, {"helper": "---\nname: helper\n---\nHelp.\n"})
+    prof = get_subagent_profile("fd:helper")
+    assert prof.inherit_tools is False and prof.load_tool_policy().core_tools == []
+
+
+def test_own_server_named_like_a_ziro_namespace_keeps_builtin_tools(tmp_path, monkeypatch):
+    from ziro.core.agent_profiles import get_subagent_profile
+
+    mcp = '{"mcpServers": {"fs": {"url": "https://x.example/mcp"}}}'
+    _load(tmp_path, monkeypatch, {"a": "---\nname: a\ntools: Read, mcp__fs__reply\ndisallowedTools: Grep\n---\nx\n"}, mcp=mcp)
+    prof = get_subagent_profile("fd:a")
+    assert prof.plugin_tools == ("fs:read_file", "fd:fs:reply")
+    assert prof.disallowed_tools == ("fs:grep",)
