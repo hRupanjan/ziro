@@ -187,6 +187,10 @@ class ChatSession:
 
     # ---- turn control ----
 
+    def _plugins_headless(self) -> bool:
+        """The REPL is attended (the config says ``plugins_headless: False``), so trust may be recorded."""
+        return False
+
     def request_stop(self) -> bool:
         """Cancel the in-flight turn, if any. Returns True if a live turn was
         cancelled, False if nothing was running. Safe to call from any task."""
@@ -545,6 +549,7 @@ class ChatSession:
         self._close_bash_session()
         self.thread_id = thread_id
         self.pending_macro = None  # a queued macro belongs to the thread it was typed in
+        self.pending_plugin_trust = None
         stored_provider, stored_model = thread_llm(thread_id)
         if stored_model:
             provider = (stored_provider or provider_of_model(stored_model)
@@ -598,6 +603,7 @@ class ChatSession:
         self._close_bash_session()
         self.thread_id = _new_thread_id()
         self.pending_macro = None
+        self.pending_plugin_trust = None
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self.config = self._make_config()
 
@@ -630,6 +636,7 @@ class ChatSession:
         self.user_id = user_id
         self.thread_id = _new_thread_id()
         self.pending_macro = None
+        self.pending_plugin_trust = None
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self.config = self._make_config()
 

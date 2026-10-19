@@ -166,7 +166,12 @@ def _trust(args: argparse.Namespace, trust_it: bool) -> int:
         trust.revoke_plugin_trust(plugin.id)
         print(printable_ascii(f"untrusted {plugin.id}"))
         return 0
-    print(render_consent_manifest(build_consent_manifest(plugin)))
+    cand = discovery.fresh_trust_candidate(plugin.id)  # consent and hash come from one fresh read
+    if cand is None:
+        print(printable_ascii(f"plugin changed on disk, run trust again: {plugin.id}"))
+        return 1
+    fresh, base, digest = cand
+    print(render_consent_manifest(build_consent_manifest(fresh)))
     if not getattr(args, "yes", False):
         if not sys.stdin.isatty():
             print("(non-interactive: pass --yes to trust)")
@@ -174,7 +179,9 @@ def _trust(args: argparse.Namespace, trust_it: bool) -> int:
         if input("Trust this plugin? [y/N] ").strip().lower() not in ("y", "yes"):
             print("not trusted")
             return 1
-    trust.record_plugin_trust(plugin.id, base)
+    if not trust.record_plugin_trust(fresh.id, base, fresh.trust_entry, expected_hash=digest):
+        print(printable_ascii(f"plugin changed on disk, run trust again: {plugin.id}"))
+        return 1
     print(printable_ascii(f"trusted {plugin.id}"))
     if trust._strict_security():
         print("ZIRO_STRICT_SECURITY is set: dangerous parts stay inert.")

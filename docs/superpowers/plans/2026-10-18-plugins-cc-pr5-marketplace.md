@@ -294,6 +294,7 @@ def _isolate_claude_home_for_plugin_tests(request, tmp_path_factory, monkeypatch
 
 **Interfaces:**
 - Produces: `trust.HASH_EXCLUDED_DIRS: frozenset[str] = frozenset({".git", ".mcpb-cache", "node_modules"})` (D103: the packages are fully determined by `package.json` and the lockfile, which stay hashed); `plugin_content_hash(plugin_dir)` skips every file with a path component in that set; `_legacy_plugin_content_hash(plugin_dir)` is the previous body verbatim; trust records are `{"hash": h, "algo": 2}`; `is_plugin_trusted(id, dir)`: new hash equal is True; otherwise, a record without `"algo": 2` whose hash equals the legacy hash is re-recorded with the new hash and `algo: 2` and returns True; else False (record left in place).
+- PR 2 already landed `trust.plugin_trust_hash(plugin_dir, entry=None)`: the tree hash, plus (only when `entry` is given) the canonical JSON of a marketplace entry that lives OUTSIDE the tree. It is used by `is_plugin_trusted(id, dir, entry=None)`, `record_plugin_trust(id, dir, entry=None, *, expected_hash=None)` and `plugin_dangerous_allowed(..., entry=None)`; `Plugin.trust_entry` is set only for `origin="claude-code"` plugins. Ziro installs keep `trust_entry=None` because their entry is in the tree (`.ziro-entry.json`). This task only changes the tree hash inside `plugin_content_hash` (and the `algo: 2` record/legacy migration around it): keep `plugin_trust_hash` calling `plugin_content_hash`, and record `{"hash": plugin_trust_hash(...), "algo": 2}`.
 
 - [ ] **Step 1: Write the failing tests**
 

@@ -14,22 +14,22 @@ from ziro.skills.frontmatter import parse_agent_frontmatter
 from ziro.spec import PluginConfig
 
 
-def _plugin_details(agent_id: str) -> tuple[str | None, Path | None, set[str]]:
-    """Return owner, root and declared MCP server names, failing closed."""
+def _plugin_details(agent_id: str) -> tuple[str | None, Path | None, set[str], dict[str, object] | None]:
+    """Return owner, root, declared MCP server names and the trust-bound marketplace entry, failing closed."""
     try:
         from ziro.plugins import discovery
 
         owner = discovery.plugin_subagent_owners().get(agent_id)
         if owner is None:
-            return None, None, set()
+            return None, None, set(), None
         plugin = next((p for p in discovery._surface_plugins() if p.id == owner), None)
         if plugin is None:
-            return owner, None, set()
+            return owner, None, set(), None
         base = discovery._plugin_dir(plugin)
         servers = {component.name for component in plugin.components if component.kind == "mcp_server"}
-        return owner, base, servers
+        return owner, base, servers, plugin.trust_entry
     except Exception:  # noqa: BLE001 - profile discovery fails closed
-        return None, None, set()
+        return None, None, set(), None
 
 
 def agent_shell_allowed(plugin_id: str, gate: PluginConfig | None) -> bool:
@@ -66,7 +66,7 @@ def plugin_agent_profile(
 ) -> AgentProfile:
     fm = parse_agent_frontmatter(frontmatter)
     segment = agent_id.split(":", 1)[0]
-    owner, base, servers = _plugin_details(agent_id)
+    owner, base, servers, entry = _plugin_details(agent_id)
     namespace = segment
     tools = None if fm.tools is None else tuple(_own_mcp(fm.tools, namespace=namespace, servers=servers))
     disallowed = tuple(_own_mcp(fm.disallowed_tools, namespace=namespace, servers=servers))
@@ -84,6 +84,7 @@ def plugin_agent_profile(
         omit_agents_md=fm.omit_claude_md,
         plugin_owner=owner or segment,
         plugin_dir=base,
+        plugin_entry=entry,
         plugin_tools=tools,
         disallowed_tools=disallowed,
         max_turns=fm.max_turns,

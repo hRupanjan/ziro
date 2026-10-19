@@ -905,6 +905,7 @@ class TurnRunner:
         self._close_bash_session()  # must precede the reassign — it reads thread_id
         self.thread_id = thread_id
         self.pending_macro = None  # a queued macro belongs to the thread it was typed in
+        self.pending_plugin_trust = None
         # Scratchpad (Task 15): an in-chat /thread <id> is always resuming an
         # EXISTING thread (the "start fresh" case is /thread new → new_thread(),
         # a separate method that never calls this).
@@ -999,6 +1000,7 @@ class TurnRunner:
         self._close_bash_session()  # must precede the reassign — it reads thread_id
         self.thread_id = uuid.uuid4().hex
         self.pending_macro = None
+        self.pending_plugin_trust = None
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self._config = self._build_config()
 

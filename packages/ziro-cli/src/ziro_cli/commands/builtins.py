@@ -1273,7 +1273,7 @@ def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandR
         console.print(f"[dim]{_safe(line)}[/dim]")
     base = discovery._plugin_dir(plugin)
     if base is not None and plugin.components:
-        trusted = trust.is_plugin_trusted(plugin.id, base)
+        trusted = trust.is_plugin_trusted(plugin.id, base, plugin.trust_entry)
         if any(g.kind in {"shell_exec", "process_spawn", "permission_widen"}
                for c in plugin.components for g in c.grants):
             console.print(
@@ -1306,17 +1306,24 @@ def _plugins_trust(session: ChatSession, rest: str, console: Console, trust_it: 
         if callable(headless) and headless():
             console.print("[yellow]Trust cannot be recorded in an unattended session.[/yellow]")
             return CommandResult()
-        digest = trust.plugin_content_hash(base)
+        cand = discovery.fresh_trust_candidate(plugin.id)  # consent and hash come from one fresh read
+        if cand is None:
+            session.pending_plugin_trust = None
+            console.print(f"[yellow]plugin changed on disk, run trust again: {pid}[/yellow]")
+            return CommandResult()
+        fresh, base, digest = cand
         staged = getattr(session, "pending_plugin_trust", None)
-        if staged != (plugin.id, digest):
-            if staged is not None and staged[0] == plugin.id:
+        if staged != (fresh.id, digest):
+            if staged is not None and staged[0] == fresh.id:
                 console.print("[yellow]The plugin changed since its grants were shown.[/yellow]")
-            console.print(escape(render_consent_manifest(build_consent_manifest(plugin))))
-            session.pending_plugin_trust = (plugin.id, digest)
+            console.print(escape(render_consent_manifest(build_consent_manifest(fresh))))
+            session.pending_plugin_trust = (fresh.id, digest)
             console.print(f"[dim]Nothing trusted yet. Run /plugins trust {pid} again to trust exactly this.[/dim]")
             return CommandResult()
         session.pending_plugin_trust = None
-        trust.record_plugin_trust(plugin.id, base)
+        if not trust.record_plugin_trust(fresh.id, base, fresh.trust_entry, expected_hash=digest):
+            console.print(f"[yellow]plugin changed on disk, run trust again: {pid}[/yellow]")
+            return CommandResult()
         console.print(f"[green]trusted[/green] {pid}")
         if trust._strict_security():
             console.print("[dim]ZIRO_STRICT_SECURITY is set: dangerous parts stay inert.[/dim]")

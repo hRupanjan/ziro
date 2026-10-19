@@ -636,12 +636,15 @@ class ZiroTUI(App):
         from ziro.runtime.runner import subagent_done_notice
 
         notice = subagent_done_notice(msg.run_id, msg.agent_id, msg.status)
+        from ziro.plugins.text import printable_ascii
+
+        shown = markup_escape(printable_ascii(notice))  # the agent id is plugin-controlled
         try:
             color = getattr(self.runner.profile.subagent_library.profile(msg.agent_id), "color", None)
         except Exception:  # noqa: BLE001 a colour lookup never blocks the notice
             color = None
         badge = subagent_badge(color)
-        line = f"[dim]⤷ [/dim]{badge}[dim]{notice}[/dim]" if badge else f"[dim]⤷ {notice}[/dim]"
+        line = f"[dim]⤷ [/dim]{badge}[dim]{shown}[/dim]" if badge else f"[dim]⤷ {shown}[/dim]"
         try:
             self.query_one(TranscriptLog).write(line)
         except Exception:  # noqa: BLE001 — transcript not mounted

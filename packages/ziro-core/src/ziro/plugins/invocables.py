@@ -55,6 +55,7 @@ class PluginInvocable:
     description: str
     argument_hint: str
     skill_dir: Path | None
+    trust_entry: dict[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -131,6 +132,7 @@ def plugin_invocables() -> list[PluginInvocable]:
                         name=name, kind=kind, plugin_id=plugin.id, plugin_root=root, body=body, frontmatter=fm,
                         description=printable_ascii(fm.description or str(comp.payload.get("description") or "")),
                         argument_hint=printable_ascii(fm.argument_hint), skill_dir=skill_dir,
+                        trust_entry=plugin.trust_entry,
                     ))
                 except Exception:  # noqa: BLE001 - one bad component must not empty the palette
                     logger.debug("plugin invocable skipped {} {}", comp.kind, printable_ascii(comp.name))

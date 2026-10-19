@@ -89,7 +89,7 @@ def _child(
         agent_id=FORK_AGENT_ID, name=inv.name, description=f"Forked context for #{inv.name}", config_dir=None,
         model=model, provider=None, reasoning_effort=effort,
         definition=AgentDefinition({}, persona, FORK_AGENT_ID),
-        plugin_owner=inv.plugin_id, plugin_dir=inv.plugin_root, plugin_tools=None, disallowed_tools=exclude,
+        plugin_owner=inv.plugin_id, plugin_dir=inv.plugin_root, plugin_entry=inv.trust_entry, plugin_tools=None, disallowed_tools=exclude,
     )
     return FORK_AGENT_ID, {FORK_AGENT_ID: generic}
 

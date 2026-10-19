@@ -56,7 +56,8 @@ async def finish_pending_macro(
                 session=session,  # type: ignore[arg-type]
                 approve=approve,
                 submit=submit,
-                trusted=trust.plugin_dangerous_allowed(inv.plugin_id, inv.plugin_root, headless=headless),
+                trusted=trust.plugin_dangerous_allowed(
+                    inv.plugin_id, inv.plugin_root, headless=headless, entry=inv.trust_entry),
             )
             text = fill_shell_outputs(rendered, outputs)
         if inv.frontmatter.context == "fork":

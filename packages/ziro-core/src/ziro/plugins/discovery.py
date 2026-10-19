@@ -18,7 +18,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ziro.plugins.adapters.import_claude_code import import_claude_code
 from ziro.plugins.models import Plugin, PluginSource
@@ -159,6 +159,7 @@ def _discover_claude_code(cc_dir: Path) -> list[Plugin]:
         except Exception:  # noqa: BLE001 — skip a plugin that fails to parse
             continue
         plugin.id = f"{market or 'cc'}/{pname or plugin.name}"
+        plugin.trust_entry = dict(entry) if entry else None
         out.append(plugin)
     return out
 
@@ -243,6 +244,7 @@ def discover_plugins(
 # --- cached registry --------------------------------------------------------
 
 _REGISTRY: PluginRegistry | None = None
+_LAST_KW: dict[str, Any] = {}  # roots of the last scan, so a fresh re-read sees the same plugins
 
 
 def get_registry() -> PluginRegistry:
@@ -255,12 +257,31 @@ def get_registry() -> PluginRegistry:
 
 def reload_registry(**kw) -> PluginRegistry:
     """Re-scan disk into a fresh registry and cache it (F42 ``/reload-plugins``)."""
-    global _REGISTRY
+    global _REGISTRY, _LAST_KW
+    _LAST_KW = dict(kw)
     reg = PluginRegistry()
     for p in discover_plugins(**kw):
         reg.add(p)
     _REGISTRY = reg
     return reg
+
+
+def fresh_trust_candidate(plugin_id: str) -> tuple[Plugin, Path, str] | None:
+    """Re-import from disk (same roots as the cached registry) and return ``(plugin, dir,
+    trust hash)`` for consent, so what the user sees is what gets hashed. ``None`` when the
+    plugin vanished or changed while it was being read."""
+    from ziro.core import trust
+
+    cached = next((p for p in get_registry().plugins() if p.id == plugin_id), None)
+    base = _plugin_dir(cached) if cached is not None else None
+    if cached is None or base is None:
+        return None
+    before = trust.plugin_content_hash(base)
+    fresh = next((p for p in reload_registry(**_LAST_KW).plugins() if p.id == plugin_id), None)
+    fbase = _plugin_dir(fresh) if fresh is not None else None
+    if fresh is None or fbase != base or trust.plugin_content_hash(fbase) != before:
+        return None  # vanished, moved, or edited while it was being read
+    return fresh, fbase, trust.plugin_trust_hash(fbase, fresh.trust_entry)
 
 
 def _plugin_dir(plugin: Plugin) -> Path | None:
@@ -486,7 +507,8 @@ def plugin_runtime_notes(plugin: Plugin, *, headless: bool = False) -> list[str]
         from ziro.core import trust
 
         if any(c.kind == "mcp_server" and _has_helper(c.payload.get("config")) for c in plugin.components) \
-                and not trust.plugin_dangerous_allowed(plugin.id, base, headless=headless):
+                and not trust.plugin_dangerous_allowed(
+                    plugin.id, base, headless=headless, entry=plugin.trust_entry):
             return ["headersHelper not run (plugin not trusted)"]
     except Exception:  # noqa: BLE001 - notes are advisory; never raise, but leave a trace
         logger.debug("plugin_runtime_notes failed for %s", plugin.id, exc_info=True)
@@ -521,7 +543,8 @@ def enabled_plugin_mcp_servers(
             cfg = comp.payload.get("config", {})
             dangerous = any(g.kind == "process_spawn" for g in comp.grants)
             if trusted is None and (dangerous or _has_helper(cfg)):
-                trusted = trust.plugin_dangerous_allowed(p.id, base, headless=headless)
+                trusted = trust.plugin_dangerous_allowed(
+                    p.id, base, headless=headless, entry=p.trust_entry)
             if dangerous and not trusted:  # before translating: it mkdirs the plugin data dir
                 continue
             try:
@@ -592,7 +615,7 @@ def enabled_plugin_hook_specs(*, headless: bool = False) -> list:
         base = _plugin_dir(p)
         if base is None:
             continue
-        if not trust.plugin_dangerous_allowed(p.id, base, headless=headless):
+        if not trust.plugin_dangerous_allowed(p.id, base, headless=headless, entry=p.trust_entry):
             continue  # untrusted third-party shell → inert
         ns = p.id.rsplit("/", 1)[-1]
         i = 0

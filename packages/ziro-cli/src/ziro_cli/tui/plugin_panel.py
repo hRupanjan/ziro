@@ -141,7 +141,7 @@ class PluginPanel(ModalScreen[None]):
 
         pal = active()
         base = discovery._plugin_dir(p)
-        trusted = base is not None and trust.is_plugin_trusted(p.id, base)
+        trusted = base is not None and trust.is_plugin_trusted(p.id, base, p.trust_entry)
         return (f"[{pal.secondary}]trusted[/{pal.secondary}]" if trusted
                 else f"[{pal.error}]UNTRUSTED[/{pal.error}]")
 

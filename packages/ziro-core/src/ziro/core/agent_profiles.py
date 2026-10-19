@@ -173,6 +173,7 @@ class AgentProfile:
     definition: "AgentDefinition | None" = None
     plugin_owner: str | None = None
     plugin_dir: Path | None = None
+    plugin_entry: dict[str, object] | None = None  # CC marketplace entry bound into plugin trust
     plugin_tools: tuple[str, ...] | None = None
     disallowed_tools: tuple[str, ...] = ()
     max_turns: int | None = None
@@ -408,7 +409,8 @@ class AgentProfile:
             try:
                 from ziro.core import trust
 
-                self._trusted = trust.plugin_dangerous_allowed(self.plugin_owner, self.plugin_dir)
+                self._trusted = trust.plugin_dangerous_allowed(
+                    self.plugin_owner, self.plugin_dir, entry=self.plugin_entry)
             except Exception:  # noqa: BLE001 - a trust lookup fails closed
                 self._trusted = False
         return self._trusted

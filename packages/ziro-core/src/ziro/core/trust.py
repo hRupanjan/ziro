@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 from ziro.core.paths import CONFIG_DIRNAME, resolve_user_root
@@ -172,13 +173,24 @@ def plugin_content_hash(plugin_dir: Path) -> str:
     return h.hexdigest()
 
 
-def is_plugin_trusted(plugin_id: str, plugin_dir: Path) -> bool:
-    """True only if ``plugin_id`` was explicitly trusted **and** its content hash
+def plugin_trust_hash(plugin_dir: Path, entry: Mapping[str, object] | None = None) -> str:
+    """What plugin trust records and checks: the tree hash, plus the canonical JSON of a
+    marketplace entry that lives OUTSIDE the tree (Claude Code discovered plugins), so a
+    changed entry re-requires consent. No entry: exactly ``plugin_content_hash``."""
+    base = plugin_content_hash(plugin_dir)
+    if not entry:
+        return base
+    canon = json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
+    return hashlib.sha256(f"{base}\0entry\0{canon}".encode()).hexdigest()
+
+
+def is_plugin_trusted(plugin_id: str, plugin_dir: Path, entry: Mapping[str, object] | None = None) -> bool:
+    """True only if ``plugin_id`` was explicitly trusted **and** its trust hash
     still matches what was trusted (any edit since → untrusted until re-consented)."""
-    entry = _load().get("plugins", {}).get(plugin_id)
-    if not isinstance(entry, dict):
+    rec = _load().get("plugins", {}).get(plugin_id)
+    if not isinstance(rec, dict):
         return False
-    return entry.get("hash") == plugin_content_hash(plugin_dir)
+    return rec.get("hash") == plugin_trust_hash(plugin_dir, entry)
 
 
 def is_plugin_recorded(plugin_id: str) -> bool:
@@ -186,11 +198,19 @@ def is_plugin_recorded(plugin_id: str) -> bool:
     return plugin_id in _load().get("plugins", {})
 
 
-def record_plugin_trust(plugin_id: str, plugin_dir: Path) -> None:
-    """Trust ``plugin_id`` at its current content hash."""
+def record_plugin_trust(
+    plugin_id: str, plugin_dir: Path, entry: Mapping[str, object] | None = None, *,
+    expected_hash: str | None = None,
+) -> bool:
+    """Trust ``plugin_id`` at its current trust hash. With ``expected_hash`` (the hash the
+    user consented to) nothing is recorded, and False returned, when the plugin changed since."""
+    h = plugin_trust_hash(plugin_dir, entry)
+    if expected_hash is not None and h != expected_hash:
+        return False
     data = _load()
-    data.setdefault("plugins", {})[plugin_id] = {"hash": plugin_content_hash(plugin_dir)}
+    data.setdefault("plugins", {})[plugin_id] = {"hash": h}
     _save(data)
+    return True
 
 
 def revoke_plugin_trust(plugin_id: str) -> None:
@@ -200,7 +220,8 @@ def revoke_plugin_trust(plugin_id: str) -> None:
 
 
 def plugin_dangerous_allowed(
-    plugin_id: str, plugin_dir: Path, *, headless: bool = False
+    plugin_id: str, plugin_dir: Path, *, headless: bool = False,
+    entry: Mapping[str, object] | None = None,
 ) -> bool:
     """Whether a plugin's DANGEROUS components (shell_exec / process_spawn /
     permission_widen grants) may activate. Requires an unbroken trust record, and
@@ -208,4 +229,4 @@ def plugin_dangerous_allowed(
     a non-interactive context can never consent). Safe components ignore this."""
     if headless or _strict_security():
         return False
-    return is_plugin_trusted(plugin_id, plugin_dir)
+    return is_plugin_trusted(plugin_id, plugin_dir, entry)
