@@ -3723,3 +3723,69 @@ async def test_ctrl_v_without_image_pastes_app_clipboard(monkeypatch):
         await pilot.press("ctrl+v")
         await pilot.pause()
         assert inp.value == "copied text"
+
+
+def _shell_macro_app(monkeypatch):
+    from pathlib import Path
+
+    from ziro.core import trust
+    from ziro.permissions.models import PermissionDecision
+    from ziro.plugins import discovery, shell_blocks
+    from ziro.plugins.frontmatter import SkillFrontmatter
+    from ziro.plugins.invocables import PluginInvocable
+    from ziro_cli.commands.prompt_macros import make_invocable_command
+
+    async def verdict(session, command):
+        return PermissionDecision(action="ask", reason="r")
+
+    async def run(session, command):
+        return "at @home"
+
+    monkeypatch.setattr(trust, "plugin_dangerous_allowed", lambda *a, **k: True)
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {"local/mp"})
+    monkeypatch.setattr(shell_blocks, "block_verdict", verdict)
+    monkeypatch.setattr(shell_blocks, "run_block", run)
+    inv = PluginInvocable(name="mp:x", kind="command", plugin_id="local/mp", plugin_root=Path("."),
+                          body="X !`date`", frontmatter=SkillFrontmatter(), description="", argument_hint="",
+                          skill_dir=None)
+    return make_invocable_command(inv)
+
+
+async def _type_macro(app, pilot):
+    inp = app.query_one(ChatInput)
+    inp.value = "#mp:x"
+    await pilot.press("enter")
+    for _ in range(10):
+        await pilot.pause()
+        if isinstance(app.screen, ApprovalModal):
+            break
+    assert isinstance(app.screen, ApprovalModal)
+
+
+async def test_trusted_shell_block_approved_runs_turn_with_output(monkeypatch):
+    cmd = _shell_macro_app(monkeypatch)
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.commands.register(cmd)
+        await _type_macro(app, pilot)
+        await pilot.click("#opt-allow")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert [h.content for h in runner.runs] == [r"X at \@home"]
+
+
+async def test_trusted_shell_block_denied_starts_no_turn(monkeypatch):
+    cmd = _shell_macro_app(monkeypatch)
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.commands.register(cmd)
+        await _type_macro(app, pilot)
+        await pilot.click("#opt-deny")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert runner.runs == []
+        assert "aborted" in "".join(str(line) for line in app.query_one(TranscriptLog).lines)

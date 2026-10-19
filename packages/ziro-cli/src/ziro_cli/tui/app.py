@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from langchain_core.messages import HumanMessage
     from textual.timer import Timer
 
+    from ziro.plugins.invocables import PendingMacro
     from ziro.runtime.runner import TurnResult, TurnRunner
     from ziro_cli.commands.registry import Command, CommandRegistry
     from ziro_cli.tui.path_index import PathIndex
@@ -1956,6 +1957,30 @@ class ZiroTUI(App):
             else:
                 log.add_user(f"/{cmd.name} {arg}".strip())
             self._start_turn(human)
+            return
+        # A macro with trusted shell blocks or `context: fork` is finished off the
+        # input path (approvals, the fork run), then drives its turn if it makes one.
+        macro = getattr(self.runner, "pending_macro", None)
+        if macro is not None:
+            from ziro_cli.commands.prompt_macros import plugin_command_label
+
+            self.runner.pending_macro = None
+            log.write(f"[dim]{markup_escape(plugin_command_label(cmd.name, arg))}[/dim]")
+            self.run_worker(self._run_macro(macro, log), exclusive=True)
+
+    async def _run_macro(self, macro: "PendingMacro", log: TranscriptLog) -> None:
+        from ziro_cli.commands.macro_runner import finish_pending_macro
+
+        assert self.runner is not None
+
+        def notify(s: str) -> None:
+            log.write(f"[yellow]{markup_escape(s)}[/yellow]")
+
+        human = await finish_pending_macro(
+            self.runner, macro, approve=self._approve, submit=self._submit, notify=notify,
+        )
+        if human is not None:
+            await self._drive(human)
 
     _VOICE_ON_MSG = (
         "[green]Voice ON.[/green] [dim]Ctrl+R to start/stop recording "

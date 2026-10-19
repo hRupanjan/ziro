@@ -265,9 +265,30 @@ async def chat(
                             console.print(f"[red]{exc}[/red]")
                         return False
                     # a prompt macro queued a turn to send; fall through to invoke it.
-                    if session.pending_human is None:
+                    macro = session.pending_macro
+                    if macro is not None:
+                        # trusted shell blocks / `context: fork`: finish before the turn
+                        import rich.markup
+
+                        from ziro_cli.commands.macro_runner import finish_pending_macro
+
+                        async def _inline(c):  # type: ignore[no-untyped-def]
+                            return await c
+
+                        session.pending_macro = None
+                        macro_human = await finish_pending_macro(
+                            session, macro,
+                            approve=lambda req: asyncio.to_thread(render_interactive, req, console),
+                            submit=_inline,
+                            notify=lambda s: console.print(f"[yellow]{rich.markup.escape(s)}[/yellow]"),
+                        )
+                        if macro_human is None:
+                            return False
+                        human = macro_human
+                    elif session.pending_human is None:
                         return False
-                    human = session.pending_human
+                    else:
+                        human = session.pending_human
                     session.pending_human = None
                 else:
                     if user_input.startswith("/"):

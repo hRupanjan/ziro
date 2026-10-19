@@ -2135,7 +2135,7 @@ async def test_missing_spawn_context_aborts(tmp_path):
   - REPL `_process`: `macro = getattr(session, "pending_macro", None)`; when set: `session.pending_macro = None`, `human = await finish_pending_macro(session, macro, approve=lambda req: asyncio.to_thread(render_interactive, req, console), submit=_inline, notify=lambda s: console.print(f"[yellow]{rich.markup.escape(s)}[/yellow]"))` (`_inline` is a local `async def _inline(c): return await c`); `None` -> `return False`; else continue with `human` exactly like the `pending_human` path.
 - Consumes: Tasks 8 (`turn_overrides`), 9, 9b, 10, 11.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_macro_runner.py
@@ -2204,10 +2204,10 @@ In `tests/test_tui.py` add, beside `test_prompt_macro_command_expands_and_runs_t
 - `test_trusted_shell_block_approved_runs_turn_with_output`: register `make_invocable_command(PluginInvocable(..., body="X !`date`", ...))` with `trust.plugin_dangerous_allowed` monkeypatched to `True`, `discovery.effective_active_ids` to `{"local/mp"}`, `ziro.plugins.shell_blocks.block_verdict` to an async function returning `PermissionDecision(action="ask", reason="r")`, `ziro.plugins.shell_blocks.run_block` to an async function returning `"at @home"`. Type `#mp:x` + Enter, wait for the modal (`isinstance(app.screen, ApprovalModal)` within 10 pauses), press `#opt-allow`, `await app.workers.wait_for_complete()`. Assert `runner.runs[0].content == r"X at \@home"`.
 - `test_trusted_shell_block_denied_starts_no_turn`: same, press `#opt-deny`; assert `runner.runs == []` and `"aborted" in` the joined transcript lines.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_macro_runner.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k shell_block`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro_cli.commands.macro_runner'`.
-- [ ] **Step 3: Implement** the interfaces above. `finish_pending_macro` looks up `shell_blocks.run_shell_blocks` and `fork.run_skill_fork` through their modules at call time (the tests patch module attributes).
-- [ ] **Step 4: Run** `uv run pytest tests/test_macro_runner.py tests/test_tui.py tests/test_repl_banner.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(cli): run plugin shell steps and forked skills before the turn in TUI and REPL` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_macro_runner.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k shell_block`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro_cli.commands.macro_runner'`.
+- [x] **Step 3: Implement** the interfaces above. `finish_pending_macro` looks up `shell_blocks.run_shell_blocks` and `fork.run_skill_fork` through their modules at call time (the tests patch module attributes).
+- [x] **Step 4: Run** `uv run pytest tests/test_macro_runner.py tests/test_tui.py tests/test_repl_banner.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(cli): run plugin shell steps and forked skills before the turn in TUI and REPL` (trailer).
 
 ### Task 13: `/plugins info` details, trusting discovered plugins, colour badge
 
