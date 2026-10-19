@@ -33,7 +33,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-import yaml
+from ziro.skills.frontmatter import split_frontmatter
 
 AGENT_MD_SUFFIX = ".agent.md"
 
@@ -67,26 +67,5 @@ def parse_agent_md(path: Path) -> tuple[dict[str, object], str]:
 
 
 def parse_agent_md_text(text: str) -> tuple[dict[str, object], str]:
-    """Split text into frontmatter and body, degrading malformed YAML to empty."""
-    frontmatter: dict[str, object] = {}
-    body = text
-
-    stripped = text.lstrip()
-    if stripped.startswith("---"):
-        # Drop any leading blank lines the lstrip consumed, then split on fences.
-        rest = stripped[3:]
-        end = rest.find("\n---")
-        if end != -1:
-            fm_text = rest[:end]
-            body = rest[end + 4:]  # skip the closing "\n---"
-            # Trim a single trailing newline left after the closing fence line.
-            if body.startswith("\n"):
-                body = body[1:]
-            try:
-                loaded = yaml.safe_load(fm_text)
-                if isinstance(loaded, dict) and all(isinstance(key, str) for key in loaded):
-                    frontmatter = loaded
-            except yaml.YAMLError:
-                frontmatter = {}
-
-    return frontmatter, body.strip()
+    """Split text into frontmatter and body: the D86 splitter (``ziro.skills.frontmatter``)."""
+    return split_frontmatter(text)

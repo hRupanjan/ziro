@@ -276,7 +276,7 @@ The patched names are the installer's real ones (verified 2026-10-18): `installe
   - `tool_list(value: object) -> tuple[str, ...] | None`: `None` gives `None`; a `str` is split on commas and whitespace outside parentheses (`"Read Write Bash(git add:*, git status)"` gives `("Read", "Write", "Bash(git add:*, git status)")`, `"Glob, Grep"` gives `("Glob", "Grep")`); a `list` gives its `str` items stripped, empty ones dropped; anything else gives `()`.
 - Consumes: nothing.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_skill_frontmatter_split.py
@@ -322,10 +322,10 @@ def test_tool_list_both_standards():
     assert tool_list("") == () and tool_list([]) == () and tool_list(5) == () and tool_list(None) is None
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_skill_frontmatter_split.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.skills.frontmatter'`.
-- [ ] **Step 3: Implement** the interfaces above. `tool_list` uses one regex over a string: `re.findall(r"[^\s,(]+(?:\([^)]*\))?", value)`. `ziro/skills/frontmatter.py` must not import `ziro.sources`, `ziro.plugins` or langchain (the skills loader and `manifest.py` import it).
-- [ ] **Step 4: Run** `uv run pytest tests/test_skill_frontmatter_split.py tests/test_subagent_md.py tests/test_skills_loader.py tests/test_subagent_library.py tests/test_ziro_defaults.py -q -p no:cacheprovider`. Expected: PASS (native agents and skills unchanged: `parse_agent_md_text` semantics are the splitter's). `uv run mypy .`: `Success`.
-- [ ] **Step 5: Real-install difference count** (read-only, outside pytest; skip with `no CC install on this server` as in Task 1): run this and record its one output line in the run log for the PR body:
+- [x] **Step 2: Run** `uv run pytest tests/test_skill_frontmatter_split.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.skills.frontmatter'`.
+- [x] **Step 3: Implement** the interfaces above. `tool_list` uses one regex over a string: `re.findall(r"[^\s,(]+(?:\([^)]*\))?", value)`. `ziro/skills/frontmatter.py` must not import `ziro.sources`, `ziro.plugins` or langchain (the skills loader and `manifest.py` import it).
+- [x] **Step 4: Run** `uv run pytest tests/test_skill_frontmatter_split.py tests/test_subagent_md.py tests/test_skills_loader.py tests/test_subagent_library.py tests/test_ziro_defaults.py -q -p no:cacheprovider`. Expected: PASS (native agents and skills unchanged: `parse_agent_md_text` semantics are the splitter's). `uv run mypy .`: `Success`.
+- [x] **Step 5: Real-install difference count** (read-only, outside pytest; skip with `no CC install on this server` as in Task 1): run this and record its one output line in the run log for the PR body:
 
 ```bash
 uv run python - <<'PY'
@@ -357,7 +357,7 @@ print("frontmatter splitter differences on the install:", diff)
 PY
 ```
 
-- [ ] **Step 6: Commit** `feat(skills): one frontmatter splitter for skills, commands and agents (D86)` (trailer).
+- [x] **Step 6: Commit** `feat(skills): one frontmatter splitter for skills, commands and agents (D86)` (trailer).
 
 ### Task 4: `manifest.py` core: `RawManifest`, `load_manifest`, `resolve_path`
 
