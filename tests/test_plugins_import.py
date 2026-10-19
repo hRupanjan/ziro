@@ -199,3 +199,89 @@ def test_import_changelog_fixture_command_yields_no_shell_exec_grant():
     plugin = import_claude_code(FIXTURE)
     changelog = next(c for c in plugin.components if c.kind == "command" and c.name == "changelog")
     assert changelog.grants == []
+
+
+def _mk(root: Path, files: dict[str, object]) -> Path:
+    for rel, content in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
+    return root
+
+
+def test_author_object_and_metadata_m2(tmp_path):
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+
+    _mk(tmp_path, {".claude-plugin/plugin.json": {"name": "dc", "displayName": "Desktop Commander", "license": "MIT",
+                    "keywords": ["fs"], "repository": {"type": "git", "url": "https://g/x"},
+                    "author": {"name": "Ada", "email": "a@x", "url": "https://ada"}}})
+    p = import_claude_code(tmp_path)
+    assert (p.author, p.author_email, p.author_url) == ("Ada", "a@x", "https://ada")
+    assert (p.display_name, p.license, p.keywords, p.repository) == ("Desktop Commander", "MIT", ["fs"], "https://g/x")
+
+
+def test_author_missing_and_string(tmp_path):
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+
+    assert import_claude_code(_mk(tmp_path / "a", {".claude-plugin/plugin.json": {"name": "a"}})).author == ""
+    assert import_claude_code(_mk(tmp_path / "b", {".claude-plugin/plugin.json": {"name": "b", "author": "bo"}})).author == "bo"
+
+
+def test_bad_homepage_loads_nothing_g10(tmp_path):
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+
+    p = import_claude_code(_mk(tmp_path, {".claude-plugin/plugin.json": {"name": "x", "homepage": "not a url"},
+                                          "skills/a/SKILL.md": "a"}))
+    assert p.components == [] and p.import_errors == ["homepage is not a valid URL"]
+
+
+def test_root_claude_md_never_loaded(tmp_path):
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+
+    p = import_claude_code(_mk(tmp_path, {"CLAUDE.md": "secret context", "skills/a/SKILL.md": "a"}))
+    assert all("CLAUDE.md" not in c.path for c in p.components)
+    assert all("secret context" not in str(c.payload) for c in p.components)
+
+
+def test_d61_dotnet_root_plugin_json(tmp_path):
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+
+    p = import_claude_code(_mk(tmp_path / "dotnet", {"plugin.json": {"name": "dotnet", "skills": "./nowhere"},
+                                                    "skills/csharp/SKILL.md": "c"}), name_hint="dotnet")
+    assert [c.payload["skill_id"] for c in p.components] == ["csharp"]
+    assert p.import_errors == ["plugin.json at the plugin root is ignored; the manifest belongs in .claude-plugin/plugin.json"]
+
+
+def test_entry_precedence_and_origin(tmp_path):
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+
+    _mk(tmp_path, {".claude-plugin/plugin.json": {"name": "p", "version": "2.0", "displayName": "Mine"}, "bin/tool": "x",
+                   "settings.json": {"agent": "p:main", "other": "x"}})
+    p = import_claude_code(tmp_path, entry={"name": "p", "version": "1.0", "displayName": "Market", "defaultEnabled": False},
+                           origin="claude-code")
+    assert (p.version, p.display_name, p.default_enabled, p.origin) == ("2.0", "Market", False, "claude-code")
+    assert p.has_bin is True and p.settings == {"agent": "p:main"}
+
+
+def test_name_hint_beats_dir_name_without_manifest(tmp_path):
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+
+    assert import_claude_code(_mk(tmp_path / "1.2.0", {"SKILL.md": "x"}), name_hint="cool").name == "cool"
+
+
+def test_settings_json_symlink_out_of_root_is_ignored(tmp_path):
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+
+    outside = _mk(tmp_path / "outside", {"s.json": {"agent": "evil"}})
+    root = _mk(tmp_path / "plug", {".claude-plugin/plugin.json": {"name": "p"}})
+    (root / "settings.json").symlink_to(outside / "s.json")
+    p = import_claude_code(root)
+    assert p.settings == {}
+    assert any("settings.json path escapes plugin directory" in n for n in p.import_errors)
+
+
+def test_unreadable_settings_json_never_raises(tmp_path):
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+
+    p = import_claude_code(_mk(tmp_path, {".claude-plugin/plugin.json": {"name": "p"}, "settings.json": "{nope"}))
+    assert p.settings == {}

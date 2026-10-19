@@ -930,7 +930,7 @@ def test_entry_hooks_path_is_refused(tmp_path):
   - `has_bin = (plugin_dir / "bin").is_dir()`; `import_errors = errors`; `origin = origin`.
   - The module docstring says it is a thin caller over `ziro.plugins.manifest`.
 
-- [ ] **Step 1: Write the failing tests** (append)
+- [x] **Step 1: Write the failing tests** (append)
 
 ```python
 def _mk(root: Path, files: dict[str, object]) -> Path:
@@ -1001,10 +1001,10 @@ def test_name_hint_beats_dir_name_without_manifest(tmp_path):
     assert import_claude_code(_mk(tmp_path / "1.2.0", {"SKILL.md": "x"}), name_hint="cool").name == "cool"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugins_import.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: import_claude_code() got an unexpected keyword argument 'name_hint'` and `AttributeError` on `author_email`.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugins_import.py tests/test_plugin_manifest.py tests/test_plugins_registry.py tests/test_plugin_installer.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider`. Expected: PASS (the existing fixture `tests/fixtures/cc_plugin` still yields 1 skill, 1 agent, 1 command, 1 mcp_server, at least 1 hook). `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `refactor(plugins): import_claude_code delegates to manifest, full metadata` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugins_import.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: import_claude_code() got an unexpected keyword argument 'name_hint'` and `AttributeError` on `author_email`.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/test_plugins_import.py tests/test_plugin_manifest.py tests/test_plugins_registry.py tests/test_plugin_installer.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider`. Expected: PASS (the existing fixture `tests/fixtures/cc_plugin` still yields 1 skill, 1 agent, 1 command, 1 mcp_server, at least 1 hook). `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `refactor(plugins): import_claude_code delegates to manifest, full metadata` (trailer).
 
 ### Task 11: Discovery: relative `installPath`, marketplace entry, `<name>@skills-dir`
 
