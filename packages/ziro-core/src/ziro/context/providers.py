@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -91,6 +92,11 @@ class TodosProvider:
         return ContextSnapshot(self.key, _version(text), text)
 
 
+def _no_headings(text: str) -> str:
+    """Hook text is data: a line may not open with `#`, or it could forge a `## Mode` section of the context."""
+    return re.sub(r"(?m)^(\s*)#", r"\1\\#", text)
+
+
 @dataclass(frozen=True)
 class HooksSnapshot(ContextSnapshot):
     turn_text: str = ""
@@ -112,6 +118,7 @@ class HooksContextProvider:
     def __init__(self, runner: HookRunner, modes_config: ModesConfig | None = None) -> None:
         self.runner = runner
         self.modes_config = modes_config
+        self._pending: dict[str, tuple[str, str]] = {}  # SessionStart (source, text) of a refused turn
         self._session: dict[str, str] = {}  # shortcut: unbounded, keyed by thread id (tiny entries), bound if sessions get long-lived
 
     async def _fire(self, event: HookEvent, turn: TurnContext, **data: object):
@@ -124,15 +131,22 @@ class HooksContextProvider:
         from ziro.graph.state import is_synthetic_human  # graph.state imports ziro.context at load
 
         thread = str(turn.config.get("configurable", {}).get("thread_id") or "")
-        if turn.reset or thread not in self._session:
+        fired = turn.reset or thread not in self._session
+        source = ""
+        if fired:
             has_ai = any(m.type == "ai" for m in turn.messages)
             source = "compact" if turn.reset else "resume" if has_ai else "startup"
-            self._session[thread] = (await self._fire(HookEvent.session_start, turn, source=source)).context_text
-        session_text = self._session[thread]
+            pending = self._pending.pop(thread, None)  # a refused turn rendered nothing: reuse its SessionStart rather than fire again
+            session_text = pending[1] if pending and pending[0] == source else (await self._fire(HookEvent.session_start, turn, source=source)).context_text
+        else:
+            session_text = self._session[thread]
         outcome = await self._fire(HookEvent.pre_turn, turn, prompt=turn.user_message)
         if outcome.verb in ("deny", "interrupt"):
+            if fired:
+                self._pending[thread] = (source, session_text)
             raise TurnBlocked(outcome.reason or "no reason given")
-        turn_text = outcome.context_text
+        self._session[thread] = session_text = _no_headings(session_text)
+        turn_text = _no_headings(outcome.context_text)
         if not session_text and not turn_text:
             return None
         ids = (_version(session_text),)

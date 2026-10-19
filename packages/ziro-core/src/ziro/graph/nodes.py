@@ -14,7 +14,7 @@ from langgraph.errors import GraphBubbleUp
 from langgraph.store.base import BaseStore
 
 # STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
-from ziro.graph.state import MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
+from ziro.graph.state import HOOK_BLOCK_TAG, MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
 from ziro.io.media import is_media_block
 from ziro.io.media_filter import merge_context_messages, prepare_for_model
 from ziro.llm.capabilities import mark_rejected
@@ -398,6 +398,7 @@ def make_agent_node(
                 and not getattr(m, "tool_calls", None)
             )
             and not is_step_limit_notice(m)
+            and not m.additional_kwargs.get(HOOK_BLOCK_TAG)
         ]
         # Native Anthropic STRICTLY requires every tool_use block to be answered by a
         # tool_result immediately after. An orphaned tool_call — an interrupted or

@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import Awaitable, Sequence
 from typing import Protocol
 
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, RemoveMessage
 from langchain_core.runnables import RunnableConfig
 from loguru import logger
 
@@ -58,7 +58,9 @@ def make_context_node(providers: Sequence[ContextProvider], profile: ProfileLike
         blocked = next((r for r in results if isinstance(r, TurnBlocked)), None)
         if blocked is not None:  # pins stay as they were: the refused turn changes no context
             refusal = AIMessage(f"Prompt blocked by hook: {blocked.reason}", additional_kwargs={HOOK_BLOCK_TAG: True})
-            return {"messages": [refusal], **notices}
+            # the blocked prompt leaves the thread (it may hold a secret); the refusal is UI-only, agent_node filters it from model input
+            erased = [RemoveMessage(id=m.id) for m in reversed(messages) if m.type == "human" and not is_synthetic_human(m) and m.id][:1]
+            return {"messages": [*erased, refusal], **notices}
         changes: list[tuple[str, str | None]] = []
         for provider, result in zip(ordered, results):
             key = provider.key
