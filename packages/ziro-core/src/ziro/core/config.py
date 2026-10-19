@@ -444,6 +444,7 @@ def load_plugin_config(
         allow=tuple(sec.allow),
         deny=tuple(sec.deny),
         preapproved_marketplaces=tuple(sec.preapproved_marketplaces),
+        agent_shell=tuple(sec.agent_shell),
     )
 
 

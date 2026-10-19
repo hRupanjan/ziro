@@ -32,6 +32,7 @@ import asyncio
 import hashlib
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
+import dataclasses
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, cast
 
@@ -39,7 +40,7 @@ from langchain_core.messages import HumanMessage
 from langgraph.errors import GraphBubbleUp, GraphRecursionError
 from loguru import logger
 
-from ziro.core.agent_profiles import get_subagent_profile, list_subagent_profiles
+from ziro.core.agent_profiles import AgentProfile, get_subagent_profile, list_subagent_profiles
 from ziro.graph.graph import build_graph
 from ziro.graph.state import collect_turn_reply, extract_text, is_synthetic_human
 from ziro.memory.models import MemoryConfig
@@ -96,7 +97,7 @@ class SpawnContext:
 # so repeat spawns under identical rights + provider/model are free, while distinct
 # rights or a different failover candidate compile distinctly.
 _GRAPH_CACHE: OrderedDict[
-    tuple[str, str, str | None, str, str | None, int, str],
+    tuple[str, str, str | None, str, str | None, int, str, bool],
     tuple[object, "SubagentLibrary | None"],
 ] = OrderedDict()
 _GRAPH_CACHE_MAX = 64
@@ -196,6 +197,7 @@ def get_child_graph(
     reasoning_effort: str | None = None,
     subagents: "SubagentLibrary | None" = None,
     headless: bool = True,
+    agent_shell: bool = False,
 ):
     """An already-compiled child graph (cached) for ``agent_id`` under
     ``parent_rights``, built on the ACTIVE ``provider`` + a specific ``model``
@@ -205,11 +207,19 @@ def get_child_graph(
     different resolved effort must not share a cached binding. The key also holds
     the child's resolved ``allowed`` set, so a trust grant or revoke never reuses a
     compile built under the other answer. ``headless`` defaults to True (fail
-    closed): a plugin agent in an unattended run gets no tools."""
+    closed): a plugin agent in an unattended run gets no tools. ``agent_shell`` (D94)
+    lifts the child's own shell default-deny, only for a trusted plugin agent when not headless."""
     from ziro.compaction.window import resolve_output_budget
     from ziro.core.config import get_llm
 
     profile = _child_profile(agent_id, subagents)
+    trusted = getattr(profile, "plugin_trusted", None)
+    agent_shell = bool(
+        agent_shell and not headless and getattr(profile, "plugin_owner", None) is not None
+        and trusted is not None and trusted()
+    )
+    if agent_shell:
+        profile = dataclasses.replace(cast(AgentProfile, profile), agent_shell=True)
     if headless and getattr(profile, "plugin_owner", None) is not None:
         allowed: set[str] = set()
     else:
@@ -221,7 +231,7 @@ def get_child_graph(
     fp = _fingerprint(parent_rights) + _fingerprint(allowed)
     token = subagents.token if subagents is not None else 0
     version = subagents.version() if subagents is not None else ""
-    key = (agent_id, fp, provider, model, reasoning_effort, token, version)
+    key = (agent_id, fp, provider, model, reasoning_effort, token, version, agent_shell)
     if key in _GRAPH_CACHE:
         _GRAPH_CACHE.move_to_end(key)
         return _GRAPH_CACHE[key][0]
@@ -527,6 +537,10 @@ async def run_subagent(
         )
     # D66: a missing key means no human can answer, so plugin agents stay toolless.
     headless = cfg.get("plugins_headless", True) is not False
+    from ziro.plugins.agents import agent_shell_allowed
+
+    owner = getattr(child_profile, "plugin_owner", None)
+    shell_ok = agent_shell_allowed(owner, cfg.get("plugin_gate")) if owner else False
     skill_lib = _child_skill_library(cfg, spawn_ctx, child_profile)
     first_message = _preloaded_task(task, child_profile, skill_lib)
     last_error: Exception | None = None
@@ -536,7 +550,7 @@ async def run_subagent(
             agent_id, ceiling_rights, store=spawn_ctx.store,
             checkpointer=spawn_ctx.checkpointer, registry=spawn_ctx.registry,
             provider=active_provider, model=model, reasoning_effort=reasoning_effort,
-            subagents=spawn_ctx.subagents, headless=headless,
+            subagents=spawn_ctx.subagents, headless=headless, agent_shell=shell_ok,
         )
         child_config: "RunnableConfig" = {
             "configurable": {

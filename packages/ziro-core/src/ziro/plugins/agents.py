@@ -10,6 +10,7 @@ from ziro.core.agent_profiles import AgentProfile
 from ziro.plugins.model_map import cc_effort_to_ziro, cc_model_to_token
 from ziro.plugins.tool_map import cc_to_ziro
 from ziro.skills.frontmatter import parse_agent_frontmatter
+from ziro.spec import PluginConfig
 
 
 def _plugin_details(agent_id: str) -> tuple[str | None, Path | None, set[str]]:
@@ -28,6 +29,11 @@ def _plugin_details(agent_id: str) -> tuple[str | None, Path | None, set[str]]:
         return owner, base, servers
     except Exception:  # noqa: BLE001 - profile discovery fails closed
         return None, None, set()
+
+
+def agent_shell_allowed(plugin_id: str, gate: PluginConfig | None) -> bool:
+    """D94: exact plugin ids or ``"*"`` (no globs) listed in ``agent_shell``."""
+    return gate is not None and ("*" in gate.agent_shell or plugin_id in gate.agent_shell)
 
 
 def _own_mcp(names: list[str], *, namespace: str, servers: set[str]) -> list[str]:

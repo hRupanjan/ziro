@@ -178,6 +178,7 @@ class AgentProfile:
     preload_skills: tuple[str, ...] = ()
     force_background: bool = False
     color: str | None = None
+    agent_shell: bool = False
     _trusted: bool | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -444,7 +445,10 @@ class AgentProfile:
     def load_permissions(self) -> "PermissionPolicy":
         from ziro.core.config import load_permissions_policy
 
-        return self._cfg("permissions", "permissions.yaml", load_permissions_policy)
+        policy = self._cfg("permissions", "permissions.yaml", load_permissions_policy)
+        if self.agent_shell:  # D94: lifts only the child's own default deny; the parent verdict still runs first
+            policy = policy.model_copy(update={"allow": [*policy.allow, "shell:*"]})
+        return policy
 
     def load_modes_config(self) -> "ModesConfig":
         from ziro.core.config import load_modes_config

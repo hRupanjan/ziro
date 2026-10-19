@@ -1083,7 +1083,7 @@ async def test_run_subagent_copies_plugins_headless(monkeypatch):
 - Produces: `PluginConfig.agent_shell`, `PluginsSection.agent_shell` (D94, decision 34); `ziro.plugins.agents.agent_shell_allowed(plugin_id: str, gate: PluginConfig | None) -> bool`; `AgentProfile.agent_shell: bool`; `get_child_graph(..., agent_shell: bool = False)`.
 - Consumes: Tasks 4 (the consent grant), 5, 6.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_agent_shell.py
@@ -1188,10 +1188,10 @@ async def test_agent_shell_untrusted_or_headless_gets_no_shell_allow(shell_env, 
     assert seen[-1][1] == set() and seen[-1][0].agent_shell is False and _verdict(seen[-1][0]) == "deny"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_agent_shell.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: PluginConfig.__init__() got an unexpected keyword argument 'agent_shell'` (the config test) and `ImportError: cannot import name 'agent_shell_allowed'`.
-- [ ] **Step 3: Implement** the interfaces above and decision 34. Then `uv run ziro schema --write` and include the regenerated schema files in the commit.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_agent_shell.py tests/test_plugin_agent_spawn.py tests/test_plugin_config_gate.py tests/test_plugin_config_seams.py tests/test_spawn_ceiling.py tests/test_subagents.py tests/test_config_schemas.py -q -p no:cacheprovider`. Expected: PASS. `uv run ziro schema --check` exits 0. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): plugin_config.yaml agent_shell lets trusted plugin agents use the parent's shell rules (D94)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_agent_shell.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: PluginConfig.__init__() got an unexpected keyword argument 'agent_shell'` (the config test) and `ImportError: cannot import name 'agent_shell_allowed'`.
+- [x] **Step 3: Implement** the interfaces above and decision 34. Then `uv run ziro schema --write` and include the regenerated schema files in the commit.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_agent_shell.py tests/test_plugin_agent_spawn.py tests/test_plugin_config_gate.py tests/test_plugin_config_seams.py tests/test_spawn_ceiling.py tests/test_subagents.py tests/test_config_schemas.py -q -p no:cacheprovider`. Expected: PASS. `uv run ziro schema --check` exits 0. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): plugin_config.yaml agent_shell lets trusted plugin agents use the parent's shell rules (D94)` (trailer).
 
 ### Task 6c: Plugin agent `autoCompactWindow` and `memory` (D99)
 
