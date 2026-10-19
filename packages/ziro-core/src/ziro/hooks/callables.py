@@ -13,7 +13,7 @@ import os
 import shlex
 from typing import Any, Callable, NamedTuple
 
-from ziro.hooks.cc import CcHookResult, bash_prefix, cc_decision, cc_stdin, hook_env, run_bounded, run_cc_hook
+from ziro.hooks.cc import CcHookResult, _cancelled, bash_prefix, cc_decision, cc_stdin, hook_env, run_bounded, run_cc_hook
 from ziro.hooks.models import HookContext, HookDecision, HookSpec, coerce_decision
 
 
@@ -83,7 +83,8 @@ def _run_shell(spec: HookSpec, ctx: HookContext) -> HookDecision:
     env = hook_env(spec, ctx) if spec.plugin_id else {**os.environ, **spec.env} if spec.env else None
     try:
         code, raw_out, raw_err, timed_out = run_bounded(
-            _shell_argv(spec, cmd), stdin.encode("utf-8"), env=env, cwd=spec.cwd, timeout=spec.timeout_s)
+            _shell_argv(spec, cmd), stdin.encode("utf-8"), env=env, cwd=spec.cwd, timeout=spec.timeout_s,
+            cancelled=_cancelled(ctx))
     except Exception:
         return HookDecision(verb=spec.on_error, reason="hook shell error")
     if timed_out or code is None:

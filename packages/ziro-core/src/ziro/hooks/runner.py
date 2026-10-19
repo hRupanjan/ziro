@@ -47,6 +47,7 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 _CC_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="ziro-hook")
+_DEFAULT_HOOK_S = 30.0  # a parallel-step hook with no timeout of its own is given this long
 _GRACE_S = 5.0  # a handler enforces its own timeout; this only stops a wedged one from hanging the turn
 _warned: set[tuple[str, str, str]] = set()
 # The one payload key a modify or allow may carry, per event; anything else is dropped. `hitl` only ever
@@ -340,6 +341,8 @@ class HookRunner:
         """Walk one chain segment step by step (D100). A one-element step is one sequential hook; a multi-element
         step runs concurrently on the shared pool and enters the chain as one merged decision."""
         for step in parallel_plan(items, is_parallel):
+            if cancel.is_set():  # an aborted turn starts nothing new
+                return None
             if len(step) == 1:
                 d = self._finish(event, name_of(step[0]), call(step[0], acc.ctx), acc.ctx)
                 acc.add(d)
@@ -358,16 +361,20 @@ class HookRunner:
                        call: Callable[[T, HookContext], HookDecision], name_of: Callable[[T], str],
                        on_error_of: Callable[[T], Literal["allow", "deny"]],
                        cancel: threading.Event) -> list[HookDecision]:
-        jobs: list[tuple[T, Future[HookDecision], list[float]]] = []
+        dead = threading.Event()  # set when the group outlives its deadline, so native shell hooks kill their process
+        runtime = {**ctx.runtime, "cancelled": lambda: dead.is_set() or cancel.is_set()}
+        group_start = [time.monotonic()]  # one clock for the group; shortcut: queueing behind a full pool (8) counts against it
+        jobs: list[tuple[T, Future[HookDecision]]] = []
         for h in step:  # each hook gets its own tool_args: one hook mutating in place must not race another
-            hctx = ctx.model_copy(update={"tool_args": copy.deepcopy(ctx.tool_args)})
-            started: list[float] = []
-            jobs.append((h, _CC_POOL.submit(_timed, call, h, hctx, started), started))
+            hctx = ctx.model_copy(update={"tool_args": copy.deepcopy(ctx.tool_args), "runtime": runtime})
+            jobs.append((h, _CC_POOL.submit(call, h, hctx)))
+        limit = max(_own_timeout(h) for h in step) + _GRACE_S
         decisions: list[HookDecision] = []
-        for h, fut, started in jobs:  # declaration order, whatever order they finish in
+        for h, fut in jobs:  # declaration order, whatever order they finish in
             try:
-                d = _await(fut, started, math.inf, cancel)  # each hook enforces its own timeout; only cancel cuts the wait
-            except Exception as exc:  # noqa: BLE001 - a hook that blew up or was cancelled is its on_error, never an escape
+                d = _await(fut, group_start, limit, cancel)
+            except Exception as exc:  # noqa: BLE001 - a hook that blew up, timed out or was cancelled is its on_error, never an escape
+                dead.set()
                 d = HookDecision(verb=on_error_of(h), reason=f"hook error: {type(exc).__name__}", failed=True)
             decisions.append(self._finish(event, name_of(h), d, ctx))
         return decisions
@@ -418,6 +425,12 @@ class HookRunner:
             if d.verb == "modify":
                 acc.ctx = _fold(acc.ctx, d)
         return None
+
+
+def _own_timeout(h: object) -> float:
+    """The time a parallel-step hook (native ``.spec`` or code ``Hook``) allows itself, a default when it has none."""
+    t = getattr(getattr(h, "spec", h), "timeout_s", None)
+    return float(t) if t is not None else _DEFAULT_HOOK_S
 
 
 def _invoke(hook: BuiltHook, ctx: HookContext) -> HookDecision:

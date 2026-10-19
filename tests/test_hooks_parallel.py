@@ -152,3 +152,68 @@ def test_parallel_hooks_get_isolated_tool_args():
 
     _run([_py("m", mutate, parallel=True), _py("p", peek, parallel=True)])
     assert seen == ["ls"]
+
+
+def test_parallel_step_has_one_bounded_deadline_for_a_hung_hook(monkeypatch):
+    monkeypatch.setattr("ziro.hooks.runner._GRACE_S", 0.2)
+    monkeypatch.setattr("ziro.hooks.runner._DEFAULT_HOOK_S", 0.2)  # a hook with no timeout of its own
+    ran: list[str] = []
+    hung = Hook(HookEvent.pre_tool, fn=lambda c: time.sleep(5), timeout_s=None, on_error="deny", parallel=True)
+    fine = Hook(HookEvent.pre_tool, fn=lambda c: ran.append("fine"), timeout_s=0.2, parallel=True)
+    t0 = time.monotonic()
+    out = _run([], code_hooks=(fine, hung))
+    assert time.monotonic() - t0 < 2 and (out.verb, out.decided_by) == ("deny", "code") and ran == ["fine"]
+
+
+def _shell_spec(name, pidfile):
+    return HookSpec(name=name, event=HookEvent.pre_tool, shell=f"sh -c 'echo $$ > {pidfile}; exec sleep 30'",
+                    interpolate=False, timeout_s=60.0, parallel=True)
+
+
+def _alive(pid):
+    import os
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+async def test_cancelling_a_parallel_step_kills_native_shell_hooks(tmp_path):
+    import asyncio
+    pids = [tmp_path / "a", tmp_path / "b"]
+    runner = HookRunner(HookRegistry.from_config(HooksConfig(hooks=[_shell_spec(p.name, p) for p in pids])))
+    ctx = hook_context(HookEvent.pre_tool, {"configurable": {"thread_id": "t"}}, tool_name="run_shell",
+                       qualified_name="shell:run_shell", tool_args={"command": "ls"})
+    task = asyncio.create_task(runner.arun(HookEvent.pre_tool, ctx))
+    for _ in range(100):
+        if all(p.exists() and p.read_text().strip() for p in pids):
+            break
+        await asyncio.sleep(0.05)
+    live = [int(p.read_text()) for p in pids]
+    t0 = time.monotonic()
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    for _ in range(40):
+        if not any(_alive(pid) for pid in live):
+            break
+        await asyncio.sleep(0.1)
+    assert not any(_alive(pid) for pid in live) and time.monotonic() - t0 < 4
+
+
+def test_a_cancelled_chain_starts_no_further_step():
+    import threading
+    ran: list[str] = []
+    specs = [_py("a", lambda c: ran.append("a")), _py("b", lambda c: ran.append("b"), parallel=True),
+             _py("c", lambda c: ran.append("c"), parallel=True)]
+    runner = HookRunner(HookRegistry.from_config(HooksConfig(hooks=specs)))
+    ctx = hook_context(HookEvent.pre_tool, {"configurable": {"thread_id": "t"}}, tool_name="run_shell",
+                       qualified_name="shell:run_shell", tool_args={"command": "ls"})
+    plan = runner._plan(HookEvent.pre_tool, ctx)
+    cancel = threading.Event()
+    cancel.set()
+    runner._execute(HookEvent.pre_tool, ctx, plan, None, None, cancel)
+    assert ran == []
