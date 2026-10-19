@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 from typing import cast
+
+from loguru import logger
 
 from ziro.plugins.models import Grant, GrantKind, Plugin, PluginComponent
 from ziro.plugins.tool_map import cc_to_ziro
@@ -27,12 +28,26 @@ from ziro.skills.frontmatter import (
     validate_open_standard,
 )
 
-logger = logging.getLogger(__name__)
-
 
 def _grant(component: PluginComponent, kind: str, detail: str) -> None:
     if detail and not any(grant.kind == kind and grant.detail == detail for grant in component.grants):
         component.grants.append(Grant(kind=cast(GrantKind, kind), detail=detail))
+
+
+def _grant_hooks(component: PluginComponent, hooks: dict[str, list[dict[str, object]]]) -> None:
+    """Frontmatter hooks spawn processes at runtime, so each handler is a grant like a component hook."""
+    for entries in hooks.values():
+        for entry in entries:
+            handlers = entry.get("hooks")
+            for handler in handlers if isinstance(handlers, list) else []:
+                if not isinstance(handler, dict):
+                    continue
+                kind = handler.get("type", "command")
+                command = handler.get("command")
+                if kind == "http":
+                    _grant(component, "network", str(handler.get("url", ""))[:60] or "http hook")
+                else:
+                    _grant(component, "shell_exec", (command if isinstance(command, str) else "")[:60] or f"{kind} hook")
 
 
 def _frontmatter(component: PluginComponent, plugin_dir: Path) -> tuple[dict[str, object], str]:
@@ -90,6 +105,7 @@ def apply_frontmatter(plugin: Plugin, plugin_dir: Path) -> None:
             component.payload["frontmatter"] = raw
             skill_fm = parse_skill_frontmatter(raw)
             component.payload["hooks"] = skill_fm.hooks
+            _grant_hooks(component, skill_fm.hooks)
             if skill_fm.allowed_tools:
                 _grant(component, "permission_widen", f"allowed-tools: {', '.join(skill_fm.allowed_tools)}")
             if component.kind == "skill":
@@ -100,8 +116,8 @@ def apply_frontmatter(plugin: Plugin, plugin_dir: Path) -> None:
                     note = f'skill "{component.name}": "paths" is ignored (Ziro has no file-activity signal)'
                     if note not in plugin.import_errors:
                         plugin.import_errors.append(note)
-        except Exception:
-            logger.warning("plugin frontmatter post-step failed")
+        except Exception:  # noqa: BLE001 - never raise from import; the exception text could carry file content
+            logger.warning("plugin frontmatter post-step failed for {} {}", component.kind, component.name)
 
 __all__ = [
     "CC_COLORS", "OPEN_STANDARD_NAME", "UNSUPPORTED_AGENT_KEYS", "AgentFrontmatter", "ShellKind",

@@ -217,3 +217,21 @@ def test_consent_counts_line_order_and_label_coverage():
     p = Plugin(id="m/x", name="x", components=[PluginComponent(kind=k, name=k, path="p") for k in kinds])
     assert "  Skills 1 . Agents 1 . Commands 1 . Hooks 1 . MCP 1 . LSP 1 . Output styles 1 . Monitors 1 . Themes 1 . Workflows 1" \
         in render_consent_manifest(build_consent_manifest(p))
+
+
+def test_consent_renders_every_permission_widen_detail():
+    from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
+
+    p = Plugin(id="m/x", name="x", components=[
+        PluginComponent(kind="agent", name="a", path="agents/a.md", grants=[
+            Grant(kind="permission_widen", detail="agent a uses tools: fs:read_file"),
+            Grant(kind="permission_widen", detail="agent a can use shell\x1b[31m under the parent's rules"),
+            Grant(kind="permission_widen", detail="agent a uses tools: fs:read_file")]),
+        PluginComponent(kind="command", name="c", path="commands/c.md", grants=[
+            Grant(kind="permission_widen", detail="allowed-tools: Bash, Write")]),
+    ])
+    text = render_consent_manifest(build_consent_manifest(p))
+    assert text.count("agent a uses tools: fs:read_file") == 1
+    assert "agent a can use shell[31m under the parent's rules" in text
+    assert "allowed-tools: Bash, Write" in text
+    assert "\x1b" not in text
