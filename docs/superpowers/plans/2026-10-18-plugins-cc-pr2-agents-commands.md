@@ -1209,7 +1209,7 @@ async def test_agent_shell_untrusted_or_headless_gets_no_shell_allow(shell_env, 
   - Run-config key `configurable["agent_memory"]: AgentMemory`, set only by `run_subagent` for a child whose profile has `agent_memory`.
 - Consumes: Task 3 (`AgentFrontmatter.auto_compact_window`, `.memory`), Task 5 (`plugin_agent_profile`, plugin branch of `load_tool_policy`), Task 6 (`run_subagent`), Task 6b (`AgentProfile.agent_shell`, field order).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_agent_memory_window.py
@@ -1319,10 +1319,10 @@ async def test_run_subagent_threads_agent_memory(tmp_path, monkeypatch):
         assert ("memory:save_memory" in allowed) is (expected is not None)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_agent_memory_window.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'cc_memory_scope' from 'ziro.plugins.agents'` and `AttributeError: 'AgentProfile' object has no attribute 'auto_compact_window'`; `test_agent_memory_key_limits_scopes_to_the_agent` fails on the `agent_memory` assertions (scopes unchanged).
-- [ ] **Step 3: Implement** the interfaces above and decision 36. `resolve_scopes` reads the key once: `agent_memory = configurable.get("agent_memory")`; when it is `"user"` or `"project"`, return `[s for s in [Scope("agent", agent_id, user_id, None if agent_memory == "user" else workspace)] if cfg.scopes is None or s.kind in cfg.scopes]` after the existing `check_reserved`. Keep `ziro/memory/scopes.py` import-light (`typing.Literal` only).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_agent_memory_window.py tests/test_plugin_agent_profile.py tests/test_plugin_agent_spawn.py tests/test_plugin_agent_shell.py tests/test_subagents.py tests/test_compaction*.py tests/test_memory*.py tests/test_onboarding_threads_index.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(subagents): plugin agent autoCompactWindow and agent-scoped memory (D99)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_agent_memory_window.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'cc_memory_scope' from 'ziro.plugins.agents'` and `AttributeError: 'AgentProfile' object has no attribute 'auto_compact_window'`; `test_agent_memory_key_limits_scopes_to_the_agent` fails on the `agent_memory` assertions (scopes unchanged).
+- [x] **Step 3: Implement** the interfaces above and decision 36. `resolve_scopes` reads the key once: `agent_memory = configurable.get("agent_memory")`; when it is `"user"` or `"project"`, return `[s for s in [Scope("agent", agent_id, user_id, None if agent_memory == "user" else workspace)] if cfg.scopes is None or s.kind in cfg.scopes]` after the existing `check_reserved`. Keep `ziro/memory/scopes.py` import-light (`typing.Literal` only).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_agent_memory_window.py tests/test_plugin_agent_profile.py tests/test_plugin_agent_spawn.py tests/test_plugin_agent_shell.py tests/test_subagents.py tests/test_compaction*.py tests/test_memory*.py tests/test_onboarding_threads_index.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(subagents): plugin agent autoCompactWindow and agent-scoped memory (D99)` (trailer).
 
 ### Task 7: Native and plugin skills through the one parser: `disable-model-invocation`, `when_to_use`, `${CLAUDE_SKILL_DIR}` (D86)
 

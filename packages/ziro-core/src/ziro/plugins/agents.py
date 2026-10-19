@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ziro.core.agent_md import AgentDefinition
 from ziro.core.agent_profiles import AgentProfile
+from ziro.memory.scopes import AgentMemory
 from ziro.plugins.model_map import cc_effort_to_ziro, cc_model_to_token
 from ziro.plugins.tool_map import cc_to_ziro
 from ziro.skills.frontmatter import parse_agent_frontmatter
@@ -34,6 +35,13 @@ def _plugin_details(agent_id: str) -> tuple[str | None, Path | None, set[str]]:
 def agent_shell_allowed(plugin_id: str, gate: PluginConfig | None) -> bool:
     """D94: exact plugin ids or ``"*"`` (no globs) listed in ``agent_shell``."""
     return gate is not None and ("*" in gate.agent_shell or plugin_id in gate.agent_shell)
+
+
+def cc_memory_scope(value: str | None) -> AgentMemory | None:
+    """D99: CC ``memory`` to Ziro's agent scope; ``local`` has no Ziro layer and behaves like ``project``."""
+    if value == "user":
+        return "user"
+    return "project" if value in ("project", "local") else None
 
 
 def _own_mcp(entries: tuple[str, ...], *, namespace: str, servers: set[str]) -> list[str]:
@@ -82,4 +90,6 @@ def plugin_agent_profile(
         preload_skills=fm.skills,
         force_background=fm.background,
         color=fm.color,
+        auto_compact_window=fm.auto_compact_window,
+        agent_memory=cc_memory_scope(fm.memory),
     )

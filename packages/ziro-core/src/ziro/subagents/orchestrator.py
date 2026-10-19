@@ -542,6 +542,7 @@ async def run_subagent(
     owner = getattr(child_profile, "plugin_owner", None)
     shell_ok = agent_shell_allowed(owner, cfg.get("plugin_gate")) if owner else False
     skill_lib = _child_skill_library(cfg, spawn_ctx, child_profile)
+    child_memory = getattr(child_profile, "agent_memory", None)
     first_message = _preloaded_task(task, child_profile, skill_lib)
     last_error: Exception | None = None
     for i, model in enumerate(candidates):
@@ -562,6 +563,7 @@ async def run_subagent(
                 "omit_agents_md": getattr(child_profile, "omit_agents_md", False),
                 "scoped_skills": child_skills,
                 "memory_write_kinds": child_mem_write_kinds,
+                **({"agent_memory": child_memory} if child_memory else {}),
                 "skill_library": skill_lib,
                 "plugins_headless": cfg.get("plugins_headless", True),
                 # Thread-scoped plugins: the child inherits the PARENT thread's active

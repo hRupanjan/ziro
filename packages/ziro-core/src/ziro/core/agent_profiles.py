@@ -30,6 +30,7 @@ from collections.abc import Mapping
 import yaml
 
 if TYPE_CHECKING:
+    from ziro.memory.scopes import AgentMemory
     from ziro.agents_md import AgentsMdConfig
     from ziro.clarify.models import ClarifyConfig
     from ziro.compaction.models import CompactionConfig
@@ -179,6 +180,8 @@ class AgentProfile:
     force_background: bool = False
     color: str | None = None
     agent_shell: bool = False
+    auto_compact_window: int | None = None
+    agent_memory: "AgentMemory | None" = None
     _trusted: bool | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -368,9 +371,12 @@ class AgentProfile:
         if self.plugin_owner is not None:
             from ziro.plugins.tool_map import INHERIT_CORE
 
-            plugin_raw: dict[str, object] = {"core_tools": []}
+            core: list[str] = []
             if self.plugin_trusted():
-                plugin_raw["core_tools"] = list(self.plugin_tools) if self.plugin_tools is not None else list(INHERIT_CORE)
+                core = list(self.plugin_tools) if self.plugin_tools is not None else list(INHERIT_CORE)
+                if self.agent_memory:
+                    core.append("memory:*")
+            plugin_raw: dict[str, object] = {"core_tools": core}
             if self.max_turns is not None:
                 plugin_raw["hard_tool_round_budget"] = self.max_turns
             return validate_lenient(ToolPolicy, plugin_raw, source=f"plugin agent {self.agent_id}")
@@ -430,7 +436,10 @@ class AgentProfile:
     def load_compaction_config(self) -> "CompactionConfig":
         from ziro.core.config import load_compaction_config
 
-        return self._cfg("compaction", "compaction_policy.yaml", load_compaction_config)
+        cfg = self._cfg("compaction", "compaction_policy.yaml", load_compaction_config)
+        if self.auto_compact_window is not None:  # D99: the window replaces the model's
+            cfg = cfg.model_copy(update={"model_context_window": self.auto_compact_window})
+        return cfg
 
     def load_attachment_config(self) -> "AttachmentConfig":
         from ziro.core.config import load_attachment_config
