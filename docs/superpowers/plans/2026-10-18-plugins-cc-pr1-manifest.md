@@ -1777,11 +1777,11 @@ def test_manifest_commands_dir(plugins):
 - Modify: `AGENTS.md` ("Plugins" section only), this plan (ticks)
 - Writes (untracked): `.nightly/pr1-body.md`
 
-- [ ] **Step 1:** Full suite: `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr1-final.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr1-final.log | sed 's/ - .*//' | sort > .nightly/pr1-final-failures.txt; comm -13 .nightly/baseline-failures.txt .nightly/pr1-final-failures.txt` prints nothing. Record the passed/failed/skipped counts from the summary line.
-- [ ] **Step 2:** `uv run mypy .` prints `Success: no issues found`; `git diff "$(cat .nightly/pr1-start.txt)" -- packages | grep -n "^+.*\bAny\b"` shows no new declared `Any`.
-- [ ] **Step 3:** `uv run ziro schema --check` exits 0 (no config model changed: Decision 19). Do not run `--write`.
-- [ ] **Step 4:** `grep -rn "$(printf '\342\200\224')" packages/ziro-core/src/ziro/plugins packages/ziro-core/src/ziro/skills/frontmatter.py packages/ziro-core/src/ziro/tools/mcp_client.py tests/test_plugin_*.py tests/test_skill_frontmatter_split.py tests/test_mcp_headers_helper.py docs/superpowers/plans/2026-10-18-plugins-cc-pr1-manifest.md` prints nothing (no em-dashes added).
-- [ ] **Step 4a: Acceptance against the server's real install** (read-only, outside pytest; skip with the note `no CC install on this server` when Task 1 Step 3 found none):
+- [x] **Step 1:** Full suite: `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr1-final.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr1-final.log | sed 's/ - .*//' | sort > .nightly/pr1-final-failures.txt; comm -13 .nightly/baseline-failures.txt .nightly/pr1-final-failures.txt` prints nothing. Record the passed/failed/skipped counts from the summary line.
+- [x] **Step 2:** `uv run mypy .` prints `Success: no issues found`; `git diff "$(cat .nightly/pr1-start.txt)" -- packages | grep -n "^+.*\bAny\b"` shows no new declared `Any`.
+- [x] **Step 3:** `uv run ziro schema --check` exits 0 (no config model changed: Decision 19). Do not run `--write`.
+- [x] **Step 4:** `grep -rn "$(printf '\342\200\224')" packages/ziro-core/src/ziro/plugins packages/ziro-core/src/ziro/skills/frontmatter.py packages/ziro-core/src/ziro/tools/mcp_client.py tests/test_plugin_*.py tests/test_skill_frontmatter_split.py tests/test_mcp_headers_helper.py docs/superpowers/plans/2026-10-18-plugins-cc-pr1-manifest.md` prints nothing (no em-dashes added).
+- [x] **Step 4a: Acceptance against the server's real install** (read-only, outside pytest; skip with the note `no CC install on this server` when Task 1 Step 3 found none):
   - `python scripts/plugins_cc_scan.py --json > .nightly/pr1-scan-after.json` and `diff .nightly/pr1-scan-before.json .nightly/pr1-scan-after.json` prints nothing (the scan counts usage, not Ziro's import).
   - `ZIRO_HOME="$(mktemp -d)" uv run python .nightly/pr1_import_counts.py > .nightly/pr1-after.json`. Expected versus `.nightly/pr1-before.json`: `author_dict_repr` is 0; `components.skill`, `components.hook` and `components.mcp_server` do not drop; `lsp_server` appears when the scan's `manifest.lspServers` is non-zero; no plugin loses a component kind it had before (compare `per_plugin[*].kinds`; a drop is a bug unless its `notes` explain it, for example `Plugin <name> has conflicting manifests`).
   - Per shape, check in `per_plugin` of `pr1-after.json` (and with `ZIRO_HOME="$(mktemp -d)" uv run ziro plugin info <id>` for the notes block) whichever of these are installed; for each one that is not installed write `not installed, covered by tests/test_plugin_cc_shapes.py::<test>` in the PR body:
@@ -1793,7 +1793,7 @@ def test_manifest_commands_dir(plugins):
     - `claude-plugins-official/pyright-lsp` (and typescript-lsp, csharp-lsp): one `lsp_server`, no conflict note (`test_lsp_copy_is_not_a_conflict`).
     - `open-code-review/open-code-review`: two commands, no notes (`test_manifest_commands_dir`).
   - Every note in `pr1-after.json` is ASCII and worded as Decision 8 lists. Paste the before/after headline numbers and the per-shape results into the PR body.
-- [ ] **Step 5: AGENTS.md.** In "Plugins - Track J", replace the first bullet ("Model + CC import ...") with:
+- [x] **Step 5: AGENTS.md.** In "Plugins - Track J", replace the first bullet ("Model + CC import ...") with:
 
 ```markdown
 - **Model + CC import** `models.py` + `manifest.py` (pure: `load_manifest`, `resolve_path`,
@@ -1815,8 +1815,8 @@ def test_manifest_commands_dir(plugins):
 ```
 
   Keep the rest of the section. No em-dashes.
-- [ ] **Step 6: Commit** `docs(agents): plugins manifest parser, path variables and headersHelper` (trailer, includes this plan's ticks).
-- [ ] **Step 7: PR body** `.nightly/pr1-body.md`:
+- [x] **Step 6: Commit** `docs(agents): plugins manifest parser, path variables and headersHelper` (trailer, includes this plan's ticks).
+- [x] **Step 7: PR body** `.nightly/pr1-body.md`:
 
 ```markdown
 ## Summary
