@@ -10,7 +10,7 @@ from langgraph.store.base import BaseStore
 from loguru import logger
 
 from ziro.graph.nodes import _schema_bytes, make_agent_node, make_dynamic_tool_node
-from ziro.graph.state import AgentState, extract_text, is_synthetic_human
+from ziro.graph.state import HOOK_BLOCK_TAG, AgentState, extract_text, is_synthetic_human
 
 # How many times to nudge the model after an empty reply before giving up and
 # serving a fallback. 1 = one retry, then fallback. Keeps a stuck reasoning model
@@ -334,6 +334,13 @@ def _fold_plugin_hooks(hooks_cfg, gate, *, headless: bool):
         return hooks_cfg
 
 
+def _route_after_context(state: AgentState) -> str:
+    """A UserPromptSubmit hook refusal ends the turn before any model call."""
+    messages = state.get("messages") or []
+    last = messages[-1] if messages else None
+    return END if isinstance(last, AIMessage) and last.additional_kwargs.get(HOOK_BLOCK_TAG) else "agent"
+
+
 def build_hook_runner(profile: ProfileLike, *, headless: bool, top_level: bool) -> "HookRunner":
     """The one runner a session shares: native hooks always; plugin hooks and code hooks only for a
     top-level build (a child never inherits third-party or host hooks). Plugin hooks are trust-gated and
@@ -526,12 +533,15 @@ def build_graph(
     )
 
     from ziro.context.node import make_context_node
-    from ziro.context.providers import builtin_providers, merge_providers
+    from ziro.context.providers import HooksContextProvider, builtin_providers, merge_providers
     from ziro.memory.ziro_provider import memory_provider_for
 
     host_providers = getattr(getattr(profile, "spec", None), "context", ())
     context_node = make_context_node(
-        merge_providers(builtin_providers(memory_provider_for(profile, store), modes_config), host_providers),
+        merge_providers(
+            [*builtin_providers(memory_provider_for(profile, store), modes_config), HooksContextProvider(runner, modes_config)],
+            host_providers,
+        ),
         profile,
     )
 
@@ -558,7 +568,7 @@ def build_graph(
     graph = StateGraph(AgentState)
     graph.add_node("agent", agent_node)
     graph.add_node("context", context_node)
-    graph.add_edge("context", "agent")
+    graph.add_conditional_edges("context", _route_after_context, {"agent": "agent", END: END})
     graph.add_node("tools", tool_node)
     # Empty-reply guard: nudge once, then serve a non-blank fallback.
     graph.add_node("reprompt", make_reprompt_node())

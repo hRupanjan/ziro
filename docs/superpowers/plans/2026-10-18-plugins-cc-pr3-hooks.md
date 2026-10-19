@@ -1294,7 +1294,7 @@ def test_untrusted_and_headless_hooks_stay_inert(tmp_path, monkeypatch):
   - `HooksContextProvider(runner: HookRunner, modes_config: ModesConfig | None = None)`: `key = "hooks"`, `order = 15`, `timeout_s = None`; `snapshot` fires `session_start` (Decision 17, `event_data={"source": ...}`) when not yet fired for the thread or when `turn.reset`, registers `#` skill hooks (Task 14 adds this step), fires `pre_turn` (`event_data={"prompt": turn.user_message}`), raises `TurnBlocked(outcome.reason or "no reason given")` on `deny`/`interrupt`, appends all outcome notices to `turn.notices`, returns `None` when both texts are empty.
   - `build_graph`: `merge_providers([*builtin_providers(memory_provider_for(profile, store), modes_config), HooksContextProvider(runner, modes_config)], host_providers)`; replace `graph.add_edge("context", "agent")` with `graph.add_conditional_edges("context", _route_after_context, {"agent": "agent", END: END})`, where `_route_after_context(state)` returns `END` when the last message is an `AIMessage` with `additional_kwargs.get(HOOK_BLOCK_TAG)`, else `"agent"`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_context_provider.py

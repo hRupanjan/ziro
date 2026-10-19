@@ -263,7 +263,8 @@ def make_agent_node(
         profile = get_agent_profile("default")
 
     # Hooks: an empty runner means every event is a no-op (zero hot-path cost).
-    from ziro.hooks import HookContext, HookEvent
+    from ziro.hooks import HookEvent
+    from ziro.hooks.models import hook_context
 
     if runner is None:
         from ziro.hooks import HookRegistry, HookRunner
@@ -285,20 +286,9 @@ def make_agent_node(
         cfg = config["configurable"]
 
         def _hook_ctx(ev, **kw):
-            return HookContext(
-                event=ev,
-                state=dict(state),
-                config={k: cfg.get(k) for k in ("user_id", "agent_id", "thread_id")},
-                **kw,
-            )
+            return hook_context(ev, config, state=state, modes_config=modes_config, **kw)
 
         msgs = state["messages"]
-        # session_start: no prior AI message in the thread → first model turn.
-        if not any(getattr(m, "type", None) == "ai" for m in msgs):
-            runner.run(HookEvent.session_start, _hook_ctx(HookEvent.session_start))
-        # pre_turn: this agent entry directly follows a human message (not a tool re-entry).
-        if is_turn_start(msgs):
-            runner.run(HookEvent.pre_turn, _hook_ctx(HookEvent.pre_turn))
 
         active = registry.get(state.get("active_tools", []))
         already_bound = {t.name for t in core_tools + meta_tools}

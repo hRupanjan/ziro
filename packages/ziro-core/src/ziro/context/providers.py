@@ -3,11 +3,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 
 from ziro.context.skills import SkillsContextProvider
-from ziro.context.types import ContextProvider, ContextSnapshot, TurnContext
+from ziro.context.types import ContextProvider, ContextSnapshot, TurnBlocked, TurnContext
+from ziro.hooks import HookEvent, HookRunner
+from ziro.hooks.models import hook_context
 from ziro.memory.provider import MemoryProvider, render_entry
 from ziro.memory.scopes import resolve_scopes
 from ziro.modes.models import ModesConfig
@@ -86,6 +89,58 @@ class TodosProvider:
             return None
         text = "Your working checklist. Update it with write_todos/update_todo as you make progress; keep at most one task in_progress.\n" + block
         return ContextSnapshot(self.key, _version(text), text)
+
+
+@dataclass(frozen=True)
+class HooksSnapshot(ContextSnapshot):
+    turn_text: str = ""
+
+    def diff(self, prev: ContextSnapshot | None) -> str | None:
+        if prev is None or prev.ids != self.ids:
+            return self.text
+        return self.turn_text or None
+
+
+class HooksContextProvider:
+    """SessionStart and UserPromptSubmit hooks. Their text is untrusted plugin output: the runner caps it
+    and the context renderer escapes it, so it only ever lands in the `Hook context` section."""
+
+    key = "hooks"
+    order = 15
+    timeout_s = None  # hooks bound themselves (D49)
+
+    def __init__(self, runner: HookRunner, modes_config: ModesConfig | None = None) -> None:
+        self.runner = runner
+        self.modes_config = modes_config
+        self._session: dict[str, str] = {}  # shortcut: unbounded, keyed by thread id (tiny entries), bound if sessions get long-lived
+
+    async def _fire(self, event: HookEvent, turn: TurnContext, **data: object):
+        state = {"messages": list(turn.messages)}
+        outcome = await self.runner.arun(event, hook_context(event, turn.config, state=state, modes_config=self.modes_config, event_data=data))
+        turn.notices.extend(outcome.notices)
+        return outcome
+
+    async def snapshot(self, turn: TurnContext) -> ContextSnapshot | None:
+        from ziro.graph.state import is_synthetic_human  # graph.state imports ziro.context at load
+
+        thread = str(turn.config.get("configurable", {}).get("thread_id") or "")
+        if turn.reset or thread not in self._session:
+            has_ai = any(m.type == "ai" for m in turn.messages)
+            source = "compact" if turn.reset else "resume" if has_ai else "startup"
+            self._session[thread] = (await self._fire(HookEvent.session_start, turn, source=source)).context_text
+        session_text = self._session[thread]
+        outcome = await self._fire(HookEvent.pre_turn, turn, prompt=turn.user_message)
+        if outcome.verb in ("deny", "interrupt"):
+            raise TurnBlocked(outcome.reason or "no reason given")
+        turn_text = outcome.context_text
+        if not session_text and not turn_text:
+            return None
+        ids = (_version(session_text),)
+        turns = sum(1 for m in turn.messages if m.type == "human" and not is_synthetic_human(m))
+        return HooksSnapshot(
+            self.key, f"{ids[0]}:{turns if turn_text else ''}", "\n\n".join(t for t in (session_text, turn_text) if t),
+            ids=ids, turn_text=turn_text,
+        )
 
 
 def builtin_providers(memory: MemoryProvider, modes_config: ModesConfig | None) -> list[ContextProvider]:
