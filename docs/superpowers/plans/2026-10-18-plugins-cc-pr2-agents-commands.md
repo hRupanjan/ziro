@@ -112,7 +112,7 @@
   - `cc_tool_input(ziro_name: str, args: Mapping[str, object]) -> dict[str, object]` and `ziro_tool_args(cc_name: str, tool_input: Mapping[str, object]) -> dict[str, object]` (decision 3; `ziro_tool_args` picks the first Ziro tool in table order whose CC name matches).
 - Consumes: nothing.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_tool_map.py
@@ -174,10 +174,10 @@ def test_tool_input_roundtrip():
     assert cc_tool_input("github:list_issues", {"q": 1}) == {"q": 1}
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_tool_map.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.tool_map'`.
-- [ ] **Step 3: Implement** the interfaces above. Module docstring names D6 and says the table is fail closed. Argument tables are a private `_ARGS: dict[str, tuple[str, dict[str, str]]]` (Ziro qname -> (CC name, ziro arg -> CC arg)); value transforms for `output_mode` and `count`/`replace_all` are two small private functions. Only stdlib imports.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): CC tool name and tool input map` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_tool_map.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.tool_map'`.
+- [x] **Step 3: Implement** the interfaces above. Module docstring names D6 and says the table is fail closed. Argument tables are a private `_ARGS: dict[str, tuple[str, dict[str, str]]]` (Ziro qname -> (CC name, ziro arg -> CC arg)); value transforms for `output_mode` and `count`/`replace_all` are two small private functions. Only stdlib imports.
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): CC tool name and tool input map` (trailer).
 
 ### Task 2: `ziro/plugins/model_map.py` and the `xhigh`/`max` levels
 
