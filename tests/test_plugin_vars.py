@@ -10,6 +10,15 @@ def test_sanitize_like_claude_code():
     assert sanitize_plugin_id("a b@c_d") == "a-b-c_d"
 
 
+def test_sanitize_never_empty_or_escaping(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    assert sanitize_plugin_id("") == "_"
+    data_root = (tmp_path / "home" / "plugins" / "data").resolve()
+    for pid in ("", "../../etc", "a/../b", "..", "."):
+        d = plugin_data_dir(pid).resolve()
+        assert d != data_root and d.parent == data_root
+
+
 def test_root_data_project_expand_with_forward_slashes(tmp_path):
     root, proj = tmp_path / "p r", tmp_path / "proj"
     out = _x("${CLAUDE_PLUGIN_ROOT}/s.sh ${CLAUDE_PLUGIN_DATA} ${CLAUDE_PROJECT_DIR}", root, project=proj)

@@ -128,7 +128,15 @@ def _fetch(source: str, ref: str | None, dest: Path) -> None:
         shutil.copytree(p, dest)
 
 
+# "data" is the shared plugin-data root under the plugins dir, so it cannot be an install slot.
+_RESERVED_SLOT = "data"
+_RESERVED_MSG = "a plugin named 'data' cannot be installed: that name is reserved for plugin data"
+
+
 def _rmtree(path: Path) -> None:
+    # The shared data root holds every plugin's data; never delete it wholesale.
+    if path.resolve() == vars.data_root().resolve():
+        return
     shutil.rmtree(path, ignore_errors=True)
 
 
@@ -164,6 +172,9 @@ def stage(
         return InstallResult("error", "", None, f"import failed: {exc}", None)
 
     slot = plugin.id.rsplit("/", 1)[-1]
+    if slot == _RESERVED_SLOT:
+        _rmtree(staging)
+        return InstallResult("error", plugin.id, None, _RESERVED_MSG, None)
     return StagedInstall(
         plugin_id=plugin.id, manifest=build_consent_manifest(plugin),
         staging=str(staging), dest=str(pdir / slot),
@@ -182,6 +193,9 @@ def commit(staged: StagedInstall, decision: ConsentDecision) -> InstallResult:
         return InstallResult("cancelled", staged.plugin_id, None, "cancelled", staged.manifest)
 
     dest = Path(staged.dest)
+    if dest.name == _RESERVED_SLOT:
+        _rmtree(staging)
+        return InstallResult("error", staged.plugin_id, None, _RESERVED_MSG, staged.manifest)
     if not staging.exists():
         return InstallResult("error", staged.plugin_id, None, "staging tree missing", staged.manifest)
     if dest.exists():

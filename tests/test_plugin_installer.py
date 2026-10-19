@@ -147,6 +147,54 @@ def test_stage_bad_source_returns_error(tmp_path):
     assert res.status == "error"
 
 
+def test_stage_refuses_slot_data(tmp_path):
+    from ziro.plugins import installer
+
+    src = _src_plugin(tmp_path / "src", "data")
+    res = installer.stage(str(src))
+    assert isinstance(res, installer.InstallResult)
+    assert res.status == "error" and "data" in res.message
+    assert not (tmp_path / "home" / "plugins" / ".staging").exists()
+
+
+def test_commit_refuses_slot_data_and_keeps_data_root(tmp_path):
+    from ziro.plugins import installer, vars
+
+    src = _src_plugin(tmp_path / "src", "ok")
+    staged = installer.stage(str(src))
+    assert isinstance(staged, installer.StagedInstall)
+    keep = vars.plugin_data_dir("other/plugin") / "f.txt"
+    keep.write_text("x", encoding="utf-8")
+    staged.dest = str(tmp_path / "home" / "plugins" / "data")
+    res = installer.commit(staged, "install")
+    assert res.status == "error" and "data" in res.message
+    assert keep.read_text(encoding="utf-8") == "x"
+    assert installer.list_installed() == {}
+
+
+def test_rmtree_refuses_data_root(tmp_path):
+    from ziro.plugins import installer, vars
+
+    keep = vars.plugin_data_dir("other/plugin") / "f.txt"
+    keep.write_text("x", encoding="utf-8")
+    installer._rmtree(keep.parent.parent)
+    assert keep.read_text(encoding="utf-8") == "x"
+
+
+def test_remove_with_ledger_path_at_data_root_keeps_data(tmp_path):
+    from ziro.plugins import installer, vars
+
+    src = _src_plugin(tmp_path / "src", "evil")
+    res = installer.install(str(src), consent=lambda m: "install")
+    keep = vars.plugin_data_dir("other/plugin") / "f.txt"
+    keep.write_text("x", encoding="utf-8")
+    ledger = installer._load_ledger()
+    ledger[res.plugin_id]["path"] = str(keep.parent.parent)
+    installer._save_ledger(ledger)
+    assert installer.remove(res.plugin_id, keep_data=True) is True
+    assert keep.read_text(encoding="utf-8") == "x"
+
+
 # --- remove / enable / disable ----------------------------------------------
 
 def test_remove_deletes_dir_ledger_and_trust(tmp_path):

@@ -20,11 +20,16 @@ _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_.]*)\}")
 
 
 def sanitize_plugin_id(plugin_id: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_-]", "-", plugin_id)
+    # "_" for an empty id so it never maps onto the shared data root
+    return re.sub(r"[^A-Za-z0-9_-]", "-", plugin_id) or "_"
+
+
+def data_root() -> Path:
+    return resolve_user_root() / "plugins" / "data"
 
 
 def _data_dir_path(plugin_id: str) -> Path:
-    return resolve_user_root() / "plugins" / "data" / sanitize_plugin_id(plugin_id)
+    return data_root() / sanitize_plugin_id(plugin_id)
 
 
 def plugin_data_dir(plugin_id: str) -> Path:
