@@ -1337,7 +1337,7 @@ def test_plugin_command_template_expanded(tmp_path, monkeypatch):
   - `enabled_plugin_mcp_servers`: for each component, `cfg = comp.payload.get("config", {})`; `has_helper = isinstance(cfg.get("headersHelper"), str) and bool(cfg["headersHelper"].strip())`; `allow_helper = has_helper and trust.plugin_dangerous_allowed(p.id, base, headless=headless)`; `server = _cc_mcp_to_server(cfg, name=comp.name, plugin_root=base, plugin_id=p.id, allow_helper=allow_helper)`; the `process_spawn` gate is unchanged.
   - `plugin_runtime_notes(plugin: Plugin, *, headless: bool = False) -> list[str]`: `["headersHelper not run (plugin not trusted)"]` when any mcp component has a helper and `not trust.plugin_dangerous_allowed(plugin.id, base, headless=headless)`; else `[]`. Never raises (no dir -> `[]`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_mcp_translate.py
@@ -1403,10 +1403,10 @@ def test_helper_only_when_trusted(tmp_path, monkeypatch):
     assert "headers_helper" not in disc.enabled_plugin_mcp_servers(active_ids={"mk/api"})["api:api"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_mcp_translate.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: _cc_mcp_to_server() got an unexpected keyword argument 'name'` and `AttributeError: ... 'plugin_runtime_notes'`. (`test_ws_connection_dict_builds` passes already; it pins that the existing websocket branch needs no change.)
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_mcp_translate.py tests/test_plugin_mcp_scope.py tests/test_plugins_discovery.py tests/test_runner_thread_plugin_mcp.py tests/test_session_thread_plugin_mcp.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): expand variables and carry headers in plugin MCP servers, map ws` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_mcp_translate.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: _cc_mcp_to_server() got an unexpected keyword argument 'name'` and `AttributeError: ... 'plugin_runtime_notes'`. (`test_ws_connection_dict_builds` passes already; it pins that the existing websocket branch needs no change.)
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_mcp_translate.py tests/test_plugin_mcp_scope.py tests/test_plugins_discovery.py tests/test_runner_thread_plugin_mcp.py tests/test_session_thread_plugin_mcp.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): expand variables and carry headers in plugin MCP servers, map ws` (trailer).
 
 ### Task 15: `headersHelper` runtime and the 401/403 retry (V5, D31, D52)
 

@@ -410,25 +410,75 @@ def enabled_plugin_command_specs() -> list[tuple[str, str, str, str]]:
     return out
 
 
-def _cc_mcp_to_server(cfg: dict) -> dict | None:
+def _cc_mcp_to_server(
+    cfg: dict, *, name: str, plugin_root: Path, plugin_id: str, allow_helper: bool = False,
+) -> dict | None:
     """Translate a Claude-Code ``.mcp.json`` server entry into a ziro
-    ``mcp_servers.yaml`` server config (the shape ``McpManager`` consumes). Returns
-    None for an entry that names neither a command (stdio) nor a url (http/sse)."""
+    ``mcp_servers.yaml`` server config (the shape ``McpManager`` consumes), expanding
+    plugin path variables. Returns None for an entry that names neither a command
+    (stdio) nor a url, and for ``ws`` with headers. ``allow_helper`` (the caller's
+    trust verdict) carries ``headersHelper`` as ``headers_helper*`` runtime keys."""
     if not isinstance(cfg, dict):
         return None
+    from ziro.core.paths import resolve_workspace_root
+    from ziro.plugins.vars import expand_plugin_vars, plugin_data_dir
+
+    project_dir = resolve_workspace_root()
+
+    def _x(v: str) -> str:
+        return expand_plugin_vars(v, plugin_root=plugin_root, plugin_id=plugin_id, project_dir=project_dir)
+
     if cfg.get("command"):
-        server: dict = {"transport": "stdio", "command": cfg["command"],
-                        "args": cfg.get("args", []) if isinstance(cfg.get("args"), list) else []}
-        if isinstance(cfg.get("env"), dict):
-            server["env"] = cfg["env"]
-        return server
+        args = cfg.get("args")
+        env = cfg.get("env")
+        return {
+            "transport": "stdio",
+            "command": _x(str(cfg["command"])),
+            "args": [_x(str(a)) for a in args] if isinstance(args, list) else [],
+            "env": {
+                **({str(k): _x(str(v)) for k, v in env.items()} if isinstance(env, dict) else {}),
+                "CLAUDE_PLUGIN_ROOT": plugin_root.as_posix(),
+                "CLAUDE_PLUGIN_DATA": plugin_data_dir(plugin_id).as_posix(),
+            },
+        }
     url = cfg.get("url")
-    if url:
-        # CC marks streamable-http as type "http"; anything else with a url we treat
-        # as sse only when explicitly typed, else default to streamable_http.
-        transport = "sse" if str(cfg.get("type", "")).lower() == "sse" else "streamable_http"
-        return {"transport": transport, "url": url}
-    return None
+    if not (isinstance(url, str) and url):
+        return None
+    t = str(cfg.get("type", "")).lower()
+    raw_headers = cfg.get("headers")
+    headers = {str(k): _x(str(v)) for k, v in raw_headers.items()} if isinstance(raw_headers, dict) else {}
+    helper = cfg.get("headersHelper")
+    if t == "ws":
+        return None if headers or helper else {"transport": "websocket", "url": _x(url)}
+    server: dict = {"transport": "sse" if t == "sse" else "streamable_http", "url": _x(url)}
+    if headers:
+        server["headers"] = headers
+    if allow_helper and isinstance(helper, str) and helper.strip():
+        server["headers_helper"] = _x(helper)
+        server["headers_helper_cwd"] = str(plugin_root)
+        server["headers_helper_server"] = name
+    return server
+
+
+def _has_helper(cfg: object) -> bool:
+    helper = cfg.get("headersHelper") if isinstance(cfg, dict) else None
+    return isinstance(helper, str) and bool(helper.strip())
+
+
+def plugin_runtime_notes(plugin: Plugin, *, headless: bool = False) -> list[str]:
+    """Notes that depend on trust at run time (not on the import). Never raises."""
+    try:
+        base = _plugin_dir(plugin)
+        if base is None:
+            return []
+        from ziro.core import trust
+
+        if any(c.kind == "mcp_server" and _has_helper(c.payload.get("config")) for c in plugin.components) \
+                and not trust.plugin_dangerous_allowed(plugin.id, base, headless=headless):
+            return ["headersHelper not run (plugin not trusted)"]
+    except Exception:
+        pass
+    return []
 
 
 def enabled_plugin_mcp_servers(
@@ -436,8 +486,8 @@ def enabled_plugin_mcp_servers(
 ) -> dict[str, dict]:
     """``{<plugin>:<server>: server_config}`` for plugins' ``.mcp.json``. When
     ``active_ids`` is given, only those plugin ids surface (thread-scoped); None keeps
-    the legacy global ``reg.enabled()`` behavior. http/sse always safe; stdio inert
-    unless trusted. ``_REGISTRY`` None → {}."""
+    the legacy global ``reg.enabled()`` behavior. http/sse always safe; stdio and
+    ``headersHelper`` inert unless trusted. ``_REGISTRY`` None → {}."""
     reg = _REGISTRY
     if reg is None:
         return {}
@@ -452,14 +502,19 @@ def enabled_plugin_mcp_servers(
         if base is None:
             continue
         ns = p.id.rsplit("/", 1)[-1]
+        trusted: bool | None = None  # computed on first need, once per plugin
         for comp in p.components:
             if comp.kind != "mcp_server":
                 continue
-            server = _cc_mcp_to_server(comp.payload.get("config", {}))
-            if server is None:
-                continue
+            cfg = comp.payload.get("config", {})
             dangerous = any(g.kind == "process_spawn" for g in comp.grants)
-            if dangerous and not trust.plugin_dangerous_allowed(p.id, base, headless=headless):
+            if trusted is None and (dangerous or _has_helper(cfg)):
+                trusted = trust.plugin_dangerous_allowed(p.id, base, headless=headless)
+            server = _cc_mcp_to_server(
+                cfg, name=comp.name, plugin_root=base, plugin_id=p.id,
+                allow_helper=bool(trusted) and _has_helper(cfg),
+            )
+            if server is None or (dangerous and not trusted):
                 continue
             out[f"{ns}:{comp.name}"] = server
     return out
