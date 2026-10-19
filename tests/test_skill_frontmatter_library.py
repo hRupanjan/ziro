@@ -72,3 +72,31 @@ def test_plugin_skill_dir_expanded_on_read(tmp_path, monkeypatch):
     text = SkillLibrary([ZiroDefaults()]).read("x", "SKILL.md")
     assert (d / "skills" / "x").resolve().as_posix() + "/s.py" in text
     assert "description: at ${CLAUDE_SKILL_DIR}" in text  # the frontmatter stays literal
+
+
+def test_hidden_skill_shadows_lower_priority_same_id():
+    hi = MappingSource({"skills/foo/SKILL.md": "---\nname: foo\ndisable-model-invocation: true\n---\nHI\n"})
+    lo = MappingSource({"skills/foo/SKILL.md": "---\nname: foo\ndescription: bundled\n---\nLO\n",
+                        "skills/bar/SKILL.md": "---\nname: bar\n---\nB\n"})
+    lib = SkillLibrary([hi, lo])
+    assert [m.skill_id for m in lib.catalog()] == ["bar"]
+    assert lib.meta("foo") is None
+    assert all(h.skill_id != "foo" for h in lib.search("LO bundled", k=5))
+
+
+def test_hide_flag_fails_closed():
+    from ziro.skills.frontmatter import parse_skill_frontmatter
+
+    for hidden in ("true", "True ", "yes", 1, "1", "maybe", True):
+        assert parse_skill_frontmatter({"disable-model-invocation": hidden}).disable_model_invocation, hidden
+    for shown in ("false", " FALSE ", "no", "0", "off", 0, False, None, ""):
+        assert not parse_skill_frontmatter({"disable-model-invocation": shown}).disable_model_invocation, shown
+
+
+def test_native_description_edges_unchanged_and_when_to_use_capped():
+    lib = SkillLibrary([MappingSource({
+        "skills/a/SKILL.md": "---\nname: a\ndescription: true\n---\nB\n",
+        "skills/b/SKILL.md": "---\nname: b\ndescription: " + "x" * 3000 + "\nwhen_to_use: " + "y" * 3000 + "\n---\nB\n"})])
+    assert lib.meta("a").description == "True"
+    desc = lib.meta("b").description
+    assert desc.startswith("x" * 3000) and desc.count("y") == 1536

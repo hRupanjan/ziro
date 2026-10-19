@@ -33,6 +33,7 @@ class SkillMeta:
     origin: str
     plugin: str | None
     path: Path | None
+    hidden: bool = False  # holds its id against lower-priority sources, never shown to the model
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,7 @@ class SkillLibrary:
                             rebuilt = True
                 for skill_id, entry in entries.items():
                     merged.setdefault(skill_id, entry)
+            merged = {key: value for key, value in merged.items() if not value[0].hidden}
             if rebuilt or force or not hasattr(root, "_merged"):
                 root._merged = merged
                 root._index = None
@@ -137,19 +139,21 @@ class SkillLibrary:
                 text = source.read(path)
             except Exception as exc:
                 raise RuntimeError(f"could not read {path}: {exc}") from exc
-            sfm = parse_skill_frontmatter(split_frontmatter(text)[0])
-            if sfm.disable_model_invocation:  # never reaches the model; still runs from `#`
-                continue
-            seen += 1
+            frontmatter = split_frontmatter(text)[0]
+            sfm = parse_skill_frontmatter(frontmatter)
+            hidden = sfm.disable_model_invocation  # never reaches the model; still runs from `#`
+            seen += not hidden
             name = sfm.name or skill_id
-            description = sfm.catalog_description()
+            description = str(frontmatter.get("description") or "").strip()  # native behavior, uncapped
+            if sfm.when_to_use:
+                description = f"{description} {sfm.when_to_use[:1536]}".strip()
             origin, plugin = ("host", None)
             skill_origin = getattr(source, "skill_origin", None)
             if callable(skill_origin):
                 origin, plugin = skill_origin(skill_id)
             local_path = getattr(source, "local_path", None)
             disk_path = local_path(path) if callable(local_path) else None
-            entries[skill_id] = (SkillMeta(skill_id, name, description, source.id, origin, plugin, disk_path), text, source)
+            entries[skill_id] = (SkillMeta(skill_id, name, description, source.id, origin, plugin, disk_path, hidden), text, source)
         return entries
 
     def _visible(self) -> dict[str, tuple[SkillMeta, str, Source]]:

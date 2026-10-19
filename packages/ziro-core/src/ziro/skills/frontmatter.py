@@ -90,6 +90,14 @@ def _bool(value: object, default: bool) -> bool:
     return default
 
 
+def _hide_flag(value: object) -> bool:
+    """A safety flag fails closed: only an explicit false (or nothing) leaves it off."""
+    if isinstance(value, str):
+        text = value.strip().lower()
+        return bool(text) and text not in ("false", "no", "0", "off")
+    return bool(value)
+
+
 def _positive_int(value: object) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
@@ -191,7 +199,7 @@ def parse_skill_frontmatter(fm: Mapping[str, object]) -> SkillFrontmatter:
         when_to_use=_text(fm.get("when_to_use", fm.get("when-to-use"))),
         argument_hint=_text(fm.get("argument-hint", fm.get("argumentHint"))),
         arguments=_arguments(fm.get("arguments")),
-        disable_model_invocation=_bool(fm.get("disable-model-invocation"), False),
+        disable_model_invocation=_hide_flag(fm.get("disable-model-invocation")),
         user_invocable=_bool(fm.get("user-invocable"), True),
         disallowed_tools=tool_list(fm.get("disallowed-tools", fm.get("disallowedTools"))) or (),
         model=_optional_text(fm.get("model")),
@@ -267,7 +275,17 @@ def split_args(args: str) -> list[str]:
 _PLACEHOLDER = re.compile(r"\\\$|\$ARGUMENTS\[(\d+)\]|\$ARGUMENTS(?![A-Za-z0-9_\[])|\$(\d+)|\$([A-Za-z_][A-Za-z0-9_]*)")
 
 
-def _substitute(body: str, args: str, parts: Sequence[str], *, names: Sequence[str], quote: Callable[[str], str] | None) -> tuple[str, bool]:
+def _substitute(
+    body: str,
+    args: str,
+    parts: Sequence[str],
+    *,
+    names: Sequence[str],
+    quote: Callable[[str], str] | None,
+    rejected: list[str] | None = None,
+) -> tuple[str, bool]:
+    """``rejected`` collects placeholders left as written because ``quote`` is set and a quote character
+    precedes them (inside the shell's own quotes, the argument's quoting would be defeated)."""
     consumed = False
 
     def replace(match: re.Match[str]) -> str:
@@ -275,6 +293,11 @@ def _substitute(body: str, args: str, parts: Sequence[str], *, names: Sequence[s
         text = match.group(0)
         if text == r"\$":
             return "$"
+        unknown_name = match.group(3) is not None and match.group(3) != "ARGUMENTS" and match.group(3) not in names
+        if quote is not None and not unknown_name and match.start() > 0 and body[match.start() - 1] in "\"'":
+            if rejected is not None:
+                rejected.append(text)
+            return text
         if text == "$ARGUMENTS":
             consumed = True
             return quote(args) if quote else args
