@@ -692,7 +692,7 @@ def test_command_allowed_tools_space_separated_d86(tmp_path):
   - `_server_map(data: JsonValue, *, inline: bool) -> dict[str, dict] | None`: `mcpServers` wrapper dict when present; else for `inline` every dict value; else (a file) the flat map only when every value is a dict holding `command` or `url` (M3); else `None`.
   - `_mcp_servers(plugin_dir, view, extra, errors)`: ordered `servers: dict[str, tuple[dict, str]]` (cfg, origin). `.mcp.json` first (origin `.mcp.json`; bad JSON -> `mcpServers file is not valid JSON: .mcp.json`; no map -> nothing). Then items of `_as_list(view.get("mcpServers")) + _as_list(extra.get("mcpServers"))`: a `str` ending in `.mcpb` or `.dxt` or starting with `https://` -> the bundle component of Decision 32 (collected in a separate list, appended after the servers) plus `MCP bundles are not supported yet: <value>`; another `str` -> `resolve_path(key="mcpServers")` + `_load_json` + `_server_map(inline=False)` (origin = rel posix; none -> `mcpServers file has no servers: <rel>`); a `dict` -> `_server_map(inline=True)`, origin `plugin.json` (from `view`) or `marketplace.json` (from `extra`). Later name replaces earlier. Then per `(name, (cfg, origin))`: `type = str(cfg.get("type", "")).lower()`; if `type == "ws"` and (`cfg.get("headers")` or `cfg.get("headersHelper")`) -> `ws server {name}: headers are not supported`, skip; if `isinstance(cfg.get("headersHelper"), str)` and `"${user_config." in cfg["headersHelper"]` -> `mcpServers {name}: headersHelper cannot use ${{user_config.*}}`, skip; grants: `process_spawn` with today's `spawn` detail when `cfg.get("command")`, plus `Grant(kind="shell_exec", detail=f"headersHelper: {helper[:60]}")` when a helper string is set. Component `kind="mcp_server", name=name, path=origin, payload={"config": cfg, "origin": origin}`.
 
-- [ ] **Step 1: Write the failing tests** (append)
+- [x] **Step 1: Write the failing tests** (append)
 
 ```python
 def test_caveman_inline_manifest_hooks(tmp_path):
@@ -746,10 +746,10 @@ def test_ws_with_headers_refused_and_helper_grant(tmp_path):
     assert [(g.kind, g.detail) for g in h.grants] == [("shell_exec", "headersHelper: ${CLAUDE_PLUGIN_ROOT}/auth.sh")]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL, no `hook` / `mcp_server` components yet.
-- [ ] **Step 3: Implement** the helpers; append `_hooks` and `_mcp_servers` to `resolve_components`.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): manifest hooks and mcpServers, flat .mcp.json, ws header refusal` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL, no `hook` / `mcp_server` components yet.
+- [x] **Step 3: Implement** the helpers; append `_hooks` and `_mcp_servers` to `resolve_components`.
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): manifest hooks and mcpServers, flat .mcp.json, ws header refusal` (trailer).
 
 ### Task 8: LSP servers, output styles, themes, monitors, workflows (parse only)
 

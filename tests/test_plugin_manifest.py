@@ -209,3 +209,68 @@ def test_command_allowed_tools_space_separated_d86(tmp_path):
     _w(tmp_path, {"commands/s.md": "---\nallowed-tools: Read Write Bash(git add:*)\n---\nS"})
     (c,), _ = _comps(tmp_path, kind="command")
     assert c.payload["allowed_tools"] == ["Read", "Write", "Bash(git add:*)"]
+
+
+def test_caveman_inline_manifest_hooks(tmp_path):
+    m = {"name": "caveman", "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/a.js\"", "timeout": 5}]}],
+                                       "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "node b.js"}]}]}}
+    hooks, errs = _comps(tmp_path, m, kind="hook")
+    assert sorted(h.payload["cc_event"] for h in hooks) == ["SessionStart", "UserPromptSubmit"] and errs == []
+    assert hooks[0].path == "plugin.json" and hooks[0].payload["timeout"] == 5 and hooks[0].payload["handler"]["timeout"] == 5
+
+
+def test_hooks_path_merges_after_default_and_wrapper_required(tmp_path):
+    _w(tmp_path, {"hooks/hooks.json": {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "a"}]}]}},
+                  "hooks/extra.json": {"hooks": {"SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": "b", "args": ["x"]}]}]}},
+                  "hooks/flat.json": {"SessionStart": []}})
+    hooks, errs = _comps(tmp_path, {"name": "p", "hooks": ["./hooks/hooks.json", "./hooks/extra.json", "./hooks/flat.json"]}, kind="hook")
+    assert [(h.payload["cc_event"], h.payload["origin"]) for h in hooks] == [("Stop", "hooks/hooks.json"), ("SessionStart", "hooks/extra.json")]
+    assert hooks[1].payload["args"] == ["x"] and hooks[1].payload["matcher"] == "startup"
+    assert errs == ['hooks file has no "hooks" object: ./hooks/flat.json']
+
+
+def test_hooks_bad_json_noted_and_never_raises(tmp_path):
+    _w(tmp_path, {"hooks/hooks.json": "{nope"})
+    hooks, errs = _comps(tmp_path, kind="hook")
+    assert hooks == [] and errs == ["hooks file is not valid JSON: hooks/hooks.json"]
+
+
+def test_flat_mcp_json_m3_and_non_server_object(tmp_path):
+    _w(tmp_path / "a", {".mcp.json": {"playwright": {"command": "npx", "args": ["@playwright/mcp@latest"]}}})
+    _w(tmp_path / "b", {".mcp.json": {"version": 1}})
+    assert [c.name for c in _comps(tmp_path / "a", kind="mcp_server")[0]] == ["playwright"]
+    assert _comps(tmp_path / "b", kind="mcp_server")[0] == []
+
+
+def test_inline_mcp_and_later_name_wins(tmp_path):
+    _w(tmp_path, {".mcp.json": {"mcpServers": {"dc": {"command": "old"}, "keep": {"url": "https://k"}}},
+                  "more/mcp.json": {"mcpServers": {"dc": {"command": "mid"}}}})
+    m = {"name": "p", "mcpServers": ["./more/mcp.json", {"dc": {"command": "npx", "args": ["-y", "x"]}}, "./b.mcpb"]}
+    servers, errs = _comps(tmp_path, m, kind="mcp_server")
+    by = {s.name: s for s in servers}
+    assert by["dc"].payload["config"]["command"] == "npx" and by["dc"].payload["origin"] == "plugin.json"
+    assert "keep" in by and errs == ["MCP bundles are not supported yet: ./b.mcpb"]
+    assert [g.kind for g in by["dc"].grants] == ["process_spawn"]
+    assert by["b"].payload == {"source": "./b.mcpb", "origin": "plugin.json"} and by["b"].grants == []  # Decision 32
+
+
+def test_ws_with_headers_refused_and_helper_grant(tmp_path):
+    _w(tmp_path, {".mcp.json": {"mcpServers": {
+        "w": {"type": "ws", "url": "ws://h", "headers": {"A": "b"}},
+        "w2": {"type": "ws", "url": "ws://h"},
+        "h": {"type": "http", "url": "https://h", "headersHelper": "${CLAUDE_PLUGIN_ROOT}/auth.sh"},
+        "u": {"type": "http", "url": "https://h", "headersHelper": "echo ${user_config.TOKEN}"}}}})
+    servers, errs = _comps(tmp_path, kind="mcp_server")
+    assert sorted(s.name for s in servers) == ["h", "w2"]
+    assert "ws server w: headers are not supported" in errs
+    assert "mcpServers u: headersHelper cannot use ${user_config.*}" in errs
+    h = next(s for s in servers if s.name == "h")
+    assert [(g.kind, g.detail) for g in h.grants] == [("shell_exec", "headersHelper: ${CLAUDE_PLUGIN_ROOT}/auth.sh")]
+
+
+def test_mcp_path_escape_and_missing_file_noted(tmp_path):
+    _w(tmp_path, {"empty.json": {"x": 1}})
+    servers, errs = _comps(tmp_path, {"name": "p", "mcpServers": ["./../out.json", "./empty.json", "./gone.json"]}, kind="mcp_server")
+    assert servers == []
+    assert errs == ["mcpServers path escapes plugin directory: ./../out.json",
+                    "mcpServers file has no servers: ./empty.json", "mcpServers path not found: ./gone.json"]

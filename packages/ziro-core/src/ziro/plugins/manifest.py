@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
 
@@ -323,6 +324,145 @@ def _commands(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[st
     return out
 
 
+def _load_json(path: Path) -> tuple[JsonValue | None, bool]:
+    """``(value, ok)``; an unreadable or invalid file is ``(None, False)``, never an exception."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8")), True
+    except (OSError, ValueError, RecursionError):  # JSONDecodeError and UnicodeDecodeError are ValueErrors
+        return None, False
+
+
+def _hook_components(event_map: Mapping[str, JsonValue], rel_path: str, origin: str) -> list[PluginComponent]:
+    out: list[PluginComponent] = []
+    for event, entries in event_map.items():
+        for entry in entries if isinstance(entries, list) else []:
+            if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+                continue
+            for h in entry["hooks"]:  # type: ignore[union-attr]
+                if not isinstance(h, dict):
+                    continue
+                cmd = h.get("command")
+                cmd = cmd if isinstance(cmd, str) else ""
+                kind = h.get("type", "command")
+                out.append(PluginComponent(
+                    kind="hook", name=f"{event}:{cmd[:20]}", path=rel_path,
+                    payload={"cc_event": event, "matcher": entry.get("matcher", "*"), "command": cmd, "type": kind,
+                             "hook_type": kind, "args": h["args"] if isinstance(h.get("args"), list) else None,
+                             "timeout": h.get("timeout"), "shell": h.get("shell"), "origin": origin, "handler": dict(h)},
+                    grants=[Grant(kind="shell_exec", detail=cmd[:60])] if cmd else []))
+    return out
+
+
+def _hooks(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str, JsonValue],
+           errors: list[str]) -> list[PluginComponent]:
+    """Hooks from ``hooks/hooks.json``, manifest ``hooks`` files or inline maps, then the entry's inline map."""
+    out: list[PluginComponent] = []
+    default = plugin_dir / "hooks" / "hooks.json"
+    if default.is_file():
+        data, ok = _load_json(default)
+        if not ok:
+            errors.append("hooks file is not valid JSON: hooks/hooks.json")
+        elif isinstance(data, dict) and isinstance(event_map := data.get("hooks"), dict):
+            out += _hook_components(event_map, "hooks/hooks.json", "hooks/hooks.json")
+    for item in _as_list(view.get("hooks")):
+        if isinstance(item, str):
+            p = resolve_path(plugin_dir, item, key="hooks", errors=errors)
+            if p is None or p.resolve() == default.resolve():
+                continue
+            data, ok = _load_json(p)
+            if not ok:
+                errors.append(f"hooks file is not valid JSON: {item}")
+            elif isinstance(data, dict) and isinstance(event_map := data.get("hooks"), dict):
+                rel = _rel(plugin_dir, p)
+                out += _hook_components(event_map, rel, rel)
+            else:
+                errors.append(f'hooks file has no "hooks" object: {item}')
+        elif isinstance(item, dict):
+            out += _hook_components(item, "plugin.json", "plugin.json")
+    entry_hooks = extra.get("hooks")
+    if isinstance(entry_hooks, dict):
+        out = [c for c in out if c.payload["cc_event"] not in entry_hooks]  # Decision 6: replace per event
+        out += _hook_components(entry_hooks, "marketplace.json", "marketplace.json")
+    elif entry_hooks is not None:
+        errors.append("hooks not yet supported in a marketplace entry")
+    return out
+
+
+def _server_map(data: JsonValue, *, inline: bool) -> dict[str, dict] | None:
+    """The ``name -> server`` map of a ``mcpServers`` wrapper, an inline map, or a flat ``.mcp.json`` (M3)."""
+    if not isinstance(data, dict):
+        return None
+    wrapper = data.get("mcpServers")
+    if isinstance(wrapper, dict):
+        return {k: v for k, v in wrapper.items() if isinstance(v, dict)}
+    if inline:
+        return {k: v for k, v in data.items() if isinstance(v, dict)}
+    if data and all(isinstance(v, dict) and ("command" in v or "url" in v) for v in data.values()):
+        return {k: v for k, v in data.items() if isinstance(v, dict)}
+    return None
+
+
+def _is_bundle(value: str) -> bool:
+    path = value.split("?", 1)[0].split("#", 1)[0].lower()
+    return path.endswith((".mcpb", ".dxt")) or value.startswith("https://")
+
+
+def _mcp_servers(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str, JsonValue],
+                 errors: list[str]) -> list[PluginComponent]:
+    """MCP servers from ``.mcp.json`` then manifest/entry ``mcpServers`` (later name wins); bundles are only surfaced."""
+    servers: dict[str, tuple[dict, str]] = {}
+    bundles: list[PluginComponent] = []
+    default = plugin_dir / ".mcp.json"
+    if default.is_file():
+        data, ok = _load_json(default)
+        if not ok:
+            errors.append("mcpServers file is not valid JSON: .mcp.json")
+        else:
+            servers.update({n: (c, ".mcp.json") for n, c in (_server_map(data, inline=False) or {}).items()})
+    items = [(i, "plugin.json") for i in _as_list(view.get("mcpServers"))]
+    items += [(i, "marketplace.json") for i in _as_list(extra.get("mcpServers"))]
+    for item, origin in items:
+        if isinstance(item, str) and _is_bundle(item):
+            stem = PurePosixPath(urlparse(item).path).stem
+            bundles.append(PluginComponent(kind="mcp_server", name=stem or "bundle", path=item,
+                                           payload={"source": item, "origin": origin}))
+            errors.append(f"MCP bundles are not supported yet: {item}")
+        elif isinstance(item, str):
+            p = resolve_path(plugin_dir, item, key="mcpServers", errors=errors)
+            if p is None:
+                continue
+            data, ok = _load_json(p)
+            if not ok:
+                errors.append(f"mcpServers file is not valid JSON: {item}")
+                continue
+            found = _server_map(data, inline=False)
+            if found is None:
+                errors.append(f"mcpServers file has no servers: {item}")
+                continue
+            servers.update({n: (c, _rel(plugin_dir, p)) for n, c in found.items()})
+        elif isinstance(item, dict):
+            servers.update({n: (c, origin) for n, c in (_server_map(item, inline=True) or {}).items()})
+    out: list[PluginComponent] = []
+    for name, (cfg, origin) in servers.items():
+        helper = cfg.get("headersHelper")
+        if str(cfg.get("type", "")).lower() == "ws" and (cfg.get("headers") or helper):
+            errors.append(f"ws server {name}: headers are not supported")
+            continue
+        if isinstance(helper, str) and "${user_config." in helper:
+            errors.append(f"mcpServers {name}: headersHelper cannot use ${{user_config.*}}")
+            continue
+        grants: list[Grant] = []
+        if cfg.get("command"):
+            args = cfg.get("args", [])
+            spawn = " ".join([str(cfg["command"]), *(str(a) for a in (args if isinstance(args, list) else []))])
+            grants.append(Grant(kind="process_spawn", detail=spawn))
+        if isinstance(helper, str):
+            grants.append(Grant(kind="shell_exec", detail=f"headersHelper: {helper[:60]}"))
+        out.append(PluginComponent(kind="mcp_server", name=name, path=origin,
+                                   payload={"config": cfg, "origin": origin}, grants=grants))
+    return out + bundles
+
+
 def resolve_components(plugin_dir: Path, manifest: RawManifest | None, *, plugin_name: str,
                        entry: dict | None = None) -> tuple[list[PluginComponent], list[str]]:
     """Every component of the plugin plus the notes for rejected pieces."""
@@ -332,4 +472,6 @@ def resolve_components(plugin_dir: Path, manifest: RawManifest | None, *, plugin
     comps = _skills(plugin_dir, view, extra, plugin_name, errors)
     comps += _agents(plugin_dir, view, extra, errors)
     comps += _commands(plugin_dir, view, extra, errors)
+    comps += _hooks(plugin_dir, view, extra, errors)
+    comps += _mcp_servers(plugin_dir, view, extra, errors)
     return comps, errors
