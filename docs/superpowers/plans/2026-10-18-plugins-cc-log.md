@@ -13,6 +13,6 @@ One section per PR, in order.
 - Gates: full suite 3995 passed, 0 failed, 3 skipped (baseline 3774 passed, 0 failed, 3 skipped; no new failures); `mypy .` Success (608 files); `ziro schema --check` clean; no em-dashes added; no new declared `Any`.
 - Review findings: see `.nightly/pr1-*-review.md`; all fixed in the commits above except the follow-ups listed in the PR body (trust hash not covering the CC marketplace entry, deferred to PR 5; headersHelper process-group kill; minors).
 - Scan before/after: `scripts/plugins_cc_scan.py --json` identical (total 26, author_object 22, manifest.skills 1, manifest.hooks 1, mcp_no_wrapper 2, md_plugin_root 4). Import before: components {agent 14, command 16, hook 23, mcp_server 1, skill 42}, with_components 20, author_dict_repr 22. After: {agent 14, command 16, hook 26, lsp_server 3, mcp_server 4, skill 69}, with_components 26, author_dict_repr 0, plugins_with_notes 2. No plugin lost a kind. Splitter differences on the install: 0.
-- PR URL: pending
+- PR URL: https://github.com/hRupanjan/ziro/pull/152
 - Stop reason: none.
 - Manual follow-ups: optional live check of a trusted http server with a real `headersHelper`; env-var expansion in plugin MCP config is not done (decision 15); `user_config_schema` and `dependencies` land in PR 4.

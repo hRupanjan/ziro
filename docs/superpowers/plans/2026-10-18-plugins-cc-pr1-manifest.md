@@ -1852,4 +1852,4 @@ Per shape: <one line per shape from Task 18 Step 4a: verified on the install, or
 ```
 
   Fill the placeholders with the recorded values (no placeholder text left).
-- [ ] **Step 8: Push and open the PR.** `git push -u origin feat/plugins-cc-1-manifest`, then `gh pr create --repo hRupanjan/ziro --base feat/plugins-cc-parity --head feat/plugins-cc-1-manifest --title "feat(plugins-cc): manifest parser, path variables, headersHelper (PR 1 of 8)" --body-file .nightly/pr1-body.md`. Never merge, never push to `feat/plugins-cc-parity`, never force-push.
+- [x] **Step 8: Push and open the PR.** `git push -u origin feat/plugins-cc-1-manifest`, then `gh pr create --repo hRupanjan/ziro --base feat/plugins-cc-parity --head feat/plugins-cc-1-manifest --title "feat(plugins-cc): manifest parser, path variables, headersHelper (PR 1 of 8)" --body-file .nightly/pr1-body.md`. Never merge, never push to `feat/plugins-cc-parity`, never force-push.
