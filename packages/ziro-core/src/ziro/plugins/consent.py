@@ -38,7 +38,13 @@ _KIND_LABEL: dict[str, str] = {
     "command": "Commands",
     "hook": "Hooks",
     "mcp_server": "MCP",
+    "lsp_server": "LSP",
+    "output_style": "Output styles",
+    "monitor": "Monitors",
+    "theme": "Themes",
+    "workflow": "Workflows",
 }
+_KIND_ORDER = tuple(_KIND_LABEL)
 
 
 @dataclass(frozen=True)
@@ -57,6 +63,7 @@ class ConsentManifest:
     locator: str | None
     component_counts: dict[str, int]
     dangerous_grants: list[GrantSummary] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
 
     @property
     def has_dangerous(self) -> bool:
@@ -98,6 +105,7 @@ def build_consent_manifest(plugin: Plugin) -> ConsentManifest:
         locator=locator,
         component_counts=dict(counts),
         dangerous_grants=dangerous,
+        notes=list(plugin.import_errors),
     )
 
 
@@ -112,11 +120,14 @@ def render_consent_manifest(manifest: ConsentManifest) -> str:
 
     parts = [
         f"{_KIND_LABEL.get(kind, kind)} {manifest.component_counts[kind]}"
-        for kind in ("skill", "agent", "command", "hook", "mcp_server")
+        for kind in _KIND_ORDER
         if manifest.component_counts.get(kind)
     ]
     if parts:
         lines.append("  " + " . ".join(parts))
+    if manifest.notes:
+        lines.append("  Notes:")
+        lines.extend(f"     - {n}" for n in manifest.notes)
 
     if manifest.dangerous_grants:
         lines.append("  ! Grants needing trust:")

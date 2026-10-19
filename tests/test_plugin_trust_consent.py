@@ -165,3 +165,21 @@ def test_render_consent_manifest_ascii_only():
     assert "acme/git-tools" in text
     assert "shell_exec" in text and "process_spawn" in text
     assert "Skills 2" in text
+
+
+def test_consent_renders_notes_and_new_kinds():
+    from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
+    from ziro.plugins.models import Plugin, PluginComponent
+
+    p = Plugin(id="m/x", name="x", import_errors=["agents path not found: ./a.md"],
+               components=[PluginComponent(kind="lsp_server", name="py", path="plugin.json")])
+    text = render_consent_manifest(build_consent_manifest(p))
+    assert "LSP 1" in text
+    assert "  Notes:\n     - agents path not found: ./a.md" in text
+
+
+def test_consent_without_notes_is_unchanged():
+    from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
+    from ziro.plugins.models import Plugin
+
+    assert "Notes:" not in render_consent_manifest(build_consent_manifest(Plugin(id="m/x", name="x")))

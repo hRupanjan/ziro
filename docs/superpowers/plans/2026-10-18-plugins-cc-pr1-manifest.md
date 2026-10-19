@@ -78,10 +78,10 @@
 
 **Files:** none tracked. Writes `.nightly/pr1-before.json`, `.nightly/pr1-scan-before.json`, `.nightly/baseline-failures.txt` (untracked; `.nightly/` is added to `.git/info/exclude`).
 
-- [ ] **Step 1:** `git switch feat/plugins-cc-parity && git status --short` prints nothing (stop otherwise). `git switch -c feat/plugins-cc-1-manifest`.
-- [ ] **Step 2:** `mkdir -p .nightly && grep -qx ".nightly/" .git/info/exclude 2>/dev/null || echo ".nightly/" >> "$(git rev-parse --git-common-dir)/info/exclude"`. Record the start commit: `git rev-parse HEAD > .nightly/pr1-start.txt`.
-- [ ] **Step 3:** Scan baseline against the server's real install (read-only, outside pytest): `python scripts/plugins_cc_scan.py --json > .nightly/pr1-scan-before.json` (default root `~/.claude/plugins`, or `$CLAUDE_CONFIG_DIR/plugins` when that is set, D85). If that root's `installed_plugins.json` does not exist, write `no CC install on this server` to `.nightly/pr1-scan-before.json`, skip Step 4, and the PR body says the acceptance relied on the unit tests only. The scan counts features plugins USE (reading plugin files), so its numbers are identical after this PR; it is the usage baseline, Step 4's import counts are the effect.
-- [ ] **Step 4:** Import baseline. Write the read-only measurement script `.nightly/pr1_import_counts.py` (untracked, reused in Task 18; the same call works before and after this PR because explicit `claude_code_dir` keeps `skills_dirs` empty, Decision 2):
+- [x] **Step 1:** `git switch feat/plugins-cc-parity && git status --short` prints nothing (stop otherwise). `git switch -c feat/plugins-cc-1-manifest`.
+- [x] **Step 2:** `mkdir -p .nightly && grep -qx ".nightly/" .git/info/exclude 2>/dev/null || echo ".nightly/" >> "$(git rev-parse --git-common-dir)/info/exclude"`. Record the start commit: `git rev-parse HEAD > .nightly/pr1-start.txt`.
+- [x] **Step 3:** Scan baseline against the server's real install (read-only, outside pytest): `python scripts/plugins_cc_scan.py --json > .nightly/pr1-scan-before.json` (default root `~/.claude/plugins`, or `$CLAUDE_CONFIG_DIR/plugins` when that is set, D85). If that root's `installed_plugins.json` does not exist, write `no CC install on this server` to `.nightly/pr1-scan-before.json`, skip Step 4, and the PR body says the acceptance relied on the unit tests only. The scan counts features plugins USE (reading plugin files), so its numbers are identical after this PR; it is the usage baseline, Step 4's import counts are the effect.
+- [x] **Step 4:** Import baseline. Write the read-only measurement script `.nightly/pr1_import_counts.py` (untracked, reused in Task 18; the same call works before and after this PR because explicit `claude_code_dir` keeps `skills_dirs` empty, Decision 2):
 
 ```python
 # .nightly/pr1_import_counts.py: read-only; ZIRO_HOME points at a throwaway dir
@@ -106,7 +106,7 @@ json.dump({
 ```
 
   Run `ZIRO_HOME="$(mktemp -d)" uv run python .nightly/pr1_import_counts.py > .nightly/pr1-before.json`. Record `plugins`, `with_components`, `components` and `author_dict_repr` for the PR body.
-- [ ] **Step 5:** Test baseline: `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr1-baseline.log; grep -E "^(FAILED|ERROR) " .nightly/pr1-baseline.log | sed 's/ - .*//' | sort > .nightly/baseline-failures.txt`. `uv run mypy .` must print `Success`. Nothing to commit.
+- [x] **Step 5:** Test baseline: `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr1-baseline.log; grep -E "^(FAILED|ERROR) " .nightly/pr1-baseline.log | sed 's/ - .*//' | sort > .nightly/baseline-failures.txt`. `uv run mypy .` must print `Success`. Nothing to commit.
 
 ### Task 2: `Plugin` / `PluginComponent` model and consent labels
 
@@ -121,7 +121,7 @@ json.dump({
   - `Plugin` new fields (all defaulted, existing fields unchanged): `display_name: str = ""`, `author_email: str = ""`, `author_url: str = ""`, `license: str = ""`, `keywords: list[str] = Field(default_factory=list)`, `repository: str = ""`, `default_enabled: bool = True`, `settings: dict[str, str] = Field(default_factory=dict)`, `has_bin: bool = False`, `import_errors: list[str] = Field(default_factory=list)`, `origin: PluginOrigin = "marketplace"`.
   - `ConsentManifest.notes: list[str] = field(default_factory=list)`; `build_consent_manifest` fills it from `plugin.import_errors`; `render_consent_manifest` appends, after the counts line, `"  Notes:"` and one `"     - <note>"` line per note when `notes` is non-empty (no output change otherwise). `_KIND_LABEL` adds `lsp_server: "LSP"`, `output_style: "Output styles"`, `monitor: "Monitors"`, `theme: "Themes"`, `workflow: "Workflows"`; the render order tuple becomes `("skill", "agent", "command", "hook", "mcp_server", "lsp_server", "output_style", "monitor", "theme", "workflow")`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugins_models.py (append)
@@ -173,10 +173,10 @@ def test_consent_without_notes_is_unchanged():
     assert "Notes:" not in render_consent_manifest(build_consent_manifest(Plugin(id="m/x", name="x")))
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugins_models.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'Plugin' object has no attribute 'display_name'` and a `ValidationError` for `kind="lsp_server"`.
-- [ ] **Step 3: Implement** the interfaces above. Keep `id` as the namespacing key; do not touch `Grant`, `PluginSource`, `Marketplace`.
-- [ ] **Step 4: Run** the same command plus `tests/test_plugins_registry.py tests/test_plugin_panel.py`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): extend Plugin model with metadata, origin and new component kinds` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugins_models.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'Plugin' object has no attribute 'display_name'` and a `ValidationError` for `kind="lsp_server"`.
+- [x] **Step 3: Implement** the interfaces above. Keep `id` as the namespacing key; do not touch `Grant`, `PluginSource`, `Marketplace`.
+- [x] **Step 4: Run** the same command plus `tests/test_plugins_registry.py tests/test_plugin_panel.py`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): extend Plugin model with metadata, origin and new component kinds` (trailer).
 
 ### Task 3: `plugins/vars.py` and the plugin data dir
 

@@ -7,7 +7,19 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 GrantKind = Literal["shell_exec", "process_spawn", "permission_widen", "network"]
-ComponentKind = Literal["skill", "agent", "command", "hook", "mcp_server"]
+ComponentKind = Literal[
+    "skill",
+    "agent",
+    "command",
+    "hook",
+    "mcp_server",
+    "lsp_server",
+    "output_style",
+    "monitor",
+    "theme",
+    "workflow",
+]
+PluginOrigin = Literal["marketplace", "inline", "skills-dir", "claude-code"]
 SourceKind = Literal["git", "local", "marketplace"]
 Scope = Literal["user", "project"]
 
@@ -45,6 +57,17 @@ class Plugin(BaseModel):
     trust_hash: str = ""
     scope: Scope = "user"
     enabled: bool = True
+    display_name: str = ""
+    author_email: str = ""
+    author_url: str = ""
+    license: str = ""
+    keywords: list[str] = Field(default_factory=list)
+    repository: str = ""
+    default_enabled: bool = True
+    settings: dict[str, str] = Field(default_factory=dict)
+    has_bin: bool = False
+    import_errors: list[str] = Field(default_factory=list)  # visible import notes
+    origin: PluginOrigin = "marketplace"
 
 
 class Marketplace(BaseModel):
