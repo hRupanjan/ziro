@@ -2,7 +2,7 @@ import asyncio
 from pathlib import Path
 
 import ziro.plugins.discovery as disc
-from ziro.plugins.models import Plugin, PluginComponent, PluginSource
+from ziro.plugins.models import Grant, Plugin, PluginComponent, PluginSource
 from ziro.plugins.registry import PluginRegistry
 
 
@@ -31,7 +31,7 @@ def test_remote_headers_carried_and_ws_mapping(tmp_path):
     assert disc._cc_mcp_to_server({"type": "ws", "url": "ws://w", "headers": {"A": "b"}}, name="w", plugin_root=root, plugin_id="m/p") is None
 
 
-def test_ws_connection_dict_builds(tmp_path):
+def test_ws_connection_dict_builds():
     from ziro.tools.mcp_client import _build_connection
 
     conn = asyncio.run(_build_connection({"transport": "websocket", "url": "ws://127.0.0.1:1/mcp"}))
@@ -57,3 +57,14 @@ def test_helper_only_when_trusted(tmp_path, monkeypatch):
     assert "headers_helper" not in disc.enabled_plugin_mcp_servers(headless=True, active_ids={"mk/api"})["api:api"]
     monkeypatch.setenv("ZIRO_STRICT_SECURITY", "1")
     assert "headers_helper" not in disc.enabled_plugin_mcp_servers(active_ids={"mk/api"})["api:api"]
+
+
+def test_untrusted_stdio_server_creates_no_data_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "zh"))
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    p = _plug(tmp_path, {"srv": {"command": "bun", "args": ["run"]}}, pid="mk/srv")
+    p.components[0].grants = [Grant(kind="process_spawn", detail="bun")]
+    reg = PluginRegistry(); reg.add(p)
+    monkeypatch.setattr(disc, "_REGISTRY", reg)
+    assert disc.enabled_plugin_mcp_servers(active_ids={"mk/srv"}) == {}
+    assert not (tmp_path / "zh" / "plugins" / "data").exists()

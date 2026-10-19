@@ -204,3 +204,16 @@ def test_render_consent_manifest_cannot_forge_lines():
     out = render_consent_manifest(m)
     assert not any(c in out for c in "\x1b\r‮")
     assert [ln for ln in out.split("\n") if ln.startswith("Plugin:")] == [out.split("\n")[0]]
+
+
+def test_consent_counts_line_order_and_label_coverage():
+    import typing
+
+    from ziro.plugins.consent import _KIND_LABEL, build_consent_manifest, render_consent_manifest
+    from ziro.plugins.models import ComponentKind, Plugin, PluginComponent
+
+    assert set(typing.get_args(ComponentKind)) == set(_KIND_LABEL)
+    kinds = ["workflow", "theme", "monitor", "output_style", "lsp_server", "mcp_server", "hook", "command", "agent", "skill"]
+    p = Plugin(id="m/x", name="x", components=[PluginComponent(kind=k, name=k, path="p") for k in kinds])
+    assert "  Skills 1 . Agents 1 . Commands 1 . Hooks 1 . MCP 1 . LSP 1 . Output styles 1 . Monitors 1 . Themes 1 . Workflows 1" \
+        in render_consent_manifest(build_consent_manifest(p))

@@ -572,10 +572,34 @@ def test_marketplace_key_cannot_escape_cc_dir(tmp_path):
     from ziro.plugins import discovery
 
     cc = tmp_path / "cc"
-    _cc_tree(cc, "p@../evil", "plugins/p", {"skills/a/SKILL.md": "a"})
+    _cc_tree(cc, "p@../../evil", "plugins/p", {"skills/a/SKILL.md": "a", "s2/SKILL.md": "b"})
+    # <cc>/marketplaces/../../evil is <tmp>/evil: the file the escaping key would read
     outside = tmp_path / "evil" / ".claude-plugin"
     outside.mkdir(parents=True)
     (outside / "marketplace.json").write_text(
-        json.dumps({"plugins": [{"name": "p", "skills": []}]}), encoding="utf-8")
+        json.dumps({"plugins": [{"name": "p", "skills": ["./s2"]}]}), encoding="utf-8")
     (p,) = discovery.discover_plugins(native_roots=[], claude_code_dir=cc, enabled_state={})
-    assert len(p.components) == 1
+    assert [c.payload["skill_id"] for c in p.components] == ["a"]
+
+
+def test_installed_plugins_json_non_utf8_is_no_plugins(tmp_path):
+    from ziro.plugins import discovery
+
+    cc = tmp_path / "cc"
+    cc.mkdir()
+    (cc / "installed_plugins.json").write_bytes(b"\xff\xfe{")
+    assert discovery.discover_plugins(native_roots=[], claude_code_dir=cc, enabled_state={}) == []
+
+
+def test_default_skills_dirs_order_and_dedupe(tmp_path, monkeypatch):
+    from ziro.plugins import discovery
+
+    ws, home, zhome = tmp_path / "ws", tmp_path / "home", tmp_path / "zhome"
+    monkeypatch.setattr("ziro.core.paths.resolve_workspace_root", lambda: ws)
+    monkeypatch.setattr("ziro.core.paths.resolve_user_root", lambda: zhome)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    assert [d for d, _ in discovery._default_skills_dirs()] == [
+        ws / ".claude" / "skills", ws / ".ziro" / "skills", home / ".claude" / "skills", zhome / "skills"]
+    monkeypatch.setattr("ziro.core.paths.resolve_user_root", lambda: home / ".claude")  # same dir as ~/.claude/skills
+    assert [d for d, _ in discovery._default_skills_dirs()] == [
+        ws / ".claude" / "skills", ws / ".ziro" / "skills", home / ".claude" / "skills"]

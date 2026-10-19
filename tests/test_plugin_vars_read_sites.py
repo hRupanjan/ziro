@@ -60,3 +60,30 @@ def test_plugin_command_template_expanded(tmp_path, monkeypatch):
     _install(monkeypatch, plug)
     (spec,) = discovery.enabled_plugin_command_specs()
     assert spec[0] == "demo:go" and spec[1] == f"bash {plug.as_posix()}/go.sh $ARGUMENTS"
+
+
+def test_skill_frontmatter_stays_literal_body_expands(tmp_path, monkeypatch):
+    plug = _w(tmp_path / "p", {"skills/s/SKILL.md": "---\nname: s\ndescription: at ${CLAUDE_PLUGIN_ROOT}\n---\nbody ${CLAUDE_PLUGIN_ROOT}"})
+    _install(monkeypatch, plug)
+    monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [])
+    text = SkillLibrary([ZiroDefaults()]).read("s", "SKILL.md")
+    assert "description: at ${CLAUDE_PLUGIN_ROOT}\n---" in text and text.endswith(f"body {plug.as_posix()}")
+
+
+def test_single_skill_dir_and_root_skill_md_expand(tmp_path, monkeypatch):
+    single = _w(tmp_path / "p1", {".claude-plugin/plugin.json": {"name": "p1", "skills": ["./skills/eng/ask"]},
+                                  "skills/eng/ask/SKILL.md": "---\nname: ask\n---\n${CLAUDE_PLUGIN_ROOT}"})
+    root = _w(tmp_path / "p2", {"SKILL.md": "---\nname: rooty\n---\n${CLAUDE_PLUGIN_ROOT}"})
+    monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [])
+    for plug, sid in ((single, "ask"), (root, "rooty")):
+        _install(monkeypatch, plug)
+        assert SkillLibrary([ZiroDefaults()]).read(sid, "SKILL.md").endswith(plug.as_posix())
+
+
+def test_native_agent_body_stays_literal(tmp_path, monkeypatch):
+    layer = tmp_path / "layer"
+    (layer / ".subagents").mkdir(parents=True)
+    monkeypatch.setattr("ziro.core.agent_profiles.resolve_config_layers", lambda: [layer])
+    (layer / ".subagents" / "mine.agent.md").write_text("---\nname: mine\ndescription: d\n---\nUse ${CLAUDE_PLUGIN_ROOT}/x", encoding="utf-8")
+    _install(monkeypatch, _w(tmp_path / "p", {"agents/rev.md": "---\nname: rev\ndescription: d\n---\nx"}))
+    assert SubagentLibrary([ZiroDefaults()]).profile("mine").load_agent_config().system_prompt == "Use ${CLAUDE_PLUGIN_ROOT}/x"

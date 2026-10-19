@@ -280,8 +280,24 @@ def test_settings_json_symlink_out_of_root_is_ignored(tmp_path):
     assert any("settings.json path escapes plugin directory" in n for n in p.import_errors)
 
 
-def test_unreadable_settings_json_never_raises(tmp_path):
+def test_invalid_settings_json_falls_back_and_notes(tmp_path):
     from ziro.plugins.adapters.import_claude_code import import_claude_code
 
     p = import_claude_code(_mk(tmp_path, {".claude-plugin/plugin.json": {"name": "p"}, "settings.json": "{nope"}))
     assert p.settings == {}
+    assert "settings.json is not valid JSON" in p.import_errors
+
+
+def test_non_object_settings_json_is_noted(tmp_path):
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+
+    p = import_claude_code(_mk(tmp_path, {".claude-plugin/plugin.json": {"name": "p"}, "settings.json": "[1]"}))
+    assert p.settings == {} and "settings.json must be a JSON object" in p.import_errors
+
+
+def test_manifest_settings_used_when_settings_json_absent(tmp_path):
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+
+    p = import_claude_code(_mk(tmp_path, {".claude-plugin/plugin.json": {
+        "name": "p", "settings": {"agent": "m:main", "subagentStatusLine": "x", "junk": 1}}}))
+    assert p.settings == {"agent": "m:main", "subagentStatusLine": "x"}

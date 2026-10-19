@@ -612,3 +612,20 @@ def test_skill_dir_symlink_out_with_skill_md_linked_back_in_is_skipped(tmp_path)
     _link(plug / "skills" / "ask", out)
     skills, errs = _skills_of(plug)
     assert skills == {} and errs == ["skills path escapes plugin directory: skills/ask"]
+
+
+def test_declared_files_dedupe_by_resolved_path(tmp_path):
+    _w(tmp_path, {"styles/x.md": "X", "styles/y.md": "Y"})
+    styles, _ = _comps(tmp_path, {"name": "p", "outputStyles": ["./styles", "./styles/x.md", "./styles/../styles", "./styles/y.md"]},
+                       kind="output_style")
+    assert sorted(s.name for s in styles) == ["x", "y"]
+
+
+def test_entry_path_that_escapes_the_plugin_dir_is_rejected(tmp_path):
+    plug = tmp_path / "plug"; plug.mkdir()
+    out = tmp_path / "outside"
+    _w(out, {"SKILL.md": "x"})
+    _link(plug / "linked", out)
+    comps, errs = _resolve(plug, {"name": "p", "skills": ["../evil", "./linked"]}, manifest={"name": "p"}, name="p")
+    assert [c for c in comps if c.kind == "skill"] == []
+    assert errs == ['skills path must start with "./": ../evil', "skills path escapes plugin directory: ./linked"]
