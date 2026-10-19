@@ -236,7 +236,7 @@ def test_cap_knob_default_and_validation():
   - `cc_hook_matches(spec: HookSpec, ctx: HookContext) -> bool`: tool events (`pre_tool`, `post_tool`, `permission_request`, `permission_denied`) by CC name (Decisions 22, 23, failure split), `session_start` on `event_data["source"]` (default `startup`), compaction on `event_data["trigger"]` (default `auto`), subagent events on `ctx.tool_name`, `notification` on `event_data["notification_type"]`; D78 targets: `setup` on `event_data["trigger"]`, `prompt_expansion` on `event_data["command_name"]`, `stop_failure` on `event_data["error"]`, `instructions_loaded` on `event_data["load_reason"]`, `pre_model_switch` and `post_model_switch` on `event_data["to_model"]` with a trailing `[...]` removed (`re.sub(r"\[[^\]]*\]$", "", v)`); `post_tool_batch`, `message_display`, `task_created`, `task_completed` and every other event ignore the matcher (`True`).
 - `ziro.hooks.models.HookSpec` gains `cc: SkipJsonSchema[CcHandler | None] = None` (import `CcHandler` under `TYPE_CHECKING` is not enough for pydantic: define `CcHandler` in `ziro/hooks/models.py` and re-export it from `ziro.hooks.cc`, which avoids an import cycle).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_cc_match.py
@@ -346,10 +346,10 @@ def test_session_start_source_matcher():
 
 `zz:nothing_like_cc` relies on PR 2's `ziro_to_cc` returning `None` for an unknown Ziro name (D6: unknown names map to nothing).
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_cc_match.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.hooks.cc'`.
-- [ ] **Step 3: Implement** the interfaces above. `cc.py` module-level imports: `fnmatch`, `json`, `os`, `re`, `shutil`, `subprocess`, `threading`, `dataclasses`, `pathlib`, `typing`, `ziro.hooks.models`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_cc_match.py tests/test_hooks.py -q -p no:cacheprovider` and `uv run ziro schema --check`. Expected: PASS, exit 0 (the `cc` field is not in the schema). `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): Claude Code event map, matcher, if rule and handler model` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_cc_match.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.hooks.cc'`.
+- [x] **Step 3: Implement** the interfaces above. `cc.py` module-level imports: `fnmatch`, `json`, `os`, `re`, `shutil`, `subprocess`, `threading`, `dataclasses`, `pathlib`, `typing`, `ziro.hooks.models`.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_cc_match.py tests/test_hooks.py -q -p no:cacheprovider` and `uv run ziro schema --check`. Expected: PASS, exit 0 (the `cc` field is not in the schema). `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): Claude Code event map, matcher, if rule and handler model` (trailer).
 
 ### Task 3: `cc_decision` (D44, D45) and `cap_hook_text` (D46)
 

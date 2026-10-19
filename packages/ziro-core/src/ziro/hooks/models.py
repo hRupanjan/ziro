@@ -11,7 +11,8 @@ from collections.abc import Mapping
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic.json_schema import SkipJsonSchema
 
 if TYPE_CHECKING:
     from ziro.modes.models import ModesConfig
@@ -80,6 +81,32 @@ HONORED_VERBS: dict[HookEvent, frozenset[HonoredVerb]] = {
 NOTIFY_ONLY: frozenset[HookEvent] = frozenset(e for e, v in HONORED_VERBS.items() if v == {"allow"})
 
 
+class CcHandler(BaseModel):
+    """One Claude Code hook handler (D48, D49), parsed by ``ziro.hooks.cc.cc_handler``."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    cc_event: str
+    hook_type: Literal["command", "http", "mcp_tool", "prompt"] = "command"
+    command: str = ""
+    args: list[str] | None = None
+    shell: Literal["bash", "powershell"] | None = None
+    timeout: float | None = None
+    run_async: bool = False
+    on_failure: Literal["continue", "block"] = "continue"
+    status_message: str = ""
+    once: bool = False
+    if_rule: str = ""
+    url: str = ""
+    headers: dict[str, str] = Field(default_factory=dict)
+    allowed_env_vars: list[str] = Field(default_factory=list)
+    server: str = ""
+    tool: str = ""
+    input: dict[str, object] = Field(default_factory=dict)
+    prompt: str = ""
+    plugin_root: str = ""
+
+
 class HookSpec(BaseModel):
     """One declarative hook entry from ``hooks.yaml``."""
 
@@ -104,6 +131,8 @@ class HookSpec(BaseModel):
     # it when its owning plugin is inactive for the current thread. None → native
     # hook (never gated).
     plugin_id: str | None = None
+    # Plugin-internal Claude Code handler; never written in hooks.yaml, so not in the schema.
+    cc: SkipJsonSchema[CcHandler | None] = None
 
 
 class HooksConfig(BaseModel):
