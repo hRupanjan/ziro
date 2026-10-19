@@ -573,8 +573,8 @@ async def run_subagent(
     owner = getattr(child_profile, "plugin_owner", None)
     shell_ok = agent_shell_allowed(owner, cfg.get("plugin_gate")) if owner else False
     skill_lib = _child_skill_library(cfg, spawn_ctx, child_profile)
-    # a descendant keeps at least its parent's narrowing
-    child_memory = getattr(child_profile, "agent_memory", None) or cfg.get("agent_memory")
+    # a descendant keeps at least its parent's narrowing; a plugin agent never sees the user's or project's notes
+    child_memory = getattr(child_profile, "agent_memory", None) or cfg.get("agent_memory") or ("project" if owner else None)
     first_message = _preloaded_task(task, child_profile, skill_lib)
     last_error: Exception | None = None
     for i, model in enumerate(candidates):

@@ -98,12 +98,12 @@ async def test_run_subagent_threads_agent_memory(tmp_path, monkeypatch):
     ctx = _ctx()
     ctx.registry.register(save_memory, "memory")
     ctx = dataclasses.replace(ctx, parent_core=[*ctx.parent_core, "memory:save_memory"])
-    for agent, expected in (("fd:keeper", "user"), ("fd:local", "project"), ("fd:plain", None)):
+    for agent, expected in (("fd:keeper", "user"), ("fd:local", "project"), ("fd:plain", "project")):
         await run_subagent(agent, "go", state={}, config=CFG, spawn_ctx=ctx, policy=SpawnPolicy())
         allowed, graph = seen[-1]
         conf = graph.calls[0][1]["configurable"]
         assert conf.get("agent_memory") == expected and conf["memory_write_kinds"] == ["agent"]
-        assert ("memory:save_memory" in allowed) is (expected is not None)
+        assert ("memory:save_memory" in allowed) is (agent != "fd:plain")  # narrowing is not a tool grant
 
 
 @pytest.mark.parametrize("value", [0, 1, 4096, 7999])
@@ -173,9 +173,12 @@ async def test_grandchild_keeps_the_parents_memory_narrowing(tmp_path, monkeypat
     assert own["agent_memory"] == "project"  # the child's own value wins
 
 
-async def test_top_level_spawn_without_narrowing_adds_none(tmp_path, monkeypatch):
-    conf = await _spawn_depth2(tmp_path, monkeypatch, "fd:plain", CFG)
-    assert "agent_memory" not in conf
+async def test_plugin_agent_without_memory_sees_only_its_agent_scope(tmp_path, monkeypatch):
+    cfg = {"configurable": {**CFG["configurable"], "workspace": str(tmp_path)}}
+    conf = await _spawn_depth2(tmp_path, monkeypatch, "fd:plain", cfg)
+    assert conf["agent_memory"] == "project"
+    kinds = [s.kind for s in resolve_scopes({"configurable": conf}, _Profile(), MemoryConfig())]
+    assert kinds == ["agent"]  # the memory tools never see user: or project: ids
 
 
 async def test_untrusted_plugin_agent_without_memory_gets_no_user_index():
