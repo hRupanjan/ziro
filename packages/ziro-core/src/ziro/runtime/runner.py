@@ -793,6 +793,7 @@ class TurnRunner:
                         # would still fire (and a thread-enabled one's might not).
                         "thread_id": getattr(self, "thread_id", None),
                     },
+                    channel=getattr(self, "events", None),  # so agent.events observers see SessionEnd
                 ),
             )
         except Exception:  # noqa: BLE001 — teardown hook must never break cleanup

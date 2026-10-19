@@ -633,7 +633,8 @@ async def run_subagent(
             try:
                 from ziro.hooks.models import HookContext, HookEvent
 
-                spawn_ctx.runner.run(
+                # arun: a plugin hook may take seconds, so it runs off the loop and a user abort kills it
+                await spawn_ctx.runner.arun(
                     HookEvent.subagent_stop,
                     HookContext(
                         event=HookEvent.subagent_stop,
@@ -642,6 +643,7 @@ async def run_subagent(
                                 for k in ("user_id", "agent_id", "thread_id")},
                         tool_name=agent_id,
                         tool_result={"run_id": run_id, "status": "completed"},
+                        channel=config.get("configurable", {}).get("event_channel"),
                     ),
                 )
             except Exception:  # noqa: BLE001 — a hook must never break a subagent run
