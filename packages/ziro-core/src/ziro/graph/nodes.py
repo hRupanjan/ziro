@@ -1,11 +1,12 @@
 """Agent node, DynamicToolNode, and memory tools."""
 
 import asyncio
+import copy
 import json
 import random
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
@@ -21,6 +22,7 @@ from ziro.tools.registry import ToolRegistry
 from loguru import logger
 
 if TYPE_CHECKING:
+    from ziro.permissions.models import PermissionDecision
     from ziro.sources import ProfileLike
 
 _SOFT_BUDGET_NUDGE = (
@@ -585,6 +587,80 @@ def _tool_content_text(content: object) -> str:
     return str(content)
 
 
+class _Gate(NamedTuple):
+    """One F06 verdict (mode overlay and git overlay included) for one set of tool args."""
+
+    decision: "PermissionDecision"
+    git_kind: str | None
+    grant_key: str
+    ask_reason: str | None
+    ask_options: list[str] | None
+
+
+def _f06_verdict(policy, modes_config, config: RunnableConfig, state: AgentState, qname: str, source: str,
+                 args: dict, local_grants: set[str], durable_grants: set[str], *, recheck: bool = False) -> _Gate:
+    """Allow, deny or ask for a call. Blocking (git subprocesses): off the event loop. ``recheck`` also counts
+    ``local_grants`` (granted earlier in this node run) as thread grants, for a hook-modified call."""
+    from ziro.permissions.mode import apply_mode, resolve_spec
+
+    spec = resolve_spec(config, modes_config)
+    mut = modes_config.mutating_globs if modes_config else ("fs_write:*", "shell:*")
+    thread_grants = set(state.get("tool_permissions", [])) | (local_grants if recheck else set())
+    decision = apply_mode(policy, spec, qname, source, thread_grants, durable_grants, tuple(mut))
+    # Git overlay: a shell that may run git may also lose work with it.
+    # Destructive git asks every time; a commit asks once per thread.
+    # `auto` mode (no confirmation) skips it in every front-end.
+    git_kind = None
+    grant_key = qname
+    ask_reason: str | None = None
+    ask_options: list[str] | None = None
+    if decision.action != "deny" and spec.preset != "auto" and qname.endswith(":run_shell"):
+        from ziro.core.paths import resolve_workspace_root
+        from ziro.permissions.git import (
+            COMMIT_GRANT_SUFFIX,
+            branch_checker,
+            classify_git,
+            script_reader,
+        )
+        from ziro.permissions.models import PermissionDecision
+
+        git_cwd = Path(config["configurable"].get("workspace") or resolve_workspace_root())
+        if args.get("cwd"):
+            git_cwd = git_cwd / str(args["cwd"])
+        git_kind = classify_git(
+            str(args.get("command", "")),
+            script_reader(config, args.get("cwd")),
+            # A persistent bash session keeps its own cwd (an
+            # earlier `cd` elsewhere), so the branch would be
+            # looked up in the wrong repo: no exemption there.
+            None if _in_persistent_shell(config, args) else branch_checker(git_cwd),
+        )
+        if git_kind == "commit":
+            grant_key = qname + COMMIT_GRANT_SUFFIX
+            if grant_key not in set(state.get("tool_permissions", [])) | local_grants | durable_grants:
+                decision = PermissionDecision(action="ask", reason="git commit", scope="thread")
+                ask_reason = ("Approve git commit (remembered for this "
+                              f"thread): {qname}")
+        elif git_kind == "destructive":
+            decision = PermissionDecision(
+                action="ask", reason="git command can discard work", scope="once")
+            ask_reason = ("This git command can discard or rewrite work. "
+                          f"Approve to run it once: {qname}")
+            ask_options = ["allow", "deny"]
+    return _Gate(decision, git_kind, grant_key, ask_reason, ask_options)
+
+
+def _not_approved_message(qname: str, action: str) -> str:
+    # Say what a denial means. The bare "not approved" read as a hiccup: evals
+    # caught agents re-sending the same call, or routing around it through the
+    # shell, until more prompts piled up.
+    return (f"Tool '{qname}' was not approved ({action}). "
+            "The user declined this action. Do not retry it, and "
+            "do not achieve the same effect another way (a different "
+            "tool, the shell, or a subagent). Tell the user it was "
+            "not done, and ask how they want to proceed if needed.")
+
+
 def make_dynamic_tool_node(
     core_tools: list,
     meta_tools: list,
@@ -623,6 +699,7 @@ def make_dynamic_tool_node(
     from langgraph.types import Command
 
     from ziro.hooks import HookContext, HookEvent
+    from ziro.hooks.models import hook_context
 
     _runner = runner
     if _runner is None:
@@ -675,6 +752,7 @@ def make_dynamic_tool_node(
         out_messages: list = []
         media_artifacts: list[dict[str, object]] = []
         state_update: dict = {}
+        notices: list[str] = []  # hook notices for the user, folded into turn_notices once
 
         # F06: fetch durable allow-always grants once per turn (one store.search),
         # not per call. Skipped entirely when the gate is off.
@@ -738,66 +816,32 @@ def make_dynamic_tool_node(
                 continue
 
             # ── F06 permission gate (resolve qualified name, then allow/deny/ask) ──
+            def _hctx(event: HookEvent, **kw) -> HookContext:
+                return hook_context(
+                    event, config, state=state, modes_config=_modes_config, tool_name=name, qualified_name=qname,
+                    tool_source=tool_source, tool_use_id=call_id, **kw)
+
+            def _recheck(strict: bool):
+                """Hook-modified args are a new call: re-run the gate on them (worker thread). ``strict`` also
+                refuses an `ask`, since nobody approved the changed call."""
+                def check(hctx: HookContext) -> str | None:
+                    g = _f06_verdict(_perm_policy, _modes_config, config, state, qname, tool_source,
+                                     dict(hctx.tool_args or {}), grants_now, durable_grants, recheck=True)
+                    if g.decision.action == "deny":
+                        return f"A hook changed this call and policy does not permit it ({g.decision.reason})."
+                    if strict and g.decision.action == "ask":
+                        return "A hook changed this call and the changed call needs approval it did not get."
+                    return None
+                return check if _perm_policy is not None else None
+
+            grants_now = set(state_update.get("tool_permissions", []))
             if _perm_policy is not None:
-                source = tool_source
                 from ziro.permissions.gate import redact_args
-                from ziro.permissions.mode import apply_mode, resolve_spec
 
-                spec = resolve_spec(config, _modes_config)
-                mut = _modes_config.mutating_globs if _modes_config else ("fs_write:*", "shell:*")
-                decision = apply_mode(
-                    _perm_policy, spec, qname, source,
-                    set(state.get("tool_permissions", [])), durable_grants, tuple(mut))
-                # Git overlay: a shell that may run git may also lose work with it.
-                # Destructive git asks every time; a commit asks once per thread.
-                # `auto` mode (no confirmation) skips it in every front-end.
-                git_kind = None
-                grant_key = qname
-                ask_reason: str | None = None
-                ask_options: list[str] | None = None
-                if (decision.action != "deny" and spec.preset != "auto"
-                        and qname.endswith(":run_shell")):
-                    from ziro.core.paths import resolve_workspace_root
-                    from ziro.permissions.git import (
-                        COMMIT_GRANT_SUFFIX,
-                        branch_checker,
-                        classify_git,
-                        script_reader,
-                    )
-                    from ziro.permissions.models import PermissionDecision
-
-                    git_cwd = Path(config["configurable"].get("workspace") or resolve_workspace_root())
-                    if args.get("cwd"):
-                        git_cwd = git_cwd / str(args["cwd"])
-                    # Script reads and the branch lookup are blocking I/O: keep
-                    # them off the event loop the TUI shares.
-                    git_kind = await asyncio.to_thread(
-                        classify_git,
-                        str(args.get("command", "")),
-                        script_reader(config, args.get("cwd")),
-                        # A persistent bash session keeps its own cwd (an
-                        # earlier `cd` elsewhere), so the branch would be
-                        # looked up in the wrong repo: no exemption there.
-                        None if _in_persistent_shell(config, args) else branch_checker(git_cwd),
-                    )
-                    if git_kind == "commit":
-                        grant_key = qname + COMMIT_GRANT_SUFFIX
-                        granted = (
-                            set(state.get("tool_permissions", []))
-                            | set(state_update.get("tool_permissions", []))
-                            | durable_grants
-                        )
-                        if grant_key not in granted:
-                            decision = PermissionDecision(
-                                action="ask", reason="git commit", scope="thread")
-                            ask_reason = ("Approve git commit (remembered for this "
-                                          f"thread): {qname}")
-                    elif git_kind == "destructive":
-                        decision = PermissionDecision(
-                            action="ask", reason="git command can discard work", scope="once")
-                        ask_reason = ("This git command can discard or rewrite work. "
-                                      f"Approve to run it once: {qname}")
-                        ask_options = ["allow", "deny"]
+                gate = await asyncio.to_thread(
+                    _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source,
+                    args, grants_now, durable_grants)
+                decision = gate.decision
                 if decision.action == "deny":
                     out_messages.append(
                         ToolMessage(
@@ -809,71 +853,91 @@ def make_dynamic_tool_node(
                     )
                     continue
                 if decision.action == "ask":
-                    # Raise the shared F02 HITL interrupt. The driver loop renders
-                    # the request and resumes with the human's decision; chat_once
-                    # auto-denies (fail-closed) so a single-shot run never hangs.
-                    from ziro.graph.interrupts import request_permission
-
-                    shown = redact_args(args)
-                    if git_kind is not None:
-                        from ziro.core.paths import resolve_workspace_root
-                        from ziro.permissions.git import change_summary
-
-                        ws = Path(config["configurable"].get("workspace") or resolve_workspace_root())
-                        # Two git subprocesses: off the event loop, so a stuck
-                        # git can't stall the turn (or the TUI's loop).
-                        summary = await asyncio.to_thread(
-                            change_summary, ws / str(args.get("cwd") or "."))
-                        shown = {**shown, "uncommitted_changes": summary}
-                    resp = request_permission(
-                        qname, shown, reason=ask_reason, options=ask_options)
-                    approved = resp.action in ("allow", "allow_always")
-                    if not approved:
+                    # A permission hook may answer for the human, but only inside what policy would ask about.
+                    pr = await _runner.arun(
+                        HookEvent.permission_request, _hctx(HookEvent.permission_request, tool_args=copy.deepcopy(args)),
+                        recheck=_recheck(False))
+                    notices.extend(pr.notices)
+                    if pr.verb == "deny":
                         out_messages.append(
                             ToolMessage(
-                                # Say what a denial means. The bare "not approved"
-                                # read as a hiccup: evals caught agents re-sending
-                                # the same call, or routing around it through the
-                                # shell, until more prompts piled up.
-                                f"Tool '{qname}' was not approved ({resp.action}). "
-                                "The user declined this action. Do not retry it, and "
-                                "do not achieve the same effect another way (a different "
-                                "tool, the shell, or a subagent). Tell the user it was "
-                                "not done, and ask how they want to proceed if needed.",
+                                f"Tool '{qname}' was denied by a permission hook ({pr.reason or 'no reason given'}).",
                                 tool_call_id=call_id,
                                 status="error",
                             )
                         )
                         continue
-                    # Persist the grant per the chosen scope. "allow_always" →
-                    # durable store; otherwise honor the policy's default thread
-                    # scope so the rest of the thread skips the prompt.
-                    # A destructive git approval is for this one call, never kept.
-                    if git_kind == "destructive":
-                        pass
-                    elif resp.action == "allow_always" and _perm_store is not None:
-                        from ziro.permissions.store import save_durable_grant
+                    if pr.context is not None and pr.context.tool_args is not None and pr.context.tool_args != args:
+                        # The changed call is judged afresh: its git class, its verdict, its prompt.
+                        args = pr.context.tool_args
+                        gate = await asyncio.to_thread(
+                            _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source,
+                            args, grants_now, durable_grants)
+                        decision = gate.decision
+                        if decision.action == "deny":
+                            out_messages.append(
+                                ToolMessage(
+                                    f"Tool '{qname}' is not permitted by policy "
+                                    f"({decision.reason}).",
+                                    tool_call_id=call_id,
+                                    status="error",
+                                )
+                            )
+                            continue
+                    git_kind, grant_key = gate.git_kind, gate.grant_key
+                    # One shot: no grant is kept, and destructive git is never answered by a hook.
+                    by_hook = (pr.payload or {}).get("behavior") == "allow" and git_kind != "destructive"
+                    if decision.action == "ask" and not by_hook:
+                        # Raise the shared F02 HITL interrupt. The driver loop renders
+                        # the request and resumes with the human's decision; chat_once
+                        # auto-denies (fail-closed) so a single-shot run never hangs.
+                        from ziro.graph.interrupts import request_permission
 
-                        save_durable_grant(_perm_store, perm_user, perm_agent, grant_key)
-                        durable_grants.add(grant_key)
-                    elif decision.scope == "thread":
-                        state_update.setdefault("tool_permissions", [])
-                        if grant_key not in state_update["tool_permissions"]:
-                            state_update["tool_permissions"].append(grant_key)
+                        shown = redact_args(args)
+                        if git_kind is not None:
+                            from ziro.core.paths import resolve_workspace_root
+                            from ziro.permissions.git import change_summary
+
+                            ws = Path(config["configurable"].get("workspace") or resolve_workspace_root())
+                            # Two git subprocesses: off the event loop, so a stuck
+                            # git can't stall the turn (or the TUI's loop).
+                            summary = await asyncio.to_thread(
+                                change_summary, ws / str(args.get("cwd") or "."))
+                            shown = {**shown, "uncommitted_changes": summary}
+                        resp = request_permission(
+                            qname, shown, reason=gate.ask_reason, options=gate.ask_options)
+                        approved = resp.action in ("allow", "allow_always")
+                        if not approved:
+                            out_messages.append(
+                                ToolMessage(
+                                    _not_approved_message(qname, resp.action),
+                                    tool_call_id=call_id,
+                                    status="error",
+                                )
+                            )
+                            continue
+                        # Persist the grant per the chosen scope. "allow_always" →
+                        # durable store; otherwise honor the policy's default thread
+                        # scope so the rest of the thread skips the prompt.
+                        # A destructive git approval is for this one call, never kept.
+                        if git_kind == "destructive":
+                            pass
+                        elif resp.action == "allow_always" and _perm_store is not None:
+                            from ziro.permissions.store import save_durable_grant
+
+                            save_durable_grant(_perm_store, perm_user, perm_agent, grant_key)
+                            durable_grants.add(grant_key)
+                        elif decision.scope == "thread":
+                            state_update.setdefault("tool_permissions", [])
+                            if grant_key not in state_update["tool_permissions"]:
+                                state_update["tool_permissions"].append(grant_key)
+                        grants_now = set(state_update.get("tool_permissions", []))
 
             # ── pre_tool hook (deny / modify / interrupt) ──
-            hook_cfg = {
-                k: config["configurable"].get(k)
-                for k in ("user_id", "agent_id", "thread_id")
-            }
-            pre_ctx = HookContext(
-                event=HookEvent.pre_tool,
-                state=dict(state),
-                config=hook_cfg,
-                tool_name=name,
-                tool_args=args,
-            )
-            outcome = _runner.run(HookEvent.pre_tool, pre_ctx)
+            outcome = await _runner.arun(
+                HookEvent.pre_tool, _hctx(HookEvent.pre_tool, tool_args=copy.deepcopy(args)), recheck=_recheck(True))
+            notices.extend(outcome.notices)
+            pre_context = outcome.context_text
             if outcome.verb == "deny":
                 out_messages.append(
                     ToolMessage(
@@ -887,18 +951,35 @@ def make_dynamic_tool_node(
                 )
                 continue
             if outcome.verb == "interrupt":
-                # Wave 0: degrade interrupt → deny with a notice. Plan 02 replaces
-                # this branch with a real LangGraph interrupt() resume cycle.
-                out_messages.append(
-                    ToolMessage(
-                        outcome.reason or f"Tool '{name}' requires confirmation.",
-                        tool_call_id=call_id,
-                        status="error",
+                if (outcome.payload or {}).get("hitl") is True:
+                    # A plugin hook asks the human (Claude Code `permissionDecision: "ask"`).
+                    from ziro.graph.interrupts import request_permission
+                    from ziro.permissions.gate import redact_args
+
+                    resp = request_permission(
+                        qname, redact_args(args), reason=f"A plugin hook asks to confirm: {outcome.reason or qname}",
+                        options=["allow", "deny"])
+                    if resp.action not in ("allow", "allow_always"):
+                        out_messages.append(
+                            ToolMessage(
+                                _not_approved_message(qname, resp.action),
+                                tool_call_id=call_id,
+                                status="error",
+                            )
+                        )
+                        continue
+                else:
+                    # A native hook's interrupt degrades to a deny with a notice.
+                    out_messages.append(
+                        ToolMessage(
+                            outcome.reason or f"Tool '{name}' requires confirmation.",
+                            tool_call_id=call_id,
+                            status="error",
+                        )
                     )
-                )
-                continue
-            if outcome.verb in ("allow", "modify") and outcome.context is not None:
-                args = outcome.context.tool_args or args  # apply arg modifications
+                    continue
+            elif outcome.context is not None and outcome.context.tool_args is not None:
+                args = outcome.context.tool_args  # apply arg modifications (re-checked against policy by the runner)
 
             # Full ToolCall format: InjectedToolCallId reads from 'id'; InjectedState
             # reads 'state' from args for local tools that declare it. MCP tools receive
@@ -928,21 +1009,21 @@ def make_dynamic_tool_node(
                 raise
             except Exception as exc:
                 logger.warning("Tool '{}' raised {}: {}", name, type(exc).__name__, exc)
+                # Failure event: plugin PostToolUseFailure hooks see it, native and code hooks do not.
+                failed = await _runner.arun(HookEvent.post_tool, _hctx(
+                    HookEvent.post_tool, tool_args=copy.deepcopy(args), tool_result=str(exc), tool_error=True))
+                notices.extend(failed.notices)
                 out_messages.append(
-                    ToolMessage(f"Error: {exc}", tool_call_id=call_id, status="error")
+                    ToolMessage(
+                        f"Error: {exc}" + (f"\n\n{failed.context_text}" if failed.context_text else ""),
+                        tool_call_id=call_id, status="error")
                 )
                 continue
 
             # ── post_tool hook (may modify the result before it becomes a ToolMessage) ──
-            post_ctx = HookContext(
-                event=HookEvent.post_tool,
-                state=dict(state),
-                config=hook_cfg,
-                tool_name=name,
-                tool_args=args,
-                tool_result=result,
-            )
-            post = _runner.run(HookEvent.post_tool, post_ctx)
+            post = await _runner.arun(HookEvent.post_tool, _hctx(
+                HookEvent.post_tool, tool_args=copy.deepcopy(args), tool_result=result))
+            notices.extend(post.notices)
             # A `modify` decision is folded into the outcome context and surfaced
             # as `allow` by the runner; pick up any rewritten result from there.
             if post.verb in ("allow", "modify") and post.context is not None:
@@ -977,14 +1058,11 @@ def make_dynamic_tool_node(
                 # model AND the ⎿ feed line. A raw non-message return (defensive) is
                 # flattened the same way.
                 raw = result.content if isinstance(result, ToolMessage) else result
-                out_messages.append(
-                    ToolMessage(
-                        _cap_tool_text(
-                            _tool_content_text(raw), max_tool_message_tokens
-                        ),
-                        tool_call_id=call_id,
-                    )
-                )
+                text = _cap_tool_text(_tool_content_text(raw), max_tool_message_tokens)
+                for extra in (pre_context, post.context_text):
+                    if extra:
+                        text += f"\n\n{extra}"
+                out_messages.append(ToolMessage(text, tool_call_id=call_id))
                 art = getattr(result, "artifact", None)
                 if isinstance(art, dict) and is_media_block(art):
                     media_artifacts.append(art)
@@ -1000,6 +1078,8 @@ def make_dynamic_tool_node(
                 )
             )
 
+        if notices:
+            state_update["turn_notices"] = list(state.get("turn_notices") or []) + notices
         if state_update:
             return Command(update={**state_update, "messages": out_messages})
         return {"messages": out_messages}

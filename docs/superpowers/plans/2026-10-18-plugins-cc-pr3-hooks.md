@@ -1428,7 +1428,7 @@ async def test_hooks_provider_writes_nothing_to_stdio(capfd):
   - Success: `post_tool` as today plus `post_context = post.context_text`; the plain `ToolMessage` text becomes `_cap_tool_text(...)` + `"\n\n" + pre_context` and/or `"\n\n" + post_context` when non-empty.
   - Every outcome's `notices` collect into `notices`; when non-empty, `state_update["turn_notices"] = list(state.get("turn_notices") or []) + notices`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_tool_node_pr3.py
@@ -1556,10 +1556,10 @@ async def test_permission_request_cannot_approve_destructive_git(monkeypatch):
 
 The fixture shape matches the code (verified 2026-10-18): `make_dynamic_tool_node` reads `registry.get`, `registry.resolve_qualified_name` and `registry.source_of`, which the `MagicMock` registry exposes; `PermissionPolicy` fields are `enabled`, `default_action`, `deny`, `ask`, `allow`, `dangerous_default_deny`. The policy for `test_permission_request_cannot_approve_destructive_git` is `allow` so the git overlay produces the ask.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_tool_node_pr3.py -q -p no:cacheprovider`. Expected: FAIL (`assert 'ran q' == 'ran q\n\nPRE NOTE\n\nPOST NOTE'`).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_tool_node_pr3.py tests/test_hooks.py tests/test_permissions.py tests/test_git_guard.py tests/test_nodes.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): PreToolUse ask, PostToolUseFailure, PermissionRequest and hook context on tool results` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_tool_node_pr3.py -q -p no:cacheprovider`. Expected: FAIL (`assert 'ran q' == 'ran q\n\nPRE NOTE\n\nPOST NOTE'`).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_tool_node_pr3.py tests/test_hooks.py tests/test_permissions.py tests/test_git_guard.py tests/test_nodes.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): PreToolUse ask, PostToolUseFailure, PermissionRequest and hook context on tool results` (trailer).
 
 ### Task 12: Stop continuation before `output_guard` and `memory_post`
 

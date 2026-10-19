@@ -167,7 +167,8 @@ async def run_block(session: MacroSession, command: str) -> str:
     """Run one already-approved block through the agent's own ``shell:run_shell``
     (foreground, never escalated to a background job) and return its stdout. The
     ``pre_tool`` hooks run first (a deny or interrupt aborts), ``post_tool`` after."""
-    from ziro.hooks import HookContext, HookEvent
+    from ziro.hooks import HookEvent
+    from ziro.hooks.models import hook_context
 
     registry = session.tool_registry
     tools = registry.get([_QNAME]) if registry is not None else []
@@ -176,18 +177,20 @@ async def run_block(session: MacroSession, command: str) -> str:
             "shell is not enabled for this agent, so this plugin command cannot run its shell step")
     conf = dict(session.config.get("configurable") or {})
     conf["interactive"] = False  # a timeout kills the command, it never escalates
-    args = {"command": command}
+    args: dict[str, object] = {"command": command}
     runner = _hook_runner(session)
-    hook_cfg = {k: conf.get(k) for k in ("user_id", "agent_id", "thread_id")}
-    pre = await asyncio.to_thread(runner.run, HookEvent.pre_tool, HookContext(
-        event=HookEvent.pre_tool, state={}, config=hook_cfg, tool_name=tools[0].name, tool_args=args))
+    # the qualified name and source are what Claude Code matchers (`Bash`, `mcp__...`) resolve through
+    tool_name, source = tools[0].name, registry.source_of(_QNAME) if registry is not None else "local"
+    pre = await asyncio.to_thread(runner.run, HookEvent.pre_tool, hook_context(
+        HookEvent.pre_tool, {"configurable": conf}, tool_name=tool_name, qualified_name=_QNAME, tool_source=source,
+        tool_args=args))
     if pre.verb in ("deny", "interrupt"):
         why = (pre.payload or {}).get("message") or pre.reason or "blocked by a hook"
         raise MacroAborted(f"shell step blocked by a hook: {printable_ascii(str(why))[:_FIRST_LINE_MAX]}")
     out = await tools[0].ainvoke(args, config={**session.config, "configurable": conf})
     text = out if isinstance(out, str) else str(getattr(out, "content", out))
-    await asyncio.to_thread(runner.run, HookEvent.post_tool, HookContext(
-        event=HookEvent.post_tool, state={}, config=hook_cfg, tool_name=tools[0].name,
+    await asyncio.to_thread(runner.run, HookEvent.post_tool, hook_context(
+        HookEvent.post_tool, {"configurable": conf}, tool_name=tool_name, qualified_name=_QNAME, tool_source=source,
         tool_args=args, tool_result=text))
     first, _, body = text.partition("\n")
     if not first.startswith("exit_code="):

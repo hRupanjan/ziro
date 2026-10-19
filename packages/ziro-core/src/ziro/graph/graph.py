@@ -39,10 +39,14 @@ from ziro.tools.meta_tools import make_meta_tools
 from ziro.tools.registry import ToolRegistry
 
 if TYPE_CHECKING:
+    from langchain_core.tools import BaseTool
+
     from ziro.hooks import HookRunner
     from ziro.llm.adapter import LLMAdapter
     from ziro.memory.extract import ExtractFn, GraphNode
     from ziro.memory.models import MemoryConfig
+    from ziro.modes.models import ModesConfig
+    from ziro.permissions.models import PermissionPolicy
     from ziro.sources import ProfileLike
 
 
@@ -341,6 +345,26 @@ def _route_after_context(state: AgentState) -> str:
     return END if isinstance(last, AIMessage) and last.additional_kwargs.get(HOOK_BLOCK_TAG) else "agent"
 
 
+def mcp_hook_access(registry: ToolRegistry, policy: PermissionPolicy, modes_config: ModesConfig | None):
+    """What an `mcp_tool` hook may call: an MCP-only tool lookup, and the F06 allow check. A hook cannot ask the
+    human and holds no grants, so only a tool every execution mode would run unprompted passes."""
+    from ziro.modes.models import ModeSpec
+    from ziro.permissions.mode import apply_mode
+
+    modes = modes_config.modes if modes_config is not None and modes_config.enabled and modes_config.modes \
+        else [ModeSpec(name="normal", preset="passthrough")]
+    mutating = tuple(modes_config.mutating_globs) if modes_config else ("fs_write:*", "shell:*")
+
+    def lookup(qualified: str) -> BaseTool | None:
+        return next(iter(registry.get([qualified])), None) if registry.source_of(qualified) == "mcp" else None
+
+    def allowed(qualified: str) -> bool:
+        source = registry.source_of(qualified)
+        return all(apply_mode(policy, m, qualified, source, set(), set(), mutating).action == "allow" for m in modes)
+
+    return lookup, allowed
+
+
 def build_hook_runner(profile: ProfileLike, *, headless: bool, top_level: bool) -> "HookRunner":
     """The one runner a session shares: native hooks always; plugin hooks and code hooks only for a
     top-level build (a child never inherits third-party or host hooks). Plugin hooks are trust-gated and
@@ -431,7 +455,6 @@ def build_graph(
     from ziro.permissions.validate import validate_agent_security
 
     validate_agent_security(profile, registry)
-    runner.tool_lookup = lambda q: next(iter(registry.get([q])), None)  # for `mcp_tool` hooks
 
     # Modes: per-agent execution-mode overlay (missing/disabled modes_policy.yaml →
     # ModesConfig(enabled=False), resolved to passthrough by resolve_spec — no
@@ -507,6 +530,8 @@ def build_graph(
     # defaults: enabled, default allow, shell default-deny). Threaded into the
     # dispatch node so each call is gated on its resolved qualified name.
     permission_policy = profile.load_permissions()
+    runner.tool_source = registry.source_of
+    runner.tool_lookup, runner.tool_allowed = mcp_hook_access(registry, permission_policy, modes_config)  # `mcp_tool` hooks
     tool_node = make_dynamic_tool_node(
         core_tools,
         meta_tools,
