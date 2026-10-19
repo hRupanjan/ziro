@@ -529,7 +529,7 @@ def enabled_plugin_mcp_servers(
                     cfg, name=comp.name, plugin_root=base, plugin_id=p.id,
                     allow_helper=bool(trusted) and _has_helper(cfg),
                 )
-            except Exception as exc:  # noqa: BLE001 — one bad component must not block a session
+            except Exception as exc:  # noqa: BLE001 (one bad component must not block a session)
                 logger.debug("plugin %s mcp server %r skipped: %s", p.id, comp.name, exc)
                 continue
             if server is None:

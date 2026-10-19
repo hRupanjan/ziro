@@ -695,19 +695,19 @@ def _mcp(session: ChatSession, arg: str, console: Console) -> CommandResult:
             console.print(f"[yellow]Unknown MCP server: {arg.strip()}[/yellow]")
             return CommandResult()
         console.print(
-            f"[bold]{st.name}[/bold]  [dim]({st.state}, {st.tool_count} tools)[/dim]"
+            f"[bold]{_safe(st.name)}[/bold]  [dim]({st.state}, {st.tool_count} tools)[/dim]"
         )
         if st.tool_specs:                # richer peek: func(args) — description
             for spec in st.tool_specs:
-                sig = f"{spec.name}({spec.args})" if spec.args else f"{spec.name}()"
+                sig = _safe(f"{spec.name}({spec.args})" if spec.args else f"{spec.name}()")
                 console.print(f"  [cyan]{sig}[/cyan]")
                 if spec.description:
-                    console.print(f"    [dim]{spec.description}[/dim]")
+                    console.print(f"    [dim]{_safe(spec.description)}[/dim]")
         else:
             for t in st.tools:
-                console.print(f"  [cyan]{t}[/cyan]")
+                console.print(f"  [cyan]{_safe(t)}[/cyan]")
         if st.last_error:
-            console.print(f"  [red]error:[/red] {st.last_error}")
+            console.print(f"  [red]error:[/red] {_safe(st.last_error)}")
         return CommandResult()
 
     from rich.table import Table         # rich is already a dep (main.py)
@@ -719,7 +719,7 @@ def _mcp(session: ChatSession, arg: str, console: Console) -> CommandResult:
         color = {"connected": "green", "error": "red",
                  "connecting": "yellow"}.get(st.state, "dim")
         table.add_row(
-            st.name, f"[{color}]{st.state}[/{color}]", st.transport,
+            _safe(st.name), f"[{color}]{st.state}[/{color}]", st.transport,
             st.auth_kind + (" 🔒" if st.auth_kind == "oauth" else ""),
             str(st.tool_count),
         )
