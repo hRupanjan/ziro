@@ -119,9 +119,16 @@ def _classify(addr: str) -> bool:
         ip = ipaddress.ip_address(addr.split("%", 1)[0])  # strip zone id
     except ValueError:
         return False
-    mapped = getattr(ip, "ipv4_mapped", None)
-    if mapped is not None:
-        ip = mapped
+    if isinstance(ip, ipaddress.IPv6Address):
+        # An IPv6 form that carries an IPv4 address is as public as that address. Python unwraps mapped, 6to4
+        # and Teredo; NAT64 (64:ff9b::/96) and the deprecated compatible form (::/96) are matched by prefix.
+        packed = ip.packed
+        if ip.ipv4_mapped or ip.sixtofour:
+            ip = ip.ipv4_mapped or ip.sixtofour  # type: ignore[assignment]
+        elif ip.teredo:
+            ip = ip.teredo[1]
+        elif packed[:12] in (bytes.fromhex("0064ff9b" + "00" * 8), bytes(12)):
+            ip = ipaddress.IPv4Address(packed[12:])
     return (
         ip.is_private
         or not ip.is_global  # the shared 100.64.0.0/10 range (carrier NAT, Alibaba metadata) is not "private"
