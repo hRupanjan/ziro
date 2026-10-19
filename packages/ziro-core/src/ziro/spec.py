@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from ziro.agents_md import AgentsMdConfig
     from ziro.context import ContextProvider
     from ziro.guardrails.models import GuardrailBackend, PolicyConfig
-    from ziro.hooks.models import HooksConfig
+    from ziro.hooks.models import Hook, HooksConfig
     from ziro.llm.adapter import LLMAdapter
     from ziro.memory.extract import ExtractFn
     from ziro.memory.models import MemoryConfig
@@ -162,6 +162,7 @@ class AgentSpec:
     subagents: "SpawnPolicy | None" = None
     mcp_servers: Mapping[str, dict] | None = None
     hooks: "HooksConfig | None" = None
+    code_hooks: tuple["Hook", ...] = ()  # D27: Python callables, run ahead of the YAML hooks
     reasoning_effort: str | None = None
     plugins: PluginConfig | None = None
     context: tuple["ContextProvider", ...] = ()

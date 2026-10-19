@@ -39,6 +39,7 @@ from ziro.tools.meta_tools import make_meta_tools
 from ziro.tools.registry import ToolRegistry
 
 if TYPE_CHECKING:
+    from ziro.hooks import HookRunner
     from ziro.llm.adapter import LLMAdapter
     from ziro.memory.extract import ExtractFn, GraphNode
     from ziro.memory.models import MemoryConfig
@@ -333,6 +334,22 @@ def _fold_plugin_hooks(hooks_cfg, gate, *, headless: bool):
         return hooks_cfg
 
 
+def build_hook_runner(profile: ProfileLike, *, headless: bool, top_level: bool) -> "HookRunner":
+    """The one runner a session shares: native hooks always; plugin hooks and code hooks only for a
+    top-level build (a child never inherits third-party or host hooks). Plugin hooks are trust-gated and
+    headless-inert inside the surfacer."""
+    from ziro.hooks import HookRegistry, HookRunner
+
+    hooks_cfg = profile.load_hooks_config()
+    if top_level:
+        from ziro.plugins.discovery import _resolve_plugin_gate
+
+        hooks_cfg = _fold_plugin_hooks(hooks_cfg, _resolve_plugin_gate(profile), headless=headless)
+    return HookRunner(
+        HookRegistry.from_config(hooks_cfg), code_hooks=getattr(profile, "code_hooks", ()) if top_level else (),
+        max_context_chars=hooks_cfg.max_context_chars_per_hook, headless=headless, top_level=top_level)
+
+
 def build_graph(
     llm,
     store: BaseStore,
@@ -343,6 +360,7 @@ def build_graph(
     provider: str | None = None,
     register_interrupt_runner: bool = True,
     headless: bool = False,
+    hook_runner: "HookRunner | None" = None,
 ):
     """Compile the agent graph.
 
@@ -371,6 +389,7 @@ def build_graph(
                   spawning a subagent never clobbers the parent's registered
                   runner — otherwise a later parent HITL interrupt would fire
                   `notification` via the wrong (child) runner.
+        hook_runner: the session's shared runner (``build_hook_runner``). None builds one for this graph.
     """
     if profile is None:
         from ziro.core.agent_profiles import get_agent_profile
@@ -379,22 +398,12 @@ def build_graph(
 
     policy = profile.load_tool_policy()
 
-    # ── Hooks: build once at graph build; empty registry → no-op on the hot path ──
-    from ziro.hooks import HookRegistry, HookRunner
-
-    hooks_cfg = profile.load_hooks_config()
-    # F33.5: fold in installed+trusted plugins' shell hooks (gated per-thread at
-    # run time) — TOP-LEVEL builds only (a child/subagent build passes
-    # register_interrupt_runner=False and never inherits third-party hooks).
-    # Trust-gated + headless-inert inside the surfacer. Also gated by this
-    # agent's plugin-config policy (Task 6) — a gate-denied plugin's hooks are
-    # never folded in, so no runtime gate is needed (see _fold_plugin_hooks).
-    if register_interrupt_runner:
-        from ziro.plugins.discovery import _resolve_plugin_gate
-
-        hooks_cfg = _fold_plugin_hooks(
-            hooks_cfg, _resolve_plugin_gate(profile), headless=headless)
-    runner = HookRunner(HookRegistry.from_config(hooks_cfg))
+    # ── Hooks: one runner per session; empty registry → no-op on the hot path ──
+    # F33.5: plugin hooks and code hooks reach TOP-LEVEL builds only (a child/subagent build passes
+    # register_interrupt_runner=False and never inherits third-party hooks). A plugin hook is gated by this
+    # agent's plugin-config policy at fold time (see _fold_plugin_hooks), so no runtime gate is needed.
+    runner = hook_runner or build_hook_runner(
+        profile, headless=headless, top_level=register_interrupt_runner)
 
     # F30: register this build's runner so raise_interrupt (interrupts.py) can
     # fire `notification` on a HITL pause — see the ContextVar-propagation
@@ -415,6 +424,7 @@ def build_graph(
     from ziro.permissions.validate import validate_agent_security
 
     validate_agent_security(profile, registry)
+    runner.tool_lookup = lambda q: next(iter(registry.get([q])), None)  # for `mcp_tool` hooks
 
     # Modes: per-agent execution-mode overlay (missing/disabled modes_policy.yaml →
     # ModesConfig(enabled=False), resolved to passthrough by resolve_spec — no

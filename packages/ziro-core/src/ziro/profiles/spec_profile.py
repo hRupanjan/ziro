@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from ziro.fs.models import FsConfig
     from ziro.guardrails.models import GuardrailBackend, PolicyConfig
     from ziro.handoff.models import HandoffConfig
-    from ziro.hooks.models import HooksConfig
+    from ziro.hooks.models import Hook, HooksConfig
     from ziro.memory.models import MemoryConfig
     from ziro.memory.provider import MemoryProvider
     from ziro.modes.models import ModesConfig
@@ -240,6 +240,10 @@ class SpecProfile:
         from ziro.core.config import load_permissions_policy
 
         return load_permissions_policy(_MISSING)
+
+    @property
+    def code_hooks(self) -> "tuple[Hook, ...]":
+        return self.spec.code_hooks
 
     def load_hooks_config(self) -> "HooksConfig":
         if self.spec.hooks is not None:

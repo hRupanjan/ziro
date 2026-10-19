@@ -23,7 +23,7 @@ def build_callable(spec: HookSpec) -> Callable[[HookContext], HookDecision]:
         return lambda ctx: run_cc_hook(spec, ctx)
     if spec.python:
         fn = _load_python(spec.python)
-        return lambda ctx: _coerce(fn(ctx), spec)
+        return lambda ctx: coerce_decision(fn(ctx))
     if spec.shell:
         return lambda ctx: _run_shell(spec, ctx)
     # neither set → inert allow (config validation should have caught this)
@@ -51,7 +51,8 @@ def _load_python(dotted: str) -> Callable[[HookContext], Any]:
     return getattr(mod, attr)
 
 
-def _coerce(ret: Any, spec: HookSpec) -> HookDecision:
+def coerce_decision(ret: object) -> HookDecision:
+    """A python hook's return as a decision: a ``HookDecision``, a dict of one, or ``None`` (allow)."""
     if isinstance(ret, HookDecision):
         return ret
     if ret is None:  # convention: None == allow

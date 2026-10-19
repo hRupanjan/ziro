@@ -7,7 +7,8 @@ owns rule iteration while each rule is just data.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -199,6 +200,31 @@ class HookDecision(BaseModel):
     @classmethod
     def allow(cls) -> "HookDecision":
         return cls(verb="allow")
+
+
+HookFn = Callable[[HookContext], object]
+
+
+@dataclass(frozen=True)
+class Hook:
+    """A code hook (D27): a Python callable, sync or async, run before deciding subscribers and native hooks.
+    ``matcher`` is a glob over the qualified tool name on tool events and ignored elsewhere."""
+
+    event: HookEvent
+    matcher: str = "*"
+    fn: HookFn | None = None
+    name: str = ""
+    on_error: Literal["allow", "deny"] = "allow"
+    timeout_s: float | None = None
+    # shortcut: a sync fn is not interrupted by timeout_s (it only releases the turn), upgrade if hosts need a kill
+
+    def __post_init__(self) -> None:
+        if self.fn is None:
+            raise TypeError("Hook needs fn")
+        if self.event in NOTIFY_ONLY:
+            raise ValueError(f"{self.event.value} hooks cannot decide (notify-only); observe it with agent.events.subscribe")
+        if not self.name:
+            object.__setattr__(self, "name", getattr(self.fn, "__qualname__", "") or type(self.fn).__name__)
 
 
 class HookOutcome(BaseModel):

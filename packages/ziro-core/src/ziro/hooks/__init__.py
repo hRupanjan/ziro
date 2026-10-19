@@ -9,6 +9,8 @@ on the hot path.
 
 from ziro.hooks.events import EventChannel, LifecycleEvent
 from ziro.hooks.models import (
+    HONORED_VERBS,
+    Hook,
     HookContext,
     HookDecision,
     HookEvent,
@@ -20,7 +22,9 @@ from ziro.hooks.registry import BuiltHook, HookRegistry
 from ziro.hooks.runner import HookRunner
 
 __all__ = [
+    "HONORED_VERBS",
     "EventChannel",
+    "Hook",
     "HookContext",
     "HookDecision",
     "HookEvent",

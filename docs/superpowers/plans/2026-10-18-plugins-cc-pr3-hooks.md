@@ -945,7 +945,7 @@ def test_args_redacted_in_event():
   - `ziro.graph.graph.build_hook_runner(profile: ProfileLike, *, headless: bool, top_level: bool) -> HookRunner` (Decision 27); `build_graph(..., hook_runner: HookRunner | None = None)`; after `registry` is final: `runner.tool_lookup = lambda q: next(iter(registry.get([q])), None)`.
   - `TurnRunner._wire_graph`: `hook_runner = build_hook_runner(self.profile, headless=self._plugins_headless(), top_level=True)`; `self._hook_runner = hook_runner`; `SpawnContext(runner=hook_runner, ...)`; `build_graph(..., hook_runner=hook_runner)`. `_fire_session_end`: `runner = getattr(self, "_hook_runner", None) or HookRunner(HookRegistry.from_config(self.profile.load_hooks_config()))`; the `HookContext` it fires is unchanged.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_code_hooks.py
@@ -1028,10 +1028,11 @@ def test_session_end_uses_shared_runner_when_present():
     assert seen == [HookEvent.session_end]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_code_hooks.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'Hook' from 'ziro.hooks'`.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_code_hooks.py tests/test_create_agent.py tests/test_sdk_surface.py tests/test_hooks_session_end.py tests/test_hooks_subagent_stop.py tests/test_hooks_notification.py tests/test_runner.py tests/test_plugin_config_seams.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): code hooks, agent.events, one hook runner per session (plugin SessionEnd and SubagentStop now fire)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_code_hooks.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'Hook' from 'ziro.hooks'`.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_code_hooks.py tests/test_create_agent.py tests/test_sdk_surface.py tests/test_hooks_session_end.py tests/test_hooks_subagent_stop.py tests/test_hooks_notification.py tests/test_runner.py tests/test_plugin_config_seams.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): code hooks, agent.events, one hook runner per session (plugin SessionEnd and SubagentStop now fire)` (trailer).
+- As built: a code hook skips a failed `post_tool` like a native hook (Decision 22); code hooks run headless (they are the host's own code, not plugin code); a `timeout_s` also bounds a sync `fn` (it releases the turn, the thread is not killed); `Agent.as_runnable` reuses the session's runner; `mcp_tool` hooks stay inert until `runner.tool_allowed` and `runner.tool_source` are set (only `tool_lookup` is set here); test doubles `_FakeRunner` (`events=None`) and `test_wire_graph_passes_resolved_pair_not_profile_pin` (patches `build_hook_runner`) follow the new seams with their assertions unchanged.
 
 ### Task 8a: Opt-in `parallel` groups for YAML and code hooks (D100)
 

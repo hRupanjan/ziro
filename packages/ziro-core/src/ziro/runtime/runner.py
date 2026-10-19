@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from ziro.plugins.invocables import PendingMacro
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
+    from ziro.hooks.events import EventChannel
     from ziro.modes.models import ModesConfig
     from ziro.subagents.orchestrator import SpawnContext
     from ziro.tools.registry import ToolRegistry
@@ -206,9 +207,11 @@ class TurnRunner:
         checkpointer: "BaseCheckpointSaver | None" = None,
         callbacks: "list[BaseCallbackHandler] | None" = None,
         tui_parity: bool = False,
+        events: "EventChannel | None" = None,
     ):
         self.user_id = user_id
         self.interactive = interactive
+        self.events = events  # the Agent's lifecycle channel; None for the TUI, REPL, -p and queue jobs
         # A headless run (-p / chat_once) that must behave like the TUI: trusted
         # plugins stay active, background subagents/shells detach and escalate
         # exactly as in the TUI (this process's loop lives until the run ends,
@@ -385,6 +388,11 @@ class TurnRunner:
         # value, so it's the only case that puts an explicit value in the config.
         if not getattr(self, "interactive", True) and getattr(self, "_mode_override", None):
             cfg["configurable"]["mode"] = self._mode_override
+        # getattr: config-only stubs (object.__new__ in tests) lack these
+        if (events := getattr(self, "events", None)) is not None:
+            cfg["configurable"]["event_channel"] = events
+        if effort := getattr(self, "reasoning_effort", None):
+            cfg["configurable"]["reasoning_effort"] = effort
         callbacks = list(self._extra_callbacks)
         handler = get_langfuse_handler()
         if handler:
@@ -654,7 +662,7 @@ class TurnRunner:
         """Bind ``llm`` into the F09 subagent spawn context and (re)build the graph
         over the live ``self._registry``. Re-registering subagent tools is idempotent
         (the registry keys by qualified name), so this is safe to call repeatedly."""
-        from ziro.hooks import HookRegistry, HookRunner
+        from ziro.graph.graph import build_hook_runner
         from ziro.memory.write_scopes import profile_write_kinds
         from ziro.subagents.ceiling import build_spawn_ceiling
         from ziro.subagents.orchestrator import SpawnContext
@@ -665,9 +673,10 @@ class TurnRunner:
         assert self._store is not None
         assert self._checkpointer is not None
         assert self._registry is not None
-        # F30: same construction pattern as _fire_session_end — a fresh HookRunner
-        # off the parent's own hooks.yaml, so a completed child run fires subagent_stop.
-        hook_runner = HookRunner(HookRegistry.from_config(self.profile.load_hooks_config()))
+        # One runner per session: the graph, the spawn context (subagent_start/stop) and session_end share it,
+        # so no hook runs twice and plugin and code hooks reach every event.
+        hook_runner = build_hook_runner(self.profile, headless=self._plugins_headless(), top_level=True)
+        self._hook_runner = hook_runner
         spawn_ctx = SpawnContext(
             llm=llm, store=self._store, checkpointer=self._checkpointer,
             registry=self._registry,
@@ -689,6 +698,7 @@ class TurnRunner:
             registry=self._registry, profile=self.profile,
             model=self.active_model, provider=self.active_provider,
             headless=self._plugins_headless(),  # F33.5: unattended runs keep plugin hooks inert
+            hook_runner=hook_runner,
         )
         self._config = self._build_config()
 
@@ -766,7 +776,7 @@ class TurnRunner:
             from ziro.hooks import HookRegistry, HookRunner
             from ziro.hooks.models import HookContext, HookEvent
 
-            hook_runner = HookRunner(
+            hook_runner = getattr(self, "_hook_runner", None) or HookRunner(
                 HookRegistry.from_config(self.profile.load_hooks_config())
             )
             hook_runner.run(

@@ -1,7 +1,7 @@
 """The hook runner: ordered execution, short-circuit, no-op fast path.
 
-Order per event: native hooks (sequential, a deny or interrupt stops the chain), then every matching
-Claude Code hook at once on a thread pool, merged in declaration order (any deny wins). Every decision is
+Order per event: code hooks, then deciding subscribers, then native hooks (all sequential, a deny or
+interrupt stops the chain), then every matching Claude Code hook at once on a thread pool, merged in declaration order (any deny wins). Every decision is
 filtered through ``HONORED_VERBS`` and its text capped. Nothing here raises and nothing is printed.
 
 When no hook applies, ``run`` returns ``HookOutcome.allow`` before any thread work, so the foundation
@@ -12,19 +12,31 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import fnmatch
+import inspect
 import json
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from ziro.hooks.callables import coerce_decision
 from ziro.hooks.cc import MAX_REASON, CcHookResult, cap_hook_text, cc_decision, effective_timeout
-from ziro.hooks.events import EventChannel, _Sub, lifecycle_event
-from ziro.hooks.models import HONORED_VERBS, CcHandler, HookContext, HookDecision, HookEvent, HookOutcome
+from ziro.hooks.events import EventChannel, _in_thread, _Sub, lifecycle_event, run_coro_blocking
+from ziro.hooks.models import (
+    HONORED_VERBS,
+    TOOL_EVENTS,
+    CcHandler,
+    Hook,
+    HookContext,
+    HookDecision,
+    HookEvent,
+    HookOutcome,
+)
 from ziro.hooks.registry import BuiltHook, HookRegistry, drop_thread_hook, thread_hooks
 
 if TYPE_CHECKING:
@@ -44,9 +56,38 @@ class _Plan:
     native: list[BuiltHook]
     cc: list[BuiltHook]
     deciders: list[_Sub]
+    code: list[Hook]
 
     def __bool__(self) -> bool:  # nothing to run: the runner's no-op fast path
-        return bool(self.native or self.cc or self.deciders)
+        return bool(self.native or self.cc or self.deciders or self.code)
+
+
+def code_hook_matches(h: Hook, ctx: HookContext) -> bool:
+    """Tool events glob the qualified tool name (else the raw one); every other event ignores the matcher.
+    Like a native hook, a code hook never sees a failed tool call."""
+    if h.event is not ctx.event:
+        return False
+    if ctx.event is HookEvent.post_tool and ctx.tool_error:
+        return False
+    if ctx.event not in TOOL_EVENTS:
+        return True
+    name = ctx.qualified_name or ctx.tool_name
+    return name is not None and fnmatch.fnmatch(name, h.matcher)
+
+
+def run_code_hook(h: Hook, ctx: HookContext) -> HookDecision:
+    """Run one code hook. An exception or timeout is ``h.on_error``, never an escape."""
+    assert h.fn is not None
+    fn = h.fn
+
+    def call() -> object:
+        ret = fn(ctx)
+        return run_coro_blocking(ret, h.timeout_s) if inspect.isawaitable(ret) else ret
+
+    try:
+        return coerce_decision(call() if h.timeout_s is None else _in_thread(call, h.timeout_s))
+    except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - a broken guard is not consent when on_error is deny
+        return HookDecision(verb=h.on_error, reason=f"hook error: {str(exc) or type(exc).__name__}", failed=True)
 
 
 def _publish(event: HookEvent, ctx: HookContext, out: HookOutcome) -> HookOutcome:
@@ -137,9 +178,10 @@ class _Acc:
 
 
 class HookRunner:
-    def __init__(self, registry: HookRegistry, *, max_context_chars: int = 10000,
+    def __init__(self, registry: HookRegistry, *, code_hooks: Sequence[Hook] = (), max_context_chars: int = 10000,
                  headless: bool = False, top_level: bool = False) -> None:
         self._registry = registry
+        self._code_hooks = tuple(code_hooks)
         self.max_context_chars = max_context_chars
         self.headless = headless
         self.top_level = top_level
@@ -154,6 +196,7 @@ class HookRunner:
     def _plan(self, event: HookEvent, ctx: HookContext) -> _Plan | None:
         """The hooks and deciding subscribers to run, or ``None`` when matching itself failed."""
         try:
+            code = [h for h in self._code_hooks if code_hook_matches(h, ctx)]
             matched = self._registry.matching(event, ctx)
             tid = ctx.config.get("thread_id")
             thread = [h for h in thread_hooks(tid) if h.spec.enabled and h.spec.event is event
@@ -171,7 +214,7 @@ class HookRunner:
                 if (key := _handler_key(h)) not in seen:
                     seen.add(key)
                     cc.append(h)
-        return _Plan(native, cc, deciders)
+        return _Plan(native, cc, deciders, code)
 
     # --- entry points ---
 
@@ -225,8 +268,16 @@ class HookRunner:
         acc = _Acc(event, ctx)
         native, cc = plan.native, plan.cc
         stop: tuple[HookDecision, str] | None = None
+        for code in plan.code:  # the host's own hooks go first (D30)
+            d = self._finish(event, code.name, run_code_hook(code, acc.ctx), acc.ctx)
+            acc.add(d)
+            if d.verb in ("deny", "interrupt"):
+                stop = (d, "code")
+                break
+            if d.verb == "modify":
+                acc.ctx = _fold(acc.ctx, d)
         chan = ctx.channel
-        if isinstance(chan, EventChannel):
+        if isinstance(chan, EventChannel) and stop is None:
             for sub in plan.deciders:  # same rules as a hook: honored verbs, capped text, deny/interrupt stop the chain
                 d = self._finish(event, sub.name, chan.decide(sub, lifecycle_event(event, acc.ctx, None)), acc.ctx)
                 acc.add(d)
