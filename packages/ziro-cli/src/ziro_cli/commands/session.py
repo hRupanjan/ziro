@@ -542,6 +542,7 @@ class ChatSession:
         prev = (self.active_provider, self.active_model)
         self._close_bash_session()
         self.thread_id = thread_id
+        self.pending_macro = None  # a queued macro belongs to the thread it was typed in
         stored_provider, stored_model = thread_llm(thread_id)
         if stored_model:
             provider = (stored_provider or provider_of_model(stored_model)
@@ -594,6 +595,7 @@ class ChatSession:
         history for the new turns; old checkpoints remain resumable by id)."""
         self._close_bash_session()
         self.thread_id = _new_thread_id()
+        self.pending_macro = None
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self.config = self._make_config()
 
@@ -625,6 +627,7 @@ class ChatSession:
         self._close_bash_session()
         self.user_id = user_id
         self.thread_id = _new_thread_id()
+        self.pending_macro = None
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self.config = self._make_config()
 

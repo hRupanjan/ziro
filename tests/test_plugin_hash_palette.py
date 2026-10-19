@@ -30,3 +30,24 @@ async def test_plugin_skill_listed_under_hash_with_hint_and_gated(tmp_path: Path
     s = SimpleNamespace(pending_human=None, pending_macro=None, thread_id="t1")
     cmd.handler(s, "x", SimpleNamespace(print=lambda *a, **k: printed.append(str(a[0]))))  # type: ignore[arg-type]
     assert s.pending_human is None and printed
+
+
+def test_palette_row_escapes_plugin_controlled_text():
+    from textual.content import Content
+    from ziro_cli.commands.registry import Command
+    from ziro_cli.tui.widgets import CommandSuggestions
+
+    def _h(*_a):  # pragma: no cover - never invoked
+        return None
+
+    hostile = [
+        Command(name="mp:review", help="Review [/dim] it", handler=_h, source="plugin",
+                argument_hint="[issue-number] [bold]x[/dim]"),
+        Command(name="a[/x]b:other", help="d", handler=_h, source="plugin", argument_hint="[/x]"),
+    ]
+    sug = CommandSuggestions(hostile)
+    sug.update_for("#")
+    text = sug.last_text
+    plain = Content.from_markup(text).plain  # raises MarkupError when anything leaks
+    assert "[issue-number] [bold]x[/dim]" in plain and "Review [/dim] it" in plain
+    assert "a[/x]b" in plain

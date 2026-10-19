@@ -86,12 +86,13 @@ def _inline_files(text: str) -> str:
     return _FILE_TOKEN.sub(_sub, text)
 
 
-def make_invocable_command(inv: "PluginInvocable") -> Command:
+def make_invocable_command(inv: "PluginInvocable", *, allow_shell: bool = True) -> Command:
     """Build a ``#`` ``Command`` for a plugin skill or command. A plain macro queues its
     rendered turn on ``session.pending_human``; one with trusted shell blocks or
     ``context: fork`` queues ``session.pending_macro`` for the front-end to finish.
     Thread-scoped plugins: the macro is DECLINED (no turn queued) when its owning
-    plugin is inactive for the session's current thread."""
+    plugin is inactive for the session's current thread. ``allow_shell=False`` never
+    runs shell blocks (no trust lookup), for an invocable with no real plugin root."""
     help_text = (inv.description or "plugin prompt macro").strip().splitlines()[0][:80]
 
     def _handler(session: "ChatSession", arg: str, console: "Console") -> CommandResult:
@@ -119,7 +120,7 @@ def make_invocable_command(inv: "PluginInvocable") -> Command:
                 f"Enable it with /plugins enable {safe_id}[/yellow]"
             )
             return CommandResult()
-        trusted = has_shell_blocks(inv.body) and trust.plugin_dangerous_allowed(
+        trusted = allow_shell and has_shell_blocks(inv.body) and trust.plugin_dangerous_allowed(
             inv.plugin_id, inv.plugin_root
         )
         conf = (getattr(session, "config", None) or {}).get("configurable", {})
@@ -133,6 +134,7 @@ def make_invocable_command(inv: "PluginInvocable") -> Command:
             inline=_inline_files,
         )
         if rendered.commands or inv.frontmatter.context == "fork":
+            session.pending_human = None
             session.pending_macro = PendingMacro(inv, arg, rendered)
             return CommandResult()
         # The rendered body IS the prompt (like Claude Code) - no injected
@@ -142,6 +144,7 @@ def make_invocable_command(inv: "PluginInvocable") -> Command:
         overrides = turn_overrides(inv)
         if overrides is not None:
             tags[TURN_OVERRIDES_KEY] = overrides
+        session.pending_macro = None
         session.pending_human = HumanMessage(content=rendered.text, additional_kwargs=tags)
         return CommandResult()
 
@@ -159,7 +162,7 @@ def make_invocable_command(inv: "PluginInvocable") -> Command:
 def make_prompt_command(name: str, template: str, description: str,
                         plugin_id: str) -> Command:
     """A ``#`` command for a bare template (no frontmatter): a thin wrapper over
-    ``make_invocable_command``."""
+    ``make_invocable_command``. Test-only: it has no plugin root, so shell blocks are off."""
     from ziro.plugins.frontmatter import SkillFrontmatter
     from ziro.plugins.invocables import PluginInvocable
 
@@ -167,7 +170,7 @@ def make_prompt_command(name: str, template: str, description: str,
         name=name, kind="command", plugin_id=plugin_id, plugin_root=Path("."),
         body=template, frontmatter=SkillFrontmatter(description=description),
         description=description, argument_hint="", skill_dir=None,
-    ))
+    ), allow_shell=False)
 
 
 def register_plugin_prompt_commands(registry: "CommandRegistry") -> int:

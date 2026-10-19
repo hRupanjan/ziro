@@ -233,3 +233,63 @@ def test_fork_and_trusted_blocks_queue_a_pending_macro(tmp_path, monkeypatch):
         make_invocable_command(inv).handler(session, "it", console=None)  # type: ignore[arg-type]
         assert session.pending_human is None and session.pending_macro.invocable is inv
     assert session.pending_macro.rendered.commands == ("date",)
+
+
+def test_macro_handler_keeps_one_pending_slot(monkeypatch):
+    """Queuing a plain turn drops a stale macro; queuing a macro drops a stale turn."""
+    from langchain_core.messages import HumanMessage
+    from ziro.plugins import discovery
+    from ziro.plugins.frontmatter import SkillFrontmatter
+    from ziro.plugins.invocables import PluginInvocable
+    from ziro_cli.commands.prompt_macros import make_invocable_command
+
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {"mp/mp"})
+    session = SimpleNamespace(pending_human=None, pending_macro="stale", thread_id="t1")
+    make_prompt_command("mp:greet", "Hi", "d", "mp/mp").handler(session, "", console=None)  # type: ignore[arg-type]
+    assert session.pending_human is not None and session.pending_macro is None
+    fork = PluginInvocable(
+        name="mp:f", kind="command", plugin_id="mp/mp", plugin_root=Path("."), body="Hi",
+        frontmatter=SkillFrontmatter(description="d", context="fork"), description="d",
+        argument_hint="", skill_dir=None,
+    )
+    session.pending_human = HumanMessage(content="stale")
+    make_invocable_command(fork).handler(session, "", console=None)  # type: ignore[arg-type]
+    assert session.pending_macro is not None and session.pending_human is None
+
+
+def test_pending_macro_cleared_on_new_thread_and_switch(monkeypatch):
+    from ziro.runtime.runner import TurnRunner
+    from ziro_cli.commands.session import ChatSession
+
+    r = object.__new__(TurnRunner)
+    r.pending_macro = "stale"
+    r._close_bash_session = lambda: None
+    r._build_config = lambda: {}
+    r.new_thread()
+    assert r.pending_macro is None
+
+    s = object.__new__(ChatSession)
+    s.pending_macro = "stale"
+    s._close_bash_session = lambda: None
+    s._make_config = lambda: {}
+    s.mode = "normal"
+    s.clear_thread()
+    assert s.pending_macro is None
+
+    import inspect
+
+    assert "pending_macro = None" in inspect.getsource(ChatSession.switch_thread)
+    assert "pending_macro = None" in inspect.getsource(TurnRunner.switch_thread)
+
+
+def test_make_prompt_command_never_trusts_the_cwd(monkeypatch):
+    """The bare-template wrapper has no plugin root: shell blocks must never hash '.'."""
+    from ziro.core import trust
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {"mp/mp"})
+    calls: list = []
+    monkeypatch.setattr(trust, "plugin_dangerous_allowed", lambda *a, **k: calls.append(a) or True)
+    session = SimpleNamespace(pending_human=None, pending_macro=None, thread_id="t1")
+    make_prompt_command("mp:sh", "run:\n```!\necho hi\n```", "d", "mp/mp").handler(session, "", console=None)  # type: ignore[arg-type]
+    assert calls == []

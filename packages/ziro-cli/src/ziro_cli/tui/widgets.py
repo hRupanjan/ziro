@@ -861,8 +861,10 @@ class CommandSuggestions(Static):
             if grouped:
                 pid = insert[1:].split(":", 1)[0]
                 if pid != prev_pid:
-                    lines.append(f"[dim]{pid}[/dim]")
+                    lines.append(f"[dim]{escape_markup(printable_ascii(pid))}[/dim]")
                     prev_pid = pid
+                # plugin-controlled (hint, help): escaped at paint so prefix matching sees raw text
+                disp = escape_markup(printable_ascii(disp))
             if n == self.selected:
                 lines.append(f"[reverse {p.primary}]› {disp}[/reverse {p.primary}]")
             else:
