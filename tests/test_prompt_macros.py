@@ -224,7 +224,7 @@ def test_fork_and_trusted_blocks_queue_a_pending_macro(tmp_path, monkeypatch):
     from ziro_cli.commands.prompt_macros import make_invocable_command
 
     monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {"local/mp"})
-    monkeypatch.setattr(trust, "plugin_dangerous_allowed", lambda pid, d, headless=False: True)
+    monkeypatch.setattr(trust, "plugin_dangerous_allowed", lambda pid, d, **k: True)
     base = dict(plugin_id="local/mp", plugin_root=tmp_path, description="d", argument_hint="", skill_dir=None, kind="skill")
     fork = PluginInvocable(name="mp:f", body="look $ARGUMENTS", frontmatter=SkillFrontmatter(context="fork"), **base)
     sh = PluginInvocable(name="mp:s", body="!`date`", frontmatter=SkillFrontmatter(), **base)
@@ -293,3 +293,25 @@ def test_make_prompt_command_never_trusts_the_cwd(monkeypatch):
     session = SimpleNamespace(pending_human=None, pending_macro=None, thread_id="t1")
     make_prompt_command("mp:sh", "run:\n```!\necho hi\n```", "d", "mp/mp").handler(session, "", console=None)  # type: ignore[arg-type]
     assert calls == []
+
+
+def test_handler_trusted_flag_uses_the_session_headless_config(tmp_path, monkeypatch):
+    from ziro.core import trust
+    from ziro.plugins import discovery
+    from ziro.plugins.frontmatter import SkillFrontmatter
+    from ziro.plugins.invocables import PluginInvocable
+    from ziro_cli.commands.prompt_macros import make_invocable_command
+
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {"local/mp"})
+    (tmp_path / "f").write_text("x", encoding="utf-8")
+    trust.record_plugin_trust("local/mp", tmp_path)
+    inv = PluginInvocable(name="mp:s", kind="skill", plugin_id="local/mp", plugin_root=tmp_path, body="!`date`",
+                          frontmatter=SkillFrontmatter(), description="", argument_hint="", skill_dir=None)
+    queued = []
+    for headless in (False, True):
+        session = SimpleNamespace(pending_human=None, pending_macro=None, thread_id="t1",
+                                  config={"configurable": {"plugins_headless": headless}})
+        make_invocable_command(inv).handler(session, "", console=None)  # type: ignore[arg-type]
+        queued.append(session.pending_macro is not None and bool(session.pending_macro.rendered.commands))
+    assert queued == [True, False]  # a headless session renders the block as untrusted, not as a doomed run

@@ -2,7 +2,7 @@ import argparse
 import asyncio
 import threading
 import uuid
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 from rich.console import Console, Group
 from rich.markdown import Markdown
@@ -11,6 +11,11 @@ from rich.text import Text
 from rich.theme import Theme as RichTheme
 
 from ziro_cli.tui.theme import ASH, BONE, NEON, SLATE
+if TYPE_CHECKING:
+    from langchain_core.messages import HumanMessage
+
+    from ziro_cli.commands.session import ChatSession
+
 # F26: the rest of the app surface (commands/session/graph/memory) pulls in the graph
 # stack (torch). It is used only by the REPL ``chat`` and is imported lazily there, so
 # ``import ziro_cli.main`` stays torch-free and the TUI shell (``_launch_tui``) can paint
@@ -85,6 +90,29 @@ def _resolve_headless_flavour(flag: str | None, user_id: str) -> str | None:
     except Exception:  # noqa: BLE001 — a broken flavour layer must not kill headless
         return None
     return names[0] if len(names) == 1 else None
+
+
+async def _take_pending_turn(session: "ChatSession", console: Console) -> "HumanMessage | None":
+    """The turn a handled command queued: a macro (it wins over ``pending_human``) finished
+    first, else the plain human message. ``None`` when nothing was queued or the macro aborted."""
+    import rich.markup
+
+    from ziro.graph.interrupts import render_interactive
+    from ziro_cli.commands.macro_runner import finish_pending_macro
+
+    async def _inline(c):  # type: ignore[no-untyped-def]
+        return await c
+
+    macro, session.pending_macro = session.pending_macro, None
+    human, session.pending_human = session.pending_human, None
+    if macro is None:
+        return human
+    return await finish_pending_macro(
+        session, macro,
+        approve=lambda req: asyncio.to_thread(render_interactive, req, console),
+        submit=_inline,
+        notify=lambda s: console.print(f"[yellow]{rich.markup.escape(s)}[/yellow]"),
+    )
 
 
 async def chat(
@@ -265,31 +293,9 @@ async def chat(
                             console.print(f"[red]{exc}[/red]")
                         return False
                     # a prompt macro queued a turn to send; fall through to invoke it.
-                    macro = session.pending_macro
-                    if macro is not None:
-                        # trusted shell blocks / `context: fork`: finish before the turn
-                        import rich.markup
-
-                        from ziro_cli.commands.macro_runner import finish_pending_macro
-
-                        async def _inline(c):  # type: ignore[no-untyped-def]
-                            return await c
-
-                        session.pending_macro = None
-                        macro_human = await finish_pending_macro(
-                            session, macro,
-                            approve=lambda req: asyncio.to_thread(render_interactive, req, console),
-                            submit=_inline,
-                            notify=lambda s: console.print(f"[yellow]{rich.markup.escape(s)}[/yellow]"),
-                        )
-                        if macro_human is None:
-                            return False
-                        human = macro_human
-                    elif session.pending_human is None:
+                    human = await _take_pending_turn(session, console)
+                    if human is None:
                         return False
-                    else:
-                        human = session.pending_human
-                    session.pending_human = None
                 else:
                     if user_input.startswith("/"):
                         name = user_input[1:].split(" ", 1)[0]

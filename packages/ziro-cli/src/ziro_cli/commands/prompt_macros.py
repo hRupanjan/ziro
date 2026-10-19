@@ -120,10 +120,12 @@ def make_invocable_command(inv: "PluginInvocable", *, allow_shell: bool = True) 
                 f"Enable it with /plugins enable {safe_id}[/yellow]"
             )
             return CommandResult()
-        trusted = allow_shell and has_shell_blocks(inv.body) and trust.plugin_dangerous_allowed(
-            inv.plugin_id, inv.plugin_root
-        )
         conf = (getattr(session, "config", None) or {}).get("configurable", {})
+        # same headless rule as finish_pending_macro, so the render and the run agree
+        trusted = allow_shell and has_shell_blocks(inv.body) and trust.plugin_dangerous_allowed(
+            inv.plugin_id, inv.plugin_root, headless=conf.get("plugins_headless", True) is not False,
+            entry=inv.trust_entry,
+        )
         rendered = render_invocable(
             inv,
             arg,

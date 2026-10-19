@@ -84,3 +84,57 @@ async def test_fork_handle_and_abort_notify(monkeypatch):
     monkeypatch.setattr(fork, "run_skill_fork", boom)
     assert await finish_pending_macro(session, m, approve=None, submit=_inline, notify=notes.append) is None
     assert notes[-1] == "#mp:x aborted: subagents are not available"
+
+
+async def test_trusted_flag_follows_the_session_headless_config_and_recorded_trust(tmp_path, monkeypatch):
+    from ziro.core import trust
+    from ziro.plugins import shell_blocks
+
+    seen: list[bool] = []
+
+    async def fake(commands, **k):
+        seen.append(k["trusted"])
+        return ["@now"]
+
+    monkeypatch.setattr(shell_blocks, "run_shell_blocks", fake)
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    root = tmp_path / "mp"
+    root.mkdir()
+    (root / "f").write_text("x", encoding="utf-8")
+    trust.record_plugin_trust("local/mp", root)
+    inv = PluginInvocable(name="mp:x", kind="skill", plugin_id="local/mp", plugin_root=root,
+                          body="", frontmatter=SkillFrontmatter(), description="", argument_hint="", skill_dir=None)
+    macro = PendingMacro(inv, "a", RenderedInvocable(text=f"out {shell_marker(0)}", commands=("date",)))
+    for config in ({"configurable": {"plugins_headless": False}}, {"configurable": {"plugins_headless": True}},
+                   {"configurable": {}}, None):
+        await finish_pending_macro(SimpleNamespace(config=config), macro, approve=None, submit=_inline, notify=lambda s: None)
+    assert seen == [True, False, False, False]  # only an attended session honors the recorded trust
+
+
+async def test_repl_pending_turn_prefers_a_macro_and_an_abort_returns_none(monkeypatch):
+    from langchain_core.messages import HumanMessage
+
+    from ziro.plugins import shell_blocks
+    from ziro_cli import main
+
+    async def fake(commands, **k):
+        return ["@now"]
+
+    monkeypatch.setattr(shell_blocks, "run_shell_blocks", fake)
+    notes: list[str] = []
+    console = SimpleNamespace(print=lambda s: notes.append(s))
+    session = SimpleNamespace(pending_macro=_macro(), pending_human=HumanMessage(content="stale"))
+    human = await main._take_pending_turn(session, console)  # type: ignore[arg-type]
+    assert human.content == r"out \@now" and session.pending_macro is None and session.pending_human is None
+
+    async def abort(commands, **k):
+        raise shell_blocks.MacroAborted("shell step 1 was not approved")
+
+    monkeypatch.setattr(shell_blocks, "run_shell_blocks", abort)
+    session = SimpleNamespace(pending_macro=_macro(), pending_human=None)
+    assert await main._take_pending_turn(session, console) is None  # type: ignore[arg-type]
+    assert session.pending_macro is None and any("aborted: shell step 1 was not approved" in n for n in notes)
+
+    session = SimpleNamespace(pending_macro=None, pending_human=HumanMessage(content="plain"))
+    assert (await main._take_pending_turn(session, console)).content == "plain"  # type: ignore[arg-type]
+    assert await main._take_pending_turn(SimpleNamespace(pending_macro=None, pending_human=None), console) is None  # type: ignore[arg-type]
