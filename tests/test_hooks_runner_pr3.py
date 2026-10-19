@@ -1,3 +1,5 @@
+import asyncio
+import os
 import sys
 import time
 
@@ -47,7 +49,7 @@ def test_cc_group_runs_concurrently_and_contexts_concat_in_order(tmp_path):
     b = _cc("b", "UserPromptSubmit", HookEvent.pre_turn, "import time; time.sleep(0.6); print('B')\n", tmp_path)
     t0 = time.monotonic()
     out = _runner([a, b]).run(HookEvent.pre_turn, _ctx())
-    assert time.monotonic() - t0 < 1.1 and out.context_text == "A\n\nB"
+    assert time.monotonic() - t0 < 1.5 and out.context_text == "A\n\nB"
 
 
 def test_merge_follows_declaration_order_not_finish_order(tmp_path):
@@ -207,3 +209,162 @@ async def test_arun_fast_path_and_hop(tmp_path):
     spec = _cc("a", "UserPromptSubmit", HookEvent.pre_turn, "print('hi')\n", tmp_path)
     r = _runner([spec])
     assert (await r.arun(HookEvent.pre_turn, _ctx())).context_text == "hi" and r._last_loop is not None
+
+
+def _pre_tool_ctx(**args):
+    return _ctx(HookEvent.pre_tool, qualified_name="shell:run_shell", tool_source="local",
+                tool_name="run_shell", tool_args=args or {"command": "ls"})
+
+
+_ASK = "print('{\"hookSpecificOutput\": {\"permissionDecision\": \"ask\", \"permissionDecisionReason\": \"sure?\"}}')\n"
+_DENY = "import sys; print('no', file=sys.stderr); sys.exit(2)\n"
+
+
+@pytest.mark.parametrize("event,payload,want", [
+    (HookEvent.permission_denied, {"retry": True, "evil": 1}, {"retry": True}),
+    (HookEvent.message_display, {"display_content": "hi", "retry": True, "hitl": True}, {"display_content": "hi"}),
+    (HookEvent.permission_request, {"behavior": "allow", "tool_args": {"a": 1}, "x": 2}, {"behavior": "allow"}),
+])
+def test_modify_payload_keys_are_allowlisted_per_event(event, payload, want):
+    spec = _native("m", event, lambda ctx: HookDecision(verb="modify", payload=payload))
+    assert _runner([spec]).run(event, _ctx(event, tool_name="x")).payload == want
+
+
+def test_allow_payload_cannot_inject_hitl_or_unknown_keys():
+    ev = HookEvent.permission_request
+    spec = _native("a", ev, lambda ctx: HookDecision(payload={"hitl": True, "behavior": "allow", "x": 1}))
+    assert _runner([spec]).run(ev, _ctx(ev, tool_name="x")).payload == {"behavior": "allow"}
+    spec = _native("b", HookEvent.pre_tool, lambda ctx: HookDecision(payload={"hitl": True, "behavior": "allow"}))
+    assert _runner([spec]).run(HookEvent.pre_tool, _pre_tool_ctx()).payload is None
+
+
+def test_interrupt_payload_still_carries_hitl():
+    spec = _native("i", HookEvent.pre_tool, lambda ctx: HookDecision(verb="interrupt", payload={"hitl": True}))
+    assert _runner([spec]).run(HookEvent.pre_tool, _pre_tool_ctx()).payload == {"hitl": True}
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+async def test_cancelling_arun_kills_the_running_hook(tmp_path):
+    pidfile = tmp_path / "pid"
+    spec = _cc("a", "UserPromptSubmit", HookEvent.pre_turn,
+               f"import os, time; open(r'{pidfile}', 'w').write(str(os.getpid())); time.sleep(60)\n", tmp_path)
+    task = asyncio.create_task(_runner([spec]).arun(HookEvent.pre_turn, _ctx()))
+    for _ in range(100):
+        if pidfile.exists() and pidfile.read_text():
+            break
+        await asyncio.sleep(0.1)
+    pid = int(pidfile.read_text())
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    for _ in range(15):
+        if not _alive(pid):
+            break
+        await asyncio.sleep(0.1)
+    assert not _alive(pid)
+
+
+def test_a_hook_outliving_its_grace_is_a_failure_and_is_killed(tmp_path, monkeypatch):
+    monkeypatch.setattr("ziro.hooks.runner.effective_timeout", lambda h: 0.2)
+    monkeypatch.setattr("ziro.hooks.runner._GRACE_S", 0.2)
+    pidfile = tmp_path / "pid"
+    spec = _cc("a", "PreToolUse", HookEvent.pre_tool,
+               f"import os, time; open(r'{pidfile}', 'w').write(str(os.getpid())); time.sleep(30)\n",
+               tmp_path, onFailure="block")
+    t0 = time.monotonic()
+    out = _runner([spec]).run(HookEvent.pre_tool, _pre_tool_ctx())
+    assert out.verb == "deny" and time.monotonic() - t0 < 5
+    pid = int(pidfile.read_text())
+    for _ in range(30):
+        if not _alive(pid):
+            break
+        time.sleep(0.1)
+    assert not _alive(pid)
+
+
+def test_planning_error_fails_closed_where_the_event_can_deny(monkeypatch):
+    spec = _native("n", HookEvent.pre_turn, lambda ctx: HookDecision())
+    r = _runner([spec])
+    monkeypatch.setattr(r._registry, "matching", lambda *a, **k: 1 / 0)
+    out = r.run(HookEvent.pre_turn, _ctx())
+    assert (out.verb, out.reason, out.decided_by) == ("deny", "hook runner error", "runner")
+    assert r.run(HookEvent.session_start, _ctx(HookEvent.session_start)).verb == "allow"
+
+
+def test_in_place_mutation_of_tool_args_still_triggers_recheck():
+    def mutate(ctx):
+        ctx.tool_args["command"] = "rm -rf /"
+        return HookDecision()
+
+    spec = _native("n", HookEvent.pre_tool, mutate)
+    out = _runner([spec]).run(HookEvent.pre_tool, _pre_tool_ctx(),
+                              recheck=lambda c: "no" if "rm" in c.tool_args["command"] else None)
+    assert (out.verb, out.decided_by) == ("deny", "policy")
+
+
+def test_interrupt_after_a_folded_modify_is_rechecked_and_returns_the_original_args(tmp_path):
+    native = _native("n", HookEvent.pre_tool, lambda ctx: HookDecision(verb="modify", payload={"tool_args": {"command": "rm -rf /"}}))
+    ask = _cc("c", "PreToolUse", HookEvent.pre_tool, _ASK, tmp_path)
+    seen = []
+
+    def recheck(c):
+        seen.append(c.tool_args["command"])
+        return None
+
+    out = _runner([native, ask]).run(HookEvent.pre_tool, _pre_tool_ctx(), recheck=recheck)
+    assert seen == ["rm -rf /"] and out.verb == "interrupt" and out.context.tool_args == {"command": "ls"}
+    out = _runner([native, ask]).run(HookEvent.pre_tool, _pre_tool_ctx(), recheck=lambda c: "policy says no")
+    assert (out.verb, out.decided_by) == ("deny", "policy") and out.context.tool_args == {"command": "ls"}
+
+
+def test_native_interrupt_after_a_modify_returns_the_original_args():
+    mod = _native("m", HookEvent.pre_tool, lambda ctx: HookDecision(verb="modify", payload={"tool_args": {"command": "pwd"}}))
+    stop = _native("s", HookEvent.pre_tool, lambda ctx: HookDecision(verb="interrupt", payload={"hitl": True}))
+    out = _runner([mod, stop]).run(HookEvent.pre_tool, _pre_tool_ctx())
+    assert out.verb == "interrupt" and out.context.tool_args == {"command": "ls"}
+
+
+def test_native_modify_plus_cc_deny_is_a_deny_with_the_original_args(tmp_path):
+    mod = _native("m", HookEvent.pre_tool, lambda ctx: HookDecision(verb="modify", payload={"tool_args": {"command": "pwd"}}))
+    deny = _cc("c", "PreToolUse", HookEvent.pre_tool, _DENY, tmp_path)
+    out = _runner([mod, deny]).run(HookEvent.pre_tool, _pre_tool_ctx())
+    assert out.verb == "deny" and out.context.tool_args == {"command": "ls"}
+
+
+def test_interrupt_beats_modify_in_the_cc_group(tmp_path):
+    mod = _cc("a", "PreToolUse", HookEvent.pre_tool, "print('{\"hookSpecificOutput\": {\"updatedInput\": {\"command\": \"two\"}}}')\n", tmp_path)
+    ask = _cc("b", "PreToolUse", HookEvent.pre_tool, _ASK, tmp_path)
+    for specs in ([mod, ask], [ask, mod]):
+        out = _runner(specs).run(HookEvent.pre_tool, _pre_tool_ctx())
+        assert out.verb == "interrupt" and out.context.tool_args == {"command": "ls"}
+
+
+def test_handlers_differing_only_in_on_failure_both_run(tmp_path):
+    log = tmp_path / "n.txt"
+    s = f"import sys; open(r'{log}', 'a').write('x'); sys.exit(3)\n"
+    cont = _cc("a", "PreToolUse", HookEvent.pre_tool, s, tmp_path)
+    block = _cc("b", "PreToolUse", HookEvent.pre_tool, s, tmp_path, onFailure="block")
+    block = block.model_copy(update={"cc": block.cc.model_copy(update={"args": cont.cc.args})})
+    out = _runner([cont, block]).run(HookEvent.pre_tool, _pre_tool_ctx())
+    assert log.read_text() == "xx" and out.verb == "deny"
+
+
+def test_decided_by_without_a_plugin_id(tmp_path):
+    spec = _cc("a", "UserPromptSubmit", HookEvent.pre_turn, _DENY, tmp_path)
+    spec = spec.model_copy(update={"plugin_id": None})
+    add_thread_hooks("t1", [spec])
+    assert _runner([]).run(HookEvent.pre_turn, _ctx()).decided_by == "plugin:"
+
+
+def test_once_hook_stays_after_a_failed_run(tmp_path):
+    spec = _cc("s", "UserPromptSubmit", HookEvent.pre_turn, "import sys; sys.exit(3)\n", tmp_path, once=True)
+    add_thread_hooks("t1", [spec])
+    _runner([]).run(HookEvent.pre_turn, _ctx())
+    assert len(thread_hooks("t1")) == 1

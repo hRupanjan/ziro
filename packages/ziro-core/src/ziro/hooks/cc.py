@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
@@ -529,6 +529,7 @@ def cc_decision(event: HookEvent, result: CcHookResult) -> HookDecision:
 
 _HEAD_CHARS = 2000
 _MAX_REASON = 2000  # chars of a hook's reason kept; a 256 KiB stderr is not a reason
+MAX_REASON = _MAX_REASON  # public: the runner bounds reasons the same way
 
 
 def _segment(s: str) -> str:
@@ -750,8 +751,24 @@ def _close_idle(pairs: list[tuple[IO[bytes], threading.Thread]]) -> None:
                 pass
 
 
+def _wait(proc: subprocess.Popen[bytes], timeout: float | None, cancelled: Callable[[], bool] | None) -> int:
+    """``proc.wait`` that also gives up (``RuntimeError``) within 0.2 s of ``cancelled()`` turning true."""
+    if cancelled is None:
+        return proc.wait(timeout=timeout)
+    end = None if timeout is None else time.monotonic() + timeout
+    while not cancelled():
+        left = 0.2 if end is None else min(0.2, end - time.monotonic())
+        if left <= 0:
+            raise subprocess.TimeoutExpired(proc.args, timeout or 0)
+        try:
+            return proc.wait(timeout=left)
+        except subprocess.TimeoutExpired:
+            pass
+    raise RuntimeError("hook cancelled")
+
+
 def run_bounded(argv: list[str], stdin: bytes, *, env: Mapping[str, str] | None, cwd: str | None,
-                timeout: float | None) -> tuple[int | None, bytes, bytes, bool]:
+                timeout: float | None, cancelled: Callable[[], bool] | None = None) -> tuple[int | None, bytes, bytes, bool]:
     """Run ``argv`` in its own process group with at most 256 KiB kept per stream.
 
     Returns ``(exit code, stdout, stderr, timed_out)``. A timeout, or any failure after the spawn, kills the
@@ -774,7 +791,7 @@ def run_bounded(argv: list[str], stdin: bytes, *, env: Mapping[str, str] | None,
         for _, w in pairs:
             w.start()
         try:
-            code = proc.wait(timeout=timeout)
+            code = _wait(proc, timeout, cancelled)
         except subprocess.TimeoutExpired:
             timed_out = True
             _kill_tree(proc)
@@ -786,6 +803,10 @@ def run_bounded(argv: list[str], stdin: bytes, *, env: Mapping[str, str] | None,
             w.join(timeout=2)
     except BaseException:
         _kill_tree(proc)
+        try:
+            proc.wait(timeout=5)  # reap it, so the pid is really gone
+        except subprocess.TimeoutExpired:
+            pass
         raise
     finally:
         _close_idle(pairs)
@@ -797,6 +818,11 @@ def _base(spec: HookSpec, ctx: HookContext, h: CcHandler) -> CcHookResult:
                         cc_tool_name=cc_tool_name(ctx.qualified_name or ctx.tool_name, ctx.tool_source))
 
 
+def _cancelled(ctx: HookContext) -> Callable[[], bool] | None:
+    fn = ctx.runtime.get("cancelled")  # set by the runner so an aborted turn or a wedged hook kills the process
+    return fn if callable(fn) else None
+
+
 def _run_command(spec: HookSpec, ctx: HookContext, h: CcHandler) -> CcHookResult:
     base = _base(spec, ctx, h)
     argv = _command_argv(spec, ctx, h)
@@ -804,7 +830,7 @@ def _run_command(spec: HookSpec, ctx: HookContext, h: CcHandler) -> CcHookResult
         return CcHookResult(None, error="no interpreter", hook_name=base.hook_name, on_failure=base.on_failure)
     stdin = json.dumps(cc_stdin(ctx.event, ctx), default=str).encode("utf-8")
     code, out, err, timed_out = run_bounded(argv, stdin, env=hook_env(spec, ctx), cwd=project_dir(ctx),
-                                            timeout=effective_timeout(h))
+                                            timeout=effective_timeout(h), cancelled=_cancelled(ctx))
     return CcHookResult(code, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"),
                         error="timed out" if timed_out else "", hook_name=base.hook_name,
                         cc_tool_name=base.cc_tool_name, on_failure=base.on_failure)
