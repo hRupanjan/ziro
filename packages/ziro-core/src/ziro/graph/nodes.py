@@ -451,16 +451,14 @@ def make_agent_node(
             try:
                 response = llm_with_tools.invoke([system] + clean_messages, config)
             except Exception as exc:
-                if _is_bad_request(exc) and any(
-                    word in str(exc).lower() for word in ("effort", "reasoning")
-                ):
+                lowered = None
+                if _is_bad_request(exc) and "effort" in str(exc).lower():
                     from ziro.llm import registry as _llm_registry
 
                     lowered = _llm_registry.lower_effort_adapter(
                         _llm_box[0], thread_id
                     )
-                    if lowered is None:
-                        raise
+                if lowered is not None:
                     _llm_box[0] = lowered
                     llm_with_tools = _llm_box[0].bind_tools(tools)
                     response = llm_with_tools.invoke([system] + clean_messages, config)

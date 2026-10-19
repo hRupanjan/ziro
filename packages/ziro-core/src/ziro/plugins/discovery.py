@@ -18,7 +18,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, TypedDict, Unpack
 
 from ziro.plugins.adapters.import_claude_code import import_claude_code
 from ziro.plugins.models import Plugin, PluginSource
@@ -244,7 +244,14 @@ def discover_plugins(
 # --- cached registry --------------------------------------------------------
 
 _REGISTRY: PluginRegistry | None = None
-_LAST_KW: dict[str, Any] = {}  # roots of the last scan, so a fresh re-read sees the same plugins
+class _ScanRoots(TypedDict, total=False):
+    native_roots: list[Path] | None
+    claude_code_dir: Path | None
+    enabled_state: dict[str, bool] | None
+    skills_dirs: list[Path] | None
+
+
+_LAST_KW: _ScanRoots = {}  # roots of the last scan, so a fresh re-read sees the same plugins
 
 
 def get_registry() -> PluginRegistry:
@@ -255,10 +262,10 @@ def get_registry() -> PluginRegistry:
     return _REGISTRY
 
 
-def reload_registry(**kw) -> PluginRegistry:
+def reload_registry(**kw: Unpack[_ScanRoots]) -> PluginRegistry:
     """Re-scan disk into a fresh registry and cache it (F42 ``/reload-plugins``)."""
     global _REGISTRY, _LAST_KW
-    _LAST_KW = dict(kw)
+    _LAST_KW = _ScanRoots(**kw)
     reg = PluginRegistry()
     for p in discover_plugins(**kw):
         reg.add(p)

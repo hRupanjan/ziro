@@ -222,7 +222,9 @@ def get_child_graph(
         and plugin_trusted is not None and plugin_trusted()
     )
     if agent_shell:
+        verdict = cast(AgentProfile, profile)._trusted
         profile = dataclasses.replace(cast(AgentProfile, profile), agent_shell=True)
+        profile._trusted = verdict  # replace() drops the init=False verdict; keep the one that gated agent_shell
     if headless and getattr(profile, "plugin_owner", None) is not None:
         allowed: set[str] = set()
     else:

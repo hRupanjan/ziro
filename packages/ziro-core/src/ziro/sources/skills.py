@@ -126,13 +126,13 @@ class SkillLibrary:
         from ziro.skills.frontmatter import parse_skill_frontmatter, split_frontmatter
 
         entries: dict[str, tuple[SkillMeta, str, Source]] = {}
-        seen = 0
+        seen = hidden_seen = 0
         for path in source.files("skills/"):
             parts = path.split("/")
             if len(parts) != 3 or parts[0] != "skills" or parts[2] != "SKILL.md" or not safe_id(parts[1]):
                 continue
             skill_id = parts[1]
-            if seen >= self.max_entries:
+            if seen >= self.max_entries or hidden_seen >= self.max_entries * 4:  # hidden skills get a larger cap
                 diagnostics.append(Diagnostic(source.id, path, f"skipped after max_entries={self.max_entries}"))
                 continue
             try:
@@ -143,14 +143,17 @@ class SkillLibrary:
             sfm = parse_skill_frontmatter(frontmatter)
             hidden = sfm.disable_model_invocation  # never reaches the model; still runs from `#`
             seen += not hidden
+            hidden_seen += hidden
             name = sfm.name or skill_id
             description = str(frontmatter.get("description") or "").strip()  # native behavior, uncapped
-            if sfm.when_to_use:
-                description = f"{description} {sfm.when_to_use[:1536]}".strip()
             origin, plugin = ("host", None)
             skill_origin = getattr(source, "skill_origin", None)
             if callable(skill_origin):
                 origin, plugin = skill_origin(skill_id)
+            if sfm.when_to_use:
+                # D33: a plugin skill's description + when_to_use share one 1,536 character cap
+                joined = f"{description} {sfm.when_to_use if plugin else sfm.when_to_use[:1536]}".strip()
+                description = joined[:1536] if plugin else joined
             local_path = getattr(source, "local_path", None)
             disk_path = local_path(path) if callable(local_path) else None
             entries[skill_id] = (SkillMeta(skill_id, name, description, source.id, origin, plugin, disk_path, hidden), text, source)

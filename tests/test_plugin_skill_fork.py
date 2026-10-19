@@ -302,7 +302,7 @@ async def test_fork_never_raises_past_macro_aborted(captured, tmp_path, monkeypa
                              parent_profile=Boom(SpawnPolicy()), state={})
     assert secret not in str(e.value) and e.value.__context__ is None and e.value.__cause__ is None
 
-    async def boom(*a, **k):
+    def boom(*a, **k):  # start_background_subagent is sync: an async fake would never raise
         raise ValueError(secret)
 
     monkeypatch.setattr(fork, "start_background_subagent", boom)

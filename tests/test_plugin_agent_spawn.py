@@ -240,3 +240,15 @@ async def test_trust_hash_runs_off_the_event_loop(plugin_env, monkeypatch):
     await run_subagent("fd:reader", "go", state={}, config=CFG, spawn_ctx=_ctx(), policy=SpawnPolicy())
     assert seen["allowed"][-1] == {"fs:read_file", "fs:grep"}  # still trusted
     assert threads and all(t is not threading.main_thread() for t in threads)
+
+
+def test_menu_hashes_each_plugin_tree_once(plugin_env, monkeypatch):
+    from ziro.core import trust
+    from ziro.subagents.tool import _enumerate_children
+
+    hashes: list[str] = []
+    real = trust.plugin_dangerous_allowed
+    monkeypatch.setattr(trust, "plugin_dangerous_allowed", lambda *a, **k: hashes.append(a[0]) or real(*a, **k))
+    menu = _enumerate_children(SpawnPolicy(), _ctx().subagents)
+    plugin_agents = [part for part in menu.split("; ") if part.startswith("fd:")]
+    assert len(plugin_agents) >= 2 and hashes == ["local/fd"]

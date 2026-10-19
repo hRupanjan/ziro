@@ -59,17 +59,24 @@ def _enumerate_children(
     from ziro.subagents.orchestrator import _spawnable_profiles
 
     lines = []
+    verdicts: dict[tuple[object, object], bool | None] = {}  # one tree hash per plugin, not per agent
     for p in _spawnable_profiles(subagents):
         if p.agent_id in policy.denylist:
             continue
         if policy.allowed_children and p.agent_id not in policy.allowed_children:
             continue
+        owner = getattr(p, "plugin_owner", None)
+        key = (owner, getattr(p, "plugin_dir", None))
+        if owner is not None and key in verdicts:
+            setattr(p, "_trusted", verdicts[key])  # noqa: B010 - the profile caches its verdict here
         # Name the child's tools: a description alone let the parent send local
         # file reads to scout (web-only), which could not do them.
         try:
             declared = list(p.load_tool_policy().core_tools)
         except Exception:  # noqa: BLE001 -- a malformed child file must not hide the menu
             declared = []
+        if owner is not None:
+            verdicts.setdefault(key, getattr(p, "_trusted", None))
         tools: list[str] = []
         for entry in declared:
             label = entry.split(":")[-1]

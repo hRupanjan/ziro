@@ -100,3 +100,22 @@ def test_native_description_edges_unchanged_and_when_to_use_capped():
     assert lib.meta("a").description == "True"
     desc = lib.meta("b").description
     assert desc.startswith("x" * 3000) and desc.count("y") == 1536
+
+
+def test_plugin_skill_description_and_when_to_use_share_one_cap():
+    class PluginSource(MappingSource):
+        def skill_origin(self, skill_id):
+            return "plugin", "p"
+
+    text = f"---\nname: big\ndescription: {'d' * 1000}\nwhen_to_use: {'w' * 2000}\n---\nB\n"
+    plugin = SkillLibrary([PluginSource({"skills/big/SKILL.md": text})]).meta("big")
+    native = SkillLibrary([MappingSource({"skills/big/SKILL.md": text})]).meta("big")
+    assert len(plugin.description) == 1536 and len(native.description) == 1000 + 1 + 1536
+
+
+def test_hidden_skills_have_their_own_larger_cap():
+    files = {f"skills/h{i}/SKILL.md": HIDDEN for i in range(10)}
+    files["skills/a/SKILL.md"] = SHOWN
+    lib = SkillLibrary([MappingSource(files)], max_entries=2)
+    assert lib.meta("a") is not None  # hidden skills below their cap are read alongside the visible one
+    assert sum("max_entries" in d.message for d in lib._diagnostics) == 2  # 10 hidden, 8 read (4 x max_entries)

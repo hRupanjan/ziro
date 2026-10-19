@@ -104,7 +104,8 @@ def test_agent_node_retries_one_effort_level_lower(monkeypatch):
     assert first.invoke.call_count == 1 and second.invoke.call_count == 2
 
 
-def test_non_effort_bad_request_is_not_an_effort_fallback(monkeypatch):
+@pytest.mark.parametrize("message", ["max_tokens too large", "reasoning_content must be passed back"])
+def test_non_effort_bad_request_is_not_an_effort_fallback(monkeypatch, message):
     monkeypatch.setattr("ziro.io.media_filter.input_modalities", lambda m, p, t=None: None)
     from langgraph.store.memory import InMemoryStore
 
@@ -116,7 +117,7 @@ def test_non_effort_bad_request_is_not_an_effort_fallback(monkeypatch):
 
     llm = MagicMock()
     llm.bind_tools.return_value = llm
-    llm.invoke.side_effect = _BadEffort("max_tokens too large")
+    llm.invoke.side_effect = _BadEffort(message)
     monkeypatch.setattr(registry, "lower_effort_adapter", lambda a, thread=None: pytest.fail("not an effort error"))
     node = make_agent_node(llm, ToolRegistry(), [], [], InMemoryStore(),
                            profile=SpecProfile(AgentSpec(name="t", system_prompt="s")), model="m", provider="openai")

@@ -7,6 +7,7 @@ here writes stdout or stderr itself: ``notify`` is the front-end's channel."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import TYPE_CHECKING, Protocol, TypeVar
 
@@ -56,7 +57,8 @@ async def finish_pending_macro(
                 session=session,  # type: ignore[arg-type]
                 approve=approve,
                 submit=submit,
-                trusted=trust.plugin_dangerous_allowed(
+                trusted=await asyncio.to_thread(  # a tree hash stays off the UI loop
+                    trust.plugin_dangerous_allowed,
                     inv.plugin_id, inv.plugin_root, headless=headless, entry=inv.trust_entry),
             )
             text = fill_shell_outputs(rendered, outputs)
