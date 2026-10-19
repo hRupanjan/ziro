@@ -1626,7 +1626,7 @@ If `_plugins_info` dereferences `session` attributes, pass a `types.SimpleNamesp
 - Consumes: `discovery.discover_plugins(native_roots=[], claude_code_dir=<tmp cc dir>, enabled_state={}, skills_dirs=[])` and everything from Tasks 4 to 15.
 - Each fixture copies the SHAPE (file layout, manifest keys, entry keys) of a real plugin, with stub bodies: scientific-skills (no manifest, `strict: false` entry with a `skills` list), dotnet (root `plugin.json`, default `skills/`), mattpocock-skills (manifest list of single-skill dirs under category folders, undeclared siblings, author object), caveman (inline manifest hooks, no `hooks/`), ponytail (manifest `hooks` path to a non-default file), playwright (flat `.mcp.json`), telegram (`${CLAUDE_PLUGIN_ROOT}` in stdio args), desktop-commander (`displayName`, `skills: "./skills/"`, inline `mcpServers`), pyright-lsp (`strict: false` entry plus the CC-written copy in `plugin.json`), open-code-review (`commands: "./commands"`).
 
-- [ ] **Step 1: Write the test**
+- [x] **Step 1: Write the test**
 
 ```python
 # tests/test_plugin_cc_shapes.py
@@ -1768,8 +1768,8 @@ def test_manifest_commands_dir(plugins):
     assert _ids(p, "command") == ["delegate-review", "review"] and p.import_errors == []
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_cc_shapes.py -q -p no:cacheprovider`. Expected: PASS (every rule it exercises landed in Tasks 4 to 15). A failure here is a bug in those tasks: fix the code, never the shape.
-- [ ] **Step 3: Commit** `test(plugins): real plugin shapes end to end through discovery` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_cc_shapes.py -q -p no:cacheprovider`. Expected: PASS (every rule it exercises landed in Tasks 4 to 15). A failure here is a bug in those tasks: fix the code, never the shape.
+- [x] **Step 3: Commit** `test(plugins): real plugin shapes end to end through discovery` (trailer).
 
 ### Task 18: Gates, AGENTS.md, push and PR
 
