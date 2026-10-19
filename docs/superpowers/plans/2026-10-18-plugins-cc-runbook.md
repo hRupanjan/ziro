@@ -3,7 +3,7 @@
 Runbook for an unattended agent implementing eight plans on a Linux server. Read
 this file first, then the spec, then each plan in order. Nobody is available to
 answer questions. Every design decision is already made: spec section 13 (D33 to
-D85, including the reconciliations in 13.6, 13.7, 13.7b and the hook scope in 13.8) and section 14 (interface contract) override any earlier wording, and each
+D104, including the reconciliations in 13.6, 13.7, 13.7b, the hook scope in 13.8 and the user review in 13.9) and section 14 (interface contract) override any earlier wording, and each
 plan's "Decisions made where the spec is open" closes the code-level choices. If
 something is still not covered, make the smallest choice consistent with the spec,
 record it in the run log, and continue (see Stop rules for when not to).
@@ -12,7 +12,7 @@ record it in the run log, and continue (see Stop rules for when not to).
 
 | What | Path |
 |---|---|
-| Spec (decisions D1 to D85, contracts) | `docs/superpowers/specs/2026-10-02-plugins-cc-parity-design.md` |
+| Spec (decisions D1 to D104, contracts) | `docs/superpowers/specs/2026-10-02-plugins-cc-parity-design.md` |
 | Fix list (evidence, per-PR scope) | `docs/superpowers/plans/2026-10-02-plugins-cc-parity.md` |
 | Run log (append) | `docs/superpowers/plans/2026-10-18-plugins-cc-log.md` |
 | Impact scan (real install, read-only) | `python scripts/plugins_cc_scan.py --json` (default root `${CLAUDE_CONFIG_DIR:-~/.claude}/plugins`) |
@@ -48,7 +48,7 @@ gh repo view --json nameWithOwner -q .nameWithOwner   # must print hRupanjan/zir
 ```
 
 `gh` must act as the repo owner's account. If `gh repo view` cannot see the repo,
-the operator exports `GH_TOKEN` for an account that can before starting; the run
+the operator switches `gh` to an account that can (`gh auth switch`) before starting; the run
 never constructs, asks for or prints a token (spec D84). Record `git rev-parse HEAD` as the run start
 commit in the log.
 

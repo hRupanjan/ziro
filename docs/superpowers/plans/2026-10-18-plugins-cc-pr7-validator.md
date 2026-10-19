@@ -4,16 +4,16 @@
 
 **Goal:** Ship `ziro plugin validate <path>` (fix list L1: plugin dirs and marketplace dirs, errors and warnings with Claude Code wording, `--strict`, `--json`, exit codes 0/1) and `--plugin-dir <path>` (fix list L2, spec D23 and D60: a directory or `.zip`, repeatable, `ZIRO_PLUGIN_DIRS`, loaded for the session as `<name>@inline`, replacing a same-named installed plugin with a log line, disabled by `"<name>@inline": false`, trust still keyed by content hash, re-read by `/reload-plugins`, working for the TUI, the REPL and `-p`).
 
-**Architecture:** A new pure module `ziro.plugins.validate` layers strict checks on top of PR 1's lenient parser: it calls `load_manifest` and `import_claude_code` (which runs `resolve_components`), classifies every `Plugin.import_errors` string, then adds its own manifest, name, hook, MCP and marketplace checks, and returns `ValidationReport`s that the CLI renders as text or JSON. A second new module `ziro.plugins.inline` turns `ZIRO_PLUGIN_DIRS` entries into `Plugin`s (extracting zips into `<USER_ROOT>/plugins/.inline/`), applies the `@inline` disable flags, and `discovery.discover_plugins` folds them in last, replacing same-named plugins. `ziro_cli.main` maps `--plugin-dir` onto `ZIRO_PLUGIN_DIRS` before any front-end branch, so the TUI, the REPL, `-p` and `/reload-plugins` all see the same set through the one discovery entry point. Trust uses PR 2's `/plugins trust <id>` and `ziro plugin trust <id>` (D65), which cover inline plugins like every other discovered plugin; this PR adds no trust command. Zip extraction uses PR 5's `fetchers.safe_extract`; the `@inline` disable flag reads PR 4's `CCSettings.enabled_plugins`.
+**Architecture:** A new pure module `ziro.plugins.validate` layers strict checks on top of PR 1's lenient parser: it calls `load_manifest` and `import_claude_code` (which runs `resolve_components`), classifies every `Plugin.import_errors` string, then adds its own manifest, name, hook, MCP and marketplace checks, and returns `ValidationReport`s that the CLI renders as text or JSON. Skill frontmatter is checked against the Agent Skills open standard by PR 2's single parser (`ziro.skills.frontmatter.validate_open_standard`, D86), reported as warnings. A second new module `ziro.plugins.inline` turns `ZIRO_PLUGIN_DIRS` entries into `Plugin`s (extracting zips into `<USER_ROOT>/plugins/.inline/`), applies the `@inline` disable flags, and `discovery.discover_plugins` folds them in last, replacing same-named plugins. `ziro_cli.main` maps `--plugin-dir` onto `ZIRO_PLUGIN_DIRS` before any front-end branch, so the TUI, the REPL, `-p` and `/reload-plugins` all see the same set through the one discovery entry point. Trust uses PR 2's `/plugins trust <id>` and `ziro plugin trust <id>` (D65), which cover inline plugins like every other discovered plugin; this PR adds no trust command. Zip extraction uses PR 5's `fetchers.safe_extract`; the `@inline` disable flag reads PR 4's `CCSettings.enabled_plugins`.
 
 **Tech Stack:** Python 3.11/3.12, pydantic v2 (the PR 1 models), stdlib `json`/`zipfile`/`ipaddress`/`urllib.parse`, loguru, argparse, pytest, mypy, uv.
 
-**Spec:** `docs/superpowers/specs/2026-10-02-plugins-cc-parity-design.md`: D2, D3, D19, D23, D60, D61, D63 (reserved names), D64 (inline ids), D65 (trust command is PR 2's), D67 (`CLAUDE_CONFIG_DIR`) (sections 13 and 14 override everything earlier). Fix list `docs/superpowers/plans/2026-10-02-plugins-cc-parity.md`: PR 7 L1, L2 and "Cross-cutting rules for every PR".
+**Spec:** `docs/superpowers/specs/2026-10-02-plugins-cc-parity-design.md`: D2, D3, D19, D23, D60, D61, D63 (reserved names), D64 (inline ids), D65 (trust command is PR 2's), D67 (`CLAUDE_CONFIG_DIR`), D86 (open-standard skill frontmatter violations are validator warnings, through PR 2's single parser `ziro/skills/frontmatter.py`), D102 (reserved plugin name rules come from PR 5's bundled `vendor_policy.yaml`), D104 (`validate_open_standard` has no folder argument, so this PR owns the name-versus-folder warning) (sections 13 and 14 override everything earlier). Fix list `docs/superpowers/plans/2026-10-02-plugins-cc-parity.md`: PR 7 L1, L2 and "Cross-cutting rules for every PR".
 
 **Preconditions:**
 - PR 1 to PR 6 are built and pushed as the stack; branch `feat/plugins-cc-6-extras` exists locally. Follow `docs/superpowers/plans/2026-10-18-plugins-cc-runbook.md` (order, gates, review gate, push rules). Create this PR's branch before Task 1: `git switch -c feat/plugins-cc-7-validator feat/plugins-cc-6-extras`. `git status --short` must print nothing (stop otherwise).
 - Paths: `ziro/<x>` = `packages/ziro-core/src/ziro/<x>`, `ziro_cli/<x>` = `packages/ziro-cli/src/ziro_cli/<x>`. Tests live in repo-root `tests/`. Locate code by the named symbol, never by line number: PR 1 to 6 changed these files.
-- Verify the section 14 names this plan consumes exist (stop with a run-log entry if any grep prints nothing): `grep -n "def load_manifest\|def resolve_path\|def resolve_components" packages/ziro-core/src/ziro/plugins/manifest.py`, `grep -n "def parse_user_config" packages/ziro-core/src/ziro/plugins/user_config.py`, `grep -n "import_errors\|origin" packages/ziro-core/src/ziro/plugins/models.py`.
+- Verify the section 14 names this plan consumes exist (stop with a run-log entry if any grep prints nothing): `grep -n "def load_manifest\|def resolve_path\|def resolve_components" packages/ziro-core/src/ziro/plugins/manifest.py`, `grep -n "def parse_user_config" packages/ziro-core/src/ziro/plugins/user_config.py`, `grep -n "import_errors\|origin" packages/ziro-core/src/ziro/plugins/models.py`, `grep -n "def validate_open_standard" packages/ziro-core/src/ziro/skills/frontmatter.py` (PR 2, D86), `grep -n "def load_vendor_policy" packages/ziro-core/src/ziro/plugins/vendor_policy.py` and `test -f packages/ziro-core/src/ziro/plugins/data/vendor_policy.yaml` (PR 5, D102).
 - Baseline: `.nightly/baseline-failures.txt` from the runbook's "Setup (once)". If it is absent (a fresh server), create it exactly as that section does before Task 1. Record the "PR 7 start commit" (`git rev-parse HEAD`) in the run log `docs/superpowers/plans/2026-10-18-plugins-cc-log.md`.
 - Impact scan before: `.nightly/scan-pr6.json` (written by PR 6's gates). If it is absent, write it now from this branch tip: `python scripts/plugins_cc_scan.py --json > .nightly/scan-pr6.json` (the script's default root is the server's real `~/.claude/plugins`; this runs outside pytest).
 
@@ -35,10 +35,10 @@
 
 1. **Strict mode is a layer, not a flag.** Section 14 gives `load_manifest` and `resolve_components` no strict parameter, so the validator calls them as they are (`resolve_components` through `import_claude_code`, which already wires PR 1 to 6 together) and adds its checks on top. PR 1 signatures are not touched.
 2. **Three levels.** `error` (exit 1), `warning` (exit 0, exit 1 with `--strict`), `note` (shown, never counted). PR 1 to 6 import strings are classified by substring: errors contain `path escapes plugin directory`, `path not found`, `is not a valid URL`, `has conflicting manifests` or `headers are not supported` (the loader drops the thing); warnings contain `folder is ignored because the manifest sets`, the D61 text, or `is shadowed by a skill of the same name`; any other string from `load_manifest` is an error (an unreadable or invalid manifest); any other string from `import_claude_code` is a note (Ziro support notes such as `hook event <Event> is not supported in Ziro`). The validator's own findings are added before import strings, and a message already present keeps its first level (dedupe by text).
-3. **Message wording** (the given CC strings are used verbatim; the rest are fixed here): `Plugin name "<name>" is reserved: it passes as one of Anthropic's own` (error), `Plugin name "<name>" reads as one of Anthropic's own` (warning), `Plugin name is empty`, `Plugin name "<name>" must not contain spaces, "@", ":", path separators, control or bidi characters`, `Plugin name "<name>" is not kebab-case (lowercase letters, digits and single hyphens)`, `Unknown top-level field "<key>" in plugin.json`, `plugin.json: missing required field "name"`, `plugin.json has no "<version|description|author>"`, `plugin.json at the plugin root is ignored; the manifest belongs in .claude-plugin/plugin.json` (D61), `CLAUDE.md at the plugin root is not loaded as project context`, `No .claude-plugin/plugin.json: the plugin loads by its default layout and is named after its directory` (note), `hooks.<Event>: ${CLAUDE_PLUGIN_ROOT} is unquoted in "<first 60 chars>"; wrap it in double quotes`, `mcpServers.<name>: entry has neither "command" nor "url" and is not loaded`, `mcpServers.<name>: ${user_config.<KEY>} names an undeclared userConfig option`, `mcpServers.<name>: url "<url>" is not an absolute URL`, `mcpServers.<name>: url uses <scheme>:// to non-loopback host "<host>"; traffic is not encrypted`, `mcpServers.<name>: header "<H>" looks like a literal credential; use ${user_config.KEY} or an environment variable`, `marketplace.json is not valid JSON: <msg> at line <l> column <c>`, `marketplace.json must hold a JSON object`, `marketplace.json: missing required field "<f>"`, `marketplace.json: "owner" must be an object with a "name"`, `marketplace.json: "plugins" must be a list`, `Unknown top-level field "<key>" in marketplace.json`, `plugins[<i>]: missing required field "<name|source>"`, `plugins[<i>] "<name>": source must not contain ".."`, `plugins[<i>] "<name>": unknown source type "<kind>"`, `Duplicate plugin name "<name>" in marketplace.json`, `Entry declares version "<a>" but <path>/plugin.json says "<b>"` (warning; `<path>` is the source dir's `.claude-plugin` relative to the marketplace dir, POSIX slashes), `renames must be an object`, `renames.<name>: chain does not resolve`, `<path> does not exist`, `<path> is not a plugin or marketplace directory`, `Import failed: <exception>`. Summary lines: `Validation passed`, `Validation passed with warnings`, `Validation failed`.
+3. **Message wording** (the given CC strings are used verbatim; the rest are fixed here): `Plugin name "<name>" is reserved: it passes as one of Anthropic's own` (error), `Plugin name "<name>" reads as one of Anthropic's own` (warning), `Plugin name is empty`, `Plugin name "<name>" must not contain spaces, "@", ":", path separators, control or bidi characters`, `Plugin name "<name>" is not kebab-case (lowercase letters, digits and single hyphens)`, `Unknown top-level field "<key>" in plugin.json`, `plugin.json: missing required field "name"`, `plugin.json has no "<version|description|author>"`, `plugin.json at the plugin root is ignored; the manifest belongs in .claude-plugin/plugin.json` (D61), `CLAUDE.md at the plugin root is not loaded as project context`, `No .claude-plugin/plugin.json: the plugin loads by its default layout and is named after its directory` (note), `hooks.<Event>: ${CLAUDE_PLUGIN_ROOT} is unquoted in "<first 60 chars>"; wrap it in double quotes`, `mcpServers.<name>: entry has neither "command" nor "url" and is not loaded`, `mcpServers.<name>: ${user_config.<KEY>} names an undeclared userConfig option`, `mcpServers.<name>: url "<url>" is not an absolute URL`, `mcpServers.<name>: url uses <scheme>:// to non-loopback host "<host>"; traffic is not encrypted`, `mcpServers.<name>: header "<H>" looks like a literal credential; use ${user_config.KEY} or an environment variable`, `marketplace.json is not valid JSON: <msg> at line <l> column <c>`, `marketplace.json must hold a JSON object`, `marketplace.json: missing required field "<f>"`, `marketplace.json: "owner" must be an object with a "name"`, `marketplace.json: "plugins" must be a list`, `Unknown top-level field "<key>" in marketplace.json`, `plugins[<i>]: missing required field "<name|source>"`, `plugins[<i>] "<name>": source must not contain ".."`, `plugins[<i>] "<name>": unknown source type "<kind>"`, `Duplicate plugin name "<name>" in marketplace.json`, `Entry declares version "<a>" but <path>/plugin.json says "<b>"` (warning; `<path>` is the source dir's `.claude-plugin` relative to the marketplace dir, POSIX slashes), `renames must be an object`, `renames.<name>: chain does not resolve`, `skills.<folder>: <open-standard message>` and `skills.<folder>: name "<name>" differs from its folder name; Claude Code uses the name, the Agent Skills standard requires them to match` (both warnings, Decision 19), `<path> does not exist`, `<path> is not a plugin or marketplace directory`, `Import failed: <exception>`. Summary lines: `Validation passed`, `Validation passed with warnings`, `Validation failed`.
 4. **Manifest checks only when a manifest exists.** No `.claude-plugin/plugin.json` is a note (CC loads the default layout), and the version/description/author warnings and the unknown-field warning do not fire; a manifest without `name` is an error; the name rules run on the manifest name, or on the directory name when there is no manifest.
 5. **Known `plugin.json` top-level keys:** `$schema`, `name`, `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords`, `displayName`, `skills`, `commands`, `agents`, `hooks`, `mcpServers`, `lspServers`, `outputStyles`, `themes`, `workflows`, `userConfig`, `channels`, `dependencies`, `defaultEnabled`, `settings`, `experimental`. Marketplace-entry fields such as `category`, `source`, `strict` are unknown in `plugin.json` (warning).
-6. **Name rules.** Normalize: lowercase, every run of whitespace, `_`, `.` and `-` collapsed to one `-`, leading and trailing `-` stripped; words = split on `-`. Reserved (error): normalized starts with `claude-`, `anthropic-`, `anthropics-` or `cc-plugin-`; or equals `claude`, `anthropic`, `anthropics`, `claude-code`, `claude-mods`; or the words hold `official` together with `claude`, `anthropic` or `anthropics`. Otherwise a word `claude`, `anthropic` or `anthropics` is the "reads as" warning. Forbidden characters (error) are checked on the raw name: whitespace, `@`, `:`, `/`, `\`, C0 controls, DEL, `U+200E`, `U+200F`, `U+202A` to `U+202E`, `U+2066` to `U+2069`. Non-kebab (`^[a-z0-9]+(-[a-z0-9]+)*$` on the raw name) is a warning. Reserved and "reads as" apply to plugin names and to marketplace entry names; the marketplace's own `name` gets only the character and kebab rules (reserved marketplace names are PR 5's add-time refusal, K4).
+6. **Name rules.** Normalize: lowercase, every run of whitespace, `_`, `.` and `-` collapsed to one `-`, leading and trailing `-` stripped; words = split on `-`. Reserved and "reads as" use only `rules = load_vendor_policy().reserved_plugin_names` (PR 5's `ziro/plugins/vendor_policy.py`, data in `ziro/plugins/data/vendor_policy.yaml`, D102; `validate.py` holds no vendor name): error when the normalized name is in `rules.error_exact`, starts with one of `rules.error_prefixes`, or the words hold `official` together with a word in `rules.official_with`; otherwise a word in `rules.warning_words` is the "reads as" warning. With the bundled values: error prefixes `claude-`, `anthropic-`, `anthropics-`, `cc-plugin-`; error names `claude`, `anthropic`, `anthropics`, `claude-code`, `claude-mods`; `official` beside `claude` or `anthropic`; warning words `claude`, `anthropic`, `anthropics`. Forbidden characters (error) are checked on the raw name: whitespace, `@`, `:`, `/`, `\`, C0 controls, DEL, `U+200E`, `U+200F`, `U+202A` to `U+202E`, `U+2066` to `U+2069`. Non-kebab (`^[a-z0-9]+(-[a-z0-9]+)*$` on the raw name) is a warning. Reserved and "reads as" apply to plugin names and to marketplace entry names; the marketplace's own `name` gets only the character and kebab rules (reserved marketplace names are PR 5's add-time refusal, K4).
 7. **Unquoted `${CLAUDE_PLUGIN_ROOT}`.** A left-to-right scan of the hook command tracking single and double quote state (a backslash outside single quotes skips the next character); an occurrence outside both quote kinds warns. Exec form (non-empty `args` list) and `shell: "powershell"` are skipped. Text inside single quotes counts as quoted.
 8. **MCP checks** run on each `mcp_server` component's `payload["config"]`. Dropped means not an object, or neither `command` nor `url`. The absolute-URL check is skipped when the url holds `${` (a template such as `${SIA_MCP_URL:-https://...}`); absolute means scheme `http`, `https`, `ws` or `wss` plus a host. Loopback means `localhost`, `*.localhost`, or an IP literal with `is_loopback`. A header value holding `${` is never a literal credential; otherwise it is one when it matches `^(bearer|basic|token)\s+\S{8,}$` (case-insensitive), or when the header name contains `auth`, `token`, `key`, `secret` or `password` (case-insensitive) and the value is 16 or more characters of `[A-Za-z0-9._~+/=_-]`. `${user_config.KEY}` references are found with `\$\{user_config\.([A-Za-z0-9_]+)\}` in the JSON dump of the config and checked against the keys of `parse_user_config(manifest["userConfig"])[0]`; `parse_user_config` errors are validator errors.
 9. **Marketplace rules.** File lookup order `.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json`, `marketplace.json` (a local copy of `marketplace._MARKETPLACE_JSON_LOCATIONS`, which is private and PR 5 owns that module). Required: `name` (string), `owner` (object with `name`), `plugins` (list); each entry an object with `name` and `source`. Known top-level keys: `$schema`, `name`, `owner`, `plugins`, `description`, `metadata`, `version`, `renames`, `forceRemoveDeletedPlugins`, `allowCrossMarketplaceDependenciesOn`. Known object source kinds: `github`, `git`, `url`, `git-subdir`, `npm`, `archive`, `command`, `local`. A `..` path segment in a string source or an object source's `path` is an error. A relative string source (not `""`, `.`, `./`, and not remote: containing `://`, starting `git@`, or ending `.git`) goes through PR 1's `resolve_path(market_dir, src, key=f"plugins[{i}].source", errors=...)`: a returned string containing `escapes` is an error, any other (not found) a warning. The version check runs only when the entry has a string `version` and `<source>/.claude-plugin/plugin.json` exists with a string `version`; a mismatch is a warning. `renames`: follow each key through the map; `null` ends the chain (removed); a cycle, a non-string non-null value, or a terminal name that is not an entry name is an error.
@@ -51,6 +51,7 @@
 16. **Zip.** Extracted once per content into `<USER_ROOT>/plugins/.inline/<sha256[:12]>/<zip stem>/` (the leading dot keeps the native-root scan from listing it), through a `.tmp` sibling renamed into place after a `.complete` marker is written. Extraction is PR 5's `ziro.plugins.fetchers.safe_extract(zip_path, <tmp>/<zip stem>, strip_top=False)`: the D60 caps (100,000 entries, 512 MiB per file, 1 GiB total, ratio 50), every name through `check_rel_path` (absolute names, backslashes, any colon, `..` refused), symlinks, hard links and devices refused, all checked before anything is written; its `FetchError` becomes `InlinePluginError`. No second copy of the caps exists. Plugin root: the stem dir when it looks like a plugin, else its single non-dot subdirectory when that looks like a plugin, else an error. The trust hash is the extracted dir's content hash (`trust.plugin_content_hash`), so an edited zip is a new hash and asks again.
 17. **Granting trust (D65).** This PR adds no trust command. PR 2's `/plugins trust <id>` / `/plugins untrust <id>` (TUI and REPL) and `ziro plugin trust|untrust <id>` look the id up among all discovered plugins, so `inline/<name>` works as is: they render the consent manifest, record `trust.record_plugin_trust(id, dir)` keyed by content hash and queue the plugin hot-load. `/plugins confirm` keeps its staged-install meaning. A `-p` run then honors that record like the TUI (D66), and `ZIRO_STRICT_SECURITY` still forces it inert.
 18. **Acceptance on real plugins, outside pytest.** Pytest stays hermetic (hand-built tmp plugin and marketplace dirs only, never the real `~/.claude`). The final acceptance runs `uv run ziro plugin validate <dir> --json` as a subprocess over every plugin dir under the server's real `~/.claude/plugins/cache/` (a plugin dir is `cache/<marketplace>/<plugin>/<version>/`, or `cache/<marketplace>/<plugin>/` when that level itself holds `.claude-plugin/plugin.json` or a plugin marker) and every dir directly under `~/.claude/plugins/marketplaces/`, and records pass/warn/fail counts per report kind. Real plugins are expected to pass or warn. Any error on a plugin Claude Code loads is a validator bug, fixed in this PR with a hermetic regression test, with one documented exception: the reserved-name error (`Plugin name "<name>" is reserved: it passes as one of Anthropic's own`) is a publishing rule of Claude Code's own validator that its loader does not enforce, so installed plugins such as Anthropic's official `claude-*` plugins or the third-party `claude-mem` legitimately carry it; each such plugin is listed by name in the PR body. No other class of error is exempt.
+19. **Open-standard skill frontmatter (D86).** The validator never re-implements the Agent Skills rules: every skill component's raw frontmatter (`payload["frontmatter"]`, PR 2) goes through PR 2's `ziro.skills.frontmatter.validate_open_standard(fm)`, and each returned string becomes the warning `skills.<folder>: <message>`, where `<folder>` is the component's `skill_id` (its folder name). A frontmatter `name` that differs from its folder is accepted by Claude Code (and by Ziro's parser) but breaks the standard, so it is the separate warning `SKILL_NAME_FOLDER`; the validator owns this check because `validate_open_standard` sees only the frontmatter, not the folder. All of these are warnings, never errors, so a CC-valid plugin still passes (with warnings) and `--strict` fails it. Commands are not checked against the open standard (it defines skills; a command's name is its file name).
 
 ## Review Focus
 
@@ -60,6 +61,8 @@
 4. Exact CC strings for the reserved and "reads as" names, the version mismatch, the renames chain, D61 and root `CLAUDE.md`. Tests: Tasks 1, 2, 4.
 5. `--strict` turns warnings into exit 1 and the `Validation failed` line; `--json` prints nothing but the JSON object. Test: Task 5.
 6. Discovery and validation never raise: a broken zip or a missing inline dir is logged and skipped; a non-JSON manifest is a validator error, not a crash. Tests: Tasks 2, 6.
+7. Open-standard findings come only from PR 2's `validate_open_standard` (no second copy of the rules) and are warnings, never errors; CC's `allowed-tools` string and list forms never warn. Tests: Task 3a.
+8. Reserved plugin name rules come only from `load_vendor_policy().reserved_plugin_names` (D102); `validate.py` holds no vendor name list. Tests: Task 1 `test_rules_come_from_the_vendor_policy`, PR 5 `test_no_other_module_hardcodes_vendor_lists`.
 
 ---
 
@@ -70,7 +73,7 @@
 - Test: `tests/test_plugin_validate_names.py`
 
 **Interfaces:**
-- Consumes: nothing beyond stdlib.
+- Consumes: PR 5 (D102) `ziro.plugins.vendor_policy.load_vendor_policy() -> VendorPolicy` and its `reserved_plugin_names: ReservedPluginNames` (`error_prefixes: tuple[str, ...]`, `error_exact`, `official_with`, `warning_words: frozenset[str]`), imported at module level in `validate.py` (`from ziro.plugins.vendor_policy import load_vendor_policy`; stdlib, pydantic and yaml only, so the import-light rule holds).
 - Produces (module `ziro.plugins.validate`):
   - `Level = Literal["error", "warning", "note"]`; `Result = Literal["passed", "passed_with_warnings", "failed"]`.
   - `@dataclass(frozen=True) class Finding: level: Level; message: str`.
@@ -148,15 +151,25 @@ def test_report_dedupes_and_results():
     assert r.result() == "failed"
     clean = ValidationReport(kind="marketplace", path=Path("."))
     assert overall([clean]) == "passed" and overall([clean, r]) == "failed" and overall([]) == "passed"
+
+
+def test_rules_come_from_the_vendor_policy(monkeypatch):
+    from ziro.plugins import validate
+    from ziro.plugins.vendor_policy import ReservedPluginNames, load_vendor_policy
+    custom = load_vendor_policy().model_copy(update={"reserved_plugin_names": ReservedPluginNames(
+        error_prefixes=("acme-",), error_exact=frozenset({"acme"}), official_with=frozenset({"acme"}),
+        warning_words=frozenset({"acme"}))})
+    monkeypatch.setattr(validate, "load_vendor_policy", lambda: custom)
+    assert _msgs(check_name("acme-tools"), "error") == [f'Plugin name "acme-tools" {RESERVED}']
+    assert _msgs(check_name("official-acme"), "error") == [f'Plugin name "official-acme" {RESERVED}']
+    assert _msgs(check_name("my-acme-kit"), "warning") == [f'Plugin name "my-acme-kit" {READS_AS}']
+    assert check_name("claude-code") == []          # nothing hardcoded in validate.py
 ```
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_plugin_validate_names.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.validate'`.
 - [ ] **Step 3: Implement** in `validate.py` (module docstring: what it validates, that it is standalone per D19, ASCII-only messages):
 
 ```python
-_RESERVED_PREFIXES = ("claude-", "anthropic-", "anthropics-", "cc-plugin-")
-_RESERVED_EXACT = frozenset({"claude", "anthropic", "anthropics", "claude-code", "claude-mods"})
-_BRAND_WORDS = frozenset({"claude", "anthropic", "anthropics"})
 _SEP_RUN = re.compile(r"[\s_.\-]+")
 _BAD_CHARS = re.compile(r"[\s@:/\\\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 _KEBAB = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -170,12 +183,13 @@ def check_name(name: str, *, what: str = "Plugin", reserved: bool = True) -> lis
         out.append(Finding("error", f'{what} name "{name}" must not contain spaces, "@", ":", '
                                     "path separators, control or bidi characters"))
     if reserved:
+        rules = load_vendor_policy().reserved_plugin_names   # D102: the only source of vendor names
         norm = _SEP_RUN.sub("-", name.strip().lower()).strip("-")
         words = set(norm.split("-"))
-        if (norm in _RESERVED_EXACT or norm.startswith(_RESERVED_PREFIXES)
-                or ("official" in words and words & _BRAND_WORDS)):
+        if (norm in rules.error_exact or norm.startswith(rules.error_prefixes)
+                or ("official" in words and words & rules.official_with)):
             out.append(Finding("error", f"Plugin name \"{name}\" is reserved: it passes as one of Anthropic's own"))
-        elif words & _BRAND_WORDS:
+        elif words & rules.warning_words:
             out.append(Finding("warning", f"Plugin name \"{name}\" reads as one of Anthropic's own"))
     if not _KEBAB.match(name):
         out.append(Finding("warning", f'{what} name "{name}" is not kebab-case '
@@ -184,8 +198,8 @@ def check_name(name: str, *, what: str = "Plugin", reserved: bool = True) -> lis
 ```
 
   Plus `Finding`, `ValidationReport`, `overall`, `SUMMARY` as in Interfaces (`_RANK = {"passed": 0, "passed_with_warnings": 1, "failed": 2}` for `overall`).
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): validator report types and CC plugin name rules` (trailer).
+- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_validate_names.py tests/test_plugin_vendor_policy.py -q -p no:cacheprovider` (PR 5's `test_no_other_module_hardcodes_vendor_lists` must stay green with `validate.py` added). Expected: PASS. `uv run mypy .`: `Success`.
+- [ ] **Step 5: Commit** `feat(plugins): validator report types and CC plugin name rules from the vendor policy (D102)` (trailer).
 
 ### Task 2: Plugin directory checks (manifest level)
 
@@ -479,6 +493,77 @@ def has_unquoted_plugin_root(command: str) -> bool:
   `_check_hooks`: for each `kind == "hook"` component, skip when `payload.get("args")` is a non-empty list or `str(payload.get("shell", "")).lower() == "powershell"`; warn per Decision 3 with `event = str(payload.get("cc_event", ""))` and `cmd[:60]`. `_check_mcp`: for each `kind == "mcp_server"` component, `cfg = payload.get("config")`; not a dict or neither key: the dropped error and continue; user_config refs over `json.dumps(cfg)`; when `cfg.get("url")` is a string and `"command"` is absent: the absolute and plaintext checks with `urllib.parse.urlsplit` (`host = parts.hostname or ""`; loopback via `host == "localhost" or host.endswith(".localhost")` or `ipaddress.ip_address(host).is_loopback` inside `try/except ValueError`); headers: when `cfg.get("headers")` is a dict, each string value per Decision 8 (`_CRED_SCHEME = re.compile(r"(?i)^(bearer|basic|token)\s+\S{8,}$")`, `_CRED_NAME = re.compile(r"(?i)auth|token|key|secret|password")`, `_CRED_VALUE = re.compile(r"[A-Za-z0-9._~+/=_\-]{16,}")` with `fullmatch`).
 - [ ] **Step 4: Run** `uv run pytest tests/test_plugin_validate_components.py tests/test_plugin_validate_plugin.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
 - [ ] **Step 5: Commit** `feat(plugins): validator hook quoting and MCP entry checks` (trailer).
+
+### Task 3a: Open-standard skill frontmatter warnings (D86)
+
+**Files:**
+- Modify: `packages/ziro-core/src/ziro/plugins/validate.py` (`validate_plugin_dir` step 10, new `_check_skills`)
+- Test: `tests/test_plugin_validate_skills.py`
+
+**Interfaces:**
+- Consumes: PR 2 (D86) `ziro.skills.frontmatter.validate_open_standard(fm: Mapping[str, object]) -> list[str]` (the single parser's Agent Skills open-standard rules: `name` 1 to 64 chars of lowercase letters, digits and single hyphens with no leading or trailing hyphen, `description` 1 to 1,024 chars, `compatibility` up to 500 chars, `metadata` a string-to-string map, and so on; an empty list when the frontmatter conforms); PR 2 skill component `payload["frontmatter"]` (the raw frontmatter dict, stored by PR 2's `apply_frontmatter` at the end of `import_claude_code`) and `payload["skill_id"]` (PR 1).
+- Produces:
+  - `SKILL_NAME_FOLDER: str = 'skills.{folder}: name "{name}" differs from its folder name; Claude Code uses the name, the Agent Skills standard requires them to match'` (a `str.format` template; Decision 19).
+  - `def _check_skills(components: Sequence[PluginComponent], plugin_dir: Path, report: ValidationReport) -> None`, called from `validate_plugin_dir` as step 10 (after Task 3's step 9): for each `kind == "skill"` component, `fm = comp.payload.get("frontmatter")`; skip when it is not a `Mapping`; `folder = str(comp.payload.get("skill_id") or Path(comp.path).parent.name or plugin_dir.name)`; every string of `validate_open_standard(fm)` becomes the warning `f"skills.{folder}: {msg}"`; when `fm.get("name")` is a non-empty `str` that differs from `folder`, the warning `SKILL_NAME_FOLDER.format(folder=folder, name=name)`. Warnings only, never errors (D86: CC accepts both forms and the override). `validate_open_standard` is imported inside `_check_skills` (keeps `validate.py` import-light; `ziro.skills` is not imported at module top). Commands get no open-standard check (the standard covers skills; a command's name comes from its file name).
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_plugin_validate_skills.py
+import json
+from pathlib import Path
+
+from ziro.plugins.validate import validate_plugin_dir
+from ziro.skills.frontmatter import validate_open_standard
+
+GOOD = {"name": "p", "version": "1.0.0", "description": "d", "author": "a"}
+
+
+def _plugin(tmp_path: Path, skills: dict[str, str]) -> Path:
+    d = tmp_path / "p"
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps(GOOD), encoding="utf-8")
+    for folder, text in skills.items():
+        (d / "skills" / folder).mkdir(parents=True)
+        (d / "skills" / folder / "SKILL.md").write_text(text, encoding="utf-8")
+    return d
+
+
+def test_conforming_skill_has_no_warning(tmp_path):
+    r = validate_plugin_dir(_plugin(tmp_path, {"good-skill": "---\nname: good-skill\ndescription: Does a thing.\n---\nb\n"}))
+    assert r.warnings == [] and r.result() == "passed"
+
+
+def test_open_standard_violations_are_warnings_from_the_single_parser(tmp_path):
+    fm = {"name": "Bad--Name", "description": "x" * 1100, "metadata": {"k": 1}}
+    expected = [f"skills.Bad--Name: {m}" for m in validate_open_standard(fm)]
+    assert expected  # the parser reports at least the name, description and metadata rules
+    text = "---\nname: Bad--Name\ndescription: " + "x" * 1100 + "\nmetadata:\n  k: 1\n---\nb\n"
+    r = validate_plugin_dir(_plugin(tmp_path, {"Bad--Name": text}))
+    assert [w for w in r.warnings if w.startswith("skills.")] == expected
+    assert r.errors == [] and r.result() == "passed_with_warnings" and r.result(strict=True) == "failed"
+
+
+def test_name_differing_from_folder_is_a_warning(tmp_path):
+    r = validate_plugin_dir(_plugin(tmp_path, {"folder-a": "---\nname: other-name\ndescription: d\n---\nb\n"}))
+    assert r.warnings == ['skills.folder-a: name "other-name" differs from its folder name; '
+                          "Claude Code uses the name, the Agent Skills standard requires them to match"]
+    assert r.errors == []
+
+
+def test_cc_allowed_tools_forms_do_not_warn(tmp_path):
+    skills = {
+        "space-form": "---\nname: space-form\ndescription: d\nallowed-tools: Read Grep\n---\nb\n",
+        "comma-form": "---\nname: comma-form\ndescription: d\nallowed-tools: Read, Grep\n---\nb\n",
+        "list-form": "---\nname: list-form\ndescription: d\nallowed-tools:\n  - Read\n  - Grep\n---\nb\n",
+    }
+    assert validate_plugin_dir(_plugin(tmp_path, skills)).warnings == []
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_validate_skills.py -q -p no:cacheprovider`. Expected: FAIL: `test_open_standard_violations_are_warnings_from_the_single_parser` and `test_name_differing_from_folder_is_a_warning` (no `skills.` warnings yet); the other two pass. An `ImportError` on `ziro.skills.frontmatter` means PR 2's D86 seam is missing: stop (runbook stop rule) and log it.
+- [ ] **Step 3: Implement** the interfaces above. Keep the folder and messages ASCII; `folder` and `name` are the user's own text (allowed by Global Constraints).
+- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_validate_skills.py tests/test_plugin_validate_plugin.py tests/test_plugin_validate_components.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [ ] **Step 5: Commit** `feat(plugins): validator warns on open-standard skill frontmatter (D86)` (trailer).
 
 ### Task 4: Marketplace directory checks
 
@@ -1244,10 +1329,10 @@ ziro plugin validate <dir> [--strict] [--json]                  # check a plugin
 python -m ziro_cli.main --plugin-dir <dir|zip> ...              # session-only plugin (repeatable; ZIRO_PLUGIN_DIRS)
 ```
 
-  In "Plugins - Track J", add one bullet after "Installer": `- **Validator + --plugin-dir** (`ziro/plugins/validate.py`, `ziro/plugins/inline.py`): `ziro plugin validate` layers strict checks (CC name rules, D61, MCP and hook checks, marketplace entries and renames) on the lenient PR 1 parser; standalone, never `config doctor`. `--plugin-dir` / `ZIRO_PLUGIN_DIRS` load `inline/<name>` (CC key `<name>@inline`) for the session, last, replacing a same-named plugin; zips extract to `<USER_ROOT>/plugins/.inline/` through PR 5's `fetchers.safe_extract`; PR 2's `/plugins trust inline/<name>` records hash-keyed trust; `/reload-plugins` re-reads the list.` Commit `docs(agents): plugin validator and --plugin-dir` (trailer).
+  In "Plugins - Track J", add one bullet after "Installer": `- **Validator + --plugin-dir** (`ziro/plugins/validate.py`, `ziro/plugins/inline.py`): `ziro plugin validate` layers strict checks (CC name rules from `plugins/vendor_policy.py::load_vendor_policy().reserved_plugin_names`, D102, D61, MCP and hook checks, marketplace entries and renames) on the lenient PR 1 parser, and warns on skill frontmatter that breaks the Agent Skills open standard via PR 2's `ziro.skills.frontmatter.validate_open_standard` (D86); standalone, never `config doctor`. `--plugin-dir` / `ZIRO_PLUGIN_DIRS` load `inline/<name>` (CC key `<name>@inline`) for the session, last, replacing a same-named plugin; zips extract to `<USER_ROOT>/plugins/.inline/` through PR 5's `fetchers.safe_extract`; PR 2's `/plugins trust inline/<name>` records hash-keyed trust; `/reload-plugins` re-reads the list.` Commit `docs(agents): plugin validator and --plugin-dir` (trailer).
 - [ ] **Step 5: Scan after.** `python scripts/plugins_cc_scan.py --json > .nightly/scan-pr7.json`; `diff .nightly/scan-pr6.json .nightly/scan-pr7.json`. Expected: no difference (this PR changes no import behavior); paste both counter sets (or "unchanged" plus the after set) into the PR body.
 - [ ] **Step 6: Review gate** (runbook): one code-review subagent over `git diff feat/plugins-cc-6-extras...HEAD` against spec sections 13 and 14, plus a security-review subagent (this PR extracts zips and loads session plugins that may carry code): that `inline.extract_plugin_zip` reaches PR 5's extractor for every zip (no unguarded path), symlink and path handling in `materialize_plugin_path`, that loading never writes trust or state, that an inline plugin never inherits the replaced plugin's trust record, `ZIRO_STRICT_SECURITY` still forcing inert. Fix every finding rated important or higher (with a test for a behavior bug), re-run Steps 1 to 3, list lower findings under "Known follow-ups".
-- [ ] **Step 7: PR body** `.nightly/pr7-body.md` (never committed): sections Summary (L1, L2, D19, D23, D60, D61, D63, D64, D65, D67), Decisions (the list above, one line each, with D-numbers), Tests (new test files and counts), Real-plugin validation (the counts table from `.nightly/pr7-acceptance.txt`, every failed report with its errors and the explanation, every reserved-name exception by name, and the most common warning messages with counts), Impact scan (before/after), Gates (suite vs baseline, mypy, schema check), Review findings fixed, Known follow-ups (lower review findings). End the body with the line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. No em-dashes.
+- [ ] **Step 7: PR body** `.nightly/pr7-body.md` (never committed): sections Summary (L1, L2, D19, D23, D60, D61, D63, D64, D65, D67, D86, D102 (reserved plugin names read from PR 5's vendor policy), D104 (this PR owns the skill name-versus-folder warning, `SKILL_NAME_FOLDER`)), Decisions (the list above, one line each, with D-numbers), Tests (new test files and counts), Real-plugin validation (the counts table from `.nightly/pr7-acceptance.txt`, every failed report with its errors and the explanation, every reserved-name exception by name, and the most common warning messages with counts), Impact scan (before/after), Gates (suite vs baseline, mypy, schema check), Review findings fixed, Known follow-ups (lower review findings). End the body with the line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. No em-dashes.
 - [ ] **Step 8: Run log.** Append the PR 7 entry to `docs/superpowers/plans/2026-10-18-plugins-cc-log.md` (tasks, commits, decisions, any marker strings added in Task 9, gate results, review findings, scan before/after) and commit it with the ticked plan: `docs(nightly): PR 7 log` (trailer).
 - [ ] **Step 9: Push and open the PR** (never merge, never force-push, never push `feat/plugins-cc-parity` or `master`; `gh` acts as the account the operator configured, the run never reads or prints a token):
 

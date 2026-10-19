@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.11/3.12, pydantic v2 (`JsonValue`), stdlib `json`/`re`/`subprocess`/`urllib.parse`, langchain-mcp-adapters (unchanged pin), pytest (plain `async def test_*` via `tests/conftest.py`), mypy, uv.
 
-**Spec:** `docs/superpowers/specs/2026-10-02-plugins-cc-parity-design.md` sections 2, 3, 4, 13 (D37, D39, D52, D60 skills-dir part, D61, D62) and 14 (contract). Section 13 and 14 override earlier wording. Fix list: `docs/superpowers/plans/2026-10-02-plugins-cc-parity.md` "PR 1" (M1 to M6, V1, V2, V3, V5) plus X7 and the parser part of G10, and "Cross-cutting rules".
+**Spec:** `docs/superpowers/specs/2026-10-02-plugins-cc-parity-design.md` sections 2, 3, 4, 13 (D37, D39, D52, D60 skills-dir part, D61, D62, and from 13.9 the splitter part of D86) and 14 (contract). Section 13 and 14 override earlier wording. Fix list: `docs/superpowers/plans/2026-10-02-plugins-cc-parity.md` "PR 1" (M1 to M6, V1, V2, V3, V5) plus X7 and the parser part of G10, and "Cross-cutting rules".
 
 **Preconditions:** On `feat/plugins-cc-parity` the spec (with D61, D62), the fix list, this plan and `scripts/plugins_cc_scan.py` (`--root`, `--json`; default root `~/.claude/plugins`) are committed and `git status --short` prints nothing. Paths: `ziro/<x>` = `packages/ziro-core/src/ziro/<x>`, `ziro_cli/<x>` = `packages/ziro-cli/src/ziro_cli/<x>`. Tests live in repo-root `tests/`. Locate code by the named symbol, never by line number. Task 1 cuts the branch and records the baseline.
 
@@ -18,7 +18,7 @@
 - Never write stdout or stderr from the graph background thread. New engine code logs with `from loguru import logger`, never `print`. The `headersHelper` subprocess output is captured and never logged or printed.
 - Import and discovery never raise. Every rejected path or entry becomes a string in `Plugin.import_errors`.
 - Trust gate unchanged: anything that runs code (stdio MCP, LSP servers, monitors, hooks, `headersHelper`) is gated by `trust.plugin_dangerous_allowed(plugin_id, plugin_dir, headless=...)`, force-inert under `ZIRO_STRICT_SECURITY` and headless.
-- `ziro.plugins` stays import-light: `manifest.py` and `vars.py` import only stdlib, pydantic, yaml, `ziro.core.paths` and (function-local) `ziro.sources.base`. Importing `ziro.sources.base` at module level would run `ziro/sources/__init__.py` (langgraph, langchain_core), so that import is always inside the function.
+- `ziro.plugins` stays import-light: `manifest.py` and `vars.py` import only stdlib, pydantic, yaml, `ziro.core.paths`, `ziro.skills.frontmatter` (stdlib and yaml only; `ziro/skills/__init__.py` is empty) and (function-local) `ziro.sources.base`. Importing `ziro.sources.base` at module level would run `ziro/sources/__init__.py` (langgraph, langchain_core), so that import is always inside the function.
 - Native skills and agents are never expanded. Only plugin-origin `SKILL.md` bodies, plugin agent bodies, plugin command templates and plugin MCP config are.
 - Tests are hermetic: never read the real `~/.claude`; the conftest empty-registry seed (`tests/conftest.py::_reset_plugin_registry`) stays; pass `claude_code_dir=` and `skills_dirs=[]` explicitly; `ZIRO_HOME` is already a per-test tmp dir (conftest autouse). Every test builds small tmp fixture plugins that copy the SHAPE of a real plugin (Task 17 lists them); no test reads a checked-in plugin tree or the machine's install. The real install (`~/.claude/plugins` on the run server) is touched only by the read-only acceptance commands of Tasks 1 and 18, outside pytest.
 - Keep `uv run mypy .` green; no new declared `Any`; the existing `payload: dict` stays as is.
@@ -51,7 +51,7 @@
 21. **D52 (401/403 retry)** needs no new code path: `McpManager._wrap_reconnect` already reconnects once and retries the call on any raised exception, and `_connect_locked` calls `_build_connection`, which re-runs the helper. An HTTP 401/403 from a streamable_http or sse transport raises (it is not tool content), so it takes that path. Task 15 pins it with a test (helper run twice, call succeeds on the second token).
 22. **`ws`:** `type: "ws"` maps to `{"transport": "websocket", "url": ...}`. `ws` with `headers` or `headersHelper` is refused at import (`ws server <name>: headers are not supported`, component not emitted). No live websocket round-trip test: D22 records the live check of 2026-10-18; Task 14 unit-tests the mapping through `_build_connection`.
 23. **Hook payload** keeps `cc_event`, `matcher`, `command`, `type` and adds `hook_type` (= `type`), `args` (list when exec form, else `None`), `timeout`, `shell`, `origin` (the plugin-relative JSON path, `plugin.json` for manifest inline, `marketplace.json` for entry inline) and `handler` (a plain-dict copy of the raw CC handler object, every key kept, so PR 3 builds its `CcHandler` from `payload["handler"]` with no re-parse). `enabled_plugin_hook_specs` is unchanged (PR 3).
-24. **Command payload** keeps `description`, `template` and adds `argument_hint` (map `argumentHint` or frontmatter `argument-hint`), `model` (map `model` or frontmatter `model`, raw string), `allowed_tools` (list of strings: map `allowedTools` or frontmatter `allowed-tools`, a comma string split and stripped), `disable_model_invocation` (frontmatter `disable-model-invocation` is `True`), `origin` (`default`, `manifest-path`, `manifest-map`). Mapping through `CC_TOOL_MAP` is PR 2.
+24. **Command payload** keeps `description`, `template` and adds `argument_hint` (map `argumentHint` or frontmatter `argument-hint`), `model` (map `model` or frontmatter `model`, raw string), `allowed_tools` (list of strings: map `allowedTools` or frontmatter `allowed-tools`, through `ziro.skills.frontmatter.tool_list`, so the Agent Skills space-separated string, a CC comma string and a YAML list all work, D86), `disable_model_invocation` (frontmatter `disable-model-invocation` is `True`), `origin` (`default`, `manifest-path`, `manifest-map`). Mapping through `CC_TOOL_MAP` is PR 2.
 25. **Component names:** default-layout agents `":".join(subdirs + [frontmatter name or stem])` (D39), manifest-listed agents `frontmatter name or stem`; commands `":".join(subdirs + [stem])` relative to the scanned dir (D37; the frontmatter `name` override is PR 2), map commands use the map key. Path segments starting with `.` are skipped in recursive scans.
 26. **Other kinds, parsed not run:** `lsp_server` (default `.lsp.json` flat map or `lspServers` wrapper, then manifest `lspServers` path/inline/list, later name wins, `process_spawn` grant; strict CC schema per server (spec 8b, D72): allowed keys exactly `command`, `args`, `extensionToLanguage`, `transport`, `env`, `initializationOptions`, `settings`, `workspaceFolder`, `startupTimeout`, `shutdownTimeout`, `restartOnCrash`, `maxRestarts`, `requestTimeout`, `diagnostics` (D82; when set it must be a boolean, default `true`); `command` a non-empty string and `extensionToLanguage` a non-empty object are required; `transport`, when set, is `stdio` or `socket`; a server that breaks any rule gets the first matching Decision 8 note and emits no component; payload `{"config": <the raw server object>, "origin": ...}`), `output_style` (default `output-styles/**/*.md`, manifest `outputStyles` file or dir paths replace it), `theme` (default `themes/*.json`, `experimental.themes` file or dir paths replace it), `monitor` (default `monitors/monitors.json`, `experimental.monitors` `.json` path or inline list replaces it, `shell_exec` grant, `command` required), `workflow` (default `workflows/**/*.js`, manifest `workflows` file or dir paths replace it; any workflow adds `workflows are not supported in Ziro` once). PR 6 and PR 8 consume these components.
 27. **Fields deferred to PR 4:** `Plugin.user_config_schema` (its value type `UserConfigOption` lives in PR 4's `plugins/user_config.py`) and `Plugin.dependencies` (`PluginDependency` is part of D1 resolution). PR 1 adds every other section 2 field plus `origin`. `default_enabled` and `settings` are parsed here, applied in PR 4.
@@ -61,6 +61,7 @@
 31. **Native plugin detection:** `_COMPONENT_MARKERS` gains `.lsp.json`, `SKILL.md`, `output-styles`, `monitors`, `themes`, `workflows`, `bin`.
 32. **MCP bundles are surfaced as a component, not run** (PR 6 consumes it). A manifest or entry `mcpServers` string ending in `.mcpb` or `.dxt` (case-insensitive, URL query ignored) or starting with `https://` emits `PluginComponent(kind="mcp_server", name=<stem of the last path segment>, path=<the string as written>, payload={"source": <the string>, "origin": <origin>})` with no grants and no `config` key, plus the note `MCP bundles are not supported yet: <value>`. PR 1 does no containment or download for it (PR 6 resolves, vets and extracts it). Without a `config` the server never reaches `enabled_plugin_mcp_servers` output (`_cc_mcp_to_server({})` is `None`).
 33. **`defaultEnabled` stays raw in `RawManifest`** (`default_enabled: JsonValue`), so PR 4 can report a non-boolean value; `import_claude_code` uses it only when it is a `bool`.
+34. **One frontmatter splitter (D86).** There are two splitters today: `ziro/core/agent_md.py::parse_agent_md_text` (native skills through `SkillLibrary._read_source`, native and plugin agents) and `ziro/plugins/adapters/import_claude_code.py::_read_frontmatter` (plugin skills, agents, commands). Task 3b replaces both with `ziro/skills/frontmatter.py::split_frontmatter` (the module PR 2 extends into the D86 parser, re-exported as `ziro.plugins.frontmatter`). It keeps `parse_agent_md_text` semantics, the superset: leading whitespace before the opening `---` is allowed, a YAML block that is not a mapping with only `str` keys gives `{}`, malformed YAML gives `{}` with the body after the closing fence, no fence gives `({}, text.strip())`, the body is stripped. For plugin files this accepts two shapes the old `_read_frontmatter` rejected (leading blank lines, non-`str` keys become `{}` instead of a dict with int keys); Task 3b Step 5 counts the real-install `.md` files where the two splitters disagree and the PR body reports the count (a non-zero count is a recorded deviation, not a stop). `read_frontmatter(path)` keeps `_read_frontmatter`'s `({}, "")` for an unreadable or non-UTF-8 file. `tool_list` (the `allowed-tools`/`tools` list parser) lives in the same module from this PR on so the command payload and PR 2 share one rule.
 
 ## Review Focus
 
@@ -261,6 +262,103 @@ The patched names are the installer's real ones (verified 2026-10-18): `installe
 - [ ] **Step 4: Run** `uv run pytest tests/test_plugin_vars.py tests/test_plugin_installer.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
 - [ ] **Step 5: Commit** `feat(plugins): path variable expansion and Ziro-owned plugin data dir` (trailer).
 
+### Task 3b: One frontmatter splitter, `ziro/skills/frontmatter.py` (D86, Decision 34)
+
+**Files:**
+- Create: `packages/ziro-core/src/ziro/skills/frontmatter.py`
+- Modify: `packages/ziro-core/src/ziro/core/agent_md.py` (`parse_agent_md_text` body becomes `return split_frontmatter(text)`, imported at module top; the docstring says it is the D86 splitter; `parse_agent_md` unchanged)
+- Test: `tests/test_skill_frontmatter_split.py`
+
+**Interfaces:**
+- Produces (module imports only stdlib and yaml; PR 2 extends this module and keeps these names):
+  - `split_frontmatter(text: str) -> tuple[dict[str, object], str]` (Decision 34 semantics, the current `parse_agent_md_text` body moved here verbatim).
+  - `read_frontmatter(path: Path) -> tuple[dict[str, object], str]`: `split_frontmatter(path.read_text(encoding="utf-8"))`; `OSError` or `UnicodeDecodeError` gives `({}, "")`.
+  - `tool_list(value: object) -> tuple[str, ...] | None`: `None` gives `None`; a `str` is split on commas and whitespace outside parentheses (`"Read Write Bash(git add:*, git status)"` gives `("Read", "Write", "Bash(git add:*, git status)")`, `"Glob, Grep"` gives `("Glob", "Grep")`); a `list` gives its `str` items stripped, empty ones dropped; anything else gives `()`.
+- Consumes: nothing.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_skill_frontmatter_split.py
+from pathlib import Path
+
+from ziro.skills.frontmatter import read_frontmatter, split_frontmatter, tool_list
+
+
+def test_split_basic_and_leading_blank_lines():
+    assert split_frontmatter("---\nname: a\ndescription: d\n---\nbody\n") == ({"name": "a", "description": "d"}, "body")
+    assert split_frontmatter("\n\n---\nname: a\n---\nb") == ({"name": "a"}, "b")
+
+
+def test_split_degrades_never_raises():
+    assert split_frontmatter("no fence here\n") == ({}, "no fence here")
+    assert split_frontmatter("---\nname: [unclosed\n---\nbody") == ({}, "body")
+    assert split_frontmatter("---\n1: x\n---\nbody") == ({}, "body")
+    assert split_frontmatter("---\n- a\n---\nbody") == ({}, "body")
+    assert split_frontmatter("---\nname: a\nno closing fence") == ({}, "---\nname: a\nno closing fence")
+
+
+def test_agent_md_uses_the_one_splitter():
+    from ziro.core.agent_md import parse_agent_md_text
+
+    for text in ("---\nname: a\n---\nb", "plain", "---\nname: [x\n---\nb"):
+        assert parse_agent_md_text(text) == split_frontmatter(text)
+
+
+def test_read_frontmatter_unreadable_is_empty(tmp_path: Path):
+    assert read_frontmatter(tmp_path / "missing.md") == ({}, "")
+    bad = tmp_path / "bad.md"
+    bad.write_bytes(b"\xff\xfe\x00bad")
+    assert read_frontmatter(bad) == ({}, "")
+    good = tmp_path / "SKILL.md"
+    good.write_text("---\nname: s\n---\nS\n", encoding="utf-8")
+    assert read_frontmatter(good) == ({"name": "s"}, "S")
+
+
+def test_tool_list_both_standards():
+    assert tool_list("Read Write Bash(git add:*, git status)") == ("Read", "Write", "Bash(git add:*, git status)")
+    assert tool_list("Glob, Grep, LS") == ("Glob", "Grep", "LS")
+    assert tool_list(["Read", " Grep ", "", 3]) == ("Read", "Grep")
+    assert tool_list("") == () and tool_list([]) == () and tool_list(5) == () and tool_list(None) is None
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_skill_frontmatter_split.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.skills.frontmatter'`.
+- [ ] **Step 3: Implement** the interfaces above. `tool_list` uses one regex over a string: `re.findall(r"[^\s,(]+(?:\([^)]*\))?", value)`. `ziro/skills/frontmatter.py` must not import `ziro.sources`, `ziro.plugins` or langchain (the skills loader and `manifest.py` import it).
+- [ ] **Step 4: Run** `uv run pytest tests/test_skill_frontmatter_split.py tests/test_subagent_md.py tests/test_skills_loader.py tests/test_subagent_library.py tests/test_ziro_defaults.py -q -p no:cacheprovider`. Expected: PASS (native agents and skills unchanged: `parse_agent_md_text` semantics are the splitter's). `uv run mypy .`: `Success`.
+- [ ] **Step 5: Real-install difference count** (read-only, outside pytest; skip with `no CC install on this server` as in Task 1): run this and record its one output line in the run log for the PR body:
+
+```bash
+uv run python - <<'PY'
+import os, yaml
+from pathlib import Path
+from ziro.skills.frontmatter import split_frontmatter
+
+def old(text):
+    if not text.startswith("---"):
+        return {}, text.strip()
+    end = text.find("\n---", 3)
+    if end == -1:
+        return {}, text.strip()
+    try:
+        fm = yaml.safe_load(text[3:end]) or {}
+    except yaml.YAMLError:
+        fm = {}
+    return (fm if isinstance(fm, dict) else {}), text[end + 4:].strip()
+
+root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "plugins"
+diff = 0
+for p in root.rglob("*.md"):
+    try:
+        t = p.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        continue
+    diff += old(t) != split_frontmatter(t)
+print("frontmatter splitter differences on the install:", diff)
+PY
+```
+
+- [ ] **Step 6: Commit** `feat(skills): one frontmatter splitter for skills, commands and agents (D86)` (trailer).
+
 ### Task 4: `manifest.py` core: `RawManifest`, `load_manifest`, `resolve_path`
 
 **Files:**
@@ -274,7 +372,7 @@ The patched names are the installer's real ones (verified 2026-10-18): `installe
   - `def component_view(manifest: RawManifest | None) -> dict[str, JsonValue]`: `manifest.model_dump(by_alias=True, exclude_none=True)` filtered to `COMPONENT_KEYS` (`{}` for `None`).
   - `load_manifest(plugin_dir: Path) -> tuple[RawManifest | None, list[str]]`: reads `plugin_dir/.claude-plugin/plugin.json`; missing: `(None, [])`; bad JSON / non-object / `ValidationError`: `(None, [note])` per Decision 8 (validation note uses `exc.errors()[0]["msg"]`). Independently, when `(plugin_dir / "plugin.json").is_file()`, append the D61 note.
   - `resolve_path(plugin_dir: Path, rel: str, *, key: str, errors: list[str]) -> Path | None` (Decision 7): non-`str` -> note, `None`. `rel in (".", "./")`: `plugin_dir` when `key == "skills"`, else the `./` note. No `./` prefix -> note. `rest = rel[2:].rstrip("/")`; empty -> `plugin_dir` for `skills`, else not-found note. `from ziro.sources.base import UnsafePathError, check_rel_path` (function-local); `check_rel_path(rest)` raising -> escapes note. `target = plugin_dir / rest`; `target.resolve()` not `is_relative_to(plugin_dir.resolve())` -> escapes note; `not target.exists()` -> not-found note. Return `target` (unresolved, so `relative_to(plugin_dir)` works for component paths). Catch `OSError` from `resolve()` as escapes.
-  - Private helpers used by later tasks: `_as_list(value: JsonValue) -> list[JsonValue]` (`None` -> `[]`, list -> itself, else `[value]`); `_read_frontmatter(md_path: Path) -> tuple[dict, str]` moved verbatim from `adapters/import_claude_code.py` (the adapter imports it from here in Task 10); `_rel(plugin_dir: Path, p: Path) -> str` = `p.relative_to(plugin_dir).as_posix()`; `_walk_md(d: Path, suffix: str) -> list[Path]` = sorted `d.rglob(f"*{suffix}")` filtered to files whose relative parts never start with `.`.
+  - Private helpers used by later tasks: `_as_list(value: JsonValue) -> list[JsonValue]` (`None` -> `[]`, list -> itself, else `[value]`); `_read_frontmatter = read_frontmatter` (module-level alias of Task 3b's `ziro.skills.frontmatter.read_frontmatter`, Decision 34; the old private copy in `adapters/import_claude_code.py` is deleted in Task 10, which re-exports this alias for any old import); `_rel(plugin_dir: Path, p: Path) -> str` = `p.relative_to(plugin_dir).as_posix()`; `_walk_md(d: Path, suffix: str) -> list[Path]` = sorted `d.rglob(f"*{suffix}")` filtered to files whose relative parts never start with `.`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -509,7 +607,7 @@ def test_duplicate_skill_id_first_wins(tmp_path):
   - `_default_ignored(plugin_dir: Path, folder: str, key: str, declared: list[Path], errors: list[str]) -> None`: when `(plugin_dir / folder).exists()` and no declared path resolves to that folder or inside it, append `Default {folder}/ folder is ignored because the manifest sets "{key}"`.
   - `_agents(plugin_dir, view, extra, errors)`: if `"agents"` in `view` or `extra`: each path of `_as_list(view["agents"]) + _as_list(extra["agents"])` through `resolve_path(key="agents")`; a non-file or non-`.md` -> `agents path must be a .md file: <rel>`; name `str(fm.get("name") or p.stem)`; then `_default_ignored(plugin_dir, "agents", "agents", declared, errors)`. Else default: every `_walk_md(plugin_dir / "agents", ".md")`, name `":".join([*rel.parent.parts, str(fm.get("name") or md.stem)])` where `rel = md.relative_to(plugin_dir / "agents")`. Payload `{"frontmatter": fm, "system_prompt": body, "origin": "default" | "manifest-path"}`, `path=_rel(plugin_dir, md)`.
   - `_commands(plugin_dir, view, extra, errors)`: value list `_as_list(view.get("commands")) + _as_list(extra.get("commands"))`, where a `dict` value is an object map. When the key is set anywhere: strings go through `resolve_path(key="commands")`; a file -> one command named `p.stem`; a dir -> `_walk_md(p, ".md")` named `":".join([*rel.parent.parts, md.stem])` relative to `p`; an object map -> per `name, spec`: `spec` must be a dict with exactly one of `source` / `content` (else `commands.<name>: set exactly one of "source" or "content"`); `source` -> `resolve_path(key="commands")` + `_read_frontmatter`; `content` -> `fm = {}`, `body = str(content)`; any other list item type -> `commands entries must be paths or an object map`. Then `_default_ignored(plugin_dir, "commands", "commands", declared_paths, errors)`. Else default: `_walk_md(plugin_dir / "commands", ".md")` with subfolder names. Every command payload: `{"description": str(spec.get("description") or fm.get("description") or ""), "template": body, "argument_hint": str(spec.get("argumentHint") or fm.get("argument-hint") or ""), "model": str(spec.get("model") or fm.get("model") or ""), "allowed_tools": _allowed_tools(spec.get("allowedTools") or fm.get("allowed-tools")), "disable_model_invocation": fm.get("disable-model-invocation") is True, "origin": ...}` (`spec = {}` for file commands); `path` = the file's plugin-relative posix path, or `"plugin.json"` for a `content` command. Grants: `Grant(kind="shell_exec", detail="command uses !bash")` when `"!`" in body or "```!" in body` (today's rule, moved).
-  - `_allowed_tools(value: object) -> list[str]`: comma string -> stripped non-empty parts; list -> its `str` items stripped; else `[]`.
+  - `_allowed_tools(value: object) -> list[str]`: `list(tool_list(value) or ())` (Task 3b, D86: space-separated, comma-separated and YAML list forms).
 
 - [ ] **Step 1: Write the failing tests** (append)
 
@@ -567,6 +665,12 @@ def test_command_frontmatter_payload_keys(tmp_path):
     _w(tmp_path, {"commands/c.md": "---\nargument-hint: <file>\ndisable-model-invocation: true\nmodel: sonnet\n---\nX"})
     (c,), _ = _comps(tmp_path, kind="command")
     assert (c.payload["argument_hint"], c.payload["disable_model_invocation"], c.payload["model"]) == ("<file>", True, "sonnet")
+
+
+def test_command_allowed_tools_space_separated_d86(tmp_path):
+    _w(tmp_path, {"commands/s.md": "---\nallowed-tools: Read Write Bash(git add:*)\n---\nS"})
+    (c,), _ = _comps(tmp_path, kind="command")
+    assert c.payload["allowed_tools"] == ["Read", "Write", "Bash(git add:*)"]
 ```
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL, the new tests find no `agent`/`command` components (`ValueError: not enough values to unpack` and assertion errors).
@@ -1676,7 +1780,7 @@ def test_manifest_commands_dir(plugins):
 - [ ] **Step 1:** Full suite: `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr1-final.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr1-final.log | sed 's/ - .*//' | sort > .nightly/pr1-final-failures.txt; comm -13 .nightly/baseline-failures.txt .nightly/pr1-final-failures.txt` prints nothing. Record the passed/failed/skipped counts from the summary line.
 - [ ] **Step 2:** `uv run mypy .` prints `Success: no issues found`; `git diff "$(cat .nightly/pr1-start.txt)" -- packages | grep -n "^+.*\bAny\b"` shows no new declared `Any`.
 - [ ] **Step 3:** `uv run ziro schema --check` exits 0 (no config model changed: Decision 19). Do not run `--write`.
-- [ ] **Step 4:** `grep -rn "$(printf '\342\200\224')" packages/ziro-core/src/ziro/plugins packages/ziro-core/src/ziro/tools/mcp_client.py tests/test_plugin_*.py tests/test_mcp_headers_helper.py docs/superpowers/plans/2026-10-18-plugins-cc-pr1-manifest.md` prints nothing (no em-dashes added).
+- [ ] **Step 4:** `grep -rn "$(printf '\342\200\224')" packages/ziro-core/src/ziro/plugins packages/ziro-core/src/ziro/skills/frontmatter.py packages/ziro-core/src/ziro/tools/mcp_client.py tests/test_plugin_*.py tests/test_skill_frontmatter_split.py tests/test_mcp_headers_helper.py docs/superpowers/plans/2026-10-18-plugins-cc-pr1-manifest.md` prints nothing (no em-dashes added).
 - [ ] **Step 4a: Acceptance against the server's real install** (read-only, outside pytest; skip with the note `no CC install on this server` when Task 1 Step 3 found none):
   - `python scripts/plugins_cc_scan.py --json > .nightly/pr1-scan-after.json` and `diff .nightly/pr1-scan-before.json .nightly/pr1-scan-after.json` prints nothing (the scan counts usage, not Ziro's import).
   - `ZIRO_HOME="$(mktemp -d)" uv run python .nightly/pr1_import_counts.py > .nightly/pr1-after.json`. Expected versus `.nightly/pr1-before.json`: `author_dict_repr` is 0; `components.skill`, `components.hook` and `components.mcp_server` do not drop; `lsp_server` appears when the scan's `manifest.lspServers` is non-zero; no plugin loses a component kind it had before (compare `per_plugin[*].kinds`; a drop is a bug unless its `notes` explain it, for example `Plugin <name> has conflicting manifests`).
@@ -1704,6 +1808,10 @@ def test_manifest_commands_dir(plugins):
   plugins (`skills-dir/<name>`) from `.claude/skills` and `.ziro/skills`. Plugin http/sse `headersHelper`
   runs only when trusted (`mcp_client._run_headers_helper`, fails closed); `ws` with headers is refused.
   `registry.py` `PluginRegistry`. Marketplace registry `<USER_ROOT>/marketplaces.json` (`marketplace.py`).
+- **One frontmatter splitter** (D86): `ziro/skills/frontmatter.py::split_frontmatter` / `read_frontmatter`
+  serve native skills, plugin skills, commands and agents (`core/agent_md.py::parse_agent_md_text`
+  delegates to it); `tool_list` parses `allowed-tools`/`tools` in both the Agent Skills space form and the
+  CC comma or list forms. Never add a second YAML splitter.
 ```
 
   Keep the rest of the section. No em-dashes.
@@ -1721,7 +1829,7 @@ PR 1 of 8 (stack base `feat/plugins-cc-parity`): Claude Code plugin manifest par
 - Discovery: CC marketplace entries, relative installPath, `<name>@skills-dir` plugins.
 
 ## Decisions implemented
-D2, D3, D4, D5, D21 (listed with note), D22, D31, D37 (naming), D39, D52, D60 (skills-dir), D61, D62, D64 (skills-dir ids), D68 (equal-copy rule), D72 (strict LSP key set incl. `requestTimeout`), D82 (`diagnostics` key). Fix list M1-M6, V1, V2, V3, V5, X7, G10 parser rules.
+D2, D3, D4, D5, D21 (listed with note), D22, D31, D37 (naming), D39, D52, D60 (skills-dir), D61, D62, D64 (skills-dir ids), D68 (equal-copy rule), D72 (strict LSP key set incl. `requestTimeout`), D82 (`diagnostics` key), D86 (splitter part: one `ziro/skills/frontmatter.py::split_frontmatter` for skills, commands and agents, `tool_list` for both `allowed-tools` forms; the parser models are PR 2). Fix list M1-M6, V1, V2, V3, V5, X7, G10 parser rules.
 
 ## Impact (this server's `~/.claude/plugins`)
 Scan (`scripts/plugins_cc_scan.py --json`): unchanged before/after (it counts features plugins use); headline counts: <total, author_object, manifest.skills, manifest.hooks, manifest.lspServers, mcp_no_wrapper, md_plugin_root>.
@@ -1730,7 +1838,7 @@ Import after: <same fields plus plugins_with_notes from .nightly/pr1-after.json>
 Per shape: <one line per shape from Task 18 Step 4a: verified on the install, or "not installed, covered by tests/test_plugin_cc_shapes.py::<test>">
 
 ## Deviations
-<any count or id the run had to correct versus this plan, with the reason; "none" otherwise>
+<any count or id the run had to correct versus this plan, with the reason; "none" otherwise; plus the Task 3b Step 5 line `frontmatter splitter differences on the install: <n>`>
 
 ## Tests
 <passed>/<failed>/<skipped> from the full suite; new failures versus baseline: none. mypy green. schema --check green.

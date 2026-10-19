@@ -2,18 +2,18 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Make Ziro's marketplace and installer behave like Claude Code's: every plugin source kind (`github`, `url`, `git-subdir`, `archive`, `npm`, `command`, local), `ref`/`sha` pinning, both install id forms, a trust hash that ignores `.git/` and `.mcpb-cache/` with a silent migration, marketplace entry rules (hooks inline only, marketplace-root `skills` lists, entry/manifest precedence), Claude Code marketplace policy (allowlist, blocklist, extra known marketplaces), reserved official names, versioned installs with orphan cleanup, semver dependency tags, and background auto-update with re-consent.
+**Goal:** Make Ziro's marketplace and installer behave like Claude Code's: every plugin source kind (`github`, `url`, `git-subdir`, `archive`, `npm`, `command`, local), `ref`/`sha` pinning, both install id forms, a trust hash that ignores `.git/`, `.mcpb-cache/` and `node_modules/` with a silent migration (D15, D103), marketplace entry rules (hooks inline only, marketplace-root `skills` lists, entry/manifest precedence), Claude Code marketplace policy (allowlist, blocklist, extra known marketplaces), reserved official names read from one bundled vendor policy file (D102), versioned installs with orphan cleanup, semver dependency tags, and background auto-update with re-consent.
 
-**Architecture:** Fetching moves out of `installer.py` into a new pure module `ziro/plugins/fetchers.py` (a frozen `SourceSpec` per CC source kind, git with non-interactive env, guarded https downloads, safe archive extraction, `npm pack`, ask-first commands). `marketplace.py` turns marketplace entries into `PluginListing`s carrying a `SourceSpec` plus the raw entry, follows `renames`, refuses reserved names, and enforces policy through `cc_settings.marketplace_allowed`. `installer.py` stages a listing into a versioned directory `<plugins>/.versions/<slot>/<version>-<hash8>/`, writes the entry into the tree as `.ziro-entry.json` (so the trust hash covers it), and records the ledger. `discovery.py` builds Ziro-installed plugins from the ledger (ids and paths come from the ledger, not from re-deriving them), passes the entry to `import_claude_code`, and applies the session-start policy. `plugins/autoupdate.py` runs one background update pass per interactive session.
+**Architecture:** Fetching moves out of `installer.py` into a new pure module `ziro/plugins/fetchers.py` (a frozen `SourceSpec` per CC source kind, git with non-interactive env, guarded https downloads, safe archive extraction, `npm pack`, ask-first commands). `marketplace.py` turns marketplace entries into `PluginListing`s carrying a `SourceSpec` plus the raw entry, follows `renames`, refuses reserved names (`ziro/plugins/vendor_policy.py::load_vendor_policy`, data in `ziro/plugins/data/vendor_policy.yaml`, D102), and enforces policy through `cc_settings.marketplace_allowed`. `installer.py` stages a listing into a versioned directory `<plugins>/.versions/<slot>/<version>-<hash8>/`, writes the entry into the tree as `.ziro-entry.json` (so the trust hash covers it), and records the ledger. `discovery.py` builds Ziro-installed plugins from the ledger (ids and paths come from the ledger, not from re-deriving them), passes the entry to `import_claude_code`, and applies the session-start policy. `plugins/autoupdate.py` runs one background update pass per interactive session.
 
 **Tech Stack:** Python 3.11/3.12, stdlib (`subprocess`, `zipfile`, `tarfile`, `hashlib`, `threading`), `httpx` (already a `ziro-core` dependency), pydantic v2, Textual (panel key only), pytest, mypy, uv. No new dependency.
 
-**Spec:** `docs/superpowers/specs/2026-10-02-plugins-cc-parity-design.md`: section 8, D14, D15, D18, D24, D25, and section 13.5 (D58, D59, D60) plus 13.6 (D62); section 14 is the cross-PR contract. Fix list: `docs/superpowers/plans/2026-10-02-plugins-cc-parity.md` PR 5 (K1 to K10) and "Cross-cutting rules". Where they differ, spec sections 13 and 14 win. D60's `--plugin-dir` and skills-dir loading are not in this PR (PR 7 and PR 1).
+**Spec:** `docs/superpowers/specs/2026-10-02-plugins-cc-parity-design.md`: section 8, D14, D15, D18, D24, D25, and section 13.5 (D58, D59, D60) plus 13.6 (D62), and section 13.9 D93 (restricted Node package install, replaces D60's Node non-goal), D102 (vendor-specific lists in one bundled data file; this PR creates it) and D103 (`node_modules/` outside the trust hash); section 14 is the cross-PR contract. Fix list: `docs/superpowers/plans/2026-10-02-plugins-cc-parity.md` PR 5 (K1 to K10) and "Cross-cutting rules". Where they differ, spec sections 13 and 14 win. D60's `--plugin-dir` and skills-dir loading are not in this PR (PR 7 and PR 1).
 
 **Preconditions:**
 - Branch `feat/plugins-cc-5-marketplace`, cut from `feat/plugins-cc-4-user-config` (PR 4 tip, which carries PR 1 to PR 4). PR base `feat/plugins-cc-4-user-config`. Never push to `feat/plugins-cc-parity`, never merge, never force-push.
 - Paths: `ziro/<x>` = `packages/ziro-core/src/ziro/<x>`, `ziro_cli/<x>` = `packages/ziro-cli/src/ziro_cli/<x>`. Tests live in repo-root `tests/` (a package: helpers import as `from tests.plugin_fx import ...`). Line numbers drift; locate code by the named symbol.
-- `git` (2.30 or newer) on PATH. Tests never touch the network, never run the real `npm` or `ssh` (fakes on PATH), never read the real `~/.claude` (HOME and USERPROFILE point at tmp).
+- `git` (2.30 or newer) on PATH. Tests never touch the network, never run the real `npm`, `bun` or `ssh` (fakes on PATH), never read the real `~/.claude` (HOME and USERPROFILE point at tmp).
 
 ## Global Constraints
 
@@ -34,6 +34,8 @@
   - `Plugin updated: <name>. Run /reload-plugins to apply`
   - `hooks not yet supported in a marketplace entry`
   - `dependencies not installed`
+  - `dependencies not installed: <reason>` (an `InstallResult.notes` entry; reasons are the `node_deps` strings of Task 8a)
+  - `Plugin dependencies installed: <name>. Run /reload-plugins to apply`
   - `update pending trust`
   - `Plugin "<old>" was renamed to "<new>" in marketplace "<m>"` and `Plugin "<old>" was removed from marketplace "<m>"`
   - `commands from plugin sources need an interactive yes and are refused in non-interactive runs and under ZIRO_STRICT_SECURITY`
@@ -78,29 +80,42 @@ Names this plan reads from earlier plans (the earlier plan is authoritative, D77
 15. **Ask-first flow.** `stage*()` take `approve_command: Callable[[str], bool] | None`. No callback returns `InstallResult(status="needs_approval", command=<text>)`; strict returns `status="refused"`. The CLI passes a TTY prompt (non-TTY: refused with the fixed message). The TUI stores `session.pending_plugin_command` and runs it on `/plugins confirm` with a callback that approves exactly that text.
 16. **Marketplace sources.** `marketplace.source_dict_for(source, ref)` maps a registry string to a CC source dict: `owner/repo` (not an existing path) is `github`; `https://...json` is `url`; git-looking is `git`; an existing `.json` file is `file`; anything else `directory` (absolute path). `add_marketplace` stores it as `spec`. `url` marketplaces resolve only absolute plugin sources (relative ones are skipped with the note `relative plugin sources need a git or local marketplace`). Relative entry sources must pass `check_rel_path` (after stripping `./`) and stay inside the marketplace dir, else skipped with `plugin "<name>" source escapes the marketplace directory`.
 17. **Refresh keeps the checkout (D59).** `_ensure_fetched(force=True)` fetches into `<cache>.new` and swaps only on success.
-18. **Reserved names (K4):** `claude-code-marketplace`, `claude-code-plugins`, `claude-plugins-official`, `anthropic-marketplace`, `anthropic-plugins`, `agent-skills`, `knowledge-work-plugins`, `life-sciences`, plus any name containing `official` together with `claude` or `anthropic`. Allowed only when the source is a `github` repo or git URL under the `anthropics` GitHub org.
+18. **Reserved names (K4, D102):** the list and both rules live only in `ziro/plugins/data/vendor_policy.yaml` (`reserved_marketplace_names`: `names` = `claude-code-marketplace`, `claude-code-plugins`, `claude-plugins-official`, `anthropic-marketplace`, `anthropic-plugins`, `agent-skills`, `knowledge-work-plugins`, `life-sciences`; `official_with` = `claude`, `anthropic` (any name containing `official` together with one of them); `allowed_github_org` = `anthropics`), read through `load_vendor_policy().reserved_marketplace_names` (`is_reserved(name)`, `source_allowed(source)`). A reserved name is allowed only when the source is a `github` repo or git URL under that GitHub org. No Python module hardcodes these names (Task 1b's guard test).
 19. **Policy matching (D58, D76)** is PR 4's `cc_settings.marketplace_allowed(source, settings)`, used as is (blocklist first with canonical git URLs, then the allowlist; `None` = no restriction, `[]` = nothing allowed). `source` is a CC source dict plus an optional `name` key used only in messages. Raw (non-marketplace) installs are checked with `{"source": "git", "url": ...}` or `{"source": "directory", "path": ...}` and named by the source string. The CC settings used for policy always come from `load_cc_settings(cc_settings.default_project_dir())` (tests: PR 4's conftest makes that `None`, so no repo `.claude/settings.json` is read).
 20. **Session-start enforcement** happens in `discovery.discover_plugins` for ledger entries that carry a `marketplace`: a disallowed one gets the policy message in `import_errors` and its id goes into `discovery.POLICY_BLOCKED`. `effective_active_ids` treats a `POLICY_BLOCKED` id exactly like a gate-denied id, at the point where PR 4's `_resolve_dependencies` applies `apply_plugin_gate`, so the dependency closure never re-adds it and a dependent of a blocked plugin stays off. The policy is read only when such entries exist (no CC settings read in unrelated tests). CC-installed plugins are left to Claude Code's own enforcement.
 21. **Extra known marketplaces (D24/D58).** The entries are `load_cc_settings(project_dir).extra_known_marketplaces`; PR 4 already keeps project and local file entries only for a trusted workspace, so this PR adds no trust check of its own. Names already registered or declined (`<USER_ROOT>/marketplace_prompts.json`, `{"declined": [...]}`) are not offered. The "one consent prompt" is a startup notice in interactive sessions (TUI notify, REPL print) naming them, answered by `/plugins marketplace accept` or `/plugins marketplace decline` (CLI: `ziro plugin marketplace accept|decline`). Never offered headless or under strict.
-22. **Auto-update toggle storage:** `marketplaces.json[<name>]["auto_update"]`. Resolution (D59): CC `extraKnownMarketplaces[<name>].autoUpdate`, then the Ziro record, then `name == "claude-plugins-official"`. The `/plugins` panel toggles the selected plugin's marketplace with key `a`.
+22. **Auto-update toggle storage:** `marketplaces.json[<name>]["auto_update"]`. Resolution (D59): CC `extraKnownMarketplaces[<name>].autoUpdate`, then the Ziro record, then `load_vendor_policy().official_auto_update(name)` (D102: `claude-plugins-official` on, `knowledge-work-plugins` and `first-party-plugins` off, any other name off). The `/plugins` panel toggles the selected plugin's marketplace with key `a`.
 23. **Auto-update scope:** only ledger plugins that came from a marketplace whose auto-update is on and allowed. Raw installs and CC-installed plugins are never auto-updated. `renames` re-point the ledger `entry_name` (id unchanged); `forceRemoveDeletedPlugins: true` (top-level `marketplace.json` key) removes installs whose entry is gone, with notice `Plugin "<name>" was removed because marketplace "<m>" no longer lists it`.
 24. **Re-consent (D15/D59/K9).** An auto-update of a trusted plugin with dangerous grants commits with `safe_only` and `pending_trust=True`: the old trust record is kept (it no longer matches the new hash, so the plugin is inert), the ledger shows `pending_trust`, and lists show `update pending trust`. `installer.retrust(id, consent=...)` (CLI `ziro plugin retrust <id>`, TUI `/plugins retrust <id>`) re-consents the installed tree without refetching.
 25. **Notices.** `autoupdate.drain_notices()` (thread-safe deque) feeds the TUI (`_finalize_turn` notifies each) and the REPL (printed after `turn_notices`). The schedule starts from `TurnRunner.run_turn` after the first turn when `self.interactive`, and from the REPL loop in `ziro_cli/main.py`; `-p` and queue jobs never start it.
 26. **Env switches (D59):** "set" means a non-empty value. `FORCE_AUTOUPDATE_PLUGINS=1` overrides the four off switches.
 27. **Dependencies (D60):** installed after the dependent through the same consent. A bare name or `name@<own market>` resolves in the dependent's marketplace; another marketplace only when the dependent's `marketplace.json` lists it in `allowCrossMarketplaceDependenciesOn` (else note `dependency "<name>" from marketplace "<m>" is not allowed by marketplace "<own>"`). A semver range on a git source picks the highest `refs/tags/<name>--v<version>` that satisfies it (`git ls-remote --tags`), used as `ref`; no match: note `no tag of "<name>" satisfies <range>`; non-git source: range ignored with note `version range ignored for <name> (not a git source)`. New `ziro/plugins/semver.py` supports `x.y.z`, `^`, `~`, `x`/`*` wildcards, comparators `>= > <= < =` (space = AND) and `||`; pre-release versions match only an exact pin. The CLI installs the chain; the TUI stages the next missing dependency after each `/plugins confirm`. A dependency already in the ledger is skipped (this ends cycles).
-28. **Node note (D60):** `package.json` plus any of `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`, and neither `<plugin>/node_modules` nor `<plugin_data_dir>/node_modules` exists: import note `dependencies not installed`. Applied to every imported plugin.
+28. **Node note (D60, D93):** `package.json` plus any of `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`, and neither `<plugin>/node_modules` nor `<plugin_data_dir>/node_modules` exists: import note `dependencies not installed`. Applied to every imported plugin except `origin == "claude-code"` (D93: Claude Code installs are left untouched; CC already installed their packages). This note is the visible result of a skipped or failed D93 install (decision 32).
 29. **Marketplace-root `skills` rule (K10):** an entry whose `source` is `"./"`, `"."` or `""` and that lists `skills` drops every skill component whose `payload["origin"] == "default"` after `resolve_components` ran.
 30. **Entry precedence (K3, D60):** entry `displayName` and `defaultEnabled` win; `version` = manifest, else entry. Implemented by PR 1 in `import_claude_code`; Task 8 only checks it for Ziro installs.
 31. **Tests isolation:** a shared fixture `tests/plugin_fx.py::plugin_env` sets `ZIRO_HOME`, `HOME`, `USERPROFILE` to tmp, `CLAUDE_CONFIG_DIR` to `<tmp>/userhome/.claude` (PR 4's reader follows it, D67), `ZIRO_PLUGIN_PREFER_HTTPS=1`, clears every switch in decision 26 and `ZIRO_STRICT_SECURITY`/`ZIRO_TRUST_ALL`, chdirs to tmp, resets `discovery._REGISTRY` and the probe cache. `tests/conftest.py` gains an autouse fixture that points `HOME`/`USERPROFILE` at a tmp dir for every test module whose name starts with `test_plugin` or `test_marketplace` (existing installer tests call `reload_registry()`, which otherwise scans the real `~/.claude/plugins`).
+32. **Restricted Node install (D93)** lives in new `ziro/plugins/node_deps.py`, used only for Ziro-installed plugins (ledger entries); Claude Code installs are never touched. Exact rules, checked in this order by `check_node_install(plugin_dir)`:
+    1. No `package.json`, or no lockfile of any kind listed in decision 28: nothing to do (no note).
+    2. `bun.lockb`, `yarn.lock` or `pnpm-lock.yaml` present: skip, even when a supported lockfile is also present (the tree another tool resolved is ambiguous; the safe reading of D93's skip list).
+    3. Lockfile selection, first present wins: `bun.lock` (Bun), `npm-shrinkwrap.json` (npm), `package-lock.json` (npm).
+    4. npm `lockfileVersion` not 2 or 3, or `bun.lock` `lockfileVersion` above 2 (or not an int): skip. `bun.lock` is JSONC: trailing commas are stripped before `json.loads`; unparseable: skip.
+    5. npm `overrides` in `package.json`, or Bun `patchedDependencies` in `package.json` or `bun.lock`: skip.
+    6. `package.json` and the lockfile list different dependencies: the maps `dependencies`, `devDependencies`, `optionalDependencies` of `package.json` must equal those of the lockfile root (`packages[""]` for npm, `workspaces[""]` for Bun), a missing map counting as `{}`; else skip.
+    7. Every direct dependency spec in `package.json` is an exact version (`_EXACT = ^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`); every lockfile package is a registry package at an exact version: npm `packages` entries other than `""` have no `link`, an exact `version`, and `resolved` either absent (the user's default registry) or starting with `https://`; Bun `packages` values are `[<name>@<exact>, <registry>, ...]` with `<registry>` empty (default registry) or starting with `https://`. A `resolved` starting with `http://` is skipped as not https; anything else (git, file, link, workspace, tarball path) as not a registry package.
+    8. `install_node_deps(plugin_id, plugin_dir)` then: `node_modules` already present: nothing to do; `trust.plugin_dangerous_allowed(plugin_id, plugin_dir)` False (untrusted, pending trust, `ZIRO_STRICT_SECURITY`): skip; the package manager is `shutil.which("bun")` or `shutil.which("npm")` from `PATH`, missing: skip. It copies only `package.json` and the selected lockfile into a fresh `tempfile.TemporaryDirectory(prefix=".node-install-", dir=plugin_dir.parent)` (the plugin's own `.npmrc`, `bunfig.toml` and code are never copied), runs `[npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"]` or `[bun, "install", "--frozen-lockfile", "--ignore-scripts"]` there with `capture_output=True` and `timeout=NODE_INSTALL_TIMEOUT_S` (60.0), then `shutil.move`s `<tmp>/node_modules` to `<plugin_dir>/node_modules`. Trust is never re-recorded: `node_modules/` is outside the trust hash (D103, Task 1), so installing or repairing the packages leaves the existing record valid, while `package.json` and the lockfile stay hashed.
+    9. Triggers: `installer.commit` after every `install`/`safe_only` decision (install, and update to a new version, because `update` only reaches `commit` when the version changed); and `node_deps.ensure_enabled_node_deps()` for every enabled ledger plugin whose version dir has `package.json` but no `node_modules`, run on the auto-update thread of interactive sessions before the auto-update env switches are read (it is a repair, not an update; Task 12).
+    10. A skip or failure never fails the install: the plugin stays loaded with the import note `dependencies not installed` (decision 28), `InstallResult.notes` gets `dependencies not installed: <reason>`, and the reason is logged with loguru. Reasons (exact): `plugin is not trusted`, `<npm|bun> not found on PATH`, `<file> is not supported` (for `bun.lockb`, `yarn.lock`, `pnpm-lock.yaml`), `<lockfile> lockfileVersion <v> is not supported`, `<lockfile> could not be parsed`, `npm overrides are set`, `patchedDependencies are set`, `package.json and <lockfile> list different dependencies`, `<name> is not pinned to an exact version`, `<name> is not a registry package pinned to an exact version`, `<name> is not downloaded over https`, `<npm|bun> exited with code <rc>`, `<npm|bun> timed out after 60 s` (the number is `f"{NODE_INSTALL_TIMEOUT_S:g}"`), `node_modules was not created`.
 
 ## Review Focus
 
-1. A trusted plugin whose only difference is a `.git/` dir or the old hash algorithm stays trusted, and any real content change still untrusts it. Tests: Task 1.
+1. A trusted plugin whose only difference is a `.git/` or `node_modules/` dir or the old hash algorithm stays trusted, and any real content change (including `package.json` or a lockfile) still untrusts it. Tests: Task 1, Task 8a `test_installing_node_modules_leaves_trust_intact`.
 2. An entry or relative source can never escape the marketplace dir, an archive member can never escape the staging dir, and no download reaches loopback, link-local or metadata hosts, including through a redirect. Tests: Tasks 4 and 6.
 3. No command runs without an explicit yes for that exact text, and never headless, strict, or during auto-update. Tests: Tasks 5, 12, 13, 14.
 4. Policy: the blocklist wins over the allowlist and canonicalizes git URLs; `[]` locks everything down; enforcement holds on add, install, update, auto-update and at session start. Tests: Task 9.
 5. An auto-update never records trust, never deletes the checkout on failure, and leaves a trusted dangerous plugin inert with `update pending trust` until `retrust`. Tests: Tasks 7 and 12.
 6. The id the installer records is the id discovery surfaces (trust and enabled state finally apply to git and marketplace installs). Test: Task 7 `test_git_install_trust_applies_to_discovered_plugin`.
+7. Node installs (D93) run only for trusted Ziro installs, never run lifecycle scripts (`--ignore-scripts`), never touch the network in tests, never copy plugin files other than `package.json` and the lockfile into the install folder, refuse every non-registry, non-exact or non-https dependency, and leave Claude Code installs untouched. Tests: Task 8a.
+8. Reserved marketplace names and the official auto-update default come only from `ziro/plugins/data/vendor_policy.yaml` through `load_vendor_policy()`; no Python module hardcodes them. Tests: Task 1b `test_no_other_module_hardcodes_vendor_lists`, Task 2.
 
 ---
 
@@ -271,14 +286,14 @@ def _isolate_claude_home_for_plugin_tests(request, tmp_path_factory, monkeypatch
 
 ---
 
-### Task 1: Trust hash excludes `.git/` and `.mcpb-cache/`, silent migration (D15, K5)
+### Task 1: Trust hash excludes `.git/`, `.mcpb-cache/` and `node_modules/`, silent migration (D15, D103, K5)
 
 **Files:**
 - Modify: `packages/ziro-core/src/ziro/core/trust.py` (`plugin_content_hash`, new `_legacy_plugin_content_hash`, `is_plugin_trusted`, `record_plugin_trust`)
 - Test: `tests/test_plugin_trust_hash.py`
 
 **Interfaces:**
-- Produces: `trust.HASH_EXCLUDED_DIRS: frozenset[str] = frozenset({".git", ".mcpb-cache"})`; `plugin_content_hash(plugin_dir)` skips every file with a path component in that set; `_legacy_plugin_content_hash(plugin_dir)` is the previous body verbatim; trust records are `{"hash": h, "algo": 2}`; `is_plugin_trusted(id, dir)`: new hash equal is True; otherwise, a record without `"algo": 2` whose hash equals the legacy hash is re-recorded with the new hash and `algo: 2` and returns True; else False (record left in place).
+- Produces: `trust.HASH_EXCLUDED_DIRS: frozenset[str] = frozenset({".git", ".mcpb-cache", "node_modules"})` (D103: the packages are fully determined by `package.json` and the lockfile, which stay hashed); `plugin_content_hash(plugin_dir)` skips every file with a path component in that set; `_legacy_plugin_content_hash(plugin_dir)` is the previous body verbatim; trust records are `{"hash": h, "algo": 2}`; `is_plugin_trusted(id, dir)`: new hash equal is True; otherwise, a record without `"algo": 2` whose hash equals the legacy hash is re-recorded with the new hash and `algo: 2` and returns True; else False (record left in place).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -295,14 +310,19 @@ def _tree(d: Path) -> Path:
     return d
 
 
-def test_hash_ignores_git_and_mcpb_cache_anywhere(tmp_path):
+def test_hash_ignores_git_mcpb_cache_and_node_modules_anywhere(tmp_path):
     from ziro.core import trust
     d = _tree(tmp_path / "p")
     h = trust.plugin_content_hash(d)
     (d / ".git").mkdir(); (d / ".git" / "HEAD").write_text("ref", encoding="utf-8")
     (d / ".mcpb-cache" / "b").mkdir(parents=True); (d / ".mcpb-cache" / "b" / "m.json").write_text("{}", encoding="utf-8")
     (d / "sub" / ".git").mkdir(parents=True); (d / "sub" / ".git" / "x").write_text("y", encoding="utf-8")
+    (d / "node_modules" / "left-pad").mkdir(parents=True)
+    (d / "node_modules" / "left-pad" / "index.js").write_text("x", encoding="utf-8")
     assert trust.plugin_content_hash(d) == h
+    (d / "package.json").write_text("{}", encoding="utf-8")      # package.json and lockfiles stay hashed
+    assert trust.plugin_content_hash(d) != h
+    (d / "package.json").unlink()
     (d / "skills" / "a" / "SKILL.md").write_text("changed", encoding="utf-8")
     assert trust.plugin_content_hash(d) != h
 
@@ -356,26 +376,138 @@ def test_migrated_record_never_falls_back_to_legacy(plugin_env):
     return False
 ```
 
-Update the module comment block above `_strict_security` to say VCS and `.mcpb-cache/` are excluded.
+Update the module comment block above `_strict_security` to say VCS, `.mcpb-cache/` and `node_modules/` are excluded (D103).
 - [ ] **Step 4: Run** `uv run pytest tests/test_plugin_trust_hash.py tests/test_plugin_trust_consent.py tests/test_plugin_installer.py tests/test_plugin_hook_gate.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
-- [ ] **Step 5: Commit** `feat(plugins): trust hash ignores .git and .mcpb-cache with silent migration` (trailer).
+- [ ] **Step 5: Commit** `feat(plugins): trust hash ignores .git, .mcpb-cache and node_modules with silent migration (D15, D103)` (trailer).
+
+---
+
+### Task 1b: Vendor policy data file (D102)
+
+**Files:**
+- Create: `packages/ziro-core/src/ziro/plugins/data/vendor_policy.yaml`, `packages/ziro-core/src/ziro/plugins/vendor_policy.py`
+- Test: `tests/test_plugin_vendor_policy.py`
+- Not modified: `packages/ziro-core/pyproject.toml`. Its hatchling wheel target is `packages = ["src/ziro"]`, which already ships every non-`.py` file under the package (the bundled `ziro/agents/*/settings.yaml` and `*.agent.md` files ship that way), and `git check-ignore` does not match `packages/ziro-core/src/ziro/plugins/data/` (the root `.gitignore` `data/*` rules are anchored to the repo root). `data/` gets no `__init__.py`; it is read with `importlib.resources.files("ziro.plugins") / "data" / "vendor_policy.yaml"`.
+
+**Interfaces:**
+- Produces:
+  - `vendor_policy.yaml` exactly:
+```yaml
+# Vendor-specific plugin and marketplace lists (spec D102). Claude Code's values are the
+# defaults. No Python module hardcodes these; a Ziro official list (D92) adds entries here.
+reserved_plugin_names:
+  error_prefixes: [claude-, anthropic-, anthropics-, cc-plugin-]
+  error_exact: [claude, anthropic, anthropics, claude-code, claude-mods]
+  official_with: [claude, anthropic]
+  warning_words: [claude, anthropic, anthropics]
+reserved_marketplace_names:
+  names:
+    - claude-code-marketplace
+    - claude-code-plugins
+    - claude-plugins-official
+    - anthropic-marketplace
+    - anthropic-plugins
+    - agent-skills
+    - knowledge-work-plugins
+    - life-sciences
+  official_with: [claude, anthropic]
+  allowed_github_org: anthropics
+official_marketplaces:
+  - name: claude-plugins-official
+    source: github:anthropics/claude-plugins-official
+    auto_update: true
+  - name: knowledge-work-plugins
+    source: null
+    auto_update: false
+  - name: first-party-plugins
+    source: null
+    auto_update: false
+```
+  - `ziro.plugins.vendor_policy` (stdlib, pydantic and yaml only; every model `ConfigDict(frozen=True, extra="forbid")`): `class ReservedPluginNames(BaseModel)`: `error_prefixes: tuple[str, ...]`, `error_exact: frozenset[str]`, `official_with: frozenset[str]`, `warning_words: frozenset[str]` (PR 7 applies them to the normalized name: error when it equals one of `error_exact`, starts with one of `error_prefixes`, or has the word `official` and a word in `official_with`; warning when a word is in `warning_words`). `class ReservedMarketplaceNames(BaseModel)`: `names: frozenset[str]`, `official_with: frozenset[str]`, `allowed_github_org: str`; `is_reserved(self, name: str) -> bool` (`n = name.lower()`; `n in self.names or ("official" in n and any(w in n for w in self.official_with))`); `source_allowed(self, source: str) -> bool` (`s = source.strip().lower()`, `org = self.allowed_github_org.lower()`: `s.startswith(f"{org}/") and s.count("/") == 1`, or `s` starts with `https://github.com/{org}/`, `git@github.com:{org}/` or `ssh://git@github.com/{org}/`). `class OfficialMarketplace(BaseModel)`: `name: str`, `source: str | None = None`, `auto_update: bool = False`. `class VendorPolicy(BaseModel)`: `reserved_plugin_names: ReservedPluginNames`, `reserved_marketplace_names: ReservedMarketplaceNames`, `official_marketplaces: tuple[OfficialMarketplace, ...]`; `official_auto_update(self, name: str) -> bool` (`True` only for an entry with that exact name and `auto_update: true`).
+  - `@functools.cache def load_vendor_policy() -> VendorPolicy`: reads the bundled file with `importlib.resources`, `yaml.safe_load`, `VendorPolicy.model_validate`. A missing or invalid bundled file raises (`FileNotFoundError` / `pydantic.ValidationError`): it is a packaging bug, never user input.
+- Consumes: nothing.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_plugin_vendor_policy.py
+"""D102: vendor-specific plugin and marketplace lists live in one bundled data file."""
+import importlib.resources
+import re
+from pathlib import Path
+
+import ziro
+
+
+def test_data_file_ships_inside_the_package():
+    assert (importlib.resources.files("ziro.plugins") / "data" / "vendor_policy.yaml").is_file()
+
+
+def test_loaded_values_are_the_cc_defaults():
+    from ziro.plugins.vendor_policy import load_vendor_policy
+    vp = load_vendor_policy()
+    rp = vp.reserved_plugin_names
+    assert rp.error_prefixes == ("claude-", "anthropic-", "anthropics-", "cc-plugin-")
+    assert rp.error_exact == frozenset({"claude", "anthropic", "anthropics", "claude-code", "claude-mods"})
+    assert rp.official_with == frozenset({"claude", "anthropic"})
+    assert rp.warning_words == frozenset({"claude", "anthropic", "anthropics"})
+    rm = vp.reserved_marketplace_names
+    assert len(rm.names) == 8 and "life-sciences" in rm.names and rm.allowed_github_org == "anthropics"
+    assert [(o.name, o.source, o.auto_update) for o in vp.official_marketplaces] == [
+        ("claude-plugins-official", "github:anthropics/claude-plugins-official", True),
+        ("knowledge-work-plugins", None, False), ("first-party-plugins", None, False)]
+    assert load_vendor_policy() is vp
+
+
+def test_marketplace_rules():
+    from ziro.plugins.vendor_policy import load_vendor_policy
+    rm = load_vendor_policy().reserved_marketplace_names
+    assert rm.is_reserved("Anthropic-Official") and rm.is_reserved("official-claude-tools")
+    assert rm.is_reserved("claude-plugins-official") and not rm.is_reserved("acme")
+    assert rm.source_allowed("anthropics/claude-plugins-official")
+    assert rm.source_allowed("https://github.com/anthropics/skills.git")
+    assert rm.source_allowed("git@github.com:Anthropics/x.git")
+    assert not rm.source_allowed("https://github.com/evil/x.git") and not rm.source_allowed("anthropics/a/b")
+
+
+def test_official_auto_update_default():
+    from ziro.plugins.vendor_policy import load_vendor_policy
+    vp = load_vendor_policy()
+    assert vp.official_auto_update("claude-plugins-official") is True
+    assert not vp.official_auto_update("knowledge-work-plugins") and not vp.official_auto_update("first-party-plugins")
+    assert not vp.official_auto_update("acme")
+
+
+def test_no_other_module_hardcodes_vendor_lists():
+    pattern = re.compile(r"claude-plugins-official|knowledge-work-plugins|first-party-plugins|cc-plugin-|claude-mods|life-sciences")
+    root = Path(ziro.__file__).parent
+    hits = [str(p) for p in root.rglob("*.py")
+            if p.name != "vendor_policy.py" and pattern.search(p.read_text(encoding="utf-8"))]
+    assert hits == []
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_vendor_policy.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.vendor_policy'` and the data-file assertion.
+- [ ] **Step 3: Implement** the two files above (`vendor_policy.py` holds no name list of its own; its docstring points at the YAML file and D102).
+- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_vendor_policy.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+- [ ] **Step 5: Commit** `feat(plugins): bundled vendor policy for reserved names and official marketplaces (D102)` (trailer).
 
 ---
 
 ### Task 2: Install id forms, reserved names, marketplace metadata (D14, K2, K4)
 
 **Files:**
-- Modify: `packages/ziro-core/src/ziro/plugins/marketplace.py` (new `MarketplaceRefused`, `RESERVED_MARKETPLACE_NAMES`, `parse_install_spec`, `_check_reserved`, `add_marketplace`, `parse_marketplace`), `packages/ziro-core/src/ziro/plugins/models.py` (`Marketplace`), `packages/ziro-core/src/ziro/plugins/installer.py` (new `normalize_plugin_id`)
+- Modify: `packages/ziro-core/src/ziro/plugins/marketplace.py` (new `MarketplaceRefused`, `parse_install_spec`, `_check_reserved`, `add_marketplace`, `parse_marketplace`), `packages/ziro-core/src/ziro/plugins/models.py` (`Marketplace`), `packages/ziro-core/src/ziro/plugins/installer.py` (new `normalize_plugin_id`)
 - Test: `tests/test_plugin_install_ids.py`
 
 **Interfaces:**
 - Produces:
   - `class MarketplaceRefused(ValueError)`.
-  - `RESERVED_MARKETPLACE_NAMES: frozenset[str]` (decision 18).
+  - `_check_reserved(name: str, source: str) -> None` (decision 18): raises `MarketplaceRefused` when `load_vendor_policy().reserved_marketplace_names` reserves the name and the source is outside its GitHub org. No module-level name list.
   - `parse_install_spec(spec: str) -> tuple[str, str] | None` returns `(market, plugin)`.
   - `add_marketplace(name: str, source: str, ref: str | None = None) -> None` raises `MarketplaceRefused` for a reserved name (Task 9 adds policy).
   - `Marketplace` gains `description: str = ""`, `owner: dict[str, str] = {}`, `metadata: dict[str, object] = {}`, `renames: dict[str, str | None] = {}`, `force_remove_deleted_plugins: bool = False`, `allow_cross_marketplace_dependencies_on: list[str] = []`; `parse_marketplace` fills them from `description`, `owner`, `metadata`, `renames`, `forceRemoveDeletedPlugins`, `allowCrossMarketplaceDependenciesOn` (non-dict/non-list values ignored; `owner` values coerced to `str`).
   - `installer.normalize_plugin_id(s: str) -> str`: `parse_install_spec(s)` hit becomes `f"{market}/{plugin}"`, else `s` unchanged.
+- Consumes: Task 1b `ziro.plugins.vendor_policy.load_vendor_policy` (imported inside `_check_reserved`).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -440,26 +572,17 @@ def test_metadata_parsed(acme):
 - [ ] **Step 3: Implement.**
 
 ```python
-RESERVED_MARKETPLACE_NAMES: frozenset[str] = frozenset({
-    "claude-code-marketplace", "claude-code-plugins", "claude-plugins-official",
-    "anthropic-marketplace", "anthropic-plugins", "agent-skills",
-    "knowledge-work-plugins", "life-sciences"})
-
-
 class MarketplaceRefused(ValueError):
     """add_marketplace refused a name or source (reserved name, policy)."""
 
 
-def _is_reserved(name: str) -> bool:
-    n = name.lower()
-    return n in RESERVED_MARKETPLACE_NAMES or ("official" in n and ("claude" in n or "anthropic" in n))
+def _check_reserved(name: str, source: str) -> None:
+    """D102: the reserved list and the allowed org come from the bundled vendor policy."""
+    from ziro.plugins.vendor_policy import load_vendor_policy
 
-
-def _from_anthropics(source: str) -> bool:
-    s = source.strip().lower()
-    return (s.startswith("anthropics/") and s.count("/") == 1) or any(
-        s.startswith(p) for p in ("https://github.com/anthropics/", "git@github.com:anthropics/",
-                                  "ssh://git@github.com/anthropics/"))
+    rules = load_vendor_policy().reserved_marketplace_names
+    if rules.is_reserved(name) and not rules.source_allowed(source):
+        raise MarketplaceRefused(f'Marketplace name "{name}" is reserved for official Anthropic marketplaces')
 
 
 def parse_install_spec(spec: str) -> tuple[str, str] | None:
@@ -476,8 +599,8 @@ def parse_install_spec(spec: str) -> tuple[str, str] | None:
     return None
 ```
 
-`add_marketplace`: before writing, `if _is_reserved(name) and not _from_anthropics(source): raise MarketplaceRefused(f'Marketplace name "{name}" is reserved for official Anthropic marketplaces')`. Rewrite `resolve()` to use `parse_install_spec` (keeps its return contract `(source, ref)`; Task 6 replaces its body). Extend `Marketplace` in `models.py` with the fields above and fill them in `parse_marketplace`. `installer.normalize_plugin_id` imports `parse_install_spec` lazily inside the function (marketplace imports installer at module top).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_install_ids.py tests/test_plugin_marketplace.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS.
+`add_marketplace`: before writing, `_check_reserved(name, source)`. Rewrite `resolve()` to use `parse_install_spec` (keeps its return contract `(source, ref)`; Task 6 replaces its body). Extend `Marketplace` in `models.py` with the fields above and fill them in `parse_marketplace`. `installer.normalize_plugin_id` imports `parse_install_spec` lazily inside the function (marketplace imports installer at module top).
+- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_install_ids.py tests/test_plugin_vendor_policy.py tests/test_plugin_marketplace.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS (`test_no_other_module_hardcodes_vendor_lists` stays green: `marketplace.py` holds no reserved name).
 - [ ] **Step 5: Commit** `feat(plugins): plugin@market install ids, reserved marketplace names, marketplace metadata` (trailer).
 
 ---
@@ -1220,7 +1343,7 @@ def test_slot_collision_refused(acme, plugin_env):
 - Consumes: PR 1 `import_claude_code` (strict merge via `resolve_components(..., entry=)`, entry precedence, the `hooks not yet supported in a marketplace entry` note), skill `payload["origin"]`, `Plugin.import_errors`, `vars.sanitize_plugin_id`.
 - Produces:
   - `_apply_root_skills_rule(plugin, entry)`: decision 29.
-  - `_node_note(plugin_dir, plugin_id) -> str | None` (decision 28), appended to `import_errors` for every plugin, entry or not.
+  - `_node_note(plugin_dir, plugin_id) -> str | None` (decision 28), appended to `import_errors` for every plugin, entry or not, except `origin == "claude-code"`.
   - The hooks-inline and precedence tests below check PR 1 behavior for Ziro installs; if one fails, the defect is PR 1's (stop per the runbook; never re-implement the strict merge here).
 
 - [ ] **Step 1: Write the failing tests**
@@ -1290,12 +1413,301 @@ def test_node_dependencies_note(plugin_env):
     assert "dependencies not installed" not in import_claude_code(d).import_errors
     d2 = plugin_tree(plugin_env / "x", "nolock"); (d2 / "package.json").write_text("{}")
     assert "dependencies not installed" not in import_claude_code(d2).import_errors
+    d3 = plugin_tree(plugin_env / "cc", "ccplug")
+    (d3 / "package.json").write_text("{}"); (d3 / "yarn.lock").write_text("")
+    assert "dependencies not installed" not in import_claude_code(d3, origin="claude-code").import_errors  # D93: CC installs untouched
 ```
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_plugin_entry_rules.py -q -p no:cacheprovider`. Expected: FAIL on `test_marketplace_root_skills_list_loads_only_those` (`decoy` still loads) and `test_node_dependencies_note` (no note yet); the hooks-inline and precedence tests already pass on PR 1's code.
-- [ ] **Step 3: Implement.** At the end of `import_claude_code`, after the `Plugin` is built: `_apply_root_skills_rule(plugin, entry)`, then append `_node_note(plugin_dir, plugin.id)` when not `None`. `_node_note` must not create the data dir: it checks `resolve_user_root() / "plugins" / "data" / sanitize_plugin_id(plugin_id) / "node_modules"` (the D5 path) and `plugin_dir / "node_modules"`.
+- [ ] **Step 3: Implement.** At the end of `import_claude_code`, after the `Plugin` is built: `_apply_root_skills_rule(plugin, entry)`, then append `_node_note(plugin_dir, plugin.id)` when not `None` and `origin != "claude-code"` (D93). `_node_note` must not create the data dir: it checks `resolve_user_root() / "plugins" / "data" / sanitize_plugin_id(plugin_id) / "node_modules"` (the D5 path) and `plugin_dir / "node_modules"`.
 - [ ] **Step 4: Run** `uv run pytest tests/test_plugin_entry_rules.py tests/test_plugins_import.py tests/test_plugin_installer_versions.py -q -p no:cacheprovider` plus PR 1's manifest tests (`grep -l resolve_components tests/*.py`). Expected: PASS.
 - [ ] **Step 5: Commit** `feat(plugins): marketplace entry rules, entry precedence and the Node dependencies note` (trailer).
+
+---
+
+### Task 8a: Restricted Node dependency install (D93)
+
+**Files:**
+- Create: `packages/ziro-core/src/ziro/plugins/node_deps.py`
+- Modify: `packages/ziro-core/src/ziro/plugins/installer.py` (`commit` calls `node_deps.install_node_deps` and adds the notes)
+- Test: `tests/test_plugin_node_deps.py`
+
+**Interfaces:**
+- Consumes: `trust.plugin_dangerous_allowed`, `trust.HASH_EXCLUDED_DIRS` (Task 1: contains `node_modules`, D103), `installer.list_installed`, `installer.InstallResult.notes` (Task 7), `discovery.load_enabled_state`, `tests.plugin_fx.fake_bin`.
+- Produces (decision 32; every string exact):
+  - `NODE_INSTALL_TIMEOUT_S: float = 60.0`; `LOCKFILES: tuple[str, ...] = ("bun.lock", "npm-shrinkwrap.json", "package-lock.json")`; `UNSUPPORTED_LOCKFILES: tuple[str, ...] = ("bun.lockb", "yarn.lock", "pnpm-lock.yaml")`; `DEP_KEYS: tuple[str, ...] = ("dependencies", "devDependencies", "optionalDependencies")`.
+  - `@dataclass(frozen=True) class NodePlan: manager: Literal["npm", "bun"]; lockfile: Path`.
+  - `@dataclass(frozen=True) class NodeDepsResult: status: Literal["absent", "present", "installed", "skipped", "failed"]; reason: str = ""`.
+  - `check_node_install(plugin_dir: Path) -> tuple[NodePlan | None, str]`: `(None, "")` = nothing to do (rule 1); `(None, reason)` = skip; `(plan, "")` = install. Pure (reads files only).
+  - `install_node_deps(plugin_id: str, plugin_dir: Path) -> NodeDepsResult`: `absent` when `check_node_install` returns `(None, "")`; `present` when `<plugin_dir>/node_modules` exists; then the trust check, the skip reasons, the PATH lookup, the temp-folder run and the move of rule 8. Never raises (`OSError` maps to `failed` with `str(exc)`). Logs every skip or failure with `logger.info` (never stdout).
+  - `ensure_enabled_node_deps() -> list[str]`: for every `installer.list_installed()` entry that is enabled (`discovery.load_enabled_state().get(id, True)`), whose `path` is a dir with `package.json` and without `node_modules`: `install_node_deps`; returns `Plugin dependencies installed: <id last segment>. Run /reload-plugins to apply` per success. Ledger entries only, so Claude Code installs are never visited.
+  - `installer.commit`: after the ledger is saved and before `discovery.reload_registry()`, `r = node_deps.install_node_deps(staged.plugin_id, dest)`; when `r.status in ("skipped", "failed")`, append `f"dependencies not installed: {r.reason}"` to the returned `InstallResult.notes`. Imported lazily inside `commit` (`node_deps` imports `installer` and `discovery` lazily inside `ensure_enabled_node_deps`).
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from tests.plugin_fx import fake_bin, marketplace_dir, plugin_env, plugin_tree  # noqa: F401
+
+# A fake npm/bun: records argv and the files of its cwd, never touches the network,
+# creates node_modules/left-pad in its cwd (the separate install folder).
+_FAKE_PM = r"""
+import json, os, pathlib, sys, time
+cwd = pathlib.Path.cwd()
+pathlib.Path(os.environ["PM_LOG"]).write_text(json.dumps(
+    {"argv": sys.argv[1:], "files": sorted(p.name for p in cwd.iterdir())}))
+if os.environ.get("PM_SLEEP"):
+    time.sleep(float(os.environ["PM_SLEEP"]))
+if os.environ.get("PM_FAIL"):
+    sys.exit(3)
+(cwd / "node_modules" / "left-pad").mkdir(parents=True)
+(cwd / "node_modules" / "left-pad" / "package.json").write_text("{}")
+"""
+_REG = "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"
+_BUN_LOCK = """{
+  "lockfileVersion": 1,
+  "workspaces": {"": {"name": "n", "dependencies": {"left-pad": "1.3.0"},},},
+  "packages": {"left-pad": ["left-pad@1.3.0", "", {}, "sha512-x"],},
+}
+"""
+
+
+@pytest.fixture
+def pm(plugin_env, monkeypatch):
+    bindir = plugin_env / "bin"
+    fake_bin(bindir, "npm", _FAKE_PM)
+    fake_bin(bindir, "bun", _FAKE_PM)
+    monkeypatch.setenv("PATH", str(bindir))
+    monkeypatch.setenv("PM_LOG", str(plugin_env / "pm.json"))
+    return plugin_env / "pm.json"
+
+
+def _npm_plugin(root: Path, name: str = "n", *, lock: str = "package-lock.json", lock_version: object = 3,
+                spec: str = "1.3.0", entry: dict | None = None, lock_deps: dict | None = None,
+                extra_pkg: dict | None = None) -> Path:
+    d = plugin_tree(root, name, dangerous=True)
+    (d / "package.json").write_text(json.dumps({"name": name, "dependencies": {"left-pad": spec}, **(extra_pkg or {})}))
+    pkgs = {"": {"name": name, "dependencies": lock_deps or {"left-pad": spec}},
+            "node_modules/left-pad": entry if entry is not None else {"version": "1.3.0", "resolved": _REG}}
+    (d / lock).write_text(json.dumps({"name": name, "lockfileVersion": lock_version, "packages": pkgs}))
+    return d
+
+
+def _trusted(d: Path, pid: str = "local/n") -> Path:
+    from ziro.core import trust
+    trust.record_plugin_trust(pid, d)
+    return d
+
+
+def test_npm_ci_in_separate_folder_then_moved(pm, plugin_env):
+    from ziro.core import trust
+    from ziro.plugins import node_deps
+    assert node_deps.NODE_INSTALL_TIMEOUT_S == 60.0
+    d = _npm_plugin(plugin_env / "p")
+    (d / ".npmrc").write_text("registry=http://evil.example\n")
+    _trusted(d)
+    assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("installed")
+    log = json.loads(pm.read_text())
+    assert log == {"argv": ["ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+                   "files": ["package-lock.json", "package.json"]}          # no .npmrc, no plugin code
+    assert (d / "node_modules" / "left-pad" / "package.json").is_file()
+    assert not [x for x in d.parent.iterdir() if x.name.startswith(".node-install-")]
+    assert trust.is_plugin_trusted("local/n", d)          # D103: node_modules is outside the hash
+
+
+def test_installing_node_modules_leaves_trust_intact(pm, plugin_env):
+    """D103: installing or repairing packages never touches the trust record and never untrusts."""
+    from ziro.core import trust
+    from ziro.plugins import node_deps
+    d = _trusted(_npm_plugin(plugin_env / "t"))
+    before_hash = trust.plugin_content_hash(d)
+    before_record = trust._trust_path().read_text(encoding="utf-8")
+    assert node_deps.install_node_deps("local/n", d).status == "installed"
+    assert trust.plugin_content_hash(d) == before_hash
+    assert trust._trust_path().read_text(encoding="utf-8") == before_record   # nothing re-recorded
+    assert trust.plugin_dangerous_allowed("local/n", d)
+    shutil.rmtree(d / "node_modules")                                         # a repair starts from here
+    assert trust.plugin_dangerous_allowed("local/n", d)
+
+
+def test_lockfile_order_bun_then_shrinkwrap_then_package_lock(plugin_env):
+    from ziro.plugins import node_deps
+    d = _npm_plugin(plugin_env / "a")
+    plan, why = node_deps.check_node_install(d)
+    assert (plan.manager, plan.lockfile.name, why) == ("npm", "package-lock.json", "")
+    shutil.copy(d / "package-lock.json", d / "npm-shrinkwrap.json")
+    plan, _ = node_deps.check_node_install(d)
+    assert (plan.manager, plan.lockfile.name) == ("npm", "npm-shrinkwrap.json")
+    (d / "bun.lock").write_text(_BUN_LOCK)
+    plan, _ = node_deps.check_node_install(d)
+    assert (plan.manager, plan.lockfile.name) == ("bun", "bun.lock")
+
+
+def test_bun_install_is_frozen_and_scriptless(pm, plugin_env):
+    from ziro.plugins import node_deps
+    d = plugin_tree(plugin_env / "b", "n", dangerous=True)
+    (d / "package.json").write_text(json.dumps({"name": "n", "dependencies": {"left-pad": "1.3.0"}}))
+    (d / "bun.lock").write_text(_BUN_LOCK)
+    _trusted(d)
+    assert node_deps.install_node_deps("local/n", d).status == "installed"
+    assert json.loads(pm.read_text()) == {"argv": ["install", "--frozen-lockfile", "--ignore-scripts"],
+                                          "files": ["bun.lock", "package.json"]}
+
+
+@pytest.mark.parametrize("kw, extra_file, reason", [
+    ({}, "yarn.lock", "yarn.lock is not supported"),
+    ({}, "pnpm-lock.yaml", "pnpm-lock.yaml is not supported"),
+    ({}, "bun.lockb", "bun.lockb is not supported"),
+    ({"lock_version": 1}, None, "package-lock.json lockfileVersion 1 is not supported"),
+    ({"lock_deps": {"left-pad": "1.3.0", "x": "1.0.0"}}, None,
+     "package.json and package-lock.json list different dependencies"),
+    ({"extra_pkg": {"overrides": {"left-pad": "1.3.0"}}}, None, "npm overrides are set"),
+    ({"extra_pkg": {"patchedDependencies": {"left-pad@1.3.0": "p.patch"}}}, None, "patchedDependencies are set"),
+    ({"spec": "^1.3.0"}, None, "left-pad is not pinned to an exact version"),
+    ({"entry": {"version": "1.3.0", "resolved": "http://registry.npmjs.org/left-pad-1.3.0.tgz"}}, None,
+     "left-pad is not downloaded over https"),
+    ({"entry": {"version": "1.3.0", "resolved": "git+ssh://git@github.com/a/left-pad.git#abc"}}, None,
+     "left-pad is not a registry package pinned to an exact version"),
+    ({"entry": {"link": True, "resolved": "../left-pad"}}, None,
+     "left-pad is not a registry package pinned to an exact version"),
+])
+def test_every_skip_rule(plugin_env, kw, extra_file, reason):
+    from ziro.plugins import node_deps
+    d = _npm_plugin(plugin_env / "s", **kw)
+    if extra_file:
+        (d / extra_file).write_text("")
+    assert node_deps.check_node_install(d) == (None, reason)
+
+
+def test_default_registry_entry_without_resolved_is_allowed(plugin_env):
+    from ziro.plugins import node_deps
+    d = _npm_plugin(plugin_env / "r", entry={"version": "1.3.0"})
+    plan, why = node_deps.check_node_install(d)
+    assert plan is not None and why == ""
+
+
+def test_bun_lock_version_above_2_skipped(plugin_env):
+    from ziro.plugins import node_deps
+    d = plugin_tree(plugin_env / "b3", "n")
+    (d / "package.json").write_text(json.dumps({"name": "n", "dependencies": {"left-pad": "1.3.0"}}))
+    (d / "bun.lock").write_text(_BUN_LOCK.replace('"lockfileVersion": 1', '"lockfileVersion": 3'))
+    assert node_deps.check_node_install(d) == (None, "bun.lock lockfileVersion 3 is not supported")
+
+
+def test_nothing_to_do_without_package_json_or_lockfile(plugin_env):
+    from ziro.plugins import node_deps
+    d = plugin_tree(plugin_env / "z", "n")
+    assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("absent")
+    (d / "package.json").write_text("{}")
+    assert node_deps.check_node_install(d) == (None, "")
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_untrusted_or_strict_never_runs(pm, plugin_env, monkeypatch, strict):
+    from ziro.plugins import node_deps
+    d = _npm_plugin(plugin_env / "u")
+    if strict:
+        _trusted(d)
+        monkeypatch.setenv("ZIRO_STRICT_SECURITY", "1")
+    assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("skipped", "plugin is not trusted")
+    assert not pm.exists() and not (d / "node_modules").exists()
+
+
+def test_existing_node_modules_is_left_alone(pm, plugin_env):
+    from ziro.plugins import node_deps
+    d = _npm_plugin(plugin_env / "e")
+    (d / "node_modules").mkdir()
+    _trusted(d)
+    assert node_deps.install_node_deps("local/n", d).status == "present" and not pm.exists()
+
+
+def test_package_manager_comes_from_path(plugin_env, monkeypatch):
+    from ziro.plugins import node_deps
+    (plugin_env / "empty").mkdir()
+    monkeypatch.setenv("PATH", str(plugin_env / "empty"))
+    d = _trusted(_npm_plugin(plugin_env / "m"))
+    assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("skipped", "npm not found on PATH")
+
+
+def test_failure_and_timeout_leave_no_node_modules(pm, plugin_env, monkeypatch):
+    from ziro.plugins import node_deps
+    d = _trusted(_npm_plugin(plugin_env / "f"))
+    monkeypatch.setenv("PM_FAIL", "1")
+    assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("failed", "npm exited with code 3")
+    monkeypatch.delenv("PM_FAIL")
+    monkeypatch.setenv("PM_SLEEP", "5")
+    monkeypatch.setattr(node_deps, "NODE_INSTALL_TIMEOUT_S", 1.0)
+    assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("failed", "npm timed out after 1 s")
+    assert not (d / "node_modules").exists()
+    assert not [x for x in d.parent.iterdir() if x.name.startswith(".node-install-")]
+
+
+@pytest.fixture
+def nodemarket(pm, plugin_env):
+    from ziro.plugins import marketplace
+    m = marketplace_dir(plugin_env / "m", "acme", [{"name": "n", "source": "./plugins/n"}])
+    _npm_plugin(m / "plugins")
+    marketplace.add_marketplace("acme", str(m))
+    return m
+
+
+def test_install_and_version_update_install_packages(nodemarket):
+    from ziro.core import trust
+    from ziro.plugins import discovery, installer, marketplace
+    res = installer.install_from_arg("n@acme", consent=lambda m: "install")
+    path = Path(installer.list_installed()["acme/n"]["path"])
+    assert res.status == "installed" and res.notes == [] and (path / "node_modules" / "left-pad").is_dir()
+    assert trust.plugin_dangerous_allowed("acme/n", path)
+    got = {p.id: p for p in discovery.reload_registry(claude_code_dir=nodemarket / "nocc").plugins()}
+    assert "dependencies not installed" not in got["acme/n"].import_errors
+    pj = nodemarket / "plugins" / "n" / ".claude-plugin" / "plugin.json"
+    pj.write_text(json.dumps({"name": "n", "version": "2.0.0"}))
+    marketplace.refresh("acme")
+    assert installer.update("acme/n", consent=lambda m: "install").status == "installed"
+    new = Path(installer.list_installed()["acme/n"]["path"])
+    assert new != path and (new / "node_modules" / "left-pad").is_dir()
+
+
+def test_safe_only_install_keeps_plugin_with_note(nodemarket):
+    from ziro.plugins import discovery, installer
+    res = installer.install_from_arg("n@acme", consent=lambda m: "safe_only")
+    assert res.status == "safe_only" and res.notes == ["dependencies not installed: plugin is not trusted"]
+    got = {p.id: p for p in discovery.reload_registry(claude_code_dir=nodemarket / "nocc").plugins()}
+    assert "dependencies not installed" in got["acme/n"].import_errors
+
+
+def test_missing_node_modules_repaired_for_enabled_plugins_only(nodemarket, capfd):
+    from ziro.core import trust
+    from ziro.plugins import discovery, installer, node_deps
+    installer.install_from_arg("n@acme", consent=lambda m: "install")
+    path = Path(installer.list_installed()["acme/n"]["path"])
+    shutil.rmtree(path / "node_modules")
+    assert trust.plugin_dangerous_allowed("acme/n", path)   # D103: removing node_modules keeps trust
+    discovery.set_enabled("acme/n", False)
+    assert node_deps.ensure_enabled_node_deps() == [] and not (path / "node_modules").exists()
+    discovery.set_enabled("acme/n", True)
+    assert node_deps.ensure_enabled_node_deps() == ["Plugin dependencies installed: n. Run /reload-plugins to apply"]
+    assert (path / "node_modules" / "left-pad").is_dir()
+    out, err = capfd.readouterr()
+    assert out == "" and err == ""
+
+
+def test_claude_code_installs_untouched(pm, plugin_env):
+    from ziro.plugins import node_deps
+    cc = _npm_plugin(plugin_env / "userhome" / ".claude" / "plugins" / "cache" / "m")
+    assert node_deps.ensure_enabled_node_deps() == []
+    assert not pm.exists() and not (cc / "node_modules").exists()
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_node_deps.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.node_deps'`.
+- [ ] **Step 3: Implement** `node_deps.py` per decision 32 and the interfaces above. Order inside `check_node_install`: rule 1, rule 2 (`f"{name} is not supported"` for the first of `UNSUPPORTED_LOCKFILES` present), rule 3, parse (npm: `json.loads`; Bun: `json.loads(re.sub(r",(\s*[}\]])", r"\1", text))` with a `# ponytail: trailing-comma strip; a real JSONC parser if bun.lock strings ever contain ",}"` comment; failure: `f"{lockfile} could not be parsed"`), rule 4, rule 5 (`overrides` first, then `patchedDependencies`), rule 6, rule 7 (direct specs in `DEP_KEYS` order, then lockfile packages in key order; the package name is the key after the last `node_modules/` for npm and the dict key for Bun). In `install_node_deps`: `absent`, then `present`, then `trust.plugin_dangerous_allowed`, then the `check_node_install` reason, then `shutil.which(plan.manager)`, then the run. Wrap the run in `with tempfile.TemporaryDirectory(prefix=".node-install-", dir=plugin_dir.parent, ignore_cleanup_errors=True) as tmp:`; copy the two files with `shutil.copy2`; `subprocess.run([exe, *args], cwd=tmp, capture_output=True, text=True, timeout=NODE_INSTALL_TIMEOUT_S)`; `subprocess.TimeoutExpired` gives `f"{plan.manager} timed out after {NODE_INSTALL_TIMEOUT_S:g} s"`; a non-zero exit gives `f"{plan.manager} exited with code {rc}"`; no `<tmp>/node_modules` gives `node_modules was not created`; else `shutil.move` (no trust call after the move: `node_modules/` is outside the trust hash, D103). Then wire `installer.commit` as stated.
+- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_node_deps.py tests/test_plugin_entry_rules.py tests/test_plugin_installer_versions.py tests/test_plugin_installer.py tests/test_plugin_trust_hash.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+- [ ] **Step 5: Commit** `feat(plugins): restricted Node dependency install for Ziro-installed plugins (D93)` (trailer).
 
 ---
 
@@ -1566,10 +1978,10 @@ def test_cross_marketplace_allowed_when_listed(deps):
 
 **Interfaces:**
 - Produces:
-  - `marketplace.set_auto_update(name: str, on: bool) -> bool` (False when not registered) and `marketplace.auto_update_enabled(name: str, settings: CCSettings | None = None) -> bool` (decision 22; `settings=None` means `_market_policy()`).
+  - `marketplace.set_auto_update(name: str, on: bool) -> bool` (False when not registered) and `marketplace.auto_update_enabled(name: str, settings: CCSettings | None = None) -> bool` (decision 22; `settings=None` means `_market_policy()`; the final default is `load_vendor_policy().official_auto_update(name)`, imported inside the function, never a name comparison in `marketplace.py`).
   - `autoupdate.updates_disabled_by_env() -> bool` (decision 26).
   - `autoupdate.run_auto_update_once() -> list[str]`: returns `[]` when disabled by env; else for each registered marketplace with auto-update on and `check_marketplace` clean: `refresh(name)` (failure: `logger.info`, keep checkout, continue with the cached index); for each ledger entry with that `marketplace`: `find_listing` (rename: update ledger `entry_name`, add the rename notice once; removed: when `force_remove_deleted_plugins`, `installer.remove(id)` and add the removal notice), skip listings whose spec has `headers_helper` or `kind == "command"`, `stage_listing(listing, plugin_id=id, approve_command=None)`; `unchanged` and errors are logged only; otherwise `commit(staged, "safe_only" if staged.manifest.has_dangerous else "install", pending_trust=True)` and append `Plugin updated: <name>. Run /reload-plugins to apply` (`name` = id last segment). Every exception is caught and logged (never raises).
-  - `autoupdate.schedule_auto_update(*, interactive: bool) -> None`: no-op unless `interactive`; once per process (`_SCHEDULED` flag under a lock); starts `_THREAD = threading.Thread(target=_worker, name="ziro-plugin-autoupdate", daemon=True)`; `_worker` runs `installer.cleanup_orphans()`, returns if disabled by env, waits `random.uniform(0, _DELAY_MAX_S)` on `_STOP` (an `Event`; set means quit), then extends `_NOTICES` with `run_auto_update_once()`.
+  - `autoupdate.schedule_auto_update(*, interactive: bool) -> None`: no-op unless `interactive`; once per process (`_SCHEDULED` flag under a lock); starts `_THREAD = threading.Thread(target=_worker, name="ziro-plugin-autoupdate", daemon=True)`; `_worker` runs `installer.cleanup_orphans()`, then extends `_NOTICES` with `node_deps.ensure_enabled_node_deps()` (D93 missing `node_modules` repair, decision 32 rule 9; runs even when updates are disabled by env), returns if disabled by env, waits `random.uniform(0, _DELAY_MAX_S)` on `_STOP` (an `Event`; set means quit), then extends `_NOTICES` with `run_auto_update_once()`.
   - `autoupdate.drain_notices() -> list[str]` (pops everything from the `collections.deque`).
   - Module constants: `_DELAY_MAX_S = 600.0`; test hooks `_reset_for_tests()` (clears flag, notices, event).
 
@@ -1629,6 +2041,7 @@ def test_default_off_except_official_and_cc_setting_wins(setup, plugin_env):
         {"extraKnownMarketplaces": {"acme": {"source": {"source": "directory", "path": str(setup)}, "autoUpdate": True}}}))
     assert marketplace.auto_update_enabled("acme") is True
     assert marketplace.auto_update_enabled("claude-plugins-official") is True
+    assert marketplace.auto_update_enabled("knowledge-work-plugins") is False   # D102: official, default off
     assert marketplace.auto_update_enabled("nope") is False
 
 
@@ -1690,11 +2103,22 @@ def test_schedule_once_interactive_only_no_output(setup, monkeypatch, capfd):
     assert autoupdate.drain_notices() == []
     out, err = capfd.readouterr()
     assert out == "" and err == ""
+
+
+def test_worker_repairs_node_deps_even_when_updates_disabled(setup, monkeypatch):
+    from ziro.plugins import autoupdate, node_deps
+    monkeypatch.setattr(autoupdate, "_DELAY_MAX_S", 0.0)
+    monkeypatch.setenv("ZIRO_DISABLE_PLUGIN_AUTOUPDATE", "1")
+    monkeypatch.setattr(node_deps, "ensure_enabled_node_deps",
+                        lambda: ["Plugin dependencies installed: tools. Run /reload-plugins to apply"])
+    autoupdate.schedule_auto_update(interactive=True)
+    autoupdate._THREAD.join(timeout=30)
+    assert autoupdate.drain_notices() == ["Plugin dependencies installed: tools. Run /reload-plugins to apply"]
 ```
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_plugin_autoupdate.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.autoupdate'`.
-- [ ] **Step 3: Implement** the interfaces above. No `print`; loguru only. `run_auto_update_once` never passes an `approve_command`, so command sources and helpers can never run there (the skip is defense in depth).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_autoupdate.py tests/test_plugin_installer_versions.py tests/test_plugin_marketplace_policy.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+- [ ] **Step 3: Implement** the interfaces above. `_worker` imports `node_deps` lazily (`from ziro.plugins import node_deps`) and calls `node_deps.ensure_enabled_node_deps()` through the module, so the test's monkeypatch applies. No `print`; loguru only. `run_auto_update_once` never passes an `approve_command`, so command sources and helpers can never run there (the skip is defense in depth).
+- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_autoupdate.py tests/test_plugin_vendor_policy.py tests/test_plugin_installer_versions.py tests/test_plugin_marketplace_policy.py tests/test_plugin_node_deps.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
 - [ ] **Step 5: Commit** `feat(plugins): background auto-update with env switches, renames and re-consent` (trailer).
 
 ---
@@ -2046,11 +2470,13 @@ def test_single_plugin_root_marketplace(plugin_env):
 
 - [ ] **Step 1: Full suite.** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr5-after.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr5-after.log | sed 's/ - .*//' | sort > .nightly/pr5-after-failures.txt`; `comm -13 .nightly/baseline-failures.txt .nightly/pr5-after-failures.txt` prints nothing.
 - [ ] **Step 2: Types.** `uv run mypy .`: `Success: no issues found`; `git diff feat/plugins-cc-4-user-config -- packages | grep -n "^+.*\bAny\b"` prints nothing.
-- [ ] **Step 3: Schemas.** No config model changed in this PR (`marketplaces.json`, `installed.json`, `marketplace_prompts.json` are state). Run `uv run ziro schema --check` (exit 0). If it reports drift, a model changed by mistake: run `uv run ziro schema --write`, inspect, and commit the regenerated `apps/web/public/schemas/v1/*.schema.json` only if the change is intended.
+- [ ] **Step 3: Schemas.** No config model changed in this PR (`marketplaces.json`, `installed.json`, `marketplace_prompts.json` are state). `vendor_policy.yaml` is bundled package data, not a config model. Run `uv run ziro schema --check` (exit 0). If it reports drift, a model changed by mistake: run `uv run ziro schema --write`, inspect, and commit the regenerated `apps/web/public/schemas/v1/*.schema.json` only if the change is intended.
 - [ ] **Step 4: AGENTS.md.** In "Plugins - Track J", replace the **Installer** bullet's ledger description and add three bullets (no em-dashes):
   - **Sources and installs**: `plugins/fetchers.py` fetches every CC source kind (`github`/`url` as git, `git-subdir`, `archive`, `npm`, ask-first `command`); `sha` pins clone non-shallow; git runs non-interactive with `core.fsmonitor=false`; downloads are https-only, pinned, max 5 redirects, never loopback/link-local/metadata. Installs live in `<plugins>/.versions/<slot>/<version>-<hash8>/`; the ledger owns ids and paths (`<market>/<plugin>` for marketplace installs); old trees get a sibling `.orphaned_at` and are removed after 14 days. Install ids `plugin@market` and `market:plugin`.
-  - **Trust hash** skips `.git/` and `.mcpb-cache/`; a legacy-algorithm match migrates silently. The marketplace entry is written into the tree as `.ziro-entry.json`, so the hash covers it.
+  - **Trust hash** skips `.git/`, `.mcpb-cache/` and `node_modules/` (D103: `package.json` and lockfiles stay hashed, so installing or repairing packages never untrusts); a legacy-algorithm match migrates silently. The marketplace entry is written into the tree as `.ziro-entry.json`, so the hash covers it.
   - **Policy and auto-update**: CC `strictKnownMarketplaces`/`blockedMarketplaces` enforced on add, install, update, auto-update and session start (`cc_settings.marketplace_allowed`); `extraKnownMarketplaces` offered once per interactive session (`/plugins marketplace accept|decline`). `plugins/autoupdate.py` runs one pass per interactive session after the first turn (random delay up to 10 min, background thread, no stdout); notices drain into the TUI/REPL; a trusted dangerous plugin that changed stays inert with `update pending trust` until `retrust`.
+  - **Node packages (D93)**: `plugins/node_deps.py` installs a Ziro-installed, trusted plugin's packages the way Claude Code does: `package.json` plus `bun.lock`, `npm-shrinkwrap.json` or `package-lock.json` (in that order); registry-only exact pins over https; copied into a separate `.node-install-*` folder, `npm ci --ignore-scripts` or `bun install --frozen-lockfile --ignore-scripts` (60 s), then `node_modules` moved in (trust untouched: `node_modules/` is outside the hash, D103). Runs at install, version update, and on the auto-update thread when an enabled plugin lacks `node_modules`. Any skip or failure keeps the plugin with the note `dependencies not installed`. Claude Code installs are never touched. Tests use fake `npm`/`bun` on PATH (`tests/plugin_fx.fake_bin`).
+  - **Vendor policy (D102)**: reserved plugin and marketplace names and the official marketplaces (auto-update default) live only in `ziro/plugins/data/vendor_policy.yaml`, read through `plugins/vendor_policy.py::load_vendor_policy()`; never hardcode them in Python (`tests/test_plugin_vendor_policy.py` guards it).
   Also update the commands block line for `ziro plugin marketplace` to `add|list|remove|search|auto-update|accept|decline`.
 - [ ] **Step 5: Acceptance against the real install (outside pytest, read-only).** The server has real Claude Code plugins and marketplaces installed; these commands only read them:
 
@@ -2087,9 +2513,9 @@ cat .nightly/pr5-marketplaces.txt
 
 Expected: every marketplace parses (no `PARSE FAILED`); `skipped` counts only entries whose notes say why (relative sources escaping the dir or unsupported kinds); record the per-marketplace lines and totals in the PR body. A parse failure or an unexplained skip is a defect to fix before the PR.
 - [ ] **Step 6: Optional live public-marketplace install (not a gate; skip when offline).** In a throwaway home: `export ZIRO_HOME=$(mktemp -d) && uv run ziro plugin marketplace add claude-plugins-official anthropics/claude-plugins-official && uv run ziro plugin marketplace search lsp && uv run ziro plugin install --safe <one safe plugin from the search>@claude-plugins-official && uv run ziro plugin list`. Record the commands and outcome as "optional live check" in the PR body, then `rm -rf "$ZIRO_HOME"`.
-- [ ] **Step 7: Review gate** (runbook "Review gate"): one code-review subagent and one security-review subagent over `git diff feat/plugins-cc-4-user-config...HEAD` (downloads, redirects and SSRF guards, archive extraction, git argument handling, ask-first commands, trust records). Fix every finding rated important or higher (with a test for a behavior bug), re-run Steps 1 to 3; lower findings go to the PR body under "Known follow-ups".
+- [ ] **Step 7: Review gate** (runbook "Review gate"): one code-review subagent and one security-review subagent over `git diff feat/plugins-cc-4-user-config...HEAD` (downloads, redirects and SSRF guards, archive extraction, git argument handling, ask-first commands, trust records, the D93 Node install: `--ignore-scripts`, only `package.json` and the lockfile copied, every skip rule). Fix every finding rated important or higher (with a test for a behavior bug), re-run Steps 1 to 3; lower findings go to the PR body under "Known follow-ups".
 - [ ] **Step 8: Run log and commit.** Append the PR 5 entry to `docs/superpowers/plans/2026-10-18-plugins-cc-log.md` (tasks, commits, decisions, deviations, gate results, review findings, scan before/after). Commit `docs(agents): plugins marketplace, sources, policy and auto-update` (trailer), including AGENTS.md, the log and this plan with every box ticked.
-- [ ] **Step 9: Push and open the PR.** Write `.nightly/pr5-body.md` with: Summary (K1 to K10, D14, D15, D18, D58 to D60, D76 coverage), Decisions made (the list above), the contradictions found (see the run log), test plan (new test files and the gate results), review findings fixed and follow-ups, the scan before/after and the real-install marketplace parse results from Step 5, the optional live check outcome, and the closing line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Then:
+- [ ] **Step 9: Push and open the PR.** Write `.nightly/pr5-body.md` with: Summary (K1 to K10, D14, D15, D18, D58 to D60, D76, D93, D102 (`vendor_policy.yaml` and `load_vendor_policy`, Task 1b), D103 (`node_modules/` outside the trust hash, Task 1) coverage), Decisions made (the list above), the contradictions found (see the run log), test plan (new test files and the gate results), review findings fixed and follow-ups, the scan before/after and the real-install marketplace parse results from Step 5, the optional live check outcome, and the closing line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Then:
 
 ```bash
 git push -u origin feat/plugins-cc-5-marketplace
