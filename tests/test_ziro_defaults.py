@@ -57,3 +57,86 @@ def test_subagents_follow_layers(tmp_path, monkeypatch):
     assert [p.agent_id for p in profiles] == ["b", "shared", "a"] and all(isinstance(p, AgentProfile) for p in profiles)
     assert profiles[1].name == "hi" and profiles[1].agent_md_path == hi / ".subagents" / "shared.agent.md"
     assert default_skill_library() is default_skill_library() and default_subagent_library() is default_subagent_library()
+
+
+import json
+
+
+def _w(root: Path, files: dict) -> Path:
+    for rel, content in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
+    return root
+
+
+def _install(monkeypatch, plugin_dir: Path, pid: str = "cc/demo"):
+    from ziro.plugins import discovery
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+    from ziro.plugins.models import PluginSource
+    from ziro.plugins.registry import PluginRegistry
+
+    p = import_claude_code(plugin_dir, source=PluginSource(kind="local", locator=str(plugin_dir)))
+    p.id = pid
+    reg = PluginRegistry()
+    reg.add(p)
+    monkeypatch.setattr(discovery, "_REGISTRY", reg)
+    return p
+
+
+def test_single_skill_dir_surfaces_without_siblings(tmp_path, monkeypatch):
+    plug = _w(tmp_path / "p", {".claude-plugin/plugin.json": {"name": "demo", "skills": ["./skills/eng/ask"]},
+                               "skills/eng/ask/SKILL.md": "---\nname: ask\ndescription: d\n---\nAsk",
+                               "skills/eng/ask/ref.md": "r", "skills/eng/other/SKILL.md": "---\nname: other\n---\nO"})
+    _install(monkeypatch, plug)
+    monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [tmp_path / "native"])
+    lib = SkillLibrary([ZiroDefaults()])
+    metas = {m.skill_id: m for m in lib.catalog()}
+    assert set(metas) == {"ask"}
+    assert (metas["ask"].origin, metas["ask"].plugin) == ("plugin", "demo")
+    assert lib.ref_files("ask") == ["ref.md"] and lib.read("ask", "ref.md") == "r"
+
+
+def test_native_shadows_single_dir(tmp_path, monkeypatch):
+    plug = _w(tmp_path / "p", {".claude-plugin/plugin.json": {"name": "demo", "skills": ["./x/ask"]},
+                               "x/ask/SKILL.md": "---\nname: plugin-ask\n---\nP"})
+    _install(monkeypatch, plug)
+    _skill(tmp_path / "native", "ask", "native-ask")
+    monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [tmp_path / "native"])
+    meta = SkillLibrary([ZiroDefaults()]).meta("ask")
+    assert meta is not None and (meta.name, meta.origin) == ("native-ask", "workspace")
+
+
+def test_single_dir_local_path_cannot_escape(tmp_path, monkeypatch):
+    from ziro.sources import UnsafePathError
+
+    plug = _w(tmp_path / "p", {".claude-plugin/plugin.json": {"name": "demo", "skills": ["./x/ask"]},
+                               "x/ask/SKILL.md": "a", "x/secret.txt": "s"})
+    _install(monkeypatch, plug)
+    monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [])
+    with pytest.raises(UnsafePathError):
+        ZiroDefaults().local_path("skills/ask/../secret.txt")
+
+
+def test_version_changes_when_single_skill_edited(tmp_path, monkeypatch):
+    import os
+    import time
+
+    plug = _w(tmp_path / "p", {".claude-plugin/plugin.json": {"name": "demo", "skills": ["./x/ask"]}, "x/ask/SKILL.md": "a"})
+    _install(monkeypatch, plug)
+    monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [])
+    v1 = ZiroDefaults().version()
+    md = plug / "x" / "ask" / "SKILL.md"
+    md.write_text("changed", encoding="utf-8")
+    os.utime(md, ns=(time.time_ns() + 10**9, time.time_ns() + 10**9))
+    assert ZiroDefaults().version() != v1
+
+
+def test_manifest_skill_root_derived_from_components(tmp_path, monkeypatch):
+    from ziro.plugins import discovery
+
+    plug = _w(tmp_path / "p", {".claude-plugin/plugin.json": {"name": "demo", "skills": "./config/skills/"},
+                               "config/skills/lc/SKILL.md": "x"})
+    _install(monkeypatch, plug)
+    assert discovery.enabled_plugin_skill_roots() == [plug / "config" / "skills"]
+    assert discovery.plugin_skill_owners() == {"lc": "cc/demo"} and discovery.enabled_plugin_skill_dirs() == {}

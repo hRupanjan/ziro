@@ -268,31 +268,52 @@ def _plugin_dir(plugin: Plugin) -> Path | None:
     return d if d.is_dir() else None
 
 
+def _skill_entries(p: Plugin) -> list[tuple[str, Path, bool]]:
+    """``(skill_id, skill dir, single)`` for each skill component of ``p`` (``[]`` without a dir)."""
+    base = _plugin_dir(p)
+    if base is None:
+        return []
+    out: list[tuple[str, Path, bool]] = []
+    for comp in p.components:
+        if comp.kind != "skill":
+            continue
+        rel = Path(comp.path)
+        sid = str(comp.payload.get("skill_id") or rel.parent.name)
+        out.append((sid, base / rel.parent, bool(comp.payload.get("single", False))))
+    return out
+
+
 def enabled_plugin_skill_roots() -> list[Path]:
-    """The ``skills/`` dirs of every INSTALLED plugin (the union — activation is
-    gated per-thread at search time, F-thread-plugins). Registry order; ``_REGISTRY``
-    None → []."""
+    """The skill roots (parents of multi-skill dirs) of every INSTALLED plugin (the
+    union, activation is gated per-thread at search time, F-thread-plugins).
+    Registry order, deduped; ``_REGISTRY`` None -> []."""
     out: list[Path] = []
     for p in _surface_plugins():
-        base = _plugin_dir(p)
-        if base is not None and (base / "skills").is_dir():
-            out.append(base / "skills")
+        for _, d, single in _skill_entries(p):
+            if not single and d.parent not in out:
+                out.append(d.parent)
+    return out
+
+
+def enabled_plugin_skill_dirs() -> dict[str, Path]:
+    """``{skill_id: dir}`` for single-skill dirs (a declared dir holding ``SKILL.md``,
+    or the plugin root). First plugin wins. ``_REGISTRY`` None -> {}."""
+    out: dict[str, Path] = {}
+    for p in _surface_plugins():
+        for sid, d, single in _skill_entries(p):
+            if single:
+                out.setdefault(sid, d)
     return out
 
 
 def plugin_skill_owners() -> dict[str, str]:
-    """``{skill_name: plugin_id}`` for every installed plugin's ``skills/<name>/``
-    dir — used to gate skill search by the thread's active set. Native skills are
-    absent from this map (always allowed). Registry order; later wins a name clash."""
+    """``{skill_id: plugin_id}`` for every installed plugin's skills (multi and single),
+    used to gate skill search by the thread's active set. Native skills are absent
+    from this map (always allowed). Registry order; later wins an id clash."""
     out: dict[str, str] = {}
     for p in _surface_plugins():
-        base = _plugin_dir(p)
-        skills_dir = base / "skills" if base is not None else None
-        if skills_dir is None or not skills_dir.is_dir():
-            continue
-        for child in skills_dir.iterdir():
-            if child.is_dir() and not child.name.startswith("."):
-                out[child.name] = p.id
+        for sid, _, _ in _skill_entries(p):
+            out[sid] = p.id
     return out
 
 

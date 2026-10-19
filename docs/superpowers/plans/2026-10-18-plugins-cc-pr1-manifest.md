@@ -1148,7 +1148,7 @@ Add `import pytest` at the top of `tests/test_plugins_discovery.py` (the file do
 
     `skill_origin`: `d = self._skill_dir(skill_id)`; `None` -> `("workspace", None)`; `d.parent == BUNDLED_SKILLS_DIR` -> bundled; plugin when `d.parent in discovery.enabled_plugin_skill_roots()` or `self._skill_dirs().get(skill_id) == d` (owner segment as today); else workspace. `files`: `selected: dict[str, Path]` maps id to the skill DIR (roots first, then `_skill_dirs()` entries not already selected); walking emits `"skills/" + skill_id + "/" + (Path(current) / name).relative_to(skill_dir).as_posix()`. `local_path`: `skill_dir = self._skill_dir(parts[1])`, `candidate = skill_dir.joinpath(*parts[2:])`, escape check against `skill_dir.resolve(strict=True)`. `version`: after the existing hashing, `for sid, d in sorted(self._skill_dirs().items()):` stat `d / "SKILL.md"` and `h.update(f"{sid}\0{d}\0{st.st_size}\0{st.st_mtime_ns}\0".encode())` (skip `OSError`).
 
-- [ ] **Step 1: Write the failing tests** (append to `tests/test_ziro_defaults.py`)
+- [x] **Step 1: Write the failing tests** (append to `tests/test_ziro_defaults.py`)
 
 ```python
 import json
@@ -1232,10 +1232,10 @@ def test_manifest_skill_root_derived_from_components(tmp_path, monkeypatch):
 
 (`check_rel_path` already rejects `..`, so `test_single_dir_local_path_cannot_escape` asserts the `UnsafePathError` from that check; the resolve-based check covers a symlink inside the skill dir.)
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_ziro_defaults.py -q -p no:cacheprovider`. Expected: FAIL (`ask` not in the catalog, `AttributeError: module 'ziro.plugins.discovery' has no attribute 'enabled_plugin_skill_dirs'`).
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/test_ziro_defaults.py tests/test_plugin_skill_scope.py tests/test_plugins_discovery.py tests/test_skills_catalog_sources.py tests/test_skill_tools_late_binding.py tests/test_skills_loader.py tests/test_skills_catalog.py tests/test_rag_tools.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): surface manifest skill roots and single-skill dirs through ZiroDefaults` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_ziro_defaults.py -q -p no:cacheprovider`. Expected: FAIL (`ask` not in the catalog, `AttributeError: module 'ziro.plugins.discovery' has no attribute 'enabled_plugin_skill_dirs'`).
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/test_ziro_defaults.py tests/test_plugin_skill_scope.py tests/test_plugins_discovery.py tests/test_skills_catalog_sources.py tests/test_skill_tools_late_binding.py tests/test_skills_loader.py tests/test_skills_catalog.py tests/test_rag_tools.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): surface manifest skill roots and single-skill dirs through ZiroDefaults` (trailer).
 
 ### Task 13: Variable expansion at the Markdown read sites (V1)
 
