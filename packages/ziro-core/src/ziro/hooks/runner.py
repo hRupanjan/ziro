@@ -27,7 +27,6 @@ from typing import TYPE_CHECKING, Literal, TypeVar
 
 from loguru import logger
 
-from ziro.hooks.callables import coerce_decision
 from ziro.hooks.cc import MAX_REASON, CcHookResult, cap_hook_text, cc_decision, effective_timeout
 from ziro.hooks.events import EventChannel, _in_thread, _Sub, lifecycle_event, run_coro_blocking
 from ziro.hooks.models import (
@@ -39,6 +38,7 @@ from ziro.hooks.models import (
     HookDecision,
     HookEvent,
     HookOutcome,
+    coerce_decision,
 )
 from ziro.hooks.registry import BuiltHook, HookRegistry, drop_thread_hook, thread_hooks
 
@@ -84,8 +84,11 @@ def run_code_hook(h: Hook, ctx: HookContext) -> HookDecision:
     assert h.fn is not None
     fn = h.fn
 
+    # a hook that outlives its timeout keeps running on its thread; give it a copy so it cannot change the live args
+    hctx = ctx.model_copy(update={"tool_args": copy.deepcopy(ctx.tool_args)})
+
     def call() -> object:
-        ret = fn(ctx)
+        ret = fn(hctx)
         return run_coro_blocking(ret, h.timeout_s) if inspect.isawaitable(ret) else ret
 
     try:

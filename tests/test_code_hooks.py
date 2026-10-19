@@ -231,3 +231,29 @@ async def test_arun_runs_code_hooks_off_the_loop_thread():
     h = Hook(HookEvent.pre_tool, fn=lambda c: seen.append(threading.get_ident()))
     await _runner(h).arun(HookEvent.pre_tool, _ctx(tool_name="x"))
     assert seen and seen[0] != main
+
+
+def test_code_hook_exit_follows_on_error_and_never_escapes():
+    def bad(ctx):
+        raise SystemExit(1)
+
+    out = _runner(Hook(HookEvent.pre_tool, fn=bad, on_error="deny")).run(HookEvent.pre_tool, _ctx(tool_name="x"))
+    assert out.verb == "deny" and out.decided_by == "code"
+
+
+def test_code_hook_timeout_default_is_finite():
+    assert Hook(HookEvent.pre_tool, fn=lambda c: None).timeout_s == 30.0
+
+
+def test_timed_out_code_hook_cannot_mutate_live_args_afterwards():
+    import time
+
+    def late(ctx):
+        time.sleep(0.3)
+        ctx.tool_args["q"] = "mutated"
+
+    args = {"q": "old"}
+    h = Hook(HookEvent.pre_tool, fn=late, timeout_s=0.05)
+    out = _runner(h).run(HookEvent.pre_tool, _ctx(tool_name="x", tool_args=args))
+    time.sleep(0.5)
+    assert args == {"q": "old"} and out.context.tool_args == {"q": "old"}

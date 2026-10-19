@@ -246,3 +246,14 @@ def test_observer_exception_does_not_stop_later_events():
     r.run(HookEvent.pre_turn, _ctx(ch, HookEvent.pre_turn))
     r.run(HookEvent.post_turn, _ctx(ch, HookEvent.post_turn))
     assert _wait(lambda: len(got) == 2)
+
+
+def test_exit_in_a_decider_never_escapes_the_runner():
+    ch = EventChannel()
+
+    def bad(ev):
+        raise SystemExit(1)
+
+    ch.subscribe(bad, events=[HookEvent.pre_tool], decide=True, on_error="deny")
+    out = _runner().run(HookEvent.pre_tool, _ctx(ch, tool_name="x"))
+    assert out.verb == "deny"  # fails closed per on_error

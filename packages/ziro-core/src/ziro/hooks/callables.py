@@ -14,7 +14,7 @@ import shlex
 from typing import Any, Callable, NamedTuple
 
 from ziro.hooks.cc import CcHookResult, bash_prefix, cc_decision, cc_stdin, hook_env, run_bounded, run_cc_hook
-from ziro.hooks.models import HookContext, HookDecision, HookSpec
+from ziro.hooks.models import HookContext, HookDecision, HookSpec, coerce_decision
 
 
 def build_callable(spec: HookSpec) -> Callable[[HookContext], HookDecision]:
@@ -49,18 +49,6 @@ def _load_python(dotted: str) -> Callable[[HookContext], Any]:
     else:
         mod = importlib.import_module(mod_path)
     return getattr(mod, attr)
-
-
-def coerce_decision(ret: object) -> HookDecision:
-    """A python hook's return as a decision: a ``HookDecision``, a dict of one, or ``None`` (allow)."""
-    if isinstance(ret, HookDecision):
-        return ret
-    if ret is None:  # convention: None == allow
-        return HookDecision.allow()
-    if isinstance(ret, dict):
-        return HookDecision(**ret)
-    # any other return → allow; keeps trivial side-effect-only python hooks ergonomic
-    return HookDecision.allow()
 
 
 def _shell_argv(spec: HookSpec, cmd: str) -> list[str]:

@@ -206,6 +206,16 @@ class HookDecision(BaseModel):
         return cls(verb="allow")
 
 
+def coerce_decision(ret: object) -> HookDecision:
+    """A python hook's return as a decision: a ``HookDecision``, a dict of one, or ``None`` (allow)."""
+    if isinstance(ret, HookDecision):
+        return ret
+    if isinstance(ret, dict):
+        return HookDecision(**ret)
+    # None, or any other return → allow; keeps trivial side-effect-only python hooks ergonomic
+    return HookDecision.allow()
+
+
 HookFn = Callable[[HookContext], object]
 
 
@@ -219,7 +229,7 @@ class Hook:
     fn: HookFn | None = None
     name: str = ""
     on_error: Literal["allow", "deny"] = "allow"
-    timeout_s: float | None = None
+    timeout_s: float | None = 30.0  # finite by default; None waits forever, so a hung hook would hold the turn
     parallel: bool = False  # run with the event's other parallel code hooks as one group (D100)
     # shortcut: a sync fn is not interrupted by timeout_s (it only releases the turn), upgrade if hosts need a kill
 

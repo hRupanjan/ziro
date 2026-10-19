@@ -21,7 +21,15 @@ from typing import Literal, TypeVar, cast
 
 from loguru import logger
 
-from ziro.hooks.models import NOTIFY_ONLY, TOOL_EVENTS, HookContext, HookDecision, HookEvent, HookOutcome
+from ziro.hooks.models import (
+    NOTIFY_ONLY,
+    TOOL_EVENTS,
+    HookContext,
+    HookDecision,
+    HookEvent,
+    HookOutcome,
+    coerce_decision,
+)
 
 T = TypeVar("T")
 _PREVIEW_CHARS = 200
@@ -38,6 +46,9 @@ class EventDecision:
 
 @dataclass(frozen=True)
 class LifecycleEvent:
+    """What an observer or deciding subscriber sees. ``tool_args`` is redacted; ``result_preview`` is cut to
+    200 characters but NOT redacted, so tool output (a ``.env`` read, say) reaches subscribers as plain text."""
+
     event: HookEvent
     thread_id: str | None
     agent_id: str | None
@@ -79,8 +90,11 @@ def _in_thread(call: Callable[[], T], timeout: float | None) -> T:
             return
         try:
             fut.set_result(call())
-        except BaseException as exc:  # noqa: BLE001 - handed to the waiting caller
+        except Exception as exc:  # noqa: BLE001 - handed to the waiting caller
             fut.set_exception(exc)
+        except BaseException as exc:  # noqa: BLE001 - SystemExit and the like must not reach the caller as is
+            logger.debug("subscriber raised {}", type(exc).__name__)
+            fut.set_exception(RuntimeError(type(exc).__name__))
 
     threading.Thread(target=work, daemon=True, name="ziro-subscriber").start()
     return fut.result(timeout)
@@ -203,7 +217,7 @@ class EventChannel:
     def decide(self, sub: _Sub, ev: LifecycleEvent) -> HookDecision:
         """The subscriber's verdict. Never raises: a timeout or error becomes ``sub.on_error``."""
         try:
-            return _coerce(self._call(sub, ev))
+            return coerce_decision(self._call(sub, ev))
         except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - a broken decider is not consent
             logger.debug("deciding subscriber {} failed: {}", sub.name, type(exc).__name__)
             return HookDecision(verb=sub.on_error, reason=f"subscriber error: {str(exc) or type(exc).__name__}",
@@ -278,11 +292,3 @@ def _log_failure(fut: Future[object]) -> None:
     if not fut.cancelled() and (exc := fut.exception()) is not None:
         logger.warning("event subscriber failed: {}", type(exc).__name__)
 
-
-def _coerce(ret: object) -> HookDecision:
-    """Like a python hook: a decision, a dict of one, or ``None`` (allow)."""
-    if isinstance(ret, HookDecision):
-        return ret
-    if isinstance(ret, dict):
-        return HookDecision(**ret)
-    return HookDecision.allow()
