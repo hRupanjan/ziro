@@ -818,7 +818,7 @@ def test_native_agent_md_unchanged():
   - `_enumerate_children`: a profile with `inherit_tools` renders `"<id>: <desc> [tools: inherited from parent]"`.
 - Consumes: Task 5.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_agent_spawn.py
@@ -1068,10 +1068,10 @@ async def test_run_subagent_copies_plugins_headless(monkeypatch):
         assert fake.calls[0][1]["configurable"]["plugins_headless"] is expected
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_agent_spawn.py tests/test_plugins_headless_key.py tests/test_subagents.py::test_run_subagent_copies_plugins_headless -q -p no:cacheprovider`. Expected: FAIL, `TypeError: resolve_child_allowed() got an unexpected keyword argument 'inherit'` and `KeyError: 'plugins_headless'` from the three config-key tests.
-- [ ] **Step 3: Implement** the interfaces above. `get_child_graph` keeps its second positional parameter `parent_rights` (tests elsewhere monkeypatch it as `fake(agent_id, parent_rights, **kw)`).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_agent_spawn.py tests/test_plugins_headless_key.py tests/test_runner.py tests/test_subagents.py tests/test_spawn_ceiling.py tests/test_background_subagents.py tests/test_subagent_failover.py tests/test_subagent_model_policy.py tests/test_queue.py tests/test_tui_background_subagents.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(subagents): inherited and excluded plugin agent rights, plugins_headless run-config key, trust-aware child cache` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_agent_spawn.py tests/test_plugins_headless_key.py tests/test_subagents.py::test_run_subagent_copies_plugins_headless -q -p no:cacheprovider`. Expected: FAIL, `TypeError: resolve_child_allowed() got an unexpected keyword argument 'inherit'` and `KeyError: 'plugins_headless'` from the three config-key tests.
+- [x] **Step 3: Implement** the interfaces above. `get_child_graph` keeps its second positional parameter `parent_rights` (tests elsewhere monkeypatch it as `fake(agent_id, parent_rights, **kw)`).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_agent_spawn.py tests/test_plugins_headless_key.py tests/test_runner.py tests/test_subagents.py tests/test_spawn_ceiling.py tests/test_background_subagents.py tests/test_subagent_failover.py tests/test_subagent_model_policy.py tests/test_queue.py tests/test_tui_background_subagents.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(subagents): inherited and excluded plugin agent rights, plugins_headless run-config key, trust-aware child cache` (trailer).
 
 ### Task 6b: `plugin_config.yaml` `agent_shell` (D94)
 

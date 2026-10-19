@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
     from ziro.modes.models import ModesConfig
+    from ziro.subagents.orchestrator import SpawnContext
     from ziro.tools.registry import ToolRegistry
 
 from ziro.graph.graph import build_graph
@@ -302,6 +303,7 @@ class TurnRunner:
         # The live tool registry (local + MCP + F09 subagents). Kept so a /model or
         # /think switch can rebind the graph WITHOUT tearing down + reconnecting MCP.
         self._registry: "ToolRegistry | None" = None
+        self.spawn_ctx: "SpawnContext | None" = None
         # F18: the live MCP connection manager (owns sessions; F17 panel drives it).
         self.mcp_manager: "McpManager | None" = None
         # F25: the in-flight background MCP connect task (interactive paint-before-MCP).
@@ -366,6 +368,8 @@ class TurnRunner:
                 # the thread's active plugin set through (active_ids_from_configurable).
                 # None ⇒ no gating (today's behavior).
                 "plugin_gate": self.plugin_gate,
+                # D66: True keeps plugin agents toolless in spawned children (queue jobs).
+                "plugins_headless": self._plugins_headless(),
             },
         }
         # Modes (Spec B): the interactive path OMITS "mode" so the live gate
@@ -673,6 +677,7 @@ class TurnRunner:
             memory_write_kinds=profile_write_kinds(self.profile),
             ceiling=build_spawn_ceiling(self.profile),
         )
+        self.spawn_ctx = spawn_ctx
         register_subagent_tools(self._registry, spawn_ctx, self.profile)
         self.graph = build_graph(
             llm, self._store, self._checkpointer,

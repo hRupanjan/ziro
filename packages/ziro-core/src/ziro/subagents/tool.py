@@ -88,7 +88,10 @@ def _enumerate_children(
                 ):
                     label = f"{label} (withheld)"
             tools.append(label)
-        suffix = f" [tools: {', '.join(tools)}]" if tools else ""
+        if getattr(p, "inherit_tools", False):
+            suffix = " [tools: inherited from parent]"
+        else:
+            suffix = f" [tools: {', '.join(tools)}]" if tools else ""
         lines.append(f"{p.agent_id}: {p.description or p.name}{suffix}")
     return "; ".join(lines) if lines else "(none configured)"
 
@@ -172,7 +175,14 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         # Headless has no event loop after turn end, so a detached child would
         # have nothing to poll. Headless is therefore always `never`.
         interactive = bool(configurable.get("interactive"))
-        detach = interactive and resolve_background(policy.background, background)
+        # A plugin agent with `background: true` asks to detach; `never` and headless still win.
+        try:
+            from ziro.subagents.orchestrator import _child_profile
+
+            forced = bool(getattr(_child_profile(agent_id, spawn_ctx.subagents), "force_background", False))
+        except Exception:  # noqa: BLE001 - an unknown child must not break the spawn
+            forced = False
+        detach = interactive and resolve_background(policy.background, background or forced)
 
         if detach and count_background_subagents(thread_id) >= max_background:
             return Command(update={"messages": [ToolMessage(

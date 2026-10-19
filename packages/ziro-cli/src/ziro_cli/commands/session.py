@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from ziro.io.attachments import AttachmentConfig
     from ziro.modes.models import ModesConfig
     from ziro.spec import PluginConfig
+    from ziro.subagents.orchestrator import SpawnContext
     from ziro.tools.mcp_manager import McpManager
     from ziro.tools.registry import ToolRegistry
     from ziro.voice.pipeline import VoiceSession
@@ -89,6 +90,7 @@ class ChatSession:
     # F18: live MCP connection manager (owns sessions; a /mcp command + the F17
     # panel drive it). Rebuilt on /agent; preserved across /model.
     mcp_manager: "McpManager | None" = None
+    spawn_ctx: "SpawnContext | None" = None
     graph: "CompiledStateGraph | None" = None
     config: RunnableConfig = field(default_factory=_empty_config)
     attach_cfg: "AttachmentConfig | None" = None
@@ -280,6 +282,8 @@ class ChatSession:
                 # the thread's active plugin set through (active_ids_from_configurable).
                 # None ⇒ no gating (today's behavior).
                 "plugin_gate": self.plugin_gate,
+                # The REPL is an interactive session: trusted plugin agents keep tools.
+                "plugins_headless": False,
             },
         }
         if self.langfuse_handler is not None:
@@ -331,6 +335,7 @@ class ChatSession:
             memory_write_kinds=profile_write_kinds(self.profile),
             ceiling=build_spawn_ceiling(self.profile),
         )
+        self.spawn_ctx = spawn_ctx
         register_subagent_tools(self.tool_registry, spawn_ctx, self.profile)
         self.graph = build_graph(
             self.llm, self.store, self.checkpointer,

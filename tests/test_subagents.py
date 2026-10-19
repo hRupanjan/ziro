@@ -845,3 +845,15 @@ def test_bootstrap_registers_spawn_subagent():
     register_subagent_tools(registry, ctx, profile)
     qnames = {d.qualified_name for d in registry.all_descriptors()}
     assert "subagent:spawn_subagent" in qnames
+async def test_run_subagent_copies_plugins_headless(monkeypatch):
+    from ziro.subagents import orchestrator
+
+    for parent, expected in ((False, False), (None, True)):
+        fake = _FakeChildGraph()
+        monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake)
+        config = _config(thread_id="parent")
+        if parent is not None:
+            config["configurable"]["plugins_headless"] = parent
+        await orchestrator.run_subagent("researcher", "task", state={"subagent_runs": []}, config=config,
+                                        spawn_ctx=_spawn_ctx(), policy=_policy())
+        assert fake.calls[0][1]["configurable"]["plugins_headless"] is expected

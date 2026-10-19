@@ -31,7 +31,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, cast
 
@@ -154,6 +154,9 @@ def resolve_child_allowed(
     registry: "ToolRegistry",
     child_policy: "ToolPolicy",
     parent_rights: set[str],
+    *,
+    inherit: bool = False,
+    exclude: Iterable[str] = (),
 ) -> set[str]:
     """Intersection of the child profile's tool policy and the parent's rights.
 
@@ -161,9 +164,20 @@ def resolve_child_allowed(
     are the ceiling. The result is what the child may bind / discover / load — never
     wider than what the parent currently holds. Namespace tokens (``rag`` / ``rag:*``)
     in the child's policy are expanded against the full registry first.
+
+    ``inherit`` means the request IS the parent's rights (a trusted plugin agent with
+    no ``tools:``); it is still the ceiling, never more. ``exclude`` is subtracted
+    after expansion, so ``shell:run_shell`` also drops its read/kill companions.
     """
-    child_requested = set(registry.expand(list(child_policy.core_tools)))
-    return {q for q in child_requested if q in parent_rights}
+    if inherit:
+        allowed = set(parent_rights)
+    else:
+        child_requested = set(registry.expand(list(child_policy.core_tools)))
+        allowed = {q for q in child_requested if q in parent_rights}
+    banned = list(exclude)
+    if banned:
+        allowed -= set(registry.expand(banned))
+    return allowed
 
 
 # ---------------------------------------------------------------------------
@@ -181,17 +195,30 @@ def get_child_graph(
     model: str,
     reasoning_effort: str | None = None,
     subagents: "SubagentLibrary | None" = None,
+    headless: bool = True,
 ):
     """An already-compiled child graph (cached) for ``agent_id`` under
     ``parent_rights``, built on the ACTIVE ``provider`` + a specific ``model``
     (the orchestrator walks the candidate list and rebuilds per model on failover).
     Reuses the SINGLE ``build_graph`` entry point. Cache key includes
     provider+model+reasoning_effort — two runs on the same model but a
-    different resolved effort must not share a cached binding."""
+    different resolved effort must not share a cached binding. The key also holds
+    the child's resolved ``allowed`` set, so a trust grant or revoke never reuses a
+    compile built under the other answer. ``headless`` defaults to True (fail
+    closed): a plugin agent in an unattended run gets no tools."""
     from ziro.compaction.window import resolve_output_budget
     from ziro.core.config import get_llm
 
-    fp = _fingerprint(parent_rights)
+    profile = _child_profile(agent_id, subagents)
+    if headless and getattr(profile, "plugin_owner", None) is not None:
+        allowed: set[str] = set()
+    else:
+        allowed = resolve_child_allowed(
+            registry, profile.load_tool_policy(), parent_rights,
+            inherit=bool(getattr(profile, "inherit_tools", False)),
+            exclude=getattr(profile, "disallowed_tools", ()),
+        )
+    fp = _fingerprint(parent_rights) + _fingerprint(allowed)
     token = subagents.token if subagents is not None else 0
     version = subagents.version() if subagents is not None else ""
     key = (agent_id, fp, provider, model, reasoning_effort, token, version)
@@ -202,8 +229,6 @@ def get_child_graph(
         if cached_key[0] == agent_id and cached_key[5] == token and cached_key[6] != version:
             del _GRAPH_CACHE[cached_key]
     if key not in _GRAPH_CACHE:
-        profile = _child_profile(agent_id, subagents)
-        allowed = resolve_child_allowed(registry, profile.load_tool_policy(), parent_rights)
         child_registry = registry.view(allowed)
         max_out = resolve_output_budget(model, profile.load_compaction_config(), provider)
         child_llm = get_llm(
@@ -256,6 +281,27 @@ def _child_skill_library(
         parent_library = default_library
     child_skills = list(getattr(child_profile, "skills", []) or [])
     return parent_library.scoped(child_skills) if child_skills else parent_library
+
+
+def _preloaded_task(task: str, child_profile: "ProfileLike", library: "SkillLibrary") -> str:
+    """The child's first message: its preloaded skills (plugin agent ``skills:``), one
+    ``Skill '<id>':`` block each, then the task. A skill the library lacks is skipped."""
+    names = tuple(getattr(child_profile, "preload_skills", ()) or ())
+    if not names:
+        return task
+    from ziro.core.agent_md import parse_agent_md_text
+
+    blocks: list[str] = []
+    for name in names:
+        skill_id = name.rsplit(":", 1)[-1]
+        try:
+            text = library.read(skill_id, "SKILL.md")
+        except Exception as exc:  # noqa: BLE001 - a missing or bad skill must not fail the spawn
+            logger.info("preload skill {} skipped: {}", skill_id, type(exc).__name__)
+            continue
+        _, body = parse_agent_md_text(text)
+        blocks.append(f"Skill '{skill_id}':\n{body.strip()}")
+    return "\n\n".join([*blocks, task])
 
 
 # ---------------------------------------------------------------------------
@@ -471,12 +517,18 @@ async def run_subagent(
         reported = sorted(
             withheld_rights
             & resolve_child_allowed(
-                spawn_ctx.registry, child_profile.load_tool_policy(), parent_rights
+                spawn_ctx.registry, child_profile.load_tool_policy(), parent_rights,
+                inherit=bool(getattr(child_profile, "inherit_tools", False)),
+                exclude=getattr(child_profile, "disallowed_tools", ()),
             )
         )
         logger.info(
             "spawn {}: tools withheld by parent ceiling: {}", agent_id, ", ".join(reported)
         )
+    # D66: a missing key means no human can answer, so plugin agents stay toolless.
+    headless = cfg.get("plugins_headless", True) is not False
+    skill_lib = _child_skill_library(cfg, spawn_ctx, child_profile)
+    first_message = _preloaded_task(task, child_profile, skill_lib)
     last_error: Exception | None = None
     for i, model in enumerate(candidates):
         # --- cached compile + isolated, per-attempt thread ---
@@ -484,7 +536,7 @@ async def run_subagent(
             agent_id, ceiling_rights, store=spawn_ctx.store,
             checkpointer=spawn_ctx.checkpointer, registry=spawn_ctx.registry,
             provider=active_provider, model=model, reasoning_effort=reasoning_effort,
-            subagents=spawn_ctx.subagents,
+            subagents=spawn_ctx.subagents, headless=headless,
         )
         child_config: "RunnableConfig" = {
             "configurable": {
@@ -496,7 +548,8 @@ async def run_subagent(
                 "omit_agents_md": getattr(child_profile, "omit_agents_md", False),
                 "scoped_skills": child_skills,
                 "memory_write_kinds": child_mem_write_kinds,
-                "skill_library": _child_skill_library(cfg, spawn_ctx, child_profile),
+                "skill_library": skill_lib,
+                "plugins_headless": cfg.get("plugins_headless", True),
                 # Thread-scoped plugins: the child inherits the PARENT thread's active
                 # set (its own `::` thread is never indexed, so the resolver couldn't
                 # recover it). active_ids_from_configurable reads this first.
@@ -509,7 +562,7 @@ async def run_subagent(
 
         try:
             # Fresh, EMPTY child state — parent history never crosses the boundary.
-            final = await child_graph.ainvoke({"messages": [HumanMessage(content=task)]}, child_config)
+            final = await child_graph.ainvoke({"messages": [HumanMessage(content=first_message)]}, child_config)
         except GraphRecursionError:
             return SubagentRunResult(
                 run_id=run_id, agent_id=agent_id, status="recursion",
