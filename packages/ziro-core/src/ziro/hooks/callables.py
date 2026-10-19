@@ -14,25 +14,14 @@ import shlex
 import subprocess
 from typing import Any, Callable
 
-from ziro.hooks.models import HookContext, HookDecision, HookEvent, HookSpec
-
-# Reverse of the CC→ziro event map (discovery.enabled_plugin_hook_specs) — the
-# `hook_event_name` a Claude-Code hook expects on its stdin JSON.
-_ZIRO_TO_CC_EVENT: dict[HookEvent, str] = {
-    HookEvent.pre_tool: "PreToolUse",
-    HookEvent.post_tool: "PostToolUse",
-    HookEvent.pre_turn: "UserPromptSubmit",
-    HookEvent.post_turn: "Stop",
-    HookEvent.subagent_stop: "SubagentStop",
-    HookEvent.session_start: "SessionStart",
-    HookEvent.session_end: "SessionEnd",
-    HookEvent.pre_compact: "PreCompact",
-    HookEvent.notification: "Notification",
-}
+from ziro.hooks.cc import CcHookResult, cc_decision, cc_stdin, run_cc_hook
+from ziro.hooks.models import HookContext, HookDecision, HookSpec
 
 
 def build_callable(spec: HookSpec) -> Callable[[HookContext], HookDecision]:
-    """Turn a HookSpec into an invokable. Python takes precedence over shell."""
+    """Turn a HookSpec into an invokable. Python takes precedence over shell; a Claude Code handler over both."""
+    if spec.cc is not None:
+        return lambda ctx: run_cc_hook(spec, ctx)
     if spec.python:
         fn = _load_python(spec.python)
         return lambda ctx: _coerce(fn(ctx), spec)
@@ -74,22 +63,6 @@ def _coerce(ret: Any, spec: HookSpec) -> HookDecision:
     return HookDecision.allow()
 
 
-def _cc_stdin(ctx: HookContext) -> str:
-    """A Claude-Code-shaped stdin payload for a surfaced plugin hook (best-effort
-    parity — the fields a CC hook commonly reads)."""
-    payload: dict[str, Any] = {
-        "hook_event_name": _ZIRO_TO_CC_EVENT.get(ctx.event, ctx.event.value),
-        "cwd": os.getcwd(),
-    }
-    if ctx.tool_name is not None:
-        payload["tool_name"] = ctx.tool_name
-    if ctx.tool_args is not None:
-        payload["tool_input"] = ctx.tool_args
-    if ctx.tool_result is not None:
-        payload["tool_response"] = ctx.tool_result
-    return json.dumps(payload)
-
-
 def _shell_argv(spec: HookSpec, cmd: str) -> list[str]:
     """The argv that runs ``cmd``. ``use_bash`` runs it through ``bash -lc`` (one argv
     element → bash tokenizes; cross-OS ``${VAR}``/pipes); else host ``shlex.split``."""
@@ -110,7 +83,7 @@ def _run_shell(spec: HookSpec, ctx: HookContext) -> HookDecision:
             args_json=json.dumps(ctx.tool_args or {}),
             event=ctx.event.value,
         )
-    stdin = _cc_stdin(ctx) if spec.stdin == "claude_code" else ctx.model_dump_json()
+    stdin = json.dumps(cc_stdin(ctx.event, ctx), default=str) if spec.stdin == "claude_code" else ctx.model_dump_json()
     env = {**os.environ, **spec.env} if spec.env else None
     try:
         proc = subprocess.run(
@@ -124,6 +97,8 @@ def _run_shell(spec: HookSpec, ctx: HookContext) -> HookDecision:
         )
     except Exception:
         return HookDecision(verb=spec.on_error, reason="hook shell error")
+    if spec.stdin == "claude_code":
+        return cc_decision(ctx.event, CcHookResult(proc.returncode, proc.stdout, proc.stderr, hook_name=spec.name))
     # Convention: exit 0 → allow; exit 2 → deny (stderr is the reason);
     # stdout JSON → full decision.
     if proc.returncode == 0:

@@ -478,7 +478,7 @@ def test_cap_writes_overflow_file(tmp_path, monkeypatch):
   - `run_cc_hook(spec: HookSpec, ctx: HookContext) -> HookDecision`: `run_async` starts `_run_handler` on a daemon thread and returns `allow` (with the status message as a notice); else `cc_decision(ctx.event, _run_handler(spec, ctx))` with the status message prepended to notices. `_run_handler` dispatches by `hook_type` and turns any exception into `CcHookResult(None, error=str(exc))`. This task implements `_run_command` (Decisions 5, 6, 8); the other three types return `CcHookResult(None, error="not implemented")` until Task 5.
   - `callables.build_callable`: `spec.cc is not None` routes to `run_cc_hook`. `_run_shell` with `stdin == "claude_code"` sends `json.dumps(cc_stdin(ctx.event, ctx))` and returns `cc_decision(ctx.event, CcHookResult(proc.returncode, proc.stdout, proc.stderr, hook_name=spec.name))`; the native path is unchanged.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_cc_command.py
@@ -563,10 +563,10 @@ def test_command_hook_output_never_printed(tmp_path, capfd):
     assert "OUT" not in captured.out + captured.err and "ERR" not in captured.out + captured.err
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_cc_command.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'cc_stdin'`.
-- [ ] **Step 3: Implement** the interfaces above and the named `tests/test_plugin_hooks.py` assertion change.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_cc_command.py tests/test_plugin_hooks.py tests/test_hooks.py -q -p no:cacheprovider`. Expected: PASS (bash-only tests self-skip without bash). `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): Claude Code stdin, env vars and command handler (exec and shell form)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_cc_command.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'cc_stdin'`.
+- [x] **Step 3: Implement** the interfaces above and the named `tests/test_plugin_hooks.py` assertion change.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_cc_command.py tests/test_plugin_hooks.py tests/test_hooks.py -q -p no:cacheprovider`. Expected: PASS (bash-only tests self-skip without bash). `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): Claude Code stdin, env vars and command handler (exec and shell form)` (trailer).
 
 ### Task 5: `http`, `mcp_tool` and `prompt` handlers
 

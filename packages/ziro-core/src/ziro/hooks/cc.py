@@ -9,17 +9,25 @@ from __future__ import annotations
 import fnmatch
 import json
 import math
+import os
 import re
+import shutil
+import subprocess
+import threading
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import TYPE_CHECKING, Literal
+from pathlib import Path
+from typing import IO, TYPE_CHECKING, Literal
 
 import regex
 from loguru import logger
 from pydantic import ValidationError
 
-from ziro.hooks.models import HONORED_VERBS, CcHandler, HookContext, HookDecision, HookEvent, HookSpec, is_http_url
+from ziro.hooks.models import (
+    HONORED_VERBS, TOOL_EVENTS, CcHandler, HookContext, HookDecision, HookEvent, HookSpec, is_http_url,
+)
 
 if TYPE_CHECKING:
     from ziro.plugins.models import Grant
@@ -27,8 +35,9 @@ if TYPE_CHECKING:
 __all__ = [
     "CC_EVENT_MAP", "CC_HANDLER_TYPES", "CcHandler", "CcHookResult", "cap_hook_text", "cc_decision",
     "cc_event_name", "cc_handler", "cc_hook_grants", "cc_hook_import_notes", "cc_hook_matches",
-    "cc_matcher_note", "cc_tool_name", "effective_timeout", "if_rule_matches", "is_tool_failure",
-    "match_cc_matcher", "parse_if_rule", "primary_argument",
+    "cc_matcher_note", "cc_stdin", "cc_tool_name", "effective_timeout", "hook_env", "if_rule_matches",
+    "is_tool_failure", "match_cc_matcher", "parse_if_rule", "plugin_may_run", "plugin_option_env",
+    "primary_argument", "project_dir", "run_cc_hook",
 ]
 
 _E = HookEvent
@@ -546,3 +555,230 @@ def cap_hook_text(text: str, *, hook_name: str, thread_id: str | None, limit: in
     except (OSError, ValueError, RuntimeError) as exc:  # ValueError: unencodable text; RuntimeError: symlink loop
         logger.debug("hook output overflow write failed: {}", type(exc).__name__)
     return f"{head}\n[hook output truncated]"
+
+
+# --- stdin, env and the handler runners (D48, D49, D51, V4) ---
+
+_PERMISSION_MODE = {"readonly": "plan", "auto": "acceptEdits"}  # passthrough, confirm and absent: "default"
+
+
+def project_dir(ctx: HookContext) -> str:
+    if workspace := ctx.config.get("workspace"):
+        return str(workspace)
+    from ziro.core.paths import resolve_workspace_root
+
+    return str(resolve_workspace_root())
+
+
+def _result_text(result: object) -> str:
+    return result if isinstance(result, str) else str(getattr(result, "content", result))
+
+
+def cc_stdin(event: HookEvent, ctx: HookContext) -> dict[str, object]:
+    """D51 and Decision 21: the JSON a Claude Code hook reads on stdin; ``ctx.event_data`` is merged last.
+
+    ``transcript_path`` is omitted on purpose (D89: Ziro writes no Claude Code transcript file).
+    """
+    data: dict[str, object] = {
+        "session_id": str(ctx.config.get("thread_id") or ""),
+        "cwd": project_dir(ctx),
+        "hook_event_name": cc_event_name(ctx),
+        "permission_mode": _PERMISSION_MODE.get(str(ctx.runtime.get("permission_mode")), "default"),
+    }
+    if (effort := ctx.runtime.get("reasoning_effort")) and isinstance(effort, str):
+        data["effort"] = {"level": effort}
+    if ctx.config.get("subagent_depth"):
+        data["agent_id"] = ctx.config.get("thread_id")
+        data["agent_type"] = ctx.config.get("agent_id")
+    if event in TOOL_EVENTS and (qualified := ctx.qualified_name or ctx.tool_name):
+        data["tool_name"] = cc_tool_name(qualified, ctx.tool_source) or qualified
+        args = ctx.tool_args or {}
+        if ctx.tool_source == "mcp":
+            data["tool_input"] = dict(args)
+        else:
+            from ziro.plugins.tool_map import cc_tool_input
+
+            data["tool_input"] = cc_tool_input(qualified, args)
+        if ctx.tool_use_id is not None:
+            data["tool_use_id"] = ctx.tool_use_id
+        if event is HookEvent.post_tool and ctx.tool_result is not None:
+            data["error" if is_tool_failure(ctx) else "tool_response"] = _result_text(ctx.tool_result)
+    data.update(ctx.event_data)
+    return data
+
+
+def plugin_option_env(plugin_id: str) -> dict[str, str]:
+    """PR 4 fills this with CLAUDE_PLUGIN_OPTION_<KEY> values."""
+    return {}
+
+
+# The only inherited variables: what a program needs to find itself and its locale. Provider keys, tokens and
+# every ZIRO_* setting stay out; a plugin that needs one cannot read it from the process environment.
+_ENV_ALLOW = frozenset({
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR", "TEMP", "TMP",
+    "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "USERPROFILE", "USERNAME", "APPDATA",
+    "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMPUTERNAME", "OS", "HOMEDRIVE",
+    "HOMEPATH", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+})
+_ENV_PREFIXES = ("LC_", "XDG_")
+
+
+def hook_env(spec: HookSpec, ctx: HookContext) -> dict[str, str]:
+    """Decision 7, tightened to an allowlist: basic OS variables, ``spec.env`` and the V4 variables."""
+    env = {k: v for k, v in os.environ.items() if k.upper() in _ENV_ALLOW or k.upper().startswith(_ENV_PREFIXES)}
+    env.update(spec.env)
+    from ziro.plugins.vars import plugin_data_dir
+
+    plugin_id = spec.plugin_id or ""
+    root = spec.cc.plugin_root if spec.cc is not None else ""
+    env["CLAUDE_PROJECT_DIR"] = project_dir(ctx)
+    if root:
+        env["CLAUDE_PLUGIN_ROOT"] = root
+    env["CLAUDE_PLUGIN_DATA"] = str(plugin_data_dir(plugin_id))
+    env.update(plugin_option_env(plugin_id))
+    return env
+
+
+_TRUST_TTL = 30.0
+_trusted_until: dict[tuple[str, str], float] = {}  # shortcut: a trusted verdict is reused 30 s so a tree hash is not paid per call
+
+
+def plugin_may_run(spec: HookSpec) -> bool:
+    """Defence in depth: the owning plugin is trusted right now (``trust.plugin_dangerous_allowed``).
+
+    The fold already refuses untrusted, strict and headless plugins; this re-checks at run time (a tree edited
+    after the fold, ZIRO_STRICT_SECURITY set later) and fails closed on any error. Headless is not knowable
+    here (the hook context carries no such flag): a headless build never folds the spec at all.
+    """
+    handler = spec.cc
+    if handler is None or not spec.plugin_id or not handler.plugin_root:
+        return False
+    key = (spec.plugin_id, handler.plugin_root)
+    if _trusted_until.get(key, 0.0) > time.monotonic():
+        return True
+    try:
+        from ziro.core import trust
+        from ziro.plugins import discovery
+
+        entry = next((p.trust_entry for p in discovery._surface_plugins() if p.id == spec.plugin_id), None)
+        allowed = trust.plugin_dangerous_allowed(spec.plugin_id, Path(handler.plugin_root), entry=entry)
+    except Exception:  # noqa: BLE001 - a trust lookup fails closed
+        return False
+    if allowed:
+        _trusted_until[key] = time.monotonic() + _TRUST_TTL
+    return allowed
+
+
+_MAX_OUTPUT = 256 * 1024  # bytes kept per stream; a chattier hook is drained and the rest dropped
+
+
+def _drain(stream: IO[bytes], sink: bytearray) -> None:
+    try:
+        while chunk := stream.read(65536):
+            if len(sink) < _MAX_OUTPUT:
+                sink += chunk[: _MAX_OUTPUT - len(sink)]
+    except (OSError, ValueError):
+        pass
+
+
+def _feed(stream: IO[bytes], data: bytes) -> None:
+    try:
+        stream.write(data)
+        stream.close()
+    except (OSError, ValueError):  # the hook exited without reading its stdin
+        pass
+
+
+def _powershell(command: str) -> list[str] | None:
+    exe = shutil.which("pwsh") or shutil.which("powershell")
+    return [exe, "-NoProfile", "-NonInteractive", "-Command", command] if exe else None
+
+
+def _command_argv(spec: HookSpec, ctx: HookContext, h: CcHandler) -> list[str] | None:
+    """Decisions 5 and 6. The program and arguments come from the plugin only; hook input is stdin, never argv."""
+    from ziro.plugins.vars import expand_plugin_vars
+
+    def expand(text: str) -> str:
+        return expand_plugin_vars(text, plugin_root=Path(h.plugin_root), plugin_id=spec.plugin_id or "",
+                                  project_dir=Path(project_dir(ctx)))
+
+    command = expand(h.command)
+    if h.args is not None:
+        return [shutil.which(command) or command, *(expand(a) for a in h.args)]
+    if h.shell != "powershell":
+        from ziro.tools.shell import _resolve_bash
+        from ziro.tools.shell_models import ShellConfig
+
+        try:
+            return [*_resolve_bash(ShellConfig()), command]
+        except RuntimeError:
+            if h.shell == "bash" or os.name != "nt":
+                return None
+    return _powershell(command)
+
+
+def _run_command(spec: HookSpec, ctx: HookContext, h: CcHandler) -> CcHookResult:
+    base = CcHookResult(None, hook_name=spec.name, on_failure=h.on_failure,
+                        cc_tool_name=cc_tool_name(ctx.qualified_name or ctx.tool_name, ctx.tool_source))
+    argv = _command_argv(spec, ctx, h)
+    if argv is None:
+        return CcHookResult(None, error="no interpreter", hook_name=base.hook_name, on_failure=base.on_failure)
+    cwd = project_dir(ctx)
+    stdin = json.dumps(cc_stdin(ctx.event, ctx), default=str).encode("utf-8")
+    proc = subprocess.Popen(
+        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=hook_env(spec, ctx),
+        cwd=cwd if os.path.isdir(cwd) else None,
+        start_new_session=os.name != "nt", creationflags=0x00000200 if os.name == "nt" else 0)  # own group: killable
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+    out, err = bytearray(), bytearray()
+    workers = [threading.Thread(target=_feed, args=(proc.stdin, stdin), daemon=True),
+               threading.Thread(target=_drain, args=(proc.stdout, out), daemon=True),
+               threading.Thread(target=_drain, args=(proc.stderr, err), daemon=True)]
+    for w in workers:
+        w.start()
+    timed_out = False
+    try:
+        code: int | None = proc.wait(timeout=effective_timeout(h))
+    except subprocess.TimeoutExpired:
+        timed_out, code = True, None
+    if timed_out:
+        from ziro.tools.shell import _kill_tree
+
+        _kill_tree(proc)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+    for w in workers:  # a grandchild holding the pipes open must not hold the turn
+        w.join(timeout=2)
+    return CcHookResult(code, bytes(out).decode("utf-8", "replace"), bytes(err).decode("utf-8", "replace"),
+                        error="timed out" if timed_out else "", hook_name=base.hook_name,
+                        cc_tool_name=base.cc_tool_name, on_failure=base.on_failure)
+
+
+def _run_handler(spec: HookSpec, ctx: HookContext) -> CcHookResult:
+    """Run one handler; any failure becomes a result whose ``error`` is only the exception type name."""
+    h = spec.cc
+    assert h is not None
+    try:
+        if h.hook_type == "command":
+            return _run_command(spec, ctx, h)
+        error = "not implemented"  # Task 5: http, mcp_tool, prompt
+    except Exception as exc:  # noqa: BLE001 - a hook never takes a turn down; its output stays out of the error
+        error = type(exc).__name__
+    return CcHookResult(None, error=error, hook_name=spec.name, on_failure=h.on_failure)
+
+
+def run_cc_hook(spec: HookSpec, ctx: HookContext) -> HookDecision:
+    """Run a plugin hook's handler and translate the result. The trust check comes before any side effect."""
+    h = spec.cc
+    if h is None or not plugin_may_run(spec):
+        return HookDecision.allow()
+    from ziro.plugins.text import printable_ascii
+
+    notices = [t for t in (printable_ascii(h.status_message),) if t]
+    if h.run_async:
+        threading.Thread(target=_run_handler, args=(spec, ctx), daemon=True, name="ziro-hook-async").start()
+        return HookDecision(notices=notices)
+    d = cc_decision(ctx.event, _run_handler(spec, ctx))
+    return d.model_copy(update={"notices": [*notices, *d.notices]}) if notices else d

@@ -96,7 +96,7 @@ def test_run_shell_no_interpolate_and_cc_stdin(tmp_path):
     assert dec.verb == "allow"
     payload = json.loads(out.read_text())  # existence proves no KeyError/no-op
     assert payload["hook_event_name"] == "PreToolUse"
-    assert payload["tool_name"] == "shell:run_shell"
+    assert payload["tool_name"] == "Bash"
     assert payload["tool_input"] == {"command": "ls"}
 
 
