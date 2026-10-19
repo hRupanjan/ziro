@@ -130,7 +130,7 @@ def test_lsprotocol_is_a_hard_dependency():
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_lsp_uris.py -q -p no:cacheprovider`. Expected: FAIL at collection, `ModuleNotFoundError: No module named 'ziro.lsp'`.
 - [ ] **Step 3: Implement.**
-  - In `packages/ziro-core/pyproject.toml` add to `dependencies`, after the `psutil` line: `"lsprotocol~=2025.0.0",  # LSP types for the plugin LSP client (ziro.lsp, spec D57)`. Run `uv lock` then `uv sync --all-packages`.
+  - In `packages/ziro-core/pyproject.toml` add to `dependencies`, after the `psutil` line: `"lsprotocol~=2025.0.0",  # LSP types for the plugin LSP client (ziro.lsp, spec D57)`. Run `uv lock` then `uv sync --all-packages --group evals`.
   - `ziro/lsp/__init__.py`: module docstring `"""Plugin LSP client (spec 8b, D57): servers declared by trusted, active plugins."""` and nothing else yet.
   - `ziro/lsp/uris.py`:
 

@@ -124,7 +124,7 @@ def test_memory_keyring_is_active(memory_keyring):
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_pr4_contract.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'keyring'` (and `fixture 'memory_keyring' not found`). The other three tests pass already (they pin PR 1).
 - [ ] **Step 3: Implement.**
-  - `uv add --package ziro-core "keyring>=25.6,<27"` (edits `packages/ziro-core/pyproject.toml` and `uv.lock`). Add the comment `# OS credential store for sensitive plugin userConfig values (spec D12)` after the entry. Then `uv sync --all-packages`.
+  - `uv add --package ziro-core "keyring>=25.6,<27"` (edits `packages/ziro-core/pyproject.toml` and `uv.lock`). Add the comment `# OS credential store for sensitive plugin userConfig values (spec D12)` after the entry. Then `uv sync --all-packages --group evals`.
   - Root `pyproject.toml`: add after the onnxruntime override:
     ```toml
     [[tool.mypy.overrides]]

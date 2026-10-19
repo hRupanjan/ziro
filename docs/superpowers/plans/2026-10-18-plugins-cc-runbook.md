@@ -56,7 +56,7 @@ commit in the log.
 
 ```bash
 uv python install 3.12
-uv sync --all-packages
+uv sync --all-packages --group evals   # evals group keeps mypy green on tests/evals
 mkdir -p .nightly && echo ".nightly/" >> .git/info/exclude
 uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/baseline.log
 grep -E "^(FAILED|ERROR) " .nightly/baseline.log | sed 's/ - .*//' | sort > .nightly/baseline-failures.txt
