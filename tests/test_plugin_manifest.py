@@ -133,3 +133,64 @@ def test_duplicate_skill_id_first_wins(tmp_path):
     got, errs = _skills_of(tmp_path, {"name": "demo", "skills": "./more"})
     assert got["a"].path == "skills/a/SKILL.md"
     assert errs == ['skill "a" is declared more than once; the first is used']
+
+
+def _comps(root, manifest=None, name="demo", kind=None):
+    from ziro.plugins.manifest import resolve_components
+    if manifest is not None:
+        _w(root, {".claude-plugin/plugin.json": manifest})
+    comps, errs = resolve_components(root, load_manifest(root)[0], plugin_name=name)
+    return [c for c in comps if kind is None or c.kind == kind], errs
+
+
+def test_nested_agents_and_commands_naming(tmp_path):
+    _w(tmp_path, {"agents/review/security.md": "---\nname: sec\n---\nS", "agents/plain.md": "P",
+                  "agents/.drafts/x.md": "hidden", "commands/db/migrate.md": "M", "commands/top.md": "T"})
+    agents, _ = _comps(tmp_path, kind="agent")
+    cmds, _ = _comps(tmp_path, kind="command")
+    assert sorted(a.name for a in agents) == ["plain", "review:sec"]
+    assert sorted(c.name for c in cmds) == ["db:migrate", "top"]
+    assert {a.payload["origin"] for a in agents} == {"default"}
+
+
+def test_manifest_agents_replace_default_with_note(tmp_path):
+    _w(tmp_path, {"agents/old.md": "O", "extra/review/new.md": "---\nname: n\n---\nN"})
+    agents, errs = _comps(tmp_path, {"name": "demo", "agents": ["./extra/review/new.md", "./extra"]}, kind="agent")
+    assert [a.name for a in agents] == ["n"]  # manifest-listed: no subfolder segments
+    assert errs == ["agents path must be a .md file: ./extra",
+                    'Default agents/ folder is ignored because the manifest sets "agents"']
+
+
+def test_manifest_commands_dir_inside_default_has_no_note(tmp_path):
+    _w(tmp_path, {"commands/review.md": "R", "commands/sub/deep.md": "D"})
+    cmds, errs = _comps(tmp_path, {"name": "demo", "commands": "./commands"}, kind="command")
+    assert sorted(c.name for c in cmds) == ["review", "sub:deep"] and errs == []
+    assert {c.payload["origin"] for c in cmds} == {"manifest-path"}
+
+
+def test_commands_object_map(tmp_path):
+    _w(tmp_path, {"src/a.md": "---\ndescription: from file\nallowed-tools: Read, Grep\n---\nbody A"})
+    m = {"name": "demo", "commands": {"alpha": {"source": "./src/a.md", "argumentHint": "<x>"},
+                                      "beta": {"content": "inline !`ls`", "description": "B", "model": "haiku",
+                                               "allowedTools": ["Bash"]},
+                                      "bad": {"source": "./src/a.md", "content": "both"}}}
+    cmds, errs = _comps(tmp_path, m, kind="command")
+    by = {c.name: c for c in cmds}
+    assert by["alpha"].payload["template"] == "body A" and by["alpha"].payload["description"] == "from file"
+    assert by["alpha"].payload["argument_hint"] == "<x>" and by["alpha"].payload["allowed_tools"] == ["Read", "Grep"]
+    assert by["alpha"].payload["origin"] == "manifest-map" and by["beta"].path == "plugin.json"
+    assert (by["beta"].payload["model"], by["beta"].payload["allowed_tools"]) == ("haiku", ["Bash"])
+    assert [g.kind for g in by["beta"].grants] == ["shell_exec"]
+    assert errs == ['commands.bad: set exactly one of "source" or "content"']
+
+
+def test_command_frontmatter_payload_keys(tmp_path):
+    _w(tmp_path, {"commands/c.md": "---\nargument-hint: <file>\ndisable-model-invocation: true\nmodel: sonnet\n---\nX"})
+    (c,), _ = _comps(tmp_path, kind="command")
+    assert (c.payload["argument_hint"], c.payload["disable_model_invocation"], c.payload["model"]) == ("<file>", True, "sonnet")
+
+
+def test_command_allowed_tools_space_separated_d86(tmp_path):
+    _w(tmp_path, {"commands/s.md": "---\nallowed-tools: Read Write Bash(git add:*)\n---\nS"})
+    (c,), _ = _comps(tmp_path, kind="command")
+    assert c.payload["allowed_tools"] == ["Read", "Write", "Bash(git add:*)"]

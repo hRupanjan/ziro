@@ -12,8 +12,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
 
-from ziro.plugins.models import PluginComponent
-from ziro.skills.frontmatter import read_frontmatter
+from ziro.plugins.models import Grant, PluginComponent
+from ziro.skills.frontmatter import read_frontmatter, tool_list
 
 COMPONENT_KEYS: tuple[str, ...] = (
     "skills", "commands", "agents", "hooks", "mcpServers", "lspServers", "outputStyles", "workflows", "experimental",
@@ -216,11 +216,118 @@ def _skills(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str,
     return out
 
 
+def _default_ignored(plugin_dir: Path, folder: str, key: str, declared: list[Path], errors: list[str]) -> None:
+    """Note a default folder that exists while the manifest sets ``key`` and points nowhere into it."""
+    root = plugin_dir / folder
+    if root.exists() and not any(p == root or p.is_relative_to(root) for p in declared):
+        errors.append(f'Default {folder}/ folder is ignored because the manifest sets "{key}"')
+
+
+def _allowed_tools(value: object) -> list[str]:
+    return list(tool_list(value) or ())
+
+
+def _agent(plugin_dir: Path, md: Path, name: str, origin: str) -> PluginComponent:
+    fm, body = _read_frontmatter(md)
+    return PluginComponent(kind="agent", name=name, path=_rel(plugin_dir, md),
+                           payload={"frontmatter": fm, "system_prompt": body, "origin": origin})
+
+
+def _agents(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str, JsonValue],
+            errors: list[str]) -> list[PluginComponent]:
+    """Agents from the default ``agents/`` tree (nested names ``a:b``) or from manifest/entry ``agents`` paths."""
+    out: list[PluginComponent] = []
+    if "agents" not in view and "agents" not in extra:
+        root = plugin_dir / "agents"
+        for md in _walk_md(root, ".md") if root.is_dir() else []:
+            fm, _ = _read_frontmatter(md)
+            name = ":".join([*md.relative_to(root).parent.parts, str(fm.get("name") or md.stem)])
+            out.append(_agent(plugin_dir, md, name, "default"))
+        return out
+    declared: list[Path] = []
+    for raw in _as_list(view.get("agents")) + _as_list(extra.get("agents")):
+        p = resolve_path(plugin_dir, raw, key="agents", errors=errors)  # type: ignore[arg-type]
+        if p is None:
+            continue
+        declared.append(p)
+        if not p.is_file() or p.suffix != ".md":
+            errors.append(f"agents path must be a .md file: {raw}")
+            continue
+        fm, _ = _read_frontmatter(p)
+        out.append(_agent(plugin_dir, p, str(fm.get("name") or p.stem), "manifest-path"))
+    _default_ignored(plugin_dir, "agents", "agents", declared, errors)
+    return out
+
+
+def _command(plugin_dir: Path, name: str, spec: Mapping[str, JsonValue], fm: dict[str, object], body: str,
+             path: str, origin: str) -> PluginComponent:
+    # Templates run shell during expansion via inline !`cmd` or a fenced ```! block: a shell_exec grant,
+    # so the prompt-macro surface filters such a command (ziro never executes the block).
+    runs_shell = "!`" in body or "```!" in body
+    return PluginComponent(
+        kind="command", name=name, path=path,
+        payload={"description": str(spec.get("description") or fm.get("description") or ""), "template": body,
+                 "argument_hint": str(spec.get("argumentHint") or fm.get("argument-hint") or ""),
+                 "model": str(spec.get("model") or fm.get("model") or ""),
+                 "allowed_tools": _allowed_tools(spec.get("allowedTools") or fm.get("allowed-tools")),
+                 "disable_model_invocation": fm.get("disable-model-invocation") is True, "origin": origin},
+        grants=[Grant(kind="shell_exec", detail="command uses !bash")] if runs_shell else [])
+
+
+def _commands(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str, JsonValue],
+              errors: list[str]) -> list[PluginComponent]:
+    """Commands from the default ``commands/`` tree, or manifest/entry ``commands`` files, dirs and object maps."""
+    out: list[PluginComponent] = []
+
+    def scan(root: Path, origin: str) -> None:
+        for md in _walk_md(root, ".md"):
+            fm, body = _read_frontmatter(md)
+            name = ":".join([*md.relative_to(root).parent.parts, md.stem])
+            out.append(_command(plugin_dir, name, {}, fm, body, _rel(plugin_dir, md), origin))
+
+    if "commands" not in view and "commands" not in extra:
+        if (plugin_dir / "commands").is_dir():
+            scan(plugin_dir / "commands", "default")
+        return out
+    declared: list[Path] = []
+    for item in _as_list(view.get("commands")) + _as_list(extra.get("commands")):
+        if isinstance(item, str):
+            p = resolve_path(plugin_dir, item, key="commands", errors=errors)
+            if p is None:
+                continue
+            declared.append(p)
+            if p.is_dir():
+                scan(p, "manifest-path")
+            else:
+                fm, body = _read_frontmatter(p)
+                out.append(_command(plugin_dir, p.stem, {}, fm, body, _rel(plugin_dir, p), "manifest-path"))
+        elif isinstance(item, dict):
+            for name, spec in item.items():
+                if not isinstance(spec, dict) or ("source" in spec) == ("content" in spec):
+                    errors.append(f'commands.{name}: set exactly one of "source" or "content"')
+                    continue
+                if "content" in spec:
+                    out.append(_command(plugin_dir, name, spec, {}, str(spec["content"]), "plugin.json", "manifest-map"))
+                    continue
+                p = resolve_path(plugin_dir, spec["source"], key="commands", errors=errors)  # type: ignore[arg-type]
+                if p is None:
+                    continue
+                declared.append(p)
+                fm, body = _read_frontmatter(p)
+                out.append(_command(plugin_dir, name, spec, fm, body, _rel(plugin_dir, p), "manifest-map"))
+        else:
+            errors.append("commands entries must be paths or an object map")
+    _default_ignored(plugin_dir, "commands", "commands", declared, errors)
+    return out
+
+
 def resolve_components(plugin_dir: Path, manifest: RawManifest | None, *, plugin_name: str,
                        entry: dict | None = None) -> tuple[list[PluginComponent], list[str]]:
-    """Every component of the plugin plus the notes for rejected pieces (skills so far)."""
+    """Every component of the plugin plus the notes for rejected pieces."""
     errors: list[str] = []
     view = component_view(manifest)
     extra: dict[str, JsonValue] = {}  # Task 9 fills both from ``entry``
     comps = _skills(plugin_dir, view, extra, plugin_name, errors)
+    comps += _agents(plugin_dir, view, extra, errors)
+    comps += _commands(plugin_dir, view, extra, errors)
     return comps, errors

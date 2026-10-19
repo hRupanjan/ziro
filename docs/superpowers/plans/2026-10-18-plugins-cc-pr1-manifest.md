@@ -609,7 +609,7 @@ def test_duplicate_skill_id_first_wins(tmp_path):
   - `_commands(plugin_dir, view, extra, errors)`: value list `_as_list(view.get("commands")) + _as_list(extra.get("commands"))`, where a `dict` value is an object map. When the key is set anywhere: strings go through `resolve_path(key="commands")`; a file -> one command named `p.stem`; a dir -> `_walk_md(p, ".md")` named `":".join([*rel.parent.parts, md.stem])` relative to `p`; an object map -> per `name, spec`: `spec` must be a dict with exactly one of `source` / `content` (else `commands.<name>: set exactly one of "source" or "content"`); `source` -> `resolve_path(key="commands")` + `_read_frontmatter`; `content` -> `fm = {}`, `body = str(content)`; any other list item type -> `commands entries must be paths or an object map`. Then `_default_ignored(plugin_dir, "commands", "commands", declared_paths, errors)`. Else default: `_walk_md(plugin_dir / "commands", ".md")` with subfolder names. Every command payload: `{"description": str(spec.get("description") or fm.get("description") or ""), "template": body, "argument_hint": str(spec.get("argumentHint") or fm.get("argument-hint") or ""), "model": str(spec.get("model") or fm.get("model") or ""), "allowed_tools": _allowed_tools(spec.get("allowedTools") or fm.get("allowed-tools")), "disable_model_invocation": fm.get("disable-model-invocation") is True, "origin": ...}` (`spec = {}` for file commands); `path` = the file's plugin-relative posix path, or `"plugin.json"` for a `content` command. Grants: `Grant(kind="shell_exec", detail="command uses !bash")` when `"!`" in body or "```!" in body` (today's rule, moved).
   - `_allowed_tools(value: object) -> list[str]`: `list(tool_list(value) or ())` (Task 3b, D86: space-separated, comma-separated and YAML list forms).
 
-- [ ] **Step 1: Write the failing tests** (append)
+- [x] **Step 1: Write the failing tests** (append)
 
 ```python
 def _comps(root, manifest=None, name="demo", kind=None):
@@ -673,10 +673,10 @@ def test_command_allowed_tools_space_separated_d86(tmp_path):
     assert c.payload["allowed_tools"] == ["Read", "Write", "Bash(git add:*)"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL, the new tests find no `agent`/`command` components (`ValueError: not enough values to unpack` and assertion errors).
-- [ ] **Step 3: Implement** `_agents`, `_commands`, `_default_ignored`, `_allowed_tools`; append both to `resolve_components`.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): manifest agents and commands, nested naming, object-map commands` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL, the new tests find no `agent`/`command` components (`ValueError: not enough values to unpack` and assertion errors).
+- [x] **Step 3: Implement** `_agents`, `_commands`, `_default_ignored`, `_allowed_tools`; append both to `resolve_components`.
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): manifest agents and commands, nested naming, object-map commands` (trailer).
 
 ### Task 7: Hooks and MCP servers (M1, M3, D22 refusal, `headersHelper` parse, bundles)
 
