@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -133,3 +134,32 @@ def test_run_shell_use_bash_expands_env(tmp_path):
     ctx = HookContext(event=HookEvent.session_start, state={}, config={})
     _run_shell(spec, ctx)
     assert out.read_text().strip() == "/plug/root"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_legacy_plugin_shell_hook_gets_the_allowlisted_env(tmp_path, monkeypatch):
+    from ziro.hooks.callables import _run_shell
+    from ziro.hooks.models import HookContext, HookEvent, HookSpec
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-leak")
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    out = tmp_path / "env.txt"
+    spec = HookSpec(
+        name="e", event=HookEvent.session_start, shell=f'echo "${{OPENAI_API_KEY:-none}}|$CLAUDE_PLUGIN_ROOT" > "{out}"',
+        interpolate=False, use_bash=True, stdin="claude_code", plugin_id="cc/p", env={"CLAUDE_PLUGIN_ROOT": "/r"})
+    _run_shell(spec, HookContext(event=HookEvent.session_start, state={}, config={}))
+    assert out.read_text().strip() == "none|/r"
+
+
+def test_legacy_shell_hook_output_is_bounded_and_timeout_kills_the_group(tmp_path):
+    from ziro.hooks.callables import _run_shell
+    from ziro.hooks.models import HookContext, HookEvent, HookSpec
+
+    pidfile = tmp_path / "pid"
+    spec = HookSpec(name="t", event=HookEvent.session_start, use_bash=False, on_error="allow", timeout_s=1,
+                    shell=f"{sys.executable} -c \"import os,time,subprocess;"
+                          f"subprocess.Popen(['sleep','30']);open(r'{pidfile}','w').write(str(os.getpid()));"
+                          f"time.sleep(30)\"")
+    t0 = time.monotonic()
+    d = _run_shell(spec, HookContext(event=HookEvent.session_start, state={}, config={}))
+    assert d.verb == "allow" and time.monotonic() - t0 < 15

@@ -11,10 +11,9 @@ import importlib
 import json
 import os
 import shlex
-import subprocess
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
-from ziro.hooks.cc import CcHookResult, cc_decision, cc_stdin, run_cc_hook
+from ziro.hooks.cc import CcHookResult, bash_prefix, cc_decision, cc_stdin, hook_env, run_bounded, run_cc_hook
 from ziro.hooks.models import HookContext, HookDecision, HookSpec
 
 
@@ -64,14 +63,21 @@ def _coerce(ret: Any, spec: HookSpec) -> HookDecision:
 
 
 def _shell_argv(spec: HookSpec, cmd: str) -> list[str]:
-    """The argv that runs ``cmd``. ``use_bash`` runs it through ``bash -lc`` (one argv
-    element → bash tokenizes; cross-OS ``${VAR}``/pipes); else host ``shlex.split``."""
+    """The argv that runs ``cmd``. ``use_bash`` runs it through bash (one argv element → bash
+    tokenizes; cross-OS ``${VAR}``/pipes), ``-c`` for a plugin hook and ``-lc`` otherwise; else host
+    ``shlex.split``."""
     if spec.use_bash:
         from ziro.tools.shell import _resolve_bash
         from ziro.tools.shell_models import ShellConfig
 
-        return [*_resolve_bash(ShellConfig()), cmd]
+        return [*bash_prefix(), cmd] if spec.plugin_id else [*_resolve_bash(ShellConfig()), cmd]
     return shlex.split(cmd)
+
+
+class _Done(NamedTuple):
+    returncode: int
+    stdout: str
+    stderr: str
 
 
 def _run_shell(spec: HookSpec, ctx: HookContext) -> HookDecision:
@@ -84,19 +90,16 @@ def _run_shell(spec: HookSpec, ctx: HookContext) -> HookDecision:
             event=ctx.event.value,
         )
     stdin = json.dumps(cc_stdin(ctx.event, ctx), default=str) if spec.stdin == "claude_code" else ctx.model_dump_json()
-    env = {**os.environ, **spec.env} if spec.env else None
+    # a plugin's hook gets the allowlisted env (no provider keys); a user's own shell hook keeps the full one
+    env = hook_env(spec, ctx) if spec.plugin_id else {**os.environ, **spec.env} if spec.env else None
     try:
-        proc = subprocess.run(
-            _shell_argv(spec, cmd),
-            input=stdin,
-            capture_output=True,
-            text=True,
-            timeout=spec.timeout_s,
-            env=env,
-            cwd=spec.cwd,
-        )
+        code, raw_out, raw_err, timed_out = run_bounded(
+            _shell_argv(spec, cmd), stdin.encode("utf-8"), env=env, cwd=spec.cwd, timeout=spec.timeout_s)
     except Exception:
         return HookDecision(verb=spec.on_error, reason="hook shell error")
+    if timed_out or code is None:
+        return HookDecision(verb=spec.on_error, reason="hook shell error")
+    proc = _Done(code, raw_out.decode("utf-8", "replace"), raw_err.decode("utf-8", "replace"))
     if spec.stdin == "claude_code":
         return cc_decision(ctx.event, CcHookResult(proc.returncode, proc.stdout, proc.stderr, hook_name=spec.name))
     # Convention: exit 0 → allow; exit 2 → deny (stderr is the reason);
