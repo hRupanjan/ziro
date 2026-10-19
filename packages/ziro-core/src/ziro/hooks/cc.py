@@ -7,20 +7,25 @@ plugin-controlled input; a bad pattern or rule never matches and surfaces as an 
 from __future__ import annotations
 
 import fnmatch
+import json
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
-from ziro.hooks.models import CcHandler, HookContext, HookEvent, HookSpec
+from loguru import logger
+
+from ziro.hooks.models import HONORED_VERBS, CcHandler, HookContext, HookDecision, HookEvent, HookSpec
 
 if TYPE_CHECKING:
     from ziro.plugins.models import Grant
 
 __all__ = [
-    "CC_EVENT_MAP", "CC_HANDLER_TYPES", "CcHandler", "cc_event_name", "cc_handler", "cc_hook_grants",
-    "cc_hook_import_notes", "cc_hook_matches", "cc_matcher_note", "cc_tool_name", "effective_timeout",
-    "if_rule_matches", "is_tool_failure", "match_cc_matcher", "parse_if_rule", "primary_argument",
+    "CC_EVENT_MAP", "CC_HANDLER_TYPES", "CcHandler", "CcHookResult", "cap_hook_text", "cc_decision",
+    "cc_event_name", "cc_handler", "cc_hook_grants", "cc_hook_import_notes", "cc_hook_matches",
+    "cc_matcher_note", "cc_tool_name", "effective_timeout", "if_rule_matches", "is_tool_failure",
+    "match_cc_matcher", "parse_if_rule", "primary_argument",
 ]
 
 _E = HookEvent
@@ -344,3 +349,185 @@ def cc_hook_matches(spec: HookSpec, ctx: HookContext) -> bool:
     tool_input = cc_tool_input(qualified or "", ctx.tool_args or {}) if ctx.tool_source != "mcp" \
         else dict(ctx.tool_args or {})
     return if_rule_matches(handler.if_rule, name, tool_input)
+
+
+@dataclass(frozen=True)
+class CcHookResult:
+    """What one handler run produced; every field is untrusted plugin output."""
+
+    exit_code: int | None
+    stdout: str = ""
+    stderr: str = ""
+    error: str = ""
+    hook_name: str = ""
+    cc_tool_name: str | None = None
+    on_failure: Literal["continue", "block"] = "continue"
+
+
+_ = HookEvent
+# D44/D45/D78: which events read which part of a handler's output. Anything else is ignored.
+_IGNORES_OUTPUT = frozenset({_.setup, _.stop_failure, _.instructions_loaded})
+_EXIT2_DENY = frozenset({_.pre_tool, _.pre_turn, _.pre_compact, _.post_turn, _.subagent_stop, _.prompt_expansion,
+                         _.post_tool_batch, _.task_created, _.task_completed, _.pre_model_switch})
+_EXIT2_NOTICE = frozenset({_.session_start, _.subagent_start, _.session_end, _.post_compact})
+_BLOCK_DENY = _EXIT2_DENY  # `decision: "block"` denies on the same events exit 2 does
+_PLAIN_CONTEXT = frozenset({_.session_start, _.pre_turn, _.post_model_switch})
+_CONTEXT_KEY = frozenset({_.session_start, _.subagent_start, _.post_turn, _.subagent_stop, _.pre_turn, _.pre_tool,
+                          _.post_tool, _.prompt_expansion, _.post_tool_batch, _.post_model_switch})
+_CONTINUE_FALSE = frozenset({_.session_start, _.pre_turn, _.post_turn, _.pre_tool, _.post_tool,
+                             _.permission_request, _.pre_compact, _.post_compact, _.subagent_start,
+                             _.subagent_stop, _.notification, _.pre_model, _.post_model, _.session_end,
+                             _.post_tool_batch})
+_FAIL_BLOCKS = frozenset({_.pre_tool, _.pre_turn, _.pre_compact})
+_RANK = {"deny": 3, "interrupt": 2, "modify": 1, "allow": 0}
+del _
+
+
+def _text(value: object) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _parse_object(stdout: str) -> dict[str, object] | None:
+    text = stdout.strip()
+    if not text.startswith("{"):
+        return None
+    try:
+        parsed = json.loads(text)
+    except (ValueError, RecursionError):  # malformed, or nested deeper than the parser allows
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _join(*parts: str) -> str:
+    return "\n\n".join(p for p in parts if p)
+
+
+def _tool_args(cc_name: str | None, tool_input: Mapping[str, object]) -> dict[str, object]:
+    if not cc_name:
+        return dict(tool_input)
+    from ziro.plugins.tool_map import ziro_tool_args
+
+    return ziro_tool_args(cc_name, tool_input)
+
+
+def _translate(event: HookEvent, r: CcHookResult) -> HookDecision:
+    name = r.hook_name or "hook"
+    if event in _IGNORES_OUTPUT:
+        return HookDecision.allow()
+    if r.exit_code not in (0, 2):
+        if r.on_failure == "block" and event in _FAIL_BLOCKS:
+            return HookDecision(verb="deny", reason=r.stderr.strip() or r.error.strip() or f"{name} hook error")
+        return HookDecision(verb="allow", failed=True, notices=[f"{name} hook error"])
+    stderr = r.stderr.strip()
+    if r.exit_code == 2:
+        if event in _EXIT2_DENY:
+            return HookDecision(verb="deny", reason=stderr or "blocked by hook")
+        if event is HookEvent.post_tool:
+            return HookDecision(context=stderr)
+        return HookDecision(notices=[stderr] if stderr and event in _EXIT2_NOTICE else [])
+    j = _parse_object(r.stdout)
+    if j is None:
+        return HookDecision(context=r.stdout.strip() if event in _PLAIN_CONTEXT else "")
+    hso = j.get("hookSpecificOutput")
+    spec: Mapping[str, object] = hso if isinstance(hso, dict) else {}
+    notices = [m for m in (_text(j.get("systemMessage")),) if m]
+    context = _text(spec.get("additionalContext")) if event in _CONTEXT_KEY else ""
+    # (verb, reason, payload) candidates; the highest rank wins, the first of equal rank.
+    found: list[tuple[str, str, dict[str, object] | None]] = []
+    reason = _text(j.get("reason"))
+    if j.get("continue") is False and event in _CONTINUE_FALSE:
+        stop = _text(j.get("stopReason"))
+        notices += [stop] if stop else []
+        found.append(("interrupt", stop, None))
+    if j.get("decision") == "block":
+        if event in _BLOCK_DENY:
+            found.append(("deny", reason or "blocked by hook", None))
+        elif event is HookEvent.post_tool:
+            context = _join(context, reason)
+    perm = spec.get("permissionDecision")
+    why = _text(spec.get("permissionDecisionReason"))
+    if event in (HookEvent.pre_tool, HookEvent.pre_model_switch):
+        if perm == "deny":
+            found.append(("deny", why or "blocked by hook", None))
+        elif perm == "ask":
+            found.append(("interrupt", why, {"hitl": True}))
+    updated = spec.get("updatedInput")
+    if event is HookEvent.pre_tool and isinstance(updated, dict):
+        found.append(("modify", "", {"tool_args": _tool_args(r.cc_tool_name, updated)}))
+    if event is HookEvent.post_tool and (out := spec.get("updatedToolOutput")) is not None:
+        found.append(("modify", "", {"tool_result": out if isinstance(out, str) else json.dumps(out)}))
+    if event is HookEvent.permission_request and isinstance(decision := spec.get("decision"), dict):
+        allowed = decision.get("behavior") == "allow"
+        if decision.get("behavior") == "deny":
+            found.append(("deny", _text(decision.get("message")) or "denied by hook", None))
+        patch: dict[str, object] = {"behavior": "allow"} if allowed else {}
+        if isinstance(inner := decision.get("updatedInput"), dict):
+            found.append(("modify", "", {"tool_args": _tool_args(r.cc_tool_name, inner), **patch}))
+        elif allowed:
+            found.append(("allow", "", patch))
+    if event is HookEvent.permission_denied and spec.get("retry") is True:
+        found.append(("modify", "", {"retry": True}))
+    if event is HookEvent.message_display and isinstance(shown := spec.get("displayContent"), str):
+        found.append(("modify", "", {"display_content": shown}))
+    verb, why_, payload = max(found, key=lambda f: _RANK[f[0]], default=("allow", "", None))
+    return HookDecision(verb=verb, reason=why_, payload=payload, context=context,  # type: ignore[arg-type]
+                        notices=notices)
+
+
+def cc_decision(event: HookEvent, result: CcHookResult) -> HookDecision:
+    """Translate one handler's exit code and output (D44, D45, D78) into a decision.
+
+    Never raises; only verbs ``HONORED_VERBS`` lists for ``event`` come out, context is dropped where
+    the event has no ``context`` verb, and notices are made printable.
+    """
+    try:
+        d = _translate(event, result)
+    except Exception as exc:  # noqa: BLE001 - plugin output must never take a turn down
+        logger.debug("cc_decision failed for {}: {}", event.value, type(exc).__name__)
+        return HookDecision(verb="allow", failed=True, notices=[f"{result.hook_name or 'hook'} hook error"])
+    honored = HONORED_VERBS[event]
+    if d.verb not in honored:
+        d = d.model_copy(update={"verb": "allow", "reason": "", "payload": None})
+    if "context" not in honored and d.context:
+        d = d.model_copy(update={"context": ""})
+    if d.notices:
+        from ziro.plugins.text import printable_ascii
+
+        d = d.model_copy(update={"notices": [t for n in d.notices if (t := printable_ascii(n))]})
+    return d
+
+
+_HEAD_CHARS = 2000
+
+
+def _segment(s: str) -> str:
+    """One safe path segment, never empty, ``.`` or ``..``."""
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", s).lstrip(".")[:100] or "_"
+
+
+def cap_hook_text(text: str, *, hook_name: str, thread_id: str | None, limit: int) -> str:
+    """D46: text over ``limit`` goes whole to a file under the session dir; the model sees a head and the path."""
+    if len(text) <= limit:
+        return text
+    head = text[:_HEAD_CHARS]
+    from ziro.core.paths import resolve_user_root
+
+    hook = _segment(hook_name)
+    try:
+        folder = resolve_user_root() / "sessions" / _segment(thread_id or "") / "hook-output"
+        folder.mkdir(parents=True, exist_ok=True)
+        first = 1 + sum(1 for _ in folder.glob(f"{hook}-*.txt"))
+        for n in range(first, first + 5):  # "x" mode: a concurrent hook never overwrites ours
+            path = folder / f"{hook}-{n}.txt"
+            try:
+                with open(path, "x", encoding="utf-8") as f:
+                    f.write(text)
+            except FileExistsError:
+                continue
+            except (OSError, ValueError):
+                path.unlink(missing_ok=True)  # no half-written file for the next count
+                raise
+            return f"[hook output truncated; full text: {path.as_posix()}]\n{head}"
+    except (OSError, ValueError, RuntimeError) as exc:  # ValueError: unencodable text; RuntimeError: symlink loop
+        logger.debug("hook output overflow write failed: {}", type(exc).__name__)
+    return f"{head}\n[hook output truncated]"

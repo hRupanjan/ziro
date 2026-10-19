@@ -369,7 +369,7 @@ def test_session_start_source_matcher():
     - D78 rows (exit 2 and the JSON keys; anything not listed here is ignored for that event): `prompt_expansion`: exit 2 or `decision: "block"` gives `deny` (`reason` or stderr), `hookSpecificOutput.additionalContext` to context. `permission_denied`: `hookSpecificOutput.retry: true` gives `modify` with `payload={"retry": True}`; exit 2 ignored. `post_tool_batch`: exit 2 or `decision: "block"` gives `deny` (`reason` or stderr), `continue: false` gives `interrupt` (`stopReason`), `hookSpecificOutput.additionalContext` to context. `message_display`: `hookSpecificOutput.displayContent` (a string) gives `modify` with `payload={"display_content": <text>}`; exit 2 ignored. `task_created`, `task_completed`: exit 2 or `decision: "block"` gives `deny` (`reason` or stderr); `continue: false` ignored. `pre_model_switch`: exit 2, `decision: "block"` or `hookSpecificOutput.permissionDecision: "deny"` gives `deny` (reason from `reason`, `permissionDecisionReason` or stderr); `permissionDecision: "ask"` gives `interrupt` with `payload={"hitl": True}`; `"allow"` no verdict. `post_model_switch`: plain stdout (D45 extended by D78) and `hookSpecificOutput.additionalContext` to context; exit 2 ignored. `setup`, `stop_failure`, `instructions_loaded`: output and exit code ignored (always plain `allow`, a non-zero exit is not even a notice).
   - `cap_hook_text(text: str, *, hook_name: str, thread_id: str | None, limit: int) -> str` (Decision 16).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_cc_decision.py
@@ -458,10 +458,10 @@ def test_cap_writes_overflow_file(tmp_path, monkeypatch):
     assert cap_hook_text("short", hook_name="h", thread_id="t", limit=10000) == "short"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_cc_decision.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'CcHookResult'`.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): Claude Code output translator and per-hook context cap` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_cc_decision.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'CcHookResult'`.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): Claude Code output translator and per-hook context cap` (trailer).
 
 ### Task 4: Stdin, env and the `command` handler
 
