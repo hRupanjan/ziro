@@ -815,7 +815,7 @@ async def test_arun_fast_path_and_hop():
   - Rules: `decide=True` requires explicit `events` (`ValueError("decide=True needs explicit events")`) and none in `NOTIFY_ONLY` (`ValueError("cannot decide on notify-only events: <names>")`); the loop rule of Decision 24 (`RuntimeError("a deciding async subscriber cannot run on the loop that drives the agent's turns; subscribe a sync function or subscribe from another loop")`). Observers and streams are delivered by one lazily started daemon dispatcher thread (`ziro-events`) in publish order; a stream's queue is fed with `loop.call_soon_threadsafe`, and a full stream queue counts as a drop. Sync deciding subscribers run inline; async ones as in Decision 24; timeout or exception gives `HookDecision(verb=on_error, reason=f"subscriber error: {exc}")`; a return of `None`, `HookDecision` or a dict is coerced like a python hook. Exceptions in observers are logged with `logger.warning`.
   - Runner: deciders run after code hooks and before native hooks, each with `lifecycle_event(event, ctx, None)`; after the final outcome, `channel.publish(lifecycle_event(event, ctx, outcome))` whenever the channel wants the event, including when no hook ran.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_events.py
@@ -924,10 +924,10 @@ def test_args_redacted_in_event():
     assert _wait(lambda: got) and got[0].tool_args == {"api_key": "***", "q": "ok"}
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_events.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.hooks.events'`.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_events.py tests/test_hooks_runner_pr3.py tests/test_hooks.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): lifecycle events channel with observing and deciding subscribers` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_events.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.hooks.events'`.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_events.py tests/test_hooks_runner_pr3.py tests/test_hooks.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): lifecycle events channel with observing and deciding subscribers` (trailer).
 
 ### Task 8: Code hooks, `Agent.events`, one runner per session
 

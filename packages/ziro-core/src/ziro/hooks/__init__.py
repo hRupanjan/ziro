@@ -7,6 +7,7 @@ registered hooks for an event in order and short-circuits on ``deny``/
 on the hot path.
 """
 
+from ziro.hooks.events import EventChannel, LifecycleEvent
 from ziro.hooks.models import (
     HookContext,
     HookDecision,
@@ -19,6 +20,7 @@ from ziro.hooks.registry import BuiltHook, HookRegistry
 from ziro.hooks.runner import HookRunner
 
 __all__ = [
+    "EventChannel",
     "HookContext",
     "HookDecision",
     "HookEvent",
@@ -28,4 +30,5 @@ __all__ = [
     "BuiltHook",
     "HookRegistry",
     "HookRunner",
+    "LifecycleEvent",
 ]

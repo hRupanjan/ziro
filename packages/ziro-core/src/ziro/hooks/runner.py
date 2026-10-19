@@ -17,11 +17,13 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from loguru import logger
 
 from ziro.hooks.cc import MAX_REASON, CcHookResult, cap_hook_text, cc_decision, effective_timeout
+from ziro.hooks.events import EventChannel, _Sub, lifecycle_event
 from ziro.hooks.models import HONORED_VERBS, CcHandler, HookContext, HookDecision, HookEvent, HookOutcome
 from ziro.hooks.registry import BuiltHook, HookRegistry, drop_thread_hook, thread_hooks
 
@@ -35,6 +37,27 @@ _warned: set[tuple[str, str, str]] = set()
 # comes from an interrupt payload, and `tool_args`/`tool_result` travel in the folded context.
 _PAYLOAD_KEY = {HookEvent.permission_request: "behavior", HookEvent.permission_denied: "retry",
                 HookEvent.message_display: "display_content"}
+
+
+@dataclass
+class _Plan:
+    native: list[BuiltHook]
+    cc: list[BuiltHook]
+    deciders: list[_Sub]
+
+    def __bool__(self) -> bool:  # nothing to run: the runner's no-op fast path
+        return bool(self.native or self.cc or self.deciders)
+
+
+def _publish(event: HookEvent, ctx: HookContext, out: HookOutcome) -> HookOutcome:
+    """Hand the finished event to the channel's observers. Never raises, never blocks."""
+    chan = ctx.channel
+    try:
+        if isinstance(chan, EventChannel) and chan.wants(event):
+            chan.publish(lifecycle_event(event, ctx, out))
+    except Exception as exc:  # noqa: BLE001 - observers never take a turn down
+        logger.debug("event publication failed: {}", type(exc).__name__)
+    return out
 
 
 def _honor(event: HookEvent, d: HookDecision, name: str) -> HookDecision:
@@ -128,13 +151,15 @@ class HookRunner:
 
     # --- planning (cheap, safe on the event loop) ---
 
-    def _plan(self, event: HookEvent, ctx: HookContext) -> tuple[list[BuiltHook], list[BuiltHook]] | None:
-        """The native and Claude Code hooks to run, or ``None`` when matching itself failed."""
+    def _plan(self, event: HookEvent, ctx: HookContext) -> _Plan | None:
+        """The hooks and deciding subscribers to run, or ``None`` when matching itself failed."""
         try:
             matched = self._registry.matching(event, ctx)
             tid = ctx.config.get("thread_id")
             thread = [h for h in thread_hooks(tid) if h.spec.enabled and h.spec.event is event
                       and h.matches_ctx(ctx)] if isinstance(tid, str) else []
+            chan = ctx.channel
+            deciders = chan.deciders(event, ctx) if isinstance(chan, EventChannel) else []
         except Exception as exc:  # noqa: BLE001 - matching never takes a turn down
             logger.debug("hook planning failed: {}", type(exc).__name__)
             return None
@@ -146,7 +171,7 @@ class HookRunner:
                 if (key := _handler_key(h)) not in seen:
                     seen.add(key)
                     cc.append(h)
-        return native, cc
+        return _Plan(native, cc, deciders)
 
     # --- entry points ---
 
@@ -154,50 +179,64 @@ class HookRunner:
             recheck: Callable[[HookContext], str | None] | None = None) -> HookOutcome:
         """Run ``event``'s hooks on the calling thread. ``recheck`` re-evaluates permission policy on the
         final (possibly hook-modified) tool args and returns a denial reason, or ``None`` to allow."""
-        plan = self._plan(event, ctx)
-        if plan is None:
-            return _runner_error(event, ctx)
-        native, cc = plan
-        if not native and not cc:  # NO-OP FAST PATH
-            return HookOutcome.allow(ctx)
-        loop = self._last_loop
-        return self._execute(event, ctx, native, cc, None if loop is None or _on(loop) else loop, recheck,
-                             threading.Event())
+        return _publish(event, ctx, self._run(event, ctx, recheck))
 
     async def arun(self, event: HookEvent, ctx: HookContext, *,
                    recheck: Callable[[HookContext], str | None] | None = None) -> HookOutcome:
+        return _publish(event, ctx, await self._arun(event, ctx, recheck))
+
+    def _run(self, event: HookEvent, ctx: HookContext, recheck: Callable[[HookContext], str | None] | None) -> HookOutcome:
         plan = self._plan(event, ctx)
         if plan is None:
             return _runner_error(event, ctx)
-        native, cc = plan
-        if not native and not cc:
+        if not plan:  # NO-OP FAST PATH
+            return HookOutcome.allow(ctx)
+        loop = self._last_loop
+        return self._execute(event, ctx, plan, None if loop is None or _on(loop) else loop, recheck,
+                             threading.Event())
+
+    async def _arun(self, event: HookEvent, ctx: HookContext,
+                    recheck: Callable[[HookContext], str | None] | None) -> HookOutcome:
+        plan = self._plan(event, ctx)
+        if plan is None:
+            return _runner_error(event, ctx)
+        if not plan:
             return HookOutcome.allow(ctx)
         loop = self._last_loop = asyncio.get_running_loop()
         cancel = threading.Event()
         try:
-            return await asyncio.to_thread(self._execute, event, ctx, native, cc, loop, recheck, cancel)
+            return await asyncio.to_thread(self._execute, event, ctx, plan, loop, recheck, cancel)
         except asyncio.CancelledError:  # a user abort: running command hooks are killed, not left to time out
             cancel.set()
             raise
 
     # --- execution (worker thread) ---
 
-    def _execute(self, event: HookEvent, ctx: HookContext, native: list[BuiltHook], cc: list[BuiltHook],
-                 loop: asyncio.AbstractEventLoop | None,
+    def _execute(self, event: HookEvent, ctx: HookContext, plan: _Plan, loop: asyncio.AbstractEventLoop | None,
                  recheck: Callable[[HookContext], str | None] | None, cancel: threading.Event) -> HookOutcome:
         try:
-            return self._chain(event, ctx, native, cc, loop, recheck, cancel)
+            return self._chain(event, ctx, plan, loop, recheck, cancel)
         except Exception as exc:  # noqa: BLE001 - the runner never raises; fail closed where the event can deny
             logger.debug("hook runner failed for {}: {}", event.value, type(exc).__name__)
             return _runner_error(event, ctx)
 
-    def _chain(self, event: HookEvent, ctx: HookContext, native: list[BuiltHook], cc: list[BuiltHook],
-               loop: asyncio.AbstractEventLoop | None,
+    def _chain(self, event: HookEvent, ctx: HookContext, plan: _Plan, loop: asyncio.AbstractEventLoop | None,
                recheck: Callable[[HookContext], str | None] | None, cancel: threading.Event) -> HookOutcome:
         acc = _Acc(event, ctx)
+        native, cc = plan.native, plan.cc
         stop: tuple[HookDecision, str] | None = None
-        for hook in native:
-            d = self._finish(event, hook, hook.invoke(acc.ctx), acc.ctx)
+        chan = ctx.channel
+        if isinstance(chan, EventChannel):
+            for sub in plan.deciders:  # same rules as a hook: honored verbs, capped text, deny/interrupt stop the chain
+                d = self._finish(event, sub.name, chan.decide(sub, lifecycle_event(event, acc.ctx, None)), acc.ctx)
+                acc.add(d)
+                if d.verb in ("deny", "interrupt"):
+                    stop = (d, "subscriber")
+                    break
+                if d.verb == "modify":
+                    acc.ctx = _fold(acc.ctx, d)
+        for hook in native if stop is None else ():
+            d = self._finish(event, hook.spec.name, hook.invoke(acc.ctx), acc.ctx)
             acc.add(d)
             if d.verb in ("deny", "interrupt"):
                 stop = (d, "native")
@@ -219,8 +258,8 @@ class HookRunner:
                 return acc.outcome(HookDecision(verb="deny", reason=reason[:MAX_REASON]), "policy")
         return acc.outcome(*stop) if stop is not None else acc.outcome()
 
-    def _finish(self, event: HookEvent, hook: BuiltHook, d: HookDecision, ctx: HookContext) -> HookDecision:
-        return _cap(_honor(event, d, hook.spec.name), hook.spec.name, ctx, self.max_context_chars)
+    def _finish(self, event: HookEvent, name: str, d: HookDecision, ctx: HookContext) -> HookDecision:
+        return _cap(_honor(event, d, name), name, ctx, self.max_context_chars)
 
     def _cc_group(self, event: HookEvent, acc: _Acc, cc: list[BuiltHook], loop: asyncio.AbstractEventLoop | None,
                   cancel: threading.Event) -> tuple[HookDecision, str] | None:
@@ -249,7 +288,7 @@ class HookRunner:
             except Exception as exc:  # noqa: BLE001 - incl. timeout; a running thread cannot be cancelled
                 mine.set()  # but a command hook's process tree can be killed
                 d = _failure(event, hook, handler, type(exc).__name__)
-            d = self._finish(event, hook, d, acc.ctx)
+            d = self._finish(event, hook.spec.name, d, acc.ctx)
             decisions.append((hook, d))
             if hook.spec.plugin_id and handler.once and not d.failed:
                 tid = acc.ctx.config.get("thread_id")
