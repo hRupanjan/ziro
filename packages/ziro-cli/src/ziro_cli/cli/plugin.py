@@ -1,7 +1,7 @@
 """`ziro plugin …` — the front-door CLI over the F34 installer + F35 marketplace.
 
 Mirrors the in-chat `/plugins` command (F34.3) for a headless / scripting surface:
-``ziro plugin {list | install | remove | enable | disable | update | info |
+``ziro plugin {list | install | remove | enable | disable | update | info | trust | untrust |
 marketplace {add|list|remove|search}}``. Consent is interactive on a TTY, else
 fail-closed (``auto_deny_dangerous``); ``--yes`` trusts, ``--safe`` installs with
 dangerous parts inert.
@@ -141,6 +141,43 @@ def _info(args: argparse.Namespace) -> int:
     m = build_consent_manifest(plugin)
     m = dataclasses.replace(m, notes=[*m.notes, *discovery.plugin_runtime_notes(plugin)])
     print(render_consent_manifest(m))
+    from ziro.plugins.invocables import component_detail_lines
+
+    for line in component_detail_lines(plugin):
+        print(printable_ascii(line))
+    return 0
+
+
+def _trust(args: argparse.Namespace, trust_it: bool) -> int:
+    """Record (after the user sees every grant and agrees) or revoke trust for any discovered plugin."""
+    from ziro.core import trust
+    from ziro.plugins import discovery
+    from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
+
+    plugin = next((p for p in discovery.get_registry().plugins() if p.id == args.id), None)
+    if plugin is None:
+        print(printable_ascii(f"no such plugin: {args.id}"))
+        return 1
+    base = discovery._plugin_dir(plugin)
+    if base is None:
+        print(printable_ascii(f"plugin {plugin.id} has no directory on disk"))
+        return 1
+    if not trust_it:
+        trust.revoke_plugin_trust(plugin.id)
+        print(printable_ascii(f"untrusted {plugin.id}"))
+        return 0
+    print(render_consent_manifest(build_consent_manifest(plugin)))
+    if not getattr(args, "yes", False):
+        if not sys.stdin.isatty():
+            print("(non-interactive: pass --yes to trust)")
+            return 1
+        if input("Trust this plugin? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("not trusted")
+            return 1
+    trust.record_plugin_trust(plugin.id, base)
+    print(printable_ascii(f"trusted {plugin.id}"))
+    if trust._strict_security():
+        print("ZIRO_STRICT_SECURITY is set: dangerous parts stay inert.")
     return 0
 
 
@@ -202,6 +239,12 @@ def build_parser() -> argparse.ArgumentParser:
         sp = sub.add_parser(name)
         sp.add_argument("id")
 
+    tr = sub.add_parser("trust", help="Trust a discovered plugin (shows its grants first).")
+    tr.add_argument("id")
+    tr.add_argument("--yes", action="store_true", help="Trust without prompting.")
+    ut = sub.add_parser("untrust", help="Revoke trust for a plugin.")
+    ut.add_argument("id")
+
     rm = sub.add_parser("remove")
     rm.add_argument("id")
     rm.add_argument("--keep-data", action="store_true", help="Keep the plugin's data dir.")
@@ -242,6 +285,8 @@ def run(argv: list[str]) -> int:
         return _enable(args, False)
     if args.cmd == "info":
         return _info(args)
+    if args.cmd in ("trust", "untrust"):
+        return _trust(args, args.cmd == "trust")
     if args.cmd == "marketplace":
         return _marketplace(args)
     return 0

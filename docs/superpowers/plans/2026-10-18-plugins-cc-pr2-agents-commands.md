@@ -2222,7 +2222,7 @@ In `tests/test_tui.py` add, beside `test_prompt_macro_command_expands_and_runs_t
   - `subagent_badge(color)`: `""` for `None`/unknown, else `f"[{rich}]●[/{rich}] "` with decision 14's Rich names. `_handle_subagent_done` looks the colour up with `getattr(getattr(self.runner.profile, "subagent_library", None), "profile", None)` inside `try/except Exception` and writes `f"[dim]⤷ [/dim]{badge}[dim]{notice}[/dim]"` when a badge exists, else the current line unchanged.
 - Consumes: Task 8 `component_detail_lines`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_info_trust.py
@@ -2315,10 +2315,10 @@ def test_subagent_badge():
     assert subagent_badge("magenta") == "" and subagent_badge(None) == ""
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_info_trust.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError: cannot import name '_plugins_trust'`).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_info_trust.py tests/test_plugin_cli.py tests/test_plugins_command_thread_scope.py tests/test_plugin_panel.py tests/test_tui_background_subagents.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(plugins): /plugins info component details, trust for discovered plugins, agent colour badge` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_info_trust.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError: cannot import name '_plugins_trust'`).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_info_trust.py tests/test_plugin_cli.py tests/test_plugins_command_thread_scope.py tests/test_plugin_panel.py tests/test_tui_background_subagents.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(plugins): /plugins info component details, trust for discovered plugins, agent colour badge` (trailer).
 
 ### Task 14: Gates, AGENTS.md, acceptance against the real install, push, PR
 

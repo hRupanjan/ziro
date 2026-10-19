@@ -1267,6 +1267,10 @@ def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandR
     m = build_consent_manifest(plugin)
     m = dataclasses.replace(m, notes=[*m.notes, *discovery.plugin_runtime_notes(plugin)])
     console.print(escape(render_consent_manifest(m)))
+    from ziro.plugins.invocables import component_detail_lines
+
+    for line in component_detail_lines(plugin):
+        console.print(f"[dim]{_safe(line)}[/dim]")
     base = discovery._plugin_dir(plugin)
     if base is not None and plugin.components:
         trusted = trust.is_plugin_trusted(plugin.id, base)
@@ -1274,6 +1278,50 @@ def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandR
                for c in plugin.components for g in c.grants):
             console.print(
                 f"[dim]trust: {'trusted' if trusted else 'UNTRUSTED (dangerous parts inert)'}[/dim]")
+    return CommandResult()
+
+
+def _plugins_trust(session: ChatSession, rest: str, console: Console, trust_it: bool) -> CommandResult:
+    """/plugins trust|untrust <id>: record or revoke trust for a discovered plugin of any
+    origin. Trust takes two commands: the first shows every grant and records nothing, the
+    repeat (same id, same content) records it. An unattended session never records."""
+    from ziro.core import trust
+    from ziro.plugins import discovery
+    from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
+
+    plugin = next((p for p in discovery.get_registry().plugins() if p.id == rest), None)
+    if plugin is None:
+        console.print(f"[yellow]No such plugin: {_safe(rest)}[/yellow]")
+        return CommandResult()
+    pid = _safe(plugin.id)
+    base = discovery._plugin_dir(plugin)
+    if base is None:
+        console.print(f"[yellow]Plugin {pid} has no directory on disk.[/yellow]")
+        return CommandResult()
+    if not trust_it:
+        trust.revoke_plugin_trust(plugin.id)
+        console.print(f"[green]untrusted[/green] {pid}")
+    else:
+        headless = getattr(session, "_plugins_headless", None)
+        if callable(headless) and headless():
+            console.print("[yellow]Trust cannot be recorded in an unattended session.[/yellow]")
+            return CommandResult()
+        digest = trust.plugin_content_hash(base)
+        staged = getattr(session, "pending_plugin_trust", None)
+        if staged != (plugin.id, digest):
+            if staged is not None and staged[0] == plugin.id:
+                console.print("[yellow]The plugin changed since its grants were shown.[/yellow]")
+            console.print(escape(render_consent_manifest(build_consent_manifest(plugin))))
+            session.pending_plugin_trust = (plugin.id, digest)
+            console.print(f"[dim]Nothing trusted yet. Run /plugins trust {pid} again to trust exactly this.[/dim]")
+            return CommandResult()
+        session.pending_plugin_trust = None
+        trust.record_plugin_trust(plugin.id, base)
+        console.print(f"[green]trusted[/green] {pid}")
+        if trust._strict_security():
+            console.print("[dim]ZIRO_STRICT_SECURITY is set: dangerous parts stay inert.[/dim]")
+    if hasattr(session, "pending_coro"):
+        session.pending_coro = _plugin_hotload_coro(session, console)
     return CommandResult()
 
 
@@ -1353,6 +1401,11 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
         return _plugins_marketplace(session, rest, console)
     if sub == "install":
         return _plugins_install(session, rest, console)
+    if sub == "untrust" and not rest:
+        console.print("[yellow]Usage: /plugins untrust <id>[/yellow]")
+        return CommandResult()
+    if sub == "untrust" or (sub == "trust" and rest.lower() not in ("", "safe", "safe-only", "safeonly")):
+        return _plugins_trust(session, rest, console, sub == "trust")
     if sub in ("confirm", "trust", "yes"):
         return _plugins_confirm(session, rest, console)
     if sub == "cancel":

@@ -131,6 +131,8 @@ class ChatSession:
     # F34.3: a staged (fetched, not-yet-committed) plugin install awaiting a
     # /plugins confirm|cancel decision (surface-agnostic consent, no blocking).
     pending_plugin_install: "Any" = None
+    # `/plugins trust <id>` step one: (plugin id, content hash) whose grants were shown
+    pending_plugin_trust: tuple[str, str] | None = None
 
     # The turn task currently in flight (the REPL loop runs each turn as a task and
     # parks it here so /stop can cancel it mid-flight). None between turns.

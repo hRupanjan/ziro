@@ -253,7 +253,7 @@ def component_detail_lines(plugin: Plugin) -> list[str]:
                 if fm.allowed_tools:
                     mapped = ", ".join(cc_to_ziro(fm.allowed_tools)) or "nothing"
                     lines.append(printable_ascii(
-                        f"{label}: allowed-tools {' '.join(fm.allowed_tools)} -> {mapped} "
+                        f"{label}: allowed-tools {', '.join(fm.allowed_tools)} -> {mapped} "
                         "(recorded for consent, never auto-approved)"
                     ))
                 if fm.context == "inline" and (fm.model or fm.effort or fm.disallowed_tools):

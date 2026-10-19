@@ -104,6 +104,18 @@ _MODE_BADGE_COLOR_SLOTS = {
 }
 
 
+# Claude Code subagent colours -> Rich names (decision 14); anything else shows no dot.
+_SUBAGENT_RICH_COLOR = {
+    "red": "red", "blue": "blue", "green": "green", "yellow": "yellow",
+    "purple": "purple", "orange": "orange1", "pink": "pink1", "cyan": "cyan",
+}
+
+
+def subagent_badge(color: str | None) -> str:
+    rich = _SUBAGENT_RICH_COLOR.get(color or "")
+    return f"[{rich}]●[/{rich}] " if rich else ""
+
+
 class ZiroTUI(App):
     """The Ziro Textual application."""
 
@@ -625,7 +637,13 @@ class ZiroTUI(App):
 
         notice = subagent_done_notice(msg.run_id, msg.agent_id, msg.status)
         try:
-            self.query_one(TranscriptLog).write(f"[dim]⤷ {notice}[/dim]")
+            color = getattr(self.runner.profile.subagent_library.profile(msg.agent_id), "color", None)
+        except Exception:  # noqa: BLE001 a colour lookup never blocks the notice
+            color = None
+        badge = subagent_badge(color)
+        line = f"[dim]⤷ [/dim]{badge}[dim]{notice}[/dim]" if badge else f"[dim]⤷ {notice}[/dim]"
+        try:
+            self.query_one(TranscriptLog).write(line)
         except Exception:  # noqa: BLE001 — transcript not mounted
             pass
         # ponytail: notice-only parks nothing into model context — the spawn
