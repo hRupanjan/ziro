@@ -1334,7 +1334,7 @@ async def test_run_subagent_threads_agent_memory(tmp_path, monkeypatch):
 - Produces: `_read_source` computes `sfm = parse_skill_frontmatter(split_frontmatter(text)[0])` for every source (native roots, bundled `ziro/skills/*`, plugin skills through `ZiroDefaults`: decision 31); a `disable_model_invocation` skill is skipped before the `seen` counter; `name = sfm.name or skill_id`; `description = sfm.catalog_description()`. `ZiroDefaults.read(path)`: when `path` starts with `skills/` and `self.skill_origin(<skill id>)[0] == "plugin"`, the text (after PR 1's expansion) gets `.replace("${CLAUDE_SKILL_DIR}", self._skill_dir(skill_id).resolve().as_posix())` (PR 1's `_skill_dir`, so single-skill dirs and a root `SKILL.md` resolve to their own dir).
 - Consumes: Task 3.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_skill_frontmatter_library.py
@@ -1413,10 +1413,10 @@ def test_plugin_skill_dir_expanded_on_read(tmp_path, monkeypatch):
     assert (d / "skills" / "x").resolve().as_posix() + "/s.py" in text
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_skill_frontmatter_library.py -q -p no:cacheprovider`. Expected: FAIL (`hidden` in catalog; description `Does A.`; literal `${CLAUDE_SKILL_DIR}`).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_skill_frontmatter_library.py tests/test_skills_loader.py tests/test_skills_snapshot.py tests/test_plugin_skill_scope.py tests/test_ziro_defaults.py tests/test_subagent_sources.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(skills): native and plugin skills through the one frontmatter parser; hide disable-model-invocation skills from the model, when_to_use in the catalog (D86)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_skill_frontmatter_library.py -q -p no:cacheprovider`. Expected: FAIL (`hidden` in catalog; description `Does A.`; literal `${CLAUDE_SKILL_DIR}`).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_skill_frontmatter_library.py tests/test_skills_loader.py tests/test_skills_snapshot.py tests/test_plugin_skill_scope.py tests/test_ziro_defaults.py tests/test_subagent_sources.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(skills): native and plugin skills through the one frontmatter parser; hide disable-model-invocation skills from the model, when_to_use in the catalog (D86)` (trailer).
 
 ### Task 8: `ziro/plugins/invocables.py` (the `#` entries and rendering)
 

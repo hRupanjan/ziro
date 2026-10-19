@@ -139,7 +139,24 @@ class ZiroDefaults:
         parts = path.split("/")
         if parts[0] == "skills" and len(parts) == 3 and parts[2] == "SKILL.md":
             text = self._expand_plugin_skill(parts[1], text)
+            if "${CLAUDE_SKILL_DIR}" in text and self.skill_origin(parts[1])[0] == "plugin":
+                text = self._expand_skill_dir(parts[1], text)
         return text
+
+    def _expand_skill_dir(self, skill_id: str, text: str) -> str:
+        # Body only, like the other plugin variables: the frontmatter stays literal.
+        from ziro.skills.frontmatter import split_frontmatter
+
+        skill_dir = self._skill_dir(skill_id)
+        _, body = split_frontmatter(text)
+        at = text.rfind(body) if body else -1
+        if skill_dir is None or at < 0:
+            return text
+        try:
+            resolved = skill_dir.resolve().as_posix()
+        except (OSError, RuntimeError):  # unresolvable dir (symlink loop): leave the variable literal
+            return text
+        return text[:at] + body.replace("${CLAUDE_SKILL_DIR}", resolved) + text[at + len(body):]
 
     def _expand_plugin_skill(self, skill_id: str, text: str) -> str:
         # Only plugin-origin SKILL.md bodies expand; native skills never do.

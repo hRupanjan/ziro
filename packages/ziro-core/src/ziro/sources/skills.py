@@ -121,7 +121,7 @@ class SkillLibrary:
         return rebuilt or force or first_build
 
     def _read_source(self, source: Source, diagnostics: list[Diagnostic]) -> dict[str, tuple[SkillMeta, str, Source]]:
-        from ziro.core.agent_md import parse_agent_md_text
+        from ziro.skills.frontmatter import parse_skill_frontmatter, split_frontmatter
 
         entries: dict[str, tuple[SkillMeta, str, Source]] = {}
         seen = 0
@@ -133,14 +133,16 @@ class SkillLibrary:
             if seen >= self.max_entries:
                 diagnostics.append(Diagnostic(source.id, path, f"skipped after max_entries={self.max_entries}"))
                 continue
-            seen += 1
             try:
                 text = source.read(path)
             except Exception as exc:
                 raise RuntimeError(f"could not read {path}: {exc}") from exc
-            frontmatter, _ = parse_agent_md_text(text)
-            name = str(frontmatter.get("name") or skill_id)
-            description = str(frontmatter.get("description") or "").strip()
+            sfm = parse_skill_frontmatter(split_frontmatter(text)[0])
+            if sfm.disable_model_invocation:  # never reaches the model; still runs from `#`
+                continue
+            seen += 1
+            name = sfm.name or skill_id
+            description = sfm.catalog_description()
             origin, plugin = ("host", None)
             skill_origin = getattr(source, "skill_origin", None)
             if callable(skill_origin):
