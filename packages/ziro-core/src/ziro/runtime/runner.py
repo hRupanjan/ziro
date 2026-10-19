@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from langgraph.store.base import BaseStore
 
     from ziro.core.agent_profiles import AgentProfile
+    from ziro.plugins.invocables import PendingMacro
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
     from ziro.modes.models import ModesConfig
@@ -315,6 +316,7 @@ class TurnRunner:
         # F33.3: a prompt-macro command queues its expanded turn here (mirrors
         # ChatSession.pending_human); the TUI drives it after the command runs.
         self.pending_human: "HumanMessage | None" = None
+        self.pending_macro: "PendingMacro | None" = None
         # F34.3: a staged plugin install awaiting /plugins confirm|cancel.
         self.pending_plugin_install: object | None = None
         self._last_flavour: "ApplyFlavourResult | None" = None

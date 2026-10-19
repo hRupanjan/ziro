@@ -787,7 +787,8 @@ class CommandSuggestions(Static):
         for _pid, cmds in group_plugin_commands(matched):
             for cmd in cmds:
                 short = cmd.name.split(":", 1)[1] if ":" in cmd.name else cmd.name
-                items.append((f"{short:<20} {cmd.help}", f"#{cmd.name} "))
+                label = f"{short} {cmd.argument_hint}".rstrip()
+                items.append((f"{label:<20} {cmd.help}", f"#{cmd.name} "))
         return items
 
     def move(self, delta: int) -> None:

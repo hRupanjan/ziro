@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
     from ziro_cli.commands.registry import CommandRegistry
     from ziro.core.agent_profiles import AgentProfile
+    from ziro.plugins.invocables import PendingMacro
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
     from ziro.io.attachments import AttachmentConfig
@@ -122,6 +123,8 @@ class ChatSession:
     # human message). `@path` references are expanded in the graph, not here.
     pending_coro: "Awaitable[None] | None" = None
     pending_human: "HumanMessage | None" = None
+    # a # run with trusted shell blocks or `context: fork`: the front-end finishes it
+    pending_macro: "PendingMacro | None" = None
     # F34.3: a staged (fetched, not-yet-committed) plugin install awaiting a
     # /plugins confirm|cancel decision (surface-agnostic consent, no blocking).
     pending_plugin_install: "Any" = None

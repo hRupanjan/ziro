@@ -1559,7 +1559,7 @@ The PowerShell expectation is `shlex.quote("Get-Item 'it''s'")`; compute it in t
   - `CommandSuggestions._compute_plugin`: `label = f"{short} {cmd.argument_hint}".rstrip()`; row `(f"{label:<20} {cmd.help}", f"#{cmd.name} ")`.
 - Consumes: Task 8.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Rewrite the head of `tests/test_prompt_macros.py` (D95, decision 22). The import block becomes `from ziro_cli.commands.prompt_macros import _inline_files, make_prompt_command, register_plugin_prompt_commands` plus `from ziro.skills.frontmatter import substitute_arguments`, and the seven interpolation tests become (names kept, positional numbering now 0-based):
 
@@ -1703,10 +1703,10 @@ async def test_plugin_skill_listed_under_hash_with_hint_and_gated(tmp_path: Path
     assert s.pending_human is None and printed
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_prompt_macros.py tests/test_plugin_hash_palette.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError: cannot import name 'make_invocable_command'`; the plugin macro renders `$0` literally and `expand_template` still exists; `ImportError: cannot import name 'TURN_OVERRIDES_KEY'`; the skill is not registered). The seven rewritten interpolation tests already pass (they no longer touch `expand_template`).
-- [ ] **Step 3: Implement** the interfaces above; `grep -rn "expand_template" packages` must print nothing afterwards (the only test mention is the absence check). Keep `register_plugin_prompt_commands`'s existing clash rule (`registry.get(name) is not None` -> skip) and its blanket `except Exception: return 0` around discovery.
-- [ ] **Step 4: Run** `uv run pytest tests/test_prompt_macros.py tests/test_plugin_hash_palette.py tests/test_plugin_macro_gate.py tests/test_plugins_discovery.py tests/test_plugin_config_seams.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k "plugin or palette or hash or macro"`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(cli): plugin skills and commands under #, argument hints, one 0-based argument standard (D95)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_prompt_macros.py tests/test_plugin_hash_palette.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError: cannot import name 'make_invocable_command'`; the plugin macro renders `$0` literally and `expand_template` still exists; `ImportError: cannot import name 'TURN_OVERRIDES_KEY'`; the skill is not registered). The seven rewritten interpolation tests already pass (they no longer touch `expand_template`).
+- [x] **Step 3: Implement** the interfaces above; `grep -rn "expand_template" packages` must print nothing afterwards (the only test mention is the absence check). Keep `register_plugin_prompt_commands`'s existing clash rule (`registry.get(name) is not None` -> skip) and its blanket `except Exception: return 0` around discovery.
+- [x] **Step 4: Run** `uv run pytest tests/test_prompt_macros.py tests/test_plugin_hash_palette.py tests/test_plugin_macro_gate.py tests/test_plugins_discovery.py tests/test_plugin_config_seams.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k "plugin or palette or hash or macro"`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(cli): plugin skills and commands under #, argument hints, one 0-based argument standard (D95)` (trailer).
 
 ### Task 9b: `#` runs apply `model`, `effort` and `disallowed-tools` to the turn (D87)
 

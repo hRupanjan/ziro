@@ -6,8 +6,9 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+from ziro.skills.frontmatter import substitute_arguments
 from ziro_cli.commands.prompt_macros import (
-    expand_template,
+    _inline_files,
     make_prompt_command,
     register_plugin_prompt_commands,
 )
@@ -17,19 +18,19 @@ from ziro_cli.commands.registry import Command, CommandRegistry, CommandResult
 # --- interpolation ----------------------------------------------------------
 
 def test_expand_arguments():
-    assert expand_template("Hello $ARGUMENTS!", "world") == "Hello world!"
+    assert substitute_arguments("Hello $ARGUMENTS!", "world", names=()) == "Hello world!"
 
 
 def test_expand_positional():
-    assert expand_template("$1 loves $2", "alice bob") == "alice loves bob"
+    assert substitute_arguments("$0 loves $1", "alice bob", names=()) == "alice loves bob"
 
 
 def test_expand_missing_positional_is_empty():
-    assert expand_template("[$1][$2]", "solo") == "[solo][]"
+    assert substitute_arguments("[$0][$1]", "solo", names=()) == "[solo][]"
 
 
 def test_expand_quoted_positional():
-    assert expand_template("$1 / $2", '"two words" tail') == "two words / tail"
+    assert substitute_arguments("$0 / $1", '"two words" tail', names=()) == "two words / tail"
 
 
 def test_expand_at_file_inlines(tmp_path: Path, monkeypatch):
@@ -37,14 +38,14 @@ def test_expand_at_file_inlines(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr(paths, "PROJECT_ROOT", tmp_path)
     (tmp_path / "note.txt").write_text("FILE-BODY", encoding="utf-8")
-    assert expand_template("see @note.txt end", "") == "see FILE-BODY end"
+    assert _inline_files("see @note.txt end") == "see FILE-BODY end"
 
 
 def test_expand_at_file_missing_kept_literal(tmp_path: Path, monkeypatch):
     from ziro.core import paths
 
     monkeypatch.setattr(paths, "PROJECT_ROOT", tmp_path)
-    assert expand_template("x @nope.txt y", "") == "x @nope.txt y"
+    assert _inline_files("x @nope.txt y") == "x @nope.txt y"
 
 
 def test_expand_at_file_traversal_rejected(tmp_path: Path, monkeypatch):
@@ -54,7 +55,7 @@ def test_expand_at_file_traversal_rejected(tmp_path: Path, monkeypatch):
     (tmp_path / "root").mkdir()
     (tmp_path / "secret.txt").write_text("SECRET", encoding="utf-8")
     # ../secret.txt escapes the project root → token left verbatim, no read.
-    out = expand_template("leak @../secret.txt", "")
+    out = _inline_files("leak @../secret.txt")
     assert "SECRET" not in out
     assert "@../secret.txt" in out
 
@@ -173,3 +174,62 @@ def test_register_empty_without_registry(monkeypatch):
     monkeypatch.setattr(discovery, "enabled_plugin_command_specs", lambda: [])
     reg = CommandRegistry()
     assert register_plugin_prompt_commands(reg) == 0
+
+
+# --- invocables, D95 0-based standard, D87 override tag ---------------------
+
+def test_plugin_macro_is_zero_based_and_expand_template_is_gone(monkeypatch):
+    import ziro_cli.commands.prompt_macros as pm
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {"mp/mp"})
+    cmd = make_prompt_command("mp:pair", "$0 loves $1", "pair", "mp/mp")
+    session = SimpleNamespace(pending_human=None, pending_macro=None, thread_id="t1")
+    cmd.handler(session, "alice bob", console=None)  # type: ignore[arg-type]
+    assert session.pending_human.content == "alice loves bob"
+    assert not hasattr(pm, "expand_template")
+
+
+def test_inline_skill_tags_turn_overrides(tmp_path, monkeypatch):
+    from ziro.graph.state import TURN_OVERRIDES_KEY
+    from ziro.plugins import discovery
+    from ziro.plugins.frontmatter import SkillFrontmatter
+    from ziro.plugins.invocables import PluginInvocable
+    from ziro_cli.commands.prompt_macros import make_invocable_command
+
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {"local/mp"})
+    inv = PluginInvocable(name="mp:deep", kind="skill", plugin_id="local/mp", plugin_root=tmp_path, body="go",
+                          frontmatter=SkillFrontmatter(model="opus", effort="high"), description="",
+                          argument_hint="", skill_dir=None)
+    session = SimpleNamespace(pending_human=None, pending_macro=None, thread_id="t1")
+    make_invocable_command(inv).handler(session, "", console=None)  # type: ignore[arg-type]
+    assert session.pending_human.additional_kwargs[TURN_OVERRIDES_KEY] == {"model": "${PLANNING_MODEL}", "effort": "high"}
+
+
+def test_unconsumed_arguments_appended_to_macro(monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {"mp/mp"})
+    cmd = make_prompt_command("mp:go", "DO IT", "go", "mp/mp")
+    session = SimpleNamespace(pending_human=None, pending_macro=None, thread_id="t1")
+    cmd.handler(session, "quickly", console=None)  # type: ignore[arg-type]
+    assert session.pending_human.content == "DO IT\n\nARGUMENTS: quickly"
+
+
+def test_fork_and_trusted_blocks_queue_a_pending_macro(tmp_path, monkeypatch):
+    from ziro.core import trust
+    from ziro.plugins import discovery
+    from ziro.plugins.frontmatter import SkillFrontmatter
+    from ziro.plugins.invocables import PluginInvocable
+    from ziro_cli.commands.prompt_macros import make_invocable_command
+
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {"local/mp"})
+    monkeypatch.setattr(trust, "plugin_dangerous_allowed", lambda pid, d, headless=False: True)
+    base = dict(plugin_id="local/mp", plugin_root=tmp_path, description="d", argument_hint="", skill_dir=None, kind="skill")
+    fork = PluginInvocable(name="mp:f", body="look $ARGUMENTS", frontmatter=SkillFrontmatter(context="fork"), **base)
+    sh = PluginInvocable(name="mp:s", body="!`date`", frontmatter=SkillFrontmatter(), **base)
+    for inv in (fork, sh):
+        session = SimpleNamespace(pending_human=None, pending_macro=None, thread_id="t1")
+        make_invocable_command(inv).handler(session, "it", console=None)  # type: ignore[arg-type]
+        assert session.pending_human is None and session.pending_macro.invocable is inv
+    assert session.pending_macro.rendered.commands == ("date",)
