@@ -463,6 +463,193 @@ def _mcp_servers(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping
     return out + bundles
 
 
+LSP_KEYS: frozenset[str] = frozenset({
+    "command", "args", "extensionToLanguage", "transport", "env", "initializationOptions", "settings",
+    "workspaceFolder", "startupTimeout", "shutdownTimeout", "restartOnCrash", "maxRestarts", "requestTimeout",
+    "diagnostics",
+})
+
+
+def _lsp_problem(cfg: Mapping[str, JsonValue]) -> str | None:
+    """The first CC schema rule ``cfg`` breaks (spec 8b, D72), as the text after ``lspServers <name>: ``."""
+    for key in sorted(k for k in cfg if k not in LSP_KEYS):
+        return f'unknown key "{key}"'
+    command = cfg.get("command")
+    if not isinstance(command, str) or not command:
+        return 'missing "command"'
+    ext = cfg.get("extensionToLanguage")
+    if not isinstance(ext, dict) or not ext:
+        return 'missing "extensionToLanguage"'
+    if "transport" in cfg and cfg["transport"] not in ("stdio", "socket"):
+        return 'transport must be "stdio" or "socket"'
+    if "diagnostics" in cfg and not isinstance(cfg["diagnostics"], bool):
+        return "diagnostics must be a boolean"
+    return None
+
+
+def _lsp_map(data: JsonValue) -> dict[str, dict]:
+    """The ``name -> server`` map of a ``lspServers`` wrapper or a flat ``.lsp.json`` / inline map."""
+    if not isinstance(data, dict):
+        return {}
+    wrapper = data.get("lspServers")
+    src = wrapper if isinstance(wrapper, dict) else data
+    return {k: v for k, v in src.items() if isinstance(v, dict)}
+
+
+def _lsp_servers(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str, JsonValue],
+                 errors: list[str]) -> list[PluginComponent]:
+    """LSP servers from ``.lsp.json`` then manifest/entry ``lspServers`` (later name wins); parsed, never started."""
+    servers: dict[str, tuple[dict, str]] = {}
+    default = plugin_dir / ".lsp.json"
+    if default.is_file():
+        data, ok = _load_json(default)
+        if not ok:
+            errors.append("lspServers file is not valid JSON: .lsp.json")
+        else:
+            servers.update({n: (c, ".lsp.json") for n, c in _lsp_map(data).items()})
+    items = [(i, "plugin.json") for i in _as_list(view.get("lspServers"))]
+    items += [(i, "marketplace.json") for i in _as_list(extra.get("lspServers"))]
+    for item, origin in items:
+        if isinstance(item, str):
+            p = resolve_path(plugin_dir, item, key="lspServers", errors=errors)
+            if p is None:
+                continue
+            data, ok = _load_json(p)
+            if not ok:
+                errors.append(f"lspServers file is not valid JSON: {item}")
+                continue
+            servers.update({n: (c, _rel(plugin_dir, p)) for n, c in _lsp_map(data).items()})
+        elif isinstance(item, dict):
+            servers.update({n: (c, origin) for n, c in _lsp_map(item).items()})
+    out: list[PluginComponent] = []
+    for name, (cfg, origin) in servers.items():
+        problem = _lsp_problem(cfg)
+        if problem:
+            errors.append(f"lspServers {name}: {problem}")
+            continue
+        args = cfg.get("args", [])
+        spawn = " ".join([str(cfg["command"]), *(str(a) for a in (args if isinstance(args, list) else []))])
+        out.append(PluginComponent(kind="lsp_server", name=name, path=origin, payload={"config": cfg, "origin": origin},
+                                   grants=[Grant(kind="process_spawn", detail=spawn)]))
+    return out
+
+
+def _declared_files(plugin_dir: Path, raws: list[JsonValue], key: str, suffix: str,
+                    errors: list[str]) -> tuple[list[Path], list[Path]]:
+    """``(files, declared)`` for manifest paths that name a ``suffix`` file or a directory of them."""
+    files: list[Path] = []
+    declared: list[Path] = []
+    for raw in raws:
+        p = resolve_path(plugin_dir, raw, key=key, errors=errors)  # type: ignore[arg-type]
+        if p is None:
+            continue
+        declared.append(p)
+        if p.is_dir():
+            files += _walk_md(p, suffix)
+        elif p.suffix == suffix:
+            files.append(p)
+        else:
+            errors.append(f"{key} path must be a {suffix} file or a directory: {raw}")
+    return files, declared
+
+
+def _output_styles(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str, JsonValue],
+                   errors: list[str]) -> list[PluginComponent]:
+    """Output styles from ``output-styles/`` or, replacing it, manifest/entry ``outputStyles`` files and dirs."""
+    if "outputStyles" in view or "outputStyles" in extra:
+        files, declared = _declared_files(
+            plugin_dir, _as_list(view.get("outputStyles")) + _as_list(extra.get("outputStyles")),
+            "outputStyles", ".md", errors)
+        _default_ignored(plugin_dir, "output-styles", "outputStyles", declared, errors)
+        origin = "manifest-path"
+    else:
+        root = plugin_dir / "output-styles"
+        files, origin = (_walk_md(root, ".md") if root.is_dir() else []), "default"
+    out: list[PluginComponent] = []
+    for md in files:
+        fm, body = _read_frontmatter(md)
+        out.append(PluginComponent(kind="output_style", name=str(fm.get("name") or md.stem), path=_rel(plugin_dir, md),
+                                   payload={"frontmatter": fm, "body": body, "origin": origin}))
+    return out
+
+
+def _themes(plugin_dir: Path, view: Mapping[str, JsonValue], errors: list[str]) -> list[PluginComponent]:
+    """Themes from ``themes/*.json`` or, replacing it, ``experimental.themes`` files and dirs."""
+    exp = view.get("experimental")
+    if isinstance(exp, dict) and "themes" in exp:
+        files, declared = _declared_files(plugin_dir, _as_list(exp["themes"]), "experimental.themes", ".json", errors)
+        _default_ignored(plugin_dir, "themes", "experimental.themes", declared, errors)
+        origin = "manifest-path"
+    else:
+        files, origin = sorted((plugin_dir / "themes").glob("*.json")), "default"
+    out: list[PluginComponent] = []
+    for p in files:
+        rel = _rel(plugin_dir, p)
+        data, ok = _load_json(p)
+        if not ok:
+            errors.append(f"themes file is not valid JSON: {rel}")
+            continue
+        name = str(data.get("name") or p.stem) if isinstance(data, dict) else p.stem
+        out.append(PluginComponent(kind="theme", name=name, path=rel, payload={"config": data, "origin": origin}))
+    return out
+
+
+def _monitors(plugin_dir: Path, view: Mapping[str, JsonValue], errors: list[str]) -> list[PluginComponent]:
+    """Monitors from ``monitors/monitors.json`` or, replacing it, ``experimental.monitors`` (a path or inline list)."""
+    exp = view.get("experimental")
+    items: list[tuple[JsonValue, str]] = []  # (list value, origin)
+    default = plugin_dir / "monitors" / "monitors.json"
+    sources: list[tuple[Path | None, JsonValue, str]] = []
+    if isinstance(exp, dict) and "monitors" in exp:
+        declared: list[Path] = []
+        raw = exp["monitors"]
+        if isinstance(raw, str):
+            p = resolve_path(plugin_dir, raw, key="experimental.monitors", errors=errors)
+            if p is not None:
+                declared.append(p)
+                sources.append((p, raw, _rel(plugin_dir, p)))
+        elif isinstance(raw, list):
+            sources.append((None, raw, "plugin.json"))
+        _default_ignored(plugin_dir, "monitors", "experimental.monitors", declared, errors)
+    elif default.is_file():
+        sources.append((default, "monitors/monitors.json", "monitors/monitors.json"))
+    for p, raw, origin in sources:
+        if p is None:
+            items.append((raw, origin))
+            continue
+        data, ok = _load_json(p)
+        if not ok or not isinstance(data, list):
+            errors.append(f"monitors file is not valid JSON: {raw}")
+            continue
+        items.append((data, origin))
+    out: list[PluginComponent] = []
+    for value, origin in items:
+        for i, item in enumerate(value if isinstance(value, list) else []):
+            command = item.get("command") if isinstance(item, dict) else None
+            if not isinstance(item, dict) or not isinstance(command, str) or not command:
+                errors.append(f'monitor entry {i} has no "command"')
+                continue
+            out.append(PluginComponent(kind="monitor", name=str(item.get("name") or f"monitor-{i}"), path=origin,
+                                       payload={"config": item, "origin": origin},
+                                       grants=[Grant(kind="shell_exec", detail=command[:60])]))
+    return out
+
+
+def _workflows(plugin_dir: Path, view: Mapping[str, JsonValue], errors: list[str]) -> list[PluginComponent]:
+    """Workflow scripts from ``workflows/**/*.js`` or manifest ``workflows`` paths; surfaced only, Ziro runs none."""
+    if "workflows" in view:
+        files, declared = _declared_files(plugin_dir, _as_list(view["workflows"]), "workflows", ".js", errors)
+        _default_ignored(plugin_dir, "workflows", "workflows", declared, errors)
+        origin = "manifest-path"
+    else:
+        root = plugin_dir / "workflows"
+        files, origin = (_walk_md(root, ".js") if root.is_dir() else []), "default"
+    if files:
+        errors.append("workflows are not supported in Ziro")
+    return [PluginComponent(kind="workflow", name=p.stem, path=_rel(plugin_dir, p), payload={"origin": origin})
+            for p in files]
+
+
 def resolve_components(plugin_dir: Path, manifest: RawManifest | None, *, plugin_name: str,
                        entry: dict | None = None) -> tuple[list[PluginComponent], list[str]]:
     """Every component of the plugin plus the notes for rejected pieces."""
@@ -474,4 +661,9 @@ def resolve_components(plugin_dir: Path, manifest: RawManifest | None, *, plugin
     comps += _commands(plugin_dir, view, extra, errors)
     comps += _hooks(plugin_dir, view, extra, errors)
     comps += _mcp_servers(plugin_dir, view, extra, errors)
+    comps += _lsp_servers(plugin_dir, view, extra, errors)
+    comps += _output_styles(plugin_dir, view, extra, errors)
+    comps += _themes(plugin_dir, view, errors)
+    comps += _monitors(plugin_dir, view, errors)
+    comps += _workflows(plugin_dir, view, errors)
     return comps, errors

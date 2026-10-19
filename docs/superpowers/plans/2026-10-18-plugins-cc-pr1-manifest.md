@@ -766,7 +766,7 @@ def test_ws_with_headers_refused_and_helper_grant(tmp_path):
   - `_workflows(plugin_dir, view, errors)`: key `workflows` set: paths (file or dir -> `_walk_md(d, ".js")`) via `resolve_path(key="workflows")`, then `_default_ignored(plugin_dir, "workflows", "workflows", declared, errors)`; else default `_walk_md(plugin_dir / "workflows", ".js")`. Component `kind="workflow", name=md.stem, path=rel, payload={"origin": ...}`. If any workflow component exists, append `workflows are not supported in Ziro` once.
 - Append all five to `resolve_components` after `_mcp_servers`.
 
-- [ ] **Step 1: Write the failing tests** (append)
+- [x] **Step 1: Write the failing tests** (append)
 
 ```python
 def test_lsp_servers_inline_and_file(tmp_path):
@@ -816,10 +816,10 @@ def test_experimental_monitors_inline(tmp_path):
     assert [(m.name, m.payload["origin"]) for m in mons] == [("monitor-0", "plugin.json")] and errs == []
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL on the five new tests with assertion errors (no `lsp_server`, `output_style`, `theme`, `monitor` or `workflow` components yet, so the lists are empty).
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): parse lspServers, output styles, themes, monitors and workflows` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL on the five new tests with assertion errors (no `lsp_server`, `output_style`, `theme`, `monitor` or `workflow` components yet, so the lists are empty).
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): parse lspServers, output styles, themes, monitors and workflows` (trailer).
 
 ### Task 9: Marketplace entry merge (D62, spec 3.4 `strict`)
 

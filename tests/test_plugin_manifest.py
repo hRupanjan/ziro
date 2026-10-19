@@ -274,3 +274,51 @@ def test_mcp_path_escape_and_missing_file_noted(tmp_path):
     assert servers == []
     assert errs == ["mcpServers path escapes plugin directory: ./../out.json",
                     "mcpServers file has no servers: ./empty.json", "mcpServers path not found: ./gone.json"]
+
+
+def test_lsp_servers_inline_and_file(tmp_path):
+    _w(tmp_path, {".lsp.json": {"go": {"command": "gopls", "extensionToLanguage": {".go": "go"}}, "bad": {"args": []}}})
+    m = {"name": "p", "lspServers": {"pyright": {"command": "pyright-langserver", "args": ["--stdio"], "extensionToLanguage": {".py": "python"}}}}
+    lsp, errs = _comps(tmp_path, m, kind="lsp_server")
+    assert sorted(s.name for s in lsp) == ["go", "pyright"] and errs == ['lspServers bad: missing "command"']
+
+
+def test_lsp_strict_key_set_d72(tmp_path):
+    ok = {"command": "x", "extensionToLanguage": {".x": "x"}, "transport": "socket", "requestTimeout": 5,
+          "startupTimeout": 1, "shutdownTimeout": 1, "restartOnCrash": False, "maxRestarts": 0, "env": {},
+          "initializationOptions": {}, "settings": {}, "workspaceFolder": ".", "args": [], "diagnostics": False}
+    m = {"name": "p", "lspServers": {"ok": ok, "extra": {**ok, "colour": "red"}, "noext": {"command": "x"},
+                                     "tp": {**ok, "transport": "pipe"}, "dg": {**ok, "diagnostics": "no"}}}
+    lsp, errs = _comps(tmp_path, m, kind="lsp_server")
+    assert [s.name for s in lsp] == ["ok"]
+    assert errs == ['lspServers extra: unknown key "colour"', 'lspServers noext: missing "extensionToLanguage"',
+                    'lspServers tp: transport must be "stdio" or "socket"', 'lspServers dg: diagnostics must be a boolean']
+    m2 = {"name": "p", "lspServers": {"pyright": {"command": "pyright-langserver", "args": ["--stdio"], "extensionToLanguage": {".py": "python"}}}}
+    py = _comps(tmp_path / "q", m2, kind="lsp_server")[0][0]
+    assert py.payload["origin"] == "plugin.json" and [(g.kind, g.detail) for g in py.grants] == [("process_spawn", "pyright-langserver --stdio")]
+
+
+def test_output_styles_default_and_replace(tmp_path):
+    _w(tmp_path, {"output-styles/terse.md": "---\nname: Terse\ndescription: d\n---\nBe brief.", "styles/x.md": "X"})
+    styles, _ = _comps(tmp_path, kind="output_style")
+    assert [(s.name, s.payload["body"]) for s in styles] == [("Terse", "Be brief.")]
+    styles, errs = _comps(tmp_path, {"name": "p", "outputStyles": "./styles"}, kind="output_style")
+    assert [s.name for s in styles] == ["x"]
+    assert errs == ['Default output-styles/ folder is ignored because the manifest sets "outputStyles"']
+
+
+def test_themes_monitors_workflows(tmp_path):
+    _w(tmp_path, {"themes/dark.json": {"name": "Dusk", "base": "dark", "overrides": {}}, "themes/broken.json": "{",
+                  "monitors/monitors.json": [{"name": "tail", "command": "tail -f x"}, {"name": "nocmd"}],
+                  "workflows/release.js": "//", "workflows/lib/step.js": "//"})
+    comps, errs = _comps(tmp_path)
+    kinds = {(c.kind, c.name) for c in comps}
+    assert {("theme", "Dusk"), ("monitor", "tail"), ("workflow", "release"), ("workflow", "step")} <= kinds
+    assert [g.kind for c in comps if c.kind == "monitor" for g in c.grants] == ["shell_exec"]
+    assert errs == ["themes file is not valid JSON: themes/broken.json", 'monitor entry 1 has no "command"',
+                    "workflows are not supported in Ziro"]
+
+
+def test_experimental_monitors_inline(tmp_path):
+    mons, errs = _comps(tmp_path, {"name": "p", "experimental": {"monitors": [{"command": "watch"}]}}, kind="monitor")
+    assert [(m.name, m.payload["origin"]) for m in mons] == [("monitor-0", "plugin.json")] and errs == []
