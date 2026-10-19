@@ -547,6 +547,10 @@ async def run_subagent(
         durable_grants=load_parent_durable_grants(spawn_ctx.store, config, spawn_ctx.ceiling),
     )
     ceiling_rights = parent_rights - withheld_rights
+    # D87: a `#` run's disallowed-tools bind spawned children (and their descendants) too.
+    turn_exclude = list(cfg.get("turn_exclude_tools") or [])
+    if turn_exclude:
+        ceiling_rights -= set(spawn_ctx.registry.expand(turn_exclude))
     # Reported over the FULL parent rights: the message names what the child
     # actually declared, not what survived the ceiling.
     reported: list[str] = []
@@ -594,6 +598,7 @@ async def run_subagent(
                 **({"agent_memory": child_memory} if child_memory else {}),
                 "skill_library": skill_lib,
                 "plugins_headless": cfg.get("plugins_headless", True),
+                **({"turn_exclude_tools": turn_exclude} if turn_exclude else {}),
                 # Thread-scoped plugins: the child inherits the PARENT thread's active
                 # set (its own `::` thread is never indexed, so the resolver couldn't
                 # recover it). active_ids_from_configurable reads this first.

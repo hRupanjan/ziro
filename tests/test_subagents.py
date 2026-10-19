@@ -857,3 +857,46 @@ async def test_run_subagent_copies_plugins_headless(monkeypatch):
         await orchestrator.run_subagent("researcher", "task", state={"subagent_runs": []}, config=config,
                                         spawn_ctx=_spawn_ctx(), policy=_policy())
         assert fake.calls[0][1]["configurable"]["plugins_headless"] is expected
+
+
+async def test_turn_exclude_tools_narrow_child_rights_and_descend(monkeypatch):
+    """D87: a `#` run's disallowed-tools cannot be bypassed by spawning: the child
+    never holds the excluded tool, carries the exclusion, and so do its descendants."""
+    from ziro.subagents import orchestrator
+
+    seen: list = []
+    fake = _FakeChildGraph()
+
+    def _spy(agent_id, rights, *a, **k):
+        seen.append(set(rights))
+        return fake
+
+    monkeypatch.setattr(orchestrator, "get_child_graph", _spy)
+    ctx = _spawn_ctx()
+    ctx.registry = _registry_with("rag:search_skills", "rag:search_rag")
+    state = {"subagent_runs": [], "active_tools": ["rag:search_skills", "rag:search_rag"]}
+    cfg = _config(thread_id="parent", turn_exclude_tools=["rag:search_skills"])
+    await orchestrator.run_subagent("researcher", "t", state=state, config=cfg, spawn_ctx=ctx, policy=_policy(max_depth=2))
+    assert seen[0] == {"rag:search_rag"}
+    child_cfg = fake.calls[0][1]
+    assert child_cfg["configurable"]["turn_exclude_tools"] == ["rag:search_skills"]
+    # grandchild: spawned from the child's own config, still excluded
+    await orchestrator.run_subagent(
+        "researcher", "t", state=state, config=child_cfg, spawn_ctx=ctx, policy=_policy(max_depth=2)
+    )
+    assert seen[1] == {"rag:search_rag"}
+    assert fake.calls[1][1]["configurable"]["turn_exclude_tools"] == ["rag:search_skills"]
+
+
+async def test_no_turn_exclusion_leaves_child_rights_and_config_alone(monkeypatch):
+    from ziro.subagents import orchestrator
+
+    seen: list = []
+    fake = _FakeChildGraph()
+    monkeypatch.setattr(orchestrator, "get_child_graph", lambda agent_id, rights, *a, **k: (seen.append(set(rights)), fake)[1])
+    ctx = _spawn_ctx()
+    ctx.registry = _registry_with("rag:search_skills", "rag:search_rag")
+    state = {"subagent_runs": [], "active_tools": ["rag:search_skills", "rag:search_rag"]}
+    await orchestrator.run_subagent("researcher", "t", state=state, config=_config(thread_id="p"), spawn_ctx=ctx, policy=_policy())
+    assert seen[0] == {"rag:search_skills", "rag:search_rag"}
+    assert "turn_exclude_tools" not in fake.calls[0][1]["configurable"]
