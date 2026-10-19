@@ -1054,12 +1054,14 @@ class ZiroTUI(App):
         if tid is None:
             return
         if enable:
+            from ziro.plugins.text import printable_ascii
+
             from ziro_cli.commands.prompt_macros import plugin_gate_denies
 
             gate = getattr(self.runner, "plugin_gate", None)
             if plugin_gate_denies(plugin_id, gate):
                 self.notify(
-                    f"'{plugin_id}' is denied by this project's plugin policy "
+                    f"'{markup_escape(printable_ascii(plugin_id))}' is denied by this project's plugin policy "
                     f"(plugin_config.yaml).",
                     severity="error",
                 )

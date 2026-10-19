@@ -29,6 +29,7 @@ from textual.widgets import RichLog, Static, TextArea
 from ziro_cli.tui.theme import active
 from ziro.core.paths import WORKSPACE_ROOT
 from ziro.core.ui_prefs import get_show_thread_in_footer
+from ziro.plugins.text import printable_ascii
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -515,7 +516,7 @@ class SidePane(Static):
             lines.append("  [dim](none)[/dim]")
         lines += ["", f"[b][{p.secondary}]Active plugins[/{p.secondary}][/b]"]
         if active_plugins:
-            lines += [f"  [dim]-[/dim] {n}" for n in active_plugins]
+            lines += [f"  [dim]-[/dim] {escape_markup(printable_ascii(n))}" for n in active_plugins]
         else:
             lines.append("  [dim](none)[/dim]")
         text = "\n".join(lines)

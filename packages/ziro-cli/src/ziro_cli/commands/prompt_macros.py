@@ -116,14 +116,18 @@ def make_prompt_command(name: str, template: str, description: str,
     def _handler(session: "ChatSession", arg: str, console: "Console") -> CommandResult:
         from langchain_core.messages import HumanMessage
 
-        from ziro.plugins.discovery import effective_active_ids
+        from rich.markup import escape
 
+        from ziro.plugins.discovery import effective_active_ids
+        from ziro.plugins.text import printable_ascii
+
+        safe_id = escape(printable_ascii(plugin_id))
         if plugin_id not in effective_active_ids(
             getattr(session, "thread_id", None), gate=_session_gate(session)
         ):
             console.print(
-                f"[yellow]Plugin '{plugin_id}' is not active in this thread. "
-                f"Enable it with /plugins enable {plugin_id}[/yellow]"
+                f"[yellow]Plugin '{safe_id}' is not active in this thread. "
+                f"Enable it with /plugins enable {safe_id}[/yellow]"
             )
             return CommandResult()
         expanded = expand_template(template, arg)

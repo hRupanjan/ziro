@@ -13,6 +13,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from rich.console import Console
+from rich.markup import escape
+
+from ziro.plugins.text import printable_ascii
 
 from ziro_cli.commands.registry import Command, CommandRegistry, CommandResult
 from ziro_cli.commands.session import ChatSession
@@ -1079,7 +1082,7 @@ def _plugin_hotload_coro(session: ChatSession, console: Console):
                     console.print(
                         f"[dim]MCP: +{len(added)} / -{len(removed)} server(s).[/dim]")
             except Exception as exc:  # noqa: BLE001
-                console.print(f"[dim]MCP hot-load skipped: {exc}[/dim]")
+                console.print(f"[dim]MCP hot-load skipped: {_safe(exc)}[/dim]")
         # F36: re-surface plugins' prompt-macro commands into the live command
         # registry (the REPL holds it on the session; the TUI refreshes its own).
         registry = getattr(session, "commands", None)
@@ -1092,6 +1095,12 @@ def _plugin_hotload_coro(session: ChatSession, console: Console):
                 pass
 
     return _do()
+
+
+def _safe(value: object) -> str:
+    """A third-party string (plugin id, manifest text, marketplace field) made safe for
+    ``console.print``: control chars dropped, non-ASCII escaped, markup neutralised."""
+    return escape(printable_ascii(str(value)))
 
 
 def _render_plugin_list(console: Console) -> None:
@@ -1114,8 +1123,8 @@ def _render_plugin_list(console: Console) -> None:
             grants.update(g.kind for g in comp.grants)
         comp_str = " ".join(f"{k}:{v}" for k, v in sorted(counts.items())) or "-"
         state = "on " if p.enabled else "off"
-        ver = f" v{p.version}" if p.version else ""
-        line = f"  [dim]{state}[/dim] [cyan]{p.id}[/cyan]{ver}  [dim]{comp_str}[/dim]"
+        ver = f" v{_safe(p.version)}" if p.version else ""
+        line = f"  [dim]{state}[/dim] [cyan]{_safe(p.id)}[/cyan]{ver}  [dim]{comp_str}[/dim]"
         if grants:
             line += f"  [yellow]! {', '.join(sorted(grants))}[/yellow]"
         console.print(line)
@@ -1142,10 +1151,10 @@ def _plugins_install(session: ChatSession, rest: str, console: Console) -> Comma
     resolved = marketplace.resolve(source)
     if resolved is not None:
         source, ref = resolved
-    console.print(f"[dim]fetching {source}...[/dim]")
+    console.print(f"[dim]fetching {_safe(source)}...[/dim]")
     staged = installer.stage(source, ref=ref)
     if isinstance(staged, installer.InstallResult):  # error
-        console.print(f"[red]install failed:[/red] {staged.message}")
+        console.print(f"[red]install failed:[/red] {_safe(staged.message)}")
         return CommandResult()
 
     from rich.markup import escape
@@ -1177,10 +1186,10 @@ def _plugins_confirm(session: ChatSession, rest: str, console: Console) -> Comma
     session.pending_plugin_install = None
     if res.status in ("installed", "safe_only"):
         tail = " (dangerous parts inert)" if res.status == "safe_only" else ""
-        console.print(f"[green]installed[/green] {res.plugin_id}{tail}.")
+        console.print(f"[green]installed[/green] {_safe(res.plugin_id)}{tail}.")
         session.pending_coro = _plugin_hotload_coro(session, console)
     else:
-        console.print(f"[red]{res.status}:[/red] {res.message}")
+        console.print(f"[red]{res.status}:[/red] {_safe(res.message)}")
     return CommandResult()
 
 
@@ -1204,13 +1213,13 @@ def _plugins_update(session: ChatSession, rest: str, console: Console) -> Comman
 
     entry = installer.list_installed().get(rest)
     if not isinstance(entry, dict):
-        console.print(f"[yellow]Not installed: {rest}[/yellow]")
+        console.print(f"[yellow]Not installed: {_safe(rest)}[/yellow]")
         return CommandResult()
-    console.print(f"[dim]re-fetching {rest}...[/dim]")
+    console.print(f"[dim]re-fetching {_safe(rest)}...[/dim]")
     staged = installer.stage(
         str(entry.get("source", "")), ref=entry.get("ref"), scope=entry.get("scope", "user"))
     if isinstance(staged, installer.InstallResult):
-        console.print(f"[red]update failed:[/red] {staged.message}")
+        console.print(f"[red]update failed:[/red] {_safe(staged.message)}")
         return CommandResult()
     from rich.markup import escape
 
@@ -1229,10 +1238,10 @@ def _plugins_remove(session: ChatSession, rest: str, console: Console) -> Comman
         console.print("[yellow]Usage: /plugins remove <id>[/yellow]")
         return CommandResult()
     if installer.remove(rest):
-        console.print(f"[green]removed[/green] {rest}.")
+        console.print(f"[green]removed[/green] {_safe(rest)}.")
         session.pending_coro = _plugin_hotload_coro(session, console)
     else:
-        console.print(f"[yellow]Not installed: {rest}[/yellow]")
+        console.print(f"[yellow]Not installed: {_safe(rest)}[/yellow]")
     return CommandResult()
 
 
@@ -1250,7 +1259,7 @@ def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandR
         return CommandResult()
     plugin = next((p for p in discovery.get_registry().plugins() if p.id == rest), None)
     if plugin is None:
-        console.print(f"[yellow]No such plugin: {rest}[/yellow]")
+        console.print(f"[yellow]No such plugin: {_safe(rest)}[/yellow]")
         return CommandResult()
     m = build_consent_manifest(plugin)
     m = dataclasses.replace(m, notes=[*m.notes, *discovery.plugin_runtime_notes(plugin)])
@@ -1280,26 +1289,26 @@ def _plugins_marketplace(session: ChatSession, rest: str, console: Console) -> C
             console.print("[yellow]Usage: /plugins marketplace add <name> <git-url|path> [ref][/yellow]")
             return CommandResult()
         marketplace.add_marketplace(name.strip(), src, ref.strip() or None)
-        console.print(f"[green]added marketplace[/green] {name.strip()} -> {src}")
+        console.print(f"[green]added marketplace[/green] {_safe(name.strip())} -> {_safe(src)}")
         return CommandResult()
     if op == "remove":
         if marketplace.remove_marketplace(r2):
-            console.print(f"[green]removed marketplace[/green] {r2}")
+            console.print(f"[green]removed marketplace[/green] {_safe(r2)}")
         else:
-            console.print(f"[yellow]No such marketplace: {r2}[/yellow]")
+            console.print(f"[yellow]No such marketplace: {_safe(r2)}[/yellow]")
         return CommandResult()
     if op == "search":
         if not r2:
             console.print("[yellow]Usage: /plugins marketplace search <query>[/yellow]")
             return CommandResult()
-        console.print(f"[dim]searching marketplaces for '{r2}'...[/dim]")
+        console.print(f"[dim]searching marketplaces for '{_safe(r2)}'...[/dim]")
         hits = marketplace.search(r2)
         if not hits:
             console.print("[dim]no matches.[/dim]")
             return CommandResult()
         for h in hits:
-            desc = f"  [dim]{h.description}[/dim]" if h.description else ""
-            console.print(f"  [cyan]{h.marketplace}:{h.name}[/cyan]{desc}")
+            desc = f"  [dim]{_safe(h.description)}[/dim]" if h.description else ""
+            console.print(f"  [cyan]{_safe(h.marketplace)}:{_safe(h.name)}[/cyan]{desc}")
         console.print("[dim]/plugins install <marketplace>:<plugin> to install.[/dim]")
         return CommandResult()
 
@@ -1311,8 +1320,8 @@ def _plugins_marketplace(session: ChatSession, rest: str, console: Console) -> C
         return CommandResult()
     console.print(f"[bold]Marketplaces ({len(markets)}):[/bold]")
     for name, entry in sorted(markets.items()):
-        ref = f" @ {entry.get('ref')}" if entry.get("ref") else ""
-        console.print(f"  [cyan]{name}[/cyan]  [dim]{entry.get('source', '')}{ref}[/dim]")
+        ref = f" @ {_safe(entry.get('ref'))}" if entry.get("ref") else ""
+        console.print(f"  [cyan]{_safe(name)}[/cyan]  [dim]{_safe(entry.get('source', ''))}{ref}[/dim]")
     console.print("[dim]/plugins marketplace search <q> · add|remove <name> …[/dim]")
     return CommandResult()
 
@@ -1362,7 +1371,7 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
         # (plugins_state.json) is untouched — set it out-of-band via `ziro plugin …`.
         known = any(p.id == rest for p in discovery.get_registry().plugins())
         if not known:
-            console.print(f"[yellow]No such plugin: {rest}[/yellow]")
+            console.print(f"[yellow]No such plugin: {_safe(rest)}[/yellow]")
             return CommandResult()
         from ziro_cli.commands.prompt_macros import _session_gate, plugin_gate_denies
 
@@ -1371,14 +1380,14 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
             # Refuse loudly (plugin-config): policy denies it, so writing a thread
             # override would be a lie — the seams would ignore it anyway.
             console.print(
-                f"[red]Plugin '{rest}' is denied by this project's plugin policy "
+                f"[red]Plugin '{_safe(rest)}' is denied by this project's plugin policy "
                 f"(plugin_config.yaml).[/red] [dim]No thread override written.[/dim]"
             )
             return CommandResult()
         from ziro.state.threads_index import set_thread_plugin
 
         set_thread_plugin(session.thread_id, rest, want)
-        console.print(f"[green]{sub}d[/green] {rest} [dim]for this thread.[/dim]")
+        console.print(f"[green]{sub}d[/green] {_safe(rest)} [dim]for this thread.[/dim]")
         session.pending_coro = _plugin_hotload_coro(session, console)
         return CommandResult()
 
@@ -1395,7 +1404,7 @@ def _reload_plugins(session: ChatSession, arg: str, console: Console) -> Command
     try:
         plugins = discovery.reload_registry().plugins()
     except Exception as exc:  # noqa: BLE001 — a bad plugin dir must not wedge the UI
-        console.print(f"[red]plugin reload failed:[/red] {exc}")
+        console.print(f"[red]plugin reload failed:[/red] {_safe(exc)}")
         return CommandResult()
     n_enabled = sum(1 for p in plugins if p.enabled)
     console.print(f"[green]OK - {len(plugins)} plugins ({n_enabled} enabled).[/green]")

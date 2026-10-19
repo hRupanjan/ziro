@@ -15,6 +15,8 @@ from __future__ import annotations
 import argparse
 import sys
 
+from ziro.plugins.text import printable_ascii
+
 
 def _consent_for(args: argparse.Namespace):
     """A consent callback honouring --yes/--safe, else prompting on a TTY, else
@@ -68,7 +70,6 @@ def _register_preapproved_best_effort() -> None:
 
 def _list() -> int:
     from ziro.plugins import discovery
-    from ziro.plugins.text import printable_ascii
 
     plugins = discovery.get_registry().plugins()
     if not plugins:
@@ -93,9 +94,9 @@ def _install(args: argparse.Namespace) -> int:
     resolved = marketplace.resolve(source)
     if resolved is not None:
         source, ref = resolved
-    print(f"fetching {source} ...")
+    print(printable_ascii(f"fetching {source} ..."))
     res = installer.install(source, ref=ref, scope=args.scope, consent=_consent_for(args))
-    print(f"{res.status}: {res.plugin_id or res.message}")
+    print(printable_ascii(f"{res.status}: {res.plugin_id or res.message}"))
     return 0 if res.status in ("installed", "safe_only") else 1
 
 
@@ -103,10 +104,10 @@ def _update(args: argparse.Namespace) -> int:
     from ziro.plugins import installer
 
     if args.id not in installer.list_installed():
-        print(f"not installed: {args.id}")
+        print(printable_ascii(f"not installed: {args.id}"))
         return 1
     res = installer.update(args.id, consent=_consent_for(args))
-    print(f"{res.status}: {res.plugin_id or res.message}")
+    print(printable_ascii(f"{res.status}: {res.plugin_id or res.message}"))
     return 0 if res.status in ("installed", "safe_only") else 1
 
 
@@ -114,7 +115,7 @@ def _remove(args: argparse.Namespace) -> int:
     from ziro.plugins import installer
 
     ok = installer.remove(args.id, keep_data=args.keep_data)
-    print(f"removed {args.id}" if ok else f"not installed: {args.id}")
+    print(printable_ascii(f"removed {args.id}" if ok else f"not installed: {args.id}"))
     return 0 if ok else 1
 
 
@@ -122,7 +123,8 @@ def _enable(args: argparse.Namespace, want: bool) -> int:
     from ziro.plugins import installer
 
     ok = (installer.enable if want else installer.disable)(args.id)
-    print(f"{'enabled' if want else 'disabled'} {args.id}" if ok else f"not installed: {args.id}")
+    print(printable_ascii(
+        f"{'enabled' if want else 'disabled'} {args.id}" if ok else f"not installed: {args.id}"))
     return 0 if ok else 1
 
 
@@ -131,7 +133,6 @@ def _info(args: argparse.Namespace) -> int:
 
     from ziro.plugins import discovery
     from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
-    from ziro.plugins.text import printable_ascii
 
     plugin = next((p for p in discovery.get_registry().plugins() if p.id == args.id), None)
     if plugin is None:
@@ -151,11 +152,11 @@ def _marketplace(args: argparse.Namespace) -> int:
     op = args.mcmd
     if op == "add":
         marketplace.add_marketplace(args.name, args.source, args.ref)
-        print(f"added marketplace {args.name} -> {args.source}")
+        print(printable_ascii(f"added marketplace {args.name} -> {args.source}"))
         return 0
     if op == "remove":
         ok = marketplace.remove_marketplace(args.name)
-        print(f"removed {args.name}" if ok else f"no such marketplace: {args.name}")
+        print(printable_ascii(f"removed {args.name}" if ok else f"no such marketplace: {args.name}"))
         return 0 if ok else 1
     if op == "search":
         hits = marketplace.search(args.query)
@@ -164,7 +165,7 @@ def _marketplace(args: argparse.Namespace) -> int:
             return 0
         for h in hits:
             desc = f"  ({h.description})" if h.description else ""
-            print(f"  {h.marketplace}:{h.name}{desc}")
+            print(printable_ascii(f"  {h.marketplace}:{h.name}{desc}"))
         return 0
     # list (default)
     markets = marketplace.list_marketplaces()
@@ -173,7 +174,7 @@ def _marketplace(args: argparse.Namespace) -> int:
         return 0
     for name, entry in sorted(markets.items()):
         ref = f" @ {entry.get('ref')}" if entry.get("ref") else ""
-        print(f"  {name}  {entry.get('source', '')}{ref}")
+        print(printable_ascii(f"  {name}  {entry.get('source', '')}{ref}"))
     return 0
 
 
