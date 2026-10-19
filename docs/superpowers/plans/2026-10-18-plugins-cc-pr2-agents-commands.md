@@ -1438,7 +1438,7 @@ def test_plugin_skill_dir_expanded_on_read(tmp_path, monkeypatch):
   - `component_detail_lines(plugin: Plugin) -> list[str]` for `/plugins info` (used in Task 13): for each skill/command with `allowed-tools`, `#<name>: allowed-tools <raw> -> <mapped> (recorded for consent, never auto-approved)`; for each inline skill/command setting any of `model`, `effort`, `disallowed-tools`, the decision 25 line (D87: skill `#<name>: model, effort and disallowed-tools apply to the turn it starts from #; ignored when the model loads it`, command `#<name>: model, effort and disallowed-tools apply to the turn it starts from #`); for each `context: fork` entry `#<name>: runs as a subagent (<agent or "generic child">, background <true|false>)`, and for each `context: fork` skill also `#<name>: context: fork applies only when run from #` (D69); for each agent `agent <id>: tools <mapped or "inherited from parent">, needs trust`, and for each agent whose mapped tools include `shell:run_shell` or that inherits, also the decision 29 line (D70).
 - Consumes: Tasks 1, 2 (`cc_model_to_token`, `cc_effort_to_ziro` for `turn_overrides`), 3, 4; PR 1 `expand_plugin_vars`; `discovery._strip_shell_blocks`, `_surface_plugins`, `_plugin_dir`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_invocables.py
@@ -1540,10 +1540,10 @@ def test_turn_overrides_d87(tmp_path):
 
 The PowerShell expectation is `shlex.quote("Get-Item 'it''s'")`; compute it in the test as `"pwsh -NoProfile -NonInteractive -Command " + shlex.quote("Get-Item 'it''s'")` instead of the literal if the literal is hard to read.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_invocables.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.invocables'`.
-- [ ] **Step 3: Implement.** Block regex `re.compile(r"```!(.*?)```|!`([^`]*)`", re.DOTALL)`; a fenced command is `group(1).strip("\n")`. Escape sentinel `"\x00"` for `\$`, restored to `$` in text and commands at the end. Inline (`inline`) runs on each non-block segment after `_substitute`. `${CLAUDE_PLUGIN_ROOT}` comes from PR 1's `expand_plugin_vars` (PR 1 Decision 16: `plugin_root.as_posix()`, not resolved).
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): # palette entries for plugin skills and commands, CC naming and rendering` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_invocables.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.invocables'`.
+- [x] **Step 3: Implement.** Block regex `re.compile(r"```!(.*?)```|!`([^`]*)`", re.DOTALL)`; a fenced command is `group(1).strip("\n")`. Escape sentinel `"\x00"` for `\$`, restored to `$` in text and commands at the end. Inline (`inline`) runs on each non-block segment after `_substitute`. `${CLAUDE_PLUGIN_ROOT}` comes from PR 1's `expand_plugin_vars` (PR 1 Decision 16: `plugin_root.as_posix()`, not resolved).
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): # palette entries for plugin skills and commands, CC naming and rendering` (trailer).
 
 ### Task 9: CLI: register invocables under `#`, argument hint, `pending_macro`
 
