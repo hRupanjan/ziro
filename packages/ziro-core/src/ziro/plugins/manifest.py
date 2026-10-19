@@ -83,7 +83,9 @@ def load_manifest(plugin_dir: Path) -> tuple[RawManifest | None, list[str]]:
     notes: list[str] = []
     manifest: RawManifest | None = None
     path = plugin_dir / ".claude-plugin" / "plugin.json"
-    if path.is_file():
+    if _is_file(path) and not _contained(plugin_dir, [path], "", []):
+        notes.append(".claude-plugin/plugin.json path escapes plugin directory")
+    elif _is_file(path):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
@@ -96,7 +98,7 @@ def load_manifest(plugin_dir: Path) -> tuple[RawManifest | None, list[str]]:
                     manifest = RawManifest.model_validate(data)
                 except ValidationError as exc:
                     notes.append(f"plugin.json is invalid: {exc.errors()[0]['msg']}")
-    if (plugin_dir / "plugin.json").is_file():
+    if _is_file(plugin_dir / "plugin.json"):
         notes.append(_ROOT_MANIFEST_NOTE)
     return manifest, notes
 
@@ -154,6 +156,21 @@ def _rel(plugin_dir: Path, p: Path) -> str:
     return p.relative_to(plugin_dir).as_posix()
 
 
+def _is_file(p: Path) -> bool:
+    """``Path.is_file`` that treats EACCES (re-raised on Python 3.11) as absent."""
+    try:
+        return p.is_file()
+    except OSError:
+        return False
+
+
+def _is_dir(p: Path) -> bool:
+    try:
+        return p.is_dir()
+    except OSError:
+        return False
+
+
 def _contained(plugin_dir: Path, files: list[Path], key: str, errors: list[str]) -> list[Path]:
     """``files`` whose resolved path stays inside ``plugin_dir``; a symlink out of it is noted and dropped."""
     kept: list[Path] = []
@@ -170,10 +187,13 @@ def _contained(plugin_dir: Path, files: list[Path], key: str, errors: list[str])
 
 
 def _walk_md(plugin_dir: Path, d: Path, suffix: str, key: str, errors: list[str]) -> list[Path]:
-    return _contained(plugin_dir, sorted(
-        p for p in d.rglob(f"*{suffix}")
-        if p.is_file() and not any(part.startswith(".") for part in p.relative_to(d).parts)
-    ), key, errors)
+    try:
+        found = sorted(p for p in d.rglob(f"*{suffix}")
+                       if p.is_file() and not any(part.startswith(".") for part in p.relative_to(d).parts))
+    except OSError:  # EACCES under d: skip the whole walk, never raise
+        errors.append(f"{key} path not found: {_rel(plugin_dir, d) or '.'}")
+        return []
+    return _contained(plugin_dir, found, key, errors)
 
 
 def _skills(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str, JsonValue],
@@ -186,34 +206,47 @@ def _skills(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str,
     from ziro.sources.base import safe_id
 
     dirs: list[tuple[Path, str]] = []
-    if (plugin_dir / "skills").is_dir():
+    if _is_dir(plugin_dir / "skills"):
         dirs.append((plugin_dir / "skills", "default"))
     for raw in _as_list(view.get("skills")) + _as_list(extra.get("skills")):
         p = resolve_path(plugin_dir, raw, key="skills", errors=errors)  # type: ignore[arg-type]
         if p is None:
             continue
-        if not p.is_dir():
+        if not _is_dir(p):
             errors.append(f"skills path must be a directory: {raw}")
             continue
         dirs.append((p, "manifest-path"))
     declared = "skills" in view or "skills" in extra
-    if not dirs and not declared and (plugin_dir / "SKILL.md").is_file():
+    if not dirs and not declared and _is_file(plugin_dir / "SKILL.md"):
         dirs.append((plugin_dir, "default"))  # X7: the plugin root is one skill
     root_key = plugin_dir.resolve()
     seen_dirs: set[Path] = set()
+    seen_skill_dirs: set[Path] = set()
     seen_ids: set[str] = set()
     out: list[PluginComponent] = []
     for d, origin in dirs:
         if d.resolve() in seen_dirs:
             continue
         seen_dirs.add(d.resolve())
-        if (d / "SKILL.md").is_file():
-            cands = [(d, True)]
-        else:
-            cands = [(c, False) for c in sorted(d.iterdir())
-                     if c.is_dir() and not c.name.startswith(".") and (c / "SKILL.md").is_file()]
+        cands: list[tuple[Path, bool]] = []
+        try:
+            if (d / "SKILL.md").is_file():
+                cands = [(d, True)]
+            else:
+                for c in sorted(d.iterdir()):
+                    try:
+                        if c.is_dir() and not c.name.startswith(".") and (c / "SKILL.md").is_file():
+                            cands.append((c, False))
+                    except OSError:  # one unreadable skill dir must not hide its siblings
+                        errors.append(f"skills path not found: {_rel(plugin_dir, c)}")
+        except OSError:
+            errors.append(f"skills path not found: {_rel(plugin_dir, d) or '.'}")
+            continue
         cands = [(sd, single) for sd, single in cands if _contained(plugin_dir, [sd / "SKILL.md"], "skills", errors)]
         for sd, single in cands:
+            if sd.resolve() in seen_skill_dirs:  # the same skill reached twice (default scan and a declared dir)
+                continue
+            seen_skill_dirs.add(sd.resolve())
             fm, body = _read_frontmatter(sd / "SKILL.md")
             if sd.resolve() == root_key:
                 fm_name = fm.get("name")
@@ -238,7 +271,7 @@ def _skills(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str,
 def _default_ignored(plugin_dir: Path, folder: str, key: str, declared: list[Path], errors: list[str]) -> None:
     """Note a default folder that exists while the manifest sets ``key`` and points nowhere into it."""
     root = plugin_dir / folder
-    if root.exists() and not any(p == root or p.is_relative_to(root) for p in declared):
+    if _is_dir(root) and not any(p == root or p.is_relative_to(root) for p in declared):
         errors.append(f'Default {folder}/ folder is ignored because the manifest sets "{key}"')
 
 
@@ -258,7 +291,7 @@ def _agents(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str,
     out: list[PluginComponent] = []
     if "agents" not in view and "agents" not in extra:
         root = plugin_dir / "agents"
-        for md in _walk_md(plugin_dir, root, ".md", "agents", errors) if root.is_dir() else []:
+        for md in _walk_md(plugin_dir, root, ".md", "agents", errors) if _is_dir(root) else []:
             fm, _ = _read_frontmatter(md)
             name = ":".join([*md.relative_to(root).parent.parts, str(fm.get("name") or md.stem)])
             out.append(_agent(plugin_dir, md, name, "default"))
@@ -269,7 +302,7 @@ def _agents(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str,
         if p is None:
             continue
         declared.append(p)
-        if not p.is_file() or p.suffix != ".md":
+        if not _is_file(p) or p.suffix != ".md":
             errors.append(f"agents path must be a .md file: {raw}")
             continue
         fm, _ = _read_frontmatter(p)
@@ -305,7 +338,7 @@ def _commands(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[st
             out.append(_command(plugin_dir, name, {}, fm, body, _rel(plugin_dir, md), origin))
 
     if "commands" not in view and "commands" not in extra:
-        if (plugin_dir / "commands").is_dir():
+        if _is_dir(plugin_dir / "commands"):
             scan(plugin_dir / "commands", "default")
         return out
     declared: list[Path] = []
@@ -315,7 +348,7 @@ def _commands(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[st
             if p is None:
                 continue
             declared.append(p)
-            if p.is_dir():
+            if _is_dir(p):
                 scan(p, "manifest-path")
             else:
                 fm, body = _read_frontmatter(p)
@@ -374,7 +407,7 @@ def _hooks(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str, 
     """Hooks from ``hooks/hooks.json``, manifest ``hooks`` files or inline maps, then the entry's inline map."""
     out: list[PluginComponent] = []
     default = plugin_dir / "hooks" / "hooks.json"
-    if default.is_file() and _contained(plugin_dir, [default], "hooks", errors):
+    if _is_file(default) and _contained(plugin_dir, [default], "hooks", errors):
         data, ok = _load_json(default)
         if not ok:
             errors.append("hooks file is not valid JSON: hooks/hooks.json")
@@ -429,7 +462,7 @@ def _mcp_servers(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping
     servers: dict[str, tuple[dict, str]] = {}
     bundles: list[PluginComponent] = []
     default = plugin_dir / ".mcp.json"
-    if default.is_file() and _contained(plugin_dir, [default], "mcpServers", errors):
+    if _is_file(default) and _contained(plugin_dir, [default], "mcpServers", errors):
         data, ok = _load_json(default)
         if not ok:
             errors.append("mcpServers file is not valid JSON: .mcp.json")
@@ -517,7 +550,7 @@ def _lsp_servers(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping
     """LSP servers from ``.lsp.json`` then manifest/entry ``lspServers`` (later name wins); parsed, never started."""
     servers: dict[str, tuple[dict, str]] = {}
     default = plugin_dir / ".lsp.json"
-    if default.is_file() and _contained(plugin_dir, [default], "lspServers", errors):
+    if _is_file(default) and _contained(plugin_dir, [default], "lspServers", errors):
         data, ok = _load_json(default)
         if not ok:
             errors.append("lspServers file is not valid JSON: .lsp.json")
@@ -560,7 +593,7 @@ def _declared_files(plugin_dir: Path, raws: list[JsonValue], key: str, suffix: s
         if p is None:
             continue
         declared.append(p)
-        if p.is_dir():
+        if _is_dir(p):
             files += _walk_md(plugin_dir, p, suffix, key, errors)
         elif p.suffix == suffix:
             files.append(p)
@@ -580,7 +613,7 @@ def _output_styles(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mappi
         origin = "manifest-path"
     else:
         root = plugin_dir / "output-styles"
-        files, origin = (_walk_md(plugin_dir, root, ".md", "outputStyles", errors) if root.is_dir() else []), "default"
+        files, origin = (_walk_md(plugin_dir, root, ".md", "outputStyles", errors) if _is_dir(root) else []), "default"
     out: list[PluginComponent] = []
     for md in files:
         fm, body = _read_frontmatter(md)
@@ -597,7 +630,12 @@ def _themes(plugin_dir: Path, view: Mapping[str, JsonValue], errors: list[str]) 
         _default_ignored(plugin_dir, "themes", "experimental.themes", declared, errors)
         origin = "manifest-path"
     else:
-        files = _contained(plugin_dir, sorted((plugin_dir / "themes").glob("*.json")), "experimental.themes", errors)
+        try:
+            found = sorted((plugin_dir / "themes").glob("*.json"))
+        except OSError:  # EACCES under themes/: skip it, never raise
+            errors.append("experimental.themes path not found: themes")
+            found = []
+        files = _contained(plugin_dir, found, "experimental.themes", errors)
         origin = "default"
     out: list[PluginComponent] = []
     for p in files:
@@ -628,7 +666,7 @@ def _monitors(plugin_dir: Path, view: Mapping[str, JsonValue], errors: list[str]
         elif isinstance(raw, list):
             sources.append((None, raw, "plugin.json"))
         _default_ignored(plugin_dir, "monitors", "experimental.monitors", declared, errors)
-    elif default.is_file() and _contained(plugin_dir, [default], "experimental.monitors", errors):
+    elif _is_file(default) and _contained(plugin_dir, [default], "experimental.monitors", errors):
         sources.append((default, "monitors/monitors.json", "monitors/monitors.json"))
     for p, raw, origin in sources:
         if p is None:
@@ -660,7 +698,7 @@ def _workflows(plugin_dir: Path, view: Mapping[str, JsonValue], errors: list[str
         origin = "manifest-path"
     else:
         root = plugin_dir / "workflows"
-        files, origin = (_walk_md(plugin_dir, root, ".js", "workflows", errors) if root.is_dir() else []), "default"
+        files, origin = (_walk_md(plugin_dir, root, ".js", "workflows", errors) if _is_dir(root) else []), "default"
     if files:
         errors.append("workflows are not supported in Ziro")
     return [PluginComponent(kind="workflow", name=p.stem, path=_rel(plugin_dir, p), payload={"origin": origin})

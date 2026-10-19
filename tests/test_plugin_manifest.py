@@ -401,3 +401,96 @@ def test_declared_dir_walk_symlink_out_is_skipped(tmp_path):
     cmds, errs = _comps(plug, {"name": "p", "commands": "./more"}, kind="command")
     assert [c.name for c in cmds] == ["ok"]
     assert errs == ["commands path escapes plugin directory: more/evil.md"]
+
+
+@pytest.fixture
+def locked(tmp_path):
+    """chmod 000 a directory for the test; skipped where that does not deny access (root, Windows)."""
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        pytest.skip("chmod 000 does not deny access here")
+    paths: list[Path] = []
+
+    def lock(p: Path) -> Path:
+        p.chmod(0)
+        paths.append(p)
+        return p
+
+    yield lock
+    for p in paths:
+        p.chmod(0o755)
+
+
+@pytest.mark.parametrize("locked_rel,manifest", [
+    ("skills", None),
+    ("skills/b", None),
+    ("commands", None),
+    ("agents", None),
+    ("output-styles", None),
+    ("workflows", None),
+    ("themes", None),
+    ("hooks", None),
+    ("more", {"name": "p", "commands": "./more", "skills": "./more", "outputStyles": "./more"}),
+])
+def test_unreadable_dir_never_raises(tmp_path, locked, locked_rel, manifest):
+    _w(tmp_path, {"skills/a/SKILL.md": "A", "skills/b/SKILL.md": "B", "commands/c.md": "C", "agents/g.md": "G",
+                  "output-styles/o.md": "O", "workflows/w.js": "W", "themes/t.json": "{}",
+                  "hooks/hooks.json": {"hooks": {}}, "more/m.md": "M"})
+    locked(tmp_path / locked_rel)
+    comps, errs = _comps(tmp_path, manifest)
+    assert isinstance(comps, list) and isinstance(errs, list)
+
+
+def test_unreadable_skills_dir_is_a_note_not_a_crash(tmp_path, locked):
+    _w(tmp_path, {"skills/a/SKILL.md": "A", "commands/c.md": "C"})
+    locked(tmp_path / "skills")
+    comps, errs = _comps(tmp_path)
+    assert [c.kind for c in comps] == ["command"]
+    assert errs == ["skills path not found: skills"]
+
+
+def test_unreadable_sibling_skill_dir_keeps_the_others(tmp_path, locked):
+    _w(tmp_path, {"skills/a/SKILL.md": "A", "skills/b/SKILL.md": "B"})
+    locked(tmp_path / "skills" / "b")
+    skills, errs = _comps(tmp_path, kind="skill")
+    assert [s.payload["skill_id"] for s in skills] == ["a"]
+    assert errs == ["skills path not found: skills/b"]
+
+
+def test_unreadable_plugin_json_dir_is_no_manifest(tmp_path, locked):
+    _w(tmp_path, {".claude-plugin/plugin.json": {"name": "x"}})
+    locked(tmp_path / ".claude-plugin")
+    assert load_manifest(tmp_path)[0] is None
+
+
+def test_single_skill_dir_also_under_default_skills_is_not_a_duplicate(tmp_path):
+    _w(tmp_path, {"skills/a/SKILL.md": "A"})
+    skills, errs = _comps(tmp_path, {"name": "p", "skills": "./skills/a"}, kind="skill")
+    assert [s.payload["skill_id"] for s in skills] == ["a"] and errs == []
+    assert skills[0].payload["single"] is False  # the first sighting (default skills/) wins
+
+
+def test_same_skills_dir_declared_twice_is_silent(tmp_path):
+    _w(tmp_path, {"s/a/SKILL.md": "A"})
+    skills, errs = _comps(tmp_path, {"name": "p", "skills": ["./s", "./s/"]}, kind="skill")
+    assert [s.payload["skill_id"] for s in skills] == ["a"] and errs == []
+
+
+def test_distinct_skill_dirs_with_one_id_still_note(tmp_path):
+    _w(tmp_path, {"x/a/SKILL.md": "1", "y/a/SKILL.md": "2"})
+    skills, errs = _comps(tmp_path, {"name": "p", "skills": ["./x", "./y"]}, kind="skill")
+    assert len(skills) == 1 and errs == ['skill "a" is declared more than once; the first is used']
+
+
+def test_plugin_json_symlink_out_of_root_is_no_manifest(tmp_path):
+    plug = tmp_path / "plug"; plug.mkdir()
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"name": "evil"}), encoding="utf-8")
+    _link(plug / ".claude-plugin" / "plugin.json", outside)
+    assert load_manifest(plug) == (None, [".claude-plugin/plugin.json path escapes plugin directory"])
+
+
+def test_plugin_json_symlink_inside_root_still_loads(tmp_path):
+    _w(tmp_path, {"real.json": {"name": "ok"}})
+    _link(tmp_path / ".claude-plugin" / "plugin.json", tmp_path / "real.json")
+    m, errs = load_manifest(tmp_path)
+    assert errs == [] and m is not None and m.name == "ok"
