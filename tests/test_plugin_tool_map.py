@@ -30,12 +30,14 @@ def test_mcp_names():
     assert cc_to_ziro(["mcp__github__list_issues", "mcp__plugin_telegram_telegram__reply",
                        "mcp__srv", "mcp__other__*"]) == [
         "github:list_issues", "telegram:telegram:reply", "srv:*", "other:*"]
+    assert cc_to_ziro(["mcp__", "mcp__github__", "mcp__plugin_a_b"]) == []
 
 
 def test_inherit_core_covers_every_target_namespace():
-    ns = {t.split(":", 1)[0] for ts in CC_TOOL_MAP.values() for t in ts}
-    assert set(INHERIT_CORE) == {f"{n}:*" for n in ns}
-    assert "shell:*" in INHERIT_CORE and "fs_write:*" in INHERIT_CORE
+    assert INHERIT_CORE == (
+        "fs:*", "fs_write:*", "lsp:*", "rag:*", "shell:*", "subagent:*",
+        "tasks:*", "webfetch:*", "websearch:*",
+    )
 
 
 def test_ziro_to_cc():
@@ -46,6 +48,9 @@ def test_ziro_to_cc():
     assert ziro_to_cc("github:list_issues") == "mcp__github__list_issues"
     assert ziro_to_cc("telegram:telegram:reply") == "mcp__plugin_telegram_telegram__reply"
     assert ziro_to_cc("memory:save_memory") is None
+    assert ziro_to_cc("a:b:c:d") is None
+    assert ziro_to_cc(":x") is None
+    assert ziro_to_cc("fs:") is None
 
 
 def test_tool_input_roundtrip():
@@ -59,3 +64,4 @@ def test_tool_input_roundtrip():
         "command": "ls", "background": True}
     assert cc_tool_input("shell:run_shell", {"command": "ls", "cwd": "x"}) == {"command": "ls"}
     assert cc_tool_input("github:list_issues", {"q": 1}) == {"q": 1}
+    assert ziro_tool_args("Unknown", {"q": 1}) == {"q": 1}

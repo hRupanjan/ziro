@@ -85,7 +85,9 @@ def _mcp_to_ziro(name: str) -> str | None:
     server, separator, tool = body.partition("__")
     if not server:
         return None
-    return f"{server}:{tool or '*'}"
+    if not separator:
+        return f"{server}:*"
+    return f"{server}:{tool}" if tool else None
 
 
 def cc_to_ziro(names: Iterable[str]) -> list[str]:
@@ -181,8 +183,14 @@ def ziro_to_cc(name: str) -> str | None:
     parts = name.split(":")
     if len(parts) == 3:
         plugin, server, tool = parts
+        if not plugin or not server or not tool:
+            return None
         return f"mcp__plugin_{plugin}_{server}__{tool}"
+    if len(parts) != 2:
+        return None
     namespace, tool = parts
+    if not namespace or not tool:
+        return None
     if namespace in LOCAL_NAMESPACES:
         if namespace == "lsp":
             return "LSP"

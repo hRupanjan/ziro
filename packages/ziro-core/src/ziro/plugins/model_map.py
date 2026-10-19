@@ -1,4 +1,4 @@
-"""Claude Code model aliases and effort levels (D11, D12, D88)."""
+"""Claude Code model aliases and effort levels (D8, D88)."""
 from __future__ import annotations
 
 import re
