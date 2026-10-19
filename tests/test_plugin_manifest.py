@@ -494,3 +494,51 @@ def test_plugin_json_symlink_inside_root_still_loads(tmp_path):
     _link(tmp_path / ".claude-plugin" / "plugin.json", tmp_path / "real.json")
     m, errs = load_manifest(tmp_path)
     assert errs == [] and m is not None and m.name == "ok"
+
+
+def test_malformed_bundle_url_is_a_note_not_a_crash(tmp_path):
+    servers, errs = _comps(tmp_path, {"name": "p", "mcpServers": ["https://[::"]}, kind="mcp_server")
+    assert errs == ["MCP bundles are not supported yet: https://[::"]
+    assert [s.name for s in servers] == ["bundle"]
+
+
+def test_self_referential_default_hooks_symlink_never_raises(tmp_path):
+    _w(tmp_path, {"other.json": {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "a"}]}]}}})
+    _link(tmp_path / "hooks" / "hooks.json", tmp_path / "hooks" / "hooks.json")
+    hooks, _ = _comps(tmp_path, {"name": "p", "hooks": ["./other.json"]}, kind="hook")
+    assert [h.payload["cc_event"] for h in hooks] == ["Stop"]
+
+
+def test_malformed_mcp_entries_are_notes(tmp_path):
+    _w(tmp_path, {".mcp.json": {"mcpServers": {"good": {"command": "x"}, "bad": "oops"}}})
+    servers, errs = _comps(tmp_path, {"name": "p", "mcpServers": [42]}, kind="mcp_server")
+    assert [s.name for s in servers] == ["good"]
+    assert errs == ["mcpServers bad: server must be an object", "mcpServers entries must be paths or an object map"]
+
+
+def test_inline_mcp_non_object_server_is_a_note(tmp_path):
+    servers, errs = _comps(tmp_path, {"name": "p", "mcpServers": [{"a": {"command": "x"}, "b": 1}]}, kind="mcp_server")
+    assert [s.name for s in servers] == ["a"] and errs == ["mcpServers b: server must be an object"]
+
+
+def test_entry_hooks_replace_only_list_valued_events(tmp_path):
+    from ziro.plugins.manifest import _hooks
+    _w(tmp_path, {"hooks/hooks.json": {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "a"}]}],
+                                                  "SessionStart": [{"hooks": [{"type": "command", "command": "b"}]}]}}})
+    errs: list[str] = []
+    extra = {"hooks": {"Stop": "bad", "SessionStart": [{"hooks": [{"type": "command", "command": "c"}]}]}}
+    out = _hooks(tmp_path, {}, extra, errs)
+    assert sorted((c.payload["cc_event"], c.payload["command"]) for c in out) == [("SessionStart", "c"), ("Stop", "a")]
+    assert errs == ["hooks Stop: marketplace entry value must be a list"]
+
+
+def test_invalid_mcp_json_is_a_note_not_a_crash(tmp_path):
+    _w(tmp_path, {".mcp.json": "{nope"})
+    servers, errs = _comps(tmp_path, kind="mcp_server")
+    assert servers == [] and errs == ["mcpServers file is not valid JSON: .mcp.json"]
+
+
+def test_ws_with_only_headers_helper_is_refused(tmp_path):
+    _w(tmp_path, {".mcp.json": {"mcpServers": {"w": {"type": "ws", "url": "ws://h", "headersHelper": "./a.sh"}}}})
+    servers, errs = _comps(tmp_path, kind="mcp_server")
+    assert servers == [] and errs == ["ws server w: headers are not supported"]

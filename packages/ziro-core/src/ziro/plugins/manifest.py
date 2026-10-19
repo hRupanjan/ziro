@@ -416,8 +416,13 @@ def _hooks(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str, 
     for item in _as_list(view.get("hooks")):
         if isinstance(item, str):
             p = resolve_path(plugin_dir, item, key="hooks", errors=errors)
-            if p is None or p.resolve() == default.resolve():
+            if p is None:
                 continue
+            try:
+                if p.resolve() == default.resolve():
+                    continue
+            except (OSError, RuntimeError, ValueError):  # a symlink loop must not escape import
+                pass
             data, ok = _load_json(p)
             if not ok:
                 errors.append(f"hooks file is not valid JSON: {item}")
@@ -430,22 +435,29 @@ def _hooks(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str, 
             out += _hook_components(item, "plugin.json", "plugin.json")
     entry_hooks = extra.get("hooks")
     if isinstance(entry_hooks, dict):
-        out = [c for c in out if c.payload["cc_event"] not in entry_hooks]  # Decision 6: replace per event
-        out += _hook_components(entry_hooks, "marketplace.json", "marketplace.json")
+        replaced = {e: v for e, v in entry_hooks.items() if isinstance(v, list)}
+        errors += [f"hooks {e}: marketplace entry value must be a list" for e, v in entry_hooks.items() if not isinstance(v, list)]
+        out = [c for c in out if c.payload["cc_event"] not in replaced]  # Decision 6: replace per event
+        out += _hook_components(replaced, "marketplace.json", "marketplace.json")
     elif entry_hooks is not None:
         errors.append("hooks not yet supported in a marketplace entry")
     return out
 
 
-def _server_map(data: JsonValue, *, inline: bool) -> dict[str, dict] | None:
+def _objects(raw: Mapping[str, JsonValue], errors: list[str]) -> dict[str, dict]:
+    errors += [f"mcpServers {k}: server must be an object" for k, v in raw.items() if not isinstance(v, dict)]
+    return {k: v for k, v in raw.items() if isinstance(v, dict)}
+
+
+def _server_map(data: JsonValue, errors: list[str], *, inline: bool) -> dict[str, dict] | None:
     """The ``name -> server`` map of a ``mcpServers`` wrapper, an inline map, or a flat ``.mcp.json`` (M3)."""
     if not isinstance(data, dict):
         return None
     wrapper = data.get("mcpServers")
     if isinstance(wrapper, dict):
-        return {k: v for k, v in wrapper.items() if isinstance(v, dict)}
+        return _objects(wrapper, errors)
     if inline:
-        return {k: v for k, v in data.items() if isinstance(v, dict)}
+        return _objects(data, errors)
     if data and all(isinstance(v, dict) and ("command" in v or "url" in v) for v in data.values()):
         return {k: v for k, v in data.items() if isinstance(v, dict)}
     return None
@@ -467,12 +479,15 @@ def _mcp_servers(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping
         if not ok:
             errors.append("mcpServers file is not valid JSON: .mcp.json")
         else:
-            servers.update({n: (c, ".mcp.json") for n, c in (_server_map(data, inline=False) or {}).items()})
+            servers.update({n: (c, ".mcp.json") for n, c in (_server_map(data, errors, inline=False) or {}).items()})
     items = [(i, "plugin.json") for i in _as_list(view.get("mcpServers"))]
     items += [(i, "marketplace.json") for i in _as_list(extra.get("mcpServers"))]
     for item, origin in items:
         if isinstance(item, str) and _is_bundle(item):
-            stem = PurePosixPath(urlparse(item).path).stem
+            try:
+                stem = PurePosixPath(urlparse(item).path).stem
+            except ValueError:  # malformed authority, e.g. "https://[::"
+                stem = ""
             bundles.append(PluginComponent(kind="mcp_server", name=stem or "bundle", path=item,
                                            payload={"source": item, "origin": origin}))
             errors.append(f"MCP bundles are not supported yet: {item}")
@@ -484,13 +499,15 @@ def _mcp_servers(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping
             if not ok:
                 errors.append(f"mcpServers file is not valid JSON: {item}")
                 continue
-            found = _server_map(data, inline=False)
+            found = _server_map(data, errors, inline=False)
             if found is None:
                 errors.append(f"mcpServers file has no servers: {item}")
                 continue
             servers.update({n: (c, _rel(plugin_dir, p)) for n, c in found.items()})
         elif isinstance(item, dict):
-            servers.update({n: (c, origin) for n, c in (_server_map(item, inline=True) or {}).items()})
+            servers.update({n: (c, origin) for n, c in (_server_map(item, errors, inline=True) or {}).items()})
+        else:
+            errors.append("mcpServers entries must be paths or an object map")
     out: list[PluginComponent] = []
     for name, (cfg, origin) in servers.items():
         helper = cfg.get("headersHelper")
