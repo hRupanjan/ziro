@@ -111,6 +111,7 @@ class HookRunner:
         # Set by the graph builder: an MCP-tools-only lookup and the F06 allow check, for `mcp_tool` hooks.
         self.tool_lookup: Callable[[str], BaseTool | None] | None = None
         self.tool_allowed: Callable[[str], bool] | None = None
+        self.tool_source: Callable[[str], str] | None = None  # registry.source_of: "mcp" | "local"
         self._last_loop: asyncio.AbstractEventLoop | None = None
 
     # --- planning (cheap, safe on the event loop) ---
@@ -206,6 +207,8 @@ class HookRunner:
             runtime["tool_lookup"] = self.tool_lookup
         if self.tool_allowed is not None:
             runtime["tool_allowed"] = self.tool_allowed
+        if self.tool_source is not None:
+            runtime["tool_source"] = self.tool_source
         cctx = acc.ctx.model_copy(update={"runtime": runtime})
         futures = [(h, _CC_POOL.submit(h.invoke, cctx)) for h in cc]
         decisions: list[tuple[BuiltHook, HookDecision]] = []
