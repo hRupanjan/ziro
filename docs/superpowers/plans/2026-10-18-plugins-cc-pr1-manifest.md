@@ -526,7 +526,7 @@ def _skills(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str,
 
 (`Path(".").as_posix()` is `"."`, so `_rel(plugin_dir, plugin_dir)` already yields `"."`; the `or "."` is a guard.) Add `skill id is not usable: <id>` to the Decision 8 list of notes in the code docstring.
 
-- [ ] **Step 1: Write the failing tests** (append)
+- [x] **Step 1: Write the failing tests** (append)
 
 ```python
 from ziro.plugins.manifest import resolve_components
@@ -591,10 +591,10 @@ def test_duplicate_skill_id_first_wins(tmp_path):
     assert errs == ['skill "a" is declared more than once; the first is used']
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL, `NotImplementedError` from the `resolve_components` stub.
-- [ ] **Step 3: Implement** `resolve_components` (skills only so far) and `_skills` as above.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): manifest skills key, single-skill dirs and root SKILL.md` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL, `NotImplementedError` from the `resolve_components` stub.
+- [x] **Step 3: Implement** `resolve_components` (skills only so far) and `_skills` as above.
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): manifest skills key, single-skill dirs and root SKILL.md` (trailer).
 
 ### Task 6: Agents and commands (M1, M4, D37, D39, default-folder notes)
 

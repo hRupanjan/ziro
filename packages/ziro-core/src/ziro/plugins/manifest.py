@@ -7,10 +7,12 @@ discovery never raise, every rejected piece becomes a string in an ``errors`` li
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
 
+from ziro.plugins.models import PluginComponent
 from ziro.skills.frontmatter import read_frontmatter
 
 COMPONENT_KEYS: tuple[str, ...] = (
@@ -154,3 +156,71 @@ def _walk_md(d: Path, suffix: str) -> list[Path]:
         p for p in d.rglob(f"*{suffix}")
         if p.is_file() and not any(part.startswith(".") for part in p.relative_to(d).parts)
     )
+
+
+def _skills(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str, JsonValue],
+            plugin_name: str, errors: list[str]) -> list[PluginComponent]:
+    """Skills from ``skills/``, manifest/entry ``skills`` paths, single-skill dirs and a root ``SKILL.md`` (X7).
+
+    Extra notes: ``skill id is not usable: <id>``, ``skills path must be a directory: <rel>``,
+    ``skill "<id>" is declared more than once; the first is used``.
+    """
+    from ziro.sources.base import safe_id
+
+    dirs: list[tuple[Path, str]] = []
+    if (plugin_dir / "skills").is_dir():
+        dirs.append((plugin_dir / "skills", "default"))
+    for raw in _as_list(view.get("skills")) + _as_list(extra.get("skills")):
+        p = resolve_path(plugin_dir, raw, key="skills", errors=errors)  # type: ignore[arg-type]
+        if p is None:
+            continue
+        if not p.is_dir():
+            errors.append(f"skills path must be a directory: {raw}")
+            continue
+        dirs.append((p, "manifest-path"))
+    declared = "skills" in view or "skills" in extra
+    if not dirs and not declared and (plugin_dir / "SKILL.md").is_file():
+        dirs.append((plugin_dir, "default"))  # X7: the plugin root is one skill
+    root_key = plugin_dir.resolve()
+    seen_dirs: set[Path] = set()
+    seen_ids: set[str] = set()
+    out: list[PluginComponent] = []
+    for d, origin in dirs:
+        if d.resolve() in seen_dirs:
+            continue
+        seen_dirs.add(d.resolve())
+        if (d / "SKILL.md").is_file():
+            cands = [(d, True)]
+        else:
+            cands = [(c, False) for c in sorted(d.iterdir())
+                     if c.is_dir() and not c.name.startswith(".") and (c / "SKILL.md").is_file()]
+        for sd, single in cands:
+            fm, body = _read_frontmatter(sd / "SKILL.md")
+            if sd.resolve() == root_key:
+                fm_name = fm.get("name")
+                sid = fm_name if isinstance(fm_name, str) and safe_id(fm_name) else plugin_name
+            else:
+                sid = sd.name
+            if not safe_id(sid):
+                errors.append(f"skill id is not usable: {sid}")
+                continue
+            if sid in seen_ids:
+                errors.append(f'skill "{sid}" is declared more than once; the first is used')
+                continue
+            seen_ids.add(sid)
+            out.append(PluginComponent(
+                kind="skill", name=str(fm.get("name") or sid), path=_rel(plugin_dir, sd / "SKILL.md"),
+                payload={"description": fm.get("description", ""), "body": body,
+                         "root": _rel(plugin_dir, sd if single else d) or ".",
+                         "skill_id": sid, "single": single, "origin": origin}))
+    return out
+
+
+def resolve_components(plugin_dir: Path, manifest: RawManifest | None, *, plugin_name: str,
+                       entry: dict | None = None) -> tuple[list[PluginComponent], list[str]]:
+    """Every component of the plugin plus the notes for rejected pieces (skills so far)."""
+    errors: list[str] = []
+    view = component_view(manifest)
+    extra: dict[str, JsonValue] = {}  # Task 9 fills both from ``entry``
+    comps = _skills(plugin_dir, view, extra, plugin_name, errors)
+    return comps, errors

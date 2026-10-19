@@ -72,3 +72,64 @@ def test_resolve_path_missing_and_non_string(tmp_path):
     assert resolve_path(tmp_path, "./nope.md", key="agents", errors=errs) is None
     assert resolve_path(tmp_path, 3, key="agents", errors=errs) is None  # type: ignore[arg-type]
     assert errs == ["agents path not found: ./nope.md", "agents path must be a string"]
+
+
+from ziro.plugins.manifest import resolve_components
+
+
+def _skills_of(root, manifest=None, name="demo"):
+    if manifest is not None:
+        _w(root, {".claude-plugin/plugin.json": manifest})
+    comps, errs = resolve_components(root, load_manifest(root)[0], plugin_name=name)
+    return {c.payload["skill_id"]: c for c in comps if c.kind == "skill"}, errs
+
+
+def test_manifest_skills_add_to_default_and_dedupe(tmp_path):
+    _w(tmp_path, {"skills/a/SKILL.md": "---\nname: a\n---\nA", "config/skills/b/SKILL.md": "B"})
+    got, errs = _skills_of(tmp_path, {"name": "demo", "skills": ["./config/skills/", "./skills/"]})
+    assert set(got) == {"a", "b"} and errs == []
+    assert got["b"].payload["root"] == "config/skills" and got["b"].payload["single"] is False
+    assert got["b"].payload["origin"] == "manifest-path" and got["a"].payload["origin"] == "default"
+
+
+def test_declared_single_skill_dirs(tmp_path):
+    _w(tmp_path, {"skills/eng/ask/SKILL.md": "x", "skills/eng/tdd/SKILL.md": "y", "skills/eng/other/SKILL.md": "z"})
+    got, _ = _skills_of(tmp_path, {"name": "demo", "skills": ["./skills/eng/ask", "./skills/eng/tdd"]})
+    assert set(got) == {"ask", "tdd"}  # default skills/ holds no <name>/SKILL.md, sibling "other" stays out
+    assert got["ask"].payload["single"] is True and got["ask"].payload["root"] == "skills/eng/ask"
+    assert got["ask"].path == "skills/eng/ask/SKILL.md"
+
+
+def test_root_skill_md_x7(tmp_path):
+    _w(tmp_path, {"SKILL.md": "---\nname: rooty\ndescription: d\n---\nbody"})
+    got, _ = _skills_of(tmp_path)
+    assert list(got) == ["rooty"] and got["rooty"].payload["root"] == "." and got["rooty"].payload["single"]
+
+
+def test_root_skill_md_unsafe_name_uses_plugin_name(tmp_path):
+    _w(tmp_path, {"SKILL.md": "---\nname: ../bad\n---\nbody"})
+    assert list(_skills_of(tmp_path, name="pname")[0]) == ["pname"]
+
+
+def test_root_skill_md_ignored_when_skills_declared_or_default(tmp_path):
+    _w(tmp_path, {"SKILL.md": "r", "skills/a/SKILL.md": "a"})
+    assert list(_skills_of(tmp_path)[0]) == ["a"]
+
+
+def test_skills_dot_is_root(tmp_path):
+    _w(tmp_path, {"SKILL.md": "---\nname: one\n---\nx"})
+    assert list(_skills_of(tmp_path, {"name": "demo", "skills": "."})[0]) == ["one"]
+
+
+def test_skills_path_errors(tmp_path):
+    _w(tmp_path, {"f.md": "x"})
+    _, errs = _skills_of(tmp_path, {"name": "demo", "skills": ["./f.md", "./missing", "../up"]})
+    assert errs == ["skills path must be a directory: ./f.md", "skills path not found: ./missing",
+                    'skills path must start with "./": ../up']
+
+
+def test_duplicate_skill_id_first_wins(tmp_path):
+    _w(tmp_path, {"skills/a/SKILL.md": "1", "more/a/SKILL.md": "2"})
+    got, errs = _skills_of(tmp_path, {"name": "demo", "skills": "./more"})
+    assert got["a"].path == "skills/a/SKILL.md"
+    assert errs == ['skill "a" is declared more than once; the first is used']
