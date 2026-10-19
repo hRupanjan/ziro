@@ -63,7 +63,7 @@ def test_hook_specs_skip_unmapped_event(tmp_path, monkeypatch):
     from ziro.plugins import discovery
 
     monkeypatch.setattr(discovery, "_REGISTRY", None)
-    d = _make_plugin_with_hook(tmp_path / "plugins", "mp", event="Setup")  # not a ziro event
+    d = _make_plugin_with_hook(tmp_path / "plugins", "mp", event="TeammateIdle")  # not a ziro event (Setup is, since D78)
     discovery.reload_registry(
         native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n", enabled_state={})
     trust.record_plugin_trust("local/mp", d)

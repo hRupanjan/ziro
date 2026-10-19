@@ -1194,7 +1194,7 @@ def test_parallel_is_in_the_hooks_schema_and_yaml():
   - `discovery._cc_hook_spec(plugin: Plugin, base: Path, cc_event: str, matcher: str, raw: Mapping[str, object], index: int, *, origin: str = "hooks") -> HookSpec | None`: `cc_handler(cc_event, raw, plugin_root=str(base))`; `None` when that is `None`; else `HookSpec(name=f"{ns}:{cc_event}:{index}" (origin "hooks") or f"{ns}:{origin}:{cc_event}:{index}", event=CC_EVENT_MAP[cc_event], matcher=matcher or "*", shell=h.command or h.url or h.tool or "cc", interpolate=False, use_bash=True, stdin="claude_code", env={"CLAUDE_PLUGIN_ROOT": str(base)}, on_error="allow", plugin_id=plugin.id, cc=h, timeout_s=effective_timeout(h))`.
   - `enabled_plugin_hook_specs(*, headless=False)`: same trust gate as today; for each hook component, raw = `payload.get("handler")` or the fallback dict of Decision 3; skip components whose spec is `None`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_hooks_cc.py
@@ -1275,10 +1275,10 @@ def test_untrusted_and_headless_hooks_stay_inert(tmp_path, monkeypatch):
     assert disc.enabled_plugin_hook_specs() == []
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_hooks_cc.py -q -p no:cacheprovider`. Expected: FAIL (`KeyError: 'handler'` or the missing import note assertion).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_hooks_cc.py tests/test_plugin_hooks.py tests/test_plugin_config_seams.py tests/test_plugins_import.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider` plus PR 1's `tests/test_plugin_manifest.py`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): surface Claude Code hooks with full handler fields, grants and import notes` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_hooks_cc.py -q -p no:cacheprovider`. Expected: FAIL (`KeyError: 'handler'` or the missing import note assertion).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_hooks_cc.py tests/test_plugin_hooks.py tests/test_plugin_config_seams.py tests/test_plugins_import.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider` plus PR 1's `tests/test_plugin_manifest.py`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): surface Claude Code hooks with full handler fields, grants and import notes` (trailer).
 
 ### Task 10: `HooksContextProvider`; `session_start`/`pre_turn` leave `agent_node`
 

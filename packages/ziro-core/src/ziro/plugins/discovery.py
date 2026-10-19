@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict, Unpack
 
@@ -28,6 +29,7 @@ from ziro.state.threads_index import thread_plugin_overrides
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
+    from ziro.hooks.models import HookSpec
     from ziro.spec import PluginConfig
 
 _STATE_FILE = "plugins_state.json"
@@ -586,67 +588,54 @@ def merge_plugin_mcp_servers(
     return merged
 
 
-# Claude-Code hook event names → ziro HookEvent values (F33.5). Unmapped CC events
-# (e.g. "Setup") are skipped — no silent misfire.
-_CC_TO_ZIRO_EVENT: dict[str, str] = {
-    "PreToolUse": "pre_tool",
-    "PostToolUse": "post_tool",
-    "UserPromptSubmit": "pre_turn",
-    "Stop": "post_turn",
-    "SubagentStop": "subagent_stop",
-    "SessionStart": "session_start",
-    "SessionEnd": "session_end",
-    "PreCompact": "pre_compact",
-    "Notification": "notification",
-}
+def _cc_hook_spec(
+    plugin: Plugin, base: Path, cc_event: str, matcher: str, raw: Mapping[str, object], index: int, *,
+    origin: str = "hooks",
+) -> HookSpec | None:
+    """One Claude Code handler as a ``HookSpec`` carrying its ``CcHandler``; ``None`` when Ziro cannot run it
+    (``cc_hook_import_notes`` says why)."""
+    from ziro.hooks.cc import CC_EVENT_MAP, cc_handler, effective_timeout
+    from ziro.hooks.models import HookSpec
+
+    h = cc_handler(cc_event, raw, plugin_root=str(base))
+    if h is None:
+        return None
+    ns = plugin.id.rsplit("/", 1)[-1]
+    return HookSpec(
+        name=f"{ns}:{cc_event}:{index}" if origin == "hooks" else f"{ns}:{origin}:{cc_event}:{index}",
+        event=CC_EVENT_MAP[cc_event], matcher=matcher or "*", shell=h.command or h.url or h.tool or "cc",
+        interpolate=False, use_bash=True, stdin="claude_code", env={"CLAUDE_PLUGIN_ROOT": str(base)},
+        on_error="allow",  # a third-party hook must never hard-block a turn
+        plugin_id=plugin.id, cc=h, timeout_s=effective_timeout(h))
 
 
-def enabled_plugin_hook_specs(*, headless: bool = False) -> list:
-    """``HookSpec`` objects for every INSTALLED **and TRUSTED** plugin's
-    ``hooks.json`` (F33.5). Plugin hooks run shell (``shell_exec`` grant) → they
-    surface ONLY when ``trust.plugin_dangerous_allowed(id, dir, headless)``
-    (force-inert under ``ZIRO_STRICT_SECURITY`` / headless). Each becomes a
-    CC-compat shell hook: verbatim command (no interpolation), run through bash,
-    fed a Claude-Code-shaped stdin, with ``CLAUDE_PLUGIN_ROOT`` exported. Every
-    spec carries ``plugin_id`` so ``Hook.invoke`` (thread-scoped plugins) can
-    no-op it at run time when its owning plugin is inactive for the current
-    thread — this is the UNION of installed plugins (not just globally-enabled
-    ones), same as ``enabled_plugin_skill_roots``/``combined_skill_roots``; global
-    on/off is no longer the gate, per-thread activation is. Trust remains
+def enabled_plugin_hook_specs(*, headless: bool = False) -> list[HookSpec]:
+    """``HookSpec`` objects (each carrying its ``CcHandler``) for every INSTALLED **and TRUSTED** plugin's
+    hooks (hooks.json, manifest and marketplace entry). Plugin hooks run code (``shell_exec``/``network``
+    grants) so they surface ONLY when ``trust.plugin_dangerous_allowed(id, dir, headless, entry)`` (force-inert
+    under ``ZIRO_STRICT_SECURITY`` and headless; the entry binds a Claude Code marketplace entry into the
+    trust hash). Every spec carries ``plugin_id`` so ``Hook.invoke`` (thread-scoped plugins) can no-op it at
+    run time when its owning plugin is inactive for the current thread: the UNION of installed plugins, same as
+    ``enabled_plugin_skill_roots``; per-thread activation is the gate, not global on/off. Trust remains
     required regardless of activation."""
     from ziro.core import trust
-    from ziro.hooks.models import HookEvent, HookSpec
 
-    out: list = []
+    out: list[HookSpec] = []
     for p in _surface_plugins():
         base = _plugin_dir(p)
         if base is None:
             continue
         if not trust.plugin_dangerous_allowed(p.id, base, headless=headless, entry=p.trust_entry):
-            continue  # untrusted third-party shell → inert
-        ns = p.id.rsplit("/", 1)[-1]
-        i = 0
-        for comp in p.components:
-            if comp.kind != "hook":
-                continue
-            cc_event = str(comp.payload.get("cc_event", ""))
-            ziro_event = _CC_TO_ZIRO_EVENT.get(cc_event)
-            command = str(comp.payload.get("command", ""))
-            if ziro_event is None or not command:
-                continue  # unmapped event / empty command → skip
-            out.append(HookSpec(
-                name=f"{ns}:{cc_event}:{i}",
-                event=HookEvent(ziro_event),
-                matcher=str(comp.payload.get("matcher", "*")) or "*",
-                shell=command,
-                interpolate=False,
-                use_bash=True,
-                stdin="claude_code",
-                env={"CLAUDE_PLUGIN_ROOT": str(base)},
-                on_error="allow",  # a third-party hook must never hard-block a turn
-                plugin_id=p.id,
-            ))
-            i += 1
+            continue  # untrusted third-party code → inert
+        for i, comp in enumerate(c for c in p.components if c.kind == "hook"):
+            payload = comp.payload
+            raw = payload.get("handler")
+            if not isinstance(raw, Mapping):  # a component built without the raw handler (Decision 3)
+                raw = {"command": payload.get("command"), "type": payload.get("hook_type") or payload.get("type"),
+                       "args": payload.get("args"), "timeout": payload.get("timeout"), "shell": payload.get("shell")}
+            spec = _cc_hook_spec(p, base, str(payload.get("cc_event", "")), str(payload.get("matcher") or "*"), raw, i)
+            if spec is not None:
+                out.append(spec)
     return out
 
 

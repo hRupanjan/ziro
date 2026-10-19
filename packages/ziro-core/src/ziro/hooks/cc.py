@@ -331,7 +331,7 @@ def cc_hook_grants(raw: Mapping[str, object]) -> list[Grant]:
     if _hook_type(raw) == "http":
         return [Grant(kind="network", detail=_str(raw.get("url"))[:60])]
     detail = _str(raw.get("command")) or _str(raw.get("tool")) or _str(raw.get("prompt"))
-    return [Grant(kind="shell_exec", detail=detail[:60])]
+    return [Grant(kind="shell_exec", detail=detail[:60])] if detail else []  # nothing runnable, nothing to consent to
 
 
 def _event_target(ctx: HookContext) -> str | None:

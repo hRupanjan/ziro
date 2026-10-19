@@ -383,12 +383,16 @@ def _load_json(path: Path) -> tuple[JsonValue | None, bool]:
         return None, False
 
 
-def _hook_components(event_map: Mapping[str, JsonValue], rel_path: str, origin: str) -> list[PluginComponent]:
+def _hook_components(event_map: Mapping[str, JsonValue], rel_path: str, origin: str, *,
+                     errors: list[str]) -> list[PluginComponent]:
+    from ziro.hooks.cc import cc_hook_grants, cc_hook_import_notes, cc_matcher_note
+
     out: list[PluginComponent] = []
     for event, entries in event_map.items():
         for entry in entries if isinstance(entries, list) else []:
             if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
                 continue
+            matcher_note = cc_matcher_note(entry.get("matcher"))
             for h in entry["hooks"]:  # type: ignore[union-attr]
                 if not isinstance(h, dict):
                     continue
@@ -400,7 +404,10 @@ def _hook_components(event_map: Mapping[str, JsonValue], rel_path: str, origin: 
                     payload={"cc_event": event, "matcher": entry.get("matcher", "*"), "command": cmd, "type": kind,
                              "hook_type": kind, "args": h["args"] if isinstance(h.get("args"), list) else None,
                              "timeout": h.get("timeout"), "shell": h.get("shell"), "origin": origin, "handler": dict(h)},
-                    grants=[Grant(kind="shell_exec", detail=cmd[:60])] if cmd else []))
+                    grants=cc_hook_grants(h)))
+                for note in [*cc_hook_import_notes(event, h), *([matcher_note] if matcher_note else [])]:
+                    if note not in errors:
+                        errors.append(note)
     return out
 
 
@@ -414,7 +421,7 @@ def _hooks(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str, 
         if not ok:
             errors.append("hooks file is not valid JSON: hooks/hooks.json")
         elif isinstance(data, dict) and isinstance(event_map := data.get("hooks"), dict):
-            out += _hook_components(event_map, "hooks/hooks.json", "hooks/hooks.json")
+            out += _hook_components(event_map, "hooks/hooks.json", "hooks/hooks.json", errors=errors)
     for item in _as_list(view.get("hooks")):
         if isinstance(item, str):
             p = resolve_path(plugin_dir, item, key="hooks", errors=errors)
@@ -430,17 +437,17 @@ def _hooks(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str, 
                 errors.append(f"hooks file is not valid JSON: {item}")
             elif isinstance(data, dict) and isinstance(event_map := data.get("hooks"), dict):
                 rel = _rel(plugin_dir, p)
-                out += _hook_components(event_map, rel, rel)
+                out += _hook_components(event_map, rel, rel, errors=errors)
             else:
                 errors.append(f'hooks file has no "hooks" object: {item}')
         elif isinstance(item, dict):
-            out += _hook_components(item, "plugin.json", "plugin.json")
+            out += _hook_components(item, "plugin.json", "plugin.json", errors=errors)
     entry_hooks = extra.get("hooks")
     if isinstance(entry_hooks, dict):
         replaced = {e: v for e, v in entry_hooks.items() if isinstance(v, list)}
         errors += [f"hooks {e}: marketplace entry value must be a list" for e, v in entry_hooks.items() if not isinstance(v, list)]
         out = [c for c in out if c.payload["cc_event"] not in replaced]  # Decision 6: replace per event
-        out += _hook_components(replaced, "marketplace.json", "marketplace.json")
+        out += _hook_components(replaced, "marketplace.json", "marketplace.json", errors=errors)
     elif entry_hooks is not None:
         errors.append("hooks not yet supported in a marketplace entry")
     return out
