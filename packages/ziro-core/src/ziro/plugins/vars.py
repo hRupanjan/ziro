@@ -10,18 +10,26 @@ forward slashes on every OS.
 
 from __future__ import annotations
 
+import hashlib
+import logging
 import re
 from collections.abc import Mapping
 from pathlib import Path
 
 from ziro.core.paths import resolve_user_root
 
+logger = logging.getLogger(__name__)
+
+_MAX_NAME = 100  # keeps the dir name far below NAME_MAX; a hash suffix keeps truncated ids distinct
 _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_.]*)\}")
 
 
 def sanitize_plugin_id(plugin_id: str) -> str:
     # "_" for an empty id so it never maps onto the shared data root
-    return re.sub(r"[^A-Za-z0-9_-]", "-", plugin_id) or "_"
+    name = re.sub(r"[^A-Za-z0-9_-]", "-", plugin_id) or "_"
+    if len(name) > _MAX_NAME:
+        name = f"{name[:_MAX_NAME]}-{hashlib.sha256(plugin_id.encode()).hexdigest()[:8]}"
+    return name
 
 
 def data_root() -> Path:
@@ -34,7 +42,10 @@ def _data_dir_path(plugin_id: str) -> Path:
 
 def plugin_data_dir(plugin_id: str) -> Path:
     d = _data_dir_path(plugin_id)
-    d.mkdir(parents=True, exist_ok=True)
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:  # never let a data dir block discovery or a session start
+        logger.debug("plugin data dir %s not created: %s", d, exc)
     return d
 
 

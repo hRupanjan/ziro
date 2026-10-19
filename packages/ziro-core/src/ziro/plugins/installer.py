@@ -22,6 +22,7 @@ exception to the caller.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -128,14 +129,26 @@ def _fetch(source: str, ref: str | None, dest: Path) -> None:
         shutil.copytree(p, dest)
 
 
-# "data" is the shared plugin-data root under the plugins dir, so it cannot be an install slot.
-_RESERVED_SLOT = "data"
-_RESERVED_MSG = "a plugin named 'data' cannot be installed: that name is reserved for plugin data"
+# The slot is plugin-controlled (last segment of plugin.id): it must be ONE plain path segment
+# that cannot alias the plugins root, the user root, the data root, the staging tree or the ledger.
+_RESERVED_SLOTS = frozenset({"data", ".staging", "installed.json"})
+_SLOT_OK = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")  # no leading dot, so never "." or ".."
 
 
-def _rmtree(path: Path) -> None:
-    # The shared data root holds every plugin's data; never delete it wholesale.
-    if path.resolve() == vars.data_root().resolve():
+def _slot_error(slot: str) -> str:
+    if slot in _RESERVED_SLOTS:
+        return f"a plugin named '{slot}' cannot be installed: that name is reserved"
+    if not _SLOT_OK.fullmatch(slot):
+        return "plugin name is not a safe install directory name"
+    return ""
+
+
+def _rmtree(path: Path, *, root: Path | None = None) -> None:
+    # Only ever delete a strict child of the plugins dir, never the plugins root, the user
+    # root or the shared data root (which holds every plugin's data).
+    pdir = (root or _plugins_dir("user")).resolve()
+    target = path.resolve()
+    if target.parent != pdir or target == vars.data_root().resolve():
         return
     shutil.rmtree(path, ignore_errors=True)
 
@@ -155,12 +168,12 @@ def stage(
     pdir = plugins_dir or _plugins_dir(scope)
     pdir.mkdir(parents=True, exist_ok=True)
     staging = pdir / ".staging"
-    _rmtree(staging)
+    _rmtree(staging, root=pdir)
 
     try:
         _fetch(source, ref, staging)
     except Exception as exc:  # noqa: BLE001 — surface as a status, don't crash the caller
-        _rmtree(staging)
+        _rmtree(staging, root=pdir)
         return InstallResult("error", "", None, f"fetch failed: {exc}", None)
 
     kind: Literal["git", "local"] = "git" if _looks_git(source) else "local"
@@ -168,13 +181,13 @@ def stage(
         plugin = import_claude_code(
             staging, source=PluginSource(kind=kind, locator=source, ref=ref), scope=scope)
     except Exception as exc:  # noqa: BLE001
-        _rmtree(staging)
+        _rmtree(staging, root=pdir)
         return InstallResult("error", "", None, f"import failed: {exc}", None)
 
     slot = plugin.id.rsplit("/", 1)[-1]
-    if slot == _RESERVED_SLOT:
-        _rmtree(staging)
-        return InstallResult("error", plugin.id, None, _RESERVED_MSG, None)
+    if err := _slot_error(slot):
+        _rmtree(staging, root=pdir)
+        return InstallResult("error", plugin.id, None, err, None)
     return StagedInstall(
         plugin_id=plugin.id, manifest=build_consent_manifest(plugin),
         staging=str(staging), dest=str(pdir / slot),
@@ -188,19 +201,27 @@ def commit(staged: StagedInstall, decision: ConsentDecision) -> InstallResult:
     on a full ``install`` of a dangerous plugin), write the ledger, and reload the
     registry so components surface. Never raises."""
     staging = Path(staged.staging)
+    pdir = staging.parent
     if decision == "cancel":
-        _rmtree(staging)
+        _rmtree(staging, root=pdir)
         return InstallResult("cancelled", staged.plugin_id, None, "cancelled", staged.manifest)
 
     dest = Path(staged.dest)
-    if dest.name == _RESERVED_SLOT:
-        _rmtree(staging)
-        return InstallResult("error", staged.plugin_id, None, _RESERVED_MSG, staged.manifest)
+    err = _slot_error(dest.name)
+    if not err and (staging.name != ".staging" or dest.resolve().parent != pdir.resolve()):
+        err = "install destination is outside the plugins directory"
+    if err:
+        _rmtree(staging, root=pdir)
+        return InstallResult("error", staged.plugin_id, None, err, staged.manifest)
     if not staging.exists():
         return InstallResult("error", staged.plugin_id, None, "staging tree missing", staged.manifest)
     if dest.exists():
-        _rmtree(dest)
-    shutil.move(str(staging), str(dest))
+        _rmtree(dest, root=pdir)
+    try:
+        shutil.move(str(staging), str(dest))
+    except OSError as exc:
+        _rmtree(staging, root=pdir)
+        return InstallResult("error", staged.plugin_id, None, f"install failed: {exc}", staged.manifest)
 
     trusted = decision == "install" and staged.manifest.has_dangerous
     if trusted:
@@ -266,11 +287,14 @@ def remove(plugin_id: str, *, keep_data: bool = False) -> bool:
         return False
     path = entry.get("path")
     if isinstance(path, str):
-        _rmtree(Path(path))
+        try:
+            _rmtree(Path(path), root=_plugins_dir(entry.get("scope", "user")))
+        except RuntimeError:  # project layer gone: nothing safe to delete
+            pass
     if not keep_data:
         data = vars._data_dir_path(plugin_id)
         if data.is_dir():
-            _rmtree(data)
+            _rmtree(data, root=vars.data_root())
     _save_ledger(ledger)
     trust.revoke_plugin_trust(plugin_id)
     discovery.reload_registry()

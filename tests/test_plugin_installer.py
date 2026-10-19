@@ -172,6 +172,83 @@ def test_commit_refuses_slot_data_and_keeps_data_root(tmp_path):
     assert installer.list_installed() == {}
 
 
+BAD_SLOTS = ["..", ".", "installed.json", ".staging", "a/b", "a\\b", ""]
+
+
+def _seed_home(tmp_path):
+    """Ledger + a plugin tree + user-root state that no install may ever delete."""
+    from ziro.plugins import installer
+
+    keep = _src_plugin(tmp_path / "src", "keeper")
+    assert installer.install(str(keep), consent=lambda m: "install").status == "installed"
+    (tmp_path / "home" / "users.json").write_text("{}", encoding="utf-8")
+    return json.dumps(installer.list_installed(), sort_keys=True)
+
+
+def _assert_intact(tmp_path, ledger):
+    from ziro.plugins import installer
+
+    home = tmp_path / "home"
+    assert (home / "users.json").read_text(encoding="utf-8") == "{}"
+    assert (home / "plugins" / "keeper" / ".claude-plugin" / "plugin.json").is_file()
+    assert (home / "plugins" / "installed.json").is_file()
+    assert json.dumps(installer.list_installed(), sort_keys=True) == ledger
+
+
+# "a/b" is not a manifest-side case: the id's last segment is "b", a safe slot. It stays in
+# BAD_SLOTS for the forged-dest test below.
+@pytest.mark.parametrize("slot", [s for s in BAD_SLOTS if s != "a/b"])
+def test_stage_commit_refuse_unsafe_slot(tmp_path, slot):
+    from ziro.plugins import installer
+
+    ledger = _seed_home(tmp_path)
+    src = _src_plugin(tmp_path / "src", "evil")
+    (src / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": slot, "version": "1.0.0"}), encoding="utf-8")
+    res = installer.install(str(src), consent=lambda m: "install")
+    assert res.status == "error"
+    _assert_intact(tmp_path, ledger)
+
+
+@pytest.mark.parametrize("slot", BAD_SLOTS)
+def test_commit_refuses_forged_dest(tmp_path, slot):
+    from ziro.plugins import installer
+
+    ledger = _seed_home(tmp_path)
+    staged = installer.stage(str(_src_plugin(tmp_path / "src", "ok")))
+    assert isinstance(staged, installer.StagedInstall)
+    staged.dest = str(tmp_path / "home" / "plugins") + "/" + slot
+    res = installer.commit(staged, "install")
+    assert res.status == "error"
+    _assert_intact(tmp_path, ledger)
+
+
+def test_commit_refuses_dest_outside_plugins_dir(tmp_path):
+    from ziro.plugins import installer
+
+    ledger = _seed_home(tmp_path)
+    staged = installer.stage(str(_src_plugin(tmp_path / "src", "ok")))
+    assert isinstance(staged, installer.StagedInstall)
+    staged.dest = str(tmp_path / "elsewhere" / "ok")
+    assert installer.commit(staged, "install").status == "error"
+    _assert_intact(tmp_path, ledger)
+
+
+def test_commit_move_failure_is_an_error_result(tmp_path, monkeypatch):
+    from ziro.plugins import installer
+
+    staged = installer.stage(str(_src_plugin(tmp_path / "src", "ok")))
+    assert isinstance(staged, installer.StagedInstall)
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(installer.shutil, "move", boom)
+    res = installer.commit(staged, "install")
+    assert res.status == "error" and "disk full" in res.message
+    assert installer.list_installed() == {}
+
+
 def test_rmtree_refuses_data_root(tmp_path):
     from ziro.plugins import installer, vars
 

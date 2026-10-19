@@ -524,10 +524,14 @@ def enabled_plugin_mcp_servers(
                 trusted = trust.plugin_dangerous_allowed(p.id, base, headless=headless)
             if dangerous and not trusted:  # before translating: it mkdirs the plugin data dir
                 continue
-            server = _cc_mcp_to_server(
-                cfg, name=comp.name, plugin_root=base, plugin_id=p.id,
-                allow_helper=bool(trusted) and _has_helper(cfg),
-            )
+            try:
+                server = _cc_mcp_to_server(
+                    cfg, name=comp.name, plugin_root=base, plugin_id=p.id,
+                    allow_helper=bool(trusted) and _has_helper(cfg),
+                )
+            except Exception as exc:  # noqa: BLE001 — one bad component must not block a session
+                logger.debug("plugin %s mcp server %r skipped: %s", p.id, comp.name, exc)
+                continue
             if server is None:
                 continue
             out[f"{ns}:{comp.name}"] = server

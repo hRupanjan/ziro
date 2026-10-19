@@ -68,3 +68,23 @@ def test_untrusted_stdio_server_creates_no_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(disc, "_REGISTRY", reg)
     assert disc.enabled_plugin_mcp_servers(active_ids={"mk/srv"}) == {}
     assert not (tmp_path / "zh" / "plugins" / "data").exists()
+
+
+def test_long_name_and_failing_translation_never_block_the_merge(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    cfg = {"type": "http", "url": "https://e/${CLAUDE_PLUGIN_DATA}/x"}
+    p = _plug(tmp_path, {"s": cfg, "t": cfg}, pid="mk/" + "n" * 300)
+    reg = PluginRegistry(); reg.add(p)
+    monkeypatch.setattr(disc, "_REGISTRY", reg)
+    assert len(disc.merge_plugin_mcp_servers({})["servers"]) == 2
+
+    real = disc._cc_mcp_to_server
+
+    def flaky(cfg, *, name, **kw):
+        if name == "s":
+            raise OSError("boom")
+        return real(cfg, name=name, **kw)
+
+    monkeypatch.setattr(disc, "_cc_mcp_to_server", flaky)
+    assert list(disc.merge_plugin_mcp_servers({})["servers"]) == [f"{'n' * 300}:t"]

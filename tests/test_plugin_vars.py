@@ -61,3 +61,22 @@ def test_cli_remove_keep_data_flag():
 
     assert build_parser().parse_args(["remove", "mk/x", "--keep-data"]).keep_data is True
     assert build_parser().parse_args(["remove", "mk/x"]).keep_data is False
+
+
+def test_long_plugin_id_is_bounded_distinct_and_never_raises(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    a, b = "mk/" + "a" * 300, "mk/" + "a" * 299 + "b"
+    assert len(sanitize_plugin_id(a)) < 120 and sanitize_plugin_id(a) != sanitize_plugin_id(b)
+    assert plugin_data_dir(a).is_dir()
+
+
+def test_plugin_data_dir_swallows_oserror(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+
+    def boom(self, *a, **k):
+        raise OSError(36, "File name too long")
+
+    monkeypatch.setattr(Path, "mkdir", boom)
+    assert plugin_data_dir("mk/x").name == "mk-x"
