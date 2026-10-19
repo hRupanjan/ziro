@@ -1,0 +1,77 @@
+"""Claude Code plugin agent profiles."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+
+from ziro.core.agent_md import AgentDefinition
+from ziro.core.agent_profiles import AgentProfile
+from ziro.plugins.model_map import cc_effort_to_ziro, cc_model_to_token
+from ziro.plugins.tool_map import cc_to_ziro
+from ziro.skills.frontmatter import parse_agent_frontmatter
+
+
+def _plugin_details(agent_id: str) -> tuple[str | None, Path | None, set[str]]:
+    """Return owner, root and declared MCP server names, failing closed."""
+    try:
+        from ziro.plugins import discovery
+
+        owner = discovery.plugin_subagent_owners().get(agent_id)
+        if owner is None:
+            return None, None, set()
+        plugin = next((p for p in discovery._surface_plugins() if p.id == owner), None)
+        if plugin is None:
+            return owner, None, set()
+        base = discovery._plugin_dir(plugin)
+        servers = {component.name for component in plugin.components if component.kind == "mcp_server"}
+        return owner, base, servers
+    except Exception:  # noqa: BLE001 - profile discovery fails closed
+        return None, None, set()
+
+
+def _own_mcp(names: list[str], *, namespace: str, servers: set[str]) -> list[str]:
+    result: list[str] = []
+    for name in names:
+        parts = name.split(":")
+        if len(parts) == 2 and parts[0] in servers:
+            name = f"{namespace}:{name}"
+        if name not in result:
+            result.append(name)
+    return result
+
+
+def plugin_agent_profile(
+    agent_id: str,
+    frontmatter: Mapping[str, object],
+    *,
+    agent_md_path: Path | None,
+    definition: AgentDefinition | None,
+) -> AgentProfile:
+    fm = parse_agent_frontmatter(frontmatter)
+    segment = agent_id.split(":", 1)[0]
+    owner, base, servers = _plugin_details(agent_id)
+    namespace = segment
+    tools = None if fm.tools is None else tuple(_own_mcp(list(cc_to_ziro(fm.tools)), namespace=namespace, servers=servers))
+    disallowed = tuple(_own_mcp(list(cc_to_ziro(fm.disallowed_tools)), namespace=namespace, servers=servers))
+    return AgentProfile(
+        agent_id=agent_id,
+        name=fm.name or agent_id,
+        description=fm.description or f"Agent from {segment} plugin",
+        config_dir=None,
+        enabled=bool(frontmatter.get("enabled", True)),
+        model=cc_model_to_token(fm.model),
+        provider=None,
+        reasoning_effort=cc_effort_to_ziro(fm.effort),
+        agent_md_path=agent_md_path,
+        definition=definition,
+        omit_agents_md=fm.omit_claude_md,
+        plugin_owner=owner or segment,
+        plugin_dir=base,
+        plugin_tools=tools,
+        disallowed_tools=disallowed,
+        max_turns=fm.max_turns,
+        preload_skills=fm.skills,
+        force_background=fm.background,
+        color=fm.color,
+    )

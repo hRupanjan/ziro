@@ -677,7 +677,7 @@ def test_idempotent(tmp_path):
   - `ziro.plugins.agents.plugin_agent_profile(agent_id: str, frontmatter: Mapping[str, object], *, agent_md_path: Path | None, definition: AgentDefinition | None) -> AgentProfile` built from `parse_agent_frontmatter`: `name = fm.name or agent_id`, `description = fm.description or f"Agent from {seg} plugin"`, `enabled = bool(frontmatter.get("enabled", True))`, `model = cc_model_to_token(fm.model)`, `provider = None`, `reasoning_effort = cc_effort_to_ziro(fm.effort)`, `skills = []`, `omit_agents_md = fm.omit_claude_md`, `plugin_owner = owner or seg`, `plugin_dir = base`, `plugin_tools = None if fm.tools is None else tuple(_own_mcp(cc_to_ziro(fm.tools)))`, `disallowed_tools = tuple(_own_mcp(cc_to_ziro(fm.disallowed_tools)))`, `max_turns`, `preload_skills = fm.skills`, `force_background = fm.background`, `color = fm.color`. `seg = agent_id.split(":", 1)[0]`; `owner = discovery.plugin_subagent_owners().get(agent_id)`; the plugin is the `discovery._surface_plugins()` entry with that id; `base = discovery._plugin_dir(plugin)`; its MCP server names drive `_own_mcp` (decision 1). Any lookup failure leaves `plugin_dir=None` (untrusted, toolless).
 - Consumes: Tasks 1 to 3; `discovery.plugin_subagent_owners`, `_surface_plugins`, `_plugin_dir`; `trust.plugin_dangerous_allowed`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_agent_profile.py
@@ -796,10 +796,10 @@ def test_native_agent_md_unchanged():
     assert (p.model, p.skills, p.plugin_owner, p.inherit_tools) == ("sonnet", ["s"], None, False)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_agent_profile.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'AgentProfile' object has no attribute 'plugin_tools'`. (`test_plugin_root_expanded_in_persona` covers A4 on PR 1's expansion and may already pass; `test_native_agent_md_unchanged` already passes except for the new attributes.)
-- [ ] **Step 3: Implement** the interfaces above. `test_plugin_root_expanded_in_persona` relies on PR 1 Decision 13: `SubagentLibrary.profile` builds the expanded `AgentDefinition` for a plugin-origin entry and passes it as `definition=`; `plugin_agent_profile` keeps that `definition` (and `agent_md_path`) on the profile unchanged, so `load_agent_config()` returns the expanded body.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_agent_profile.py tests/test_plugin_agents.py tests/test_subagent_md.py tests/test_subagent_library.py tests/test_subagent_sources.py tests/test_plugin_subagent_gate.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(subagents): plugin agent tools, model, effort and frontmatter fields (trust-gated)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_agent_profile.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'AgentProfile' object has no attribute 'plugin_tools'`. (`test_plugin_root_expanded_in_persona` covers A4 on PR 1's expansion and may already pass; `test_native_agent_md_unchanged` already passes except for the new attributes.)
+- [x] **Step 3: Implement** the interfaces above. `test_plugin_root_expanded_in_persona` relies on PR 1 Decision 13: `SubagentLibrary.profile` builds the expanded `AgentDefinition` for a plugin-origin entry and passes it as `definition=`; `plugin_agent_profile` keeps that `definition` (and `agent_md_path`) on the profile unchanged, so `load_agent_config()` returns the expanded body.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_agent_profile.py tests/test_plugin_agents.py tests/test_subagent_md.py tests/test_subagent_library.py tests/test_subagent_sources.py tests/test_plugin_subagent_gate.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(subagents): plugin agent tools, model, effort and frontmatter fields (trust-gated)` (trailer).
 
 ### Task 6: Spawn path: inherit, exclude, headless, cache key, preload, forced background
 

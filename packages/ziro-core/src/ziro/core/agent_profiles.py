@@ -170,6 +170,15 @@ class AgentProfile:
     skills: list[str] = field(default_factory=list)
     omit_agents_md: bool = False
     definition: "AgentDefinition | None" = None
+    plugin_owner: str | None = None
+    plugin_dir: Path | None = None
+    plugin_tools: tuple[str, ...] | None = None
+    disallowed_tools: tuple[str, ...] = ()
+    max_turns: int | None = None
+    preload_skills: tuple[str, ...] = ()
+    force_background: bool = False
+    color: str | None = None
+    _trusted: bool | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         from ziro.memory.scopes import check_reserved
@@ -355,6 +364,15 @@ class AgentProfile:
         frontmatter via ``tools`` (qualified names and/or ``ns:*``) and/or
         ``namespaces`` (bare namespace names); both feed ``core_tools`` and are
         expanded against the registry at bind time. Otherwise the ``tools`` section."""
+        if self.plugin_owner is not None:
+            from ziro.plugins.tool_map import INHERIT_CORE
+
+            plugin_raw: dict[str, object] = {"core_tools": []}
+            if self.plugin_trusted():
+                plugin_raw["core_tools"] = list(self.plugin_tools) if self.plugin_tools is not None else list(INHERIT_CORE)
+            if self.max_turns is not None:
+                plugin_raw["hard_tool_round_budget"] = self.max_turns
+            return validate_lenient(ToolPolicy, plugin_raw, source=f"plugin agent {self.agent_id}")
         if self.definition is not None or self.agent_md_path is not None:
             from ziro.core.agent_md import parse_agent_md
 
@@ -375,6 +393,22 @@ class AgentProfile:
         from ziro.core.config import load_tool_policy
 
         return self._cfg("tools", "tool_policy.yaml", load_tool_policy)
+
+    def plugin_trusted(self) -> bool:
+        if self.plugin_owner is None or self.plugin_dir is None:
+            return False
+        if self._trusted is None:
+            try:
+                from ziro.core import trust
+
+                self._trusted = trust.plugin_dangerous_allowed(self.plugin_owner, self.plugin_dir)
+            except Exception:  # noqa: BLE001 - a trust lookup fails closed
+                self._trusted = False
+        return self._trusted
+
+    @property
+    def inherit_tools(self) -> bool:
+        return self.plugin_owner is not None and self.plugin_tools is None and self.plugin_trusted()
 
     def load_mcp_config(self) -> "McpSelector":
         from ziro.core.config import load_mcp_config
@@ -741,8 +775,18 @@ def subagent_profile(
     *,
     agent_md_path: Path | None = None,
     definition: "AgentDefinition | None" = None,
+    origin: "Origin | None" = None,
 ) -> AgentProfile:
     """Build a spawn-only profile from text metadata or a disk definition."""
+    if origin == "plugin":
+        from ziro.plugins.agents import plugin_agent_profile
+
+        return plugin_agent_profile(
+            agent_id,
+            frontmatter,
+            agent_md_path=agent_md_path,
+            definition=definition,
+        )
     return AgentProfile(
         agent_id=agent_id,
         name=_fm_str(frontmatter, "name") or agent_id,
