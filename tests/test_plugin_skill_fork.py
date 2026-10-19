@@ -5,7 +5,7 @@ from langgraph.store.memory import InMemoryStore
 
 from ziro.plugins.frontmatter import SkillFrontmatter
 from ziro.plugins.invocables import PluginInvocable
-from ziro.subagents.fork import FORK_AGENT_ID, run_skill_fork
+from ziro.subagents.fork import FORK_AGENT_ID, ForkOutcome, run_skill_fork
 from ziro.subagents.models import SpawnPolicy
 from ziro.subagents.orchestrator import SpawnContext
 from ziro.tools.registry import ToolRegistry
@@ -226,3 +226,103 @@ async def test_background_fork_respects_the_spawn_and_background_caps(captured, 
     full = await run_skill_fork(_inv(tmp_path), "T", spawn_ctx=_ctx(), config=cfg,
                                 parent_profile=_Parent(SpawnPolicy()), state={})
     assert full.handle is None and full.result.status == "cap"
+
+
+# --- review fix batch 6 ---
+
+
+async def test_blocking_forks_advance_the_ledger_and_get_distinct_ids(captured, tmp_path):
+    cfg = _cfg(thread_id="ledger", plugins_headless=False)
+    kw = dict(config=cfg, parent_profile=_Parent(SpawnPolicy(max_spawns_per_thread=2)), state={})
+    inv = _inv(tmp_path, background=False)
+    a = await run_skill_fork(inv, "T", spawn_ctx=_ctx(), **kw)
+    b = await run_skill_fork(inv, "T", spawn_ctx=_ctx(), **kw)
+    c = await run_skill_fork(inv, "T", spawn_ctx=_ctx(), **kw)
+    assert a.result.run_id != b.result.run_id and "::1" in a.result.run_id and "::2" in b.result.run_id
+    assert (a.result.status, b.result.status, c.result.status) == ("completed", "completed", "cap")
+    assert len(captured["ids"]) == 2
+
+
+async def test_named_child_of_an_inactive_plugin_is_refused(captured, tmp_path, monkeypatch):
+    import ziro.plugins.discovery as disc
+    from ziro.plugins.shell_blocks import MacroAborted
+    from ziro.sources import MappingSource, SubagentLibrary
+
+    monkeypatch.setattr(disc, "plugin_subagent_owners", lambda: {"scout": "cc/other"})
+    monkeypatch.setattr(disc, "active_ids_from_configurable", lambda _c: {"local/mp"})
+    ctx = _ctx()
+    ctx.subagents = SubagentLibrary([MappingSource({"agents/scout.agent.md": "---\nname: scout\n---\nS\n"})])
+    with pytest.raises(MacroAborted, match="not active"):
+        await run_skill_fork(_inv(tmp_path, agent="scout"), "T", spawn_ctx=ctx, config=CFG,
+                             parent_profile=_Parent(SpawnPolicy()), state={})
+    assert captured["ids"] == []
+    monkeypatch.setattr(disc, "active_ids_from_configurable", lambda _c: {"local/mp", "cc/other"})
+    out = await run_skill_fork(_inv(tmp_path, agent="scout"), "T", spawn_ctx=ctx, config=CFG,
+                               parent_profile=_Parent(SpawnPolicy()), state={})
+    assert out.result.status == "completed"
+
+
+async def test_hung_blocking_fork_times_out_and_is_killed(tmp_path, monkeypatch):
+    import asyncio
+
+    from ziro.subagents import orchestrator
+    from ziro.subagents.orchestrator import count_background_subagents
+
+    cancelled = []
+
+    async def hung(*a, **k):
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    monkeypatch.setattr(orchestrator, "run_subagent", hung)
+    out = await run_skill_fork(_inv(tmp_path, background=False), "T", spawn_ctx=_ctx(),
+                               config=_cfg(thread_id="hung"),
+                               parent_profile=_Parent(SpawnPolicy(timeout_s=0.05)), state={})
+    await asyncio.sleep(0)
+    await asyncio.sleep(0.01)
+    assert out.result.status == "error" and "exceeded" in out.result.summary and cancelled and count_background_subagents("hung") == 0
+    assert not orchestrator._SUB_BG.get("hung")
+
+
+async def test_fork_never_raises_past_macro_aborted(captured, tmp_path, monkeypatch):
+    from ziro.plugins.shell_blocks import MacroAborted
+    from ziro.subagents import fork
+
+    secret = "SECRET-TEXT"
+
+    class Boom(_Parent):
+        def load_agent_config(self):
+            raise RuntimeError(secret)
+
+    with pytest.raises(MacroAborted) as e:
+        await run_skill_fork(_inv(tmp_path), "T", spawn_ctx=_ctx(), config=CFG,
+                             parent_profile=Boom(SpawnPolicy()), state={})
+    assert secret not in str(e.value) and e.value.__context__ is None and e.value.__cause__ is None
+
+    async def boom(*a, **k):
+        raise ValueError(secret)
+
+    monkeypatch.setattr(fork, "start_background_subagent", boom)
+    with pytest.raises(MacroAborted) as e2:
+        await run_skill_fork(_inv(tmp_path, background=False), "T", spawn_ctx=_ctx(), config=CFG,
+                             parent_profile=_Parent(SpawnPolicy()), state={})
+    assert secret not in str(e2.value) and e2.value.__context__ is None
+    # a config with no thread_id is tolerated, not a KeyError
+    monkeypatch.undo()
+    out = await run_skill_fork(_inv(tmp_path), "T", spawn_ctx=_ctx(), config={"configurable": {}},
+                               parent_profile=_Parent(SpawnPolicy()), state={})
+    assert out.result is not None
+    assert fork.render_fork_result("x", ForkOutcome("sub_1", None, "fork")).endswith("(running in the background as sub_1)")
+
+
+async def test_untrusted_interactive_fork_gets_no_tools(rights, tmp_path):
+    from ziro.core import trust
+    from ziro.permissions.models import PermissionPolicy
+
+    trust.revoke_plugin_trust("local/mp")
+    await run_skill_fork(_inv(tmp_path), "T", spawn_ctx=_ceiling_ctx(PermissionPolicy(allow=["*"])),
+                         config=_cfg(plugins_headless=False), parent_profile=_Parent(SpawnPolicy()), state={})
+    assert rights["allowed"][-1] == set()
