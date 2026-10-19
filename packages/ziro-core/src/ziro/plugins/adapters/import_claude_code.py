@@ -89,7 +89,7 @@ def import_claude_code(
         components, comp_errors = resolve_components(plugin_dir, manifest, plugin_name=name, entry=entry)
         errors += comp_errors
     entry_display, entry_enabled = e.get("displayName"), e.get("defaultEnabled")
-    return Plugin(
+    plugin = Plugin(
         id=f"{owner}/{name}",
         name=name,
         version=m.version or str(e.get("version") or ""),
@@ -114,3 +114,7 @@ def import_claude_code(
         import_errors=errors,
         origin=origin,
     )
+    from ziro.plugins.frontmatter import apply_frontmatter
+
+    apply_frontmatter(plugin, plugin_dir)
+    return plugin

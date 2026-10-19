@@ -581,7 +581,7 @@ def test_cc_extension_and_unknown_keys_never_warn():
 - Produces: `apply_frontmatter(plugin: Plugin, plugin_dir: Path) -> None` (decision 18, 9, 16, 17). Payload keys added: `payload["frontmatter"]: dict[str, object]` (skill, command), `payload["hooks"]: dict[str, list[dict[str, object]]]` (skill, command; `{}` when none). Grants added (each only if an identical `(kind, detail)` is not already present): `permission_widen` detail `allowed-tools: <raw names joined by ", ">`; `shell_exec` detail `skill uses !bash` for a skill whose body has a shell block; `permission_widen` for agents per decision 9 (detail lists the mapped names from `cc_to_ziro`); `permission_widen` detail `agent <name> can use shell under the parent's rules when plugin_config.yaml agent_shell lists this plugin` for every agent whose mapped tools include `shell:run_shell` or that inherits (D94, decision 34). Notes appended to `plugin.import_errors` once each.
 - Consumes: Task 1 `cc_to_ziro`, Task 3 parsers, PR 1 `ziro.skills.frontmatter.read_frontmatter`, PR 1 `Plugin.import_errors`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_frontmatter_import.py
@@ -655,10 +655,10 @@ def test_idempotent(tmp_path):
     assert (list(p.import_errors), [list(c.grants) for c in p.components]) == before
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_frontmatter_import.py -q -p no:cacheprovider`. Expected: FAIL, `KeyError: 'frontmatter'`.
-- [ ] **Step 3: Implement** `apply_frontmatter`. Shell-block detection uses `"!`" in body or "```!" in body` on `payload["body"]` (skills). Frontmatter source order: existing `payload["frontmatter"]` dict; else `read_frontmatter(plugin_dir / comp.path)[0]` when `comp.path` ends in `.md` and the file exists; else `{k: v for k, v in {"description": payload.get("description"), "argument-hint": payload.get("argument_hint"), "model": payload.get("model"), "allowed-tools": payload.get("allowed_tools")}.items() if v}`. Agents read `payload["frontmatter"]` (set by the importer today). Wrap each component in `try/except Exception` with `logger.warning`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_frontmatter_import.py tests/test_plugins_import.py tests/test_plugin_trust_consent.py tests/test_plugin_installer.py -q -p no:cacheprovider`. Expected: PASS (no installer test fixture has agents, verified 2026-10-18, so decision 9's new grant changes no existing expectation).
-- [ ] **Step 5: Commit** `feat(plugins): store skill and command frontmatter, consent grants and import notes` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_frontmatter_import.py -q -p no:cacheprovider`. Expected: FAIL, `KeyError: 'frontmatter'`.
+- [x] **Step 3: Implement** `apply_frontmatter`. Shell-block detection uses `"!`" in body or "```!" in body` on `payload["body"]` (skills). Frontmatter source order: existing `payload["frontmatter"]` dict; else `read_frontmatter(plugin_dir / comp.path)[0]` when `comp.path` ends in `.md` and the file exists; else `{k: v for k, v in {"description": payload.get("description"), "argument-hint": payload.get("argument_hint"), "model": payload.get("model"), "allowed-tools": payload.get("allowed_tools")}.items() if v}`. Agents read `payload["frontmatter"]` (set by the importer today). Wrap each component in `try/except Exception` with `logger.warning`.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_frontmatter_import.py tests/test_plugins_import.py tests/test_plugin_trust_consent.py tests/test_plugin_installer.py -q -p no:cacheprovider`. Expected: PASS (no installer test fixture has agents, verified 2026-10-18, so decision 9's new grant changes no existing expectation).
+- [x] **Step 5: Commit** `feat(plugins): store skill and command frontmatter, consent grants and import notes` (trailer).
 
 ### Task 5: Plugin agent profiles (A1 parse, A2, A3, A4)
 
