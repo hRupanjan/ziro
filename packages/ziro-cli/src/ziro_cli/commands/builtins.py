@@ -737,7 +737,10 @@ def _skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
     REPL surface (the TUI opens a popup instead — see ZiroTUI.action_open_skills).
     Reads the on-disk skills library directly, so it is honest regardless of whether
     the vector index has been built. No graph/model call."""
+    from rich.markup import escape
+
     from ziro.core.skills_catalog import list_skills, skill_source_tag
+    from ziro.plugins.text import printable_ascii
 
     # A scoped subagent persona limits which skills it can see; the top-level agent
     # is unscoped (sees the whole library). profile.skills is empty for top-level.
@@ -752,7 +755,7 @@ def _skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
         console.print(f"  [cyan]{label}[/cyan]  [dim]· {skill_source_tag(sk)}[/dim]")
         if sk.description:
             desc = sk.description if len(sk.description) <= 100 else sk.description[:97] + "…"
-            console.print(f"    [dim]{desc}[/dim]")
+            console.print(f"    [dim]{escape(printable_ascii(desc))}[/dim]")
     return CommandResult()
 
 
