@@ -74,6 +74,21 @@ def test_resolve_path_missing_and_non_string(tmp_path):
     assert errs == ["agents path not found: ./nope.md", "agents path must be a string"]
 
 
+def test_load_manifest_non_container_author_keeps_manifest(tmp_path):
+    _w(tmp_path, {".claude-plugin/plugin.json": {"name": "x", "author": 5, "skills": "./s"}})
+    m, errs = load_manifest(tmp_path)
+    assert errs == [] and m is not None and (m.author, m.name, m.skills) == (None, "x", "./s")
+
+
+def test_resolve_path_never_raises(tmp_path):
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    errs: list[str] = []
+    for rel in ("./a\u0000b", "./loop", "./" + "a" * 300 + "/b"):
+        assert resolve_path(tmp_path, rel, key="agents", errors=errs) is None
+    assert len(errs) == 3 and all(e.startswith("agents path ") for e in errs)
+    assert errs[0] == "agents path not found: ./a\u0000b"
+
+
 from ziro.plugins.manifest import resolve_components
 
 

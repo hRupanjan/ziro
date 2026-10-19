@@ -58,9 +58,9 @@ class RawManifest(BaseModel):
     def _text(cls, v: object) -> object:
         return v if v is None or isinstance(v, str) else str(v)
 
-    @field_validator("repository", mode="before")
+    @field_validator("author", "repository", mode="before")
     @classmethod
-    def _repository(cls, v: object) -> object:
+    def _author_repository(cls, v: object) -> object:
         return v if isinstance(v, (str, dict)) else None
 
     @field_validator("keywords", mode="before")
@@ -130,12 +130,14 @@ def resolve_path(plugin_dir: Path, rel: str, *, key: str, errors: list[str]) -> 
     target = plugin_dir / rest
     try:
         inside = target.resolve().is_relative_to(plugin_dir.resolve())
-    except OSError:
-        inside = False
+        exists = inside and target.exists()
+    except (OSError, ValueError, RuntimeError):  # NUL byte, symlink loop, name too long: unusable, never raise
+        errors.append(f"{key} path not found: {rel}")
+        return None
     if not inside:
         errors.append(escapes)
         return None
-    if not target.exists():
+    if not exists:
         errors.append(f"{key} path not found: {rel}")
         return None
     return target
