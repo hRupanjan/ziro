@@ -28,7 +28,10 @@ if TYPE_CHECKING:
     from ziro.spec import PluginConfig
 
 _STATE_FILE = "plugins_state.json"
-_COMPONENT_MARKERS = ("skills", "agents", "commands", "hooks", ".mcp.json")
+_COMPONENT_MARKERS = (
+    "skills", "agents", "commands", "hooks", ".mcp.json", ".lsp.json", "SKILL.md",
+    "output-styles", "monitors", "themes", "workflows", "bin",
+)
 
 
 # --- enabled-state ledger ---------------------------------------------------
@@ -88,10 +91,24 @@ def _discover_native(root: Path) -> list[Plugin]:
             continue
         try:
             out.append(import_claude_code(
-                d, source=PluginSource(kind="local", locator=str(d)), scope="user"))
+                d, source=PluginSource(kind="local", locator=str(d)), scope="user",
+                origin="marketplace"))
         except Exception:  # noqa: BLE001 — one bad plugin never sinks discovery
             continue
     return out
+
+
+def _load_marketplace_plugins(path: Path) -> list[dict] | None:
+    """The dict items of a ``marketplace.json`` ``plugins`` list, or ``None`` when the
+    file is absent, unreadable, not an object, or has no ``plugins`` list (never raises)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    items = data.get("plugins") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return None
+    return [i for i in items if isinstance(i, dict)]
 
 
 def _discover_claude_code(cc_dir: Path) -> list[Plugin]:
@@ -106,6 +123,7 @@ def _discover_claude_code(cc_dir: Path) -> list[Plugin]:
     if not isinstance(plugins_map, dict):
         return []
     out: list[Plugin] = []
+    markets: dict[str, list[dict] | None] = {}
     for key, records in plugins_map.items():
         if not isinstance(records, list) or not records:
             continue
@@ -116,19 +134,69 @@ def _discover_claude_code(cc_dir: Path) -> list[Plugin]:
         if not isinstance(install_path, str):
             continue
         pdir = Path(install_path)
+        if not pdir.is_absolute():
+            pdir = (cc_dir / pdir).resolve()
         if not pdir.is_dir():
             continue
         pname, _, market = str(key).partition("@")
+        entry: dict | None = None
+        # market comes from a JSON key: keep the marketplace.json read inside cc_dir.
+        if market and market not in (".", "..") and "/" not in market and "\\" not in market:
+            if market not in markets:
+                markets[market] = _load_marketplace_plugins(
+                    cc_dir / "marketplaces" / market / ".claude-plugin" / "marketplace.json")
+            entry = next((i for i in markets[market] or [] if i.get("name") == pname), None)
         scope: str = str(rec["scope"]) if rec.get("scope") in ("user", "project") else "user"
         try:
             # locator is the on-disk install path (so F33 can find the plugin's
             # skills/agents dirs); the marketplace key survives in the id below.
             plugin = import_claude_code(
-                pdir, source=PluginSource(kind="marketplace", locator=str(pdir)), scope=scope)
+                pdir, source=PluginSource(kind="marketplace", locator=str(pdir)), scope=scope,
+                entry=entry, name_hint=pname or None, origin="claude-code")
         except Exception:  # noqa: BLE001 — skip a plugin that fails to parse
             continue
         plugin.id = f"{market or 'cc'}/{pname or plugin.name}"
         out.append(plugin)
+    return out
+
+
+def _default_skills_dirs() -> list[tuple[Path, str]]:
+    """The D60 skills-dir roots, project first so a project copy wins the id."""
+    from ziro.core.paths import resolve_user_root, resolve_workspace_root
+
+    ws = resolve_workspace_root()
+    dirs = [ws / ".claude" / "skills", ws / ".ziro" / "skills",
+            Path.home() / ".claude" / "skills", resolve_user_root() / "skills"]
+    seen: set[Path] = set()
+    out: list[tuple[Path, str]] = []
+    for d in dirs:
+        key = d.resolve()
+        if key not in seen:
+            seen.add(key)
+            out.append((d, "user"))
+    return out
+
+
+def _discover_skills_dirs(dirs: list[tuple[Path, str]]) -> list[Plugin]:
+    """``<name>@skills-dir`` plugins: direct children of a skills dir holding
+    ``.claude-plugin/plugin.json`` (D60). Plain skill dirs are not plugins."""
+    out: list[Plugin] = []
+    for root, scope in dirs:
+        try:
+            children = sorted(c for c in root.iterdir() if c.is_dir() and not c.name.startswith("."))
+        except OSError:
+            continue
+        for child in children:
+            try:
+                if not (child / ".claude-plugin" / "plugin.json").is_file():
+                    continue
+                plugin = import_claude_code(
+                    child, source=PluginSource(kind="local", locator=str(child)),
+                    scope=scope, origin="skills-dir")
+            except Exception:  # noqa: BLE001 - one bad plugin never sinks discovery
+                continue
+            plugin.id = f"skills-dir/{plugin.name}"
+            out.append(plugin)
     return out
 
 
@@ -137,11 +205,16 @@ def discover_plugins(
     native_roots: list[Path] | None = None,
     claude_code_dir: Path | None = None,
     enabled_state: dict[str, bool] | None = None,
+    skills_dirs: list[Path] | None = None,
 ) -> list[Plugin]:
     """All plugins found on disk, deduped by id (native shadows CC, most-specific
     native root wins), enabled flag applied, sorted by id. Args are injectable so
     the defaults (config layers + ``~/.claude/plugins`` + the state ledger) can be
-    overridden in tests."""
+    overridden in tests. Any injected native/CC root keeps the real skills dirs out
+    unless ``skills_dirs`` is passed too."""
+    explicit = native_roots is not None or claude_code_dir is not None
+    skill_roots = ([(Path(d), "user") for d in skills_dirs] if skills_dirs is not None
+                   else [] if explicit else _default_skills_dirs())
     if native_roots is None:
         native_roots = _native_plugin_roots()
     if claude_code_dir is None:
@@ -154,6 +227,8 @@ def discover_plugins(
         for p in _discover_native(Path(root)):
             seen.setdefault(p.id, p)
     for p in _discover_claude_code(Path(claude_code_dir)):
+        seen.setdefault(p.id, p)
+    for p in _discover_skills_dirs(skill_roots):
         seen.setdefault(p.id, p)
 
     plugins = list(seen.values())

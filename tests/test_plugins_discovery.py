@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 
 def _make_plugin(root: Path, name: str, *, version: str = "1.0.0", with_hook: bool = False) -> Path:
     d = root / name
@@ -487,3 +489,93 @@ def test_set_plugin_enabled_unknown_id_returns_false(tmp_path: Path, monkeypatch
     monkeypatch.setattr(discovery, "_REGISTRY", None)
     discovery.get_registry()
     assert discovery.set_plugin_enabled("nope/missing", False) is False
+
+
+def _cc_tree(cc: Path, key: str, rel_install: str, files: dict[str, object], market_entry: dict | None = None) -> Path:
+    pdir = cc / rel_install
+    for rel, content in files.items():
+        p = pdir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
+    (cc / "installed_plugins.json").write_text(json.dumps(
+        {"version": 2, "plugins": {key: [{"scope": "user", "installPath": rel_install}]}}), encoding="utf-8")
+    if market_entry is not None:
+        market = key.partition("@")[2]
+        mp = cc / "marketplaces" / market / ".claude-plugin" / "marketplace.json"
+        mp.parent.mkdir(parents=True, exist_ok=True)
+        mp.write_text(json.dumps({"name": market, "plugins": [market_entry]}), encoding="utf-8")
+    return pdir
+
+
+def test_relative_install_path_resolves_against_cc_dir(tmp_path, monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.chdir(tmp_path)  # cwd is NOT the cc dir
+    cc = tmp_path / "cc"
+    _cc_tree(cc, "demo@mk", "plugins/mk/demo", {"skills/a/SKILL.md": "a"})
+    (p,) = discovery.discover_plugins(native_roots=[], claude_code_dir=cc, enabled_state={})
+    assert p.id == "mk/demo" and p.origin == "claude-code" and Path(p.source.locator).is_absolute()
+
+
+def test_marketplace_entry_is_passed_d62(tmp_path):
+    from ziro.plugins import discovery
+
+    cc = tmp_path / "cc"
+    _cc_tree(cc, "sci@mk", "plugins/mk/sci", {"s/x/SKILL.md": "x", "s/y/SKILL.md": "y"},
+             market_entry={"name": "sci", "strict": False, "source": "./", "skills": ["./s/x"]})
+    (p,) = discovery.discover_plugins(native_roots=[], claude_code_dir=cc, enabled_state={})
+    assert [c.payload["skill_id"] for c in p.components] == ["x"] and p.import_errors == []
+
+
+def test_missing_or_bad_marketplace_file_is_no_entry(tmp_path):
+    from ziro.plugins import discovery
+
+    cc = tmp_path / "cc"
+    _cc_tree(cc, "p@mk", "plugins/mk/p", {"skills/a/SKILL.md": "a"})
+    (cc / "marketplaces" / "mk" / ".claude-plugin").mkdir(parents=True)
+    (cc / "marketplaces" / "mk" / ".claude-plugin" / "marketplace.json").write_text("{bad", encoding="utf-8")
+    (p,) = discovery.discover_plugins(native_roots=[], claude_code_dir=cc, enabled_state={})
+    assert len(p.components) == 1 and p.import_errors == []
+
+
+def test_skills_dir_plugins_d60(tmp_path):
+    from ziro.plugins import discovery
+
+    sd = tmp_path / "skills"
+    (sd / "tool" / ".claude-plugin").mkdir(parents=True)
+    (sd / "tool" / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "tool"}), encoding="utf-8")
+    (sd / "tool" / "skills" / "t").mkdir(parents=True)
+    (sd / "tool" / "skills" / "t" / "SKILL.md").write_text("t", encoding="utf-8")
+    (sd / "plain-skill").mkdir()
+    (sd / "plain-skill" / "SKILL.md").write_text("not a plugin", encoding="utf-8")
+    ps = discovery.discover_plugins(native_roots=[], claude_code_dir=tmp_path / "nocc", enabled_state={}, skills_dirs=[sd])
+    assert [(p.id, p.origin) for p in ps] == [("skills-dir/tool", "skills-dir")]
+
+
+def test_explicit_injection_skips_default_skills_dirs(tmp_path, monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_default_skills_dirs", lambda: pytest.fail("must not scan real skills dirs"))
+    assert discovery.discover_plugins(native_roots=[], claude_code_dir=tmp_path / "nocc", enabled_state={}) == []
+
+
+def test_native_root_skill_md_marker(tmp_path):
+    from ziro.plugins import discovery
+
+    (tmp_path / "root" / "solo").mkdir(parents=True)
+    (tmp_path / "root" / "solo" / "SKILL.md").write_text("---\nname: solo\n---\nx", encoding="utf-8")
+    (p,) = discovery.discover_plugins(native_roots=[tmp_path / "root"], claude_code_dir=tmp_path / "nocc", enabled_state={})
+    assert [c.payload["skill_id"] for c in p.components] == ["solo"]
+
+
+def test_marketplace_key_cannot_escape_cc_dir(tmp_path):
+    from ziro.plugins import discovery
+
+    cc = tmp_path / "cc"
+    _cc_tree(cc, "p@../evil", "plugins/p", {"skills/a/SKILL.md": "a"})
+    outside = tmp_path / "evil" / ".claude-plugin"
+    outside.mkdir(parents=True)
+    (outside / "marketplace.json").write_text(
+        json.dumps({"plugins": [{"name": "p", "skills": []}]}), encoding="utf-8")
+    (p,) = discovery.discover_plugins(native_roots=[], claude_code_dir=cc, enabled_state={})
+    assert len(p.components) == 1

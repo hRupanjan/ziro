@@ -1022,7 +1022,7 @@ def test_name_hint_beats_dir_name_without_manifest(tmp_path):
   - `_discover_skills_dirs(dirs: list[tuple[Path, str]]) -> list[Plugin]`: for each existing dir, each sorted child dir not starting with `.` that holds `.claude-plugin/plugin.json`: `import_claude_code(child, source=PluginSource(kind="local", locator=str(child)), scope=scope, origin="skills-dir")`, `plugin.id = f"skills-dir/{plugin.name}"`; one bad plugin never sinks the scan (`except Exception: continue`, as `_discover_native`).
   - `discover_plugins(*, native_roots=None, claude_code_dir=None, enabled_state=None, skills_dirs: list[Path] | None = None)`: `explicit = native_roots is not None or claude_code_dir is not None` is computed first; `skill_roots_ = [(Path(d), "user") for d in skills_dirs] if skills_dirs is not None else ([] if explicit else _default_skills_dirs())`; order of `seen.setdefault`: native, CC, skills-dir.
 
-- [ ] **Step 1: Write the failing tests** (append)
+- [x] **Step 1: Write the failing tests** (append)
 
 ```python
 def _cc_tree(cc: Path, key: str, rel_install: str, files: dict[str, object], market_entry: dict | None = None) -> Path:
@@ -1104,10 +1104,10 @@ def test_native_root_skill_md_marker(tmp_path):
 
 Add `import pytest` at the top of `tests/test_plugins_discovery.py` (the file does not import it today).
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: FAIL (`TypeError: ... unexpected keyword argument 'skills_dirs'`, the relative-path test finds no plugin).
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugins_discovery.py tests/test_plugin_installer.py tests/test_plugin_agents.py tests/test_plugin_hooks.py tests/test_prompt_macros.py tests/test_skills_catalog.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): discovery reads CC marketplace entries, relative installPath, skills-dir plugins` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: FAIL (`TypeError: ... unexpected keyword argument 'skills_dirs'`, the relative-path test finds no plugin).
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/test_plugins_discovery.py tests/test_plugin_installer.py tests/test_plugin_agents.py tests/test_plugin_hooks.py tests/test_prompt_macros.py tests/test_skills_catalog.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): discovery reads CC marketplace entries, relative installPath, skills-dir plugins` (trailer).
 
 ### Task 12: Skill surfacing from components and the single-skill map
 
