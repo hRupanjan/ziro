@@ -26,6 +26,7 @@ from ziro.skills.frontmatter import (
     ShellKind,
     SkillFrontmatter,
     _substitute,
+    inside_quote,
     parse_agent_frontmatter,
     parse_skill_frontmatter,
     split_args,
@@ -177,7 +178,7 @@ def render_invocable(
                 return token
             if quoter is None:
                 return value
-            if match.start() > 0 and piece[match.start() - 1] in "\"'":
+            if inside_quote(piece, match.start(), posix=shell != "powershell"):
                 rejected.append(token)
                 return token
             return quoter(value).replace("$", _ESCAPED_DOLLAR)  # a path never becomes a placeholder
@@ -198,7 +199,7 @@ def render_invocable(
     rejected: list[str] = []
     for is_block, piece in pieces:
         if is_block:
-            command, used = _substitute(expand(piece, quote, rejected), args, parts, names=names, quote=quote, rejected=rejected)
+            command, used = _substitute(expand(piece, quote, rejected), args, parts, names=names, quote=quote, rejected=rejected, posix=shell != "powershell")
             if shell == "powershell":
                 command = "pwsh -NoProfile -NonInteractive -Command " + shlex.quote(command)
             rendered.append(shell_marker(len(commands)))

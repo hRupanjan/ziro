@@ -185,6 +185,20 @@ def test_quoted_placeholder_in_block_is_rejected(tmp_path):
     assert bare.notes == () and shlex.split(bare.commands[0]) == ["grep", evil, "f"]
 
 
+def test_placeholder_anywhere_inside_open_quotes_is_rejected(tmp_path):
+    evil = 'x"; touch /tmp/pwned; echo "'
+    for body in ('!`echo "Branch: $ARGUMENTS"`', '!`echo "x $0 y"`', "!`echo 'a $ARGUMENTS b'`",
+                 '!`echo "a\\" $ARGUMENTS"`', '!`echo "${CLAUDE_SESSION_ID}-$ARGUMENTS[0]"`'):
+        r = _render(body, tmp_path, evil)
+        assert "pwned" not in r.commands[0] and r.notes, body
+    # an escaped quote does not open one, so the bare placeholder after it still substitutes
+    ok = _render('!`echo \\" $ARGUMENTS`', tmp_path, evil)
+    assert ok.notes == () and "pwned" in ok.commands[0]
+    # powershell: a backslash does not escape a quote
+    ps = _render('!`echo \\"$ARGUMENTS`', tmp_path, evil, shell="powershell")
+    assert ps.notes and "pwned" not in ps.commands[0]
+
+
 def test_fill_does_not_expand_markers_inside_outputs(tmp_path):
     r = _render("!`a` | !`b`", tmp_path)
     assert fill_shell_outputs(r, [shell_marker(1), "B"]) == f"{shell_marker(1)} | B"

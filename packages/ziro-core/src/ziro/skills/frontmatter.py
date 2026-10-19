@@ -276,6 +276,24 @@ def split_args(args: str) -> list[str]:
         return [args] if args.strip() else []
 
 
+def inside_quote(text: str, end: int, *, posix: bool = True) -> bool:
+    """Whether ``text[:end]`` leaves a shell quote open (single, double; backslash escapes only for POSIX shells).
+
+    shortcut: no heredocs, ``$'..'`` or backticks; a shell block using them just gets its placeholders left literal."""
+    quote = ""
+    i = 0
+    while i < end:
+        char = text[i]
+        if quote == "'":
+            quote = "" if char == "'" else quote
+        elif posix and char == "\\":
+            i += 1
+        elif char in "\"'" and quote in ("", char):
+            quote = "" if quote else char
+        i += 1
+    return bool(quote)
+
+
 _PLACEHOLDER = re.compile(r"\\\$|\$ARGUMENTS\[(\d+)\]|\$ARGUMENTS(?![A-Za-z0-9_\[])|\$(\d+)|\$([A-Za-z_][A-Za-z0-9_]*)")
 
 
@@ -287,9 +305,10 @@ def _substitute(
     names: Sequence[str],
     quote: Callable[[str], str] | None,
     rejected: list[str] | None = None,
+    posix: bool = True,
 ) -> tuple[str, bool]:
-    """``rejected`` collects placeholders left as written because ``quote`` is set and a quote character
-    precedes them (inside the shell's own quotes, the argument's quoting would be defeated)."""
+    """``rejected`` collects placeholders left as written because ``quote`` is set and they sit inside an open
+    shell quote (there, the argument's own quoting would be defeated)."""
     consumed = False
 
     def replace(match: re.Match[str]) -> str:
@@ -298,7 +317,7 @@ def _substitute(
         if text == r"\$":
             return "$"
         unknown_name = match.group(3) is not None and match.group(3) != "ARGUMENTS" and match.group(3) not in names
-        if quote is not None and not unknown_name and match.start() > 0 and body[match.start() - 1] in "\"'":
+        if quote is not None and not unknown_name and inside_quote(body, match.start(), posix=posix):
             if rejected is not None:
                 rejected.append(text)
             return text
