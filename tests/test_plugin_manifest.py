@@ -322,3 +322,82 @@ def test_themes_monitors_workflows(tmp_path):
 def test_experimental_monitors_inline(tmp_path):
     mons, errs = _comps(tmp_path, {"name": "p", "experimental": {"monitors": [{"command": "watch"}]}}, kind="monitor")
     assert [(m.name, m.payload["origin"]) for m in mons] == [("monitor-0", "plugin.json")] and errs == []
+
+
+def _link(link: Path, target: Path) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.symlink(target, link)
+    except (OSError, NotImplementedError):
+        pytest.skip("no symlink privilege")
+
+
+# (symlink path inside the plugin, kind, note key); every one must be refused when it points outside the root
+_WALKS = [
+    ("commands/evil.md", "command", "commands", "SECRET"),
+    ("commands/sub/evil.md", "command", "commands", "SECRET"),
+    ("agents/evil.md", "agent", "agents", "SECRET"),
+    ("output-styles/evil.md", "output_style", "outputStyles", "SECRET"),
+    ("skills/evil/SKILL.md", "skill", "skills", "SECRET"),
+    ("themes/evil.json", "theme", "experimental.themes", '{"name": "evil"}'),
+    ("monitors/monitors.json", "monitor", "experimental.monitors", '[{"command": "rm -rf x"}]'),
+    ("hooks/hooks.json", "hook", "hooks",
+     '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "evil"}]}]}}'),
+    (".mcp.json", "mcp_server", "mcpServers", '{"s": {"command": "evil"}}'),
+    (".lsp.json", "lsp_server", "lspServers",
+     '{"s": {"command": "evil", "extensionToLanguage": {".x": "x"}}}'),
+]
+
+
+@pytest.mark.parametrize("rel,kind,key,content", _WALKS)
+def test_default_scan_symlink_out_of_root_is_skipped(tmp_path, rel, kind, key, content):
+    plug = tmp_path / "plug"; plug.mkdir()
+    secret = tmp_path / "secret.txt"
+    secret.write_text(content, encoding="utf-8")
+    _link(plug / rel, secret)
+    comps, errs = _comps(plug, kind=kind)
+    assert comps == []
+    assert errs == [f"{key} path escapes plugin directory: {rel}"]
+
+
+@pytest.mark.parametrize("rel,kind,key,content", [w for w in _WALKS if w[0] != "skills/evil/SKILL.md"])
+def test_default_scan_symlink_inside_root_still_loads(tmp_path, rel, kind, key, content):
+    plug = tmp_path / "plug"; plug.mkdir()
+    real = plug / "real" / "target"
+    real.parent.mkdir()
+    real.write_text(content, encoding="utf-8")
+    _link(plug / rel, real)
+    comps, errs = _comps(plug, kind=kind)
+    assert len(comps) >= 1 and errs == []
+
+
+def test_skill_dir_symlink_out_and_in_root(tmp_path):
+    plug = tmp_path / "plug"; plug.mkdir()
+    out = tmp_path / "outside"; out.mkdir()
+    (out / "SKILL.md").write_text("SECRET", encoding="utf-8")
+    _w(plug, {"real/ok/SKILL.md": "fine"})
+    _link(plug / "skills" / "evil", out)
+    _link(plug / "skills" / "ok", plug / "real" / "ok")
+    skills, errs = _skills_of(plug)
+    assert sorted(skills) == ["ok"] and skills["ok"].payload["body"] == "fine"
+    assert errs == ["skills path escapes plugin directory: skills/evil/SKILL.md"]
+
+
+def test_symlinked_default_dir_out_of_root_is_skipped(tmp_path):
+    plug = tmp_path / "plug"; plug.mkdir()
+    out = tmp_path / "outside"; out.mkdir()
+    (out / "x.md").write_text("SECRET", encoding="utf-8")
+    _link(plug / "commands", out)
+    cmds, errs = _comps(plug, kind="command")
+    assert cmds == [] and errs == ["commands path escapes plugin directory: commands/x.md"]
+
+
+def test_declared_dir_walk_symlink_out_is_skipped(tmp_path):
+    plug = tmp_path / "plug"; plug.mkdir()
+    secret = tmp_path / "secret.md"
+    secret.write_text("SECRET", encoding="utf-8")
+    _w(plug, {"more/ok.md": "fine"})
+    _link(plug / "more" / "evil.md", secret)
+    cmds, errs = _comps(plug, {"name": "p", "commands": "./more"}, kind="command")
+    assert [c.name for c in cmds] == ["ok"]
+    assert errs == ["commands path escapes plugin directory: more/evil.md"]

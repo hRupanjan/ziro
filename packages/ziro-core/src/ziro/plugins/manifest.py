@@ -154,11 +154,26 @@ def _rel(plugin_dir: Path, p: Path) -> str:
     return p.relative_to(plugin_dir).as_posix()
 
 
-def _walk_md(d: Path, suffix: str) -> list[Path]:
-    return sorted(
+def _contained(plugin_dir: Path, files: list[Path], key: str, errors: list[str]) -> list[Path]:
+    """``files`` whose resolved path stays inside ``plugin_dir``; a symlink out of it is noted and dropped."""
+    kept: list[Path] = []
+    for p in files:
+        try:
+            inside = p.resolve().is_relative_to(plugin_dir.resolve())
+        except (OSError, ValueError, RuntimeError):  # symlink loop, NUL byte: unusable, never raise
+            inside = False
+        if inside:
+            kept.append(p)
+        else:
+            errors.append(f"{key} path escapes plugin directory: {_rel(plugin_dir, p)}")
+    return kept
+
+
+def _walk_md(plugin_dir: Path, d: Path, suffix: str, key: str, errors: list[str]) -> list[Path]:
+    return _contained(plugin_dir, sorted(
         p for p in d.rglob(f"*{suffix}")
         if p.is_file() and not any(part.startswith(".") for part in p.relative_to(d).parts)
-    )
+    ), key, errors)
 
 
 def _skills(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str, JsonValue],
@@ -197,6 +212,7 @@ def _skills(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str,
         else:
             cands = [(c, False) for c in sorted(d.iterdir())
                      if c.is_dir() and not c.name.startswith(".") and (c / "SKILL.md").is_file()]
+        cands = [(sd, single) for sd, single in cands if _contained(plugin_dir, [sd / "SKILL.md"], "skills", errors)]
         for sd, single in cands:
             fm, body = _read_frontmatter(sd / "SKILL.md")
             if sd.resolve() == root_key:
@@ -242,7 +258,7 @@ def _agents(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str,
     out: list[PluginComponent] = []
     if "agents" not in view and "agents" not in extra:
         root = plugin_dir / "agents"
-        for md in _walk_md(root, ".md") if root.is_dir() else []:
+        for md in _walk_md(plugin_dir, root, ".md", "agents", errors) if root.is_dir() else []:
             fm, _ = _read_frontmatter(md)
             name = ":".join([*md.relative_to(root).parent.parts, str(fm.get("name") or md.stem)])
             out.append(_agent(plugin_dir, md, name, "default"))
@@ -283,7 +299,7 @@ def _commands(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[st
     out: list[PluginComponent] = []
 
     def scan(root: Path, origin: str) -> None:
-        for md in _walk_md(root, ".md"):
+        for md in _walk_md(plugin_dir, root, ".md", "commands", errors):
             fm, body = _read_frontmatter(md)
             name = ":".join([*md.relative_to(root).parent.parts, md.stem])
             out.append(_command(plugin_dir, name, {}, fm, body, _rel(plugin_dir, md), origin))
@@ -358,7 +374,7 @@ def _hooks(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str, 
     """Hooks from ``hooks/hooks.json``, manifest ``hooks`` files or inline maps, then the entry's inline map."""
     out: list[PluginComponent] = []
     default = plugin_dir / "hooks" / "hooks.json"
-    if default.is_file():
+    if default.is_file() and _contained(plugin_dir, [default], "hooks", errors):
         data, ok = _load_json(default)
         if not ok:
             errors.append("hooks file is not valid JSON: hooks/hooks.json")
@@ -413,7 +429,7 @@ def _mcp_servers(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping
     servers: dict[str, tuple[dict, str]] = {}
     bundles: list[PluginComponent] = []
     default = plugin_dir / ".mcp.json"
-    if default.is_file():
+    if default.is_file() and _contained(plugin_dir, [default], "mcpServers", errors):
         data, ok = _load_json(default)
         if not ok:
             errors.append("mcpServers file is not valid JSON: .mcp.json")
@@ -501,7 +517,7 @@ def _lsp_servers(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping
     """LSP servers from ``.lsp.json`` then manifest/entry ``lspServers`` (later name wins); parsed, never started."""
     servers: dict[str, tuple[dict, str]] = {}
     default = plugin_dir / ".lsp.json"
-    if default.is_file():
+    if default.is_file() and _contained(plugin_dir, [default], "lspServers", errors):
         data, ok = _load_json(default)
         if not ok:
             errors.append("lspServers file is not valid JSON: .lsp.json")
@@ -545,7 +561,7 @@ def _declared_files(plugin_dir: Path, raws: list[JsonValue], key: str, suffix: s
             continue
         declared.append(p)
         if p.is_dir():
-            files += _walk_md(p, suffix)
+            files += _walk_md(plugin_dir, p, suffix, key, errors)
         elif p.suffix == suffix:
             files.append(p)
         else:
@@ -564,7 +580,7 @@ def _output_styles(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mappi
         origin = "manifest-path"
     else:
         root = plugin_dir / "output-styles"
-        files, origin = (_walk_md(root, ".md") if root.is_dir() else []), "default"
+        files, origin = (_walk_md(plugin_dir, root, ".md", "outputStyles", errors) if root.is_dir() else []), "default"
     out: list[PluginComponent] = []
     for md in files:
         fm, body = _read_frontmatter(md)
@@ -581,7 +597,8 @@ def _themes(plugin_dir: Path, view: Mapping[str, JsonValue], errors: list[str]) 
         _default_ignored(plugin_dir, "themes", "experimental.themes", declared, errors)
         origin = "manifest-path"
     else:
-        files, origin = sorted((plugin_dir / "themes").glob("*.json")), "default"
+        files = _contained(plugin_dir, sorted((plugin_dir / "themes").glob("*.json")), "experimental.themes", errors)
+        origin = "default"
     out: list[PluginComponent] = []
     for p in files:
         rel = _rel(plugin_dir, p)
@@ -611,7 +628,7 @@ def _monitors(plugin_dir: Path, view: Mapping[str, JsonValue], errors: list[str]
         elif isinstance(raw, list):
             sources.append((None, raw, "plugin.json"))
         _default_ignored(plugin_dir, "monitors", "experimental.monitors", declared, errors)
-    elif default.is_file():
+    elif default.is_file() and _contained(plugin_dir, [default], "experimental.monitors", errors):
         sources.append((default, "monitors/monitors.json", "monitors/monitors.json"))
     for p, raw, origin in sources:
         if p is None:
@@ -643,7 +660,7 @@ def _workflows(plugin_dir: Path, view: Mapping[str, JsonValue], errors: list[str
         origin = "manifest-path"
     else:
         root = plugin_dir / "workflows"
-        files, origin = (_walk_md(root, ".js") if root.is_dir() else []), "default"
+        files, origin = (_walk_md(plugin_dir, root, ".js", "workflows", errors) if root.is_dir() else []), "default"
     if files:
         errors.append("workflows are not supported in Ziro")
     return [PluginComponent(kind="workflow", name=p.stem, path=_rel(plugin_dir, p), payload={"origin": origin})
