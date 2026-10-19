@@ -46,7 +46,8 @@ OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_REASONING_EFFORT = os.getenv("OPENROUTER_REASONING_EFFORT", "")
 # A small whitelist so a typo'd /think value can't reach the provider. Empty / "off"
 # both mean "no reasoning"; the rest are OpenRouter's effort levels.
-VALID_REASONING_EFFORTS = ("high", "medium", "low", "off", "")
+# D88: unsupported levels are lowered during adapter construction.
+VALID_REASONING_EFFORTS = ("high", "medium", "low", "off", "xhigh", "max", "")
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 USE_PRODUCTION = bool(DATABASE_URL)
 

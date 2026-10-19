@@ -190,7 +190,7 @@ def test_tool_input_roundtrip():
 - Produces: `cc_model_to_token(value: str | None) -> str | None` (decision 11); `cc_effort_to_ziro(value: str | None) -> str | None` (decision 12, one to one); `VALID_REASONING_EFFORTS` with `xhigh` and `max` (D88). Module-level `_ALIAS: dict[str, str] = {"opus": "planning", "fable": "planning", "sonnet": "execution", "haiku": "fast_execution"}` and an import-time `assert set(_ALIAS.values()) <= set(MODEL_TIERS)` replaced by an explicit `if ...: raise RuntimeError("model_map alias names an unknown tier")` (asserts vanish under `-O`).
 - Consumes: `ziro.llm.model_tiers.TIER_TOKENS` (inverted to tier -> token), `ziro.state.env_store.MODEL_TIERS`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_model_map.py
@@ -238,10 +238,10 @@ def test_effort_values_are_valid_ziro_efforts():
         assert cc_effort_to_ziro(v) in VALID_REASONING_EFFORTS
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_model_map.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError`.
-- [ ] **Step 3: Implement.** Lowercase and strip; `re.sub(r"\[[^\]]*\]$", "", v)`; exact alias; else when `v.startswith("claude-")`, the first family in `("opus", "fable", "sonnet", "haiku")` present in `v.split("-")`. Effort: `v in ("low", "medium", "high", "xhigh", "max")` returns `v`. Extend `VALID_REASONING_EFFORTS` in `ziro/core/config.py`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_model_map.py tests/test_config.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): CC model alias and one-to-one effort map onto Ziro tiers and levels` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_model_map.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError`.
+- [x] **Step 3: Implement.** Lowercase and strip; `re.sub(r"\[[^\]]*\]$", "", v)`; exact alias; else when `v.startswith("claude-")`, the first family in `("opus", "fable", "sonnet", "haiku")` present in `v.split("-")`. Effort: `v in ("low", "medium", "high", "xhigh", "max")` returns `v`. Extend `VALID_REASONING_EFFORTS` in `ziro/core/config.py`.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_model_map.py tests/test_config.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): CC model alias and one-to-one effort map onto Ziro tiers and levels` (trailer).
 
 ### Task 2b: Effort support per adapter, downgrade and runtime fallback (D88)
 
