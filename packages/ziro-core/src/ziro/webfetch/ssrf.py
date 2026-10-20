@@ -20,6 +20,10 @@ import ipaddress
 
 __all__ = ["classify_address"]
 
+# Blocks Python < 3.12.4 calls global: IETF protocol assignments (192.0.0.0/24,
+# Oracle Cloud's legacy metadata 192.0.0.192) and the 6to4 relay anycast.
+_EXTRA_DENY = tuple(ipaddress.ip_network(n) for n in ("192.0.0.0/24", "192.88.99.0/24"))
+
 
 def classify_address(addr: str) -> bool:
     """True when ``addr`` is not a public address (so it must not be connected to).
@@ -43,7 +47,8 @@ def classify_address(addr: str) -> bool:
         elif packed[:12] in (bytes.fromhex("0064ff9b" + "00" * 8), bytes(12)):
             ip = ipaddress.IPv4Address(packed[12:])
     return (
-        ip.is_private
+        any(ip in net for net in _EXTRA_DENY if net.version == ip.version)
+        or ip.is_private
         or not ip.is_global  # the shared 100.64.0.0/10 range is not "private"
         or ip.is_loopback
         or ip.is_link_local

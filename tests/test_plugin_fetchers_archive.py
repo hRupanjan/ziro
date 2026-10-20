@@ -79,10 +79,25 @@ def public_dns(monkeypatch):
     monkeypatch.setattr(fetchers.socket, "getaddrinfo", fake_gai)
 
 
+class _Chunks(httpx.SyncByteStream):
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+
+    def __iter__(self):
+        yield self.data
+
+
 def _client(monkeypatch, handler):
+    """Serve ``handler`` over a mock transport as a real stream (``download`` reads the raw bytes)."""
     from ziro.plugins import fetchers
 
-    monkeypatch.setattr(fetchers, "_HTTP_TRANSPORT", httpx.MockTransport(handler))
+    def streamed(req):
+        r = handler(req)
+        if not r.is_stream_consumed:
+            return r
+        return httpx.Response(r.status_code, headers=r.headers, stream=_Chunks(r.content))
+
+    monkeypatch.setattr(fetchers, "_HTTP_TRANSPORT", httpx.MockTransport(streamed))
 
 
 # --- the url vet ---------------------------------------------------------------

@@ -39,6 +39,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 import zipfile
 from dataclasses import dataclass, replace
@@ -511,7 +512,7 @@ def fetch_marketplace_json(url: str, dest_dir: Path) -> None:
     data = download(url, max_bytes=MARKET_JSON_MAX_BYTES, timeout=MARKET_JSON_TIMEOUT_S)
     try:
         parsed = json.loads(data.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):  # a deeply nested array
         raise FetchError("marketplace.json is not valid JSON") from None
     if not isinstance(parsed, dict):
         raise FetchError("marketplace.json is not a JSON object")
@@ -548,12 +549,13 @@ def compute_version(manifest_version: str, entry_version: str, spec: SourceSpec,
 # --- downloads (https only, every hop vetted, every hop pinned) ----------------
 
 
-def _url_host(url: str) -> str:
-    """The host of a url (lower case, no port), or "" when it has none."""
+def _origin(url: str) -> tuple[str, str, int]:
+    """``(scheme, host, port)`` of a url: where a header may go. Empty when unparsable."""
     try:
-        return (urlparse(url).hostname or "").lower()
+        parsed = urlparse(url)
+        return parsed.scheme.lower(), (parsed.hostname or "").lower(), parsed.port or 443
     except ValueError:
-        return ""
+        return "", "", 0
 
 
 def vet_download_url(url: str) -> tuple[str | None, str | None]:
@@ -602,13 +604,14 @@ class _Pinned(NamedTuple):
 def _pin(url: str, ip: str) -> _Pinned:
     """The request that connects to ``ip`` while presenting the original name.
 
-    The Host header and the TLS SNI keep the hostname identity, so the server
-    sees the name it expects while the socket goes to the address that was
-    vetted (no second lookup, no rebinding).
+    The Host header and the TLS SNI keep the hostname identity (punycode for an
+    IDN, brackets for an IPv6 literal), so the server sees the name it expects
+    while the socket goes to the address that was vetted (no second lookup, no
+    rebinding). Raises ``UnicodeError`` for a host that has no valid IDNA form.
     """
     parsed = urlparse(url)
     scheme = parsed.scheme.lower()
-    host = parsed.hostname or ""
+    host = (parsed.hostname or "").encode("idna").decode("ascii")
     port = parsed.port or 443
     try:
         version = ipaddress.ip_address(ip).version
@@ -616,7 +619,8 @@ def _pin(url: str, ip: str) -> _Pinned:
         version = 4
     netloc = f"[{ip}]:{port}" if version == 6 else f"{ip}:{port}"
     pinned = urlunparse((scheme, netloc, parsed.path, parsed.params, parsed.query, ""))
-    host_header = host if port == 443 else f"{host}:{port}"
+    name = f"[{host}]" if ":" in host else host
+    host_header = name if port == 443 else f"{name}:{port}"
     return _Pinned(pinned, {"Host": host_header}, {"sni_hostname": host})
 
 
@@ -631,46 +635,95 @@ def download(
 
     Every hop is vetted before its request fires (a redirect target is never
     reached unchecked) and the request is pinned to the vetted address. The
-    caller's headers (an entry's ``headers``) go to the entry's own host only:
-    a redirect to another host never carries them. The body is bounded while it
-    streams, so an endless response cannot fill the disk.
+    caller's headers (an entry's ``headers``) go to the entry's own origin
+    (scheme, host and port) only. The body is read undecoded (identity) and
+    bounded while it streams, so neither an endless response nor a compression
+    bomb can fill the disk or the memory.
+
+    ``timeout`` is a wall clock for the whole call, DNS, connect, TLS, headers
+    and body included: the work runs in a helper thread and the caller returns
+    at the deadline whatever that thread is blocked on.
     """
     import httpx
 
+    deadline = time.monotonic() + timeout
+    client = httpx.Client(transport=_HTTP_TRANSPORT, follow_redirects=False)
+    outcome: list[bytes | BaseException] = []
+
+    def work() -> None:
+        try:
+            outcome.append(_download(client, url, headers, max_bytes, deadline))
+        except BaseException as exc:  # noqa: BLE001 - handed to the caller, never raised here
+            outcome.append(exc)
+
+    worker = threading.Thread(target=work, name="ziro-download", daemon=True)
+    worker.start()
+    worker.join(max(deadline - time.monotonic(), 0.0))
+    if worker.is_alive():
+        # shortcut: the helper thread is abandoned, not interrupted; closing the
+        # client ends its socket and every httpx call it makes is itself bounded.
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001
+            pass
+        raise FetchError("download timed out")
+    client.close()
+    result = outcome[0]
+    if isinstance(result, BaseException):
+        raise result
+    return result
+
+
+def _download(
+    client: httpx.Client,
+    url: str,
+    headers: Mapping[str, str] | None,
+    max_bytes: int,
+    deadline: float,
+) -> bytes:
+    import httpx
+
     caller_headers = {str(k): str(v) for k, v in (headers or {}).items()}
-    entry_host = _url_host(url)
-    start = time.monotonic()
+    entry = _origin(url)
     current = url
     try:
-        with httpx.Client(transport=_HTTP_TRANSPORT, timeout=timeout, follow_redirects=False) as client:
-            for _ in range(MAX_REDIRECTS + 1):
-                reason, ip = vet_download_url(current)
-                if reason is not None or ip is None:
-                    raise FetchError(reason or "download url was refused")
-                if time.monotonic() - start >= timeout:
-                    raise FetchError("download timed out")
-                target = _pin(current, ip)
-                send = caller_headers if _url_host(current) == entry_host else {}
-                with client.stream(
-                    "GET",
-                    target.url,
-                    headers={**send, **target.headers},
-                    extensions=target.extensions,
-                ) as resp:
-                    if resp.status_code in _REDIRECT_STATUS and resp.headers.get("location"):
-                        current = urljoin(current, resp.headers["location"])
-                        continue
-                    if not 200 <= resp.status_code < 300:
-                        raise FetchError(f"download failed: HTTP {resp.status_code}")
-                    data = bytearray()
-                    for chunk in resp.iter_bytes():
-                        data.extend(chunk)
-                        if len(data) > max_bytes:
-                            raise FetchError("download too large")
-                        if time.monotonic() - start >= timeout:
-                            raise FetchError("download timed out")
-                    return bytes(data)
-    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        for _ in range(MAX_REDIRECTS + 1):
+            reason, ip = vet_download_url(current)
+            if reason is not None or ip is None:
+                raise FetchError(reason or "download url was refused")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise FetchError("download timed out")
+            target = _pin(current, ip)
+            # httpx.Headers is case-insensitive: ours replace a caller's Host or
+            # Accept-Encoding of any spelling instead of sitting beside it.
+            send = httpx.Headers(caller_headers if _origin(current) == entry else {})
+            send.update(target.headers)
+            send["Accept-Encoding"] = "identity"
+            with client.stream(
+                "GET",
+                target.url,
+                headers=send,
+                extensions=target.extensions,
+                timeout=httpx.Timeout(remaining),
+            ) as resp:
+                if resp.status_code in _REDIRECT_STATUS and resp.headers.get("location"):
+                    current = urljoin(current, resp.headers["location"])
+                    continue
+                if not 200 <= resp.status_code < 300:
+                    raise FetchError(f"download failed: HTTP {resp.status_code}")
+                if resp.headers.get("content-encoding", "identity").strip().lower() not in ("", "identity"):
+                    # httpx would decode it with no bound on the output.
+                    raise FetchError("download refused: the response has a content-encoding")
+                data = bytearray()
+                for chunk in resp.iter_raw():
+                    data.extend(chunk)
+                    if len(data) > max_bytes:
+                        raise FetchError("download too large")
+                    if time.monotonic() >= deadline:
+                        raise FetchError("download timed out")
+                return bytes(data)
+    except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as exc:
         # The transport failed (a refused connection, a TLS error, a timeout).
         # The message names the failure, never the url (it can hold a token).
         raise FetchError(f"download failed: {type(exc).__name__}") from None
