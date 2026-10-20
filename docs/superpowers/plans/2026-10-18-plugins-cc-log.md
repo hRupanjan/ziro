@@ -63,3 +63,11 @@ One section per PR, in order.
 - PR URL: https://github.com/hRupanjan/ziro/pull/156 (the operator pushes and opens the PR; the body is `.nightly/pr4-body.md`).
 - Stop reason: none.
 - Manual follow-ups: try `ziro plugin config langfuse-observability` on a desktop with a real OS credential store; PR 5 wires `marketplace_allowed` into add, install, update, auto-update and session start; PR 8 expands the LSP config with `user_config.code_values(plugin_id)` and `allow_sensitive=True` and skips the `lsp_server` components `component_blocked` reports (D73 as amended by D83); the marketplace name in the `marketplace_allowed` messages must be markup-escaped by the PR 5 renderer.
+
+## PR 5: marketplace and installer
+
+- Plan: `2026-10-18-plugins-cc-pr5-marketplace.md`; branch `feat/plugins-cc-5-marketplace` from `feat/plugins-cc-4-user-config` (PR 4 tip `5c7d05e`).
+- PR 5 start commit: `5c7d05eab2e9d5146dad2c8200b8130a85cc6ab2`. The branch was already checked out (the worker briefs forbid `git switch`/`checkout` on the shared tree), so the plan's three branch commands were skipped; `git fetch origin` ran, `.nightly/baseline-failures.txt` exists and is empty, `.nightly/scan-pr4.json` exists (PR 4's gate wrote it).
+- Consumed names (Task 0 Step 2, every name matched the Consumes table): `CCSettings` fields `enabled_plugins, plugin_configs, extra_known_marketplaces, strict_known_marketplaces, blocked_marketplaces`; `load_cc_settings(project_dir: Path | None) -> CCSettings`; `marketplace_allowed` present; `Plugin` fields include `dependencies, import_errors, origin, trust_entry`; `PluginDependency` fields `name, marketplace, version`; `import_claude_code(..., entry=...)`; `resolve_components(..., entry=...)`; `manifest.py` sets `payload["origin"]` on skills.
+- Tasks done: Task 0 (branch, baseline, interface check, test helpers), Task 1 (trust hash excludes `.git/`, `.mcpb-cache/` and `node_modules/`, silent migration).
+- Decisions made where the plan left a choice: see the plan's "Decisions made where the spec is open" (33 and 34 added by Task 1).

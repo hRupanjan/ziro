@@ -136,6 +136,18 @@ def _isolate_claude_code_settings(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_claude_home_for_plugin_tests(request, tmp_path_factory, monkeypatch):
+    """Plugin and marketplace tests must never read the real ~/.claude (plugins or
+    settings). Path.home() honors HOME on POSIX and USERPROFILE on Windows."""
+    mod = request.node.module.__name__.rsplit(".", 1)[-1]
+    if mod.startswith(("test_plugin", "test_marketplace")):
+        home = tmp_path_factory.mktemp("cc-home")
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _isolate_user_root(monkeypatch, tmp_path_factory):
     """Point ``ZIRO_HOME`` at a per-test tmp dir so nothing a test does lands in
     the developer's real ``~/.ziro``. Seen: every ``init_project`` test recorded

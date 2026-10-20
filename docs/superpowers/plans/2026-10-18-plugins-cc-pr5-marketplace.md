@@ -129,7 +129,7 @@ Names this plan reads from earlier plans (the earlier plan is authoritative, D77
 - Consumes: PR 1 and PR 4 names listed under "Consumes".
 - Produces: `tests/plugin_fx.py` helpers `plugin_env` (fixture), `plugin_tree`, `git`, `commit_all`, `bare_repo`, `push`, `marketplace_dir`, `fake_bin`.
 
-- [ ] **Step 1: Branch and baseline.**
+- [x] **Step 1: Branch and baseline.**
 
 ```bash
 git fetch origin
@@ -142,7 +142,14 @@ uv run mypy .
 
 Record the PR 5 start commit (`git rev-parse HEAD`) in the run log.
 
-- [ ] **Step 2: Record the consumed names.** Run and paste the output into the run log named by the runbook:
+> Run 2026-10-20 (worker): the branch `feat/plugins-cc-5-marketplace` was already checked out
+> (the runbook's worker briefs forbid `git switch`/`checkout` on the shared tree), so the three
+> branch commands were skipped. PR 5 start commit: `5c7d05eab2e9d5146dad2c8200b8130a85cc6ab2`
+> (the PR 4 tip). `git fetch origin` ran (no local change); `.nightly/baseline-failures.txt`
+> exists and is empty (0 baseline failures); `.nightly/scan-pr4.json` exists (PR 4's gate
+> wrote it, so no scan was re-run).
+
+- [x] **Step 2: Record the consumed names.** Run and paste the output into the run log named by the runbook:
 
 ```bash
 uv run python -c "import dataclasses, inspect; from ziro.plugins import cc_settings as c; print([f.name for f in dataclasses.fields(c.CCSettings)] if dataclasses.is_dataclass(c.CCSettings) else list(c.CCSettings.model_fields)); print(inspect.signature(c.load_cc_settings)); print(hasattr(c, 'marketplace_allowed'))"
@@ -153,7 +160,22 @@ grep -n "\"origin\"" packages/ziro-core/src/ziro/plugins/manifest.py | head
 
 Each printed name must equal the "Exact name" column of the Consumes table (and `import_claude_code` / `resolve_components` must take `entry`). A difference is a missing seam: stop (runbook stop rule).
 
-- [ ] **Step 3: Write `tests/plugin_fx.py`.**
+> Run 2026-10-20 (worker): every consumed name matched. Output:
+>
+> ```
+> ['enabled_plugins', 'plugin_configs', 'extra_known_marketplaces', 'strict_known_marketplaces', 'blocked_marketplaces']
+> (project_dir: 'Path | None') -> 'CCSettings'
+> True
+> ['id', 'name', 'version', 'source', 'description', 'author', 'homepage', 'components', 'trust_hash', 'scope', 'enabled', 'display_name', 'author_email', 'author_url', 'license', 'keywords', 'repository', 'default_enabled', 'settings', 'has_bin', 'user_config_schema', 'dependencies', 'import_errors', 'origin', 'trust_entry']
+> ['name', 'marketplace', 'version']
+> (plugin_dir: 'Path', *, source: 'PluginSource | None' = None, scope: 'str' = 'user', entry: 'Mapping[str, object] | None' = None, name_hint: 'str | None' = None, origin: 'PluginOrigin' = 'marketplace') -> 'Plugin'
+> (plugin_dir: 'Path', manifest: 'RawManifest | None', *, plugin_name: str, entry: 'Mapping[str, object] | None' = None) -> 'tuple[list[PluginComponent], list[str]]'
+> ```
+>
+> `manifest.py` sets `payload["origin"]` on every skill component (line 289 for a
+> `skills/<id>/SKILL.md` skill). No missing seam, no stop.
+
+- [x] **Step 3: Write `tests/plugin_fx.py`.**
 
 ```python
 """Shared offline fixtures for the PR 5 plugin marketplace/installer tests."""
@@ -264,7 +286,7 @@ def fake_bin(bindir: Path, name: str, script: str) -> Path:
     return bindir
 ```
 
-- [ ] **Step 4: conftest isolation.** Append to `tests/conftest.py`:
+- [x] **Step 4: conftest isolation.** Append to `tests/conftest.py`:
 
 ```python
 @pytest.fixture(autouse=True)
@@ -281,8 +303,13 @@ def _isolate_claude_home_for_plugin_tests(request, tmp_path_factory, monkeypatch
 
 (PR 4's `_isolate_claude_code_settings` isolates `CLAUDE_CONFIG_DIR` only; this fixture adds HOME/USERPROFILE for the `Path.home()` callers. Both stay.)
 
-- [ ] **Step 5: Run** `uv run pytest tests/test_plugin_installer.py tests/test_plugin_marketplace.py tests/test_plugin_cli.py tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: PASS (same as baseline).
-- [ ] **Step 6: Commit** `test(plugins): offline fixtures for marketplace and installer work` (trailer).
+- [x] **Step 5: Run** `uv run pytest tests/test_plugin_installer.py tests/test_plugin_marketplace.py tests/test_plugin_cli.py tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: PASS (same as baseline).
+
+> Run 2026-10-20 (worker): 88 passed (identical to the pre-change baseline of 88 passed). The
+> whole plugin/marketplace selection (`pytest tests -k "plugin or marketplace"`) is 1092 passed,
+> 0 failed.
+
+- [x] **Step 6: Commit** `test(plugins): offline fixtures for marketplace and installer work` (trailer).
 
 ---
 
