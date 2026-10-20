@@ -1642,7 +1642,7 @@ def test_runner_has_pending_plugin_config_attr():
   - `ZiroTUI._plugin_config_saved(self) -> None`: resync MCP through `self.run_worker(self._submit(self.runner._resync_plugin_mcp()), exclusive=False)` when the runner exists, then re-register prompt macros and refresh `CommandSuggestions` (same block as `_apply_plugin_toggle`), then `_refresh_plugin_sidebar()`. Every step best-effort.
   - `ZiroTUI._open_pending_plugin_config(self) -> None`: pops `self.runner.pending_plugin_config`; when set and the plugin is in the registry, `self.push_screen(PluginConfigModal(plugin), callback=lambda ok: self._plugin_config_saved() if ok else None)`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_user_config_tui.py
@@ -1760,10 +1760,10 @@ def test_pending_route_pushes_modal(plugin):
 
 (`ZiroTUI` is the Textual app class in `ziro_cli/tui/app.py`, verified 2026-10-18.)
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_tui.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'PluginConfigModal'`.
-- [ ] **Step 3: Implement** the interfaces. Keep `PluginConfigModal` in `plugin_panel.py` (no new file). Import `user_config` functions inside methods. The modal never writes to stdout; errors render in `#ucfg-error` only. Labels and placeholders are rendered with `markup=False` (plugin text is external data).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_tui.py tests/test_plugin_panel.py tests/test_plugin_panel_thread_state.py tests/test_app_plugin_sidebar_refresh.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`. On Linux also run `uv run pytest tests/test_tui_snapshots.py -q -p no:cacheprovider`; expected PASS (no snapshotted screen changed).
-- [ ] **Step 5: Commit** `feat(tui): plugin config modal on enable and from the panel` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_tui.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'PluginConfigModal'`.
+- [x] **Step 3: Implement** the interfaces. Keep `PluginConfigModal` in `plugin_panel.py` (no new file). Import `user_config` functions inside methods. The modal never writes to stdout; errors render in `#ucfg-error` only. Labels and placeholders are rendered with `markup=False` (plugin text is external data).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_tui.py tests/test_plugin_panel.py tests/test_plugin_panel_thread_state.py tests/test_app_plugin_sidebar_refresh.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`. On Linux also run `uv run pytest tests/test_tui_snapshots.py -q -p no:cacheprovider`; expected PASS (no snapshotted screen changed).
+- [x] **Step 5: Commit** `feat(tui): plugin config modal on enable and from the panel` (trailer).
 
 ### Task 14: Hermetic acceptance on real-plugin shapes
 

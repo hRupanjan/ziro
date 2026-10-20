@@ -17,6 +17,7 @@ the persist + hot-load; the panel only drives the table and refreshes it.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
@@ -25,7 +26,7 @@ from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Static
+from textual.widgets import Button, DataTable, Input, Static
 
 from ziro.plugins.text import printable_ascii
 
@@ -34,6 +35,7 @@ from ziro_cli.tui.widgets import escape_markup
 
 if TYPE_CHECKING:
     from ziro.plugins.models import Plugin
+    from ziro.plugins.user_config import UserConfigOption
 
 Submit = Callable[[Coroutine[Any, Any, Any]], Awaitable[Any]]
 # apply(plugin_id, enabled) -> persists the flag + runs the live hot-load.
@@ -57,15 +59,20 @@ class PluginPanel(ModalScreen[None]):
         ("d", "act(False)", "Disable"),
         ("space", "toggle_plugin", "Toggle"),
         ("enter", "peek", "Info"),
+        ("c", "configure", "Configure"),
         ("f", "refresh", "Refresh"),
     ]
 
     def __init__(self, apply: Apply, submit: Submit,
-                 is_active: Callable[[str], bool] | None = None) -> None:
+                 is_active: Callable[[str], bool] | None = None,
+                 on_configured: Callable[[], None] | None = None) -> None:
         super().__init__()
         self._apply = apply
         self._submit = submit
         self._is_active = is_active or (lambda pid: True)
+        # Called after the config modal saved a plugin's options (the app
+        # re-surfaces MCP servers and prompt macros on it).
+        self._on_configured = on_configured
         self._busy: set[str] = set()  # plugin ids with an in-flight toggle
 
     def compose(self) -> ComposeResult:
@@ -77,7 +84,7 @@ class PluginPanel(ModalScreen[None]):
             yield Static("", id="plugin-detail")
             yield Static(
                 "↑↓  select      E enable · D disable · Space toggle · "
-                "Enter info      F refresh · Esc close",
+                "Enter info · C configure      F refresh · Esc close",
                 classes="modal-hint",
             )
             with Horizontal(id="plugin-actions"):
@@ -195,9 +202,43 @@ class PluginPanel(ModalScreen[None]):
             self.query_one("#plugin-detail", Static).update(
                 f"[{active().error}]toggle failed:[/{active().error}] "
                 f"{escape_markup(printable_ascii(str(exc)))}")
+        else:
+            if enable:
+                self._maybe_open_config(plugin_id)
         finally:
             self._busy.discard(plugin_id)
             self._render_table()
+
+    def action_configure(self) -> None:
+        """C: open the config modal for the selected plugin."""
+        pid = self._selected()
+        p = self._plugin(pid) if pid else None
+        if p is not None:
+            self._open_config(p)
+
+    def _maybe_open_config(self, plugin_id: str) -> None:
+        """After a successful enable: open the config modal when the plugin still
+        needs its options (a required option has no value yet)."""
+        from ziro.plugins import user_config as uc
+
+        p = self._plugin(plugin_id)
+        if p is None:
+            return
+        try:
+            if not uc.needs_prompt(p):
+                return
+        except Exception:  # noqa: BLE001 — configuring is optional, never wedge the panel
+            return
+        self._open_config(p)
+
+    def _open_config(self, p: "Plugin") -> None:
+        """Push the config modal for ``p``; the app re-surfaces the plugin when
+        the modal saved something."""
+        def _done(ok: bool | None) -> None:
+            if ok and self._on_configured is not None:
+                self._on_configured()
+
+        self.app.push_screen(PluginConfigModal(p), callback=_done)
 
     def action_peek(self) -> None:
         pid = self._selected()
@@ -263,3 +304,141 @@ class PluginInfoModal(ModalScreen[None]):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss(None)
+
+
+class PluginConfigModal(ModalScreen[bool]):
+    """One input per plugin option: the TUI's half of the ``userConfig`` prompt.
+
+    Dismisses with ``True`` when every value was written, ``False`` on cancel.
+    A sensitive option is password-masked and never echoed: the modal only says
+    ``set`` / ``not set`` for it, and the value itself reaches the OS credential
+    store through the engine's store (never this file, never the transcript).
+
+    The save runs in a worker and the writes happen off the UI thread, so a slow
+    (or locked) credential store never freezes the TUI.
+    """
+
+    BINDINGS = [("escape", "cancel", "Cancel")]
+
+    def __init__(self, plugin: "Plugin") -> None:
+        super().__init__()
+        self._plugin = plugin
+
+    # ---- layout ----------------------------------------------------------
+
+    def _schema(self) -> dict[str, "UserConfigOption"]:
+        return getattr(self._plugin, "user_config_schema", None) or {}
+
+    def _label(self, key: str, opt: "UserConfigOption") -> str:
+        title = printable_ascii(opt.title).strip() or key
+        return f"{title} ({key})" + (" *" if opt.required else "")
+
+    def _placeholder(self, key: str, opt: "UserConfigOption", current: dict[str, str]) -> str:
+        """The field's hint. A sensitive option never shows its value (nor its
+        default): only whether one is held."""
+        from ziro.plugins import user_config as uc
+
+        parts: list[str] = []
+        if opt.description:
+            parts.append(printable_ascii(opt.description))
+        if opt.options:
+            parts.append("options: " + ", ".join(printable_ascii(o) for o in opt.options))
+        if opt.sensitive:
+            parts.append("set" if current.get(key) else "not set")
+        elif opt.default is not None:
+            parts.append("default: " + printable_ascii(uc.render(opt.default)))
+        return escape_markup(" · ".join(parts))
+
+    def compose(self) -> ComposeResult:
+        from ziro.plugins import user_config as uc
+
+        p = self._plugin
+        current = uc.peek_values(p)
+        title = p.display_name or p.id
+        with Vertical(id="plugin-config"):
+            yield Static(
+                escape_markup(printable_ascii(f"Configure {title}")),
+                id="plugin-config-title", classes="modal-title",
+            )
+            with VerticalScroll(id="plugin-config-list"):
+                for key, opt in self._schema().items():
+                    yield Static(
+                        escape_markup(printable_ascii(self._label(key, opt))),
+                        classes="ucfg-label",
+                    )
+                    yield Input(
+                        # A sensitive value is never prefilled (and never shown).
+                        value="" if opt.sensitive else current.get(key, ""),
+                        placeholder=self._placeholder(key, opt, current),
+                        password=opt.sensitive,
+                        id=f"ucfg-{key}",
+                    )
+            yield Static("", id="ucfg-error")
+            with Horizontal(classes="modal-actions"):
+                yield Button("Save", id="ucfg-save", variant="primary")
+                yield Button("Cancel", id="ucfg-cancel")
+
+    # ---- saving ----------------------------------------------------------
+
+    def _collect(self) -> dict[str, str]:
+        values: dict[str, str] = {}
+        for key in self._schema():
+            try:
+                field = self.query_one(f"#ucfg-{key}", Input)
+            except Exception:  # noqa: BLE001 — a field that is not there is simply unset
+                continue
+            values[key] = field.value
+        return values
+
+    def _persist(self, values: dict[str, str]) -> list[str]:
+        """Write the typed values through the engine's store. Returns the errors
+        (never a value: a rejected value is not echoed)."""
+        from ziro.plugins import user_config as uc
+
+        errors: list[str] = []
+        current = uc.peek_values(self._plugin)
+        for key, opt in self._schema().items():
+            raw = (values.get(key) or "").strip()
+            if not raw:
+                if opt.required and not current.get(key):
+                    errors.append(f"{key} is required")
+                continue
+            if not opt.sensitive and raw == current.get(key, ""):
+                continue  # unchanged: nothing to write
+            try:
+                uc.set_value(self._plugin.id, key, raw)
+            except uc.UserConfigError as exc:
+                msg = printable_ascii(str(exc))
+                errors.append(msg if msg.startswith(f"{key}:") else f"{key}: {msg}")
+            except Exception as exc:  # noqa: BLE001 — a bad value must not wedge the modal
+                errors.append(f"{key}: {type(exc).__name__}")
+        try:
+            uc.mark_configured(self._plugin.id)
+        except Exception:  # noqa: BLE001 — the values are written; the marker is optional
+            pass
+        return errors
+
+    @work(exclusive=True)
+    async def _save(self) -> None:
+        errors = await asyncio.to_thread(self._persist, self._collect())
+        if errors:
+            error = self.query_one("#ucfg-error", Static)
+            error.styles.height = "auto"  # the line is empty (no room) until there is one
+            error.update(escape_markup(printable_ascii("; ".join(errors))))
+            return
+        self.dismiss(True)
+
+    # ---- events ----------------------------------------------------------
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        bid = event.button.id or ""
+        if bid == "ucfg-save":
+            self._save()
+        elif bid == "ucfg-cancel":
+            self.dismiss(False)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self._save()
