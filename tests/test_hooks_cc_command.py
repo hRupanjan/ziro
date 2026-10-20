@@ -165,6 +165,9 @@ def test_env_is_an_allowlist(tmp_path, plug, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-leak")
     monkeypatch.setenv("ZIRO_SECRET_THING", "leak")
     monkeypatch.setenv("LC_ALL", "C")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("SSL_CERT_FILE", "/etc/ca.pem")
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
     out = tmp_path / "env.json"
     script = _script(plug, f"open(r'{out}', 'w').write(json.dumps(dict(os.environ)))\n")
     spec = _spec(plug, HookEvent.pre_tool, "PreToolUse", script)
@@ -173,6 +176,8 @@ def test_env_is_an_allowlist(tmp_path, plug, monkeypatch):
     seen = json.loads(out.read_text())
     assert "OPENROUTER_API_KEY" not in seen and "ZIRO_SECRET_THING" not in seen and "ZIRO_HOME" not in seen
     assert seen["PATH"] == os.environ["PATH"] and seen["LC_ALL"] == "C" and seen["MY_OWN"] == "1"
+    assert seen["HTTPS_PROXY"] == "http://proxy.invalid:3128" and seen["SSL_CERT_FILE"] == "/etc/ca.pem"
+    assert "SSH_AUTH_SOCK" not in seen  # an agent socket would let a hook use the user's keys
     assert seen["CLAUDE_PLUGIN_ROOT"] == str(plug)
 
 

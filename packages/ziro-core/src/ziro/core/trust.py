@@ -201,8 +201,14 @@ def is_plugin_recorded(plugin_id: str) -> bool:
 _revision = 0  # bumped on every trust change so a run-time verdict cache never outlives a grant or revoke
 
 
-def trust_revision() -> int:
-    return _revision
+def trust_revision() -> tuple[int, int]:
+    """This process's change counter plus the mtime of ``trusted.json``, so an untrust from another terminal
+    misses a run-time verdict cache too."""
+    try:
+        stamp = _trust_path().stat().st_mtime_ns
+    except OSError:
+        stamp = 0
+    return _revision, stamp
 
 
 def record_plugin_trust(

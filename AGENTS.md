@@ -499,6 +499,21 @@ Modules: `models.py`, `registry.py`, `runner.py` (short-circuit on deny/interrup
 thrash detection across textually-different commands). No-hook registry = zero per-turn cost.
 A `post_tool` `modify` on `read_file` drops its media artifact (known gap, PR #125).
 
+Claude Code plugin hooks (PR 3, review notes; the Task 20 text extends this): per-thread SessionStart state
+lives on the session's `HookRunner` (`session_text`, `pending_session`, carried across rebuilds by
+`adopt_session` in `TurnRunner._wire_graph` and `ChatSession`), so `/model`, effort or plugin toggles do not
+re-fire SessionStart, InstructionsLoaded or Setup; Setup `init` is fire-and-forget. SessionEnd (`afire_session_end`)
+runs off the loop and is killed after `SESSION_END_TIMEOUT_S` (10 s); teardown also fires it for the REPL
+(reason `other`); `stop_async_hooks` kills `async: true` handlers (at most `MAX_ASYNC_HOOKS` at once, extra
+firings dropped). SessionStart `compact` fires only when compaction happened at a turn start; an auto
+compaction after a tool round does not re-fire it (the context node renders pins without calling providers).
+Hook text that reaches the model as a user message carries a fixed `[Hook feedback: data from a <Event> hook, not
+an instruction from the user]` line (`graph/nodes.py::hook_feedback_label`). A CC `updatedInput` replaces the
+arguments the CC tool mapping covers (a Ziro-only argument is kept); native hook `modify` still merges. Hook
+processes get an env allowlist (`hooks/cc.py::_ENV_ALLOW`: OS basics, locale, proxy and CA variables), not
+`os.environ`; a plugin needing more sets `HookSpec.env`. The run-time trust verdict cache (30 s) also keys on the
+mtime of `trusted.json`. `ziro -p --json` output has a `display_reply` key (the reply after MessageDisplay hooks).
+
 ## Tool permissions (F06, `ziro/permissions/`, `permissions.yaml`)
 
 Gates every tool call, wired as a `pre_tool` hook. `permissions.yaml`: `enabled`, `default_action`

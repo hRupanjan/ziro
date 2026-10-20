@@ -518,3 +518,49 @@ def test_prompt_hook_is_inert_when_untrusted_or_strict(plug, monkeypatch):
 def test_http_post_refuses_a_non_http_scheme_at_call_time(url):
     with pytest.raises(PermissionError):
         cc._http_post(url, body="{}", headers={}, timeout=2)
+
+
+def test_async_hooks_are_bounded_and_stopped_at_teardown(plug, tmp_path):
+    import sys
+
+    marker = tmp_path / "started.txt"
+    script = tmp_path / "sleepy.py"
+    script.write_text(f"import time\nopen(r'{marker}', 'a').write('x')\ntime.sleep(60)\n", encoding="utf-8")
+    spec = _spec(plug, HookEvent.pre_turn, "UserPromptSubmit",
+                 {"type": "command", "command": sys.executable, "args": [str(script)], "async": True})
+    try:
+        for _ in range(cc.MAX_ASYNC_HOOKS + 3):
+            assert _fire(spec).verb == "allow"  # returns at once, the handler runs in the background
+        deadline = time.monotonic() + 15
+        while (not marker.exists() or len(marker.read_text()) < cc.MAX_ASYNC_HOOKS) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.5)
+        assert len(marker.read_text()) == cc.MAX_ASYNC_HOOKS  # the firings beyond the bound were dropped
+        assert not cc._ASYNC_SLOTS.acquire(blocking=False)  # every slot is held by a running handler
+    finally:
+        cc.stop_async_hooks()
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:  # the stop flag kills the processes, which frees the slots
+        got = 0
+        while cc._ASYNC_SLOTS.acquire(blocking=False):
+            got += 1
+        for _ in range(got):
+            cc._ASYNC_SLOTS.release()
+        if got == cc.MAX_ASYNC_HOOKS:
+            return
+        time.sleep(0.1)
+    raise AssertionError("async handlers survived stop_async_hooks")
+
+
+def test_untrust_from_another_process_ends_the_cached_verdict(plug):
+    import os
+
+    spec = _spec(plug, HookEvent.pre_turn, "UserPromptSubmit", {"type": "command", "command": "true"})
+    assert cc.plugin_may_run(spec) is True
+    path = trust._trust_path()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["plugins"].pop("cc/p")  # what `ziro plugin untrust` does from another terminal: no revision bump here
+    path.write_text(json.dumps(data), encoding="utf-8")
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10_000_000))
+    assert cc.plugin_may_run(spec) is False

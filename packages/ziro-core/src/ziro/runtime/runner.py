@@ -201,8 +201,11 @@ async def afire_session_end(profile: "ProfileLike", thread_id: str | None, *, re
     for that thread (skill hooks, queued context); the thread stays resumable. Never raises."""
     try:
         from ziro.hooks import HookRegistry, HookRunner
+        from ziro.hooks.cc import stop_async_hooks
         from ziro.hooks.models import HookContext, HookEvent
 
+        if reason != "clear":
+            stop_async_hooks()  # teardown: background `async` handlers die before SessionEnd runs
         hook_runner = runner or HookRunner(HookRegistry.from_config(profile.load_hooks_config()))
         await asyncio.wait_for(hook_runner.arun(
             HookEvent.session_end,

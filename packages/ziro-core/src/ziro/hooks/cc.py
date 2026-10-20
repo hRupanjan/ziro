@@ -41,7 +41,7 @@ __all__ = [
     "cc_event_name", "cc_handler", "cc_hook_grants", "cc_hook_import_notes", "cc_hook_matches",
     "cc_matcher_note", "cc_stdin", "cc_tool_name", "effective_timeout", "hook_env", "if_rule_matches",
     "is_tool_failure", "match_cc_matcher", "parse_if_rule", "plugin_may_run", "plugin_option_env",
-    "primary_argument", "project_dir", "run_cc_hook",
+    "primary_argument", "project_dir", "run_cc_hook", "stop_async_hooks",
 ]
 
 _E = HookEvent
@@ -479,6 +479,15 @@ def _tool_args(cc_name: str | None, tool_input: Mapping[str, object]) -> dict[st
     return ziro_tool_args(cc_name, tool_input)
 
 
+def _updated_input(r: CcHookResult, updated: Mapping[str, object]) -> dict[str, object]:
+    """A CC ``updatedInput`` replaces the input: ``replace`` names the arguments it speaks for (``None``: all), so
+    one the hook left out is dropped, while a Ziro-only argument is kept."""
+    from ziro.plugins.tool_map import ziro_replaced_args
+
+    return {"tool_args": _tool_args(r.cc_tool_name, updated),
+            "replace": ziro_replaced_args(r.cc_tool_name) if r.cc_tool_name else None}
+
+
 def _translate(event: HookEvent, r: CcHookResult) -> HookDecision:
     name = r.hook_name or "hook"
     if event in _IGNORES_OUTPUT:
@@ -522,7 +531,7 @@ def _translate(event: HookEvent, r: CcHookResult) -> HookDecision:
             found.append(("interrupt", why, {"hitl": True}))
     updated = spec.get("updatedInput")
     if event is HookEvent.pre_tool and isinstance(updated, dict):
-        found.append(("modify", "", {"tool_args": _tool_args(r.cc_tool_name, updated)}))
+        found.append(("modify", "", _updated_input(r, updated)))
     if event is HookEvent.post_tool and (out := spec.get("updatedToolOutput")) is not None:
         found.append(("modify", "", {"tool_result": out if isinstance(out, str) else json.dumps(out)}))
     if event is HookEvent.permission_request and isinstance(decision := spec.get("decision"), dict):
@@ -531,7 +540,7 @@ def _translate(event: HookEvent, r: CcHookResult) -> HookDecision:
             found.append(("deny", _text(decision.get("message")) or "denied by hook", None))
         patch: dict[str, object] = {"behavior": "allow"} if allowed else {}
         if isinstance(inner := decision.get("updatedInput"), dict):
-            found.append(("modify", "", {"tool_args": _tool_args(r.cc_tool_name, inner), **patch}))
+            found.append(("modify", "", {**_updated_input(r, inner), **patch}))
         elif allowed:
             found.append(("allow", "", patch))
     if event is HookEvent.permission_denied and spec.get("retry") is True:
@@ -578,6 +587,9 @@ def _segment(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "_", s).lstrip(".")[:100] or "_"
 
 
+MAX_OVERFLOW_FILES = 20  # newest overflow files kept per hook and session
+
+
 def cap_hook_text(text: str, *, hook_name: str, thread_id: str | None, limit: int) -> str:
     """D46: text over ``limit`` goes whole to a file under the session dir; the model sees a head and the path."""
     if len(text) <= limit:
@@ -589,7 +601,8 @@ def cap_hook_text(text: str, *, hook_name: str, thread_id: str | None, limit: in
     try:
         folder = resolve_user_root() / "sessions" / _segment(thread_id or "") / "hook-output"
         folder.mkdir(parents=True, exist_ok=True)
-        first = 1 + sum(1 for _ in folder.glob(f"{hook}-*.txt"))
+        mine = {int(m[1]): p for p in folder.glob(f"{hook}-*.txt") if (m := re.fullmatch(re.escape(hook) + r"-(\d+)\.txt", p.name))}
+        first = 1 + max(mine, default=0)
         for n in range(first, first + 5):  # "x" mode: a concurrent hook never overwrites ours
             path = folder / f"{hook}-{n}.txt"
             try:
@@ -600,6 +613,8 @@ def cap_hook_text(text: str, *, hook_name: str, thread_id: str | None, limit: in
             except (OSError, ValueError):
                 path.unlink(missing_ok=True)  # no half-written file for the next count
                 raise
+            for old in sorted(mine)[:max(0, len(mine) - (MAX_OVERFLOW_FILES - 1))]:
+                mine[old].unlink(missing_ok=True)  # a chatty hook cannot fill the disk
             return f"[hook output truncated; full text: {path.as_posix()}]\n{head}"
     except (OSError, ValueError, RuntimeError) as exc:  # ValueError: unencodable text; RuntimeError: symlink loop
         logger.debug("hook output overflow write failed: {}", type(exc).__name__)
@@ -661,13 +676,15 @@ def plugin_option_env(plugin_id: str) -> dict[str, str]:
     return {}
 
 
-# The only inherited variables: what a program needs to find itself and its locale. Provider keys, tokens and
+# The only inherited variables: what a program needs to find itself, its locale and its proxy and CA settings. Provider keys, tokens and
 # every ZIRO_* setting stay out; a plugin that needs one cannot read it from the process environment.
 _ENV_ALLOW = frozenset({
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR", "TEMP", "TMP",
     "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "USERPROFILE", "USERNAME", "APPDATA",
     "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMPUTERNAME", "OS", "HOMEDRIVE",
     "HOMEPATH", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",  # a hook behind a proxy or CA must still connect
+    "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
 })
 _ENV_PREFIXES = ("LC_", "XDG_")
 
@@ -689,7 +706,7 @@ def hook_env(spec: HookSpec, ctx: HookContext) -> dict[str, str]:
 
 
 _TRUST_TTL = 30.0
-_trusted_until: dict[tuple[str, str, int], float] = {}  # shortcut: a trusted verdict is reused 30 s so a tree hash is not paid per call
+_trusted_until: dict[tuple[str, str, tuple[int, int]], float] = {}  # shortcut: a trusted verdict is reused 30 s so a tree hash is not paid per call
 
 
 def plugin_may_run(spec: HookSpec) -> bool:
@@ -1137,6 +1154,39 @@ def _run_handler(spec: HookSpec, ctx: HookContext) -> CcHookResult:
     return CcHookResult(None, error=error, hook_name=spec.name, on_failure=h.on_failure)
 
 
+MAX_ASYNC_HOOKS = 8  # `async: true` handlers in flight at once; a firing beyond that is dropped
+_ASYNC_SLOTS = threading.BoundedSemaphore(MAX_ASYNC_HOOKS)
+_async_stop = threading.Event()  # shared by the async handlers started since the last `stop_async_hooks`
+
+
+def stop_async_hooks() -> None:
+    """Kill the `async: true` handlers still running (session teardown); ones started later are unaffected."""
+    global _async_stop
+    old, _async_stop = _async_stop, threading.Event()
+    old.set()
+
+
+def _start_async(spec: HookSpec, ctx: HookContext) -> None:
+    """Run a handler in the background on a daemon thread, bounded by ``MAX_ASYNC_HOOKS`` and killed by
+    ``stop_async_hooks``; the runner's own cancel flag is replaced, as it is gone once the runner returns."""
+    if not _ASYNC_SLOTS.acquire(blocking=False):
+        logger.debug("async hook {} dropped: {} already running", spec.name, MAX_ASYNC_HOOKS)
+        return
+    stop = _async_stop
+    bg = ctx.model_copy(update={"runtime": {**ctx.runtime, "cancelled": stop.is_set}})
+
+    def job() -> None:
+        try:
+            _run_handler(spec, bg)
+        finally:
+            _ASYNC_SLOTS.release()
+
+    try:
+        threading.Thread(target=job, daemon=True, name="ziro-hook-async").start()
+    except Exception:  # noqa: BLE001 - e.g. no thread could start; give the slot back
+        _ASYNC_SLOTS.release()
+
+
 def run_cc_hook(spec: HookSpec, ctx: HookContext) -> HookDecision:
     """Run a plugin hook's handler and translate the result. The trust check comes before any side effect."""
     h = spec.cc
@@ -1146,7 +1196,7 @@ def run_cc_hook(spec: HookSpec, ctx: HookContext) -> HookDecision:
 
     notices = [t for t in (printable_ascii(h.status_message),) if t]
     if h.run_async:
-        threading.Thread(target=_run_handler, args=(spec, ctx), daemon=True, name="ziro-hook-async").start()
+        _start_async(spec, ctx)
         return HookDecision(notices=notices)
     d = cc_decision(ctx.event, _run_handler(spec, ctx))
     return d.model_copy(update={"notices": [*notices, *d.notices]}) if notices else d
