@@ -169,7 +169,7 @@ def test_subagent_stop_reaches_agent_events_observers(monkeypatch):
     from ziro.hooks.models import HooksConfig
 
     ch, got = EventChannel(), []
-    ch.subscribe(lambda ev: got.append((ev.event, ev.tool_name)))
+    ch.subscribe(lambda ev: ev.event is HookEvent.subagent_stop and got.append((ev.event, ev.tool_name)))
     _stub_child(monkeypatch)
     runner = HookRunner(HookRegistry.from_config(HooksConfig()))
     asyncio.run(_run_subagent(runner, {"configurable": {"thread_id": "t1", "event_channel": ch}}))

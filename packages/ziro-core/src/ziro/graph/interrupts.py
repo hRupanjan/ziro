@@ -14,16 +14,21 @@ by a *different* process reading the shared Postgres checkpoint).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import threading
 from contextvars import ContextVar
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
+from loguru import logger
 from pydantic import BaseModel, Field
 
 if TYPE_CHECKING:
     from rich.console import Console
+
+    from ziro.hooks.models import HookContext
 
 # Bound on the non-interactive resume loop so a node that re-interrupts on a
 # denied action can never wedge automation in an infinite loop.
@@ -45,6 +50,11 @@ MAX_INTERRUPT_ROUNDS = 8
 # safely no-ops — never raises, never blocks the interrupt.
 _hook_runner_var: ContextVar[object | None] = ContextVar("_interrupt_hook_runner", default=None)
 _notified_var: ContextVar[set[str] | None] = ContextVar("_interrupt_notified", default=None)
+
+
+# Claude Code `notification_type` for each request kind (Decision 21); the rest keep their own name.
+_NOTIFICATION_TYPE = {"tool_permission": "permission_prompt", "plan_approval": "permission_prompt",
+                      "ask_user_question": "elicitation_dialog"}
 
 
 def set_interrupt_hook_runner(runner: object | None) -> None:
@@ -91,22 +101,34 @@ def _fire_notification(req: "InterruptRequest") -> None:
         return
     seen.add(sig)
     try:
-        from ziro.hooks.models import HookContext, HookEvent
+        from ziro.hooks.models import HookEvent, hook_context
 
-        runner.run(  # type: ignore[attr-defined]
-            HookEvent.notification,
-            HookContext(
-                event=HookEvent.notification,
-                state={},
-                config={},
-                tool_result={
-                    "kind": kind,
-                    "reason": req.reason,
-                },
-            ),
-        )
+        try:
+            from langgraph.config import get_config
+
+            config: dict = dict(get_config())
+        except RuntimeError:  # outside a graph run
+            config = {}
+        # The request payload (tool args) is never sent: a hook sees the one-line reason and the kind only.
+        ctx = hook_context(
+            HookEvent.notification, config, tool_result={"kind": kind, "reason": req.reason},
+            event_data={"message": req.reason, "notification_type": _NOTIFICATION_TYPE.get(kind, kind)})
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            runner.run(HookEvent.notification, ctx)  # type: ignore[attr-defined]
+        else:  # raised from an async node: a slow hook must not freeze the loop or delay the prompt
+            threading.Thread(target=_run_notification, args=(runner, ctx), name="ziro-notify", daemon=True).start()
     except Exception:  # noqa: BLE001 — a notification hook must never break the interrupt
         pass
+
+
+def _run_notification(runner: object, ctx: "HookContext") -> None:
+    """Notify-only, so the result is dropped; the runner logs its own failures and never prints."""
+    try:
+        runner.run(ctx.event, ctx)  # type: ignore[attr-defined]
+    except Exception as exc:  # noqa: BLE001 — nothing may escape a background thread
+        logger.debug("notification hook failed: {}", type(exc).__name__)
 
 
 class InterruptKind(str, Enum):

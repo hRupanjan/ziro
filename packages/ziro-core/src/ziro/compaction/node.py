@@ -113,6 +113,10 @@ def pick_split(
     return _snap_boundary(msgs, split)
 
 
+def _with_notices(state: AgentState, notices: list[str]) -> list[str]:
+    return list(state.get("turn_notices") or []) + notices
+
+
 def make_compaction_node(
     summarizer: SummarizeFn | None,
     cfg: CompactionConfig,
@@ -185,21 +189,20 @@ def make_compaction_node(
         if not to_drop:
             return {}  # no removable IDs (defensive)
 
+        notices: list[str] = []
         if runner is not None:
             try:
-                from ziro.hooks.models import HookContext, HookEvent
+                from ziro.hooks.models import HookEvent, hook_context
 
-                cfgd = config.get("configurable", {}) if isinstance(config, dict) else {}
-                runner.run(
-                    HookEvent.pre_compact,
-                    HookContext(
-                        event=HookEvent.pre_compact,
-                        state=dict(state),
-                        config={k: cfgd.get(k) for k in ("user_id", "agent_id", "thread_id")},
-                        tool_result={"drop_count": len(to_drop)},
-                    ),
-                )
-            except Exception:  # noqa: BLE001 — a hook must never break compaction
+                # sync node on LangGraph's executor thread, so the sync run is off the event loop
+                pre = runner.run(HookEvent.pre_compact, hook_context(
+                    HookEvent.pre_compact, config, state=state, tool_result={"drop_count": len(to_drop)},
+                    event_data={"trigger": "auto"}))
+                notices.extend(pre.notices)
+                if pre.verb == "deny":
+                    logger.info("compaction skipped by a PreCompact hook: {}", (pre.reason or "no reason given")[:200])
+                    return {"turn_notices": _with_notices(state, notices)} if notices else {}
+            except Exception:  # noqa: BLE001 - a hook must never break compaction
                 pass
 
         new_summary: str = summary
@@ -223,8 +226,20 @@ def make_compaction_node(
             len(new_summary),
         )
 
+        if runner is not None:
+            try:
+                from ziro.hooks.models import HookEvent, hook_context
+
+                post = runner.run(HookEvent.post_compact, hook_context(
+                    HookEvent.post_compact, config, state=state, tool_result={"drop_count": len(to_drop)},
+                    event_data={"trigger": "auto", "compact_summary": new_summary}))
+                notices.extend(post.notices)
+            except Exception:  # noqa: BLE001 - a hook must never break compaction
+                pass
+
         prev_index: int = state.get("last_compaction_index", 0) or 0
         return {
+            **({"turn_notices": _with_notices(state, notices)} if notices else {}),
             "messages": [RemoveMessage(id=str(m.id)) for m in to_drop],
             "running_summary": new_summary,
             "last_compaction_index": prev_index + len(to_drop),

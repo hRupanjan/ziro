@@ -1635,7 +1635,7 @@ async def test_stop_block_continues_and_memory_post_runs_once(monkeypatch):
   - `run_subagent`: before the candidate loop, `subagent_start` (`tool_name=agent_id`, `event_data={"agent_id": run_id, "agent_type": agent_id}`), context appended to `task`. Child configurable adds `"parent_thread_id": parent_thread`, `"event_channel"` when the parent's is not `None`, `"reasoning_effort"` when the resolved effort is truthy. After each child `ainvoke`: `subagent_stop` (`tool_name=agent_id`, `tool_result={"run_id": run_id, "status": "completed"}`, `event_data={"agent_id": run_id, "agent_type": agent_id, "stop_hook_active": n > 0}`) through `await spawn_ctx.runner.arun(...)` inside the existing `try/except`; `deny` and `n < 10` re-invokes the same child graph and config with `HumanMessage(reason[ + "\n\n" + context], additional_kwargs={STOP_CONTINUE_TAG: True})` (an exception there ends the loop with `logger.warning`); then `_extract_handoff`/`_persist_transcript` on the final messages.
   - `_fire_notification`: config from `langgraph.config.get_config()` (`{}` on `RuntimeError`); `hook_context(HookEvent.notification, config, tool_result={"kind": kind, "reason": req.reason}, event_data={"message": req.reason, "notification_type": <Decision 21>})`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_lifecycle_sites.py
@@ -1726,10 +1726,10 @@ def test_notification_carries_type_and_message(monkeypatch):
 
 `firing_compaction_fixture(runner=None) -> (node, state, cfg)` does not exist yet: add it to `tests/test_compaction.py` as a module-level helper built from that file's existing firing setup (the fixture `tests/test_compaction.py` already uses to make `compaction_node` fire; `grep -n "make_compaction_node(" tests/test_compaction.py` shows it), returning the node built with `runner=runner`, the over-trigger state and a config with `thread_id`. Existing tests in that file stay unchanged.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_lifecycle_sites.py -q -p no:cacheprovider`. Expected: FAIL (`AttributeError: module 'tests.test_compaction' has no attribute 'firing_compaction_fixture'` until the helper is added; after adding it, the PreCompact assertion fails because compaction still runs).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_lifecycle_sites.py tests/test_compaction.py tests/test_hooks_precompact.py tests/test_hooks_subagent_stop.py tests/test_hooks_notification.py tests/test_subagents.py tests/test_subagent_failover.py tests/test_background_subagents.py tests/test_interrupts.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): PreCompact block, PostCompact, SubagentStart context, SubagentStop continuation, typed Notification` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_lifecycle_sites.py -q -p no:cacheprovider`. Expected: FAIL (`AttributeError: module 'tests.test_compaction' has no attribute 'firing_compaction_fixture'` until the helper is added; after adding it, the PreCompact assertion fails because compaction still runs).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_lifecycle_sites.py tests/test_compaction.py tests/test_hooks_precompact.py tests/test_hooks_subagent_stop.py tests/test_hooks_notification.py tests/test_subagents.py tests/test_subagent_failover.py tests/test_background_subagents.py tests/test_interrupts.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): PreCompact block, PostCompact, SubagentStart context, SubagentStop continuation, typed Notification` (trailer).
 
 ### Task 14: Skill hooks (D35)
 
