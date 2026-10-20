@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,12 +50,24 @@ def cc_key(plugin_id: str) -> str:
     return f"{name}@{owner}" if sep and name else plugin_id
 
 
+_MAX_BYTES = 1_048_576  # a settings file is small; more is hostile or not a settings file
+
+
 def _read(path: Path) -> dict[str, object]:
+    # Only a regular file under the cap is opened: a FIFO would block forever and /dev/zero would
+    # exhaust memory, and a cloned project controls this path before any trust check.
     # ValueError covers bad JSON and non-UTF-8; RecursionError a deeply nested file;
     # OSError covers EACCES, a missing file and a symlink loop.
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
+        st = path.stat()
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_BYTES:
+            return {}
+        with path.open("rb") as f:
+            raw = f.read(_MAX_BYTES + 1)
+        if len(raw) > _MAX_BYTES:
+            return {}
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, RecursionError, MemoryError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -92,7 +105,10 @@ def load_cc_settings(project_dir: Path | None) -> CCSettings:
             if project or local:
                 from ziro.core import trust
 
-                trusted = trust.is_trusted(project_dir)
+                try:
+                    trusted = trust.is_trusted(project_dir)
+                except Exception:  # noqa: BLE001, an unreadable trust store means untrusted, not "drop every layer"
+                    logger.debug("cc settings trust check failed")
         layers = (user, project, local)  # lowest precedence first
 
         enabled: dict[str, bool] = {}

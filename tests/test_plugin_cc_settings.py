@@ -1,6 +1,8 @@
 # tests/test_plugin_cc_settings.py
 import dataclasses
 import json
+import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -146,3 +148,83 @@ def test_settings_content_never_selects_a_path_or_leaks(dirs, caplog):
     s = C.load_cc_settings(proj)
     assert secret not in repr(s)
     assert dict(s.enabled_plugins) == {"../../etc/passwd@x": True}  # an inert key, never opened
+
+
+_USER_POLICY = {
+    "strictKnownMarketplaces": [{"source": "github", "repo": "o/x"}],
+    "blockedMarketplaces": [{"source": "github", "repo": "bad/m"}],
+}
+
+
+def _assert_user_policy_survives(s):
+    assert s.strict_known_marketplaces == ({"source": "github", "repo": "o/x"},)
+    assert s.blocked_marketplaces == ({"source": "github", "repo": "bad/m"},)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on this platform")
+def test_fifo_project_file_is_skipped_promptly(dirs):
+    user, proj = dirs
+    _w(user / "settings.json", _USER_POLICY)
+    (proj / ".claude").mkdir()
+    os.mkfifo(proj / ".claude" / "settings.json")
+    done = []
+    t = threading.Thread(target=lambda: done.append(C.load_cc_settings(proj)), daemon=True)
+    t.start()
+    t.join(5)
+    assert done, "load_cc_settings blocked on a FIFO"
+    _assert_user_policy_survives(done[0])
+
+
+def test_oversize_project_file_is_skipped_user_policy_survives(dirs):
+    user, proj = dirs
+    _w(user / "settings.json", _USER_POLICY)
+    _w(proj / ".claude/settings.json", {"enabledPlugins": {"p@m": True}, "pad": "x" * 1_048_576})
+    s = C.load_cc_settings(proj)
+    assert dict(s.enabled_plugins) == {}
+    _assert_user_policy_survives(s)
+
+
+def test_read_is_bounded_when_stat_lies(dirs, monkeypatch):
+    # a file whose stat size is small but whose content is larger (growing / pseudo file)
+    user, _ = dirs
+    path = user / "settings.json"
+    _w(path, {"pad": "x" * 1_048_576})
+    real = Path.stat
+
+    def small(self, *a, **k):
+        st = real(self, *a, **k)
+        return os.stat_result((st.st_mode, *tuple(st)[1:6], 10, *tuple(st)[7:]))
+
+    monkeypatch.setattr(Path, "stat", small)
+    assert C._read(path) == {}
+
+
+def test_memory_error_in_one_layer_drops_only_that_layer(dirs, monkeypatch):
+    user, proj = dirs
+    _w(user / "settings.json", _USER_POLICY)
+    _w(proj / ".claude/settings.json", "HOSTILE")
+    real = json.loads
+
+    def boom(s, *a, **k):
+        if "HOSTILE" in s:
+            raise MemoryError
+        return real(s, *a, **k)
+
+    monkeypatch.setattr(C.json, "loads", boom)
+    _assert_user_policy_survives(C.load_cc_settings(proj))
+
+
+def test_trust_store_error_keeps_every_layer(dirs, monkeypatch):
+    user, proj = dirs
+    _w(user / "settings.json", {"enabledPlugins": {"u@m": True}, **_USER_POLICY})
+    _w(proj / ".claude/settings.json",
+       {"enabledPlugins": {"p@m": True}, "extraKnownMarketplaces": {"x": {"source": {"source": "github", "repo": "o/x"}}}})
+
+    def broken(_):
+        raise RuntimeError("corrupt trust store")
+
+    monkeypatch.setattr("ziro.core.trust.is_trusted", broken)
+    s = C.load_cc_settings(proj)
+    assert dict(s.enabled_plugins) == {"u@m": True, "p@m": True}
+    assert dict(s.extra_known_marketplaces) == {}  # untrusted on error
+    _assert_user_policy_survives(s)
