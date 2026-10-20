@@ -70,11 +70,13 @@ def _disable_update_check(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def memory_keyring():
+def memory_keyring(monkeypatch):
     """PR 4: every test sees an in-memory OS credential store, never the real
     one. A test that needs the no-backend path sets keyring.backends.fail.Keyring
-    itself; the previous backend is restored either way."""
+    itself; the previous backend is restored either way. Subprocesses get the
+    fail backend through the env, so they can never reach the real store."""
     import keyring
+    from keyring import core as keyring_core
     from keyring.backend import KeyringBackend
     from keyring.errors import PasswordDeleteError
 
@@ -95,11 +97,13 @@ def memory_keyring():
             if self.store.pop((service, username), None) is None:
                 raise PasswordDeleteError(username)
 
-    previous = keyring.get_keyring()
+    # Read the private slot instead of get_keyring(): no backend auto-discovery (D-Bus probe) per test.
+    previous = keyring_core._keyring_backend
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
     backend = _MemoryKeyring()
     keyring.set_keyring(backend)
     yield backend
-    keyring.set_keyring(previous)
+    keyring_core._keyring_backend = previous
 
 
 @pytest.fixture(autouse=True)
