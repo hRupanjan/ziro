@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -509,25 +510,29 @@ class _ScanRoots(TypedDict, total=False):
     skills_dirs: list[Path] | None
 
 
+_REGISTRY_LOCK = threading.RLock()  # the build + the scan roots are one step
 _LAST_KW: _ScanRoots = {}  # roots of the last scan, so a fresh re-read sees the same plugins
 
 
 def get_registry() -> PluginRegistry:
-    """The process-cached plugin registry, built on first use."""
-    global _REGISTRY
-    if _REGISTRY is None:
-        _REGISTRY = reload_registry()
-    return _REGISTRY
+    """The process-cached plugin registry, built on first use (once, even when the TUI's
+    startup-notice worker and the UI thread ask at the same time)."""
+    reg = _REGISTRY
+    if reg is None:
+        with _REGISTRY_LOCK:
+            reg = _REGISTRY if _REGISTRY is not None else reload_registry()
+    return reg
 
 
 def reload_registry(**kw: Unpack[_ScanRoots]) -> PluginRegistry:
     """Re-scan disk into a fresh registry and cache it (F42 ``/reload-plugins``)."""
     global _REGISTRY, _LAST_KW
-    _LAST_KW = _ScanRoots(**kw)
-    reg = PluginRegistry()
-    for p in discover_plugins(**kw):
-        reg.add(p)
-    _REGISTRY = reg
+    with _REGISTRY_LOCK:
+        _LAST_KW = _ScanRoots(**kw)
+        reg = PluginRegistry()
+        for p in discover_plugins(**kw):
+            reg.add(p)
+        _REGISTRY = reg
     return reg
 
 

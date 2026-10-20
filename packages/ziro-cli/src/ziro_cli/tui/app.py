@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import dataclasses
+import threading
 import time
 from functools import partial
 from typing import TYPE_CHECKING, Any, Callable, TypeVar, cast
@@ -88,6 +89,18 @@ class _LogConsole:
         self._log = log
 
     def print(self, *renderables: Any, **_: Any) -> None:
+        # A queued command coroutine (e.g. `/plugins update`) prints from the graph loop's
+        # thread: the write is posted to the UI thread, the only one that may touch widgets.
+        try:
+            app = self._log.app
+        except Exception:  # noqa: BLE001 - an unmounted log has no app: write directly
+            app = None
+        if isinstance(app, App) and app._loop is not None and app._thread_id != threading.get_ident():
+            app.call_from_thread(self._write, renderables)
+        else:
+            self._write(renderables)
+
+    def _write(self, renderables: tuple[Any, ...]) -> None:
         if not renderables:
             self._log.write("")
             return

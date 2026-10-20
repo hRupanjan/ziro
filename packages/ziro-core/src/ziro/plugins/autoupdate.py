@@ -43,6 +43,9 @@ _OFF_SWITCHES = (
 # consent keeps ``.staging``).
 _STAGING = ".staging-auto"
 
+# The thread's name: a front-end routes its log lines by it (see ``ziro_cli.main``).
+THREAD_NAME = "ziro-plugin-autoupdate"
+
 # bounded: a front-end that never drains the queue must not grow it for the life of the process
 _NOTICES: collections.deque[str] = collections.deque(maxlen=256)
 _LOCK = threading.Lock()
@@ -256,8 +259,11 @@ def _headers_helper(listing: PluginListing) -> bool:
 
 
 def _worker() -> None:
-    """The thread body: the orphan cleanup, the Node repair, then (after a random
-    wait) the update pass. Each step is on its own: one failing never skips the next."""
+    """The thread body. After a random wait (it spreads the start-up load, and the repairs
+    below shell out to a package manager): the orphan cleanup, the Node repair, then the
+    update pass. Each step is on its own: one failing never skips the next."""
+    if _STOP.wait(random.uniform(0, _DELAY_MAX_S)):
+        return
     try:
         from ziro.plugins import installer
 
@@ -272,9 +278,13 @@ def _worker() -> None:
         logger.info("plugin Node repair failed: {}", type(exc).__name__)
     if updates_disabled_by_env():
         return
-    if _STOP.wait(random.uniform(0, _DELAY_MAX_S)):
-        return
     _NOTICES.extend(run_auto_update_once())
+
+
+def stop_auto_update() -> None:
+    """Session teardown: the thread stops waiting and stops between fetches (it is a daemon, so
+    a running fetch ends with the process). Does not block."""
+    _STOP.set()
 
 
 def schedule_auto_update(*, interactive: bool) -> None:
@@ -286,7 +296,7 @@ def schedule_auto_update(*, interactive: bool) -> None:
         if _SCHEDULED:
             return
         _SCHEDULED = True
-        thread = threading.Thread(target=_worker, name="ziro-plugin-autoupdate", daemon=True)
+        thread = threading.Thread(target=_worker, name=THREAD_NAME, daemon=True)
         try:
             thread.start()
         except RuntimeError:

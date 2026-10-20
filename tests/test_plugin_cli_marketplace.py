@@ -174,13 +174,96 @@ def test_accept_and_decline(plugin_env, capsys):
     assert run(["marketplace", "accept"]) == 0                  # declined: nothing pending
     assert "added marketplace" not in capsys.readouterr().out
     _settings(plugin_env, {"extraKnownMarketplaces": {"crew": {"source": {"source": "github", "repo": "corp/crew"}}}})
-    assert run(["marketplace", "accept"]) == 0
+    assert run(["marketplace", "accept", "--yes"]) == 0
     assert "added marketplace crew" in capsys.readouterr().out
+
+
+_CREW = {"extraKnownMarketplaces": {"crew": {"source": {"source": "github", "repo": "corp/crew"}}}}
+
+
+def test_accept_fails_closed_off_a_tty_without_yes(plugin_env, capsys):
+    from ziro.plugins import marketplace
+    _settings(plugin_env, _CREW)
+    assert run(["marketplace", "accept"]) == 1                  # pytest's stdin is not a TTY
+    assert "pass --yes" in capsys.readouterr().out
+    assert "crew" not in marketplace.list_marketplaces()
+    assert run(["marketplace", "accept", "--yes"]) == 0         # the flag is the consent
+    assert "crew" in marketplace.list_marketplaces()
+
+
+def test_accept_on_a_tty_names_the_source_and_asks(plugin_env, capsys, monkeypatch):
+    from ziro.plugins import marketplace
+    _settings(plugin_env, _CREW)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+    assert run(["marketplace", "accept"]) == 1
+    out = capsys.readouterr().out
+    assert "crew" in out and "corp/crew" in out and "not added" in out
+    assert "crew" not in marketplace.list_marketplaces()
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+    assert run(["marketplace", "accept"]) == 0
+    assert "crew" in marketplace.list_marketplaces()
 
 
 def test_accept_is_refused_under_strict_security(plugin_env, capsys, monkeypatch):
     _settings(plugin_env, {"extraKnownMarketplaces": {"team": {"source": {"source": "github", "repo": "corp/team"}}}})
     monkeypatch.setenv("ZIRO_STRICT_SECURITY", "1")
-    assert run(["marketplace", "accept"]) == 1
+    assert run(["marketplace", "accept", "--yes"]) == 1
     assert "strict security" in capsys.readouterr().out
 
+
+
+# --- fix batch 10 -----------------------------------------------------------------------------
+
+def test_a_cancelled_install_exits_2_not_1(acme, capsys, monkeypatch):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+    assert run(["install", "tools@acme"]) == 2                  # the user said no
+    out = capsys.readouterr().out
+    assert "cancelled: acme/tools" in out and "(cancelled)" not in out
+    assert run(["install", "ghost@acme", "--yes"]) == 1         # a failure stays 1
+
+
+def test_a_cancelled_update_and_retrust_exit_2(acme, monkeypatch):
+    from ziro.plugins import installer
+    assert run(["install", "risky@acme", "--safe"]) == 0
+    led = installer._load_ledger()
+    led["acme/risky"]["pending_trust"] = True
+    installer._save_ledger(led)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "cancel")
+    assert run(["retrust", "risky@acme"]) == 2
+
+
+def test_retrust_asks_to_trust_not_to_install(acme, monkeypatch):
+    from ziro.plugins import installer
+    assert run(["install", "risky@acme", "--safe"]) == 0
+    led = installer._load_ledger()
+    led["acme/risky"]["pending_trust"] = True
+    installer._save_ledger(led)
+    asked = []
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "trust")
+    assert run(["retrust", "risky@acme"]) == 0
+    assert asked and "install" not in asked[0].lower() and "trust" in asked[0].lower()
+    assert installer.list_installed()["acme/risky"]["pending_trust"] is False
+
+
+def test_config_trust_untrust_take_both_id_forms(acme, capsys):
+    assert run(["install", "tools@acme", "--yes"]) == 0
+    capsys.readouterr()
+    assert run(["trust", "tools@acme", "--yes"]) == 0
+    assert "trusted acme/tools" in capsys.readouterr().out
+    assert run(["untrust", "acme:tools"]) == 0
+    assert "untrusted acme/tools" in capsys.readouterr().out
+    assert run(["config", "tools@acme"]) == 0
+    assert "no such plugin" not in capsys.readouterr().out
+    assert run(["trust", "ghost@acme", "--yes"]) == 1
+
+
+def test_an_unwritable_registry_is_an_exit_code_not_a_traceback(plugin_env, capsys):
+    from ziro.plugins import marketplace
+    marketplace._markets_path().mkdir(parents=True, exist_ok=True)   # a directory where the file goes
+    d = marketplace_dir(plugin_env / "m", "acme", [{"name": "tools", "source": "./plugins/tools"}])
+    assert run(["marketplace", "add", "acme", str(d)]) == 1
+    assert "ziro plugin:" in capsys.readouterr().out

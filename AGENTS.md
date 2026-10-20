@@ -65,7 +65,7 @@ python -m ziro_cli.cli.manage_agents add-subagent <A> --tools a,b --namespaces r
 python -m ziro_cli.cli.manage_agents remove-subagent <A>
 python -m ziro_cli.cli.guard_check         # smoke-check the guardrail backends
 ziro plugin list|install|update|remove|enable|disable|info|config ...   # Track J plugins (consent-gated; --yes|--safe; config prompts on a TTY)
-ziro plugin marketplace add|list|remove|search ...              # F35 marketplace registry
+ziro plugin marketplace add|list|remove|search|auto-update|accept|decline ...  # F35 registry; `accept` needs --yes off a TTY
 python -m ziro_cli.cli.run_scenarios       # replay scenario files in tmp/
 python -m ziro.rag.indexer <path>          # index docs (dir, .txt, or .pdf)
 python -m ziro.skills.loader               # build + count the skills keyword index (optional; searches self-build)

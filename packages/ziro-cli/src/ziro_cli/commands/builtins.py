@@ -1244,6 +1244,7 @@ def _plugins_install(session: ChatSession, rest: str, console: Console) -> Comma
     # its marketplace); anything else (git url, path) is used as-is.
     console.print(f"[dim]fetching {_safe(source)}...[/dim]")
     session.pending_plugin_command = None
+    _discard_pending_install(session, console)
     staged = installer.stage_from_arg(source, ref=ref, approve_command=None)
     _stage_outcome(session, staged, console, arg=source, ref=ref, verb="install")
     return CommandResult()
@@ -1335,10 +1336,31 @@ def _plugins_cancel(session: ChatSession, console: Console) -> CommandResult:
     return CommandResult()
 
 
+def _discard_pending_install(session: ChatSession, console: Console) -> None:
+    """A new staging wipes the shared staging dir, so the one waiting for a ``confirm`` is
+    cancelled first (its tree removed cleanly) and the user is told it is gone."""
+    from ziro.plugins import installer
+
+    staged = getattr(session, "pending_plugin_install", None)
+    if staged is None:
+        return
+    try:
+        installer.commit(staged, "cancel")  # type: ignore[arg-type]
+    except Exception:  # noqa: BLE001 - the new staging still goes ahead
+        pass
+    session.pending_plugin_install = None
+    console.print(f"[dim]discarded the staged install of {_safe(staged.plugin_id)}.[/dim]")
+
+
 def _plugins_update(session: ChatSession, rest: str, console: Console) -> CommandResult:
     """Re-fetch an installed plugin from its recorded source; re-consent on any
     change (stages, then waits for /plugins confirm). The plugin's marketplace is
-    refreshed first (policy checked), so the update sees what it lists now."""
+    refreshed first (policy checked), so the update sees what it lists now.
+
+    Both fetches are network clones, so they run in a worker thread behind
+    ``session.pending_coro`` (as the hot-load does), never on the UI thread."""
+    import asyncio
+
     from ziro.plugins import installer
     from ziro_cli.cli.plugin import _refresh_marketplace
 
@@ -1348,9 +1370,21 @@ def _plugins_update(session: ChatSession, rest: str, console: Console) -> Comman
         return CommandResult()
     console.print(f"[dim]re-fetching {_safe(pid)}...[/dim]")
     session.pending_plugin_command = None
-    _refresh_marketplace(pid)
-    staged = installer.stage_update(pid, approve_command=None)
-    _stage_outcome(session, staged, console, arg=f"update {pid}", ref=None, verb="update")
+    _discard_pending_install(session, console)
+
+    def _fetch() -> "StagedInstall | InstallResult":
+        _refresh_marketplace(pid)
+        return installer.stage_update(pid, approve_command=None)
+
+    async def _do() -> None:
+        try:
+            staged = await asyncio.to_thread(_fetch)
+        except Exception as exc:  # noqa: BLE001 - a failed fetch is a message, never a crash
+            console.print(f"[red]update failed:[/red] {_safe(exc)}")
+            return
+        _stage_outcome(session, staged, console, arg=f"update {pid}", ref=None, verb="update")
+
+    _queue_coro(session, _do())
     return CommandResult()
 
 

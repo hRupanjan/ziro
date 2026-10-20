@@ -5,7 +5,7 @@ Mirrors the in-chat `/plugins` command (F34.3) for a headless / scripting surfac
 trust | untrust | marketplace {add|list|remove|search|auto-update|accept|decline}}``. An id is
 ``market/plugin``, ``plugin@market`` or ``market:plugin``. Consent is interactive on a TTY, else
 fail-closed (``auto_deny_dangerous``); ``--yes`` trusts, ``--safe`` installs with
-dangerous parts inert.
+dangerous parts inert. Exit codes: 0 done, 1 failed or refused, 2 the user cancelled.
 
 Thin: all real work lives in ``ziro.plugins.installer`` / ``ziro.plugins.marketplace``.
 Import-light (no torch/graph).
@@ -40,9 +40,10 @@ def describe_options_lines(plugin: "Plugin") -> list[str]:
         return [OPTIONS_UNREADABLE]
 
 
-def _consent_for(args: argparse.Namespace):
+def _consent_for(args: argparse.Namespace, verb: str = "Install"):
     """A consent callback honouring --yes/--safe, else prompting on a TTY, else
-    fail-closed (dangerous denied)."""
+    fail-closed (dangerous denied). ``verb`` words the question (a retrust trusts, it
+    installs nothing)."""
     from ziro.plugins.consent import render_consent_manifest
     from ziro.plugins.installer import auto_deny_dangerous
 
@@ -57,10 +58,10 @@ def _consent_for(args: argparse.Namespace):
                 print("(non-interactive: dangerous grants denied, installing safe parts only)")
             return auto_deny_dangerous(manifest)
         if not manifest.has_dangerous:
-            ans = input("Install? [Y/n] ").strip().lower()
+            ans = input(f"{verb}? [Y/n] ").strip().lower()
             return "install" if ans in ("", "y", "yes") else "cancel"
-        ans = input("Approve?  install / safe / cancel  [install]: ").strip().lower()
-        return {"": "install", "install": "install", "safe": "safe_only",
+        ans = input(f"Approve?  {verb.lower()} / safe / cancel  [{verb.lower()}]: ").strip().lower()
+        return {"": "install", "install": "install", "trust": "install", "safe": "safe_only",
                 "safe-only": "safe_only", "cancel": "cancel"}.get(ans, "install")
 
     return consent
@@ -135,7 +136,7 @@ def _status_line(res: "InstallResult") -> str:
     """The one line the CLI prints for an install result: the status, the plugin id
     and the reason (a refusal says WHY it was refused)."""
     detail = res.plugin_id or res.message
-    if res.plugin_id and res.message:
+    if res.plugin_id and res.message and res.message != res.status:
         detail = f"{res.plugin_id} ({res.message})"
     return f"{res.status}: {detail}"
 
@@ -157,7 +158,10 @@ def _install(args: argparse.Namespace) -> int:
     if res.status in ("installed", "safe_only"):
         _maybe_prompt(res.plugin_id)
         return 0
-    return 1
+    return EXIT_CANCELLED if res.status == "cancelled" else 1
+
+
+EXIT_CANCELLED = 2  # the user said no: a script can tell it from a failure (1)
 
 
 def _print_notes(res: "InstallResult") -> None:
@@ -181,7 +185,7 @@ def _update(args: argparse.Namespace) -> int:
     if res.status in ("installed", "safe_only"):
         _fire_setup(args.id)
         return 0
-    return 0 if res.status == "unchanged" else 1
+    return {"unchanged": 0, "cancelled": EXIT_CANCELLED}.get(res.status, 1)
 
 
 def _refresh_marketplace(plugin_id: str) -> None:
@@ -214,10 +218,12 @@ def _fire_setup(plugin_id: str) -> None:
 def _retrust(args: argparse.Namespace) -> int:
     from ziro.plugins import installer
 
-    res = installer.retrust(args.id, consent=_consent_for(args))
+    res = installer.retrust(args.id, consent=_consent_for(args, "Trust"))
     print(printable_ascii(_status_line(res)))
     _print_notes(res)
-    return 0 if res.status in ("installed", "safe_only") else 1
+    if res.status in ("installed", "safe_only"):
+        return 0
+    return EXIT_CANCELLED if res.status == "cancelled" else 1
 
 
 def _remove(args: argparse.Namespace) -> int:
@@ -489,7 +495,7 @@ def _marketplace(args: argparse.Namespace) -> int:
     if op == "auto-update":
         return _auto_update(args.name, args.state == "on")
     if op in ("accept", "decline"):
-        return _extra_marketplaces(accept=op == "accept")
+        return _extra_marketplaces(accept=op == "accept", yes=getattr(args, "yes", False))
     if op == "search":
         hits = marketplace.search(args.query)
         if not hits:
@@ -525,8 +531,10 @@ def _auto_update(name: str, on: bool) -> int:
     return 0
 
 
-def _extra_marketplaces(*, accept: bool) -> int:
-    """Answer the extra-marketplace prompt (D24). Typing the command is the consent."""
+def _extra_marketplaces(*, accept: bool, yes: bool = False) -> int:
+    """Answer the extra-marketplace prompt (D24). Accepting fails closed: off a TTY it needs
+    ``--yes`` (a script never accepts what a project's settings list on its own); on a TTY it
+    names each marketplace with its source and asks."""
     from ziro.plugins import cc_settings, marketplace
 
     project_dir = cc_settings.default_project_dir()
@@ -537,6 +545,20 @@ def _extra_marketplaces(*, accept: bool) -> int:
             print(printable_ascii(f"declined {line}" if line in pending else line))
             rc = rc or int(line not in pending)
         return rc
+    pending = marketplace.pending_extra_marketplaces(project_dir)
+    if pending and not yes:
+        if not sys.stdin.isatty():
+            print("(non-interactive: pass --yes to add these marketplaces)")
+            return 1
+        for name, entry in sorted(pending.items()):
+            print(printable_ascii(f"  {marketplace._pending_label(name, entry)}"))
+        try:
+            answer = input("Add these marketplaces? [y/N] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer not in ("y", "yes"):
+            print("not added")
+            return 1
     lines = marketplace.register_extra_marketplaces(project_dir, consent=True)
     for line in lines:
         print(printable_ascii(line))
@@ -602,16 +624,28 @@ def build_parser() -> argparse.ArgumentParser:
     mau = msub.add_parser("auto-update", help="Turn a marketplace's background auto-update on or off.")
     mau.add_argument("name")
     mau.add_argument("state", choices=("on", "off"))
-    msub.add_parser("accept", help="Add the marketplaces Claude Code settings list.")
+    mkacc = msub.add_parser("accept", help="Add the marketplaces Claude Code settings list.")
+    mkacc.add_argument("--yes", action="store_true", help="Add them without prompting (required off a TTY).")
     msub.add_parser("decline", help="Skip the marketplaces Claude Code settings list.")
     return p
 
 
 _ID_COMMANDS = ("update", "remove", "enable", "disable", "info", "retrust")
+# Discovered plugins (config, trust) keep their own ids, so a spelling is only mapped when no
+# discovered plugin has the typed id.
+_DISCOVERED_ID_COMMANDS = ("config", "trust", "untrust")
 
 
 def run(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
+    try:
+        return _dispatch(args)
+    except OSError as exc:  # a state file that cannot be written ends in an exit code, not a traceback
+        print(printable_ascii(f"ziro plugin: {exc}"))
+        return 1
+
+
+def _dispatch(args: argparse.Namespace) -> int:
     if args.cmd in ("install", "marketplace"):
         # Preapproved marketplaces must be registered before any marketplace
         # resolution — this one call site benefits both `install market:plugin`
@@ -622,6 +656,12 @@ def run(argv: list[str]) -> int:
         from ziro.plugins.installer import normalize_plugin_id
 
         args.id = normalize_plugin_id(args.id)  # plugin@market and market:plugin
+    elif args.cmd in _DISCOVERED_ID_COMMANDS:
+        from ziro.plugins import discovery
+        from ziro.plugins.installer import normalize_plugin_id
+
+        if all(p.id != args.id for p in discovery.get_registry().plugins()):
+            args.id = normalize_plugin_id(args.id)
     if args.cmd == "list" or args.cmd is None:
         return _list()
     if args.cmd == "install":
