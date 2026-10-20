@@ -150,10 +150,15 @@ def unmark_skill_registered(thread_id: str, skill_key: str) -> None:
 _PENDING_CONTEXT: dict[str, list[str]] = {}
 
 
+MAX_PENDING_CONTEXT = 5  # queued texts per thread between turns; the oldest go first
+
+
 def add_pending_context(thread_id: str, text: str) -> None:
     if text:
         with _LOCK:
-            _PENDING_CONTEXT.setdefault(thread_id, []).append(text)
+            queue = _PENDING_CONTEXT.setdefault(thread_id, [])
+            queue.append(text)
+            del queue[:-MAX_PENDING_CONTEXT]
 
 
 def pop_pending_context(thread_id: str) -> str:

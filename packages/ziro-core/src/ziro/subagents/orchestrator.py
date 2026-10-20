@@ -583,6 +583,7 @@ async def run_subagent(
     first_message = _preloaded_task(task, child_profile, skill_lib)
     if spawn_ctx.runner is not None:
         try:
+            from ziro.context.render import escape_context
             from ziro.hooks.models import HookEvent, hook_context
 
             # arun: off the loop, killed on cancel (a plugin hook can take seconds)
@@ -590,7 +591,7 @@ async def run_subagent(
                 HookEvent.subagent_start, config, state=state, tool_name=agent_id,
                 event_data={"agent_id": run_id, "agent_type": agent_id}))
             if start.context_text:
-                first_message = f"{first_message}\n\n{start.context_text}"
+                first_message = f"{first_message}\n\n{escape_context(start.context_text)}"
             for note in start.notices:
                 logger.info("SubagentStart hook notice: {}", note)
         except Exception:  # noqa: BLE001 - a hook must never break a subagent run
@@ -617,6 +618,7 @@ async def run_subagent(
         child_config: "RunnableConfig" = {
             "configurable": {
                 "thread_id": f"{run_id}::m{i}",   # FRESH thread per attempt — no cross-attempt resume
+                "model_candidate_final": i == len(candidates) - 1,   # StopFailure fires only after the last failover
                 "user_id": cfg.get("user_id", "default"),
                 "agent_id": agent_id,                 # memory keyed ("memory", user_id, agent_id)
                 **({"workspace": cfg["workspace"]} if cfg.get("workspace") else {}),

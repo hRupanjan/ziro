@@ -138,6 +138,8 @@ def test_handler_parse_and_defaults():
     assert (h.args, h.run_async, h.status_message, h.on_failure, h.plugin_root) == (["a.js"], True, "s", "block", "/p")
     assert effective_timeout(h) == 600
     assert effective_timeout(cc_handler("UserPromptSubmit", {"command": "x"}, plugin_root="")) == 30
+    assert effective_timeout(cc_handler("StopFailure", {"command": "x"}, plugin_root="")) == 10
+    assert effective_timeout(cc_handler("StopFailure", {"command": "x", "timeout": 3}, plugin_root="")) == 3
     assert effective_timeout(cc_handler("Stop", {"type": "prompt", "prompt": "p"}, plugin_root="")) == 30
     assert effective_timeout(cc_handler("MessageDisplay", {"command": "x"}, plugin_root="")) == 10
     assert effective_timeout(cc_handler("Stop", {"command": "x", "timeout": 7}, plugin_root="")) == 7

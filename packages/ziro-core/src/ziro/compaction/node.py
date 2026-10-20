@@ -28,7 +28,7 @@ from ziro.compaction.models import CompactionConfig
 from ziro.compaction.summarizer import SummarizeFn
 from ziro.compaction.tokenizer import count_request_tokens, count_tokens
 from ziro.compaction.window import target_tokens, trigger_tokens
-from ziro.graph.state import AgentState, is_synthetic_human
+from ziro.graph.state import STOP_CONTINUE_TAG, AgentState, is_synthetic_human
 
 if TYPE_CHECKING:
     from langgraph.graph.state import CompiledStateGraph
@@ -119,7 +119,10 @@ def pick_split(
 
 
 def _with_notices(state: AgentState, notices: list[str]) -> list[str]:
-    return list(state.get("turn_notices") or []) + notices
+    """``state`` notices plus the new ones, minus any the turn already shows (a PreCompact hook that denies
+    on every tool round would otherwise repeat its notice each round)."""
+    have = list(state.get("turn_notices") or [])
+    return have + [n for n in notices if n not in have]
 
 
 def make_compaction_node(
@@ -195,8 +198,11 @@ def make_compaction_node(
 
         # The current request stays verbatim even when the cut passes it (a long
         # single turn compacting its own earlier tool rounds).
+        # Its Stop-hook continuations stay too: the continuation cap counts them in state, and a summary that
+        # swallowed them would reset the count.
         to_drop = [m for i, m in enumerate(msgs[:split])
-                   if i != human and getattr(m, "id", None)]
+                   if i != human and getattr(m, "id", None)
+                   and not (i > human >= 0 and (getattr(m, "additional_kwargs", None) or {}).get(STOP_CONTINUE_TAG))]
         if not to_drop:
             return nothing  # no removable IDs (defensive)
 

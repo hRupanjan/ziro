@@ -176,6 +176,15 @@ def test_pending_context_joins_and_clears_per_thread():
     assert pop_pending_context("a") == "" and pop_pending_context("b") == "other"
 
 
+def test_pending_context_keeps_only_the_latest_few():
+    from ziro.hooks.registry import MAX_PENDING_CONTEXT, add_pending_context, pop_pending_context
+
+    for i in range(MAX_PENDING_CONTEXT + 3):
+        add_pending_context("cap", f"n{i}")
+    popped = pop_pending_context("cap").split("\n\n")
+    assert len(popped) == MAX_PENDING_CONTEXT and popped[0] == "n3" and popped[-1] == f"n{MAX_PENDING_CONTEXT + 2}"
+
+
 def test_fire_async_runs_off_thread_and_never_raises():
     import threading
 

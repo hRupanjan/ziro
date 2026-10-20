@@ -80,3 +80,31 @@ def test_stop_continue_is_synthetic():
     from ziro.graph.state import is_synthetic_human
 
     assert is_synthetic_human(HumanMessage("x", additional_kwargs={"ziro_stop_continue": True}))
+
+
+def test_compaction_keeps_stop_continuations_so_the_cap_still_counts_them():
+    from langchain_core.messages import RemoveMessage
+
+    import tests.test_compaction as tc
+    from ziro.graph.nodes import _stop_continuations
+    from ziro.graph.state import STOP_CONTINUE_TAG
+
+    node, _, cfg = tc.firing_compaction_fixture()
+
+    def cont(i):
+        return HumanMessage("again", id=f"c{i}", additional_kwargs={STOP_CONTINUE_TAG: True})
+
+    msgs = [HumanMessage("a" * 400, id="h1"), AIMessage("b" * 400, id="a1"), cont(1), AIMessage("b" * 400, id="a2"),
+            cont(2), AIMessage("b" * 400, id="a3")]
+    out = node({"messages": msgs}, cfg)
+    removed = {m.id for m in out["messages"] if isinstance(m, RemoveMessage)}
+    assert removed and {"c1", "c2", "h1"}.isdisjoint(removed)
+    kept = [m for m in msgs if m.id not in removed]
+    assert _stop_continuations(kept) == 2
+
+
+def test_continuation_text_caps_reason_and_context_together():
+    from ziro.graph.nodes import _STOP_CONTINUE_MAX_CHARS, _stop_continue_message
+
+    msg = _stop_continue_message("r" * 2000, "c" * 10_000)
+    assert msg.content.startswith("r" * 2000) and len(msg.content) <= _STOP_CONTINUE_MAX_CHARS

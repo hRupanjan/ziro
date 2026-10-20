@@ -131,6 +131,24 @@ def test_runner_raising_is_swallowed():
     runner.run.assert_called_once()
 
 
+async def test_failing_candidate_with_a_failover_left_does_not_fire(monkeypatch):
+    seen.clear()
+
+    def boom(*a, **k):
+        raise _Err(503)
+
+    g = _graph(monkeypatch, boom)
+    cfg = {"configurable": {"thread_id": "s7", "user_id": "u", "model_candidate_final": False}}
+    with pytest.raises(_Err):
+        await g.ainvoke({"messages": [HumanMessage("hi")]}, cfg)
+    assert seen == []
+    cfg["configurable"]["model_candidate_final"] = True
+    cfg["configurable"]["thread_id"] = "s8"
+    with pytest.raises(_Err):
+        await g.ainvoke({"messages": [HumanMessage("hi")]}, cfg)
+    assert seen and seen[0]["error"] == "server_error"
+
+
 async def test_graph_interrupt_does_not_fire(monkeypatch):
     seen.clear()
 

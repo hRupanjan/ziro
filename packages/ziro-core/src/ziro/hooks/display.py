@@ -17,10 +17,11 @@ MAX_DISPLAY_CHARS = 100_000  # a replacement is plugin text; a hook cannot flood
 
 
 def _clean(text: str) -> str:
-    """`printable_ascii` per line, so the reply keeps its layout but a plugin cannot inject escape sequences."""
+    """`printable_ascii` per line and tab-separated cell, so the reply keeps its layout (newlines, tabs in code and
+    tables) but a plugin cannot inject escape sequences."""
     from ziro.plugins.text import printable_ascii
 
-    return "\n".join(printable_ascii(line) for line in text.split("\n"))[:MAX_DISPLAY_CHARS]
+    return "\n".join("\t".join(printable_ascii(cell) for cell in line.split("\t")) for line in text.split("\n"))[:MAX_DISPLAY_CHARS]
 
 
 def display_text(
@@ -34,7 +35,8 @@ def display_text(
             "index": 0, "final": True, "delta": reply, "turn_id": turn_id, "message_id": message_id})
         payload = runner.run(HookEvent.message_display, ctx).payload
         shown = payload.get("display_content") if isinstance(payload, dict) else None
-        return _clean(shown) if isinstance(shown, str) else reply
+        cleaned = _clean(shown) if isinstance(shown, str) else ""
+        return cleaned if cleaned.strip() else reply  # an empty replacement is no change, in the TUI and `-p` alike
     except Exception as exc:  # noqa: BLE001 - a display hook never costs the user the answer
         logger.debug("message display hook failed: {}", type(exc).__name__)
         return reply

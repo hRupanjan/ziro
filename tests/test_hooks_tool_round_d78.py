@@ -83,6 +83,22 @@ async def test_permission_denied_fires_on_policy_deny_and_retry_hint():
     assert again["messages"][0].status == "error" and ran == []
 
 
+async def test_permission_denied_retry_hint_is_offered_once_per_call():
+    from ziro.graph.nodes import make_dynamic_tool_node
+
+    node = make_dynamic_tool_node([_tool()], [], _reg(), runner=_runner(permission_denied__a="_retry"),
+                                  permission_policy=_deny_policy())
+    first = await node(_state(("spy", {"query": "q"}, "1")), CFG)
+    assert first["messages"][0].content.endswith("The hook allows a retry of this call.")
+    history = _state(("spy", {"query": "q"}, "1"))["messages"] + first["messages"]
+    # the same call again: denied again, no second invitation
+    same = await node({**_state(("spy", {"query": "q"}, "2")), "messages": history + _state(("spy", {"query": "q"}, "2"))["messages"]}, CFG)
+    assert "retry" not in same["messages"][0].content
+    # different args are a different call and still get the hint once
+    other = await node({**_state(("spy", {"query": "z"}, "3")), "messages": history + _state(("spy", {"query": "z"}, "3"))["messages"]}, CFG)
+    assert other["messages"][0].content.endswith("The hook allows a retry of this call.")
+
+
 async def test_permission_denied_not_fired_for_inactive_tool_or_hook_block():
     from ziro.graph.nodes import make_dynamic_tool_node
 
@@ -99,6 +115,26 @@ async def test_permission_denied_crashing_hook_keeps_the_denial():
                                   permission_policy=_deny_policy())
     out = await node(_state(("spy", {"query": "q"}, "1")), CFG)
     assert out["messages"][0].status == "error" and "not permitted by policy" in out["messages"][0].content
+
+
+def _big_tool():
+    from langchain_core.tools import StructuredTool
+
+    return StructuredTool.from_function(lambda query="": "r" * 3000, name="spy", description="d")
+
+
+def _post_ctx(ctx):
+    return HookDecision(context="h" * 5000)
+
+
+async def test_hook_data_fits_the_tool_message_budget_left_by_the_result():
+    from ziro.graph.nodes import make_dynamic_tool_node
+
+    node = make_dynamic_tool_node([_big_tool()], [], _reg(), runner=_runner(post_tool__a="_post_ctx"),
+                                  max_tool_message_tokens=1000)  # 4000 chars
+    out = await node(_state(("spy", {"query": "q"}, "1")), CFG)
+    content = out["messages"][0].content
+    assert "Hook output" in content and 3000 < len(content) < 4000 + 400  # result 3000 + about the cap, not 2x
 
 
 async def test_post_tool_batch_once_per_round_with_all_calls():
@@ -216,6 +252,20 @@ async def test_task_events_fire_created_then_completed_with_subject():
     out = await node(st, CFG)
     assert [(e, d["task_subject"]) for e, d in seen] == [("task_created", "New"), ("task_completed", "New")]
     assert len(out.update["todos"].todos) == 2
+
+
+async def test_task_created_does_not_refire_for_a_task_an_earlier_call_of_the_round_made():
+    from ziro.graph.nodes import make_dynamic_tool_node
+    from ziro.tasks.tools import make_todo_tools
+
+    seen.clear()
+    write, update = make_todo_tools()
+    reg = MagicMock(get=lambda n: [], resolve_qualified_name=lambda n: f"tasks:{n}", source_of=lambda q: "local")
+    node = make_dynamic_tool_node([write, update], [], reg, runner=_runner(task_created__a="_rec"))
+    first = {"todos": [{"id": "a", "content": "A"}]}
+    second = {"todos": [{"id": "a", "content": "A"}, {"id": "b", "content": "B"}]}
+    await node(_state(("write_todos", first, "1"), ("write_todos", second, "2")), CFG)
+    assert [d["task_subject"] for e, d in seen if e == "task_created"] == ["A", "B"]
 
 
 async def test_task_reason_is_sanitized_and_capped():

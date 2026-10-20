@@ -28,6 +28,18 @@ def _not_a_string(ctx):
     return HookDecision(verb="modify", payload={"display_content": 7})
 
 
+def _empty(ctx):
+    return HookDecision(verb="modify", payload={"display_content": ""})
+
+
+def _blank(ctx):
+    return HookDecision(verb="modify", payload={"display_content": " \n\x1b "})
+
+
+def _tabbed(ctx):
+    return HookDecision(verb="modify", payload={"display_content": "a\tb\n\tc\x1b\td"})
+
+
 def _runner(fn):
     return HookRunner(HookRegistry.from_config(HooksConfig(hooks=[
         HookSpec(name="d", event=HookEvent.message_display, python=f"{__name__}:{fn}")])))
@@ -52,3 +64,13 @@ def test_plugin_text_is_sanitised_and_capped():
     shown = display_text(_runner("_hostile"), cfg, "ORIGINAL", message_id="", turn_id="")
     assert shown == "a[2Jb\n[red]c[/red] caf\\xe9 \\u202e"  # ESC and CR gone, newline kept, non-ASCII escaped
     assert len(display_text(_runner("_huge"), cfg, "ORIGINAL", message_id="", turn_id="")) == MAX_DISPLAY_CHARS
+
+
+def test_tabs_are_kept():
+    assert display_text(_runner("_tabbed"), {"configurable": {}}, "ORIGINAL", message_id="", turn_id="") == "a\tb\n\tc\td"
+
+
+def test_empty_replacement_is_no_change():
+    cfg = {"configurable": {}}
+    for fn in ("_empty", "_blank"):  # `_blank` is empty only after sanitising
+        assert display_text(_runner(fn), cfg, "ORIGINAL", message_id="", turn_id="") == "ORIGINAL"

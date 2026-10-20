@@ -301,10 +301,11 @@ def cc_handler(event: str, raw: Mapping[str, object], *, plugin_root: str) -> Cc
 
 
 def effective_timeout(h: CcHandler) -> float:
-    """D49: the handler's own timeout, else 10 (MessageDisplay), 30 (prompt, UserPromptSubmit), 600."""
+    """D49: the handler's own timeout, else 10 (MessageDisplay, StopFailure: both sit in front of what the user waits
+    for), 30 (prompt, UserPromptSubmit), 600."""
     if h.timeout is not None:
         return h.timeout
-    if h.cc_event == "MessageDisplay":
+    if h.cc_event in ("MessageDisplay", "StopFailure"):
         return 10.0
     if h.hook_type == "prompt" or h.cc_event == "UserPromptSubmit":
         return 30.0

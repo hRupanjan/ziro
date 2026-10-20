@@ -496,9 +496,11 @@ def make_agent_node(
         except GraphBubbleUp:
             raise
         except Exception as exc:
-            _fire_stop_failure(
-                runner, _hook_ctx, error=cc_failure_type(exc), details=str(exc), last=f"Error: {exc}",
-            )
+            # A subagent that fails over to its next model has not failed yet: only the last candidate reports.
+            if (config.get("configurable") or {}).get("model_candidate_final", True):
+                _fire_stop_failure(
+                    runner, _hook_ctx, error=cc_failure_type(exc), details=str(exc), last=f"Error: {exc}",
+                )
             raise
 
         # Don't persist empty error responses — they corrupt subsequent turns.
@@ -584,6 +586,7 @@ def _fire_stop_failure(runner, hook_ctx, *, error: str, details: str, last: str)
         logger.debug("StopFailure hook failed: {}", type(exc).__name__)
 
 
+_STOP_CONTINUE_MAX_CHARS = 4000  # reason and context together, per continuation (the cap bounds a turn at about 40k)
 MAX_STOP_CONTINUATIONS = 10  # Stop hook continuations per turn, as for a subagent's SubagentStop
 
 
@@ -606,7 +609,8 @@ def _stop_continue_message(reason: str, context: str) -> HumanMessage:
     """The model-facing continuation. Hook text is data: escaped so it cannot close a context block."""
     from ziro.context.render import escape_context
 
-    text = escape_context((reason or "A Stop hook asked you to continue.") + (f"\n\n{context}" if context else ""))
+    text = (reason or "A Stop hook asked you to continue.") + (f"\n\n{context}" if context else "")
+    text = escape_context(text[:_STOP_CONTINUE_MAX_CHARS])
     return HumanMessage(text, additional_kwargs={STOP_CONTINUE_TAG: True})
 
 
@@ -664,6 +668,20 @@ _TASK_TOOLS = ("tasks:write_todos", "tasks:update_todo")
 _SKILL_READ_TOOLS = ("search_skills", "load_skill", "load_skill_ref")  # D35 seam; the tool artifact carries the loaded ids
 
 
+_RETRY_HINT = " The hook allows a retry of this call."
+
+
+def _retry_offered(messages: list, name: str, args: dict) -> bool:
+    """True when this thread already told the model it may retry this exact call (the retry hint is offered once,
+    so a hook that always says `retry` cannot loop a deterministically denied call)."""
+    from langchain_core.messages import ToolMessage
+
+    hinted = {m.tool_call_id for m in messages
+              if isinstance(m, ToolMessage) and _tool_content_text(m.content).endswith(_RETRY_HINT)}
+    return any(tc.get("id") in hinted and tc.get("name") == name and tc.get("args") == args
+               for m in messages for tc in (getattr(m, "tool_calls", None) or []))
+
+
 def _hook_reason(text: object, limit: int = _HOOK_REASON_MAX) -> str:
     """Hook text shown to the user or the model in a refusal: control and bidi characters gone, capped."""
     from ziro.plugins.text import printable_ascii
@@ -671,14 +689,20 @@ def _hook_reason(text: object, limit: int = _HOOK_REASON_MAX) -> str:
     return printable_ascii(str(text or ""))[:limit]
 
 
-def _hook_data(extras: list[str], max_tokens: int | None) -> str:
+_HOOK_DATA_FLOOR_TOKENS = 100  # a full result still leaves room for the label and a short hook note
+
+
+def _hook_data(extras: list[str], max_tokens: int | None, used: str = "") -> str:
     """Hook context appended to a tool result: labelled as hook data, kept from closing a context block, and
-    capped by the same ``max_tool_message_tokens`` as the result. ``""`` when there is none."""
+    capped by what ``max_tool_message_tokens`` leaves after ``used`` (the result text), so the whole message
+    stays near the cap. ``""`` when there is none."""
     from ziro.context.render import escape_context
 
     body = "\n\n".join(e for e in extras if e)
     if not body:
         return ""
+    if max_tokens and max_tokens > 0:
+        max_tokens = max(_HOOK_DATA_FLOOR_TOKENS, max_tokens - len(used) // 4)
     return _cap_tool_text(f"{_HOOK_DATA_LABEL}\n{escape_context(body)}", max_tokens)
 
 
@@ -929,6 +953,7 @@ def make_dynamic_tool_node(
         media_artifacts: list[dict[str, object]] = []
         state_update: dict = {}
         notices: list[str] = []  # hook notices for the user, folded into turn_notices once
+        todos_now: list = list(state.get("todos") or [])  # the list as this round's task tools leave it
 
         # F06: fetch durable allow-always grants once per turn (one store.search),
         # not per call. Skipped entirely when the gate is off.
@@ -1009,7 +1034,9 @@ def make_dynamic_tool_node(
                     logger.debug("PermissionDenied hook failed: {}", type(exc).__name__)
                     return text
                 notices.extend(pd.notices)
-                return text + (" The hook allows a retry of this call." if (pd.payload or {}).get("retry") is True else "")
+                if (pd.payload or {}).get("retry") is not True or _retry_offered(state.get("messages") or [], name, call_args):
+                    return text
+                return text + _RETRY_HINT
 
             def _recheck(strict: bool):
                 """Hook-modified args are a new call: re-run the gate on them (worker thread). ``strict`` also
@@ -1145,7 +1172,7 @@ def make_dynamic_tool_node(
                     from ziro.permissions.gate import redact_args
 
                     resp = request_permission(
-                        qname, redact_args(args), reason=f"A plugin hook asks to confirm: {outcome.reason or qname}",
+                        qname, redact_args(args), reason=f"A plugin hook asks to confirm: {_hook_reason((outcome.reason or '').strip().split(chr(10))[0], 200) or qname}",
                         options=["allow", "deny"])
                     if resp.action not in ("allow", "allow_always"):
                         out_messages.append(
@@ -1203,7 +1230,7 @@ def make_dynamic_tool_node(
                 notices.extend(failed.notices)
                 out_messages.append(
                     ToolMessage(
-                        f"Error: {exc}" + (f"\n\n{data}" if (data := _hook_data([failed.context_text], max_tool_message_tokens)) else ""),
+                        f"Error: {exc}" + (f"\n\n{data}" if (data := _hook_data([failed.context_text], max_tool_message_tokens, f"Error: {exc}")) else ""),
                         tool_call_id=call_id, status="error")
                 )
                 continue
@@ -1227,9 +1254,14 @@ def make_dynamic_tool_node(
             if isinstance(result, Command):
                 if qname in _TASK_TOOLS:
                     result = await _apply_task_hooks(
-                        _runner, result, prev=state.get("todos") or [], qname=qname, config=config, state=state,
+                        _runner, result, prev=todos_now, qname=qname, config=config, state=state,
                         modes_config=_modes_config, notices=notices)
-                # Collect ack ToolMessage(s) from Command; accumulate state updates.
+                    if "todos" in (result.update or {}):  # a second task call in this round must not re-fire for these
+                        from ziro.tasks.reducer import _merge_todos
+
+                        todos_now = _merge_todos(todos_now, result.update["todos"])
+                # Collect ack ToolMessage(s) from Command; accumulate state updates. A Command result has no
+                # text to append to, so the pre/post hook context of this call is not delivered (notices are).
                 cmd_update = result.update or {}
                 out_messages.extend(cmd_update.get("messages", []))
                 for k, v in cmd_update.items():
@@ -1258,7 +1290,7 @@ def make_dynamic_tool_node(
                 # flattened the same way.
                 raw = result.content if isinstance(result, ToolMessage) else result
                 text = _cap_tool_text(_tool_content_text(raw), max_tool_message_tokens)
-                if data := _hook_data([pre_context, post.context_text], max_tool_message_tokens):
+                if data := _hook_data([pre_context, post.context_text], max_tool_message_tokens, text):
                     text += f"\n\n{data}"
                 out_messages.append(ToolMessage(text, tool_call_id=call_id))
                 art = getattr(result, "artifact", None)
@@ -1278,7 +1310,7 @@ def make_dynamic_tool_node(
                 notices.extend(batch.notices)
                 last_tool = next((i for i in range(len(out_messages) - 1, -1, -1)
                                   if isinstance(out_messages[i], ToolMessage)), None)
-                if last_tool is not None and (data := _hook_data([batch.context_text], max_tool_message_tokens)):
+                if last_tool is not None and (data := _hook_data([batch.context_text], max_tool_message_tokens, _tool_content_text(out_messages[last_tool].content))):
                     out_messages[last_tool] = out_messages[last_tool].model_copy(update={
                         "content": f"{_tool_content_text(out_messages[last_tool].content)}\n\n{data}"})
                 if batch.verb in ("deny", "interrupt"):
@@ -1301,7 +1333,7 @@ def make_dynamic_tool_node(
             out_messages.append(AIMessage(f"Turn stopped by hook: {stopped}", additional_kwargs={HOOK_BLOCK_TAG: True}))
             notices.append(f"Turn stopped by a PostToolBatch hook: {stopped}")
         if notices:
-            state_update["turn_notices"] = list(state.get("turn_notices") or []) + notices
+            state_update["turn_notices"] = list(state_update.get("turn_notices", state.get("turn_notices")) or []) + notices
         if state_update:
             return Command(update={**state_update, "messages": out_messages})
         return {"messages": out_messages}

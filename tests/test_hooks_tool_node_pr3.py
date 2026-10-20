@@ -105,6 +105,36 @@ async def test_pre_tool_ask_raises_real_hitl(monkeypatch):
     assert "was not approved" in out["messages"][0].content
 
 
+async def test_hook_notices_join_the_turn_notices_a_command_tool_set():
+    from langchain_core.tools import StructuredTool
+    from langgraph.types import Command
+
+    from ziro.graph.nodes import make_dynamic_tool_node
+
+    def cmd(query: str = "") -> Command:
+        return Command(update={"turn_notices": ["from tool"]})
+
+    node = make_dynamic_tool_node([StructuredTool.from_function(cmd, name="spy", description="d")], [], _reg(),
+                                  runner=_runner(pre_tool_a="_pre_ctx"))
+    out = await _run(node)
+    assert out.update["turn_notices"] == ["from tool", "hello user"]
+
+
+_long_hitl = lambda ctx: HookDecision(verb="interrupt", reason="first line \x1b[31m" + "x" * 500 + "\nsecond line", payload={"hitl": True})
+
+
+async def test_pre_tool_ask_prompt_reason_is_one_short_line(monkeypatch):
+    import ziro.graph.interrupts as I
+    from ziro.graph.nodes import make_dynamic_tool_node
+    asked = []
+    monkeypatch.setattr(I, "interrupt", lambda payload: (asked.append(payload), {"action": "deny"})[1])
+    node = make_dynamic_tool_node([_tool()], [], _reg(), runner=_runner(pre_tool_a="_long_hitl"))
+    await _run(node)
+    reason = asked[0]["reason"]
+    assert reason.startswith("A plugin hook asks to confirm: first line") and "second line" not in reason
+    assert "\x1b" not in reason and len(reason) < 260
+
+
 async def test_pre_tool_ask_approved_runs_the_call(monkeypatch):
     import ziro.graph.interrupts as I
     from ziro.graph.nodes import make_dynamic_tool_node
