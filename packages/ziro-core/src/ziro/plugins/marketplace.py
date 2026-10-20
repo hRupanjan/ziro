@@ -11,13 +11,21 @@ own form). Both parts are ONE install segment: the PR 1 installer slot rules
 policy's reserved plugin names. Parsing never raises: an id that cannot be one is
 a clear error message, not an exception.
 
-Registry: ``<USER_ROOT>/marketplaces.json`` = ``{name: {source, ref}}``. Fetched
+Registry: ``<USER_ROOT>/marketplaces.json`` = ``{name: {source, ref, spec}}``. The
+``spec`` is the CC source dict of the marketplace (decision 16): a GitHub repo, a
+git url, a local dir, a ``marketplace.json`` file or a url that serves one. Fetched
 marketplaces are cached under ``<USER_ROOT>/plugins/.marketplaces/<name>`` (git
-clone / local copy; ``refresh`` re-fetches). All parsing is tolerant and every
-failure is non-fatal (report/skip) — a bad marketplace never raises to a caller.
+clone / local copy / guarded download; ``refresh`` re-fetches and keeps the old
+checkout when the fetch fails). All parsing is tolerant and every failure is
+non-fatal (report/skip) — a bad marketplace never raises to a caller.
+
+A marketplace entry names its plugin in one of the CC source kinds (``github``,
+``url``, ``git``, ``git-subdir``, ``archive``, ``npm``, ``command`` or a local
+path). Every relative path stays inside the marketplace dir: a ``..``, an
+absolute path or a symlink that points out of the dir is skipped with a note.
 
 Import-light (stdlib + git subprocess + the canonical model). Reuses the
-installer's fetch primitive; no graph/torch.
+fetchers' primitives; no graph/torch.
 """
 
 from __future__ import annotations
@@ -26,13 +34,16 @@ import json
 import math
 import re
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from ziro.plugins.installer import _fetch, _looks_git, _rmtree, segment_error
+from ziro.core.safepath import UnsafePathError, check_rel_path
+from ziro.plugins import fetchers
+from ziro.plugins.fetchers import SourceSpec
+from ziro.plugins.installer import _rmtree, segment_error
 from ziro.plugins.models import Marketplace, PluginSource
 from ziro.plugins.text import printable_ascii
 
@@ -60,17 +71,35 @@ MAX_METADATA_DEPTH = 3
 MAX_METADATA_ITEMS = 32
 MAX_RENAMES = 256
 MAX_CROSS_MARKETPLACES = 64
+# The headers an entry may carry (a string map, bounded).
+MAX_HEADERS = 32
+MAX_HEADER_KEY_CHARS = 128
+MAX_HEADER_VALUE_CHARS = 1024
+# How many ``renames`` hops are followed (a chain is bounded, a cycle stops it).
+MAX_RENAME_HOPS = 10
+# The note a source that needs a marketplace dir gets when there is none.
+RELATIVE_SOURCE_NOTE = "relative plugin sources need a git or local marketplace"
+# A header value must not carry a control character (CRLF injection).
+_HEADER_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 @dataclass
 class PluginListing:
     """One plugin offered by a marketplace, with its install source resolved to a
-    concrete git url or local path (what the installer fetches)."""
+    concrete git url or local path (what the installer fetches).
+
+    ``spec`` is the source as the fetchers see it (every CC source kind),
+    ``entry`` the raw marketplace entry (the trust hash covers it) and ``notes``
+    the remarks the resolution produced.
+    """
     marketplace: str
     name: str
     description: str
     source: str
     ref: str | None
+    spec: SourceSpec | None = None
+    entry: dict[str, object] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
 
 
 class MarketplaceRefused(ValueError):
@@ -109,7 +138,7 @@ def _save_marketplaces(data: dict[str, dict]) -> None:
 
 
 def add_marketplace(name: str, source: str, ref: str | None = None) -> None:
-    """Register (or update) a marketplace: ``name → {source, ref}``.
+    """Register (or update) a marketplace: ``name → {source, ref, spec}``.
 
     Raises ``MarketplaceRefused`` for a reserved name (D102: the reserved list and
     the allowed GitHub org live in the bundled vendor policy) and for a name that is
@@ -120,8 +149,85 @@ def add_marketplace(name: str, source: str, ref: str | None = None) -> None:
     if problem:
         raise MarketplaceRefused(f'Marketplace name "{printable_ascii(name)}" {problem}')
     data = load_marketplaces()
-    data[name] = {"source": source, "ref": ref}
+    data[name] = {"source": source, "ref": ref, "spec": source_dict_for(source, ref)}
     _save_marketplaces(data)
+
+
+# --- the CC source kinds (decision 16) ---------------------------------------
+
+# A GitHub ``owner/repo``.
+_GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+
+
+def _resolve_path(path: Path) -> Path | None:
+    """The resolved form of a path (None when it cannot be resolved: a symlink
+    loop, an unreadable parent)."""
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _is_json_url(text: str) -> bool:
+    """A url that names a json file (the ``url`` marketplace kind)."""
+    head = text.split("?")[0].split("#")[0].lower()
+    return "://" in text and head.endswith(".json")
+
+
+def _is_existing_path(text: str) -> bool:
+    """Does this text name an existing path? (guarded: never raises)"""
+    try:
+        return Path(text).exists()
+    except (OSError, ValueError):
+        return False
+
+
+def source_dict_for(source: str, ref: str | None) -> dict[str, object]:
+    """The CC source dict of a marketplace registry string (decision 16).
+
+    ``owner/repo`` (that is not an existing path) is a GitHub repo, a ``.json``
+    url is the ``url`` kind, a git-looking string is ``git``, an existing
+    ``.json`` file is ``file`` and anything else is a local ``directory``. Never
+    raises.
+    """
+    text = (source or "").strip()
+    spec: dict[str, object]
+    if not text:
+        spec = {"source": "directory", "path": ""}
+    elif _is_json_url(text):
+        spec = {"source": "url", "url": text}
+    elif fetchers.looks_git(text):
+        spec = {"source": "git", "url": text}
+    elif _is_existing_path(text):
+        resolved = _resolve_path(Path(text))
+        path = resolved.as_posix() if resolved is not None else text
+        kind = "file" if path.lower().endswith(".json") and resolved is not None and resolved.is_file() else "directory"
+        spec = {"source": kind, "path": path}
+    elif _GITHUB_REPO_RE.fullmatch(text):
+        spec = {"source": "github", "repo": text}
+    else:
+        resolved = _resolve_path(Path(text))
+        spec = {"source": "directory", "path": resolved.as_posix() if resolved is not None else text}
+    if ref:
+        spec["ref"] = ref
+    return spec
+
+
+def _market_spec(name: str) -> dict[str, object]:
+    """The CC source dict of a registered marketplace.
+
+    The registry's own ``spec`` wins; a hand-edited registry without one falls
+    back to the source string (the same mapping ``add_marketplace`` stores).
+    Never raises.
+    """
+    entry = load_marketplaces().get(name)
+    if not isinstance(entry, dict):
+        return {}
+    spec = entry.get("spec")
+    if isinstance(spec, dict) and spec:
+        return spec
+    ref = entry.get("ref")
+    return source_dict_for(str(entry.get("source", "")), ref if isinstance(ref, str) else None)
 
 
 def _check_reserved(name: str, source: str) -> None:
@@ -142,6 +248,7 @@ def remove_marketplace(name: str) -> bool:
         return False
     _save_marketplaces(data)
     _rmtree(_market_cache(name), root=_cache_root())
+    _rmtree(_market_staging(name), root=_cache_root())
     return True
 
 
@@ -327,6 +434,16 @@ def _market_cache(name: str) -> Path:
     return _cache_root() / name
 
 
+def _market_staging(name: str) -> Path:
+    """The dir a marketplace is fetched into before it is swapped in.
+
+    The leading dot keeps it apart from a marketplace whose name ends in
+    ``.new`` (a marketplace name never starts with a dot, so the two can never
+    be the same dir).
+    """
+    return _cache_root() / f".{name}.new"
+
+
 def _find_marketplace_json(base: Path) -> Path | None:
     for rel in _MARKETPLACE_JSON_LOCATIONS:
         p = base / rel
@@ -335,26 +452,114 @@ def _find_marketplace_json(base: Path) -> Path | None:
     return None
 
 
-def _ensure_fetched(name: str, *, force: bool = False) -> Path | None:
-    """Fetch the marketplace into its cache dir (clone/copy) if absent (or ``force``).
-    Returns the cache dir, or None on a fetch/registration failure."""
+def _market_base(name: str) -> Path | None:
+    """The dir a marketplace's relative plugin sources are resolved against.
+
+    The cache copy for a fetched marketplace, the original dir for a ``file``
+    marketplace (its json lives in a repo) and None for a ``url`` marketplace
+    (it has no dir at all).
+    """
+    spec = _market_spec(name)
+    kind = str(spec.get("source", "")).strip().lower()
+    if kind == "url":
+        return None
+    if kind == "file":
+        raw = str(spec.get("path", ""))
+        if not raw:
+            return None
+        json_path = Path(raw)
+        if json_path.parent.name == ".claude-plugin":
+            return json_path.parent.parent
+        return json_path.parent
+    return _market_cache(name)
+
+
+def _copy_marketplace_json(src: Path, dest: Path) -> None:
+    """Copy a marketplace.json file into the cache (the ``file`` kind).
+
+    The read is bounded: a huge file is refused, never copied.
+    """
+    with src.open("rb") as fh:
+        raw = fh.read(MAX_MARKETPLACE_JSON_BYTES + 1)
+    if len(raw) > MAX_MARKETPLACE_JSON_BYTES:
+        raise fetchers.FetchError("marketplace.json is too large")
+    target = dest / ".claude-plugin" / "marketplace.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(raw)
+
+
+def _fetch_marketplace(spec: dict[str, object], dest: Path) -> bool:
+    """Fetch a marketplace into ``dest`` (which must not exist yet).
+
+    False for an unknown kind; a failed fetch raises ``FetchError`` (the caller
+    turns it into a status).
+    """
+    kind = str(spec.get("source", "")).strip().lower()
+    raw_ref = spec.get("ref")
+    ref = raw_ref if isinstance(raw_ref, str) and raw_ref else None
+    if kind == "github":
+        url = fetchers.github_clone_url(str(spec.get("repo", "")))
+        fetchers.fetch(SourceSpec("git", url=url, ref=ref), dest)
+        return True
+    if kind == "git":
+        fetchers.fetch(SourceSpec("git", url=str(spec.get("url", "")), ref=ref), dest)
+        return True
+    if kind == "directory":
+        fetchers.fetch(SourceSpec("local", path=str(spec.get("path", ""))), dest)
+        return True
+    if kind == "file":
+        _copy_marketplace_json(Path(str(spec.get("path", ""))), dest)
+        return True
+    if kind == "url":
+        # the guarded downloader (https only, every hop vetted, bounded)
+        fetchers.fetch_marketplace_json(str(spec.get("url", "")), dest)
+        return True
+    return False
+
+
+def _ensure_fetched_status(name: str, *, force: bool = False) -> tuple[Path | None, bool]:
+    """The cache dir of a marketplace and whether the fetch succeeded.
+
+    The fetch always goes into ``<cache>.new`` and is swapped in only when it
+    succeeded, so a failed refresh keeps the old checkout (D59).
+    """
     entry = load_marketplaces().get(name)
     if not isinstance(entry, dict):
-        return None
+        return None, False
     if segment_error(name):
         # a hand-edited registry cannot point the cache outside the marketplace root
         logger.debug("marketplace name is not a safe install segment: skipped")
-        return None
+        return None, False
     dest = _market_cache(name)
     if dest.is_dir() and not force:
-        return dest
+        return dest, True
+    new = _market_staging(name)
+    _rmtree(new, root=_cache_root())
+    ok = False
     try:
-        _rmtree(dest, root=_cache_root())
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        _fetch(str(entry.get("source", "")), entry.get("ref"), dest)
-    except Exception:  # noqa: BLE001 — git/network/missing path → skip this marketplace
-        _rmtree(dest, root=_cache_root())
-        return None
+        ok = _fetch_marketplace(_market_spec(name), new)
+    except Exception as exc:  # noqa: BLE001 — git/network/missing path → skip this marketplace
+        logger.debug("marketplace fetch failed: {}", type(exc).__name__)
+    if not ok:
+        _rmtree(new, root=_cache_root())
+        return (dest if dest.is_dir() else None), False
+    _rmtree(dest, root=_cache_root())
+    try:
+        new.rename(dest)
+    except OSError as exc:
+        logger.debug("marketplace cache swap failed: {}", type(exc).__name__)
+        _rmtree(new, root=_cache_root())
+        return None, False
+    return dest, True
+
+
+def _ensure_fetched(name: str, *, force: bool = False) -> Path | None:
+    """Fetch the marketplace into its cache dir if absent (or ``force``).
+
+    Returns the cache dir, or None on a fetch/registration failure. A failed
+    fetch keeps the old checkout and returns it when there is one.
+    """
+    dest, _ok = _ensure_fetched_status(name, force=force)
     return dest
 
 
@@ -500,9 +705,13 @@ def _clean_cross_marketplaces(value: object) -> list[str]:
 
 def parse_marketplace(name: str, *, force: bool = False) -> Marketplace | None:
     """Fetch + parse a marketplace's ``marketplace.json`` into the canonical model
-    (``index`` = the raw plugin entries). None on any failure."""
-    dest = _ensure_fetched(name, force=force)
-    if dest is None:
+    (``index`` = the raw plugin entries). None on any failure.
+
+    A forced fetch that failed parses to None: the old checkout is kept on disk,
+    but the refresh itself did not happen.
+    """
+    dest, fetched = _ensure_fetched_status(name, force=force)
+    if dest is None or (force and not fetched):
         return None
     mj = _find_marketplace_json(dest)
     if mj is None:
@@ -529,56 +738,252 @@ def parse_marketplace(name: str, *, force: bool = False) -> Marketplace | None:
 
 
 def refresh(name: str) -> Marketplace | None:
-    """Force a re-fetch + re-parse of one marketplace."""
+    """Force a re-fetch + re-parse of one marketplace.
+
+    None when the fetch failed: the old checkout is kept, but the refresh did
+    not happen (D59).
+    """
     return parse_marketplace(name, force=True)
 
 
-def _resolve_entry_source(
-    entry: dict, market_dir: Path, market_ref: str | None
-) -> tuple[str, str | None] | None:
-    """Resolve a marketplace plugin entry's ``source`` to a concrete install source
-    (git url or absolute local path). None for an unrecognized shape."""
+def _escape_note(name: str) -> str:
+    """The note an entry that leaves the marketplace dir gets."""
+    return f'plugin "{printable_ascii(name)}" source escapes the marketplace directory'
+
+
+def _unsupported_note(name: str) -> str:
+    """The note an entry with a source kind Ziro does not know gets."""
+    return f'plugin "{printable_ascii(name)}" has an unsupported source'
+
+
+def _contained_local(base: Path | None, raw: str, name: str) -> tuple[Path | None, list[str]]:
+    """The absolute path of a local plugin source, when it stays inside the
+    marketplace dir. (path, notes)
+
+    A relative source must pass the relative-path check and resolve inside the
+    dir; an absolute one must resolve inside it too. A symlink that points out
+    of the dir resolves out of it and is refused. A marketplace without a dir
+    (a ``url`` marketplace) cannot resolve a local source at all.
+    """
+    if base is None:
+        return None, [RELATIVE_SOURCE_NOTE]
+    text = raw.strip()
+    if not text:
+        return None, [_escape_note(name)]
+    root = _resolve_path(base)
+    candidate = Path(text)
+    if candidate.is_absolute():
+        target = _resolve_path(candidate)
+    else:
+        try:
+            rel = check_rel_path(text.removeprefix("./"))
+        except UnsafePathError:
+            return None, [_escape_note(name)]
+        target = _resolve_path(base / rel)
+    if target is None or root is None or not target.is_relative_to(root):
+        return None, [_escape_note(name)]
+    return target, []
+
+
+def _header_text(value: str, limit: int) -> str:
+    """A header value: no control character (a CRLF would inject a header)."""
+    return _HEADER_CONTROL.sub("", value)[:limit]
+
+
+def _entry_headers(src: dict, entry: dict) -> tuple[tuple[str, str], ...]:
+    """The entry's HTTP headers (decision 14).
+
+    Read from the source object, falling back to the entry top level: the
+    source's own header wins, the entry's fills the gaps.
+    """
+    merged: dict[str, str] = {}
+    for source in (entry.get("headers"), src.get("headers")):
+        if not isinstance(source, dict):
+            continue
+        for key, value in list(source.items())[:MAX_HEADERS]:
+            if not isinstance(key, str) or not isinstance(value, str):
+                continue
+            name = _header_text(key, MAX_HEADER_KEY_CHARS)
+            if not name:
+                continue
+            merged[name] = _header_text(value, MAX_HEADER_VALUE_CHARS)
+    return tuple(merged.items())
+
+
+def _entry_headers_helper(src: dict, entry: dict) -> str:
+    """The entry's headers helper (decision 14).
+
+    Read from the source object, falling back to the entry top level.
+    """
+    for source in (src.get("headersHelper"), entry.get("headersHelper")):
+        if isinstance(source, str) and source.strip():
+            return source
+    return ""
+
+
+def _entry_text(value: object) -> str | None:
+    """A marketplace string field, when it is one."""
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _dict_source_spec(
+    src: dict, entry: dict, name: str, base: Path | None
+) -> tuple[SourceSpec | None, list[str]]:
+    """The source of an entry that names a CC source kind."""
+    kind = str(src.get("source", "")).strip().lower()
+    headers = _entry_headers(src, entry)
+    helper = _entry_headers_helper(src, entry)
+    ref = _entry_text(src.get("ref"))
+    sha = _entry_text(src.get("sha"))
+
+    def unsupported() -> tuple[SourceSpec | None, list[str]]:
+        return None, [_unsupported_note(name)]
+
+    if kind in ("", "local"):
+        raw = _entry_text(src.get("path"))
+        if raw is None:
+            return unsupported()
+        local_path, notes = _contained_local(base, raw, name)
+        if local_path is None:
+            return None, notes
+        return SourceSpec("local", path=str(local_path), headers=headers, headers_helper=helper), []
+    if kind == "github":
+        repo = _entry_text(src.get("repo"))
+        if repo is None:
+            return unsupported()
+        try:
+            github_url = fetchers.github_clone_url(repo)
+        except Exception:  # noqa: BLE001 - an invalid repo is a skipped entry
+            return unsupported()
+        return SourceSpec("git", url=github_url, ref=ref, sha=sha,
+                          headers=headers, headers_helper=helper), []
+    if kind in ("url", "git"):
+        git_url = _entry_text(src.get("url"))
+        if git_url is None:
+            repo = _entry_text(src.get("repo"))
+            if repo is None:
+                return unsupported()
+            try:
+                git_url = fetchers.github_clone_url(repo)
+            except Exception:  # noqa: BLE001 - an invalid repo is a skipped entry
+                return unsupported()
+        return SourceSpec("git", url=git_url, ref=ref, sha=sha,
+                          headers=headers, headers_helper=helper), []
+    if kind == "git-subdir":
+        sub_url = _entry_text(src.get("url"))
+        if sub_url is None:
+            repo = _entry_text(src.get("repo"))
+            if repo is None:
+                return unsupported()
+            try:
+                sub_url = fetchers.github_clone_url(repo)
+            except Exception:  # noqa: BLE001 - an invalid repo is a skipped entry
+                return unsupported()
+        sub_path = _entry_text(src.get("path"))
+        if sub_path is None:
+            return unsupported()
+        return SourceSpec("git-subdir", url=sub_url, path=sub_path, ref=ref, sha=sha,
+                          headers=headers, headers_helper=helper), []
+    if kind == "npm":
+        package = _entry_text(src.get("package"))
+        if package is None:
+            return unsupported()
+        return SourceSpec("npm", package=package,
+                          version=_entry_text(src.get("version")),
+                          registry=_entry_text(src.get("registry")),
+                          headers=headers, headers_helper=helper), []
+    if kind == "archive":
+        archive_url = _entry_text(src.get("url"))
+        if archive_url is None:
+            return unsupported()
+        return SourceSpec("archive", url=archive_url, sha256=_entry_text(src.get("sha256")),
+                          headers=headers, headers_helper=helper), []
+    if kind == "command":
+        command = src.get("command")
+        if isinstance(command, str):
+            if not command.strip():
+                return unsupported()
+            value: str | tuple[str, ...] = command
+        elif isinstance(command, (list, tuple)):
+            parts = [part for part in command if isinstance(part, str)]
+            if len(parts) != len(command) or not parts:
+                return unsupported()
+            value = tuple(parts)
+        else:
+            return unsupported()
+        return SourceSpec("command", command=value, headers=headers, headers_helper=helper), []
+    return unsupported()
+
+
+def _entry_spec(
+    entry: dict, base: Path | None, market_ref: str | None
+) -> tuple[SourceSpec | None, list[str]]:
+    """The source of one marketplace entry (D60: every CC source kind).
+
+    Returns ``(spec, notes)``. A None spec means the entry is skipped and the
+    notes say why. Never raises: a hostile entry is a note, not an exception.
+    """
+    name = _bounded_text(entry.get("name"), MAX_METADATA_KEY_CHARS)
     src = entry.get("source")
     if isinstance(src, str):
-        s = src.strip()
-        if s in ("", ".", "./", "local"):
-            return (str(market_dir), None)  # plugin tree is the marketplace root
-        if _looks_git(s):
-            return (s, market_ref)
-        return (str((market_dir / s).resolve()), None)  # relative path in the repo
+        text = src.strip()
+        if text in ("", ".", "./", "local"):
+            if base is None:
+                return None, [RELATIVE_SOURCE_NOTE]
+            return SourceSpec("local", path=str(base)), []
+        if fetchers.looks_git(text):
+            return SourceSpec("git", url=text, ref=market_ref), []
+        path, notes = _contained_local(base, text, name)
+        if path is None:
+            return None, notes
+        return SourceSpec("local", path=str(path)), []
     if isinstance(src, dict):
-        kind = str(src.get("source", "")).lower()
-        if kind in ("local", "") and src.get("path"):
-            return (str((market_dir / str(src["path"])).resolve()), None)
-        if kind in ("github", "git"):
-            repo = src.get("repo") or src.get("url") or src.get("path")
-            if repo:
-                url = str(repo) if _looks_git(str(repo)) else f"https://github.com/{repo}.git"
-                return (url, src.get("ref") or market_ref)
-    return None
+        return _dict_source_spec(src, entry, name, base)
+    return None, [_unsupported_note(name)]
+
+
+def _market_listings(nm: str) -> tuple[Marketplace | None, list[PluginListing]]:
+    """The parsed marketplace and the listings its entries resolve to."""
+    mkt = parse_marketplace(nm)
+    if mkt is None:
+        return None, []
+    base = _market_base(nm)
+    record = load_marketplaces().get(nm)
+    raw_ref = record.get("ref") if isinstance(record, dict) else None
+    market_ref = raw_ref if isinstance(raw_ref, str) and raw_ref else None
+    out: list[PluginListing] = []
+    for e in mkt.index:
+        name = _bounded_text(e.get("name"), MAX_METADATA_KEY_CHARS)
+        if segment_error(name):
+            # the entry name becomes the install id part (Task 2's rule: one safe
+            # install segment), so a name that could not be installed is skipped
+            note = f'plugin "{printable_ascii(name)}" is not a safe install name'
+            logger.info("marketplace {}: {}", printable_ascii(nm), note)
+            continue
+        spec, notes = _entry_spec(e, base, market_ref)
+        if spec is None:
+            for note in notes:
+                logger.info("marketplace {}: {}", printable_ascii(nm), note)
+            continue
+        out.append(PluginListing(
+            marketplace=nm, name=name,
+            description=_bounded_text(e.get("description"), MAX_DESCRIPTION_CHARS),
+            source=spec.display(), ref=spec.ref,
+            spec=spec, entry=dict(e), notes=notes,
+        ))
+    return mkt, out
 
 
 def list_plugins(name: str | None = None) -> list[PluginListing]:
     """Every plugin offered by a marketplace (or all registered marketplaces),
     with install sources resolved. A marketplace that fails to fetch/parse is
-    skipped."""
+    skipped, and an entry whose source cannot be resolved is skipped with a
+    note."""
     names = [name] if name is not None else list(load_marketplaces())
     out: list[PluginListing] = []
     for nm in names:
-        mkt = parse_marketplace(nm)
-        if mkt is None:
-            continue
-        market_dir = _market_cache(nm)
-        market_ref = (load_marketplaces().get(nm) or {}).get("ref")
-        for e in mkt.index:
-            resolved = _resolve_entry_source(e, market_dir, market_ref)
-            if resolved is None:
-                continue
-            out.append(PluginListing(
-                marketplace=nm, name=_bounded_text(e.get("name"), MAX_METADATA_KEY_CHARS),
-                description=_bounded_text(e.get("description"), MAX_DESCRIPTION_CHARS),
-                source=resolved[0], ref=resolved[1],
-            ))
+        _mkt, listings = _market_listings(nm)
+        out.extend(listings)
     return out
 
 
@@ -591,17 +996,62 @@ def search(query: str) -> list[PluginListing]:
     ]
 
 
+def find_listing(market: str, plugin: str) -> tuple[PluginListing | None, list[str]]:
+    """The listing of a plugin in a marketplace, following the ``renames``.
+
+    The chain is followed at most ten hops and a cycle stops it, so a hostile
+    marketplace can never loop (D60). A renamed plugin reports one notice (the
+    first name to the last); a removed one (``null``) reports the removal and
+    resolves to nothing. Never raises.
+    """
+    mkt, listings = _market_listings(market)
+    if mkt is None:
+        return None, []
+    by_name = {l.name: l for l in listings}
+    first = plugin
+    name = plugin
+    seen = {plugin}
+    for _hop in range(MAX_RENAME_HOPS):
+        if name not in mkt.renames:
+            break
+        target = mkt.renames[name]
+        if target is None:
+            return None, [f'Plugin "{printable_ascii(first)}" was removed from '
+                          f'marketplace "{printable_ascii(market)}"']
+        if target in seen:
+            break
+        seen.add(target)
+        name = target
+    listing = by_name.get(name)
+    if listing is None:
+        return None, []
+    if name != first:
+        return listing, [f'Plugin "{printable_ascii(first)}" was renamed to '
+                         f'"{printable_ascii(name)}" in marketplace "{printable_ascii(market)}"']
+    return listing, []
+
+
+def resolve_listing(spec: str) -> PluginListing | None:
+    """The listing an install id points at (D14: ``plugin@market`` / ``market:plugin``).
+
+    None when the spec is not an install id of a registered marketplace, or when
+    the marketplace does not offer that plugin (a removed one included).
+    """
+    parsed = parse_install_spec(spec)
+    if parsed is None:
+        return None
+    market, plugin = parsed
+    listing, _notes = find_listing(market, plugin)
+    return listing
+
+
 def resolve(spec: str) -> tuple[str, str | None] | None:
     """Resolve an install id (``plugin@market`` / ``market:plugin``, D14) to
     ``(source, ref)`` for the installer. None when the spec isn't an install id for a
     REGISTERED marketplace with that plugin — so the installer can safely fall back
     to treating the arg as a raw git url / path (a Windows ``C:\\...`` path never
     matches)."""
-    parsed = parse_install_spec(spec)
-    if parsed is None:
+    listing = resolve_listing(spec)
+    if listing is None:
         return None
-    market, plugin = parsed
-    for listing in list_plugins(market):
-        if listing.name == plugin:
-            return (listing.source, listing.ref)
-    return None
+    return (listing.source, listing.ref)

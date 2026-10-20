@@ -1445,7 +1445,7 @@ def test_headers_helper_bad_output_fails_closed(plugin_env, monkeypatch):
   - `find_listing(market: str, plugin: str) -> tuple[PluginListing | None, list[str]]`: follows `Marketplace.renames` (chain, cycle-guarded, at most 10 hops); a `None` target gives `(None, [removed notice])`; a followed rename adds one renamed notice (first to last name).
   - `resolve_listing(spec: str) -> PluginListing | None` (via `parse_install_spec` + `find_listing`). `resolve(spec)` returns `(listing.source, listing.ref)` for back-compat.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import json
@@ -1535,10 +1535,72 @@ def test_failed_refresh_keeps_checkout(market, plugin_env):
     assert {l.name for l in marketplace.list_plugins("acme")} >= {"gh", "npm"}
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_marketplace_entries.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'PluginListing' object has no attribute 'spec'`.
-- [ ] **Step 3: Implement** the interfaces above. Note: the `rel` listing resolves inside the cache copy, which is what the installer fetches (today's behavior). `refresh(name)` returns `None` when the forced fetch failed even though the old cache is kept. Keep `register_preapproved` unchanged except that `add_marketplace` may now raise `MarketplaceRefused` (its `except Exception` already swallows it).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_marketplace_entries.py tests/test_plugin_marketplace.py tests/test_plugin_install_ids.py tests/test_plugin_cli.py tests/test_plugin_config_seams.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(plugins): marketplace entries resolve every CC source kind with contained paths and renames` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_marketplace_entries.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'PluginListing' object has no attribute 'spec'`.
+
+> Run 2026-10-20 (worker): 21 failed, 2 passed. The failures were exactly the stated ones:
+> `PluginListing` has no `spec`, the module has no `source_dict_for` (`ImportError`), no
+> `find_listing` / `resolve_listing`, and the url marketplace never reached the guarded
+> downloader (`KeyError: 'url'`).
+
+- [x] **Step 3: Implement** the interfaces above. Note: the `rel` listing resolves inside the cache copy, which is what the installer fetches (today's behavior). `refresh(name)` returns `None` when the forced fetch failed even though the old cache is kept. Keep `register_preapproved` unchanged except that `add_marketplace` may now raise `MarketplaceRefused` (its `except Exception` already swallows it).
+
+> Run 2026-10-20 (worker): implemented in `packages/ziro-core/src/ziro/plugins/marketplace.py`.
+> The decisions the plan left open:
+>
+> 1. **The fetch goes through the fetchers, not the installer's `_fetch`.** `_ensure_fetched`
+>    resolves the marketplace's CC source kind (`github` -> `github_clone_url`, `git`,
+>    `directory` (a local copy), `file` (the json is copied into the cache), `url` ->
+>    `fetchers.fetch_marketplace_json`, so a url marketplace only ever reaches the network
+>    through the guarded downloader of Task 4). A fetch always goes into
+>    `<cache>/.<name>.new` and is swapped in only on success, so a failed refresh keeps the
+>    old checkout (D59). The staging dir carries a leading dot: a marketplace whose name
+>    ends in `.new` can never be the staging dir of another one.
+> 2. **`_ensure_fetched` keeps the old checkout, `parse_marketplace(force=True)` does not.**
+>    `_ensure_fetched_status` returns `(path, fetched)`: a failed forced fetch leaves the
+>    cache on disk but reports the failure, so `refresh(name)` is None while the next
+>    `list_plugins` still reads the kept checkout (the plan asks for both).
+> 3. **A local source must stay inside the marketplace dir.** A relative source passes
+>    `check_rel_path` (after the `./` is stripped) and resolves inside the base; an
+>    absolute one must resolve inside it too; a symlink that points out of the dir
+>    resolves out of it and is refused. A marketplace without a dir (a `url`
+>    marketplace) cannot resolve a local source at all: the note is
+>    `relative plugin sources need a git or local marketplace` (decision 16).
+> 4. **The entry name is validated as an install id (Task 2's `segment_error`).** The name
+>    becomes the install id part, so an entry whose name is not one safe segment
+>    (`../evil`, `a/b`, `..`, `data`, a name with a space) is skipped with the note
+>    `plugin "<name>" is not a safe install name`. Such a plugin could never be installed
+>    by an install id either, so the listing and the id agree.
+> 5. **The entry `ref` wins over the marketplace's `ref`.** A dict source uses its own
+>    `ref` (the marketplace's own ref belongs to the marketplace repo, not to the repo an
+>    entry points at); the string form keeps the plan's `market_ref`.
+> 6. **The headers follow decision 14** (the source object first, the entry top level as
+>    the fallback): the source's own header wins, the entry's fills the gaps. A header
+>    value never carries a control character (a CRLF would inject a header).
+> 7. **`github_clone_url` runs in the entry resolution**, so a `github` entry's url is the
+>    clone url (ssh when the probe passes, else https). The probe reaches the network, so
+>    the plugin test isolation (`tests/conftest.py`) now sets `ZIRO_PLUGIN_PREFER_HTTPS=1`:
+>    no plugin test touches the network any more.
+> 8. **The `github`/`git`/`url` kinds accept a `repo` as a fallback for `url`**, which is
+>    what the old resolver did (`{"source": "git", "repo": "o/r"}`).
+>
+> The plan's test file is used as it is, except that `spec` is read through a local
+> variable with an `is not None` check (the field is `SourceSpec | None`, and mypy checks
+> the test bodies of the annotated functions). The extra tests are the guard tests: the
+> absolute source, the symlink that leaves the marketplace, the local source without a
+> marketplace dir, the unknown source kind, the header merge and the CRLF, the rename
+> cycle and the ten-hop bound, the removed plugin, the registry without a `spec`, the
+> `file` marketplace, the staging-dir collision, the failed fetch that keeps the
+> checkout, the entry name that is not an install id, and the "never raises" sweep.
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_marketplace_entries.py tests/test_plugin_marketplace.py tests/test_plugin_install_ids.py tests/test_plugin_cli.py tests/test_plugin_config_seams.py -q -p no:cacheprovider`. Expected: PASS.
+
+> Run 2026-10-20 (worker): 134 passed (the five files named in the step).
+> `uv run mypy .`: Success (697 source files). The whole plugin/marketplace selection
+> (`pytest tests -k "plugin or marketplace"`) is 1362 passed, 0 failed. The whole suite is
+> 5747 passed, 3 skipped, 0 failed (the three skips are the pre-existing ones: the
+> DeBERTa ONNX export is not cached, `reportlab` is missing, a Windows-only path form).
+
+- [x] **Step 5: Commit** `feat(plugins): marketplace entries resolve every CC source kind with contained paths and renames` (trailer).
 
 ---
 

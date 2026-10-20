@@ -142,13 +142,18 @@ def _isolate_claude_home_for_plugin_tests(request, tmp_path_factory, monkeypatch
 
     The working directory is a tmp dir too: a plugin or marketplace module that
     reloads the registry without the ``plugin_env`` fixture would otherwise scan
-    the checkout's own ``<repo>/.claude`` (harmless today, checkout-dependent)."""
+    the checkout's own ``<repo>/.claude`` (harmless today, checkout-dependent).
+
+    ``ZIRO_PLUGIN_PREFER_HTTPS=1`` keeps the GitHub clone url on https: the ssh
+    probe (``ssh -T git@github.com``) would reach the network, and no plugin test
+    may do that."""
     mod = request.node.module.__name__.rsplit(".", 1)[-1]
     if mod.startswith(("test_plugin", "test_marketplace")):
         home = tmp_path_factory.mktemp("cc-home")
         monkeypatch.setenv("HOME", str(home))
         monkeypatch.setenv("USERPROFILE", str(home))
         monkeypatch.chdir(tmp_path_factory.mktemp("plugin-cwd"))
+        monkeypatch.setenv("ZIRO_PLUGIN_PREFER_HTTPS", "1")
     yield
 
 
