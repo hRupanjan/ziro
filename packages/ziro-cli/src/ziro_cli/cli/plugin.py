@@ -141,6 +141,15 @@ def _info(args: argparse.Namespace) -> int:
     m = build_consent_manifest(plugin)
     m = dataclasses.replace(m, notes=[*m.notes, *discovery.plugin_runtime_notes(plugin)])
     print(render_consent_manifest(m))
+    from ziro.plugins.user_config import blocked_components, describe_options
+
+    options = describe_options(plugin)
+    if options:
+        print("Config:")
+        for line in options:
+            print(f"  {printable_ascii(line)}")
+    for line in blocked_components(plugin):
+        print(printable_ascii(line))
     from ziro.plugins.invocables import component_detail_lines
 
     for line in component_detail_lines(plugin):

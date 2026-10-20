@@ -66,6 +66,9 @@ class ConsentManifest:
     component_counts: dict[str, int]
     dangerous_grants: list[GrantSummary] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    config_summary: str = ""
+    config_options: tuple[str, ...] = ()  # "KEY (type, required, sensitive): title", never a value
+    dependencies: tuple[str, ...] = ()
 
     @property
     def has_dangerous(self) -> bool:
@@ -99,6 +102,14 @@ def build_consent_manifest(plugin: Plugin) -> ConsentManifest:
         # stable order: by kind name so the manifest is deterministic
         for k in sorted(grouped)
     ]
+    schema = getattr(plugin, "user_config_schema", None) or {}
+    deps = getattr(plugin, "dependencies", None) or []
+    required = sum(1 for o in schema.values() if o.required)
+    sensitive = sum(1 for o in schema.values() if o.sensitive)
+    options = tuple(
+        f"{k} ({o.type}{''.join(f', {n}' for n in ('required', 'sensitive', 'multiple') if getattr(o, n))}): {o.title}"
+        for k, o in schema.items()
+    )
     ref = plugin.source.ref if plugin.source else None
     locator = plugin.source.locator if plugin.source else None
     return ConsentManifest(
@@ -110,6 +121,9 @@ def build_consent_manifest(plugin: Plugin) -> ConsentManifest:
         component_counts=dict(counts),
         dangerous_grants=dangerous,
         notes=list(plugin.import_errors),
+        config_summary=f"{len(schema)} options ({required} required, {sensitive} sensitive)" if schema else "",
+        config_options=options,
+        dependencies=tuple(d.label() for d in deps),
     )
 
 
@@ -130,6 +144,11 @@ def render_consent_manifest(manifest: ConsentManifest) -> str:
     ]
     if parts:
         lines.append("  " + " . ".join(parts))
+    if manifest.config_summary:
+        lines.append(f"  Needs config: {printable_ascii(manifest.config_summary)}")
+        lines.extend(f"     - {printable_ascii(o)}" for o in manifest.config_options)
+    if manifest.dependencies:
+        lines.append("  Depends on: " + ", ".join(printable_ascii(d) for d in manifest.dependencies))
     if manifest.notes:
         lines.append("  Notes:")
         lines.extend(f"     - {printable_ascii(n)}" for n in manifest.notes)

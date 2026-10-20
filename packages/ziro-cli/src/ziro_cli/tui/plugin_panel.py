@@ -237,15 +237,20 @@ class PluginInfoModal(ModalScreen[None]):
 
         from ziro.plugins import discovery
         from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
+        from ziro.plugins.user_config import blocked_components, describe_options
 
         p = self._plugin
         m = build_consent_manifest(p)
         m = dataclasses.replace(m, notes=[*m.notes, *discovery.plugin_runtime_notes(p)])
         manifest = escape_markup(render_consent_manifest(m))
+        options = describe_options(p)
+        extra = [*(["Config:", *(f"  {o}" for o in options)] if options else []), *blocked_components(p)]
         with Vertical(id="plugin-info"):
             yield Static(escape_markup(printable_ascii(p.id)), id="plugin-info-title", classes="modal-title")
             with VerticalScroll(id="plugin-info-list"):
                 yield Static(manifest, classes="tool-entry")
+                for line in extra:
+                    yield Static(printable_ascii(line), classes="tool-entry", markup=False)
                 for c in p.components:
                     grants = " ".join(g.kind for g in c.grants)
                     tail = f"  [dim]! {grants}[/dim]" if grants else ""

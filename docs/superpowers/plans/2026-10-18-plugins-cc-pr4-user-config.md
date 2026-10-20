@@ -1320,7 +1320,7 @@ def test_node_helper_top_level_only(monkeypatch):
 **Interfaces:**
 - Produces: `ConsentManifest.config_summary: str = ""` and `ConsentManifest.dependencies: tuple[str, ...] = ()` (defaulted, after `dangerous_grants`); `build_consent_manifest` fills `config_summary = f"{n} options ({r} required, {s} sensitive)"` when the schema is non-empty and `dependencies = tuple(d.label() for d in deps)`; `render_consent_manifest` adds `  Needs config: <summary>` and `  Depends on: <labels joined by ", ">` right after the component counts line, only when non-empty. Info views (`/plugins info`, `ziro plugin info`, `PluginInfoModal`) print, after the manifest: a `Config:` header and `describe_options` lines (two-space indent), then `blocked_components` lines (import notes are already printed by PR 1's `Notes:` block of the consent manifest); the existing trust line is kept.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_user_config_info.py
@@ -1386,10 +1386,10 @@ def test_cli_info_lists_options(capsys):
     assert "NAME (string, required): not set" in capsys.readouterr().out
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_info.py -q -p no:cacheprovider`. Expected: FAIL (no `Needs config` line, no option rows).
-- [ ] **Step 3: Implement** the interfaces. `build_consent_manifest` reads `getattr(plugin, "user_config_schema", None) or {}` and `getattr(plugin, "dependencies", None) or []`. In `_plugins_info` print with `console.print("[bold]Config:[/bold]")` then each line escaped with `rich.markup.escape`; in `cli/plugin.py::_info` plain `print`; in `PluginInfoModal.compose` one `Static(..., classes="tool-entry", markup=False)` per line after the manifest `Static`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_info.py tests/test_plugin_trust_consent.py tests/test_plugin_cli.py tests/test_plugin_panel.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): show user config and dependencies in consent and info views` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_info.py -q -p no:cacheprovider`. Expected: FAIL (no `Needs config` line, no option rows).
+- [x] **Step 3: Implement** the interfaces. `build_consent_manifest` reads `getattr(plugin, "user_config_schema", None) or {}` and `getattr(plugin, "dependencies", None) or []`. In `_plugins_info` print with `console.print("[bold]Config:[/bold]")` then each line escaped with `rich.markup.escape`; in `cli/plugin.py::_info` plain `print`; in `PluginInfoModal.compose` one `Static(..., classes="tool-entry", markup=False)` per line after the manifest `Static`.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_info.py tests/test_plugin_trust_consent.py tests/test_plugin_cli.py tests/test_plugin_panel.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): show user config and dependencies in consent and info views` (trailer).
 
 ### Task 11: CLI `ziro plugin config` and prompt on enable or install
 
