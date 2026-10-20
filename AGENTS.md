@@ -491,10 +491,18 @@ denied, gitignored, or out-of-root files. Git invoked by Ziro runs with `-c core
 
 ## Hooks (F01, `ziro/hooks/`, `hooks.yaml`)
 
-Declarative lifecycle interception. Events: `session_start`, `pre/post_turn`, `pre/post_tool`,
-`pre/post_model`, `session_end`, `pre_compact`, `subagent_stop`, `notification`. `HookSpec`
-(`name`/`event`/`matcher` glob over tool qualified names / dotted-path-or-shell / `timeout_s`/`on_error`).
-Modules: `models.py`, `registry.py`, `runner.py` (short-circuit on deny/interrupt, fold `modify`),
+Declarative lifecycle interception. Events (`hooks/models.py::HookEvent`): `session_start`, `pre/post_turn`,
+`pre/post_tool`, `pre/post_model`, `session_end`, `pre_compact`, `post_compact`, `subagent_start`, `subagent_stop`,
+`notification`, `permission_request`, and the 11 D78 events `setup`, `prompt_expansion` (UserPromptExpansion),
+`permission_denied`, `post_tool_batch`, `message_display`, `task_created`, `task_completed`, `stop_failure`,
+`instructions_loaded`, `pre_model_switch`, `post_model_switch` (24 Claude Code events map in `hooks/cc.py::CC_EVENT_MAP`;
+the D80 ones are not supported and surface an import note). Seams: `graph/nodes.py` (tool node: `permission_request`,
+`permission_denied`, `post_tool_batch`, `task_created/completed`; agent node: `stop_failure`),
+`subagents/orchestrator.py` (`subagent_start`/`subagent_stop`), `compaction/node.py` (`pre/post_compact`),
+`context/providers.py::HooksContextProvider` (`instructions_loaded`, `prompt_expansion`), `hooks/model_switch.py`
+(`pre/post_model_switch`: TUI/REPL `/model`, picker, resume, subagent failover), `hooks/display.py`
+(`message_display`), `hooks/setup.py::fire_setup(plugin_id, trigger)` (`setup`; `init` fires on first load, PR 5
+calls it with `maintenance` after `ziro plugin update <id>`). Modules: `models.py`, `registry.py`, `runner.py` (short-circuit on deny/interrupt, fold `modify`),
 `callables.py`, `guards.py` (`shell_loop_guard` + `verification_loop_guard` = same-failure-signature
 thrash detection across textually-different commands). No-hook registry = zero per-turn cost.
 A `post_tool` `modify` on `read_file` drops its media artifact (known gap, PR #125).
@@ -513,6 +521,38 @@ arguments the CC tool mapping covers (a Ziro-only argument is kept); native hook
 processes get an env allowlist (`hooks/cc.py::_ENV_ALLOW`: OS basics, locale, proxy and CA variables), not
 `os.environ`; a plugin needing more sets `HookSpec.env`. The run-time trust verdict cache (30 s) also keys on the
 mtime of `trusted.json`. `ziro -p --json` output has a `display_reply` key (the reply after MessageDisplay hooks).
+
+Hook chain and handlers (PR 3, Task 20): `session_start`/`pre_turn` fire from the `hooks` context provider
+(`HooksContextProvider`, key `hooks`, order 15); a `pre_turn` deny ends the turn via `TurnBlocked`. Chain order per
+event: code hooks (`Hook`, `agent.events` deciding subscribers), native YAML hooks, then plugin Claude Code hooks
+concurrently with the results merged (D50). `parallel: true` on a YAML `HookSpec` or a code `Hook` runs that event's
+marked hooks as one concurrent group at the first one's position (`hooks/runner.py::parallel_plan`, `merge_parallel`:
+any deny wins, last `modify` in declaration order wins, contexts concatenate; D100); unmarked hooks keep sequential
+`modify` folding and first-deny stop. `HONORED_VERBS` in `hooks/models.py` is the single source of which verbs each
+event honors (others are downgraded to allow); build hook contexts with `hooks/models.py::hook_context`, never by
+hand. `hooks/cc.py` owns every Claude Code rule (event map, `CC_HANDLER_TYPES` matrix per event: `command`, `http`,
+`mcp_tool`, `prompt`; `SessionStart` takes `command`/`mcp_tool`, `Setup` only `command`; matchers use the `regex`
+package with a timeout; the `if` rule; stdin/env; output translation). `mcp_tool` hooks need an async call site
+(`HookRunner.arun`). One runner per top-level session (`graph.py::build_hook_runner`); child graphs run no plugin
+hooks. A Stop deny loops back to `agent` with a `ziro_stop_continue` synthetic message, at most
+`MAX_STOP_CONTINUATIONS` (10) per turn. `/clear` (`TurnRunner.clear_conversation` / `ChatSession.clear_conversation`)
+fires `SessionEnd` reason `clear` through `runtime/runner.py::afire_session_end` and the new thread's first
+`SessionStart` has source `clear` (`configurable["session_start_source"]`); `/new` and `/thread new` stay `startup`.
+`/compact [instructions]` runs the graph's own compaction node now via `compaction/node.py::run_manual_compaction`
+(`configurable["compact_manual"]` routes `START -> compaction -> END`, no model call), trigger `manual`,
+instructions reach the summarizer prompt. Stdin never carries `transcript_path` (D89: Ziro writes no Claude Code
+transcript; hookify, plugin-dev, ralph-loop, remember, skill-creator, customaize-agent, reflexion and
+langfuse-observability mention it). Plugins side: hooks surface with the full handler (`hooks/cc.py::CcHandler` on
+`HookSpec.cc`, schema-hidden), import notes report unsupported events and types, skill hooks register per thread on
+the skill's first successful read, `agent.events` (`ziro.hooks.events.EventChannel`) serves SDK hosts.
+`MessageDisplay` (`hooks/display.py::display_text`) rewrites only what a front-end prints, once per final answer, so
+a `-p` call with background follow-up turns prints each turn's replacement joined by a blank line; an empty or blank
+replacement means no change. Hook text on a tool result goes through `graph/nodes.py::_hook_data` (labelled as data,
+escaped, capped by what `max_tool_message_tokens` leaves after the result); a Command-returning tool gets no
+pre/post hook context (notices still go out); a resume replays `permission_request`/`pre_tool` hooks; the
+`PermissionDenied` retry hint is offered once per call; `StopFailure` fires only after the last failover candidate
+(`configurable["model_candidate_final"]`) and defaults to a 10 s timeout. `regex` is a direct ziro-core dependency
+for the ReDoS-safe matchers.
 
 ## Tool permissions (F06, `ziro/permissions/`, `permissions.yaml`)
 
