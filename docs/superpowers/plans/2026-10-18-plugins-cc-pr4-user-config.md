@@ -1772,8 +1772,9 @@ def test_pending_route_pushes_modal(plugin):
 
 **Interfaces:**
 - Consumes: Tasks 4 to 8. Builds, in `tmp_path`, a plugin with the exact manifest shape of `langfuse-observability` (8 `userConfig` options, two required, one sensitive, shell-form `Stop` and `SessionEnd` hooks that read `CLAUDE_PLUGIN_OPTION_*` from the env) and a plain skills-only plugin. Never reads a real plugin install.
+- The same file also pins the review-fix behaviours on those shapes: an untrusted project may only switch plugins off, a dependency that loaded nothing keeps its dependent off, a sensitive option never reaches an MCP url, and a plugin's `settings.agent` persona applies only to a trusted plugin.
 
-- [ ] **Step 1: Write the tests**
+- [x] **Step 1: Write the tests**
 
 ```python
 # tests/test_plugin_user_config_acceptance.py
@@ -1863,8 +1864,8 @@ def test_langfuse_schema_prompt_hooks_and_env(tmp_path):
     assert discovery.effective_active_ids(None) == {lf.id, sk.id}
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_acceptance.py -q -p no:cacheprovider`. Expected: PASS (all behaviour exists from Tasks 4 to 8). A failure here is a real defect in an earlier task: fix it there with a new fix commit and record it in the run log.
-- [ ] **Step 3: Commit** `test(plugins): PR 4 acceptance on real-plugin shapes` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_acceptance.py -q -p no:cacheprovider`. Expected: PASS (all behaviour exists from Tasks 4 to 8). A failure here is a real defect in an earlier task: fix it there with a new fix commit and record it in the run log.
+- [x] **Step 3: Commit** `test(plugins): PR 4 acceptance on real-plugin shapes` (trailer).
 
 ### Task 15: Gates, AGENTS.md, scan numbers, push, PR
 
