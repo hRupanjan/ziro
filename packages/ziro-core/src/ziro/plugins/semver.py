@@ -29,14 +29,21 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
+# A version or range part longer than this is never a version (the text comes from a
+# remote's tag names and a manifest: ``int()`` of a 5000 digit string raises).
+MAX_VERSION_CHARS = 64
+
 # ``v1.2.3``, ``1.2.3``, ``1.2``, ``1`` (a missing part is 0), with an optional
 # pre-release and build suffix.
 _VERSION_RE = re.compile(
     r"^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$")
 # The parts of a range version: a number or a wildcard (``1``, ``1.2``, ``1.x``).
 _RANGE_RE = re.compile(
-    r"^(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?"
+    r"^v?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?"
     r"(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$")
+
+# An operator followed by a space (``>= 1.2.3``, ``^ 1``): the space is dropped.
+_OPERATOR_GAP = re.compile(r"(>=|<=|>|<|=|\^|~)\s+")
 
 # A parsed version: (major, minor, patch, prerelease).
 Version = tuple[int, int, int, str]
@@ -50,7 +57,10 @@ def parse_version(s: str) -> Version | None:
     None when the string is not a version. A leading ``v`` is allowed and a
     missing minor or patch part is 0. Never raises.
     """
-    match = _VERSION_RE.match((s or "").strip())
+    text = (s or "").strip()
+    if len(text) > MAX_VERSION_CHARS:
+        return None
+    match = _VERSION_RE.match(text)
     if match is None:
         return None
     return (int(match.group(1)), int(match.group(2) or 0), int(match.group(3) or 0),
@@ -71,7 +81,7 @@ def _sort_key(version: Version) -> tuple[int, int, int, int, str]:
 def _range_parts(text: str) -> tuple[int, int | None, int | None, str] | None:
     """The parts of a range version (``1``, ``1.2``, ``1.x``); None when the text
     is not one. A wildcard part is None."""
-    match = _RANGE_RE.match(text)
+    match = _RANGE_RE.match(text) if len(text) <= MAX_VERSION_CHARS else None
     if match is None:
         return None
 
@@ -171,7 +181,8 @@ def _compare(version: Version, operator: str, target: Version) -> bool:
 
 def _satisfies_alternative(version: Version, alternative: str) -> bool:
     """Whether a version satisfies one alternative of a range (the ``||`` parts)."""
-    tokens = alternative.split()
+    # ">= 1.2.3" is one comparator: an operator joins the version that follows it
+    tokens = _OPERATOR_GAP.sub(r"\1", alternative).split()
     comparators: list[Comparator] = []
     exact: str | None = None
     for token in tokens:
@@ -206,6 +217,8 @@ def satisfies(version: str, range_: str) -> bool:
     text = (range_ or "").strip()
     if not text:
         return True
+    if len(text) > 4 * MAX_VERSION_CHARS:
+        return False
     for alternative in text.split("||"):
         candidate = alternative.strip()
         if not candidate:
@@ -231,10 +244,11 @@ def best_tag(tags: Iterable[str], plugin: str, range_: str) -> str | None:
             name = name[len("refs/tags/"):]
         if not name.startswith(prefix):
             continue
-        parsed = parse_version(name[len(prefix):])
-        if parsed is None:
-            continue
-        if not satisfies(name[len(prefix):], range_):
+        try:
+            parsed = parse_version(name[len(prefix):])
+            if parsed is None or not satisfies(name[len(prefix):], range_):
+                continue  # a tag that is not a version is skipped, never an error
+        except Exception:  # noqa: BLE001 - a hostile tag name must never raise
             continue
         key = _sort_key(parsed)
         if best_key is None or key > best_key:

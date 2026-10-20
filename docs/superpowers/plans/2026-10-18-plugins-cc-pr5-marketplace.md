@@ -2768,6 +2768,19 @@ def test_cross_marketplace_allowed_when_listed(deps):
 > prompt's wording).
 
 
+> Fix batch 9 (2026-10-20), changes to Task 11 (tests in `tests/test_plugin_semver_deps.py`): `semver` bounds
+> every version and range part (64 chars) and never raises, a tag that is not a version is skipped; the tag list
+> read from a remote is capped (2000 names, 200 chars each); a range dependency keeps the entry's own `sha`
+> pin (the version the pinned commit carries is checked against the range afterwards); the chain is ONE level
+> (the plan's "stops when `next_dependency_stage` returns None" is the named plugin's own dependencies; a
+> dependency with dependencies of its own gets a note; `MAX_DEPENDENCY_DEPTH` is gone); an already installed
+> dependency is checked against its range (a note when it does not satisfy); a dependency that is a marketplace
+> rename of an installed entry is never installed twice (one ledger id per marketplace entry; the id a dependent
+> declares stays the ledger id because the runtime resolves dependencies by the declared name); the notes of a
+> chain are reported once; the grammar takes `>= 1.2.3` and `v1.2.3`.
+
+---
+
 ---
 
 ### Task 12: Auto-update (`plugins/autoupdate.py`) (D25, D59, K9)
@@ -2811,6 +2824,12 @@ def setup(plugin_env):
     autoupdate._reset_for_tests()
 
 
+UPDATED = "Plugin updated: tools. Run /reload-plugins to apply"
+# fix batch 9: an update that needs a consent says so (and how to answer) in a second notice
+PENDING = ("Plugin tools needs your consent again before its new code runs: "
+           "`ziro plugin retrust acme/tools` or /plugins")
+
+
 def _bump(d, v):
     pj = d / "plugins" / "tools" / ".claude-plugin" / "plugin.json"
     pj.write_text(json.dumps({"name": "tools", "version": v}), encoding="utf-8")
@@ -2820,7 +2839,7 @@ def test_update_notifies_and_leaves_trusted_dangerous_plugin_pending(setup):
     from ziro.core import trust
     from ziro.plugins import autoupdate, installer
     _bump(setup, "1.1.0")
-    assert autoupdate.run_auto_update_once() == ["Plugin updated: tools. Run /reload-plugins to apply"]
+    assert autoupdate.run_auto_update_once() == [UPDATED, PENDING]
     e = installer.list_installed()["acme/tools"]
     assert e["version"] == "1.1.0" and e["pending_trust"] is True
     assert not trust.is_plugin_trusted("acme/tools", Path(e["path"]))
@@ -2840,7 +2859,7 @@ def test_default_off_except_official_and_cc_setting_wins(setup, plugin_env):
     (plugin_env / "userhome" / ".claude").mkdir(exist_ok=True)
     (plugin_env / "userhome" / ".claude" / "settings.json").write_text(json.dumps(
         {"extraKnownMarketplaces": {"acme": {"source": {"source": "directory", "path": str(setup)}, "autoUpdate": True}}}))
-    assert marketplace.auto_update_enabled("acme") is True
+    assert marketplace.auto_update_enabled("acme") is False   # fix batch 9: the user's own opt-out beats a CC setting
     assert marketplace.auto_update_enabled("claude-plugins-official") is True
     assert marketplace.auto_update_enabled("knowledge-work-plugins") is False   # D102: official, default off
     assert marketplace.auto_update_enabled("nope") is False
@@ -2854,7 +2873,7 @@ def test_env_switches(setup, monkeypatch, var):
     monkeypatch.setenv(var, "1")
     assert autoupdate.run_auto_update_once() == []
     monkeypatch.setenv("FORCE_AUTOUPDATE_PLUGINS", "1")
-    assert autoupdate.run_auto_update_once() == ["Plugin updated: tools. Run /reload-plugins to apply"]
+    assert autoupdate.run_auto_update_once() == [UPDATED, PENDING]
 
 
 def test_headers_helper_and_command_entries_skipped(setup):
@@ -2874,7 +2893,7 @@ def test_failed_refresh_keeps_installed_version(setup):
     assert installer.list_installed()["acme/tools"]["path"] == before and Path(before).is_dir()
 
 
-def test_force_remove_deleted_and_rename(setup):
+def test_rename_and_an_unlisted_plugin_is_kept_and_marked(setup):
     from ziro.plugins import autoupdate, installer
     mj = setup / ".claude-plugin" / "marketplace.json"
     data = json.loads(mj.read_text())
@@ -2885,8 +2904,10 @@ def test_force_remove_deleted_and_rename(setup):
     assert installer.list_installed()["acme/tools"]["entry_name"] == "tools2"
     data["plugins"] = []; data["renames"] = {}; data["forceRemoveDeletedPlugins"] = True
     mj.write_text(json.dumps(data))
-    assert 'Plugin "tools2" was removed because marketplace "acme" no longer lists it' in autoupdate.run_auto_update_once()
-    assert "acme/tools" not in installer.list_installed()
+    # fix batch 9: the unattended pass never deletes; it marks the plugin and says how to remove it
+    assert autoupdate.run_auto_update_once() == ['Plugin "tools2" is no longer listed by marketplace "acme"; '
+                                                 'it is kept. Remove it with `ziro plugin remove acme/tools`']
+    assert installer.list_installed()["acme/tools"]["unlisted"] is True
 
 
 def test_schedule_once_interactive_only_no_output(setup, monkeypatch, capfd):
@@ -2900,7 +2921,7 @@ def test_schedule_once_interactive_only_no_output(setup, monkeypatch, capfd):
     autoupdate.schedule_auto_update(interactive=True)
     assert autoupdate._THREAD is first
     first.join(timeout=30)
-    assert autoupdate.drain_notices() == ["Plugin updated: tools. Run /reload-plugins to apply"]
+    assert autoupdate.drain_notices() == [UPDATED, PENDING]
     assert autoupdate.drain_notices() == []
     out, err = capfd.readouterr()
     assert out == "" and err == ""
@@ -2933,6 +2954,19 @@ def test_worker_repairs_node_deps_even_when_updates_disabled(setup, monkeypatch)
 > plugin stays disabled; a CC `autoUpdate` setting counts only when its source is the registered one;
 > a removal needs a fresh index and an entry that is really absent; the pass stages in `.staging-auto`.
 
+> Fix batch 9 (2026-10-20), changes to the plan above, each pinned by a test in `tests/test_plugin_autoupdate.py`:
+> a dangerous or persona update, or one with an MCP server the installed tree did not have (a remote
+> `http`/`sse` server carries no dangerous grant), is committed `pending_trust` and says so in a SECOND notice
+> (so the fixed one-line notice list became two lines for the dangerous fixture); the ledger's `pending_trust`
+> keeps the plugin's MCP servers off at runtime until `retrust`, and a pending flag stays set through a later
+> harmless update; `pending_trust` is still only set when a consent is needed (a harmless update stays a plain
+> install); an update keeps the user's on/off choice inside `commit` (`staged.replaces`), so the live reload never
+> sees a disabled plugin enabled; `discovery.set_enabled` takes the registry's state lock and writes atomically;
+> the unattended pass never calls `installer.remove`: a plugin its marketplace dropped is marked `unlisted` in the
+> ledger and reported once (the user removes it); the user's `set_auto_update` record beats a Claude Code
+> `autoUpdate` (the setting only fills in a missing record, so the Task 13 "settings win" note is gone);
+> `run_auto_update_once(headless=True)` returns `[]`; the notice queue is bounded (256).
+
 ### Task 13: `ziro plugin` CLI surface
 
 **Files:**
@@ -2947,7 +2981,7 @@ def test_worker_repairs_node_deps_even_when_updates_disabled(setup, monkeypatch)
   - After `update <id>` commits a changed version, `_update` calls PR 3's fire point as `from ziro.hooks import setup as hook_setup; hook_setup.fire_setup(plugin_id, "maintenance")` (module attribute, so the test's monkeypatch applies) (spec D78 `Setup`); it never raises and runs only a trusted plugin's Setup hooks, so a hash change that needs re-consent fires nothing. Not called on `unchanged`.
   - `retrust <id> [--yes]` calls `installer.retrust(id, consent=_consent_for(args))`.
   - `list` adds `  update pending trust` to a row whose ledger entry has `pending_trust`.
-  - `marketplace add` prints the `MarketplaceRefused` text and exits 1; `marketplace auto-update <name> on|off` (prints `auto-update on for <name>` / `off`, plus `note: Claude Code settings set autoUpdate for "<name>" and win` when the CC entry sets it; unknown name exits 1); `marketplace accept` / `decline` call Task 10 with `cc_settings.default_project_dir()` and print each line.
+  - `marketplace add` prints the `MarketplaceRefused` text and exits 1; `marketplace auto-update <name> on|off` (prints `auto-update on for <name>` / `off`; unknown name exits 1; fix batch 9: the user's own record wins over a Claude Code `autoUpdate`, so there is no "settings win" note any more); `marketplace accept` / `decline` call Task 10 with `cc_settings.default_project_dir()` and print each line.
 
 - [x] **Step 1: Write the failing tests**
 

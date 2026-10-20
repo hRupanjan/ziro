@@ -678,6 +678,10 @@ def stage_listing(
 
     if not isinstance(listing, PluginListing):
         return InstallResult("error", "", None, "not a marketplace listing", None)
+    if plugin_id is None:
+        # an entry already installed (under the name it had before a rename) keeps its
+        # ledger id: one plugin never lives under two ids.
+        plugin_id = _id_of_entry(_load_ledger(), listing.marketplace, listing.name)
     spec = listing.spec
     if spec is None:
         return InstallResult("error", "", None, "the marketplace entry has no source", None)
@@ -869,10 +873,13 @@ def commit(
             logger.debug("the plugin persona consent could not be written")
 
     _mark_orphan(prev_path, dest)
-    try:
-        discovery.set_enabled(staged.plugin_id, True)
-    except OSError:
-        logger.debug("the plugin enabled state could not be written")
+    if staged.replaces != staged.plugin_id:
+        # a fresh install is on; an UPDATE keeps the user's on/off choice (a plugin
+        # they disabled is never re-enabled, not even for the reload below).
+        try:
+            discovery.set_enabled(staged.plugin_id, True)
+        except OSError:
+            logger.debug("the plugin enabled state could not be written")
 
     # The Node packages of the plugin (D93): only for a trusted plugin, and only
     # from a hashed lockfile. A skip or a failure never fails the install: the
@@ -964,10 +971,15 @@ def install_from_arg(
 
 # --- dependencies (D60) ------------------------------------------------------
 
-# The chain of dependencies is bounded: a dependency cycle must never loop
-# forever, and a deep chain must never be unbounded.
-MAX_DEPENDENCY_DEPTH = 5
+# One install command installs the plugin you named and its OWN dependencies, one
+# level (the plan: "stops when next_dependency_stage returns None"). The dependencies
+# of a dependency are left alone with a note, so ``--yes`` never trusts a tree of
+# plugins nobody named.
 MAX_DEPENDENCY_INSTALLS = 32
+# The most tag names read from one remote: a remote answering with a flood of tags
+# costs the memory of the whole list otherwise. A longer name is never a plugin tag.
+MAX_REMOTE_TAGS = 2000
+MAX_TAG_CHARS = 200
 # The timeout of the ``git ls-remote`` that reads a dependency's tags.
 LS_REMOTE_TIMEOUT_S = 30.0
 
@@ -1046,9 +1058,31 @@ def _git_tags(url: str, pattern: str) -> list[str]:
     names: list[str] = []
     for line in proc.stdout.splitlines():
         parts = line.split("\t")
-        if len(parts) == 2 and parts[1].strip():
+        if len(parts) == 2 and 0 < len(parts[1].strip()) <= MAX_TAG_CHARS:
             names.append(parts[1].strip())
+            if len(names) >= MAX_REMOTE_TAGS:
+                break
     return names
+
+
+def _note_unsatisfied(notes: list[str], name: str, have: dict, version: str | None) -> None:
+    """Note an installed dependency whose version the declared range does not accept."""
+    from ziro.plugins import semver
+
+    installed_version = str(have.get("version") or "")
+    if version and not semver.satisfies(installed_version, version):
+        notes.append(f'dependency "{printable_ascii(name)}" is installed at '
+                     f'{printable_ascii(installed_version)[:MAX_VERSION_CHARS] or "an unknown version"}'
+                     f', which does not satisfy {printable_ascii(version)[:MAX_VERSION_CHARS]}')
+
+
+def _id_of_entry(ledger: dict[str, dict], market: str, entry_name: str) -> str | None:
+    """The ledger id a marketplace entry is installed under (None when it is not)."""
+    for pid, entry in ledger.items():
+        if (isinstance(entry, dict) and entry.get("marketplace") == market
+                and entry.get("entry_name") == entry_name):
+            return pid
+    return None
 
 
 def next_dependency_stage(
@@ -1095,8 +1129,11 @@ def next_dependency_stage(
                          f'"{printable_ascii(own)}"')
             continue
         dep_id = f"{target}/{name}"
-        if dep_id in installed:
-            # already installed: this is what ends a dependency cycle
+        have = installed.get(dep_id)
+        if isinstance(have, dict):
+            # already installed (that is what ends a dependency cycle), but the
+            # installed version may not be the one the range asks for.
+            _note_unsatisfied(notes, name, have, version)
             continue
         try:
             refusal = marketplace.check_marketplace(target) or ""
@@ -1118,6 +1155,15 @@ def next_dependency_stage(
                              f'marketplace "{printable_ascii(target)}"')
             continue
         notes.extend(listing_notes)
+        twin = _id_of_entry(installed, target, listing.name)
+        if twin is not None:
+            # a marketplace rename: the plugin is already installed under its other
+            # name. One plugin never lives under two ledger ids (two trees, two
+            # consents), so it is not installed again.
+            notes.append(f'dependency "{printable_ascii(name)}" is already installed as '
+                         f'"{printable_ascii(twin)}"')
+            _note_unsatisfied(notes, name, installed[twin], version)
+            continue
         spec = listing.spec
         if spec is None:
             notes.append(f'dependency "{printable_ascii(name)}" has no source')
@@ -1128,10 +1174,16 @@ def next_dependency_stage(
             notes.append(f'dependency "{printable_ascii(name)}" needs a headersHelper '
                          f'and is not installed automatically')
             continue
-        if version:
+        # An entry that pins a commit keeps the pin (a direct install honours it):
+        # the range is then checked against the version the pinned commit carries.
+        pinned = bool(version and spec.kind == "git" and spec.sha)
+        if version and not pinned:
             if spec.kind == "git":
-                tags = _git_tags(spec.url, f"refs/tags/{name}--v*")
-                tag = semver.best_tag(tags, name, version)
+                try:
+                    tags = _git_tags(spec.url, f"refs/tags/{name}--v*")
+                    tag = semver.best_tag(tags, name, version)
+                except Exception:  # noqa: BLE001 - a hostile remote is a note, never a crash
+                    tag = None
                 if tag is None:
                     notes.append(f'no tag of "{printable_ascii(name)}" satisfies '
                                  f'{printable_ascii(version)}')
@@ -1141,12 +1193,21 @@ def next_dependency_stage(
             else:
                 notes.append(f"version range ignored for {printable_ascii(name)} "
                              f"(not a git source)")
-        staged = stage_listing(
-            listing, scope=scope, plugins_dir=plugins_dir,
-            approve_command=approve_command, plugin_id=dep_id, allow_commands=False)
+        try:
+            staged = stage_listing(
+                listing, scope=scope, plugins_dir=plugins_dir,
+                approve_command=approve_command, plugin_id=dep_id, allow_commands=False)
+        except Exception:  # noqa: BLE001 - e.g. the project layer is gone: a note, not a crash
+            staged = InstallResult("error", dep_id, None, "", None)
         if isinstance(staged, InstallResult):
             notes.append(staged.message
                          or f'dependency "{printable_ascii(name)}" could not be installed')
+            continue
+        if pinned and version and not semver.satisfies(staged.version, version):
+            commit(staged, "cancel")  # drops the staging tree
+            notes.append(f'dependency "{printable_ascii(name)}" is pinned to a commit at version '
+                         f'{printable_ascii(staged.version)[:MAX_VERSION_CHARS]}, which does not '
+                         f'satisfy {printable_ascii(version)[:MAX_VERSION_CHARS]}')
             continue
         return staged, notes
     return None, notes
@@ -1159,37 +1220,34 @@ def _install_dependencies(
     approve_command: ApproveFn | None = None,
     plugins_dir: Path | None = None,
 ) -> list[str]:
-    """Install the dependencies of an installed plugin (the chain).
+    """Install the dependencies the named plugin declares (ONE level).
 
     Every dependency goes through the normal install path: the same policy
     check (the marketplace AND the entry source), the same staging (the shipped
     node_modules are stripped) and the same consent callback, so a dependency
     is never installed with less consent than a direct install of the same
-    plugin would ask for.
+    plugin would ask for. The dependencies of a dependency are not installed
+    here: one command trusts the plugin it names and what that plugin asks for,
+    and a dependency with dependencies of its own gets a note.
 
     A dependency that cannot be installed never leaves a half-installed plugin
     behind: the install of the dependency itself is atomic, and the plugin that
     depends on it stays OFF at runtime (the runtime drops a plugin whose
     dependency is missing).
 
-    Returns the notes the chain produced. Never raises.
+    Returns the notes the chain produced (each once). Never raises.
     """
     notes: list[str] = []
-    queue: list[tuple[str, int]] = [(plugin_id, 0)]
-    seen: set[str] = set()
+
+    def add(new: list[str]) -> None:
+        notes.extend(n for n in new if n not in notes)
+
     installs = 0
-    while queue:
-        pid, depth = queue.pop(0)
-        if pid in seen:
-            continue
-        seen.add(pid)
-        if depth > MAX_DEPENDENCY_DEPTH:
-            notes.append(f'the dependencies of "{printable_ascii(pid)}" are nested too deeply')
-            continue
+    try:
         while True:
             staged, dep_notes = next_dependency_stage(
-                pid, approve_command=approve_command, plugins_dir=plugins_dir)
-            notes.extend(dep_notes)
+                plugin_id, approve_command=approve_command, plugins_dir=plugins_dir)
+            add(dep_notes)
             if staged is None:
                 break
             try:
@@ -1197,15 +1255,22 @@ def _install_dependencies(
             except Exception:  # noqa: BLE001 - a failing prompt is a refusal
                 decision = "cancel"
             result = commit(staged, decision)
-            notes.extend(result.notes)
+            add(result.notes)
             if result.status not in ("installed", "safe_only"):
-                notes.append(f'dependency "{printable_ascii(staged.plugin_id)}" was not installed')
-                return notes
+                add([f'dependency "{printable_ascii(staged.plugin_id)}" was not installed'])
+                break
+            ledger = _load_ledger()
+            if any(discovery.dependency_id(d, staged.plugin_id) not in ledger
+                   for d in _installed_dependencies(staged.plugin_id)):
+                add([f'"{printable_ascii(staged.plugin_id)}" has dependencies of its own: '
+                     f'they are not installed automatically'])
             installs += 1
             if installs >= MAX_DEPENDENCY_INSTALLS:
-                notes.append("too many dependencies were installed")
-                return notes
-            queue.append((staged.plugin_id, depth + 1))
+                add(["too many dependencies were installed"])
+                break
+    except Exception:  # noqa: BLE001 - the plugin itself is installed: a dependency problem is a note
+        logger.debug("the dependencies of a plugin could not be installed")
+        add([f'the dependencies of "{printable_ascii(plugin_id)}" could not be installed'])
     return notes
 
 
@@ -1301,6 +1366,40 @@ def is_unchanged(staged: StagedInstall, entry: dict) -> bool:
 def repoint_entry_name(plugin_id: str, entry_name: str) -> bool:
     """Record the new entry name of a renamed marketplace plugin (the id stays)."""
     return _update_ledger(lambda data_: _set_flag(data_, plugin_id, "entry_name", entry_name))
+
+
+def mark_unlisted(plugin_id: str, unlisted: bool) -> bool:
+    """Record that the plugin's marketplace no longer lists it (the unattended
+    auto-update never deletes a plugin: it marks it, the user decides). True when
+    the flag changed."""
+    changed = False
+
+    def change(data: dict[str, dict]) -> bool:
+        nonlocal changed
+        entry = data.get(plugin_id)
+        if not isinstance(entry, dict) or bool(entry.get("unlisted")) == unlisted:
+            return False
+        entry["unlisted"] = unlisted
+        changed = True
+        return True
+
+    _update_ledger(change)
+    return changed
+
+
+def mcp_server_set(path: Path, entry: dict | None = None) -> frozenset[str] | None:
+    """The MCP servers a plugin tree declares, one canonical string each (name plus
+    config). None when the tree cannot be read. Never raises."""
+    try:
+        plugin = import_claude_code(
+            path, source=PluginSource(kind="local", locator=str(path)), scope="user",
+            entry=entry if entry is not None else _read_entry_file(path),
+            name_hint=path.parent.name, origin="marketplace")
+    except Exception:  # noqa: BLE001 - an unreadable tree is "unknown", which callers treat as changed
+        return None
+    return frozenset(
+        json.dumps([c.name, c.payload.get("config", {})], sort_keys=True, default=str)
+        for c in plugin.components if c.kind == "mcp_server")
 
 
 def is_older(new: str, old: str) -> bool:

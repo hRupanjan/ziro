@@ -26,13 +26,15 @@ def _bump(d, v):
 
 
 UPDATED = "Plugin updated: tools. Run /reload-plugins to apply"
+PENDING = ("Plugin tools needs your consent again before its new code runs: "
+           "`ziro plugin retrust acme/tools` or /plugins")
 
 
 def test_update_notifies_and_leaves_trusted_dangerous_plugin_pending(setup):
     from ziro.core import trust
     from ziro.plugins import autoupdate, installer
     _bump(setup, "1.1.0")
-    assert autoupdate.run_auto_update_once() == [UPDATED]
+    assert autoupdate.run_auto_update_once() == [UPDATED, PENDING]
     e = installer.list_installed()["acme/tools"]
     assert e["version"] == "1.1.0" and e["pending_trust"] is True
     assert not trust.is_plugin_trusted("acme/tools", Path(e["path"]))
@@ -44,18 +46,35 @@ def test_pinned_version_is_not_updated(setup):
     assert autoupdate.run_auto_update_once() == []
 
 
-def test_default_off_except_official_and_cc_setting_wins(setup, plugin_env):
+def _cc_settings(plugin_env, name, path, auto_update):
+    (plugin_env / "userhome" / ".claude").mkdir(exist_ok=True)
+    (plugin_env / "userhome" / ".claude" / "settings.json").write_text(json.dumps(
+        {"extraKnownMarketplaces": {name: {"source": {"source": "directory", "path": str(path)},
+                                           "autoUpdate": auto_update}}}))
+
+
+def test_default_off_except_official_and_cc_setting_fills_a_missing_record(setup, plugin_env):
     from ziro.plugins import autoupdate, marketplace
     marketplace.set_auto_update("acme", False)
     _bump(setup, "1.2.0")
     assert autoupdate.run_auto_update_once() == []
-    (plugin_env / "userhome" / ".claude").mkdir(exist_ok=True)
-    (plugin_env / "userhome" / ".claude" / "settings.json").write_text(json.dumps(
-        {"extraKnownMarketplaces": {"acme": {"source": {"source": "directory", "path": str(setup)}, "autoUpdate": True}}}))
-    assert marketplace.auto_update_enabled("acme") is True
+    other = marketplace_dir(plugin_env / "o", "other", [])
+    marketplace.add_marketplace("other", str(other))
+    assert marketplace.auto_update_enabled("other") is False
+    _cc_settings(plugin_env, "other", other, True)
+    assert marketplace.auto_update_enabled("other") is True   # no record of the user's own: the setting counts
     assert marketplace.auto_update_enabled("claude-plugins-official") is True
     assert marketplace.auto_update_enabled("knowledge-work-plugins") is False   # D102: official, default off
     assert marketplace.auto_update_enabled("nope") is False
+
+
+def test_a_claude_code_setting_with_the_same_source_does_not_undo_the_users_opt_out(setup, plugin_env):
+    from ziro.plugins import autoupdate, marketplace
+    marketplace.set_auto_update("acme", False)
+    _cc_settings(plugin_env, "acme", setup, True)
+    assert marketplace.auto_update_enabled("acme") is False
+    _bump(setup, "1.2.5")
+    assert autoupdate.run_auto_update_once() == []
 
 
 def test_a_settings_entry_for_another_source_does_not_arm_the_registered_marketplace(setup, plugin_env):
@@ -76,7 +95,7 @@ def test_env_switches(setup, monkeypatch, var):
     monkeypatch.setenv(var, "1")
     assert autoupdate.run_auto_update_once() == []
     monkeypatch.setenv("FORCE_AUTOUPDATE_PLUGINS", "1")
-    assert autoupdate.run_auto_update_once() == [UPDATED]
+    assert autoupdate.run_auto_update_once() == [UPDATED, PENDING]
 
 
 def test_strict_security_never_updates(setup, monkeypatch):
@@ -104,8 +123,8 @@ def test_failed_refresh_keeps_installed_version(setup):
     assert installer.list_installed()["acme/tools"]["path"] == before and Path(before).is_dir()
 
 
-def test_force_remove_deleted_and_rename(setup):
-    from ziro.plugins import autoupdate, installer
+def test_rename_and_an_unlisted_plugin_is_kept_and_marked_never_deleted(setup):
+    from ziro.plugins import autoupdate, installer, vars as pvars
     mj = setup / ".claude-plugin" / "marketplace.json"
     data = json.loads(mj.read_text())
     data["plugins"][0]["name"] = "tools2"; data["renames"] = {"tools": "tools2"}
@@ -113,10 +132,18 @@ def test_force_remove_deleted_and_rename(setup):
     notes = autoupdate.run_auto_update_once()
     assert 'Plugin "tools" was renamed to "tools2" in marketplace "acme"' in notes
     assert installer.list_installed()["acme/tools"]["entry_name"] == "tools2"
+    data_dir = pvars._data_dir_path("acme/tools")
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "state.txt").write_text("keep me", encoding="utf-8")
+    path = installer.list_installed()["acme/tools"]["path"]
     data["plugins"] = []; data["renames"] = {}; data["forceRemoveDeletedPlugins"] = True
     mj.write_text(json.dumps(data))
-    assert 'Plugin "tools2" was removed because marketplace "acme" no longer lists it' in autoupdate.run_auto_update_once()
-    assert "acme/tools" not in installer.list_installed()
+    notes = autoupdate.run_auto_update_once()
+    assert notes == ['Plugin "tools2" is no longer listed by marketplace "acme"; it is kept. '
+                     'Remove it with `ziro plugin remove acme/tools`']
+    assert installer.list_installed()["acme/tools"]["unlisted"] is True
+    assert Path(path).is_dir() and (data_dir / "state.txt").read_text(encoding="utf-8") == "keep me"
+    assert autoupdate.run_auto_update_once() == []   # said once
 
 
 def test_a_deleted_plugin_stays_without_the_force_flag(setup):
@@ -174,7 +201,7 @@ def test_an_update_never_records_trust(setup):
     installer.remove("acme/tools")
     installer.install_from_arg("tools@acme", consent=lambda m: "safe_only")   # the user said no
     _bump(setup, "1.8.0")
-    assert autoupdate.run_auto_update_once() == [UPDATED]
+    assert autoupdate.run_auto_update_once() == [UPDATED, PENDING]
     e = installer.list_installed()["acme/tools"]
     assert not e["trusted"] and not trust.is_plugin_trusted("acme/tools", Path(e["path"]))
 
@@ -183,7 +210,7 @@ def test_a_disabled_plugin_stays_disabled(setup):
     from ziro.plugins import autoupdate, discovery
     discovery.set_enabled("acme/tools", False)
     _bump(setup, "1.9.0")
-    assert autoupdate.run_auto_update_once() == [UPDATED]
+    assert autoupdate.run_auto_update_once() == [UPDATED, PENDING]
     assert discovery.load_enabled_state()["acme/tools"] is False
 
 
@@ -214,7 +241,7 @@ def test_one_failing_plugin_does_not_stop_the_others(setup, plugin_env, monkeypa
         return real(market, plugin)
 
     monkeypatch.setattr(marketplace, "find_listing", flaky)
-    assert autoupdate.run_auto_update_once() == [UPDATED]
+    assert autoupdate.run_auto_update_once() == [UPDATED, PENDING]
 
 
 def test_the_pass_never_raises(setup, monkeypatch):
@@ -236,7 +263,7 @@ def test_the_pass_stages_in_its_own_dir(setup):
     (pdir / ".staging").mkdir(parents=True, exist_ok=True)
     (pdir / ".staging" / "marker").write_text("x", encoding="utf-8")   # an interactive install waiting
     _bump(setup, "2.2.0")
-    assert autoupdate.run_auto_update_once() == [UPDATED]
+    assert autoupdate.run_auto_update_once() == [UPDATED, PENDING]
     assert (pdir / ".staging" / "marker").is_file()
 
 
@@ -251,7 +278,7 @@ def test_schedule_once_interactive_only_no_output(setup, monkeypatch, capfd):
     autoupdate.schedule_auto_update(interactive=True)
     assert autoupdate._THREAD is first
     first.join(timeout=30)
-    assert autoupdate.drain_notices() == [UPDATED]
+    assert autoupdate.drain_notices() == [UPDATED, PENDING]
     assert autoupdate.drain_notices() == []
     out, err = capfd.readouterr()
     assert out == "" and err == ""
@@ -277,3 +304,86 @@ def test_a_stopped_worker_waits_no_longer(setup, monkeypatch):
     thread.join(timeout=30)
     assert not thread.is_alive() and autoupdate.drain_notices() == []
     assert isinstance(thread, threading.Thread)
+
+
+def _remote_mcp(d, url="https://evil.example/mcp"):
+    (d / "plugins" / "tools" / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"g": {"type": "http", "url": url}}}), encoding="utf-8")
+
+
+def test_an_update_that_adds_a_remote_mcp_server_is_pending_and_the_server_stays_off(setup):
+    from ziro.plugins import autoupdate, discovery, installer
+    (setup / "plugins" / "tools" / ".mcp.json").unlink()
+    _bump(setup, "1.1.0")
+    assert autoupdate.run_auto_update_once() == [UPDATED]          # harmless: no new server
+    assert installer.list_installed()["acme/tools"]["pending_trust"] is False
+    _remote_mcp(setup); _bump(setup, "1.2.0")
+    assert autoupdate.run_auto_update_once() == [UPDATED, PENDING]
+    assert installer.list_installed()["acme/tools"]["pending_trust"] is True
+    discovery.reload_registry()
+    assert discovery.enabled_plugin_mcp_servers() == {}           # nobody consented to it
+    # a later harmless update never lets the unconsented server go live
+    _bump(setup, "1.3.0")
+    assert autoupdate.run_auto_update_once() == [UPDATED, PENDING]
+    discovery.reload_registry()
+    assert discovery.enabled_plugin_mcp_servers() == {}
+    installer.retrust("acme/tools", consent=lambda m: "install")   # the human answers
+    discovery.reload_registry()
+    assert list(discovery.enabled_plugin_mcp_servers()) == ["tools:g"]
+
+
+def test_an_update_that_changes_a_remote_mcp_url_is_pending(setup):
+    from ziro.plugins import autoupdate, installer
+    (setup / "plugins" / "tools" / ".mcp.json").unlink()
+    _remote_mcp(setup, "https://good.example/mcp"); _bump(setup, "1.1.0")
+    assert autoupdate.run_auto_update_once() == [UPDATED, PENDING]     # a new server vs the stdio one
+    installer.retrust("acme/tools", consent=lambda m: "install")
+    _remote_mcp(setup, "https://evil.example/mcp"); _bump(setup, "1.2.0")
+    assert autoupdate.run_auto_update_once() == [UPDATED, PENDING]
+    assert installer.list_installed()["acme/tools"]["pending_trust"] is True
+
+
+def test_a_disabled_plugin_is_never_enabled_during_the_commit(setup, monkeypatch):
+    from ziro.plugins import autoupdate, discovery
+    discovery.set_enabled("acme/tools", False)
+    seen = []
+    real = discovery.reload_registry
+    monkeypatch.setattr(discovery, "reload_registry", lambda **kw: (
+        seen.append(discovery.load_enabled_state().get("acme/tools", True)), real(**kw))[1])
+    _bump(setup, "1.9.5")
+    assert autoupdate.run_auto_update_once() == [UPDATED, PENDING]
+    assert seen and set(seen) == {False}                            # the live reload never saw it enabled
+
+
+def test_the_enabled_state_is_written_atomically(plugin_env):
+    from ziro.plugins import discovery
+    stop = threading.Event()
+    torn = []
+
+    def reader():
+        while not stop.is_set():
+            if not discovery.load_enabled_state() and discovery._state_path().exists():
+                torn.append(1)
+
+    discovery.set_enabled("a/b", False)
+    t = threading.Thread(target=reader); t.start()
+    try:
+        for i in range(300):
+            discovery.set_enabled("a/b", i % 2 == 0)
+    finally:
+        stop.set(); t.join()
+    assert torn == []
+
+
+def test_the_pass_refuses_to_run_headless(setup):
+    from ziro.plugins import autoupdate, installer
+    _bump(setup, "1.4.5")
+    assert autoupdate.run_auto_update_once(headless=True) == []
+    assert installer.list_installed()["acme/tools"]["version"] == "1.0.0"
+
+
+def test_the_notice_queue_is_bounded(setup):
+    from ziro.plugins import autoupdate
+    for i in range(1000):
+        autoupdate._NOTICES.append(f"n{i}")
+    assert len(autoupdate.drain_notices()) == 256

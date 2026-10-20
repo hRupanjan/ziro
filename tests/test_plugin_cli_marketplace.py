@@ -125,11 +125,13 @@ def test_reserved_name_and_auto_update_toggle(acme, capsys):
     assert run(["marketplace", "auto-update", "nope", "off"]) == 1
 
 
-def test_auto_update_notes_that_claude_code_settings_win(acme, capsys, plugin_env):
+def test_the_users_auto_update_choice_beats_claude_code_settings(acme, capsys, plugin_env):
+    from ziro.plugins import marketplace
     _settings(plugin_env, {"extraKnownMarketplaces": {"acme": {
         "source": {"source": "directory", "path": str(acme)}, "autoUpdate": False}}})
     assert run(["marketplace", "auto-update", "acme", "on"]) == 0
-    assert 'note: Claude Code settings set autoUpdate for "acme" and win' in capsys.readouterr().out
+    assert capsys.readouterr().out == "auto-update on for acme\n"
+    assert marketplace.auto_update_enabled("acme") is True
 
 
 def test_auto_update_is_not_armed_for_a_refused_marketplace(acme, capsys, plugin_env):

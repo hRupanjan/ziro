@@ -92,11 +92,17 @@ def load_enabled_state() -> dict[str, bool]:
 
 def set_enabled(plugin_id: str, enabled: bool) -> None:
     """Persist the enabled flag for one plugin to ``~/.ziro/plugins_state.json``."""
-    state = load_enabled_state()
-    state[plugin_id] = enabled
+    from ziro.plugins.marketplace import _state_guard
+    from ziro.state.fileio import atomic_write_text
+
     path = _state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
+    # the same lock + atomic write the registry and the install ledger use: a reader
+    # never sees a half-written file (an empty map would read as "every plugin on").
+    with _state_guard(path):
+        state = load_enabled_state()
+        state[plugin_id] = enabled
+        atomic_write_text(path, json.dumps(state, indent=2, sort_keys=True))
 
 
 # --- discovery --------------------------------------------------------------
@@ -880,8 +886,9 @@ def enabled_plugin_mcp_servers(
 ) -> dict[str, dict]:
     """``{<plugin>:<server>: server_config}`` for plugins' ``.mcp.json``. When
     ``active_ids`` is given, only those plugin ids surface (thread-scoped); None keeps
-    the legacy global ``reg.enabled()`` behavior. http/sse always safe; stdio and
-    ``headersHelper`` inert unless trusted. ``_REGISTRY`` None → {}."""
+    the legacy global ``reg.enabled()`` behavior. http/sse need no trust; stdio and
+    ``headersHelper`` inert unless trusted; a plugin whose update waits for a new
+    consent (``pending_trust``) surfaces none. ``_REGISTRY`` None → {}."""
     reg = _REGISTRY
     if reg is None:
         return {}
@@ -890,9 +897,12 @@ def enabled_plugin_mcp_servers(
 
     pool = _surface_plugins() if active_ids is not None else reg.enabled()
     out: dict[str, dict] = {}
+    pending = _pending_trust_ids()
     for p in pool:
         if active_ids is not None and p.id not in active_ids:
             continue
+        if p.id in pending:
+            continue  # an update waits for a new consent (a remote server needs no trust, so it is held back here)
         base = _plugin_dir(p)
         if base is None:
             continue
@@ -923,6 +933,19 @@ def enabled_plugin_mcp_servers(
                 continue
             out[f"{ns}:{comp.name}"] = server
     return out
+
+
+def _pending_trust_ids() -> frozenset[str]:
+    """The plugins whose last update waits for a new consent (the install ledger's
+    ``pending_trust``): their MCP servers stay off until ``retrust``. Empty when
+    the ledger cannot be read."""
+    try:
+        from ziro.plugins import installer
+
+        return frozenset(pid for pid, e in installer.list_installed().items()
+                         if isinstance(e, dict) and e.get("pending_trust"))
+    except Exception:  # noqa: BLE001 - an unreadable ledger holds nothing back
+        return frozenset()
 
 
 def merge_plugin_mcp_servers(

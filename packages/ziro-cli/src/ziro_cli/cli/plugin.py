@@ -511,7 +511,7 @@ def _marketplace(args: argparse.Namespace) -> int:
 
 
 def _auto_update(name: str, on: bool) -> int:
-    from ziro.plugins import cc_settings, marketplace
+    from ziro.plugins import marketplace
 
     shown = printable_ascii(name)
     if name not in marketplace.list_marketplaces():
@@ -522,8 +522,6 @@ def _auto_update(name: str, on: bool) -> int:
             marketplace.check_marketplace(name) or f"auto-update could not be changed for {name}"))
         return 1
     print(f"auto-update {'on' if on else 'off'} for {shown}")
-    if marketplace.auto_update_enabled(name) != on:  # the CC setting wins over the Ziro record
-        print(f'note: Claude Code settings set autoUpdate for "{shown}" and win')
     return 0
 
 

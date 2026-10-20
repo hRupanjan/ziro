@@ -301,3 +301,189 @@ def test_the_dependent_is_not_installed_when_its_dependency_is_refused(plugin_en
     res = installer.install_from_arg("app@acme", consent=lambda m: "install")
     assert res.status == "installed"
     assert 'plugin "ghost" is not offered by marketplace "acme"' in res.notes
+
+
+# --- fix batch 9: hostile tags, the sha pin, one level, renames, notes --------
+
+def test_a_hostile_version_never_raises():
+    from ziro.plugins.semver import best_tag, parse_version, satisfies
+    huge = "9" * 5000
+    assert parse_version(f"1.{huge}") is None
+    assert parse_version("1." + "2" * 70) is None
+    assert satisfies(f"1.{huge}", "^1.0.0") is False
+    assert satisfies("1.2.3", f"^1.{huge}") is False
+    assert satisfies("1.2.3", "^" + "1" * 5000) is False
+    tags = [f"refs/tags/dep--v{huge}", f"refs/tags/dep--v1.{huge}.0", "refs/tags/dep--v1.2.0"]
+    assert best_tag(tags, "dep", "*") == "dep--v1.2.0"        # the hostile tags are skipped
+    assert best_tag(tags[:2], "dep", "*") is None
+
+
+@pytest.mark.parametrize("v,r,ok", [
+    ("1.2.3", ">= 1.2.3", True), ("1.2.2", ">= 1.2.3", False), ("1.2.3", "v1.2.3", True),
+    ("1.5.0", "^ 1.2.0", True), ("1.2.3", ">=1.0.0 < 2.0.0", True)])
+def test_the_range_grammar_takes_a_spaced_operator_and_a_v_prefix(v, r, ok):
+    from ziro.plugins.semver import satisfies
+    assert satisfies(v, r) is ok
+
+
+def test_a_hostile_tag_from_the_remote_is_a_note_not_a_crash(deps, monkeypatch):
+    from ziro.plugins import installer
+
+    huge = "9" * 5000
+    monkeypatch.setattr(installer, "_git_tags", lambda url, pattern: [
+        f"refs/tags/dep--v{huge}", "refs/tags/dep--v1.4.0", f"refs/tags/dep--v1.{huge}"])
+    res = installer.install_from_arg("app@acme", consent=lambda m: "install")
+    assert res.status == "installed"
+    assert installer.list_installed()["acme/dep"]["ref"] == "dep--v1.4.0"
+    monkeypatch.setattr(installer, "_git_tags", lambda url, pattern: [f"refs/tags/dep--v{huge}"])
+    installer.remove("acme/dep")
+    res = installer.install_from_arg("app@acme", consent=lambda m: "install")
+    assert res.status == "installed" and 'no tag of "dep" satisfies ^1.0.0' in res.notes
+
+
+def test_a_semver_error_inside_the_dependency_step_is_a_note(deps, monkeypatch):
+    from ziro.plugins import installer, semver
+
+    def boom(*a, **k):
+        raise ValueError("Exceeds the limit (4300 digits)")
+
+    monkeypatch.setattr(semver, "best_tag", boom)
+    res = installer.install_from_arg("app@acme", consent=lambda m: "install")
+    assert res.status == "installed" and 'no tag of "dep" satisfies ^1.0.0' in res.notes
+
+
+def test_the_tag_list_read_from_a_remote_is_capped(monkeypatch):
+    from types import SimpleNamespace
+
+    from ziro.plugins import fetchers, installer
+
+    out = "\n".join(f"{'a' * 40}\trefs/tags/dep--v1.0.{i}" for i in range(installer.MAX_REMOTE_TAGS * 3))
+    out += "\n" + f"{'a' * 40}\trefs/tags/dep--v" + "9" * 5000
+    monkeypatch.setattr(fetchers, "run_git", lambda *a, **k: SimpleNamespace(stdout=out))
+    monkeypatch.setattr(fetchers, "validate_git_url", lambda url: url)
+    assert len(installer._git_tags("https://git.example/dep.git", "refs/tags/dep--v*")) == installer.MAX_REMOTE_TAGS
+
+
+def _pin_dep(deps, plugin_env, tag):
+    sha = git("rev-parse", f"{tag}^{{commit}}", cwd=plugin_env / "dep.git")
+    mj = deps / ".claude-plugin" / "marketplace.json"
+    data = json.loads(mj.read_text())
+    next(e for e in data["plugins"] if e["name"] == "dep")["source"]["sha"] = sha
+    mj.write_text(json.dumps(data))
+    from ziro.plugins import marketplace
+    marketplace.refresh("acme")
+    return sha
+
+
+def test_a_range_dependency_keeps_the_entrys_sha_pin(deps, plugin_env):
+    from ziro.plugins import installer
+
+    sha = _pin_dep(deps, plugin_env, "dep--v1.0.0")
+    res = installer.install_from_arg("app@acme", consent=lambda m: "install")
+    assert res.status == "installed"
+    dep = installer.list_installed()["acme/dep"]
+    assert dep["spec"]["sha"] == sha and dep["version"] == "1.0.0"        # the pin, not the newest tag
+
+
+def test_a_sha_pinned_dependency_outside_the_range_is_refused(deps, plugin_env):
+    from ziro.plugins import installer
+
+    _pin_dep(deps, plugin_env, "dep--v2.0.0")
+    res = installer.install_from_arg("app@acme", consent=lambda m: "install")
+    assert res.status == "installed" and "acme/dep" not in installer.list_installed()
+    assert ('dependency "dep" is pinned to a commit at version 2.0.0, which does not satisfy ^1.0.0'
+            in res.notes)
+    assert not (Path(installer._plugins_dir("user")) / ".staging").exists()
+
+
+def test_an_installed_dependency_at_the_wrong_version_gets_a_note(deps):
+    from ziro.plugins import installer
+
+    installer.install_from_arg("dep@acme", consent=lambda m: "install")   # the entry's HEAD: 2.0.0
+    assert installer.list_installed()["acme/dep"]["version"] == "2.0.0"
+    res = installer.install_from_arg("app@acme", consent=lambda m: "install")
+    assert 'dependency "dep" is installed at 2.0.0, which does not satisfy ^1.0.0' in res.notes
+    assert installer.list_installed()["acme/dep"]["version"] == "2.0.0"   # left alone
+
+
+def test_only_the_named_plugins_dependencies_are_installed(plugin_env):
+    from ziro.plugins import installer, marketplace
+
+    d = marketplace_dir(plugin_env / "m", "acme", [
+        {"name": n, "source": f"./plugins/{n}"} for n in ("app", "l1", "l2")])
+    for n in ("app", "l1", "l2"):
+        plugin_tree(d / "plugins", n)
+    for n, dep in (("app", "l1"), ("l1", "l2")):
+        (d / "plugins" / n / ".claude-plugin" / "plugin.json").write_text(
+            json.dumps({"name": n, "version": "1.0.0", "dependencies": [dep]}), encoding="utf-8")
+    marketplace.add_marketplace("acme", str(d))
+    res = installer.install_from_arg("app@acme", consent=lambda m: "install")
+    assert set(installer.list_installed()) == {"acme/app", "acme/l1"}
+    assert '"acme/l1" has dependencies of its own: they are not installed automatically' in res.notes
+
+
+def _renamed(plugin_env):
+    from ziro.plugins import marketplace
+
+    d = marketplace_dir(plugin_env / "m", "acme", [
+        {"name": "app", "source": "./plugins/app"}, {"name": "newdep", "source": "./plugins/newdep"}])
+    plugin_tree(d / "plugins", "app")
+    plugin_tree(d / "plugins", "newdep")
+    (d / "plugins" / "app" / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "app", "version": "1.0.0", "dependencies": ["dep"]}), encoding="utf-8")
+    mj = d / ".claude-plugin" / "marketplace.json"
+    data = json.loads(mj.read_text()); data["renames"] = {"dep": "newdep"}
+    mj.write_text(json.dumps(data))
+    marketplace.add_marketplace("acme", str(d))
+
+
+def test_a_dependency_through_a_rename_is_one_ledger_id(plugin_env):
+    from ziro.plugins import installer
+
+    _renamed(plugin_env)
+    installer.install_from_arg("app@acme", consent=lambda m: "install")
+    assert set(installer.list_installed()) == {"acme/app", "acme/dep"}
+    assert installer.list_installed()["acme/dep"]["entry_name"] == "newdep"
+    installer.install_from_arg("newdep@acme", consent=lambda m: "install")      # the same plugin, by its new name
+    assert set(installer.list_installed()) == {"acme/app", "acme/dep"}
+
+
+def test_a_renamed_dependency_that_is_installed_under_its_new_name_is_not_installed_twice(plugin_env):
+    from ziro.plugins import installer
+
+    _renamed(plugin_env)
+    installer.install_from_arg("newdep@acme", consent=lambda m: "install")
+    res = installer.install_from_arg("app@acme", consent=lambda m: "install")
+    assert set(installer.list_installed()) == {"acme/app", "acme/newdep"}
+    assert 'dependency "dep" is already installed as "acme/newdep"' in res.notes
+
+
+def test_a_refused_dependency_note_is_reported_once(plugin_env):
+    from ziro.plugins import installer, marketplace
+
+    d = marketplace_dir(plugin_env / "m", "acme", [
+        {"name": "app", "source": "./plugins/app"}, {"name": "ok", "source": "./plugins/ok"},
+        {"name": "ok2", "source": "./plugins/ok2"}])
+    for n in ("app", "ok", "ok2"):
+        plugin_tree(d / "plugins", n)
+    (d / "plugins" / "app" / ".claude-plugin" / "plugin.json").write_text(json.dumps({
+        "name": "app", "version": "1.0.0", "dependencies": ["ghost1", "ghost2", "ok", "ok2"]}), encoding="utf-8")
+    marketplace.add_marketplace("acme", str(d))
+    res = installer.install_from_arg("app@acme", consent=lambda m: "install")
+    assert len(res.notes) == len(set(res.notes))
+    assert 'plugin "ghost1" is not offered by marketplace "acme"' in res.notes
+    assert {"acme/ok", "acme/ok2"} <= set(installer.list_installed())
+
+
+def test_a_staging_failure_of_a_dependency_is_a_note_not_a_crash(deps, monkeypatch):
+    from ziro.plugins import installer
+
+    installer.install_from_arg("app@acme", consent=lambda m: "install")
+    installer.remove("acme/dep")
+
+    def boom(*a, **k):
+        raise RuntimeError("no project (.ziro) layer for a project-scope install")
+
+    monkeypatch.setattr(installer, "stage_listing", boom)
+    staged, notes = installer.next_dependency_stage("acme/app")
+    assert staged is None and notes

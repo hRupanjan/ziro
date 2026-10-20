@@ -775,23 +775,24 @@ def set_auto_update(name: str, enabled: bool) -> bool:
 def auto_update_enabled(name: str, settings: "CCSettings | None" = None) -> bool:
     """Whether a marketplace auto-updates (D59, decision 22).
 
-    The Claude Code ``extraKnownMarketplaces[<name>].autoUpdate`` wins, then the
-    Ziro record, then the vendor default (the official marketplaces). A settings
-    entry that names a DIFFERENT source than the registered one describes another
-    marketplace and does not count: a settings file cannot arm the auto-update of
-    a marketplace the user registered from elsewhere. Never raises.
+    The user's own record (``set_auto_update``) wins, so an explicit opt-out is never
+    undone by a settings file (a trusted project can ship one). The Claude Code
+    ``extraKnownMarketplaces[<name>].autoUpdate`` only fills in a missing record, then
+    the vendor default (the official marketplaces). A settings entry that names a
+    DIFFERENT source than the registered one describes another marketplace and does
+    not count. Never raises.
     """
     from ziro.plugins.vendor_policy import load_vendor_policy
 
     try:
-        cc = (settings if settings is not None else _market_policy()).extra_known_marketplaces.get(name)
         registered = load_marketplaces().get(name)
+        if isinstance(registered, dict) and isinstance(registered.get("auto_update"), bool):
+            return registered["auto_update"]
+        cc = (settings if settings is not None else _market_policy()).extra_known_marketplaces.get(name)
         if isinstance(cc, Mapping) and isinstance(cc.get("autoUpdate"), bool) and (
                 not isinstance(registered, dict)
                 or _entry_consent_key(name, cc) == _registered_consent_key(name)):
             return bool(cc["autoUpdate"])
-        if isinstance(registered, dict) and isinstance(registered.get("auto_update"), bool):
-            return registered["auto_update"]
         return load_vendor_policy().official_auto_update(name)
     except Exception:  # noqa: BLE001 - an unreadable setting means no auto-update
         logger.debug("the auto-update setting could not be read")

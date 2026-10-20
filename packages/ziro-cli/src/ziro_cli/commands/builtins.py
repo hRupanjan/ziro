@@ -1741,8 +1741,6 @@ def _plugins_market_auto_update(rest: str, console: Console) -> CommandResult:
         console.print(f"[yellow]{_safe(marketplace.check_marketplace(name) or 'auto-update could not be changed')}[/yellow]")
         return CommandResult()
     console.print(f"[green]auto-update {state}[/green] for {_safe(name)}")
-    if marketplace.auto_update_enabled(name) != on:  # the CC setting wins over the Ziro record
-        console.print(f'[dim]note: Claude Code settings set autoUpdate for "{_safe(name)}" and win[/dim]')
     return CommandResult()
 
 

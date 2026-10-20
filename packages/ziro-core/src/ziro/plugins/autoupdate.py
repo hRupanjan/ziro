@@ -2,8 +2,10 @@
 
 One update pass per interactive session, on a daemon thread. The pass goes
 through the installer's normal staging and commit path, and it NEVER grants
-anything: an update that needs a consent (a dangerous component, a persona) is
-committed with ``pending_trust`` and stays inert until a human runs ``retrust``.
+anything: an update that needs a consent (a dangerous component, a persona, a new
+or changed MCP server) is committed with ``pending_trust`` and stays inert until a
+human runs ``retrust``. It never deletes an installed plugin either: a plugin its
+marketplace dropped is marked and reported, the user removes it.
 
 The thread never writes stdout or stderr (it froze the TUI once): it logs with
 loguru and queues notices for the front-end (:func:`drain_notices`).
@@ -16,6 +18,7 @@ import os
 import random
 import threading
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -23,6 +26,7 @@ from loguru import logger
 from ziro.plugins.text import printable_ascii
 
 if TYPE_CHECKING:
+    from ziro.plugins.installer import StagedInstall
     from ziro.plugins.marketplace import PluginListing
     from ziro.plugins.models import Marketplace
 
@@ -39,7 +43,8 @@ _OFF_SWITCHES = (
 # consent keeps ``.staging``).
 _STAGING = ".staging-auto"
 
-_NOTICES: collections.deque[str] = collections.deque()
+# bounded: a front-end that never drains the queue must not grow it for the life of the process
+_NOTICES: collections.deque[str] = collections.deque(maxlen=256)
 _LOCK = threading.Lock()
 _STOP = threading.Event()
 _SCHEDULED = False
@@ -84,10 +89,11 @@ def _name(plugin_id: str) -> str:
     return printable_ascii(plugin_id.rsplit("/", 1)[-1])
 
 
-def run_auto_update_once() -> list[str]:
+def run_auto_update_once(*, headless: bool = False) -> list[str]:
     """One update pass; the notices it produced. Never raises.
 
-    Nothing runs under ``ZIRO_STRICT_SECURITY`` or when an env switch is set.
+    Nothing runs in a headless context (nobody can consent there), under
+    ``ZIRO_STRICT_SECURITY`` or when an env switch is set.
     Every marketplace is checked against the marketplace policy first (a
     refused one is never fetched), and one failing marketplace or plugin does
     not stop the others.
@@ -97,7 +103,7 @@ def run_auto_update_once() -> list[str]:
         from ziro.core import trust
         from ziro.plugins import installer, marketplace
 
-        if updates_disabled_by_env() or trust.strict_security():
+        if headless or updates_disabled_by_env() or trust.strict_security():
             return notices
         deadline = time.monotonic() + _RUN_BUDGET_S
         installed: dict[str, list[tuple[str, dict]]] = {}
@@ -155,7 +161,7 @@ def _update_marketplace(
 def _update_plugin(
     market: str, plugin_id: str, entry: dict, mkt: Marketplace, fresh: bool, notices: list[str]
 ) -> None:
-    from ziro.plugins import discovery, installer, marketplace
+    from ziro.plugins import installer, marketplace
     from ziro.plugins.installer import InstallResult
 
     if entry.get("scope") == "project":
@@ -171,13 +177,19 @@ def _update_plugin(
     listing, notes = marketplace.find_listing(market, entry_name)
     if listing is None:
         listed = {e.get("name") for e in mkt.index if isinstance(e, dict)}
-        # only a fresh index may remove: a stale one proves nothing, and an entry that
-        # is listed but cannot be resolved (an unsupported source) is not a removal.
+        # only a fresh index may flag a removal: a stale one proves nothing, and an entry
+        # that is listed but cannot be resolved (an unsupported source) is not one. The
+        # pass never deletes (the plugin and its data dir are the user's): it marks the
+        # plugin once and says how to remove it.
         if fresh and mkt.force_remove_deleted_plugins and (notes or entry_name not in listed):
-            if installer.remove(plugin_id):
-                notices.append(f'Plugin "{printable_ascii(entry_name)}" was removed because '
-                               f'marketplace "{printable_ascii(market)}" no longer lists it')
+            if installer.mark_unlisted(plugin_id, True):
+                notices.append(
+                    f'Plugin "{printable_ascii(entry_name)}" is no longer listed by marketplace '
+                    f'"{printable_ascii(market)}"; it is kept. Remove it with '
+                    f'`ziro plugin remove {printable_ascii(plugin_id)}`')
         return
+    if entry.get("unlisted"):
+        installer.mark_unlisted(plugin_id, False)  # listed again
     if listing.spec is None or listing.spec.kind == "command" or _headers_helper(listing):
         return  # a command never runs unattended (defense in depth: no approval is given)
     staged = installer.stage_listing(
@@ -199,20 +211,40 @@ def _update_plugin(
                     printable_ascii(plugin_id))
         return
     # Nothing is consented to here. An update that would need a consent (a dangerous
-    # component or a persona) keeps the old trust record, which no longer matches
-    # the new content, so it stays inert until a human re-consents (K9).
-    needs_consent = staged.manifest.has_dangerous or bool(staged.persona_agent)
-    was_enabled = discovery.load_enabled_state().get(plugin_id, True)
+    # component, a persona, an MCP server it did not have) keeps the old trust record,
+    # which no longer matches the new content, so it stays inert until a human
+    # re-consents (K9); the ledger's pending_trust also holds its MCP servers back.
+    # A consent that is still pending stays pending: a later harmless update never
+    # lets the earlier, unconsented one go live.
+    needs_consent = (bool(entry.get("pending_trust")) or staged.manifest.has_dangerous
+                     or bool(staged.persona_agent) or _mcp_servers_added(staged, entry))
+    staged.replaces = plugin_id  # an update keeps the user's on/off choice
     result = installer.commit(staged, "safe_only" if needs_consent else "install",
                               pending_trust=needs_consent)
     if result.status not in ("installed", "safe_only"):
         logger.info("plugin auto-update of {} failed: {}", printable_ascii(plugin_id), result.message)
         return
-    if not was_enabled:
-        discovery.set_enabled(plugin_id, False)  # an update never re-enables a disabled plugin
-        discovery.reload_registry()
     notices.extend(notes)
     notices.append(f"Plugin updated: {_name(plugin_id)}. Run /reload-plugins to apply")
+    if needs_consent:
+        notices.append(f"Plugin {_name(plugin_id)} needs your consent again before its new code runs: "
+                       f"`ziro plugin retrust {printable_ascii(plugin_id)}` or /plugins")
+
+
+def _mcp_servers_added(staged: StagedInstall, entry: dict) -> bool:
+    """Whether the staged update has an MCP server the installed tree did not have
+    (new or changed). A remote server carries no dangerous grant, so the manifest
+    does not flag it. A tree that cannot be read counts as changed."""
+    from ziro.plugins import installer
+
+    new = installer.mcp_server_set(Path(staged.staging))
+    if new is None:
+        return True
+    if not new:
+        return False
+    raw = entry.get("path")
+    old = installer.mcp_server_set(Path(raw)) if isinstance(raw, str) and raw else None
+    return old is None or not new <= old
 
 
 def _headers_helper(listing: PluginListing) -> bool:
