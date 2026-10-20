@@ -152,6 +152,11 @@ def _strict_security() -> bool:
     return os.environ.get("ZIRO_STRICT_SECURITY", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def strict_security() -> bool:
+    """True when ``ZIRO_STRICT_SECURITY`` forbids third-party code (fail-closed)."""
+    return _strict_security()
+
+
 def plugin_content_hash(plugin_dir: Path) -> str:
     """Stable content hash of every file in the plugin tree (sorted, content-based).
 
@@ -234,6 +239,54 @@ def revoke_plugin_trust(plugin_id: str) -> None:
     data.get("plugins", {}).pop(plugin_id, None)
     _save(data)
     _revision += 1
+
+
+# --- plugin persona consent (PR 4, S1) --------------------------------------
+#
+# A plugin's ``settings.agent`` sets the ACTIVE PERSONA while the plugin is on
+# (it replaces the composed soul), so it needs a consent of its own. The
+# dangerous-trust record is the wrong record: a plugin whose only component is an
+# agent carries no dangerous grant, so the installer never records a trust hash
+# for it, and reusing the "plugins" section would let a persona consent switch
+# the plugin's DANGEROUS parts on. The persona consent therefore lives in its own
+# section: it says "the user approved this plugin's persona", nothing else.
+
+
+def record_plugin_persona_consent(
+    plugin_id: str, plugin_dir: Path, entry: Mapping[str, object] | None = None
+) -> bool:
+    """Record the user's consent to a plugin's persona at its current trust hash.
+
+    The hash is the plugin's tree hash (plus its marketplace entry), so an edit
+    re-revokes the consent exactly like the dangerous trust does."""
+    h = plugin_trust_hash(plugin_dir, entry)
+    global _revision
+    data = _load()
+    data.setdefault("personas", {})[plugin_id] = {"hash": h}
+    _save(data)
+    _revision += 1
+    return True
+
+
+def is_plugin_persona_consented(
+    plugin_id: str, plugin_dir: Path, entry: Mapping[str, object] | None = None
+) -> bool:
+    """True only if the user consented to this plugin's persona AND the plugin is
+    unchanged since (any edit re-revokes the consent)."""
+    rec = _load().get("personas", {}).get(plugin_id)
+    if not isinstance(rec, dict):
+        return False
+    return rec.get("hash") == plugin_trust_hash(plugin_dir, entry)
+
+
+def revoke_plugin_persona_consent(plugin_id: str) -> None:
+    """Forget a persona consent (an untrust, a removal, a re-install)."""
+    global _revision
+    data = _load()
+    personas = data.get("personas")
+    if isinstance(personas, dict) and personas.pop(plugin_id, None) is not None:
+        _save(data)
+        _revision += 1
 
 
 def plugin_dangerous_allowed(

@@ -158,3 +158,61 @@ def test_manifest_caps_a_long_option_title():
     line = next(ln for ln in text.splitlines() if ln.strip().startswith("- K"))
     assert "T" * 80 in line
     assert "T" * 81 not in line
+
+
+def test_repl_info_names_the_active_persona(tmp_path):
+    """S1: the info view names the plugin that owns the ACTIVE PERSONA."""
+    import json
+
+    import ziro_cli.commands.builtins as b
+    from ziro.core import trust
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+    from ziro.plugins.models import PluginSource
+
+    d = tmp_path / "p"
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "p"}), encoding="utf-8")
+    (d / "agents").mkdir()
+    (d / "agents" / "rev.md").write_text(
+        "---\nname: rev\ndescription: d\ntools: []\n---\nYou are the reviewer.\n", encoding="utf-8")
+    (d / "settings.json").write_text(json.dumps({"agent": "rev"}), encoding="utf-8")
+    p = import_claude_code(d, source=PluginSource(kind="local", locator=str(d)), scope="user")
+    reg = PluginRegistry()
+    reg.add(p)
+    discovery._REGISTRY = reg
+    base = discovery._plugin_dir(p)
+    assert base is not None
+    trust.record_plugin_persona_consent(p.id, base, p.trust_entry)
+    discovery._persona_cache.clear()
+
+    console = _Console()
+    b._plugins(types.SimpleNamespace(thread_id="t", pending_coro=None), f"info {p.id}", console)
+    joined = "\n".join(console.lines)
+    assert f"persona: active ({p.id} sets the persona while it is on)" in joined
+
+
+def test_repl_info_names_no_persona_without_a_consent(tmp_path):
+    import json
+
+    import ziro_cli.commands.builtins as b
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+    from ziro.plugins.models import PluginSource
+
+    d = tmp_path / "p"
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "p"}), encoding="utf-8")
+    (d / "agents").mkdir()
+    (d / "agents" / "rev.md").write_text(
+        "---\nname: rev\ndescription: d\ntools: []\n---\nYou are the reviewer.\n", encoding="utf-8")
+    (d / "settings.json").write_text(json.dumps({"agent": "rev"}), encoding="utf-8")
+    p = import_claude_code(d, source=PluginSource(kind="local", locator=str(d)), scope="user")
+    reg = PluginRegistry()
+    reg.add(p)
+    discovery._REGISTRY = reg
+    discovery._persona_cache.clear()
+
+    console = _Console()
+    b._plugins(types.SimpleNamespace(thread_id="t", pending_coro=None), f"info {p.id}", console)
+    joined = "\n".join(console.lines)
+    assert "persona: active" not in joined
+    assert "active persona:" not in joined

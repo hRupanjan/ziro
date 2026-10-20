@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from ziro.hooks.models import HookSpec
+    from ziro.plugins.models import Plugin
     from ziro.spec import PluginConfig
 
 _STATE_FILE = "plugins_state.json"
@@ -1076,45 +1077,103 @@ def active_ids_from_configurable(configurable: dict | None) -> set[str]:
     return effective_active_ids(cfg.get("thread_id"), gate=cfg.get("plugin_gate"))
 
 
-_PERSONA_CAP = 20_000  # bytes of persona text injected into the system prompt on every step
+_PERSONA_CAP = 20_000  # bytes (UTF-8) of persona text injected into the system prompt on every step
 _PERSONA_TTL = 2.0  # seconds a thread's resolved persona is reused (it is looked up on every LLM step)
-_persona_cache: dict[tuple[object, ...], tuple[float, object, str | None]] = {}
+_persona_cache: dict[tuple[object, ...], tuple[float, object, str | None, str | None]] = {}
+
+
+def _persona_state_stamp() -> tuple[object, ...]:
+    """The (mtime, size) of the files that decide the active set: the global enabled
+    state and the per-thread overrides. A change flips the persona at once (the TTL
+    must not keep a revoked persona alive)."""
+    out: list[object] = []
+    paths = []
+    try:
+        paths.append(_state_path())
+    except Exception:  # noqa: BLE001 - a stamp is best-effort
+        pass
+    try:
+        from ziro.state.threads_index import index_path
+
+        paths.append(index_path())
+    except Exception:  # noqa: BLE001 - a stamp is best-effort
+        pass
+    for path in paths:
+        try:
+            st = path.stat()
+            out.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append(None)
+    return tuple(out)
 
 
 def plugin_persona_override(configurable: Mapping[str, object] | None) -> str | None:
     """The persona body a plugin's ``settings.agent`` sets for this run (S1), else ``None``.
 
-    Only an ACTIVE plugin counts, and only one the trust gate allows (``plugin_dangerous_allowed``: a
-    headless run or ``ZIRO_STRICT_SECURITY`` never applies it). The lowest id wins and only the agent's
-    Markdown body is used (never its tools or model), capped at ``_PERSONA_CAP``. The caller keeps the
-    user's own soul over it. Never raises."""
+    Only an ACTIVE plugin counts, and only one the user consented to (an explicit
+    trust record or the install-time persona consent; a headless run or
+    ``ZIRO_STRICT_SECURITY`` never applies it). The lowest id wins and only the
+    agent's Markdown body is used (never its tools or model), capped at
+    ``_PERSONA_CAP`` UTF-8 bytes. The persona REPLACES the composed soul while the
+    plugin is on (spec section 7: "sets the active persona"). Never raises."""
+    return _persona_for(configurable)[1]
+
+
+def active_persona_plugin_id(configurable: Mapping[str, object] | None) -> str | None:
+    """The id of the plugin whose persona is active for this run, else ``None``.
+
+    The info views name it, so the user can see which plugin owns the voice."""
+    return _persona_for(configurable)[0]
+
+
+def _persona_for(configurable: Mapping[str, object] | None) -> tuple[str | None, str | None]:
+    """``(plugin id, persona body)`` for this run; both ``None`` when no persona applies."""
     try:
+        from ziro.core import trust
+
         reg = _REGISTRY
         if not any(p.settings.get("agent") for p in _surface_plugins()):
-            return None  # the common case: no disk work per LLM step
+            return None, None  # the common case: no disk work per LLM step
         cfg = dict(configurable) if configurable else {}
         headless = cfg.get("plugins_headless", True) is not False
         if headless:
-            return None
+            return None, None
         explicit = cfg.get("plugin_active_ids")
         ids = tuple(sorted(str(x) for x in explicit)) if isinstance(explicit, (list, tuple, set, frozenset)) else None
-        key = (cfg.get("thread_id"), ids, repr(cfg.get("plugin_gate")))
+        key = (cfg.get("thread_id"), ids, repr(cfg.get("plugin_gate")),
+               trust.trust_revision(), _persona_state_stamp())
         now = time.monotonic()
         hit = _persona_cache.get(key)
         if hit is not None and hit[1] is reg and now - hit[0] < _PERSONA_TTL:
-            return hit[2]
-        result = _compute_persona(cfg)
+            return hit[2], hit[3]
+        plugin_id, text = _compute_persona(cfg)
         if len(_persona_cache) > 64:
             _persona_cache.clear()
-        _persona_cache[key] = (now, reg, result)
-        return result
+        _persona_cache[key] = (now, reg, plugin_id, text)
+        return plugin_id, text
     except Exception:  # noqa: BLE001, a persona override must never break a turn
         logger.debug("plugin_persona_override failed", exc_info=True)
-    return None
+    return None, None
 
 
-def _compute_persona(cfg: dict) -> str | None:
+def _persona_allowed(p: "Plugin", base: Path) -> bool:
+    """Whether the user consented to this plugin's persona.
+
+    Two records count: an explicit trust (``/plugins trust <id>``) and the
+    install-time persona consent the installer records for a plugin that declares
+    ``settings.agent`` (a persona-only plugin carries no dangerous grant, so the
+    dangerous-trust record is never written for it). Force-inert under
+    ``ZIRO_STRICT_SECURITY``: the persona replaces the soul."""
     from ziro.core import trust
+
+    if trust.strict_security():
+        return False
+    if trust.is_plugin_trusted(p.id, base, p.trust_entry):
+        return True
+    return trust.is_plugin_persona_consented(p.id, base, p.trust_entry)
+
+
+def _compute_persona(cfg: dict) -> tuple[str | None, str | None]:
     from ziro.core.paths import resolve_workspace_root
     from ziro.plugins import user_config
     from ziro.plugins.vars import expand_plugin_vars
@@ -1129,7 +1188,7 @@ def _compute_persona(cfg: dict) -> str | None:
         comp = next((c for c in p.components if c.kind == "agent" and want in (c.name, f"{seg}:{c.name}")), None)
         if comp is None or user_config.component_blocked(p, comp):
             continue
-        if not trust.plugin_dangerous_allowed(p.id, base, headless=False, entry=p.trust_entry):
+        if not _persona_allowed(p, base):
             continue
         path = base / comp.path
         if not path.resolve().is_relative_to(base.resolve()) or not path.is_file():
@@ -1138,12 +1197,13 @@ def _compute_persona(cfg: dict) -> str | None:
         if body:
             text = expand_plugin_vars(body, plugin_root=base, plugin_id=p.id, project_dir=resolve_workspace_root(),
                                       user_config=user_config.markdown_values(p.id), allow_sensitive=False)
-            if len(text) > _PERSONA_CAP:
-                text = text[:_PERSONA_CAP] + "\n[persona truncated]"
-                add_note(p, f"settings.agent persona is longer than {_PERSONA_CAP} characters and was truncated")
-            logger.debug("plugin %s sets the persona", p.id)
-            return text
-    return None
+            encoded = text.encode("utf-8")
+            if len(encoded) > _PERSONA_CAP:
+                text = encoded[:_PERSONA_CAP].decode("utf-8", errors="ignore") + "\n[persona truncated]"
+                add_note(p, f"settings.agent persona is longer than {_PERSONA_CAP} bytes and was truncated")
+            logger.debug("plugin {} sets the persona", p.id)
+            return p.id, text
+    return None, None
 
 
 def active_plugin_labels(

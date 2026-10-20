@@ -27,6 +27,8 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine
     from concurrent.futures import Future
 
+    from ziro.plugins.models import Plugin
+
     from ziro.memory.provider import MemoryEntry, MemoryIndex, MemoryItem, MemoryProvider, Scope
 
 
@@ -1327,7 +1329,32 @@ def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandR
                for c in plugin.components for g in c.grants):
             console.print(
                 f"[dim]trust: {'trusted' if trusted else 'UNTRUSTED (dangerous parts inert)'}[/dim]")
+    _print_active_persona(session, plugin, console)
     return CommandResult()
+
+
+def _print_active_persona(session: ChatSession, plugin: "Plugin", console: Console) -> None:
+    """Name the plugin that owns the ACTIVE PERSONA (S1), so the user can see whose
+    voice the agent speaks with. Never raises."""
+    from ziro.plugins import discovery
+
+    try:
+        from ziro_cli.commands.prompt_macros import _session_gate
+
+        active = discovery.active_persona_plugin_id({
+            "thread_id": getattr(session, "thread_id", None),
+            "plugin_gate": _session_gate(session),
+            "plugins_headless": False,
+        })
+    except Exception:  # noqa: BLE001 - an advisory line must never break the view
+        return
+    if not active:
+        return
+    if active == plugin.id:
+        console.print(
+            f"[dim]persona: active ({_safe(active)} sets the persona while it is on)[/dim]")
+    else:
+        console.print(f"[dim]active persona: {_safe(active)}[/dim]")
 
 
 def _config_plugin(rest: str, console: Console):

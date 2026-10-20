@@ -156,8 +156,14 @@ def _plugin_persona(cfg: Mapping[str, object]) -> str | None:
 
 
 def _soul_with_plugin(soul: str, cfg: Mapping[str, object]) -> str:
-    """A plugin's persona fills an empty soul only: the user's own ``soul_prompt`` or flavour persona wins."""
-    return soul if soul.strip() else (_plugin_persona(cfg) or soul)
+    """A plugin's ``settings.agent`` persona REPLACES the composed soul while the
+    plugin is on (spec section 7: "sets the active persona while the plugin is on";
+    plan PR 4 Decision 18: the agent's Markdown body "replaces the composed soul").
+
+    The gate lives in ``plugin_persona_override``: only an ACTIVE plugin the user
+    consented to sets a persona, so a plugin the user did not approve never
+    displaces the agent's own voice."""
+    return _plugin_persona(cfg) or soul
 
 
 def _strip_malformed_thinking(messages: list) -> list:
