@@ -97,6 +97,9 @@ MAX_PROCESS_OUTPUT_BYTES = 256 * 1024
 # refused: the user has to see the whole command to say yes to it.
 MAX_COMMAND_CHARS = 2000
 
+# Any C0/C1 control character (and DEL): a command that holds one is refused.
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
 # The one message a refused command gets (the CLI and the TUI show it as it is).
 COMMAND_REFUSED = (
     "commands from plugin sources need an interactive yes and are refused in "
@@ -243,18 +246,40 @@ def _command_text(spec: SourceSpec) -> str:
     return shlex.join(cmd)
 
 
+def _argv_text(cmd: str | Sequence[str]) -> str:
+    """The argv a command runs, as a list with every control character escaped.
+
+    A string is tokenized the way :func:`_command_argv` does it, so the approved
+    text is the argv that runs and not the string it came from.
+    """
+    argv: list[str] | None = None
+    if isinstance(cmd, str):
+        try:
+            argv = shlex.split(cmd)
+        except ValueError:
+            argv = None
+    else:
+        argv = [str(part) for part in cmd]
+    return ascii(argv if argv is not None else cmd)
+
+
 def approval_text(spec: SourceSpec) -> str | None:
     """The text a human must approve before the source runs (None when it runs
     nothing).
 
-    A ``command`` source runs a command: its text is the string, or the joined
-    argv of a list. An archive with a ``headersHelper`` runs that helper: its
-    text is the helper command. Both are ask-first (D18).
+    A ``command`` source runs a command: its text is the exact argv, as a list.
+    An archive with a ``headersHelper`` runs that helper before the download
+    and sends its output as headers to the entry's host: the text says so and
+    shows the helper's argv. Both are ask-first (D18).
     """
     if spec.kind == "command":
-        return _command_text(spec)
+        return _argv_text(spec.command)
     if spec.kind == "archive" and spec.headers_helper:
-        return spec.headers_helper
+        host = _safe(_origin(spec.url)[1]) or "(no host)"
+        return (
+            "headers helper, runs before the download and sends its output as "
+            f"headers to {host}: {_argv_text(spec.headers_helper)}"
+        )
     return None
 
 
@@ -298,9 +323,10 @@ def _kill_group(proc: subprocess.Popen[bytes]) -> None:
             # POSIX only; resolved dynamically so mypy on Windows does not flag
             # the platform specific attributes that are absent there.
             killpg = getattr(os, "killpg")
-            getpgid = getattr(os, "getpgid")
             sigkill = getattr(signal, "SIGKILL")
-            killpg(getpgid(proc.pid), sigkill)
+            # The process leads its own session, so its group id is its pid;
+            # this still reaches the children after the leader was reaped.
+            killpg(proc.pid, sigkill)
     except Exception:  # noqa: BLE001 - a process that is already gone is fine
         try:
             proc.kill()
@@ -318,7 +344,9 @@ def _drain(stream: IO[bytes], sink: bytearray) -> None:
         pass
 
 
-def _run_bounded(argv: list[str], *, cwd: Path | None, timeout: float) -> tuple[int, bytes, bool]:
+def _run_bounded(
+    argv: list[str], *, cwd: Path | None, timeout: float, env: Mapping[str, str] | None = None
+) -> tuple[int, bytes, bool]:
     """Run ``argv`` (never a shell) and return ``(exit code, stdout, timed out)``.
 
     The process runs in its own group, so a timeout kills the whole tree. The
@@ -331,7 +359,7 @@ def _run_bounded(argv: list[str], *, cwd: Path | None, timeout: float) -> tuple[
         proc = subprocess.Popen(
             argv,
             cwd=str(cwd) if cwd is not None else None,
-            env=_process_env(),
+            env=dict(env) if env is not None else _process_env(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -361,6 +389,8 @@ def _run_bounded(argv: list[str], *, cwd: Path | None, timeout: float) -> tuple[
         except subprocess.TimeoutExpired:
             code = -1
     finally:
+        # Also after a normal exit (and an interrupt): no child outlives the run.
+        _kill_group(proc)
         reader.join(timeout=5)
         if proc.stdout is not None:
             try:
@@ -624,24 +654,31 @@ def _fetch_archive(spec: SourceSpec, dest: Path, *, market_dir: Path | None = No
 _NPM_NAME_RE = re.compile(r"^(?:@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*$")
 # A version or a range: no space (it would smuggle a second argument), no colon.
 _NPM_VERSION_RE = re.compile(r"^[A-Za-z0-9~^*<>=|][A-Za-z0-9~^*<>=|.\-+]*$")
+# npm-package-arg reads a spec that ends in one of these as a local FILE spec.
+_NPM_FILE_SUFFIXES = (".tgz", ".tar", ".tar.gz")
+NPM_DEFAULT_REGISTRY = "https://registry.npmjs.org/"
 
 
 def _npm_package(spec: SourceSpec) -> str:
     """The package spec ``npm pack`` gets: a package name and an optional version."""
     package = spec.package.strip()
-    if not package or not _NPM_NAME_RE.fullmatch(package):
+    if not package or not _NPM_NAME_RE.fullmatch(package) or package.lower().endswith(_NPM_FILE_SUFFIXES):
         raise FetchError(f"invalid npm package: {_safe(package)}")
     version = (spec.version or "").strip()
-    if version and not _NPM_VERSION_RE.fullmatch(version):
+    if version and (not _NPM_VERSION_RE.fullmatch(version) or version.lower().endswith(_NPM_FILE_SUFFIXES)):
         raise FetchError(f"invalid npm version: {_safe(version)}")
     return f"{package}@{version}" if version else package
 
 
-def _npm_registry(spec: SourceSpec) -> str | None:
-    """The registry to pack from: https only (a plain http registry is refused)."""
+def _npm_registry(spec: SourceSpec) -> str:
+    """The registry to pack from: https only, and not a local or internal host.
+
+    The host name is checked, not resolved (npm resolves it itself), so this is
+    best effort: an address literal or a name of a local or metadata host is refused.
+    """
     registry = (spec.registry or "").strip()
     if not registry:
-        return None
+        return NPM_DEFAULT_REGISTRY
     try:
         parsed = urlparse(registry)
         host = parsed.hostname
@@ -649,6 +686,9 @@ def _npm_registry(spec: SourceSpec) -> str | None:
         raise FetchError("invalid npm registry") from None
     if parsed.scheme.lower() != "https" or not host:
         raise FetchError("npm registry must be an https url")
+    name = host.lower().rstrip(".")
+    if name in REFUSED_HOSTNAMES or name == "localhost" or name.endswith(".localhost") or classify_address(name):
+        raise FetchError("npm registry host is not allowed")
     return registry
 
 
@@ -678,18 +718,34 @@ def _fetch_npm(spec: SourceSpec, dest: Path) -> str:
     package = _npm_package(spec)
     registry = _npm_registry(spec)
     with tempfile.TemporaryDirectory(prefix="ziro-npm-") as tmp:
-        cmd = [exe, "pack", package, "--ignore-scripts", "--pack-destination", tmp]
-        if registry:
-            cmd += ["--registry", registry]
-        code, _out, timed_out = _run_bounded(cmd, cwd=None, timeout=NPM_TIMEOUT_S)
+        root = Path(tmp)
+        # The process cwd is untrusted (a hostile checkout may hold an .npmrc
+        # that redirects the registry): npm runs in a fresh dir that holds a
+        # package.json (so npm looks no further up), with empty user and global
+        # configs. The environment is the allowlist, so no npm_config_* leaks in.
+        work = root / "work"
+        work.mkdir()
+        (work / "package.json").write_text("{}", encoding="utf-8")
+        userrc, globalrc = root / "userrc", root / "globalrc"
+        userrc.write_text("", encoding="utf-8")
+        globalrc.write_text("", encoding="utf-8")
+        env = _process_env()
+        env["npm_config_userconfig"] = str(userrc)
+        env["npm_config_globalconfig"] = str(globalrc)
+        out_dir = root / "out"
+        out_dir.mkdir()
+        cmd = [exe, "pack", package, "--ignore-scripts", "--pack-destination", str(out_dir), "--registry", registry]
+        code, _out, timed_out = _run_bounded(cmd, cwd=work, timeout=NPM_TIMEOUT_S, env=env)
         if timed_out:
             raise FetchError(f"npm timed out after {NPM_TIMEOUT_S:g} s")
         if code != 0:
             raise FetchError(f"npm failed with exit code {code}")
-        tarball = _newest_tarball(Path(tmp))
+        tarball = _newest_tarball(out_dir)
         if tarball is None:
             raise FetchError("npm pack produced no tarball")
-        staging = Path(tmp) / "tree"
+        if tarball.stat().st_size > ARCHIVE_MAX_BYTES:
+            raise FetchError("npm tarball is too large")
+        staging = root / "tree"
         staging.mkdir()
         safe_extract(tarball, staging, strip_top=True)
         shutil.move(str(staging), str(dest))
@@ -766,7 +822,7 @@ def _run_headers_helper(cmd: str, cwd: Path | None) -> dict[str, str]:
     unreadable = False
     try:
         parsed = json.loads(text)
-    except ValueError:
+    except Exception:  # noqa: BLE001 - ValueError, RecursionError: unreadable either way
         unreadable = True
     if unreadable or not isinstance(parsed, dict):
         raise FetchError("headersHelper failed")
@@ -796,10 +852,15 @@ def fetch(
     """
     text = approval_text(spec)
     if text is not None:
-        if not text.strip():
+        raw = _command_text(spec) if spec.kind == "command" else spec.headers_helper
+        if not raw.strip():
             raise FetchError("empty command")
-        if len(text) > MAX_COMMAND_CHARS:
+        if len(raw) > MAX_COMMAND_CHARS:
             raise FetchError("the command is too long to show")
+        if _CONTROL_RE.search(raw):
+            raise FetchError("the command holds control characters")
+        if spec.kind == "command":
+            _command_argv(spec)  # an unparsable command is refused before it is asked about
         if not allow_commands:
             raise FetchError(COMMAND_NOT_ALLOWED)
         if _strict_security() or approve is None:

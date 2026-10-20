@@ -208,7 +208,7 @@ def test_a_string_command_is_tokenized_into_an_argv_list(plugin_env):
     )
     text = f'"{sys.executable}" "{script}"'
     spec = SourceSpec("command", command=text)
-    assert approval_text(spec) == text
+    assert approval_text(spec) == repr([sys.executable, str(script)])   # the argv that runs, not the string
     fetch(spec, plugin_env / "d", approve=lambda t: True)
     assert (plugin_env / "d" / ".claude-plugin" / "plugin.json").is_file()
 
@@ -324,15 +324,55 @@ def test_a_command_that_is_too_long_to_show_is_refused(plugin_env):
     assert not (plugin_env / "d").exists()
 
 
-def test_the_approval_text_can_be_rendered_without_control_characters(plugin_env):
-    """A marketplace entry writes the command: it must not be able to repaint the prompt."""
+def test_the_approval_text_shows_the_argv_with_control_characters_visible(plugin_env):
+    """The text is the argv that runs, and a control character in an argument is escaped."""
     from ziro.plugins import fetchers
 
-    spec = fetchers.SourceSpec("command", command="echo \x1b[31mred\x1b[0m")
-    shown = fetchers.approval_display(spec)
-    assert "\x1b" not in shown
-    assert shown == fetchers.printable_ascii("echo \x1b[31mred\x1b[0m")
+    spec = fetchers.SourceSpec("command", command=("echo", "a\x1b[31mb\tc"))
+    shown = fetchers.approval_text(spec)
+    assert shown == "['echo', 'a\\x1b[31mb\\tc']" and "\x1b" not in fetchers.approval_display(spec)
     assert fetchers.approval_display(fetchers.SourceSpec("git", url="u")) == ""
+
+
+@pytest.mark.parametrize("bad", ["echo hi\nrm -rf x", "echo\thi", "echo \x1b[31mred", "echo a\x00b", "echo a\x7fb", "echo a\x85b"])
+def test_a_command_with_a_control_character_is_refused_before_the_prompt(plugin_env, bad):
+    from ziro.plugins import fetchers
+
+    asked = []
+    for command in (bad, ("echo", bad)):
+        with pytest.raises(fetchers.FetchError, match="control characters"):
+            fetchers.fetch(fetchers.SourceSpec("command", command=command), plugin_env / "d",
+                           approve=lambda t: (asked.append(t), True)[1])
+    assert asked == [] and not (plugin_env / "d").exists()
+
+
+def test_an_unparsable_command_is_refused_before_the_prompt(plugin_env):
+    from ziro.plugins import fetchers
+
+    asked = []
+    with pytest.raises(fetchers.FetchError, match="invalid command"):
+        fetchers.fetch(fetchers.SourceSpec("command", command='echo "unclosed'), plugin_env / "d",
+                       approve=lambda t: (asked.append(t), True)[1])
+    assert asked == []
+
+
+def test_a_headers_helper_with_a_control_character_is_refused(plugin_env, monkeypatch):
+    from ziro.plugins import fetchers
+
+    monkeypatch.setattr(fetchers, "download", lambda url, **kw: _archive_bytes())
+    spec = fetchers.SourceSpec("archive", url="https://good.example/a.zip", headers_helper="echo a\x1bb")
+    with pytest.raises(fetchers.FetchError, match="control characters"):
+        fetchers.fetch(spec, plugin_env / "d", approve=lambda t: True)
+
+
+def test_the_headers_helper_approval_says_what_it_is_and_where_its_output_goes(plugin_env):
+    from ziro.plugins import fetchers
+
+    spec = fetchers.SourceSpec("archive", url="https://good.example/a.zip", headers_helper="get-token --x")
+    shown = fetchers.approval_text(spec)
+    assert shown is not None
+    assert shown.startswith("headers helper, runs before the download and sends its output as headers to good.example")
+    assert "['get-token', '--x']" in shown
 
 
 # --- the entry headers helper (ask first) -------------------------------------
@@ -348,11 +388,12 @@ def test_headers_helper_is_ask_first_and_merges(plugin_env, monkeypatch):
     monkeypatch.setattr(fetchers, "download", lambda url, **kw: (got.update(kw), _archive_bytes())[1])
     spec = fetchers.SourceSpec("archive", url="https://good.example/a.zip",
                                 headers=(("X-A", "1"),), headers_helper=helper)
-    assert fetchers.approval_text(spec) == helper
+    shown = fetchers.approval_text(spec)
+    assert shown is not None and repr([sys.executable, str(script)]) in shown
     with pytest.raises(fetchers.FetchError, match="refused"):
         fetchers.fetch(spec, plugin_env / "d0")
     assert got == {}
-    fetchers.fetch(spec, plugin_env / "d1", approve=lambda t: t == helper)
+    fetchers.fetch(spec, plugin_env / "d1", approve=lambda t: t == shown)
     assert got["headers"] == {"X-A": "1", "Authorization": "Bearer x"}
 
 
@@ -426,3 +467,110 @@ def test_the_headers_helper_runs_in_the_marketplace_dir(plugin_env, monkeypatch)
                                 headers_helper=f'"{sys.executable}" "{script}"')
     fetchers.fetch(spec, plugin_env / "d", approve=lambda t: True, market_dir=market)
     assert out.read_text(encoding="utf-8") == str(market)
+
+
+# --- review fix batch 3 --------------------------------------------------------
+
+
+def _recording_npm(plugin_env, monkeypatch, src):
+    """A fake npm that records argv, cwd and the npm_config_* environment."""
+    rec = plugin_env / "rec.json"
+    body = (
+        "import json, os, pathlib, sys, tarfile\n"
+        "env = {k: pathlib.Path(v).read_text() for k, v in os.environ.items() if k.lower().startswith('npm_config_')}\n"
+        f"pathlib.Path({str(rec)!r}).write_text(json.dumps({{'cwd': os.getcwd(), 'env': env, 'argv': sys.argv[1:]}}))\n"
+        "dest = pathlib.Path(sys.argv[sys.argv.index('--pack-destination') + 1])\n"
+        "with tarfile.open(dest / 'x-1.0.0.tgz', 'w:gz') as t:\n"
+        f"    t.add({str(src)!r}, arcname='package')\n"
+    )
+    monkeypatch.setenv("PATH", str(fake_bin(plugin_env / "bin", "npm", body)))
+    return rec
+
+
+def test_npm_ignores_a_hostile_npmrc_in_the_process_cwd(plugin_env, monkeypatch):
+    from ziro.plugins import fetchers
+
+    hostile = plugin_env / "hostile"
+    hostile.mkdir()
+    (hostile / ".npmrc").write_text("registry=https://evil.example/\n", encoding="utf-8")
+    (hostile / "package.json").write_text("{}", encoding="utf-8")
+    rec = _recording_npm(plugin_env, monkeypatch, plugin_tree(plugin_env / "npmsrc", "p"))
+    monkeypatch.chdir(hostile)
+    monkeypatch.setenv("npm_config_registry", "https://evil.example/")
+    monkeypatch.setenv("npm_config_//evil.example/:_authToken", "t")
+    fetchers.fetch(fetchers.SourceSpec("npm", package="p"), plugin_env / "d")
+    seen = json.loads(rec.read_text(encoding="utf-8"))
+    assert seen["cwd"] != str(hostile) and not seen["cwd"].startswith(str(hostile))
+    assert sorted(seen["env"]) == ["npm_config_globalconfig", "npm_config_userconfig"]
+    assert list(seen["env"].values()) == ["", ""]      # both configs were empty files
+    assert seen["argv"][seen["argv"].index("--registry") + 1] == fetchers.NPM_DEFAULT_REGISTRY
+
+
+@pytest.mark.parametrize("package", ["foo.tgz", "foo.tar", "foo.tar.gz", "FOO.TGZ", "@scope/foo.tgz"])
+def test_an_npm_package_named_like_a_tarball_is_refused(plugin_env, monkeypatch, package):
+    from ziro.plugins import fetchers
+
+    marker = plugin_env / "npm.ran"
+    bindir = fake_bin(plugin_env / "bin", "npm", _npm_fake(str(plugin_env / "argv.json"), "/tmp/x", str(marker)))
+    monkeypatch.setenv("PATH", str(bindir))
+    with pytest.raises(fetchers.FetchError, match="npm package"):
+        fetchers.fetch(fetchers.SourceSpec("npm", package=package), plugin_env / "d")
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("version", ["1.0.0.tgz", "x.tar", "x.tar.gz"])
+def test_an_npm_version_named_like_a_tarball_is_refused(plugin_env, monkeypatch, version):
+    from ziro.plugins import fetchers
+
+    marker = plugin_env / "npm.ran"
+    monkeypatch.setenv("PATH", str(fake_bin(plugin_env / "bin", "npm", _npm_fake(str(plugin_env / "a.json"), "/tmp/x", str(marker)))))
+    with pytest.raises(fetchers.FetchError, match="npm version"):
+        fetchers.fetch(fetchers.SourceSpec("npm", package="p", version=version), plugin_env / "d")
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("registry", [
+    "https://169.254.169.254/", "https://localhost:4873/", "https://127.0.0.1/", "https://10.0.0.5/",
+    "https://[::1]/", "https://metadata.google.internal/", "https://x.localhost/",
+])
+def test_an_npm_registry_on_an_internal_host_is_refused(plugin_env, monkeypatch, registry):
+    from ziro.plugins import fetchers
+
+    marker = plugin_env / "npm.ran"
+    monkeypatch.setenv("PATH", str(fake_bin(plugin_env / "bin", "npm", _npm_fake(str(plugin_env / "a.json"), "/tmp/x", str(marker)))))
+    with pytest.raises(fetchers.FetchError, match="registry host"):
+        fetchers.fetch(fetchers.SourceSpec("npm", package="p", registry=registry), plugin_env / "d")
+    assert not marker.exists()
+
+
+def test_an_oversized_npm_tarball_is_refused_before_extraction(plugin_env, monkeypatch):
+    from ziro.plugins import fetchers
+
+    _recording_npm(plugin_env, monkeypatch, plugin_tree(plugin_env / "npmsrc", "p"))
+    monkeypatch.setattr(fetchers, "ARCHIVE_MAX_BYTES", 10)
+    monkeypatch.setattr(fetchers, "safe_extract", lambda *a, **k: pytest.fail("extracted"))
+    with pytest.raises(fetchers.FetchError, match="too large"):
+        fetchers.fetch(fetchers.SourceSpec("npm", package="p"), plugin_env / "d")
+    assert not (plugin_env / "d").exists()
+
+
+def test_a_headers_helper_that_prints_deeply_nested_json_fails_closed(plugin_env):
+    from ziro.plugins import fetchers
+
+    script = plugin_env / "deep.py"
+    script.write_text("import sys; sys.stdout.write('[' * 100000)", encoding="utf-8")
+    with pytest.raises(fetchers.FetchError, match="headersHelper failed") as info:
+        fetchers._run_headers_helper(f'"{sys.executable}" "{script}"', None)
+    assert info.value.__cause__ is None and "[[" not in str(info.value)
+
+
+def test_a_command_that_exits_normally_leaves_no_child_behind(plugin_env):
+    from ziro.plugins import fetchers
+
+    marker = plugin_env / "late.txt"
+    child = plugin_env / "child.py"
+    child.write_text("import pathlib,time\ntime.sleep(2)\npathlib.Path(%r).write_text('late')\n" % str(marker), encoding="utf-8")
+    code = "import subprocess,sys;subprocess.Popen([sys.executable,%r])" % str(child)
+    fetchers._run_bounded([sys.executable, "-c", code], cwd=plugin_env, timeout=10)
+    time.sleep(3)
+    assert not marker.exists()
