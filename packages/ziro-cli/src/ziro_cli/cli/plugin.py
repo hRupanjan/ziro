@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 from ziro.plugins.text import printable_ascii
 
 if TYPE_CHECKING:
+    from ziro.plugins.installer import InstallResult
     from ziro.plugins.models import Plugin
 
 _MAX_ASKS = 3  # per field, empty-required and rejected answers together
@@ -107,16 +108,31 @@ def _list() -> int:
     return 0
 
 
+def _status_line(res: "InstallResult") -> str:
+    """The one line the CLI prints for an install result: the status, the plugin id
+    and the reason (a refusal says WHY it was refused)."""
+    detail = res.plugin_id or res.message
+    if res.plugin_id and res.message:
+        detail = f"{res.plugin_id} ({res.message})"
+    return f"{res.status}: {detail}"
+
+
 def _install(args: argparse.Namespace) -> int:
     from ziro.plugins import installer, marketplace
 
     source, ref = args.source, args.ref
+    # the marketplace policy first (D58): a marketplace the policy refuses is
+    # never fetched, so it is never installed from.
+    refusal = marketplace.install_refusal(args.source)
+    if refusal:
+        print(printable_ascii(f"refused: {refusal}"))
+        return 1
     resolved = marketplace.resolve(source)
     if resolved is not None:
         source, ref = resolved
     print(printable_ascii(f"fetching {source} ..."))
     res = installer.install(source, ref=ref, scope=args.scope, consent=_consent_for(args))
-    print(printable_ascii(f"{res.status}: {res.plugin_id or res.message}"))
+    print(printable_ascii(_status_line(res)))
     if res.status in ("installed", "safe_only"):
         _maybe_prompt(res.plugin_id)
         return 0
@@ -130,7 +146,7 @@ def _update(args: argparse.Namespace) -> int:
         print(printable_ascii(f"not installed: {args.id}"))
         return 1
     res = installer.update(args.id, consent=_consent_for(args))
-    print(printable_ascii(f"{res.status}: {res.plugin_id or res.message}"))
+    print(printable_ascii(_status_line(res)))
     return 0 if res.status in ("installed", "safe_only") else 1
 
 

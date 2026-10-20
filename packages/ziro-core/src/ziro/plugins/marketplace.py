@@ -34,7 +34,8 @@ import json
 import math
 import re
 import warnings
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
@@ -50,6 +51,7 @@ from ziro.plugins.models import Marketplace, PluginSource
 from ziro.plugins.text import printable_ascii
 
 if TYPE_CHECKING:
+    from ziro.plugins.cc_settings import CCSettings
     from ziro.spec import PluginConfig
 
 _MARKETS_FILE = "marketplaces.json"
@@ -143,8 +145,9 @@ def add_marketplace(name: str, source: str, ref: str | None = None) -> None:
     """Register (or update) a marketplace: ``name → {source, ref, spec}``.
 
     Raises ``MarketplaceRefused`` for a reserved name (D102: the reserved list and
-    the allowed GitHub org live in the bundled vendor policy) and for a name that is
-    not one safe install segment (the name becomes a directory name).
+    the allowed GitHub org live in the bundled vendor policy), for a name that is
+    not one safe install segment (the name becomes a directory name) and for a
+    source the Claude Code marketplace policy refuses (D58).
     """
     _check_reserved(name, source)
     problem = segment_error(name)
@@ -152,6 +155,9 @@ def add_marketplace(name: str, source: str, ref: str | None = None) -> None:
         raise MarketplaceRefused(f'Marketplace name "{printable_ascii(name)}" {problem}')
     data = load_marketplaces()
     spec = source_dict_for(source, ref)
+    refusal = check_marketplace(name, spec)
+    if refusal:
+        raise MarketplaceRefused(refusal)
     if name in data and _market_spec(name) != spec:
         # another source under the same name: the old checkout must never be served for it.
         _rmtree(_market_cache(name), root=_cache_root())
@@ -246,6 +252,110 @@ def _check_reserved(name: str, source: str) -> None:
     if rules.is_reserved(name) and not rules.source_allowed(source):
         raise MarketplaceRefused(
             f'Marketplace name "{printable_ascii(name)}" is reserved for official Anthropic marketplaces')
+
+
+# --- the Claude Code marketplace policy (D58) --------------------------------
+
+def _project_trusted(project: Path) -> bool:
+    """Whether the workspace is trusted (an unreadable trust store means no)."""
+    from ziro.core import trust
+
+    try:
+        return trust.is_trusted(project)
+    except Exception:  # noqa: BLE001 - an unreadable trust store means untrusted
+        logger.debug("the workspace trust check failed")
+        return False
+
+
+def _market_policy() -> "CCSettings":
+    """The Claude Code settings the marketplace policy is read from.
+
+    The user file always counts. The project (and local) file counts only when
+    the workspace is TRUSTED: a cloned repo must not be able to lock the user
+    out of every marketplace (its own allowlist) nor to widen the policy. The
+    blocklist stays the merged one (it can only restrict).
+    """
+    from ziro.plugins import cc_settings
+
+    project = cc_settings.default_project_dir()
+    settings = cc_settings.load_cc_settings(project)
+    if project is None or _project_trusted(project):
+        return settings
+    user = cc_settings.load_cc_settings(None)
+    return replace(settings, strict_known_marketplaces=user.strict_known_marketplaces)
+
+
+def marketplace_source_spec(name: str) -> dict[str, object]:
+    """The CC source dict of a registered marketplace (the registry's own spec
+    wins; a hand-edited registry falls back to its source string). The name is
+    the marketplace name: it is what the policy messages name."""
+    spec = dict(_market_spec(name))
+    spec["name"] = name
+    return spec
+
+
+def check_marketplace(name: str, spec: Mapping[str, object] | None = None) -> str | None:
+    """The marketplace policy verdict (D58): the refusal message, or ``None``
+    when the marketplace is allowed. Never raises: a failure fails closed."""
+    from ziro.plugins import cc_settings
+
+    try:
+        source: dict[str, object] = dict(spec) if spec else marketplace_source_spec(name)
+        source["name"] = name
+        allowed, message = cc_settings.marketplace_allowed(source, _market_policy())
+        return None if allowed else message
+    except Exception:  # noqa: BLE001 - a policy check must never raise
+        logger.debug("the marketplace policy check failed closed")
+        return f'Marketplace "{printable_ascii(name)}" is not in the allowed marketplace list'
+
+
+def install_refusal(spec: str) -> str:
+    """The policy refusal for an install argument that names a marketplace ("" when
+    it is allowed, or when the argument is not an install id)."""
+    try:
+        parsed = parse_install_spec(spec)
+    except Exception:  # noqa: BLE001 - a bad id is never a crash
+        return ""
+    if parsed is None:
+        return ""
+    return check_marketplace(parsed[0]) or ""
+
+
+def check_source(source: Mapping[str, object]) -> str | None:
+    """The marketplace policy verdict for a RAW (non-marketplace) source: the
+    refusal message, or ``None`` when it is allowed (decision 19). Never raises:
+    a failure fails closed."""
+    from ziro.plugins import cc_settings
+
+    try:
+        allowed, message = cc_settings.marketplace_allowed(source, _market_policy())
+        return None if allowed else message
+    except Exception:  # noqa: BLE001 - a policy check must never raise
+        logger.debug("the marketplace policy check failed closed")
+        name = ""
+        try:
+            name = str(source.get("name") or source.get("path") or source.get("url") or "")[:200]
+        except Exception:  # noqa: BLE001
+            pass
+        return f'Marketplace "{printable_ascii(name)}" is not in the allowed marketplace list'
+
+
+def source_dict_for_spec(spec: SourceSpec, name: str = "") -> dict[str, object]:
+    """The CC source dict of a fetched spec (decision 19: a raw install is
+    checked as the git url or the local directory it fetches).
+
+    A ``git-subdir`` source is checked as its repository: the blocklist matches
+    a git url, and the subdirectory must not make a blocked repository look
+    like another one."""
+    out: dict[str, object] = {}
+    if spec.kind in ("git", "git-subdir"):
+        out = {"source": "git", "url": spec.url}
+    elif spec.kind == "local":
+        resolved = _resolve_path(Path(spec.path)) if spec.path else None
+        out = {"source": "directory", "path": resolved.as_posix() if resolved is not None else spec.path}
+    if name:
+        out["name"] = name
+    return out
 
 
 def remove_marketplace(name: str) -> bool:

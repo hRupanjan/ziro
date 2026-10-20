@@ -1189,6 +1189,12 @@ def _plugins_install(session: ChatSession, rest: str, console: Console) -> Comma
     # anything else (git url, path) is used as-is (a Windows C:\ path never matches).
     from ziro.plugins import marketplace
 
+    # the marketplace policy first (D58): a marketplace the policy refuses is
+    # never fetched, so it is never installed from.
+    refusal = marketplace.install_refusal(source)
+    if refusal:
+        console.print(f"[red]install failed:[/red] {_safe(refusal)}")
+        return CommandResult()
     resolved = marketplace.resolve(source)
     if resolved is not None:
         source, ref = resolved

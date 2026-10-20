@@ -51,6 +51,12 @@ _COMPONENT_MARKERS = (
     "output-styles", "monitors", "themes", "workflows", "bin",
 )
 
+# The plugin ids the Claude Code marketplace policy forbids (D58): a plugin that
+# came from a marketplace the policy refuses is off for the session (and so are
+# its dependents). It is filled by ``discover_plugins`` and read by
+# ``effective_active_ids``.
+POLICY_BLOCKED: set[str] = set()
+
 
 # --- enabled-state ledger ---------------------------------------------------
 
@@ -364,6 +370,50 @@ def _discover_skills_dirs(dirs: list[tuple[Path, str]]) -> list[Plugin]:
     return out
 
 
+def _apply_marketplace_policy(plugins: list[Plugin]) -> None:
+    """The session-start marketplace policy (D58).
+
+    A plugin that came from a marketplace the Claude Code policy refuses is off:
+    the refusal message goes into the plugin's import errors and its id into
+    ``POLICY_BLOCKED`` (so the activation drops it, and its dependents with it).
+
+    The policy is only read when an installed plugin names a marketplace: no CC
+    settings are read for the unrelated installs. Never raises.
+    """
+    POLICY_BLOCKED.clear()
+    entries = _ledger_entries()
+    markets: dict[str, str | None] = {}
+    for entry in entries.values():
+        if not isinstance(entry, dict):
+            continue
+        market = entry.get("marketplace")
+        if isinstance(market, str) and market and market not in markets:
+            markets[market] = None
+    if not markets:
+        return
+    from ziro.plugins import marketplace
+
+    for market in markets:
+        try:
+            markets[market] = marketplace.check_marketplace(market)
+        except Exception:  # noqa: BLE001 - a broken policy never sinks discovery
+            logger.debug("the marketplace policy check failed for %s", market)
+            markets[market] = None
+    for p in plugins:
+        record = entries.get(p.id)
+        if not isinstance(record, dict):
+            continue
+        market = record.get("marketplace")
+        if not isinstance(market, str) or not market:
+            continue
+        message = markets.get(market)
+        if not message:
+            continue
+        if message not in p.import_errors:
+            p.import_errors.append(message)
+        POLICY_BLOCKED.add(p.id)
+
+
 def discover_plugins(
     *,
     native_roots: list[Path] | None = None,
@@ -406,6 +456,7 @@ def discover_plugins(
     plugins = list(seen.values())
     from ziro.plugins.cc_settings import cc_key
 
+    _apply_marketplace_policy(plugins)
     cc = _cc_enabled()
     for p in plugins:
         p.enabled = enabled_state.get(p.id, cc.get(cc_key(p.id), p.default_enabled))
@@ -1188,7 +1239,8 @@ def _clear_dependency_notes(by_id: Mapping[str, Plugin]) -> None:
 
 
 def _note_dependency_off(
-    wanted: set[str], result: set[str], by_id: Mapping[str, Plugin], blocked: set[str]
+    wanted: set[str], result: set[str], by_id: Mapping[str, Plugin], blocked: set[str],
+    policy_blocked: set[str] | frozenset[str] = frozenset(),
 ) -> None:
     """Tell the user why a plugin that was meant to be on is off: a dependency that is
     disabled, missing or loaded nothing. Skips ones the gate or a failed load removed.
@@ -1200,7 +1252,14 @@ def _note_dependency_off(
         dep = next((d for d in _dep_ids(p) if d not in result), None)
         if dep is None or not _loaded(p):
             continue
-        why = "disabled" if dep in blocked else "not installed" if dep not in by_id else "not available"
+        if dep in policy_blocked:
+            why = "blocked by policy"
+        elif dep in blocked:
+            why = "disabled"
+        elif dep not in by_id:
+            why = "not installed"
+        else:
+            why = "not available"
         note = f"off: dependency {dep} is {why}"
         add_note(p, note)
         _DEPENDENCY_NOTES[pid] = note
@@ -1234,16 +1293,23 @@ def effective_active_ids(
     _clear_dependency_notes(by_id)  # a stale note would keep the plugin off (and it looks unloaded)
     out: set[str] = set()
     blocked: set[str] = set()
+    # The marketplace policy (D58): a plugin from a marketplace the policy
+    # refuses is off, and it is never pulled in as a dependency (so a dependent
+    # of it stays off too).
+    policy_blocked = set(POLICY_BLOCKED)
     for p in plugins:
         explicit = overrides.get(p.id, global_state.get(p.id, cc.get(cc_key(p.id))))
         if explicit is None:
             explicit = getattr(p, "default_enabled", True)
         elif explicit is False:
             blocked.add(p.id)
+        if p.id in policy_blocked:
+            blocked.add(p.id)
+            continue
         if explicit:
             out.add(p.id)
     result = _resolve_dependencies(out, by_id, gate, blocked=frozenset(blocked))
-    _note_dependency_off(apply_plugin_gate(out, gate), result, by_id, blocked)
+    _note_dependency_off(apply_plugin_gate(out, gate), result, by_id, blocked, policy_blocked)
     return result
 
 

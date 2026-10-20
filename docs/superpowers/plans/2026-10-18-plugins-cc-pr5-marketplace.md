@@ -2359,7 +2359,7 @@ def test_claude_code_installs_untouched(pm, plugin_env):
   - Installer: `_stage_spec` refuses (`status="refused"`, message = policy text) a marketplace listing whose market fails `check_marketplace`, and a raw source whose CC dict (decision 19) fails `marketplace_allowed`; `update` re-checks first.
   - Discovery: module-level `POLICY_BLOCKED: set[str]`; `discover_plugins` clears it, and when any ledger entry carries a `marketplace`, computes `check_marketplace` once per marketplace, appends the message to that plugin's `import_errors` and adds the id; `effective_active_ids` passes `POLICY_BLOCKED` into PR 4's `_resolve_dependencies` so those ids are removed where `apply_plugin_gate` runs (decision 20).
 
-- [ ] **Step 1: Write the failing tests** (the matching rules themselves are PR 4's tests in `tests/test_plugin_cc_marketplace_policy.py`; these tests pin only the wiring)
+- [x] **Step 1: Write the failing tests** (the matching rules themselves are PR 4's tests in `tests/test_plugin_cc_marketplace_policy.py`; these tests pin only the wiring)
 
 ```python
 import json
@@ -2418,10 +2418,57 @@ def test_dependent_of_blocked_plugin_stays_off(plugin_env, monkeypatch):
     assert discovery.effective_active_ids(None) & {"acme/base", "acme/app"} == set()
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_marketplace_policy.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.plugins.marketplace' has no attribute '_market_policy'` (nothing calls the policy yet).
-- [ ] **Step 3: Implement** the interfaces above. PR 4's settings fields are read only by `marketplace_allowed` (blocked, strict) and by Task 10's `_extra_marketplaces` and Task 12's `auto_update_enabled` (extra). `cc_settings.py` is not modified in this PR. A wiring test that fails because PR 4's matcher answers wrongly is a PR 4 defect: stop per the runbook.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_marketplace_policy.py tests/test_plugin_installer_versions.py tests/test_plugin_marketplace_entries.py tests/test_plugins_discovery.py -q -p no:cacheprovider` plus PR 4's settings tests (`grep -l load_cc_settings tests/*.py`). Expected: PASS.
-- [ ] **Step 5: Commit** `feat(plugins): enforce Claude Code marketplace allowlist and blocklist on add, install, update and session start` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_marketplace_policy.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.plugins.marketplace' has no attribute '_market_policy'` (nothing calls the policy yet).
+
+> Run 2026-10-20 (worker): 15 errors, 0 passed. Every test errored in the autouse
+> fixture with `AttributeError: module 'ziro.plugins.discovery' has no attribute
+> 'POLICY_BLOCKED'` (the fixture clears the set the task introduces), and the
+> policy helpers (`marketplace._market_policy`, `check_marketplace`,
+> `check_source`, `source_dict_for_spec`) did not exist yet. The file adds the
+> plan's four tests plus: the blocked-message variant, the raw git and
+> git-subdir sources, the untrusted/trusted project allowlist (four tests), the
+> render escaping, the CLI and the REPL install surfaces, the policy flip at
+> session start and "the policy is not evaluated without a marketplace install".
+
+- [x] **Step 3: Implement** the interfaces above. PR 4's settings fields are read only by `marketplace_allowed` (blocked, strict) and by Task 10's `_extra_marketplaces` and Task 12's `auto_update_enabled` (extra). `cc_settings.py` is not modified in this PR. A wiring test that fails because PR 4's matcher answers wrongly is a PR 4 defect: stop per the runbook.
+
+> Run 2026-10-20 (worker): implemented.
+>
+> - `marketplace.py`: `_market_policy()` (the one place that loads the CC
+>   settings for the policy), `marketplace_source_spec(name)`,
+>   `check_marketplace(name, spec=None)`, `check_source(source)` (a raw
+>   install, decision 19), `source_dict_for_spec(spec, name)` (the CC dict of a
+>   fetch spec) and `install_refusal(spec)` (the policy verdict of an install
+>   argument that names a marketplace). `add_marketplace` refuses with the
+>   policy message.
+> - `installer.py`: `_stage_spec` refuses BEFORE the fetch (a refused source is
+>   never downloaded), `stage_from_arg` checks the marketplace before the
+>   marketplace is fetched, and `update` re-checks the installed plugin's
+>   marketplace (or its recorded source) first.
+> - `discovery.py`: the module level `POLICY_BLOCKED`, `_apply_marketplace_policy`
+>   (called by `discover_plugins`, once per marketplace, the message into the
+>   plugin's `import_errors`) and `effective_active_ids` (a blocked id is never
+>   active and never pulled in as a dependency, so its dependents stay off).
+> - `cc_settings.py` is NOT modified: the trust rule for a project's
+>   allowlist lives in `_market_policy` (see the decisions in the run log).
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_marketplace_policy.py tests/test_plugin_installer_versions.py tests/test_plugin_marketplace_entries.py tests/test_plugins_discovery.py -q -p no:cacheprovider` plus PR 4's settings tests (`grep -l load_cc_settings tests/*.py`). Expected: PASS.
+
+> Run 2026-10-20 (worker): 17 passed (the task file), 109 passed with the plan's
+> step 4 set, and 137 passed with PR 4's settings tests (the task file plus
+> `test_plugin_cc_settings.py`, `test_plugin_cc_marketplace_policy.py` and
+> `test_plugin_activation_order.py`). The whole
+> plugin/marketplace selection (`pytest -q -k "plugin or marketplace"`) is 1561
+> passed, 4406 deselected. `uv run mypy .`: Success (706 source files).
+
+- [x] **Step 5: Commit** `feat(plugins): enforce Claude Code marketplace allowlist and blocklist on add, install, update and session start` (trailer).
+
+> Run 2026-10-20 (worker): committed as `feat(plugins): marketplace policy is
+> enforced at add, install, update, auto-update and session start` (the task
+> prompt's wording). The auto-update enforcement is the `check_marketplace`
+> seam Task 12 consumes (`for each registered marketplace with auto-update on
+> and check_marketplace clean`); the auto-update module itself is Task 12's
+> deliverable and does not exist yet.
 
 ---
 

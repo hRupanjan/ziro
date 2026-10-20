@@ -423,6 +423,47 @@ def _fetch_error_result(
     return InstallResult("error", "", None, f"fetch failed: {text}", None)
 
 
+def _policy_refusal(
+    spec: SourceSpec, *, market: str | None, display_source: str
+) -> str:
+    """The marketplace policy refusal for this install ("" when it is allowed).
+
+    A marketplace listing is checked against its MARKETPLACE (D58); a raw install
+    is checked as the source it fetches (decision 19). The check runs BEFORE the
+    fetch: a source the policy forbids is never downloaded.
+    """
+    from ziro.plugins import marketplace
+
+    try:
+        if market:
+            return marketplace.check_marketplace(market) or ""
+        source = marketplace.source_dict_for_spec(spec, display_source or spec.display())
+        if not source.get("source"):
+            return ""
+        return marketplace.check_source(source) or ""
+    except Exception:  # noqa: BLE001 - a policy check must never raise
+        logger.debug("the marketplace policy check failed")
+        return f'Marketplace "{printable_ascii(display_source)[:200]}" is not in the allowed marketplace list'
+
+
+def _installed_policy_refusal(entry: dict) -> str:
+    """The marketplace policy refusal for an INSTALLED plugin ("" when it is
+    allowed): its marketplace for a marketplace install, its recorded source for
+    a raw one (D58)."""
+    from ziro.plugins import marketplace
+
+    try:
+        market = entry.get("marketplace")
+        if isinstance(market, str) and market:
+            return marketplace.check_marketplace(market) or ""
+        source = str(entry.get("source") or "")
+        spec = SourceSpec("git", url=source) if _looks_git(source) else SourceSpec("local", path=source)
+        return marketplace.check_source(marketplace.source_dict_for_spec(spec, source)) or ""
+    except Exception:  # noqa: BLE001 - a policy check must never raise
+        logger.debug("the marketplace policy check failed")
+        return ""
+
+
 def _stage_spec(
     spec: SourceSpec,
     *,
@@ -441,7 +482,18 @@ def _stage_spec(
     The install tree is ``<plugins>/.versions/<slot>/<version>-<hash8>/``; the
     marketplace entry (when there is one) is written into the tree first, so
     the trust hash covers it.
+
+    A source the Claude Code marketplace policy refuses is refused before the
+    fetch (D58).
     """
+    refusal = _policy_refusal(spec, market=market, display_source=display_source)
+    if refusal:
+        pid = plugin_id or ""
+        if not pid and market and entry:
+            raw_name = entry.get("name")
+            if isinstance(raw_name, str) and raw_name:
+                pid = f"{market}/{raw_name}"
+        return InstallResult("refused", pid, None, refusal, None)
     pdir = plugins_dir or _plugins_dir(scope)
     try:
         pdir.mkdir(parents=True, exist_ok=True)
@@ -618,6 +670,14 @@ def stage_from_arg(
         parsed = None
     if parsed is not None:
         market, name = parsed
+        try:
+            # the policy is checked BEFORE the marketplace is fetched: a
+            # marketplace the policy forbids is never downloaded (D58).
+            refusal = marketplace.check_marketplace(market) or ""
+        except Exception:  # noqa: BLE001 - a broken policy is a status
+            refusal = ""
+        if refusal:
+            return InstallResult("refused", f"{market}/{name}", None, refusal, None)
         try:
             listing, notes = marketplace.find_listing(market, name)
         except Exception:  # noqa: BLE001 - a broken marketplace is a status
@@ -863,6 +923,11 @@ def update(
     market = entry.get("marketplace")
     entry_name = entry.get("entry_name")
     notes: list[str] = []
+    # The policy is re-checked first: a marketplace that is no longer allowed
+    # must not be fetched again (D58).
+    refusal = _installed_policy_refusal(entry)
+    if refusal:
+        return InstallResult("refused", pid, None, refusal, None)
     if isinstance(market, str) and market and isinstance(entry_name, str) and entry_name:
         from ziro.plugins import marketplace
 
