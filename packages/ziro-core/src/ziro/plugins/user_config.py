@@ -272,7 +272,7 @@ def refuse_shell_refs(components: list[PluginComponent]) -> tuple[list[PluginCom
         if key is None:
             kept.append(comp)
         else:
-            errors.append(f"${{user_config.{key}}} is not allowed in {printable_ascii(where)}")
+            errors.append(f"${{user_config.{key}}} is not allowed in {printable_ascii(where)[:120]}")
     return kept, errors
 
 

@@ -61,6 +61,8 @@ class PluginDependency(BaseModel):
 
 
 _DEP_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}")  # one safe segment: no "/", "..", control chars
+_DEP_VERSION = re.compile(r"[0-9A-Za-z.^~<>=*|, +-]{0,64}")  # a semver range, never control chars
+MAX_DEPENDENCIES = 64
 
 
 def parse_dependencies(raw: object) -> tuple[list[PluginDependency], list[str]]:
@@ -72,6 +74,10 @@ def parse_dependencies(raw: object) -> tuple[list[PluginDependency], list[str]]:
         return [], ["dependencies must be an array"]
     deps: list[PluginDependency] = []
     errors: list[str] = []
+    if len(raw) > MAX_DEPENDENCIES:
+        errors.append(f"dependencies has more than {MAX_DEPENDENCIES} entries; the rest are ignored")
+        raw = raw[:MAX_DEPENDENCIES]
+    seen: set[tuple[str, str]] = set()
     for item in raw:
         name, market, version = None, "", ""
         if isinstance(item, str):
@@ -79,8 +85,11 @@ def parse_dependencies(raw: object) -> tuple[list[PluginDependency], list[str]]:
         elif isinstance(item, dict):
             name, market, version = item.get("name"), item.get("marketplace") or "", item.get("version") or ""
         if (isinstance(name, str) and isinstance(market, str) and isinstance(version, str)
-                and _DEP_ID.fullmatch(name) and (not market or _DEP_ID.fullmatch(market))):
-            deps.append(PluginDependency(name=name, marketplace=market, version=version[:64]))
+                and _DEP_ID.fullmatch(name) and (not market or _DEP_ID.fullmatch(market))
+                and _DEP_VERSION.fullmatch(version)):
+            if (name, market) not in seen:
+                seen.add((name, market))
+                deps.append(PluginDependency(name=name, marketplace=market, version=version))
         else:
             errors.append(f"dependencies entry is invalid: {json.dumps(item, default=str)[:80]}")
     return deps, errors

@@ -82,21 +82,31 @@ def _plugin_settings(plugin_dir: Path, manifest_value: object) -> tuple[dict[str
     return out, errors
 
 
+def _shown(text: object) -> str:
+    return printable_ascii(str(text))[:80]
+
+
+MAX_CHANNELS = 20
+
+
 def _channel_errors(raw: object, mcp_names: set[str]) -> list[str]:
     if not isinstance(raw, list):
         return ["channels must be an array"]
     errors: list[str] = []
+    if len(raw) > MAX_CHANNELS:
+        errors.append(f"channels has more than {MAX_CHANNELS} entries")
+        raw = raw[:MAX_CHANNELS]
     for i, item in enumerate(raw):
         if not isinstance(item, dict):
             errors.append(f"channels[{i}] must be an object")
             continue
-        errors += [f'channels[{i}]: unknown key "{printable_ascii(str(k))}"'
+        errors += [f'channels[{i}]: unknown key "{_shown(k)}"'
                    for k in item if k not in ("server", "displayName", "userConfig")]
         server = item.get("server")
         if not isinstance(server, str) or not server:
             errors.append(f"channels[{i}]: server is required")
         elif server not in mcp_names:
-            errors.append(f'channels[{i}]: server "{printable_ascii(server)}" is not an MCP server of this plugin')
+            errors.append(f'channels[{i}]: server "{_shown(server)}" is not an MCP server of this plugin')
         errors += [f"channels[{i}].{e}" for e in parse_user_config(item.get("userConfig"))[1]]
     return errors
 
@@ -121,7 +131,7 @@ def _manifest_extras(
         c.kind == "agent" and agent in (c.name, f"{plugin_name}:{c.name}") for c in components
     ):
         del settings["agent"]
-        errors.append(f'settings.agent "{printable_ascii(agent)}" does not name an agent of this plugin')
+        errors.append(f'settings.agent "{_shown(agent)}" does not name an agent of this plugin')
     channels = _raw_field(manifest, "channels")
     channel_errors = (
         _channel_errors(channels, {c.name for c in components if c.kind == "mcp_server"})
@@ -130,9 +140,11 @@ def _manifest_extras(
     errors += channel_errors
     if channels is not None and not channel_errors:
         errors.append("channels are not supported in Ziro")
-    uc_failed = any(e.startswith("userConfig") for e in errors)  # parse_user_config notes: the plugin is strict
+    # parse_user_config notes make the plugin strict, except the benign truncation note
+    uc_failed = any(e.startswith("userConfig") and not e.endswith("the rest are ignored") for e in errors)
     if uc_failed or channel_errors:
-        components = []
+        components, dependencies = [], []
+        settings.pop("agent", None)
     fields: dict[str, object] = {"user_config_schema": schema, "dependencies": dependencies, "settings": settings}
     return fields, components, errors
 

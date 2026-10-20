@@ -132,3 +132,43 @@ def test_invalid_channels_and_dependencies_do_not_raise_on_odd_types(tmp_path):
     assert "dependencies must be an array" in p.import_errors
     assert "channels must be an array" in p.import_errors
     assert p.components == []
+
+
+def test_dependency_version_charset_cap_and_dedupe(tmp_path):
+    deps = [{"name": "a", "version": "\x1b[31m^1"}, {"name": "b", "version": "^1.2 || ~2"}, "b", "b",
+            *({"name": f"d{i}"} for i in range(80))]
+    p = _imp(_plugin_dir(tmp_path, {"name": "p", "dependencies": deps}))
+    names = [d.name for d in p.dependencies]
+    assert "a" not in names and names.count("b") == 1 and len(names) == 61
+    assert p.dependencies[0].version == "^1.2 || ~2"
+    assert any(e.startswith("dependencies entry is invalid") for e in p.import_errors)
+    assert "dependencies has more than 64 entries; the rest are ignored" in p.import_errors
+
+
+def test_long_names_and_many_channels_keep_notes_small(tmp_path):
+    big = "x" * 5000
+    p = _imp(_plugin_dir(tmp_path, {"name": "p", "settings": {"agent": big},
+                                    "channels": [{"server": big}] * 500},
+                         {".mcp.json": {"mcpServers": {"api": {"command": "node"}}}}))
+    assert len(p.import_errors) <= 25 and max(len(e) for e in p.import_errors) < 300
+    assert "channels has more than 20 entries" in p.import_errors
+
+
+def test_dropped_components_clear_agent_and_dependencies(tmp_path):
+    p = _imp(_plugin_dir(tmp_path, {"name": "p", "userConfig": {"K": {**OPT, "secret": 1}},
+                                    "dependencies": ["dep"], "settings": {"agent": "a"}},
+                         {"agents/a.md": "---\nname: a\ndescription: d\n---\nhi\n"}))
+    assert p.components == [] and p.dependencies == [] and "agent" not in p.settings
+
+
+def test_too_many_options_note_is_not_strict(tmp_path):
+    uc = {f"K{i}": OPT for i in range(80)}
+    p = _imp(_plugin_dir(tmp_path, {"name": "p", "userConfig": uc}, {"skills/s/SKILL.md": SKILL}))
+    assert any("more than" in e for e in p.import_errors) and p.components
+
+
+def test_headers_helper_note_sanitizes_server_name(tmp_path):
+    srv = {"a\x1b[31mb": {"type": "http", "url": "https://x.example", "headersHelper": "${user_config.K}"}}
+    p = _imp(_plugin_dir(tmp_path, {"name": "p", "userConfig": {"K": OPT}}, {".mcp.json": {"mcpServers": srv}}))
+    note = next(e for e in p.import_errors if "headersHelper" in e)
+    assert "\x1b" not in note
