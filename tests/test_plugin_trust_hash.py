@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 
+import pytest
+
 from tests.plugin_fx import plugin_env  # noqa: F401
 
 
@@ -383,3 +385,24 @@ def test_persona_consent_migrates_and_stays_bound_to_the_entry(plugin_env):
     rec = json.loads(path.read_text(encoding="utf-8"))["personas"]["mk/p"]
     assert rec == {"hash": trust.plugin_trust_hash(d, entry), "algo": 2}
     assert trust.is_plugin_persona_consented("mk/p", d, {"name": "other"}) is False
+
+
+def test_a_directory_the_walk_cannot_enter_is_hashed_and_never_consented_to(tmp_path):
+    """A tree that holds a directory the walk cannot enter hides its content:
+    the hash covers the hidden directory (the tree no longer matches the hash
+    it was consented with) and the trust record is refused."""
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        pytest.skip("chmod 000 does not deny access here")
+    from ziro.core import trust
+    d = _tree(tmp_path / "p")
+    before = trust.plugin_content_hash(d)
+    hidden = d / "hidden"
+    hidden.mkdir()
+    (hidden / "secret.js").write_text("x", encoding="utf-8")
+    hidden.chmod(0)
+    try:
+        assert trust.plugin_content_hash(d) != before
+        assert trust.record_plugin_trust("local/p", d) is False
+        assert not trust.is_plugin_recorded("local/p")
+    finally:
+        hidden.chmod(0o755)

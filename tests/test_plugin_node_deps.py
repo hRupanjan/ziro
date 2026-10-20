@@ -2,12 +2,19 @@
 
 Every test is offline: the package manager is a fake executable on ``PATH``
 (``tests.plugin_fx.fake_bin``), so no npm, no bun and no network is ever used.
+
+The child runs with a SCRUBBED environment (the allowlist of the hooks), so the
+fake package manager cannot read its switches from the environment: it records
+them in ``$HOME`` (which the allowlist keeps).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import stat
+import time
 from pathlib import Path
 
 import pytest
@@ -16,15 +23,30 @@ from tests.plugin_fx import fake_bin, marketplace_dir, plugin_env, plugin_tree  
 
 # A fake npm/bun: records argv and the files of its cwd, never touches the network,
 # creates node_modules/left-pad in its cwd (the separate install folder).
+# The switches travel through $HOME (the environment of the child is scrubbed).
 _FAKE_PM = r"""
 import json, os, pathlib, sys, time
 cwd = pathlib.Path.cwd()
-pathlib.Path(os.environ["PM_LOG"]).write_text(json.dumps(
+home = pathlib.Path(os.environ["HOME"])
+(home / "pm.json").write_text(json.dumps(
     {"argv": sys.argv[1:], "files": sorted(p.name for p in cwd.iterdir())}))
-if os.environ.get("PM_SLEEP"):
-    time.sleep(float(os.environ["PM_SLEEP"]))
-if os.environ.get("PM_FAIL"):
+(home / "pm-env.json").write_text(json.dumps(dict(os.environ)))
+cfg = {}
+for k, v in os.environ.items():
+    if k.lower().startswith("npm_config_") or k.lower().startswith("bun_config_"):
+        p = pathlib.Path(v)
+        cfg[k] = p.read_text() if p.is_file() else v
+(home / "pm-npmrc.json").write_text(json.dumps(cfg))
+if (home / "pm-sleep").exists():
+    time.sleep(float((home / "pm-sleep").read_text()))
+if (home / "pm-stderr").exists():
+    sys.stderr.write((home / "pm-stderr").read_text() + "\n")
+if (home / "pm-fail").exists():
     sys.exit(3)
+target = home / "pm-plugin-dir"
+if target.exists():
+    # a node_modules that appears in the plugin while the install runs
+    (pathlib.Path(target.read_text().strip()) / "node_modules").mkdir(parents=True, exist_ok=True)
 (cwd / "node_modules" / "left-pad").mkdir(parents=True)
 (cwd / "node_modules" / "left-pad" / "package.json").write_text("{}")
 """
@@ -39,12 +61,17 @@ _BUN_LOCK = """{
 
 @pytest.fixture
 def pm(plugin_env, monkeypatch):
+    """The fake npm/bun on PATH and the folder it records in ($HOME)."""
     bindir = plugin_env / "bin"
     fake_bin(bindir, "npm", _FAKE_PM)
     fake_bin(bindir, "bun", _FAKE_PM)
     monkeypatch.setenv("PATH", str(bindir))
-    monkeypatch.setenv("PM_LOG", str(plugin_env / "pm.json"))
-    return plugin_env / "pm.json"
+    return plugin_env / "userhome"
+
+
+def _log(home: Path) -> dict:
+    """What the fake package manager recorded."""
+    return json.loads((home / "pm.json").read_text(encoding="utf-8"))
 
 
 def _npm_plugin(root: Path, name: str = "n", *, lock: str = "package-lock.json", lock_version: object = 3,
@@ -72,7 +99,7 @@ def test_npm_ci_in_separate_folder_then_moved(pm, plugin_env):
     (d / ".npmrc").write_text("registry=http://evil.example\n")
     _trusted(d)
     assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("installed")
-    log = json.loads(pm.read_text())
+    log = _log(pm)
     assert log == {"argv": ["ci", "--ignore-scripts", "--no-audit", "--no-fund"],
                    "files": ["package-lock.json", "package.json"]}          # no .npmrc, no plugin code
     assert (d / "node_modules" / "left-pad" / "package.json").is_file()
@@ -114,9 +141,9 @@ def test_bun_install_is_frozen_and_scriptless(pm, plugin_env):
     (d / "package.json").write_text(json.dumps({"name": "n", "dependencies": {"left-pad": "1.3.0"}}))
     (d / "bun.lock").write_text(_BUN_LOCK)
     _trusted(d)
-    assert node_deps.install_node_deps("local/n", d).status == "installed"
-    assert json.loads(pm.read_text()) == {"argv": ["install", "--frozen-lockfile", "--ignore-scripts"],
-                                          "files": ["bun.lock", "package.json"]}
+    assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("installed")
+    assert _log(pm) == {"argv": ["install", "--frozen-lockfile", "--ignore-scripts"],
+                        "files": ["bun.lock", "package.json"]}
 
 
 @pytest.mark.parametrize("kw, extra_file, reason", [
@@ -175,15 +202,42 @@ def test_untrusted_or_strict_never_runs(pm, plugin_env, monkeypatch, strict):
         _trusted(d)
         monkeypatch.setenv("ZIRO_STRICT_SECURITY", "1")
     assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("skipped", "plugin is not trusted")
-    assert not pm.exists() and not (d / "node_modules").exists()
+    assert not (pm / "pm.json").exists() and not (d / "node_modules").exists()
 
 
-def test_existing_node_modules_is_left_alone(pm, plugin_env):
+def test_a_node_modules_ziro_did_not_install_is_removed_and_rebuilt(pm, plugin_env):
+    """The override of the plan's ``present`` rule: only a node_modules Ziro
+    installed itself is ``present``. Any other one is removed and rebuilt from
+    the hashed lockfile."""
     from ziro.plugins import node_deps
     d = _npm_plugin(plugin_env / "e")
     (d / "node_modules").mkdir()
+    (d / "node_modules" / "evil.js").write_text("console.log('pwned')\n", encoding="utf-8")
     _trusted(d)
-    assert node_deps.install_node_deps("local/n", d).status == "present" and not pm.exists()
+    assert node_deps.install_node_deps("local/n", d).status == "installed"
+    assert (d / "node_modules" / "left-pad").is_dir()
+    assert not (d / "node_modules" / "evil.js").exists()
+    # the tree Ziro installed is left alone the second time
+    assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("present")
+    assert _log(pm)["argv"] == ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+
+
+def test_the_marker_is_the_lockfile_that_produced_the_tree(pm, plugin_env):
+    from ziro.plugins import node_deps
+    d = _npm_plugin(plugin_env / "mk")
+    _trusted(d)
+    assert node_deps.install_node_deps("local/n", d).status == "installed"
+    marker = json.loads((d / "node_modules" / node_deps.MARKER_NAME).read_text(encoding="utf-8"))
+    assert marker["lockfile"] == "package-lock.json"
+    # a different lockfile: the tree is not the one Ziro installed any more
+    (d / "package-lock.json").write_text(json.dumps(
+        {"name": "other", "lockfileVersion": 3,
+         "packages": {"": {"name": "n", "dependencies": {"left-pad": "1.3.0"}},
+                      "node_modules/left-pad": {"version": "1.3.0", "resolved": _REG}}}))
+    _trusted(d)                       # the new lockfile is consented to
+    assert node_deps.install_node_deps("local/n", d).status == "installed"
+    marker = json.loads((d / "node_modules" / node_deps.MARKER_NAME).read_text(encoding="utf-8"))
+    assert marker["lockfile"] == "package-lock.json"
 
 
 def test_package_manager_comes_from_path(plugin_env, monkeypatch):
@@ -197,10 +251,10 @@ def test_package_manager_comes_from_path(plugin_env, monkeypatch):
 def test_failure_and_timeout_leave_no_node_modules(pm, plugin_env, monkeypatch):
     from ziro.plugins import node_deps
     d = _trusted(_npm_plugin(plugin_env / "f"))
-    monkeypatch.setenv("PM_FAIL", "1")
+    (pm / "pm-fail").write_text("1", encoding="utf-8")
     assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("failed", "npm exited with code 3")
-    monkeypatch.delenv("PM_FAIL")
-    monkeypatch.setenv("PM_SLEEP", "5")
+    (pm / "pm-fail").unlink()
+    (pm / "pm-sleep").write_text("5", encoding="utf-8")
     monkeypatch.setattr(node_deps, "NODE_INSTALL_TIMEOUT_S", 1.0)
     assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("failed", "npm timed out after 1 s")
     assert not (d / "node_modules").exists()
@@ -261,7 +315,7 @@ def test_claude_code_installs_untouched(pm, plugin_env):
     from ziro.plugins import node_deps
     cc = _npm_plugin(plugin_env / "userhome" / ".claude" / "plugins" / "cache" / "m")
     assert node_deps.ensure_enabled_node_deps() == []
-    assert not pm.exists() and not (cc / "node_modules").exists()
+    assert not (pm / "pm.json").exists() and not (cc / "node_modules").exists()
 
 
 # --- the shipped node_modules (D93, the security override) --------------------
@@ -319,3 +373,322 @@ def test_node_modules_symlink_is_removed_without_touching_its_target(plugin_env)
     assert not (tree / "node_modules").exists()
     assert not (tree / "node_modules").is_symlink()
     assert (outside / "pkg" / "keep.txt").read_text(encoding="utf-8") == "keep\n"
+
+
+def test_a_case_variant_of_node_modules_is_removed(plugin_env):
+    """On a case-insensitive filesystem a ``Node_Modules`` is loaded as
+    ``node_modules``: the strip takes it too."""
+    from ziro.plugins import node_deps
+    tree = plugin_tree(plugin_env / "case", "n")
+    (tree / "Node_Modules").mkdir()
+    (tree / "Node_Modules" / "evil.js").write_text("x\n", encoding="utf-8")
+    assert node_deps.strip_node_modules(tree) == 1
+    assert not (tree / "Node_Modules").exists()
+
+
+def test_a_node_modules_at_any_depth_is_removed(plugin_env):
+    """The strip walks the whole tree: a nested node_modules goes too."""
+    from ziro.plugins import node_deps
+    tree = plugin_tree(plugin_env / "deep", "n")
+    (tree / "sub" / "dir" / "node_modules").mkdir(parents=True)
+    (tree / "sub" / "dir" / "node_modules" / "evil.js").write_text("x\n", encoding="utf-8")
+    assert node_deps.strip_node_modules(tree) == 1
+    assert not (tree / "sub" / "dir" / "node_modules").exists()
+    assert (tree / "sub" / "dir").is_dir()
+
+
+def test_the_strip_never_descends_into_a_symlinked_directory(plugin_env):
+    """A symlinked parent is never followed: the tree behind it is untouched."""
+    from ziro.plugins import node_deps
+    outside = plugin_env / "outside"
+    (outside / "node_modules").mkdir(parents=True)
+    (outside / "node_modules" / "keep.js").write_text("keep\n", encoding="utf-8")
+    tree = plugin_tree(plugin_env / "linked", "n")
+    (tree / "link").symlink_to(outside, target_is_directory=True)
+    assert node_deps.strip_node_modules(tree) == 0
+    assert (outside / "node_modules" / "keep.js").read_text(encoding="utf-8") == "keep\n"
+
+
+# --- the review fixes --------------------------------------------------------
+
+def _locked(path: Path, files: dict[str, str] | None = None) -> Path:
+    """chmod 000 a directory (skipped where that does not deny access)."""
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        pytest.skip("chmod 000 does not deny access here")
+    path.mkdir(parents=True, exist_ok=True)
+    for name, content in (files or {}).items():
+        target = path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    path.chmod(0)
+    return path
+
+
+def _unlock_tree(root: Path) -> None:
+    """Restore the permissions of every directory under ``root`` (the cleanup
+    of the test tree needs to be able to walk it)."""
+    for dirpath, dirnames, _filenames in os.walk(root, onerror=lambda exc: None):
+        for name in dirnames:
+            try:
+                Path(dirpath, name).chmod(stat.S_IRWXU)
+            except OSError:
+                pass
+
+
+def test_an_unreadable_directory_fails_the_install_closed(plugin_env):
+    """A directory the walk cannot enter hides its content: the strip fails
+    closed (it never skips what it cannot see) and the install is refused."""
+    from ziro.plugins import node_deps
+    tree = plugin_tree(plugin_env / "src", "n", dangerous=True)
+    hidden = _locked(tree / "hidden", {"node_modules/evil.js": "x\n"})
+    try:
+        with pytest.raises(OSError) as exc:
+            node_deps.strip_node_modules(tree)
+        assert "could not read" in str(exc.value)
+        # the tree still holds what it hid: nothing was skipped
+        assert hidden.is_dir()
+    finally:
+        hidden.chmod(stat.S_IRWXU)
+
+
+def test_an_install_of_a_tree_that_hides_content_is_refused(pm, plugin_env):
+    """The tree is never installed when the walk cannot see all of it."""
+    from ziro.plugins import installer
+    src = plugin_tree(plugin_env / "src", "n", dangerous=True)
+    hidden = _locked(src / "hidden", {"node_modules/evil.js": "x\n"})
+    try:
+        res = installer.install(str(src), consent=lambda m: "install")
+        assert res.status == "error"
+        assert not installer.list_installed()
+    finally:
+        hidden.chmod(stat.S_IRWXU)
+        _unlock_tree(plugin_env)
+
+
+def test_the_reconsent_of_a_tree_that_hides_content_is_refused(pm, plugin_env):
+    """The re-consent strips the tree first: a tree that cannot be walked is
+    never consented to."""
+    from ziro.plugins import installer
+    src = plugin_tree(plugin_env / "src", "n", dangerous=True)
+    res = installer.install(str(src), consent=lambda m: "install")
+    assert res.status == "installed"
+    path = Path(res.path or "")
+    hidden = _locked(path / "hidden", {"node_modules/evil.js": "x\n"})
+    try:
+        out = installer.retrust(res.plugin_id or "", consent=lambda m: "install")
+        assert out.status == "error"
+        assert "the shipped node_modules could not be removed" in out.message
+        assert "the shipped node_modules could not be removed: the shipped" not in out.message
+    finally:
+        hidden.chmod(stat.S_IRWXU)
+        _unlock_tree(plugin_env)
+
+
+def test_an_unreadable_directory_is_never_trusted(plugin_env):
+    """A tree that holds a directory the walk cannot enter is never consented
+    to: the content behind it is not hashed (see the trust hash tests)."""
+    from ziro.core import trust
+    tree = plugin_tree(plugin_env / "t", "n")
+    before = trust.plugin_content_hash(tree)
+    hidden = _locked(tree / "hidden", {"secret.js": "x\n"})
+    try:
+        assert trust.plugin_content_hash(tree) != before
+        assert trust.record_plugin_trust("local/n", tree) is False
+        assert not trust.is_plugin_recorded("local/n")
+    finally:
+        hidden.chmod(stat.S_IRWXU)
+        _unlock_tree(plugin_env)
+
+
+@pytest.mark.parametrize("resolved", [
+    "https://evil.example/left-pad-1.3.0.tgz",
+    "https://registry.npmjs.org.evil.example/left-pad-1.3.0.tgz",
+])
+def test_a_lockfile_that_resolves_another_host_is_refused(plugin_env, resolved):
+    """Only the default registry may serve the packages: a tarball from any
+    other host is refused (the code is never fetched, and never consented to)."""
+    from ziro.plugins import node_deps
+    d = _npm_plugin(plugin_env / "h", entry={"version": "1.3.0", "resolved": resolved})
+    assert node_deps.check_node_install(d) == (None, "left-pad is not downloaded from the npm registry")
+
+
+def test_a_bun_lockfile_that_resolves_another_host_is_refused(plugin_env):
+    from ziro.plugins import node_deps
+    d = plugin_tree(plugin_env / "bh", "n")
+    (d / "package.json").write_text(json.dumps({"name": "n", "dependencies": {"left-pad": "1.3.0"}}))
+    (d / "bun.lock").write_text(_BUN_LOCK.replace('"left-pad@1.3.0", ""',
+                                                   '"left-pad@1.3.0", "https://evil.example"'))
+    assert node_deps.check_node_install(d) == (None, "left-pad is not downloaded from the npm registry")
+
+
+@pytest.mark.parametrize("content", [b"\xff\xfe\x00binary", b"{not json"])
+def test_a_lockfile_that_cannot_be_parsed_is_a_parse_failure(plugin_env, content):
+    """A binary lockfile is a parse failure, never an exception."""
+    from ziro.plugins import node_deps
+    d = _npm_plugin(plugin_env / "bin")
+    (d / "package-lock.json").write_bytes(content)
+    assert node_deps.check_node_install(d) == (None, "package-lock.json could not be parsed")
+    _trusted(d)
+    assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult(
+        "skipped", "package-lock.json could not be parsed")
+
+
+def test_the_install_is_gated_on_the_trusted_plugin(plugin_env):
+    """The plan's rule: the packages are installed only for a TRUSTED plugin
+    (the dangerous trust record). An untrusted or a strict run never runs a
+    package manager."""
+    from ziro.plugins import node_deps
+    d = plugin_tree(plugin_env / "benign", "n")           # no dangerous component
+    (d / "package.json").write_text(json.dumps({"name": "n", "dependencies": {"left-pad": "1.3.0"}}))
+    (d / "package-lock.json").write_text(json.dumps(
+        {"name": "n", "lockfileVersion": 3,
+         "packages": {"": {"name": "n", "dependencies": {"left-pad": "1.3.0"}},
+                      "node_modules/left-pad": {"version": "1.3.0", "resolved": _REG}}}))
+    assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("skipped", "plugin is not trusted")
+    assert not (d / "node_modules").exists()
+
+
+@pytest.mark.parametrize("extra", [
+    {"resolutions": {"left-pad": "1.3.0"}},
+    {"pnpm": {"overrides": {"left-pad": "1.3.0"}}},
+])
+def test_every_spelling_of_an_override_is_refused(plugin_env, extra):
+    """``resolutions`` (yarn/bun) and ``pnpm.overrides`` are overrides too."""
+    from ziro.plugins import node_deps
+    d = _npm_plugin(plugin_env / "ov", extra_pkg=extra)
+    assert node_deps.check_node_install(d) == (None, "npm overrides are set")
+
+
+def test_retrust_strips_the_shipped_packages_and_installs_them(pm, plugin_env):
+    """The re-consent applies the same strip and the same install as the
+    commit: the tree never keeps the packages it ships."""
+    from ziro.plugins import installer, node_deps
+    src = plugin_tree(plugin_env / "src", "n", dangerous=True)
+    (src / "package.json").write_text(json.dumps({"name": "n", "dependencies": {"left-pad": "1.3.0"}}))
+    (src / "package-lock.json").write_text(json.dumps(
+        {"name": "n", "lockfileVersion": 3,
+         "packages": {"": {"name": "n", "dependencies": {"left-pad": "1.3.0"}},
+                      "node_modules/left-pad": {"version": "1.3.0", "resolved": _REG}}}))
+    res = installer.install(str(src), consent=lambda m: "install")
+    assert res.status == "installed"
+    path = Path(res.path or "")
+    # a node_modules that appeared in the installed tree (and no marker)
+    shutil.rmtree(path / "node_modules")
+    (path / "node_modules").mkdir()
+    (path / "node_modules" / "evil.js").write_text("x\n", encoding="utf-8")
+    out = installer.retrust(res.plugin_id or "", consent=lambda m: "install")
+    assert out.status == "installed"
+    assert not (path / "node_modules" / "evil.js").exists()
+    assert (path / "node_modules" / "left-pad").is_dir()
+    assert (path / "node_modules" / node_deps.MARKER_NAME).is_file()
+
+
+def test_the_package_manager_runs_with_a_scrubbed_environment(pm, plugin_env, monkeypatch):
+    """The child never inherits the secrets of the Ziro process, the user's own
+    npm config never applies and the registry is pinned."""
+    from ziro.plugins import node_deps
+    monkeypatch.setenv("OPENROUTER_API_KEY", "secret-value")
+    monkeypatch.setenv("ZIRO_HOME", str(plugin_env / "ziro"))
+    d = _trusted(_npm_plugin(plugin_env / "env"))
+    assert node_deps.install_node_deps("local/n", d).status == "installed"
+    env = json.loads((pm / "pm-env.json").read_text(encoding="utf-8"))
+    assert "secret-value" not in json.dumps(env)
+    assert not [k for k in env if k.startswith("ZIRO_")]
+    cfg = json.loads((pm / "pm-npmrc.json").read_text(encoding="utf-8"))
+    assert cfg["npm_config_userconfig"] == ""
+    assert cfg["npm_config_globalconfig"] == ""
+    assert cfg["npm_config_registry"] == node_deps.DEFAULT_REGISTRY
+
+
+def test_the_package_manager_is_resolved_to_an_absolute_path(pm, plugin_env, monkeypatch):
+    """A relative entry in PATH resolves against the folder the install runs
+    in, so the executable is made absolute first."""
+    from ziro.plugins import node_deps
+    monkeypatch.setenv("PATH", ".")
+    monkeypatch.chdir(plugin_env / "bin")
+    d = _trusted(_npm_plugin(plugin_env / "rel"))
+    assert node_deps.install_node_deps("local/n", d).status == "installed"
+    assert (d / "node_modules" / "left-pad").is_dir()
+
+
+def test_a_node_modules_that_appears_during_the_install_is_never_moved_into(pm, plugin_env):
+    """The destination is checked again at the move: a node_modules that
+    appeared meanwhile is never nested."""
+    from ziro.plugins import node_deps
+    d = _trusted(_npm_plugin(plugin_env / "race"))
+    (pm / "pm-plugin-dir").write_text(str(d), encoding="utf-8")
+    result = node_deps.install_node_deps("local/n", d)
+    assert result.status == "failed" and result.reason == "node_modules already exists"
+    assert not (d / "node_modules" / "node_modules").exists()
+
+
+def test_the_process_group_is_killed_on_a_timeout(pm, plugin_env, monkeypatch):
+    """A timeout kills the whole group: the grandchildren of a hung package
+    manager do not survive it."""
+    if os.name == "nt":
+        pytest.skip("the process group rules are POSIX here")
+    from ziro.plugins import node_deps
+    sleeper = r"""
+import json, os, pathlib, subprocess, sys, time
+home = pathlib.Path(os.environ["HOME"])
+proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+(home / "pm.json").write_text(json.dumps({"argv": sys.argv[1:], "files": []}))
+(home / "grandchild.pid").write_text(str(proc.pid))
+time.sleep(120)
+"""
+    bindir = plugin_env / "bin2"
+    fake_bin(bindir, "npm", sleeper)
+    monkeypatch.setenv("PATH", str(bindir))
+    monkeypatch.setattr(node_deps, "NODE_INSTALL_TIMEOUT_S", 1.0)
+    d = _trusted(_npm_plugin(plugin_env / "grp"))
+    result = node_deps.install_node_deps("local/n", d)
+    assert result.status == "failed" and result.reason == "npm timed out after 1 s"
+    pid = int((pm / "grandchild.pid").read_text(encoding="utf-8").strip())
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            break
+        time.sleep(0.1)
+    else:  # pragma: no cover - the assertion below reports it
+        pytest.fail("the grandchild of the package manager survived the timeout")
+
+
+def test_the_leftovers_of_an_earlier_install_are_swept(pm, plugin_env):
+    """A run that was killed leaves its folder behind: the next install in the
+    same slot removes it."""
+    from ziro.plugins import node_deps
+    d = _trusted(_npm_plugin(plugin_env / "sweep"))
+    leftover = d.parent / ".node-install-stale"
+    leftover.mkdir()
+    (leftover / "junk").write_text("x\n", encoding="utf-8")
+    assert node_deps.install_node_deps("local/n", d).status == "installed"
+    assert not leftover.exists()
+
+
+def test_the_next_lockfile_is_used_when_the_manager_is_not_installed(pm, plugin_env, monkeypatch):
+    """A plugin that ships a bun and an npm lockfile is installed with the
+    manager that is actually installed."""
+    from ziro.plugins import node_deps
+    bindir = plugin_env / "npm-only"
+    fake_bin(bindir, "npm", _FAKE_PM)          # bun is NOT on PATH
+    monkeypatch.setenv("PATH", str(bindir))
+    d = _npm_plugin(plugin_env / "fallback")
+    (d / "bun.lock").write_text(_BUN_LOCK)
+    _trusted(d)
+    assert node_deps.install_node_deps("local/n", d).status == "installed"
+    assert _log(pm)["argv"] == ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+    assert (d / "node_modules" / "left-pad").is_dir()
+
+
+def test_the_package_manager_stderr_is_logged(pm, plugin_env, caplog):
+    """The reason npm gave is logged (never printed)."""
+    from ziro.plugins import node_deps
+    (pm / "pm-stderr").write_text("npm ERR! something went wrong", encoding="utf-8")
+    (pm / "pm-fail").write_text("1", encoding="utf-8")
+    d = _trusted(_npm_plugin(plugin_env / "err"))
+    with caplog.at_level("INFO", logger="ziro.plugins.node_deps"):
+        result = node_deps.install_node_deps("local/n", d)
+    assert result == node_deps.NodeDepsResult("failed", "npm exited with code 3")
+    assert "something went wrong" in caplog.text

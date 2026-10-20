@@ -254,6 +254,43 @@ def _iter_plugin_entries(base: Path) -> Iterator[tuple[Path, Path]]:
         yield f, rel
 
 
+def _relative_posix(path: Path, base: Path) -> str:
+    """The path relative to ``base`` (the absolute one when it is outside)."""
+    try:
+        return path.relative_to(base).as_posix()
+    except ValueError:  # pragma: no cover - the walk never leaves base
+        return path.as_posix()
+
+
+def _unreadable_dirs(base: Path) -> list[str]:
+    """The relative paths of the directories of the tree that cannot be read.
+
+    A directory the walk cannot enter holds content the hash does not cover,
+    so it is part of the hash: a tree that gains one no longer matches the hash
+    it was consented with, and a tree that holds one is never consented to (the
+    trust record is refused). A tree that hides its content cannot be
+    verified."""
+    found: list[str] = []
+    if not base.is_dir():
+        return found
+    stack: list[Path] = [base]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                entries = sorted(it, key=lambda entry: entry.name)
+        except OSError:
+            found.append(_relative_posix(current, base))
+            continue
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(Path(entry.path))
+            except OSError:
+                found.append(_relative_posix(Path(entry.path), base))
+    return sorted(found)
+
+
 def _plugin_hashes(plugin_dir: Path, *, read_all: bool) -> tuple[str, str, bool]:
     """The current tree hash, the legacy tree hash, and whether the tree holds
     an entry that resolves OUTSIDE the plugin root.
@@ -268,6 +305,10 @@ def _plugin_hashes(plugin_dir: Path, *, read_all: bool) -> tuple[str, str, bool]
     symlinks that point outside the tree included). The legacy digest is the
     legacy one only with ``read_all=True`` (with ``read_all=False`` the legacy
     files are never read, so that digest means nothing).
+
+    The current digest also covers the directories the walk cannot enter: the
+    content behind them is not hashed, so the tree that holds one never matches
+    the hash of the same tree without it.
     """
     base = Path(plugin_dir).resolve()
     current = hashlib.sha256()
@@ -292,6 +333,8 @@ def _plugin_hashes(plugin_dir: Path, *, read_all: bool) -> tuple[str, str, bool]
         if excluded or outside:
             continue
         _update_hash(current, rel.as_posix(), data)
+    for hidden in _unreadable_dirs(base):
+        _update_hash(current, f"!unreadable:{hidden}", None)
     return current.hexdigest(), legacy.hexdigest(), out_of_tree
 
 
@@ -422,7 +465,15 @@ def record_plugin_trust(
     expected_hash: str | None = None,
 ) -> bool:
     """Trust ``plugin_id`` at its current trust hash. With ``expected_hash`` (the hash the
-    user consented to) nothing is recorded, and False returned, when the plugin changed since."""
+    user consented to) nothing is recorded, and False returned, when the plugin changed since.
+
+    A tree that holds a directory the walk cannot enter is never consented to:
+    its content is not hashed, so the consent would not cover it. Nothing is
+    recorded and False is returned."""
+    base = Path(plugin_dir).resolve()
+    if _unreadable_dirs(base):
+        logger.debug("the plugin trust record was not written: the plugin tree holds a directory that cannot be read")
+        return False
     h = plugin_trust_hash(plugin_dir, entry)
     if expected_hash is not None and h != expected_hash:
         return False
@@ -459,7 +510,12 @@ def record_plugin_persona_consent(
     """Record the user's consent to a plugin's persona at its current trust hash.
 
     The hash is the plugin's tree hash (plus its marketplace entry), so an edit
-    re-revokes the consent exactly like the dangerous trust does."""
+    re-revokes the consent exactly like the dangerous trust does. A tree that
+    holds a directory the walk cannot enter is never consented to."""
+    base = Path(plugin_dir).resolve()
+    if _unreadable_dirs(base):
+        logger.debug("the plugin persona consent was not written: the plugin tree holds a directory that cannot be read")
+        return False
     h = plugin_trust_hash(plugin_dir, entry)
     global _revision
     data = _load()

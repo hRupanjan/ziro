@@ -774,7 +774,7 @@ def commit(
     try:
         from ziro.plugins import node_deps
 
-        result = node_deps.install_node_deps(staged.plugin_id, dest)
+        result = node_deps.prepare_node_deps(staged.plugin_id, dest)
         if result.status in ("skipped", "failed"):
             notes.append(f"dependencies not installed: {result.reason}")
     except Exception:  # noqa: BLE001 - the packages are never worth a failed install
@@ -953,6 +953,16 @@ def retrust(plugin_id: str, *, consent: ConsentFn) -> InstallResult:
             logger.debug("the plugin trust record could not be written")
         _update_ledger(lambda data_: _set_flag(data_, pid, "pending_trust", True))
         return InstallResult("safe_only", pid, str(path), "", manifest)
+    # A node_modules the plugin SHIPS is never kept (D93): the tree is stripped
+    # BEFORE the re-consent, so the consent covers the tree without its
+    # packages and a tree that cannot be walked is never consented to.
+    try:
+        from ziro.plugins import node_deps
+
+        node_deps.strip_node_modules(path)
+    except OSError as exc:
+        return InstallResult("error", pid, str(path),
+                             f"the shipped node_modules could not be removed: {exc}", manifest)
     try:
         trust.record_plugin_trust(pid, path)
         if plugin.settings.get("agent"):
@@ -961,7 +971,19 @@ def retrust(plugin_id: str, *, consent: ConsentFn) -> InstallResult:
         logger.debug("the plugin trust record could not be written")
         return InstallResult("error", pid, str(path), "the trust record could not be written", manifest)
     _update_ledger(lambda data_: _set_flag(data_, pid, "pending_trust", False))
-    return InstallResult("installed", pid, str(path), "", manifest)
+    # The Node packages of the plugin (D93): the same install the commit does,
+    # now that the tree is trusted. A skip or a failure never fails the
+    # re-consent: the note says why the packages are missing.
+    notes: list[str] = []
+    try:
+        from ziro.plugins import node_deps
+
+        result = node_deps.prepare_node_deps(pid, path)
+        if result.status in ("skipped", "failed"):
+            notes.append(f"dependencies not installed: {result.reason}")
+    except Exception:  # noqa: BLE001 - the packages are never worth a failed consent
+        logger.debug("the plugin Node dependencies could not be installed")
+    return InstallResult("installed", pid, str(path), "", manifest, notes=notes)
 
 
 def _set_entry(data: dict[str, dict], plugin_id: str, entry: dict[str, object]) -> bool:

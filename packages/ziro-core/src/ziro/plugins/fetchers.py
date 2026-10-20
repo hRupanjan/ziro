@@ -704,6 +704,25 @@ def _npm_registry(spec: SourceSpec) -> str:
     return registry
 
 
+def npm_isolated_env(root: Path, *, config_dir: Path | None = None) -> dict[str, str]:
+    """The environment of an npm/bun child: the allowlist and an EMPTY user
+    and global npm config.
+
+    The isolation the npm fetch uses, shared with the Node dependency install
+    (D93): the user's own ``.npmrc`` (and a hostile one in the process cwd)
+    never applies, so it can never redirect the registry. The two config files
+    are written into ``root`` (or into ``config_dir`` when the caller keeps its
+    own folder free of them)."""
+    folder = config_dir or root
+    userrc, globalrc = folder / "userrc", folder / "globalrc"
+    userrc.write_text("", encoding="utf-8")
+    globalrc.write_text("", encoding="utf-8")
+    env = _process_env()
+    env["npm_config_userconfig"] = str(userrc)
+    env["npm_config_globalconfig"] = str(globalrc)
+    return env
+
+
 def _newest_tarball(directory: Path) -> Path | None:
     """The newest ``*.tgz`` of a directory (``npm pack`` writes exactly one)."""
     try:
@@ -738,12 +757,7 @@ def _fetch_npm(spec: SourceSpec, dest: Path) -> str:
         work = root / "work"
         work.mkdir()
         (work / "package.json").write_text("{}", encoding="utf-8")
-        userrc, globalrc = root / "userrc", root / "globalrc"
-        userrc.write_text("", encoding="utf-8")
-        globalrc.write_text("", encoding="utf-8")
-        env = _process_env()
-        env["npm_config_userconfig"] = str(userrc)
-        env["npm_config_globalconfig"] = str(globalrc)
+        env = npm_isolated_env(root)
         out_dir = root / "out"
         out_dir.mkdir()
         cmd = [exe, "pack", package, "--ignore-scripts", "--pack-destination", str(out_dir), "--registry", registry]

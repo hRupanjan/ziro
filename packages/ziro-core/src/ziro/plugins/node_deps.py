@@ -9,10 +9,14 @@ under strict rules:
   ``pnpm-lock.yaml``, ``bun.lockb``) is skipped: its resolution is not the one
   the lockfile states.
 * every dependency is pinned to an EXACT version and is downloaded over https
-  from a registry. A git, file, link, workspace or tarball dependency is
-  refused.
-* no ``overrides`` and no ``patchedDependencies``: both change what is installed
-  behind the lockfile's back.
+  from the DEFAULT registry (``registry.npmjs.org``). A git, file, link,
+  workspace or tarball dependency is refused, and so is a package that is
+  resolved anywhere else than the registry: the install runs isolated (the
+  user's own npm/bun config is never read and the registry is pinned), so the
+  default registry is the only host the child can reach.
+* no ``overrides`` (npm), no ``resolutions`` (yarn/bun) and no
+  ``pnpm.overrides``: every spelling of an override changes what is installed
+  behind the lockfile's back. No ``patchedDependencies`` either.
 * the install runs in its OWN folder, holding only ``package.json`` and the
   lockfile (the plugin's own ``.npmrc``, ``bunfig.toml`` and code are never
   copied), with the lifecycle scripts disabled and a frozen lockfile.
@@ -28,12 +32,15 @@ stay hashed, so the installed tree stays determined by the consented content.
 code the user never consented to. :func:`strip_node_modules` removes it from
 every staged tree before the content hash is computed and before the tree is
 committed, and the packages are rebuilt from the hashed lockfile instead. The
-``present`` status therefore only ever applies to a ``node_modules`` Ziro
-installed itself.
+strip FAILS CLOSED: a directory that cannot be read (and a tree that cannot be
+walked) is an error, never a skip, because a tree that hides its content
+cannot be verified. The ``present`` status therefore only ever applies to a
+``node_modules`` Ziro installed itself (the marker it writes in the tree).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -45,6 +52,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
+
+from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree
+from ziro.plugins.fetchers import NPM_DEFAULT_REGISTRY, npm_isolated_env
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +78,25 @@ DEP_KEYS: tuple[str, ...] = ("dependencies", "devDependencies", "optionalDepende
 NODE_LOCKFILES: tuple[str, ...] = (
     "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb",
 )
+
+# The registry the packages may come from: the npm/bun DEFAULT registry. The
+# install runs isolated (the user's own npm/bun config is never read and the
+# registry is pinned in the child's environment), so this is the only host the
+# child can reach. A lockfile that resolves a package anywhere else is refused.
+DEFAULT_REGISTRY: str = NPM_DEFAULT_REGISTRY
+
+# The hosts a ``resolved`` url may point at (the default registry).
+REGISTRY_HOSTS: tuple[str, ...] = ("registry.npmjs.org",)
+
+# The marker Ziro writes in the node_modules it installed: the lockfile that
+# produced it. A node_modules without it arrived some other way.
+MARKER_NAME: str = ".ziro-node-deps"
+
+# The prefix of the folder the install runs in (inside the plugin's slot).
+INSTALL_DIR_PREFIX: str = ".node-install-"
+
+# The prefix of the folder the npm/bun config of the install lives in.
+CONFIG_DIR_PREFIX: str = ".node-config-"
 
 # An exact version: no range, no tag, no url.
 _EXACT = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
@@ -107,10 +137,12 @@ def _read_json(path: Path) -> dict[str, object] | None:
 def _read_lockfile(path: Path, manager: str) -> tuple[dict[str, object] | None, str]:
     """The parsed lockfile (and the reason when it cannot be parsed).
 
-    ``bun.lock`` is JSONC: the trailing commas are stripped before it is parsed."""
+    ``bun.lock`` is JSONC: the trailing commas are stripped before it is parsed.
+    A lockfile that is not valid UTF-8 (a binary one) is a parse failure, never
+    an exception."""
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, ValueError):
         return None, f"{path.name} could not be parsed"
     if manager == "bun":
         # ponytail: trailing-comma strip; a real JSONC parser if bun.lock strings ever contain ",}"
@@ -155,6 +187,22 @@ def _lock_root(data: Mapping[str, object], manager: str) -> Mapping[str, object]
 
 # --- the rules ---------------------------------------------------------------
 
+def _registry_host(url: str) -> str:
+    """The host of a resolved url ("" when it has none)."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return ""
+    return (parsed.hostname or "").lower().rstrip(".")
+
+
+def _host_reason(name: str, url: str) -> str:
+    """Why a resolved url does not point at the registry ("" when it does)."""
+    if _registry_host(url) not in REGISTRY_HOSTS:
+        return f"{name} is not downloaded from the npm registry"
+    return ""
+
+
 def _npm_package_reason(name: str, entry: object) -> str:
     """Why one npm lockfile package is not a registry package at an exact
     version ("" when it is one)."""
@@ -170,6 +218,9 @@ def _npm_package_reason(name: str, entry: object) -> str:
         if not resolved.startswith("https://"):
             # git, file, a tarball path: not a registry package
             return f"{name} is not a registry package pinned to an exact version"
+        reason = _host_reason(name, resolved)
+        if reason:
+            return reason
     elif resolved is not None and not isinstance(resolved, str):
         return f"{name} is not a registry package pinned to an exact version"
     version = entry.get("version")
@@ -195,36 +246,27 @@ def _bun_package_reason(name: str, entry: object) -> str:
             return f"{name} is not downloaded over https"
         if not registry.startswith("https://"):
             return f"{name} is not a registry package pinned to an exact version"
+        reason = _host_reason(name, registry)
+        if reason:
+            return reason
     elif registry is not None and not isinstance(registry, str):
         return f"{name} is not a registry package pinned to an exact version"
     return ""
 
 
-def check_node_install(plugin_dir: Path) -> tuple[NodePlan | None, str]:
-    """What Ziro would install for the plugin in ``plugin_dir``.
+def _check_lockfiles(root: Path, names: tuple[str, ...]) -> tuple[NodePlan | None, str]:
+    """The plan of the first lockfile of ``names`` that is present.
 
-    Returns ``(None, "")`` when there is nothing to do (no ``package.json`` or
-    no lockfile), ``(None, reason)`` when the plugin is skipped, and
-    ``(plan, "")`` when the install may run.
-
-    Pure: it reads files only, and never runs anything."""
-    root = Path(plugin_dir)
-    if not (root / "package.json").is_file():
-        return None, ""
-    if not any((root / name).is_file() for name in NODE_LOCKFILES):
-        return None, ""
-    for name in UNSUPPORTED_LOCKFILES:
-        if (root / name).is_file():
-            return None, f"{name} is not supported"
+    The rules of :func:`check_node_install`, for one set of candidates."""
     lockfile: Path | None = None
     manager: Literal["npm", "bun"] = "npm"
-    for name in LOCKFILES:
+    for name in names:
         candidate = root / name
         if candidate.is_file():
             lockfile = candidate
             manager = "bun" if name == "bun.lock" else "npm"
             break
-    if lockfile is None:  # pragma: no cover - the check above guarantees one
+    if lockfile is None:
         return None, ""
     package = _read_json(root / "package.json") or {}
     data, parse_error = _read_lockfile(lockfile, manager)
@@ -237,7 +279,15 @@ def check_node_install(plugin_dir: Path) -> tuple[NodePlan | None, str]:
     else:
         if isinstance(version, bool) or not isinstance(version, int) or version > 2:
             return None, f"{lockfile.name} lockfileVersion {_version_text(version)} is not supported"
+    # every spelling of an override changes what is installed behind the
+    # lockfile's back: npm's ``overrides``, yarn/bun's ``resolutions`` and
+    # pnpm's ``pnpm.overrides``.
     if "overrides" in package:
+        return None, "npm overrides are set"
+    if "resolutions" in package:
+        return None, "npm overrides are set"
+    pnpm = package.get("pnpm")
+    if isinstance(pnpm, Mapping) and "overrides" in pnpm:
         return None, "npm overrides are set"
     if "patchedDependencies" in package:
         return None, "patchedDependencies are set"
@@ -268,6 +318,25 @@ def check_node_install(plugin_dir: Path) -> tuple[NodePlan | None, str]:
     return NodePlan(manager, lockfile), ""
 
 
+def check_node_install(plugin_dir: Path) -> tuple[NodePlan | None, str]:
+    """What Ziro would install for the plugin in ``plugin_dir``.
+
+    Returns ``(None, "")`` when there is nothing to do (no ``package.json`` or
+    no lockfile), ``(None, reason)`` when the plugin is skipped, and
+    ``(plan, "")`` when the install may run.
+
+    Pure: it reads files only, and never runs anything."""
+    root = Path(plugin_dir)
+    if not (root / "package.json").is_file():
+        return None, ""
+    if not any((root / name).is_file() for name in NODE_LOCKFILES):
+        return None, ""
+    for name in UNSUPPORTED_LOCKFILES:
+        if (root / name).is_file():
+            return None, f"{name} is not supported"
+    return _check_lockfiles(root, LOCKFILES)
+
+
 # --- the shipped node_modules ------------------------------------------------
 
 def strip_node_modules(tree: Path) -> int:
@@ -279,10 +348,16 @@ def strip_node_modules(tree: Path) -> int:
     installs are rebuilt from the hashed lockfile instead.
 
     Symlinks are never followed: a ``node_modules`` symlink is removed as a
-    link and its target is left alone. Returns the number of removed entries.
+    link and its target is left alone. The name is matched case-insensitively:
+    on a case-insensitive filesystem a ``Node_Modules`` would be loaded as
+    ``node_modules``.
 
-    Raises ``OSError`` when a directory could not be removed (the caller must
-    then refuse the tree: a tree that still ships its packages is not safe)."""
+    Returns the number of removed entries.
+
+    Raises ``OSError`` when the tree cannot be walked (a directory that cannot
+    be read) or when an entry cannot be removed: the caller must then refuse
+    the tree. A tree that hides its content cannot be verified, so the walk
+    fails closed instead of skipping what it cannot see."""
     root = Path(tree)
     removed = 0
     stack: list[Path] = [root]
@@ -291,30 +366,90 @@ def strip_node_modules(tree: Path) -> int:
         try:
             with os.scandir(current) as it:
                 entries = list(it)
-        except OSError:
-            continue
+        except OSError as exc:
+            raise OSError(f"could not read {current}") from exc
         for entry in entries:
-            if entry.name != "node_modules":
+            if entry.name.casefold() != "node_modules":
                 continue
             path = Path(entry.path)
-            if entry.is_symlink():
-                path.unlink()
-            elif entry.is_dir(follow_symlinks=False):
-                shutil.rmtree(path, ignore_errors=True)
-                if path.exists():
-                    raise OSError(f"the shipped node_modules could not be removed: {path}")
-            else:
-                path.unlink()
+            try:
+                if entry.is_symlink():
+                    path.unlink()
+                elif entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(path, ignore_errors=True)
+                    if path.exists():
+                        raise OSError(f"could not remove {path}")
+                else:
+                    path.unlink()
+            except OSError as exc:
+                raise OSError(f"could not remove {path}") from exc
             removed += 1
         for entry in entries:
-            if entry.name == "node_modules":
+            if entry.name.casefold() == "node_modules":
                 continue
             try:
                 if entry.is_dir(follow_symlinks=False):
                     stack.append(Path(entry.path))
-            except OSError:
-                continue
+            except OSError as exc:
+                raise OSError(f"could not read {entry.path}") from exc
     return removed
+
+
+# --- the installed tree ------------------------------------------------------
+
+def _lockfile_digest(lockfile: Path) -> str:
+    """The digest of the lockfile that produced an installed tree."""
+    try:
+        return hashlib.sha256(lockfile.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _marker_file(root: Path) -> Path:
+    """The marker Ziro writes in the node_modules it installed."""
+    return root / "node_modules" / MARKER_NAME
+
+
+def _installed_by_ziro(root: Path) -> bool:
+    """Whether the node_modules of the tree is the one Ziro installed.
+
+    The marker holds the digest of the lockfile that produced it: a
+    node_modules without it (or built from another lockfile) arrived some
+    other way, so it is never taken for "the packages are installed"."""
+    try:
+        data = json.loads(_marker_file(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, Mapping):
+        return False
+    name = data.get("lockfile")
+    digest = data.get("sha256")
+    if not isinstance(name, str) or not isinstance(digest, str):
+        return False
+    lockfile = root / name
+    if not lockfile.is_file():
+        return False
+    return _lockfile_digest(lockfile) == digest
+
+
+def _write_marker(root: Path, plan: NodePlan) -> None:
+    """Mark the installed tree as the one Ziro installed."""
+    payload = {
+        "lockfile": plan.lockfile.name,
+        "sha256": _lockfile_digest(plan.lockfile),
+        "manager": plan.manager,
+    }
+    _marker_file(root).write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+
+
+def _remove_node_modules(root: Path) -> None:
+    """Remove the node_modules of the tree (the one Ziro did not install)."""
+    path = root / "node_modules"
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        path.unlink()
+        return
+    if path.is_dir():
+        shutil.rmtree(path)
 
 
 # --- the install -------------------------------------------------------------
@@ -331,62 +466,173 @@ def _failed(reason: str) -> NodeDepsResult:
     return NodeDepsResult("failed", reason)
 
 
+def _sweep_install_dirs(slot: Path) -> None:
+    """Remove the leftovers of an earlier install (a run that was killed)."""
+    try:
+        for entry in slot.iterdir():
+            if entry.name.startswith(INSTALL_DIR_PREFIX) and entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def _manager_on_path(root: Path, plan: NodePlan) -> tuple[NodePlan, str] | None:
+    """The plan of the first lockfile whose manager is installed.
+
+    The lockfile order is fixed (bun, shrinkwrap, package-lock), but a plugin
+    that ships both a bun and an npm lockfile is installed with the manager
+    that is actually on PATH."""
+    for name in LOCKFILES:
+        if name == plan.lockfile.name:
+            continue
+        if not (root / name).is_file():
+            continue
+        candidate, _ = _check_lockfiles(root, (name,))
+        if candidate is None:
+            continue
+        exe = shutil.which(candidate.manager)
+        if exe:
+            return candidate, os.path.abspath(exe)
+    return None
+
+
+def _run_manager(
+    exe: str, args: tuple[str, ...], folder: Path, env: Mapping[str, str],
+) -> tuple[int, str, str, bool]:
+    """Run the package manager: ``(exit code, stdout, stderr, timed out)``.
+
+    The child runs in its own process group, so a timeout kills the whole
+    tree: a bare kill would leave the grandchildren of a hung (or hostile)
+    package manager running."""
+    proc = subprocess.Popen(
+        [exe, *args],
+        cwd=str(folder),
+        env=dict(env),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        start_new_session=os.name != "nt",
+        creationflags=CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+    )
+    try:
+        out, err = proc.communicate(timeout=NODE_INSTALL_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        kill_tree(proc)
+        try:
+            proc.communicate(timeout=5)
+        except Exception:  # noqa: BLE001 - the process is already killed
+            pass
+        return -1, "", "", True
+    return proc.returncode, out or "", err or "", False
+
+
+def _log_stderr(manager: str, err: str) -> None:
+    """Log the last lines of the package manager's stderr (never its stdout)."""
+    lines = [line.strip() for line in err.splitlines() if line.strip()]
+    if not lines:
+        return
+    logger.info("%s said: %s", manager, " | ".join(lines[-5:])[:500])
+
+
 def install_node_deps(plugin_id: str, plugin_dir: Path) -> NodeDepsResult:
     """Install the Node dependencies of a plugin, under the D93 rules.
 
-    ``absent`` when the plugin is not a Node plugin, ``present`` when its
-    ``node_modules`` is already there, ``installed`` after a successful run,
-    and ``skipped``/``failed`` with the reason otherwise. Never raises."""
+    ``absent`` when the plugin is not a Node plugin, ``present`` when the
+    ``node_modules`` in the tree is the one Ziro installed, ``installed`` after
+    a successful run, and ``skipped``/``failed`` with the reason otherwise.
+    Never raises."""
     root = Path(plugin_dir)
     try:
         plan, reason = check_node_install(root)
         if plan is None and not reason:
             return NodeDepsResult("absent")
-        if (root / "node_modules").exists():
-            return NodeDepsResult("present")
         from ziro.core import trust
 
+        # The trust check comes FIRST: a tree Ziro may not touch is never
+        # touched, not even to remove a node_modules it does not own.
         if not trust.plugin_dangerous_allowed(plugin_id, root):
             return _skip("plugin is not trusted")
         if plan is None:
             return _skip(reason)
+        if _installed_by_ziro(root):
+            return NodeDepsResult("present")
+        # A node_modules Ziro did not install is removed: the packages are
+        # rebuilt from the hashed lockfile.
+        _remove_node_modules(root)
         exe = shutil.which(plan.manager)
-        if not exe:
-            return _skip(f"{plan.manager} not found on PATH")
+        if exe:
+            # absolute: a relative PATH entry would be resolved against the
+            # folder the install runs in.
+            exe = os.path.abspath(exe)
+        else:
+            found = _manager_on_path(root, plan)
+            if found is None:
+                return _skip(f"{plan.manager} not found on PATH")
+            plan, exe = found
         args = _NPM_ARGS if plan.manager == "npm" else _BUN_ARGS
+        _sweep_install_dirs(root.parent)
         with tempfile.TemporaryDirectory(
-            prefix=".node-install-", dir=root.parent, ignore_cleanup_errors=True
+            prefix=INSTALL_DIR_PREFIX, dir=root.parent, ignore_cleanup_errors=True
         ) as tmp:
             folder = Path(tmp)
             shutil.copy2(root / "package.json", folder / "package.json")
             shutil.copy2(plan.lockfile, folder / plan.lockfile.name)
-            try:
-                done = subprocess.run(
-                    [exe, *args], cwd=folder, capture_output=True, text=True,
-                    timeout=NODE_INSTALL_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
+            # the npm/bun config lives in its own folder: the install folder
+            # holds the package.json and the lockfile, nothing else.
+            with tempfile.TemporaryDirectory(
+                prefix=CONFIG_DIR_PREFIX, dir=root.parent, ignore_cleanup_errors=True
+            ) as cfg:
+                env = npm_isolated_env(folder, config_dir=Path(cfg))
+                env["npm_config_registry"] = DEFAULT_REGISTRY
+                env["BUN_CONFIG_REGISTRY"] = DEFAULT_REGISTRY
+                code, _out, err, timed_out = _run_manager(exe, args, folder, env)
+            if timed_out:
                 return _failed(f"{plan.manager} timed out after {NODE_INSTALL_TIMEOUT_S:g} s")
-            except OSError as exc:
-                return _failed(str(exc))
-            if done.returncode != 0:
-                return _failed(f"{plan.manager} exited with code {done.returncode}")
+            if code != 0:
+                _log_stderr(plan.manager, err)
+                return _failed(f"{plan.manager} exited with code {code}")
             produced = folder / "node_modules"
             if not produced.is_dir():
                 return _failed("node_modules was not created")
+            destination = root / "node_modules"
+            if destination.exists() or destination.is_symlink():
+                # something else put a node_modules there while the install
+                # ran: it is never moved into.
+                return _failed("node_modules already exists")
             # node_modules is outside the trust hash (D103): moving it in never
             # touches the trust record.
-            shutil.move(str(produced), str(root / "node_modules"))
+            shutil.move(str(produced), str(destination))
+            _write_marker(root, plan)
         return NodeDepsResult("installed")
-    except OSError as exc:
+    except Exception as exc:  # noqa: BLE001 - the packages are never worth an exception
         return _failed(str(exc))
+
+
+def prepare_node_deps(plugin_id: str, plugin_dir: Path) -> NodeDepsResult:
+    """Strip what the plugin ships and install its packages.
+
+    The ONE path of the install (``installer.commit``) and of the re-consent
+    (``installer.retrust``): the strip comes first, so a tree that still ships
+    its packages never keeps them, and the packages are rebuilt from the hashed
+    lockfile. Never raises."""
+    try:
+        strip_node_modules(plugin_dir)
+    except OSError as exc:
+        return _failed(f"the shipped node_modules could not be removed: {exc}")
+    return install_node_deps(plugin_id, plugin_dir)
 
 
 def ensure_enabled_node_deps() -> list[str]:
     """Install the Node dependencies of every ENABLED plugin that misses them.
 
     Only the plugins in the install ledger are visited (a Claude Code install
-    is never touched: Claude Code installed its own packages). Returns one
-    notice per plugin whose packages were installed."""
+    is never touched: Claude Code installed its own packages). A plugin whose
+    node_modules is the one Ziro installed is left alone; any other one is
+    removed and rebuilt. Returns one notice per plugin whose packages were
+    installed."""
     from ziro.plugins import discovery, installer
 
     notices: list[str] = []
@@ -411,7 +657,7 @@ def ensure_enabled_node_deps() -> list[str]:
         try:
             if not path.is_dir():
                 continue
-            if not (path / "package.json").is_file() or (path / "node_modules").exists():
+            if not (path / "package.json").is_file():
                 continue
         except OSError:
             continue
