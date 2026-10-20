@@ -38,6 +38,18 @@ class _Console:
         self.lines.append(" ".join(str(x) for x in a))
 
 
+def _unreadable_config_store() -> None:
+    """Make ``plugins/config.json`` unreadable: a directory, so every read raises
+    OSError (EISDIR). Permissions would not do: a test may run as root."""
+    from ziro.core.paths import resolve_user_root
+
+    path = resolve_user_root() / "plugins" / "config.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+    path.mkdir()
+
+
 def test_repl_info_lists_options_masked(monkeypatch):
     import ziro_cli.commands.builtins as b
 
@@ -110,3 +122,39 @@ def test_repl_info_escapes_markup_in_values_and_titles():
     b._plugins(types.SimpleNamespace(thread_id="t", pending_coro=None), "info m/p", console)
     joined = "\n".join(console.lines)
     assert "\\[red]t" in joined and "\\[bold]v" in joined and "\x1b" not in joined
+
+
+def test_cli_info_survives_an_unreadable_config_store(capsys):
+    from ziro_cli.cli.plugin import run
+
+    reg = PluginRegistry()
+    reg.add(_plugin())
+    discovery._REGISTRY = reg
+    _unreadable_config_store()
+    assert run(["info", "mkt/lf"]) == 0
+    out = capsys.readouterr().out
+    assert "plugin options could not be read" in out
+    assert "Traceback" not in out
+
+
+def test_repl_info_survives_an_unreadable_config_store():
+    import ziro_cli.commands.builtins as b
+
+    reg = PluginRegistry()
+    reg.add(_plugin())
+    discovery._REGISTRY = reg
+    _unreadable_config_store()
+    console = _Console()
+    b._plugins(types.SimpleNamespace(thread_id="t", pending_coro=None), "info mkt/lf", console)
+    joined = "\n".join(console.lines)
+    assert "plugin options could not be read" in joined
+
+
+def test_manifest_caps_a_long_option_title():
+    # the model allows a 200-char title; the consent line shows at most 80
+    schema, errors = parse_user_config({"K": {"type": "string", "title": "T" * 200, "description": "d"}})
+    assert errors == []
+    text = render_consent_manifest(build_consent_manifest(Plugin(id="m/p", name="p", user_config_schema=schema)))
+    line = next(ln for ln in text.splitlines() if ln.strip().startswith("- K"))
+    assert "T" * 80 in line
+    assert "T" * 81 not in line

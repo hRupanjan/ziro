@@ -32,6 +32,18 @@ def _feed(monkeypatch, answers, secrets=()):
     monkeypatch.setattr(getpass, "getpass", lambda prompt="": next(sit))
 
 
+def _unreadable_config_store() -> None:
+    """Make ``plugins/config.json`` unreadable: a directory, so every read raises
+    OSError (EISDIR). Permissions would not do: a test may run as root."""
+    from ziro.core.paths import resolve_user_root
+
+    path = resolve_user_root() / "plugins" / "config.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+    path.mkdir()
+
+
 def test_set_and_unset(plugin, capsys):
     assert run(["config", "mkt/lf", "--set", "NAME=n", "--set", "MAX=7"]) == 0
     assert get_values("mkt/lf", include_sensitive=False) == {"MAX": "7", "NAME": "n"}
@@ -50,6 +62,13 @@ def test_set_refuses_sensitive_and_bad_values(plugin, capsys):
 def test_set_without_equals_is_rejected(plugin, capsys):
     assert run(["config", "mkt/lf", "--set", "NAME"]) == 1
     assert "--set expects KEY=VALUE" in capsys.readouterr().out
+
+
+def test_set_without_equals_never_echoes_the_argument(plugin, capsys):
+    assert run(["config", "mkt/lf", "--set", "SECRETARGUMENT"]) == 1
+    out = capsys.readouterr().out
+    assert "SECRETARGUMENT" not in out
+    assert "--set expects KEY=VALUE" in out
 
 
 def test_config_non_tty_lists_without_prompting(plugin, capsys, monkeypatch):
@@ -170,3 +189,81 @@ def test_no_options_and_unknown_plugin(plugin, capsys):
     discovery._REGISTRY = reg
     assert run(["config", "mkt/plain"]) == 0
     assert "mkt/plain declares no options." in capsys.readouterr().out
+
+
+def test_enable_with_an_unreadable_config_store_does_not_raise(plugin, monkeypatch, capsys):
+    from ziro.plugins import installer
+
+    installer._save_ledger({"mkt/lf": {"source": "x", "ref": None, "scope": "user", "path": "x", "trusted": False}})
+    _unreadable_config_store()
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    assert run(["enable", "mkt/lf"]) == 0
+    out = capsys.readouterr().out
+    assert "plugin options could not be read" in out
+    assert "Traceback" not in out
+
+
+def test_config_with_an_unreadable_config_store_reports_it(plugin, monkeypatch, capsys):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    _unreadable_config_store()
+    assert run(["config", "mkt/lf"]) == 1
+    out = capsys.readouterr().out
+    assert "plugin options could not be read" in out
+    assert "Traceback" not in out
+
+
+def test_config_tty_with_an_unreadable_config_store_reports_it(plugin, monkeypatch, capsys):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(builtins, "input", lambda prompt="": "")
+    _unreadable_config_store()
+    assert run(["config", "mkt/lf"]) == 1
+    out = capsys.readouterr().out
+    assert "plugin options could not be read" in out
+    assert "Traceback" not in out
+
+
+def test_prompt_refuses_a_secret_the_terminal_cannot_hide(plugin, monkeypatch):
+    import warnings
+
+    def fake_getpass(prompt=""):
+        # what getpass does when the terminal cannot turn echo off
+        warnings.warn("Can not control echo on the terminal.", getpass.GetPassWarning, stacklevel=2)
+        return "sk-echoed"
+
+    said = []
+    answers = iter(["", "n"])
+    ok = prompt_user_config(plugin, ask=lambda p: next(answers), ask_secret=fake_getpass, say=said.append)
+    assert ok is False
+    assert any("without echoing" in s for s in said)
+    assert "sk-echoed" not in "".join(said)
+    assert get_values("mkt/lf", include_sensitive=True).get("TOKEN") is None
+
+
+def test_config_tty_refuses_a_secret_the_terminal_cannot_hide(plugin, monkeypatch, capsys):
+    import warnings
+
+    def fake_getpass(prompt=""):
+        warnings.warn("Can not control echo on the terminal.", getpass.GetPassWarning, stacklevel=2)
+        return "sk-echoed"
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(builtins, "input", lambda prompt="": "")
+    monkeypatch.setattr(getpass, "getpass", fake_getpass)
+    assert run(["config", "mkt/lf"]) == 0
+    out = capsys.readouterr()
+    assert "sk-echoed" not in out.out + out.err
+    assert "without echoing" in out.out
+
+
+def test_sensitive_option_with_only_a_default_is_not_shown_as_set():
+    schema, _ = parse_user_config({"SEC": {"type": "string", "title": "Sec", "description": "d",
+                                            "sensitive": True, "default": "default-value"}})
+    p = Plugin(id="mkt/lf", name="lf", user_config_schema=schema)
+    reg = PluginRegistry()
+    reg.add(p)
+    discovery._REGISTRY = reg
+    shown = []
+    prompt_user_config(p, ask=lambda s: shown.append(s) or "", ask_secret=lambda s: shown.append(s) or "",
+                       say=shown.append)
+    assert any("[default]" in s for s in shown)
+    assert not any("[set]" in s for s in shown)

@@ -47,6 +47,10 @@ _KIND_LABEL: dict[str, str] = {
 }
 _KIND_ORDER = tuple(_KIND_LABEL)
 
+# An option title is plugin-controlled: printable_ascii can expand it about 6x,
+# so the consent line is capped (the model allows a 200-char title).
+MAX_OPTION_TITLE = 80
+
 
 @dataclass(frozen=True)
 class GrantSummary:
@@ -107,7 +111,8 @@ def build_consent_manifest(plugin: Plugin) -> ConsentManifest:
     required = sum(1 for o in schema.values() if o.required)
     sensitive = sum(1 for o in schema.values() if o.sensitive)
     options = tuple(
-        f"{k} ({o.type}{''.join(f', {n}' for n in ('required', 'sensitive', 'multiple') if getattr(o, n))}): {o.title}"
+        f"{k} ({o.type}{''.join(f', {n}' for n in ('required', 'sensitive', 'multiple') if getattr(o, n))}): "
+        f"{o.title[:MAX_OPTION_TITLE]}"
         for k, o in schema.items()
     )
     ref = plugin.source.ref if plugin.source else None

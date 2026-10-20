@@ -409,7 +409,11 @@ def _secret_get(plugin_id: str, key: str) -> str | None:
 
 def _values(plugin: object, *, include_sensitive: bool, peek: bool = False) -> dict[str, str]:
     """``peek``: report a held sensitive option as ``<set>`` from its config.json marker
-    instead of reading the secret (a locked keyring can prompt on every read)."""
+    instead of reading the secret (a locked keyring can prompt on every read).
+
+    The marker is a claim, not a fact: a secret deleted outside Ziro still reads
+    ``<set>`` and satisfies ``missing_required`` until the option is re-saved. That is
+    the accepted cost of showing the state without reading the keyring."""
     pid: str = getattr(plugin, "id", "")
     schema = _schema(plugin)
     stored = _load_store().get(pid, {})

@@ -23,6 +23,19 @@ if TYPE_CHECKING:
     from ziro.plugins.models import Plugin
 
 _MAX_ASKS = 3  # per field, empty-required and rejected answers together
+OPTIONS_UNREADABLE = "plugin options could not be read"
+
+
+def describe_options_lines(plugin: "Plugin") -> list[str]:
+    """The plugin's option rows for a display surface. Never raises: an unreadable
+    ``plugins/config.json`` (EACCES, EISDIR) yields one
+    "plugin options could not be read" row instead of crashing the view."""
+    from ziro.plugins import user_config as uc
+
+    try:
+        return uc.describe_options(plugin)
+    except uc.UserConfigError:
+        return [OPTIONS_UNREADABLE]
 
 
 def _consent_for(args: argparse.Namespace):
@@ -142,6 +155,21 @@ def _enable(args: argparse.Namespace, want: bool) -> int:
 
 # --- user config ------------------------------------------------------------
 
+def _ask_hidden(asker: Callable[[str], str], prompt: str) -> str:
+    """Read one answer, refusing a secret the terminal cannot hide.
+
+    ``getpass`` falls back to an echoing read when it cannot turn echo off (it
+    warns with ``GetPassWarning``): the secret would be printed, so the warning
+    becomes an error and the read is refused. The warning is raised before the
+    read, so nothing is typed and nothing is echoed."""
+    import getpass
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        return asker(prompt)
+
+
 def prompt_user_config(
     plugin: Plugin,
     *,
@@ -151,16 +179,39 @@ def prompt_user_config(
 ) -> bool:
     """Walk ``plugin``'s options in schema order. Empty input keeps the current value or default.
     Returns True when no required option is left without a value. ``say`` gets plain text:
-    a Rich caller must escape it. Sensitive input goes through ``ask_secret`` only."""
+    a Rich caller must escape it. Sensitive input goes through ``ask_secret`` only.
+
+    Never raises: an unreadable config store is said and the walk stops. A secret is
+    refused when the terminal cannot turn echo off (it would be echoed)."""
+    import getpass
+
     from ziro.plugins import user_config as uc
 
     for key, opt in plugin.user_config_schema.items():
-        have = uc.peek_values(plugin).get(key)
-        shown = "set" if opt.sensitive else printable_ascii(have or "")[:80]
-        suffix = f" [{shown}]" if have else ""
+        try:
+            have = uc.peek_values(plugin).get(key)
+        except uc.UserConfigError as exc:
+            say(printable_ascii(str(exc)))
+            return False
+        if opt.sensitive:
+            # a sensitive option reads "set" only when the store marker says so; a
+            # manifest default is the value in use, but the user set nothing.
+            if not have:
+                shown = ""
+            elif opt.default is not None and have == uc.render(opt.default):
+                shown = "default"
+            else:
+                shown = "set"
+        else:
+            shown = printable_ascii(have or "")[:80]
+        suffix = f" [{shown}]" if shown else ""
         prompt = f"{printable_ascii(opt.title)[:80]} ({key}){suffix}: "
         for attempt in range(_MAX_ASKS):
-            raw = (ask_secret if opt.sensitive else ask)(prompt)
+            try:
+                raw = _ask_hidden(ask_secret if opt.sensitive else ask, prompt)
+            except getpass.GetPassWarning:
+                say(f"{key} was not set: this terminal cannot read a secret without echoing it")
+                break
             last = attempt == _MAX_ASKS - 1
             if not raw.strip():
                 if not (opt.required and not have):
@@ -176,8 +227,14 @@ def prompt_user_config(
                     break  # no credential store: asking again cannot help
                 if last:
                     say(f"{key} was not changed")
-    uc.mark_configured(plugin.id)
-    return not uc.missing_required(plugin)
+    try:
+        uc.mark_configured(plugin.id)
+    except uc.UserConfigError as exc:
+        say(printable_ascii(str(exc)))
+    try:
+        return not uc.missing_required(plugin)
+    except uc.UserConfigError:
+        return False
 
 
 def _prompt_tty(plugin: Plugin) -> bool:
@@ -192,11 +249,16 @@ def _prompt_tty(plugin: Plugin) -> bool:
 
 
 def _maybe_prompt(plugin_id: str) -> None:
-    """After enable or install: prompt on a TTY, else say how to configure. Never raises."""
+    """After enable or install: prompt on a TTY, else say how to configure. Never raises:
+    an unreadable config store is reported, not raised (the plugin is already enabled)."""
     from ziro.plugins import discovery, user_config as uc
 
-    plugin = next((p for p in discovery.get_registry().plugins() if p.id == plugin_id), None)
-    if plugin is None or not uc.needs_prompt(plugin):
+    try:
+        plugin = next((p for p in discovery.get_registry().plugins() if p.id == plugin_id), None)
+        if plugin is None or not uc.needs_prompt(plugin):
+            return
+    except uc.UserConfigError as exc:
+        print(printable_ascii(str(exc)))
         return
     if sys.stdin.isatty():
         _prompt_tty(plugin)
@@ -239,7 +301,10 @@ def _config(args: argparse.Namespace) -> int:
             rc = 1
     if not args.set and not args.unset and sys.stdin.isatty() and not _prompt_tty(plugin):
         rc = 1
-    for line in uc.describe_options(plugin):
+    options = describe_options_lines(plugin)
+    if options == [OPTIONS_UNREADABLE]:
+        rc = 1  # the store could not be read: the rows are a placeholder, not the values
+    for line in options:
         print(printable_ascii(line))
     return rc
 
@@ -257,9 +322,9 @@ def _info(args: argparse.Namespace) -> int:
     m = build_consent_manifest(plugin)
     m = dataclasses.replace(m, notes=[*m.notes, *discovery.plugin_runtime_notes(plugin)])
     print(render_consent_manifest(m))
-    from ziro.plugins.user_config import blocked_components, describe_options
+    from ziro.plugins.user_config import blocked_components
 
-    options = describe_options(plugin)
+    options = describe_options_lines(plugin)
     if options:
         print("Config:")
         for line in options:

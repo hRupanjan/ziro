@@ -1304,9 +1304,10 @@ def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandR
     m = build_consent_manifest(plugin)
     m = dataclasses.replace(m, notes=[*m.notes, *discovery.plugin_runtime_notes(plugin)])
     console.print(escape(render_consent_manifest(m)))
-    from ziro.plugins.user_config import blocked_components, describe_options
+    from ziro.plugins.user_config import blocked_components
+    from ziro_cli.cli.plugin import describe_options_lines
 
-    options = describe_options(plugin)
+    options = describe_options_lines(plugin)
     if options:
         console.print("[bold]Config:[/bold]")
         for line in options:

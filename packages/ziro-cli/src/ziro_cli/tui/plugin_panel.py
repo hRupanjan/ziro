@@ -237,13 +237,14 @@ class PluginInfoModal(ModalScreen[None]):
 
         from ziro.plugins import discovery
         from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
-        from ziro.plugins.user_config import blocked_components, describe_options
+        from ziro.plugins.user_config import blocked_components
+        from ziro_cli.cli.plugin import describe_options_lines
 
         p = self._plugin
         m = build_consent_manifest(p)
         m = dataclasses.replace(m, notes=[*m.notes, *discovery.plugin_runtime_notes(p)])
         manifest = escape_markup(render_consent_manifest(m))
-        options = describe_options(p)
+        options = describe_options_lines(p)
         extra = [*(["Config:", *(f"  {o}" for o in options)] if options else []), *blocked_components(p)]
         with Vertical(id="plugin-info"):
             yield Static(escape_markup(printable_ascii(p.id)), id="plugin-info-title", classes="modal-title")
