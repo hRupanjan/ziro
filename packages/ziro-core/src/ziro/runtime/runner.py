@@ -40,7 +40,9 @@ if TYPE_CHECKING:
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
     from ziro.hooks.events import EventChannel
+    from ziro.hooks.runner import HookRunner
     from ziro.modes.models import ModesConfig
+    from ziro.sources import ProfileLike
     from ziro.subagents.orchestrator import SpawnContext
     from ziro.tools.registry import ToolRegistry
 
@@ -185,6 +187,42 @@ class TurnResult:
             "recursion_limited": self.recursion_limited,
             "notices": self.notices,
         }
+
+
+def fire_session_end(profile: "ProfileLike", thread_id: str | None, *, reason: str,
+                     runner: "HookRunner | None" = None, channel: object | None = None) -> None:
+    """Fire ``session_end`` for ``thread_id`` (``reason``: ``clear`` for ``/clear``, else ``other``). ``runner``
+    falls back to a hooks.yaml-only runner. For ``clear`` it then drops what hooks hold for that thread (skill
+    hooks, queued context); the thread stays resumable. Never raises."""
+    try:
+        from ziro.hooks import HookRegistry, HookRunner
+        from ziro.hooks.models import HookContext, HookEvent
+
+        hook_runner = runner or HookRunner(HookRegistry.from_config(profile.load_hooks_config()))
+        hook_runner.run(
+            HookEvent.session_end,
+            HookContext(
+                event=HookEvent.session_end,
+                state={},
+                config={
+                    "agent_id": getattr(profile, "agent_id", None),
+                    # Final review FIX 3: without thread_id, the hook gate's
+                    # active_ids_from_configurable(ctx.config) falls back to the
+                    # global default plugin set instead of this thread's scoped
+                    # overrides: a thread-disabled plugin's session_end hook
+                    # would still fire (and a thread-enabled one's might not).
+                    "thread_id": thread_id,
+                },
+                event_data={"reason": reason},
+                channel=channel,  # so agent.events observers see SessionEnd
+            ),
+        )
+    except Exception:  # noqa: BLE001 - a teardown/clear hook must never break the caller
+        pass
+    if reason == "clear" and thread_id:
+        from ziro.hooks.registry import forget_thread
+
+        forget_thread(thread_id)
 
 
 class TurnRunner:
@@ -769,37 +807,13 @@ class TurnRunner:
                 if self.mcp_manager is not None:
                     await self.mcp_manager.aclose()
 
-    def _fire_session_end(self) -> None:
+    def _fire_session_end(self, reason: str = "other") -> None:
         """F30: fire the ``session_end`` hook event once during ``session()``
-        teardown. Extracted from the ``finally`` block so it can be unit-tested
-        without a full graph build. Must never raise — a broken/misconfigured
-        hook must not break cleanup."""
-        try:
-            from ziro.hooks import HookRegistry, HookRunner
-            from ziro.hooks.models import HookContext, HookEvent
-
-            hook_runner = getattr(self, "_hook_runner", None) or HookRunner(
-                HookRegistry.from_config(self.profile.load_hooks_config())
-            )
-            hook_runner.run(
-                HookEvent.session_end,
-                HookContext(
-                    event=HookEvent.session_end,
-                    state={},
-                    config={
-                        "agent_id": getattr(self.profile, "agent_id", None),
-                        # Final review FIX 3: without thread_id, the hook gate's
-                        # active_ids_from_configurable(ctx.config) falls back to the
-                        # global default plugin set instead of this thread's scoped
-                        # overrides — a thread-disabled plugin's session_end hook
-                        # would still fire (and a thread-enabled one's might not).
-                        "thread_id": getattr(self, "thread_id", None),
-                    },
-                    channel=getattr(self, "events", None),  # so agent.events observers see SessionEnd
-                ),
-            )
-        except Exception:  # noqa: BLE001 — teardown hook must never break cleanup
-            pass
+        teardown (and for ``/clear``, reason ``clear``). Extracted from the
+        ``finally`` block so it can be unit-tested without a full graph build.
+        Must never raise: a broken/misconfigured hook must not break cleanup."""
+        fire_session_end(self.profile, getattr(self, "thread_id", None), reason=reason,
+                         runner=getattr(self, "_hook_runner", None), channel=getattr(self, "events", None))
 
     # ---- live session control (TUI /agent · /model · /thread) ----
 
@@ -1047,8 +1061,23 @@ class TurnRunner:
         close_bash_session(self.thread_id)
         close_subagent_bg(self.thread_id)  # cancel detached bg subagents too
 
+    def clear_conversation(self) -> None:
+        """/clear (D96): SessionEnd (reason ``clear``) for the old thread, then a fresh thread whose first
+        SessionStart has source ``clear``. Blocks while the hooks run: callers off the event loop."""
+        self._fire_session_end("clear")
+        self.new_thread()
+        self._config["configurable"]["session_start_source"] = "clear"
+
+    async def compact_now(self, instructions: str = "") -> list[str]:
+        """/compact [instructions] (D96): compact this thread now, no model call. Returns the notices."""
+        from ziro.compaction.node import run_manual_compaction
+
+        assert self.graph is not None
+        return await run_manual_compaction(self.graph, self._config, enabled=self.profile.load_compaction_config().enabled,
+                                           instructions=instructions)
+
     def new_thread(self) -> None:
-        """/clear: start a fresh thread on the same agent/model."""
+        """New thread on the same agent/model (``/new``; ``/clear`` goes through ``clear_conversation``)."""
         self._close_bash_session()  # must precede the reassign — it reads thread_id
         self.thread_id = uuid.uuid4().hex
         self.pending_macro = None

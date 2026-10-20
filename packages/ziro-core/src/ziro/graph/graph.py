@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.store.base import BaseStore
 from loguru import logger
@@ -347,6 +348,24 @@ def _route_after_context(state: AgentState) -> str:
     return END if isinstance(last, AIMessage) and last.additional_kwargs.get(HOOK_BLOCK_TAG) else "agent"
 
 
+def _is_manual_compact(config: RunnableConfig) -> bool:
+    return (config.get("configurable") or {}).get("compact_manual") is not None
+
+
+def _make_route_start(first: str):
+    """`/compact` (D96) goes straight to the compaction node; every other turn takes today's first node."""
+
+    def _route_start(state: AgentState, config: RunnableConfig) -> str:
+        return "compaction" if _is_manual_compact(config) else first
+
+    return _route_start
+
+
+def _route_after_compaction(state: AgentState, config: RunnableConfig) -> str:
+    """A `/compact` run ends after compaction: no context run, no model call."""
+    return END if _is_manual_compact(config) else "context"
+
+
 def _route_after_tools(state: AgentState, otherwise: str = "agent") -> str:
     """A PostToolBatch hook block ends the turn: it never reaches the next model call."""
     messages = state.get("messages") or []
@@ -622,7 +641,7 @@ def build_graph(
     entry_target = "compaction" if compaction_node is not None else "context"
     if compaction_node is not None:
         graph.add_node("compaction", compaction_node)
-        graph.add_edge("compaction", "context")
+        graph.add_conditional_edges("compaction", _route_after_compaction, {"context": "context", END: END})
 
     # @refs: expand non-media references into a read_file/glob_files pair before
     # the first model call. A no-op on ordinary turns (no ziro_refs tag).
@@ -639,15 +658,19 @@ def build_graph(
     graph.add_edge("expand_refs", entry_target)
     entry_target = "expand_refs"
 
+    first_node = "input_guard" if policies.enable_input_guard else entry_target
+    if compaction_node is not None:
+        graph.add_conditional_edges(START, _make_route_start(first_node), {"compaction": "compaction", first_node: first_node})
     if policies.enable_input_guard:
         graph.add_node("input_guard", make_input_guard_node(evaluator))
-        graph.add_edge(START, "input_guard")
+        if compaction_node is None:
+            graph.add_edge(START, "input_guard")
         graph.add_conditional_edges(
             "input_guard",
             route_after_input_guard,
             {"agent": entry_target, "__guardrail_blocked__": END},
         )
-    else:
+    elif compaction_node is None:
         graph.add_edge(START, entry_target)
 
     agent_paths: dict = {"tools": "tools", "reprompt": "reprompt", "agent": "agent"}

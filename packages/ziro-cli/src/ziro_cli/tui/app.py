@@ -1003,6 +1003,29 @@ class ZiroTUI(App):
         # clear=False: _start_new_thread() clears the transcript itself.
         self._switch(self._start_new_thread(), "Started a fresh thread", clear=False)
 
+    def action_clear_conversation(self) -> None:
+        """/clear (D96): like ``action_new_thread``, but SessionEnd and the next SessionStart see ``clear``."""
+        if self.runner is None:  # F26: ignore engine-bound gestures while booting
+            return
+        if self._defer_or_run(
+            "[dim]clear queued, starts when this turn finishes[/dim]",
+            "clear",
+            lambda: self._switch_worker(self._start_new_thread(clear=True),
+                                        "Started a fresh conversation", clear=False),
+        ):
+            return
+        self._switch(self._start_new_thread(clear=True), "Started a fresh conversation", clear=False)
+
+    async def _compact_now(self, instructions: str) -> None:
+        """/compact [instructions] (D96): compact now on the graph loop; the notices go to the transcript."""
+        from rich.markup import escape
+
+        assert self.runner is not None
+        log = self.query_one(TranscriptLog)
+        for notice in await self._submit(self.runner.compact_now(instructions)):
+            log.write(f"[dim]{escape(notice)}[/dim]")
+        await self._refresh_usage()
+
     def action_toggle_sidebar(self) -> None:
         """Ctrl+G / /sidebar: show or hide the right pane (todos / tools / plugins).
         Session-only — default off every launch."""
@@ -1481,6 +1504,12 @@ class ZiroTUI(App):
             return True
         if name == "new":
             self.action_new_thread()
+            return True
+        if name == "clear":
+            self.action_clear_conversation()
+            return True
+        if name == "compact":
+            self.run_worker(self._compact_now(arg), exclusive=True)
             return True
         if name in ("thread", "threads", "resume"):
             from ziro.state.threads_index import threads_for
@@ -2299,6 +2328,8 @@ class ZiroTUI(App):
         replay/notice/error-handling sequence at turn end (``_defer_or_run`` /
         ``_drain_deferred_actions``) instead of a parallel re-implementation
         that could drift from what ``_switch`` does when run immediately."""
+        from ziro.plugins.text import printable_ascii
+
         log = self.query_one(TranscriptLog)
         try:
             await self._submit(coro)
@@ -2328,8 +2359,6 @@ class ZiroTUI(App):
             self.query_one(WorkingIndicator).stop()
             # P2 review follow-up: ``_busy`` is also True during /agent-/model-/
             # think-style switches, so a popup mutation committed MID-SWITCH
-        from ziro.plugins.text import printable_ascii
-
             # defers too — drain at the switch-end boundary as well, or the
             # action would linger until the NEXT typed message's turn ended
             # (running on the old thread/user first: an ordering violation, with
@@ -2343,7 +2372,7 @@ class ZiroTUI(App):
             if self._deferred_actions:
                 await self._drain_deferred_actions()
 
-    async def _start_new_thread(self) -> None:
+    async def _start_new_thread(self, *, clear: bool = False) -> None:
         """Start a fresh thread on the same agent/model — the ONE implementation
         behind every entry point: ``/new``, ``Ctrl+N``, the in-chat picker's
         "+ New thread" row, and ``/thread new`` (which absorbed the retired
@@ -2359,7 +2388,10 @@ class ZiroTUI(App):
         sole announcer. That keeps every spelling of "start a fresh thread"
         producing byte-identical transcript output."""
         assert self.runner is not None
-        self.runner.new_thread()
+        if clear:  # SessionEnd hooks block, so never on the UI loop
+            await asyncio.to_thread(self.runner.clear_conversation)
+        else:
+            self.runner.new_thread()
         await self.runner._resync_plugin_mcp()
         self._refresh_plugin_sidebar()
         log = self.query_one(TranscriptLog)

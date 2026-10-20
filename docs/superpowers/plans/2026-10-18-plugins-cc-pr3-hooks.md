@@ -2366,7 +2366,7 @@ def test_failure_or_no_runner_shows_original():
   - TUI: `name == "clear"` calls `self.action_clear_conversation()` (a copy of `action_new_thread` whose switch coroutine is `self._start_new_thread(clear=True)` and notice `Started a fresh conversation`); `_start_new_thread(clear=True)` calls `self.runner.clear_conversation()` instead of `self.runner.new_thread()`, the rest unchanged. `name == "compact"` runs `self.run_worker(self._compact_now(arg), exclusive=True)`; `_compact_now(instructions)` writes each notice of `await self._submit(self.runner.compact_now(instructions))` to the transcript as `[dim]...[/dim]` (markup-escaped) and then `await self._refresh_usage()`.
 - Consumes: Tasks 8 (`_hook_runner`, `build_hook_runner`), 10 (`HooksContextProvider`), 13 (compaction hooks).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_clear_compact.py
@@ -2540,10 +2540,10 @@ async def test_tui_compact_writes_notices():
 
 Also update that test's docstring to: `/thread new starts a fresh thread; /clear starts a fresh conversation (D96); /theme is consumed with a one-line redirect hint instead of falling through to "Unknown command".` (`_FakeRunner` is a dataclass: `compact_calls: list = field(default_factory=list)`.)
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_clear_compact.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k "thread_new_and_retired or compact"`. Expected: FAIL, `ImportError: cannot import name 'COMPACTION_OFF_NOTICE' from 'ziro.compaction.node'`, and the TUI tests fail (`/clear` prints the retired hint, `/compact` is unknown).
-- [ ] **Step 3: Implement** the interfaces above and Decision 33.
-- [ ] **Step 4: Run** `uv run pytest tests/test_clear_compact.py tests/test_compaction.py tests/test_hooks_lifecycle_sites.py tests/test_hooks_precompact.py tests/test_hooks_session_end.py tests/test_hooks_context_provider.py tests/test_code_hooks.py tests/test_commands.py tests/test_runner.py tests/test_memory_extract_registry.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(commands): /clear and /compact [instructions] with SessionStart clear, SessionEnd clear and manual compaction triggers (D96)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_clear_compact.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k "thread_new_and_retired or compact"`. Expected: FAIL, `ImportError: cannot import name 'COMPACTION_OFF_NOTICE' from 'ziro.compaction.node'`, and the TUI tests fail (`/clear` prints the retired hint, `/compact` is unknown).
+- [x] **Step 3: Implement** the interfaces above and Decision 33.
+- [x] **Step 4: Run** `uv run pytest tests/test_clear_compact.py tests/test_compaction.py tests/test_hooks_lifecycle_sites.py tests/test_hooks_precompact.py tests/test_hooks_session_end.py tests/test_hooks_context_provider.py tests/test_code_hooks.py tests/test_commands.py tests/test_runner.py tests/test_memory_extract_registry.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(commands): /clear and /compact [instructions] with SessionStart clear, SessionEnd clear and manual compaction triggers (D96)` (trailer).
 
 ### Task 20: Gates, AGENTS.md, acceptance, run log, push and PR
 

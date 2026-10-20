@@ -889,7 +889,7 @@ def test_both_entry_points_use_register_builtins():
         "voice", "think", "mcp", "skills", "stop",
         "capability", "user", "settings", "reload-skills",
         "plugins", "reload-plugins", "new", "memory", "scratch", "sidebar",
-        "mode", "tasks",
+        "mode", "tasks", "clear", "compact",
     }
 
 
@@ -1220,7 +1220,6 @@ def test_retired_commands_hint_and_consume():
         res = registry.dispatch(f"/{name}", session=None, console=console)  # type: ignore[arg-type]
         assert res.handled and not res.quit
     out = console.export_text()
-    assert "merged into /thread new" in out
     assert "moved into /settings" in out
 
 

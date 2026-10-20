@@ -329,6 +329,26 @@ def _new(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return _thread(session, "new", console)
 
 
+def _clear(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/clear (D96): a fresh conversation. SessionEnd and the next SessionStart see it as ``clear``."""
+    session.clear_conversation()
+    console.print(f"[dim]Started a fresh conversation: {session.thread_id}[/dim]")
+    return CommandResult()
+
+
+async def _compact_coro(session: ChatSession, instructions: str, console: Console) -> None:
+    from rich.markup import escape
+
+    for notice in await session.compact_now(instructions):
+        console.print(f"[dim]{escape(notice)}[/dim]")
+
+
+def _compact(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/compact [instructions] (D96): compact now with no model call; the instructions focus the summary."""
+    session.pending_coro = _compact_coro(session, arg, console)
+    return CommandResult()
+
+
 def _user(session: ChatSession, arg: str, console: Console) -> CommandResult:
     from ziro.state.users import list_users, validate_user_id
 
@@ -1504,6 +1524,14 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("new", "Start a fresh thread (same agent/model).", _new,
                 usage="/new", interactive_only=True, category="session")
+    )
+    registry.register(
+        Command("clear", "Start a fresh conversation (hooks see it as clear).", _clear,
+                usage="/clear", interactive_only=True, category="session")
+    )
+    registry.register(
+        Command("compact", "Compact the conversation now; optional instructions focus the summary.", _compact,
+                usage="/compact [instructions]", category="session")
     )
     registry.register(
         Command("user", "List users / switch user (fresh thread).", _user,

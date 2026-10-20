@@ -136,6 +136,8 @@ class _FakeRunner:
     # actually triggered a fresh thread exactly once (vs. the retired /clear
     # merely falling through to a no-op hint).
     new_thread_calls: int = 0
+    clear_conversation_calls: int = 0
+    compact_calls: list = field(default_factory=list)
     # Thread deletion (Batch 2): call-recording + a configurable result so a
     # test can simulate a missing entry (delete_result=False).
     delete_calls: list = field(default_factory=list)
@@ -213,6 +215,14 @@ class _FakeRunner:
     def new_thread(self) -> None:
         self.new_thread_calls += 1
         self.thread_id = "fresh-thread"
+
+    def clear_conversation(self) -> None:
+        self.clear_conversation_calls += 1
+        self.thread_id = "fresh-conversation"
+
+    async def compact_now(self, instructions: str = "") -> list[str]:
+        self.compact_calls.append(instructions)
+        return ["Compacted 3 messages."]
 
     async def delete_thread(self, thread_id: str) -> bool:
         """Mirrors TurnRunner.delete_thread's contract: records the call,
@@ -1915,9 +1925,7 @@ async def test_stop_is_a_noop_when_idle():
 
 
 async def test_tui_thread_new_and_retired_hints():
-    """/thread new absorbs the retired /clear's body (fresh thread); /clear
-    and /theme are consumed with a one-line redirect hint instead of falling
-    through to "Unknown command"."""
+    """/thread new starts a fresh thread; /clear starts a fresh conversation (D96); /theme is consumed with a one-line redirect hint instead of falling through to "Unknown command"."""
     runner = _FakeRunner()
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
@@ -1933,13 +1941,25 @@ async def test_tui_thread_new_and_retired_hints():
         assert "fresh thread" in _transcript_text(app).lower()
 
         handled = await app._handle_command("/clear")
+        await app.workers.wait_for_complete()
         assert handled is True
-        assert runner.new_thread_calls == 1  # retired — not called again
-        assert "merged into /thread new" in _transcript_text(app)
+        assert runner.clear_conversation_calls == 1 and runner.new_thread_calls == 1
+        assert "fresh conversation" in _transcript_text(app).lower()
 
         handled = await app._handle_command("/theme")
         assert handled is True
         assert "moved into /settings" in _transcript_text(app)
+
+
+async def test_tui_compact_writes_notices():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert await app._handle_command("/compact keep the API names") is True
+        await app.workers.wait_for_complete()
+        assert runner.compact_calls == ["keep the API names"]
+        assert "Compacted 3 messages." in _transcript_text(app)
 
 
 async def test_settings_theme_edit_posts_theme_changed():

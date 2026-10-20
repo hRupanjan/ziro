@@ -647,6 +647,23 @@ class ChatSession:
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self.config = self._make_config()
 
+    def clear_conversation(self) -> None:
+        """/clear (D96): SessionEnd (reason ``clear``) for the old thread, then a fresh thread whose first
+        SessionStart has source ``clear``. Old checkpoints stay resumable by id."""
+        from ziro.runtime.runner import fire_session_end
+
+        fire_session_end(self.profile, self.thread_id, reason="clear", runner=self._hook_runner)  # never raises
+        self.clear_thread()
+        self.config["configurable"]["session_start_source"] = "clear"
+
+    async def compact_now(self, instructions: str = "") -> list[str]:
+        """/compact [instructions] (D96): compact this thread now, no model call. Returns the notices."""
+        from ziro.compaction.node import run_manual_compaction
+
+        assert self.graph is not None
+        return await run_manual_compaction(self.graph, self.config, enabled=self.profile.load_compaction_config().enabled,
+                                           instructions=instructions)
+
     async def delete_thread(self, thread_id: str) -> bool:
         """/threads (Del) · REPL ``/thread delete <n|id>``: permanently delete a
         thread's index entry + checkpointed conversation (never memory), via the

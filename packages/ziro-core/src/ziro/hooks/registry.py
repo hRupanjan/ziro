@@ -160,3 +160,12 @@ def pop_pending_context(thread_id: str) -> str:
     """The thread's queued texts joined by a blank line; the queue is cleared."""
     with _LOCK:
         return "\n\n".join(_PENDING_CONTEXT.pop(thread_id, []))
+
+
+def forget_thread(thread_id: str) -> None:
+    """Drop what hooks hold for a thread the user left with `/clear` (D96): its skill hooks, their
+    registration marks and the text queued for its next turn. The thread itself stays resumable."""
+    with _LOCK:
+        _THREAD_HOOKS.pop(thread_id, None)
+        _THREAD_SKILLS.pop(thread_id, None)
+        _PENDING_CONTEXT.pop(thread_id, None)
