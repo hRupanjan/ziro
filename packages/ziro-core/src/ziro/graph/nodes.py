@@ -5,6 +5,7 @@ import copy
 import json
 import random
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -140,6 +141,18 @@ def compose_soul(agent_soul: str, flavour, has_flavour_ctx: bool) -> str:
         )
         return flavour.persona.strip() + role
     return agent_soul
+
+
+def _plugin_persona(cfg: Mapping[str, object]) -> str | None:
+    """A plugin's ``settings.agent`` persona for a top-level turn, else ``None``. Never raises."""
+    if cfg.get("subagent_depth"):
+        return None
+    try:
+        from ziro.plugins import discovery
+
+        return discovery.plugin_persona_override(cfg)
+    except Exception:  # noqa: BLE001, a persona override must never break a turn
+        return None
 
 
 def _strip_malformed_thinking(messages: list) -> list:
@@ -353,6 +366,9 @@ def make_agent_node(
         soul = compose_soul(
             agent_cfg.soul_prompt, active_flavour(), bool(cfg.get("flavour"))
         )
+        override = _plugin_persona(cfg)
+        if override:
+            soul = override
         intro = (agent_cfg.intro or DEFAULT_INTRO).strip()
 
         prompt = skill_discovery_wording(

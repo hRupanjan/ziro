@@ -1246,7 +1246,7 @@ def test_native_hook_unaffected(tmp_path):
   - `nodes._plugin_persona(cfg: Mapping[str, object]) -> str | None`: `None` when `cfg.get("subagent_depth")` is truthy; else `plugin_persona_override(cfg)` inside `try/except Exception` returning `None`.
   - `agent_node`: right after `soul = compose_soul(...)`, `override = _plugin_persona(cfg); if override: soul = override`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_settings_agent.py
@@ -1306,10 +1306,10 @@ def test_node_helper_top_level_only(monkeypatch):
     assert nodes._plugin_persona({}) is None
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_settings_agent.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.plugins.discovery' has no attribute 'plugin_persona_override'`.
-- [ ] **Step 3: Implement** the interfaces. `_plugin_persona` imports `ziro.plugins.discovery` inside the function and calls `discovery.plugin_persona_override` through the module (the test patches the module attribute). Agent component match rule as in Task 6 (`name == value` or `f"{seg}:{name}" == value`, `seg = p.id.rsplit("/", 1)[-1]`). Read the agent file at `_plugin_dir(p) / comp.path`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_settings_agent.py tests/test_nodes.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`. Expected: PASS (golden unchanged: no plugin, no override). `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): plugin settings.agent sets the persona while active` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_settings_agent.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.plugins.discovery' has no attribute 'plugin_persona_override'`.
+- [x] **Step 3: Implement** the interfaces. `_plugin_persona` imports `ziro.plugins.discovery` inside the function and calls `discovery.plugin_persona_override` through the module (the test patches the module attribute). Agent component match rule as in Task 6 (`name == value` or `f"{seg}:{name}" == value`, `seg = p.id.rsplit("/", 1)[-1]`). Read the agent file at `_plugin_dir(p) / comp.path`.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_settings_agent.py tests/test_nodes.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`. Expected: PASS (golden unchanged: no plugin, no override). `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): plugin settings.agent sets the persona while active` (trailer).
 
 ### Task 10: Consent manifest and info views
 

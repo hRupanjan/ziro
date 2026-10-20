@@ -943,6 +943,39 @@ def active_ids_from_configurable(configurable: dict | None) -> set[str]:
     return effective_active_ids(cfg.get("thread_id"), gate=cfg.get("plugin_gate"))
 
 
+def plugin_persona_override(configurable: Mapping[str, object] | None) -> str | None:
+    """The persona body a plugin's ``settings.agent`` sets for this run (S1), else ``None``.
+
+    Only an ACTIVE plugin counts, the lowest id wins, and only the agent's Markdown body
+    is used (never its tools or model). Never raises.
+    """
+    try:
+        from ziro.core.paths import resolve_workspace_root
+        from ziro.plugins import user_config
+        from ziro.plugins.vars import expand_plugin_vars
+        from ziro.skills.frontmatter import read_frontmatter
+
+        active = active_ids_from_configurable(dict(configurable) if configurable else None)
+        for p in sorted(_surface_plugins(), key=lambda x: x.id):
+            want, base = p.settings.get("agent"), _plugin_dir(p)
+            if p.id not in active or not want or base is None:
+                continue
+            seg = p.id.rsplit("/", 1)[-1]
+            comp = next((c for c in p.components if c.kind == "agent" and want in (c.name, f"{seg}:{c.name}")), None)
+            if comp is None or user_config.component_blocked(p, comp):
+                continue
+            path = base / comp.path
+            if not path.resolve().is_relative_to(base.resolve()) or not path.is_file():
+                continue
+            body = read_frontmatter(path)[1]
+            if body:
+                return expand_plugin_vars(body, plugin_root=base, plugin_id=p.id, project_dir=resolve_workspace_root(),
+                                          user_config=user_config.markdown_values(p.id), allow_sensitive=False)
+    except Exception:  # noqa: BLE001, a persona override must never break a turn
+        logger.debug("plugin_persona_override failed", exc_info=True)
+    return None
+
+
 def active_plugin_labels(
     thread_id: str | None, *, gate: "PluginConfig | None" = None
 ) -> list[str]:
