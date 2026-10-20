@@ -103,6 +103,17 @@ def _disable_update_check(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_plugin_autoupdate_thread(request, monkeypatch):
+    """``TurnRunner.run_turn`` starts the plugin auto-update thread once per process; no
+    test may spawn it (it would touch the real plugin ledger). Its own tests reset the flag."""
+    if request.module.__name__.rsplit(".", 1)[-1] == "test_plugin_autoupdate":
+        return
+    from ziro.plugins import autoupdate
+
+    monkeypatch.setattr(autoupdate, "_SCHEDULED", True)
+
+
+@pytest.fixture(autouse=True)
 def memory_keyring(monkeypatch):
     """PR 4: every test sees an in-memory OS credential store, never the real
     one. A test that needs the no-backend path sets keyring.backends.fail.Keyring

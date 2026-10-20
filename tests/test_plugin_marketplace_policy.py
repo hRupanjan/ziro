@@ -249,6 +249,7 @@ def test_the_cli_update_refuses_a_blocked_marketplace_and_says_why(plugin_env, c
 
 
 def test_the_repl_install_refuses_a_blocked_marketplace(plugin_env):
+    from types import SimpleNamespace
     from io import StringIO
 
     from rich.console import Console
@@ -262,7 +263,7 @@ def test_the_repl_install_refuses_a_blocked_marketplace(plugin_env):
     marketplace.add_marketplace("acme", str(d))
     _settings(plugin_env / "userhome", blockedMarketplaces=[{"source": "directory", "path": str(d.resolve())}])
     buf = StringIO()
-    builtins._plugins_install(object(), "tools@acme", Console(file=buf, width=200))  # type: ignore[arg-type]
+    builtins._plugins_install(SimpleNamespace(), "tools@acme", Console(file=buf, width=200))  # type: ignore[arg-type]
     assert "is blocked by enterprise policy" in buf.getvalue()
 
 

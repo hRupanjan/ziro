@@ -230,6 +230,13 @@ async def chat(
                 name=session.profile.name,
             ))
             console.print("[meta]Type /help for commands, /quit to exit.[/meta]\n")
+            # Marketplace notices (extra-marketplace prompt, policy-blocked plugins): the REPL
+            # is interactive, so it may ask; markup off, the text comes from settings files.
+            from ziro.plugins import cc_settings, marketplace
+
+            for line in marketplace.session_start_notices(
+                    cc_settings.default_project_dir(), interactive=True):
+                console.print(line, style="dim", markup=False)
             # A3: the launch flow resolved a thread to RESUME (not a fresh one) —
             # show its prior chat history so resuming isn't indistinguishable from
             # starting over. A no-op on an empty/unknown thread.
@@ -403,6 +410,11 @@ async def chat(
                 console.print("\n[agent]Agent:[/agent]")
                 for n in result.get("turn_notices") or []:
                     console.print(n, style="dim", markup=False)
+                from ziro.plugins import autoupdate
+
+                for n in autoupdate.drain_notices():
+                    console.print(n, style="dim", markup=False)
+                autoupdate.schedule_auto_update(interactive=True)
                 display = await asyncio.to_thread(
                     display_text, session._hook_runner, session.config, reply_text,
                     message_id=str(getattr(result["messages"][-1], "id", "") or ""), turn_id=uuid.uuid4().hex)

@@ -3050,7 +3050,7 @@ def test_accept_and_decline(plugin_env, capsys):
   - TUI `attach_runner`: `self.run_worker(self._plugin_startup_notices(), group="plugin-startup")`, where `_plugin_startup_notices` awaits `asyncio.to_thread(marketplace.session_start_notices, cc_settings.default_project_dir(), interactive=True)` and calls `self.notify(line, timeout=15)` per line. TUI `_finalize_turn` ends with `for n in autoupdate.drain_notices(): self.notify(n, timeout=15)`.
   - REPL (`ziro_cli/main.py`): after the banner, print each `session_start_notices(..., interactive=True)` line dim; after printing `turn_notices`, print each `drain_notices()` line dim and call `schedule_auto_update(interactive=True)` (imports function-local so `import ziro_cli.main` stays light).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import json
@@ -3150,10 +3150,12 @@ async def test_panel_toggles_marketplace_auto_update(acme, monkeypatch):
     assert marketplace.list_marketplaces()["acme"]["auto_update"] is True
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugins_command_marketplace.py -q -p no:cacheprovider`. Expected: FAIL (`pending_plugin_command` never set; `auto-update` unknown; panel key missing).
-- [ ] **Step 3: Implement** the interfaces above. Keep `_plugin_hotload_coro` unchanged. In `run_turn` place the schedule call right after the `record_turn` block, before the title task. The TUI notify calls run on the UI thread (`_finalize_turn` and a worker on the app loop), never from the auto-update thread.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugins_command_marketplace.py tests/test_plugin_panel.py tests/test_plugin_panel_thread_state.py tests/test_plugins_command_thread_scope.py tests/test_commands.py tests/test_tui.py -q -p no:cacheprovider`. Expected: PASS. Snapshot tests: none render `PluginPanel` (verified with `grep -l PluginPanel tests/test_*snapshots*.py`, empty); if a snapshot that shows the command list or footer changes, regenerate only that node on Linux per the runbook.
-- [ ] **Step 5: Commit** `feat(tui): ask-first command installs, marketplace auto-update toggle, update notices` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugins_command_marketplace.py -q -p no:cacheprovider`. Expected: FAIL (`pending_plugin_command` never set; `auto-update` unknown; panel key missing).
+- [x] **Step 3: Implement** the interfaces above. Keep `_plugin_hotload_coro` unchanged. In `run_turn` place the schedule call right after the `record_turn` block, before the title task. The TUI notify calls run on the UI thread (`_finalize_turn` and a worker on the app loop), never from the auto-update thread.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugins_command_marketplace.py tests/test_plugin_panel.py tests/test_plugin_panel_thread_state.py tests/test_plugins_command_thread_scope.py tests/test_commands.py tests/test_tui.py -q -p no:cacheprovider`. Expected: PASS. Snapshot tests: none render `PluginPanel` (verified with `grep -l PluginPanel tests/test_*snapshots*.py`, empty); if a snapshot that shows the command list or footer changes, regenerate only that node on Linux per the runbook.
+- [x] **Step 5: Commit** `feat(tui): ask-first command installs, marketplace auto-update toggle, update notices` (trailer).
+
+> Run note (Task 14): `/plugins` hint keeps `C configure` (the plan's literal line predates it); notices use `markup=False`; `installer.stage_update` added, `update()` uses it.
 
 ---
 

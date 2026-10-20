@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine
     from concurrent.futures import Future
 
+    from ziro.plugins.installer import InstallResult, StagedInstall
     from ziro.plugins.models import Plugin
 
     from ziro.memory.provider import MemoryEntry, MemoryIndex, MemoryItem, MemoryProvider, Scope
@@ -1147,6 +1148,8 @@ def _safe(value: object) -> str:
 def _render_plugin_list(console: Console) -> None:
     from ziro.plugins import discovery
 
+    from ziro.plugins import installer
+
     plugins = discovery.get_registry().plugins()
     if not plugins:
         console.print(
@@ -1156,6 +1159,7 @@ def _render_plugin_list(console: Console) -> None:
         return
     n_enabled = sum(1 for p in plugins if p.enabled)
     console.print(f"[bold]Plugins ({len(plugins)}, {n_enabled} enabled):[/bold]")
+    ledger = installer.list_installed()
     for p in plugins:
         counts: dict[str, int] = {}
         grants: set[str] = set()
@@ -1168,36 +1172,50 @@ def _render_plugin_list(console: Console) -> None:
         line = f"  [dim]{state}[/dim] [cyan]{_safe(p.id)}[/cyan]{ver}  [dim]{comp_str}[/dim]"
         if grants:
             line += f"  [yellow]! {', '.join(sorted(grants))}[/yellow]"
+        if (ledger.get(p.id) or {}).get("pending_trust"):
+            line += "  [yellow]update pending trust[/yellow]"
         console.print(line)
     console.print(
-        "[dim]/plugins install <src> · info|enable|disable|config|update|remove <id> · reload[/dim]"
+        "[dim]/plugins install <src> · info|enable|disable|config|update|retrust|remove <id> · reload[/dim]"
     )
 
 
-def _plugins_install(session: ChatSession, rest: str, console: Console) -> CommandResult:
-    """Stage a fetch + show the consent manifest; the actual install waits for
-    /plugins confirm|cancel (surface-agnostic — no blocking prompt)."""
-    from ziro.plugins import installer
+def _unattended(session: ChatSession) -> bool:
+    """Whether nobody can answer a prompt: a consent is never recorded there."""
+    headless = getattr(session, "_plugins_headless", None)
+    return not getattr(session, "interactive", True) or (callable(headless) and bool(headless()))
 
-    if not rest:
-        console.print("[yellow]Usage: /plugins install <git-url|path> [ref][/yellow]")
-        return CommandResult()
-    raw_source, _, raw_ref = rest.partition(" ")
-    source: str = raw_source.strip()
-    ref: str | None = raw_ref.strip() or None
-    # F35: a `<marketplace>:<plugin>` spec resolves through a registered marketplace
-    # (the policy is checked before any fetch and the ledger links the install to
-    # its marketplace); anything else (git url, path) is used as-is.
-    console.print(f"[dim]fetching {_safe(source)}...[/dim]")
-    staged = installer.stage_from_arg(source, ref=ref)
-    if isinstance(staged, installer.InstallResult):  # error
-        console.print(f"[red]install failed:[/red] {_safe(staged.message)}")
-        return CommandResult()
 
-    from rich.markup import escape
-
+def _stage_outcome(
+    session: ChatSession, staged: "StagedInstall | InstallResult", console: Console, *, arg: str,
+    ref: str | None, verb: str,
+) -> None:
+    """Show what a staging call returned: the consent manifest of a staged install (it
+    waits for /plugins confirm), the ask-first prompt of a command source, or why it
+    stopped. ``arg`` is the install argument, or ``update <id>`` for an update."""
+    from ziro.plugins import fetchers, installer
     from ziro.plugins.consent import render_consent_manifest
 
+    if isinstance(staged, installer.InstallResult):
+        for note in staged.notes:
+            console.print(f"[dim]note: {_safe(note)}[/dim]")
+        if staged.status == "needs_approval":
+            if _unattended(session):
+                console.print(f"[red]{_safe(fetchers.COMMAND_REFUSED)}[/red]")
+                return
+            session.pending_plugin_command = (arg, ref, staged.command or "")
+            console.print("[yellow]This plugin source runs a command on this machine:[/yellow]")
+            console.print(_safe(staged.command or ""))
+            console.print("[dim]/plugins confirm to run it · /plugins cancel[/dim]")
+        elif staged.status == "unchanged":
+            console.print(f"[dim]unchanged: {_safe(staged.plugin_id)} ({_safe(staged.message)})[/dim]")
+        elif staged.status == "refused":
+            console.print(f"[red]{_safe(staged.message)}[/red]")
+        else:
+            console.print(f"[red]{verb} failed:[/red] {_safe(staged.message)}")
+        return
+    for note in staged.notes:
+        console.print(f"[dim]note: {_safe(note)}[/dim]")
     console.print(escape(render_consent_manifest(staged.manifest)))
     session.pending_plugin_install = staged
     if staged.manifest.has_dangerous:
@@ -1208,19 +1226,67 @@ def _plugins_install(session: ChatSession, rest: str, console: Console) -> Comma
         )
     else:
         console.print("[dim]/plugins confirm to install · /plugins cancel[/dim]")
+
+
+def _plugins_install(session: ChatSession, rest: str, console: Console) -> CommandResult:
+    """Stage a fetch + show the consent manifest; the actual install waits for
+    /plugins confirm|cancel (surface-agnostic — no blocking prompt)."""
+    from ziro.plugins import installer
+
+    if not rest:
+        console.print("[yellow]Usage: /plugins install <git-url|path|plugin@market> [ref][/yellow]")
+        return CommandResult()
+    raw_source, _, raw_ref = rest.partition(" ")
+    source: str = raw_source.strip()
+    ref: str | None = raw_ref.strip() or None
+    # F35: a `<marketplace>:<plugin>` spec resolves through a registered marketplace
+    # (the policy is checked before any fetch and the ledger links the install to
+    # its marketplace); anything else (git url, path) is used as-is.
+    console.print(f"[dim]fetching {_safe(source)}...[/dim]")
+    session.pending_plugin_command = None
+    staged = installer.stage_from_arg(source, ref=ref, approve_command=None)
+    _stage_outcome(session, staged, console, arg=source, ref=ref, verb="install")
     return CommandResult()
 
 
 def _plugins_confirm(session: ChatSession, rest: str, console: Console) -> CommandResult:
     from ziro.plugins import installer
 
+    decision = "safe_only" if rest.strip().lower() in ("safe", "safe-only", "safeonly") else "install"
+    command = getattr(session, "pending_plugin_command", None)
+    if command is not None:
+        # the human saw this exact text; only it is approved (a changed command is asked again)
+        arg, ref, text = command
+        session.pending_plugin_command = None
+        console.print("[dim]running the approved command...[/dim]")
+        approve = lambda t: t == text  # noqa: E731
+        if arg.startswith("update "):
+            outcome = installer.stage_update(arg[len("update "):], approve_command=approve)
+        else:
+            outcome = installer.stage_from_arg(arg, ref=ref, approve_command=approve)
+        _stage_outcome(session, outcome, console, arg=arg, ref=ref, verb="install")
+        return CommandResult()
     staged = getattr(session, "pending_plugin_install", None)
     if staged is None:
+        retrust_id = getattr(session, "pending_plugin_retrust", None)
+        if retrust_id is not None:
+            session.pending_plugin_retrust = None
+            res = installer.retrust(retrust_id, consent=lambda m: decision)  # type: ignore[arg-type,return-value]
+            _print_install_result(session, res, console)
+            return CommandResult()
         console.print("[dim]Nothing staged. /plugins install <src> first.[/dim]")
         return CommandResult()
-    decision = "safe_only" if rest.strip().lower() in ("safe", "safe-only", "safeonly") else "install"
     res = installer.commit(staged, decision)  # type: ignore[arg-type]
     session.pending_plugin_install = None
+    _print_install_result(session, res, console)
+    if res.status in ("installed", "safe_only"):
+        _stage_next_dependency(session, res.plugin_id, console)
+    return CommandResult()
+
+
+def _print_install_result(session: ChatSession, res: "InstallResult", console: Console) -> None:
+    for note in res.notes:
+        console.print(f"[dim]note: {_safe(note)}[/dim]")
     if res.status in ("installed", "safe_only"):
         tail = " (dangerous parts inert)" if res.status == "safe_only" else ""
         console.print(f"[green]installed[/green] {_safe(res.plugin_id)}{tail}.")
@@ -1230,15 +1296,38 @@ def _plugins_confirm(session: ChatSession, rest: str, console: Console) -> Comma
         _queue_coro(session, _plugin_hotload_coro(session, console))
     else:
         console.print(f"[red]{res.status}:[/red] {_safe(res.message)}")
-    return CommandResult()
+
+
+def _stage_next_dependency(session: ChatSession, plugin_id: str, console: Console) -> None:
+    """Stage the next dependency of the plugin that was just installed (one consent each)."""
+    from ziro.plugins import installer
+    from ziro.plugins.consent import render_consent_manifest
+
+    try:
+        nxt, notes = installer.next_dependency_stage(plugin_id)
+    except Exception as exc:  # noqa: BLE001 - a dependency lookup never breaks the install
+        console.print(f"[dim]dependencies not checked: {_safe(exc)}[/dim]")
+        return
+    for note in notes:
+        console.print(f"[dim]note: {_safe(note)}[/dim]")
+    if nxt is None:
+        return
+    console.print(escape(render_consent_manifest(nxt.manifest)))
+    session.pending_plugin_install = nxt
+    console.print(
+        f"[dim]Dependency of {_safe(plugin_id)}: /plugins confirm to install · /plugins cancel[/dim]")
 
 
 def _plugins_cancel(session: ChatSession, console: Console) -> CommandResult:
     from ziro.plugins import installer
 
+    had_command = getattr(session, "pending_plugin_command", None) is not None
+    had_retrust = getattr(session, "pending_plugin_retrust", None) is not None
+    session.pending_plugin_command = None
+    session.pending_plugin_retrust = None
     staged = getattr(session, "pending_plugin_install", None)
     if staged is None:
-        console.print("[dim]Nothing staged.[/dim]")
+        console.print("[dim]cancelled.[/dim]" if had_command or had_retrust else "[dim]Nothing staged.[/dim]")
         return CommandResult()
     installer.commit(staged, "cancel")  # type: ignore[arg-type]
     session.pending_plugin_install = None
@@ -1248,26 +1337,45 @@ def _plugins_cancel(session: ChatSession, console: Console) -> CommandResult:
 
 def _plugins_update(session: ChatSession, rest: str, console: Console) -> CommandResult:
     """Re-fetch an installed plugin from its recorded source; re-consent on any
-    change (stages, then waits for /plugins confirm)."""
+    change (stages, then waits for /plugins confirm). The plugin's marketplace is
+    refreshed first (policy checked), so the update sees what it lists now."""
     from ziro.plugins import installer
+    from ziro_cli.cli.plugin import _refresh_marketplace
 
-    entry = installer.list_installed().get(rest)
-    if not isinstance(entry, dict):
+    pid = installer.normalize_plugin_id(rest)
+    if not isinstance(installer.list_installed().get(pid), dict):
         console.print(f"[yellow]Not installed: {_safe(rest)}[/yellow]")
         return CommandResult()
-    console.print(f"[dim]re-fetching {_safe(rest)}...[/dim]")
-    staged = installer.stage(
-        str(entry.get("source", "")), ref=entry.get("ref"), scope=entry.get("scope", "user"))
-    if isinstance(staged, installer.InstallResult):
-        console.print(f"[red]update failed:[/red] {_safe(staged.message)}")
-        return CommandResult()
-    from rich.markup import escape
+    console.print(f"[dim]re-fetching {_safe(pid)}...[/dim]")
+    session.pending_plugin_command = None
+    _refresh_marketplace(pid)
+    staged = installer.stage_update(pid, approve_command=None)
+    _stage_outcome(session, staged, console, arg=f"update {pid}", ref=None, verb="update")
+    return CommandResult()
+
+
+def _plugins_retrust(session: ChatSession, rest: str, console: Console) -> CommandResult:
+    """Answer an ``update pending trust``: show the consent manifest of the INSTALLED tree,
+    then /plugins confirm [safe] records it (no refetch)."""
+    from ziro.plugins import installer
 
     from ziro.plugins.consent import render_consent_manifest
 
-    console.print(escape(render_consent_manifest(staged.manifest)))
-    session.pending_plugin_install = staged
-    console.print("[dim]/plugins confirm [safe] to apply · /plugins cancel[/dim]")
+    pid = installer.normalize_plugin_id(rest)
+    if not rest:
+        console.print("[yellow]Usage: /plugins retrust <id>[/yellow]")
+        return CommandResult()
+    if _unattended(session):
+        console.print("[yellow]Trust cannot be recorded in an unattended session.[/yellow]")
+        return CommandResult()
+    res = installer.retrust(pid, consent=lambda m: "cancel")  # a dry run: shows, records nothing
+    if res.manifest is None:
+        console.print(f"[red]{res.status}:[/red] {_safe(res.message)}")
+        return CommandResult()
+    console.print(escape(render_consent_manifest(res.manifest)))
+    session.pending_plugin_retrust = pid
+    console.print("[dim]/plugins confirm to trust & install · confirm safe to keep the "
+                  "dangerous parts inert · /plugins cancel[/dim]")
     return CommandResult()
 
 
@@ -1277,6 +1385,7 @@ def _plugins_remove(session: ChatSession, rest: str, console: Console) -> Comman
     if not rest:
         console.print("[yellow]Usage: /plugins remove <id>[/yellow]")
         return CommandResult()
+    rest = installer.normalize_plugin_id(rest)
     if installer.remove(rest):
         console.print(f"[green]removed[/green] {_safe(rest)}.")
         session.pending_coro = _plugin_hotload_coro(session, console)
@@ -1297,6 +1406,9 @@ def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandR
     if not rest:
         console.print("[yellow]Usage: /plugins info <id>[/yellow]")
         return CommandResult()
+    from ziro.plugins.installer import normalize_plugin_id
+
+    rest = normalize_plugin_id(rest)
     plugin = next((p for p in discovery.get_registry().plugins() if p.id == rest), None)
     if plugin is None:
         console.print(f"[yellow]No such plugin: {_safe(rest)}[/yellow]")
@@ -1593,6 +1705,11 @@ def _plugins_marketplace(session: ChatSession, rest: str, console: Console) -> C
         console.print("[dim]/plugins install <marketplace>:<plugin> to install.[/dim]")
         return CommandResult()
 
+    if op == "auto-update":
+        return _plugins_market_auto_update(r2, console)
+    if op in ("accept", "decline"):
+        return _plugins_extra_marketplaces(session, console, accept=op == "accept")
+
     # list (default)
     markets = marketplace.list_marketplaces()
     if not markets:
@@ -1607,6 +1724,47 @@ def _plugins_marketplace(session: ChatSession, rest: str, console: Console) -> C
     return CommandResult()
 
 
+def _plugins_market_auto_update(rest: str, console: Console) -> CommandResult:
+    """/plugins marketplace auto-update <name> on|off (the policy is checked)."""
+    from ziro.plugins import marketplace
+
+    name, _, state = rest.partition(" ")
+    state = state.strip().lower()
+    if not name or state not in ("on", "off"):
+        console.print("[yellow]Usage: /plugins marketplace auto-update <name> on|off[/yellow]")
+        return CommandResult()
+    if name not in marketplace.list_marketplaces():
+        console.print(f"[yellow]No such marketplace: {_safe(name)}[/yellow]")
+        return CommandResult()
+    on = state == "on"
+    if not marketplace.set_auto_update(name, on):
+        console.print(f"[yellow]{_safe(marketplace.check_marketplace(name) or 'auto-update could not be changed')}[/yellow]")
+        return CommandResult()
+    console.print(f"[green]auto-update {state}[/green] for {_safe(name)}")
+    if marketplace.auto_update_enabled(name) != on:  # the CC setting wins over the Ziro record
+        console.print(f'[dim]note: Claude Code settings set autoUpdate for "{_safe(name)}" and win[/dim]')
+    return CommandResult()
+
+
+def _plugins_extra_marketplaces(session: ChatSession, console: Console, *, accept: bool) -> CommandResult:
+    """/plugins marketplace accept|decline: answer the extra-marketplace prompt (D24).
+    Typing the command is the consent; an unattended session never records one."""
+    from ziro.plugins import cc_settings, marketplace
+
+    project_dir = cc_settings.default_project_dir()
+    if not accept:
+        pending = marketplace.pending_extra_marketplaces(project_dir)
+        for line in marketplace.decline_extra_marketplaces(project_dir):
+            console.print(_safe(f"declined {line}" if line in pending else line))
+        return CommandResult()
+    if _unattended(session):
+        console.print("[yellow]Marketplaces cannot be added in an unattended session.[/yellow]")
+        return CommandResult()
+    for line in marketplace.register_extra_marketplaces(project_dir, consent=True):
+        console.print(_safe(line))
+    return CommandResult()
+
+
 def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/plugins — the single plugin command (alias /plugin).
 
@@ -1614,7 +1772,8 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
       grants (! shell_exec/process_spawn), enabled glyph.
     - ``/plugins install <git-url|path> [ref]`` — stage a fetch, show the consent
       manifest; ``/plugins confirm [safe]`` or ``/plugins cancel`` completes it.
-    - ``/plugins update|remove|info <id>`` · ``enable|disable <id>`` · ``reload``.
+    - ``/plugins update|retrust|remove|info <id>`` · ``enable|disable <id>`` · ``reload``.
+      An id is ``market/plugin``, ``plugin@market`` or ``market:plugin``.
 
     Mutations hot-load live (skills reindex + MCP connect/disconnect via
     ``session.pending_coro``) — no restart. ``enable``/``disable`` write a
@@ -1642,6 +1801,8 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
         return _plugins_cancel(session, console)
     if sub == "update":
         return _plugins_update(session, rest, console)
+    if sub == "retrust":
+        return _plugins_retrust(session, rest, console)
     if sub == "remove":
         return _plugins_remove(session, rest, console)
     if sub == "info":
@@ -1655,6 +1816,9 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
             console.print("[yellow]Usage: /plugins enable|disable <id>[/yellow]")
             return CommandResult()
         want = sub == "enable"
+        from ziro.plugins.installer import normalize_plugin_id
+
+        rest = normalize_plugin_id(rest)
         # Thread-scoped: write an override for THIS thread only; the global default
         # (plugins_state.json) is untouched — set it out-of-band via `ziro plugin …`.
         known = any(p.id == rest for p in discovery.get_registry().plugins())

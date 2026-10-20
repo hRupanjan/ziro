@@ -372,6 +372,8 @@ class TurnRunner:
         self.pending_macro: "PendingMacro | None" = None
         # F34.3: a staged plugin install awaiting /plugins confirm|cancel.
         self.pending_plugin_install: object | None = None
+        self.pending_plugin_command: tuple[str, str | None, str] | None = None
+        self.pending_plugin_retrust: str | None = None
         # `/plugins config <id>` (or enable/install needing options): the TUI opens its modal.
         self.pending_plugin_config: str | None = None
         self.pending_plugin_trust: tuple[str, str] | None = None
@@ -1262,6 +1264,15 @@ class TurnRunner:
             )
         except Exception:  # noqa: BLE001 — metadata write must never break a turn
             pass
+        # Plugin auto-update (D25): interactive sessions only, once per process, on its own
+        # thread (it never writes stdout/stderr; its notices wait in a queue for the front-end).
+        if self.interactive:
+            try:
+                from ziro.plugins.autoupdate import schedule_auto_update
+
+                schedule_auto_update(interactive=True)
+            except Exception:  # noqa: BLE001 — an update check must never break a turn
+                pass
         # Consolidation §6: upgrade the fallback title to an LLM name in the
         # background — never blocks the turn, never raises (see thread_titles).
         if self.interactive:

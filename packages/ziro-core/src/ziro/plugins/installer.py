@@ -1212,7 +1212,8 @@ def _install_dependencies(
 def update(
     plugin_id: str, *, consent: ConsentFn, approve_command: ApproveFn | None = None
 ) -> InstallResult:
-    """Re-fetch a plugin and re-run the install/consent flow.
+    """Re-fetch a plugin and re-run the install/consent flow (``stage_update``, then
+    ``commit`` with the consent answer).
 
     A marketplace install re-resolves its listing (a rename re-points the entry
     name, a removed entry is an error); a raw install re-fetches its source.
@@ -1220,6 +1221,25 @@ def update(
     (``unchanged``, no trust change): the manifest version pins the update. When
     both versions are ``unknown`` the content hash decides. Any other change
     re-revokes the trust until it is re-consented (F34.1)."""
+    staged = stage_update(plugin_id, approve_command=approve_command)
+    if isinstance(staged, InstallResult):
+        return staged
+    # A changed tree is inert until the user consents to it: ``commit`` records or
+    # revokes the trust itself, so a cancelled update leaves the installed one alone.
+    return commit(staged, consent(staged.manifest))
+
+
+def stage_update(
+    plugin_id: str, *, approve_command: ApproveFn | None = None
+) -> StagedInstall | InstallResult:
+    """Fetch the update of an installed plugin WITHOUT committing it.
+
+    Returns the ``StagedInstall`` to pass to ``commit``, or an ``InstallResult``
+    for everything that stops short of one (``unchanged``, ``refused``, ``error``,
+    ``needs_approval``). Never raises.
+
+    A marketplace install re-resolves its listing (a rename re-points the entry
+    name, a removed entry is an error); a raw install re-fetches its source."""
     pid = normalize_plugin_id(plugin_id)
     entry = _load_ledger().get(pid)
     if not isinstance(entry, dict):
@@ -1266,9 +1286,7 @@ def update(
     if is_older(staged.version, previous_version):
         staged.notes.append(f"version {printable_ascii(staged.version)[:MAX_VERSION_CHARS]} is older than "
                             f"the installed {printable_ascii(previous_version)[:MAX_VERSION_CHARS]}")
-    # A changed tree is inert until the user consents to it: ``commit`` records or
-    # revokes the trust itself, so a cancelled update leaves the installed one alone.
-    return commit(staged, consent(staged.manifest))
+    return staged
 
 
 def is_unchanged(staged: StagedInstall, entry: dict) -> bool:

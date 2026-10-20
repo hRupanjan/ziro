@@ -317,6 +317,20 @@ class ZiroTUI(App):
         # (never bare-mount tests, snapshots, or the demo's constructor runner), off
         # the paint path, fail-silent.
         self.run_worker(self._check_for_update(), group="update-check")
+        self.run_worker(self._plugin_startup_notices(), group="plugin-startup")
+
+    async def _plugin_startup_notices(self) -> None:
+        """The marketplace notices of a session start (the extra-marketplace prompt, a plugin
+        the policy keeps off), built off the UI loop and shown as toasts. Fail-silent."""
+        from ziro.plugins import cc_settings, marketplace
+
+        try:
+            lines = await asyncio.to_thread(
+                marketplace.session_start_notices, cc_settings.default_project_dir(), interactive=True)
+        except Exception:  # noqa: BLE001 — a notice never breaks the session
+            return
+        for line in lines:
+            self.notify(line, timeout=15, markup=False)
 
     def _advance_flow(self) -> None:
         """F28: present the next launch-flow step as a full-screen Screen; when no
@@ -2784,6 +2798,11 @@ class ZiroTUI(App):
         # already equal res.reply — do not double-commit.
         if not self._answer_committed and res.reply:
             log.add_agent(res.reply)
+        # Plugin auto-update results, queued by its own thread: shown from here (the UI thread).
+        from ziro.plugins import autoupdate
+
+        for n in autoupdate.drain_notices():
+            self.notify(n, timeout=15, markup=False)
 
     def _set_phase(self, label: str) -> None:
         try:
