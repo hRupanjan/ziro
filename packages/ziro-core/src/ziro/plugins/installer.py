@@ -459,6 +459,19 @@ def _stage_spec(
         _rmtree(staging, root=pdir)
         return InstallResult("error", "", None, f"fetch failed: {exc}", None)
 
+    # A node_modules the PLUGIN ships is never kept (D93): the trust hash
+    # excludes it, so a hashed hooks.json (or MCP server) could point at code
+    # the user never consented to. The packages Ziro installs are rebuilt from
+    # the hashed lockfile after the commit. The strip happens here, in the one
+    # place every staged tree goes through (install, update, every source).
+    try:
+        from ziro.plugins import node_deps
+
+        node_deps.strip_node_modules(staging)
+    except OSError as exc:
+        _rmtree(staging, root=pdir)
+        return InstallResult("error", "", None, f"the shipped node_modules could not be removed: {exc}", None)
+
     if entry is not None:
         try:
             (staging / ENTRY_FILE).write_text(
@@ -748,6 +761,20 @@ def commit(
         discovery.set_enabled(staged.plugin_id, True)
     except OSError:
         logger.debug("the plugin enabled state could not be written")
+
+    # The Node packages of the plugin (D93): only for a trusted plugin, and only
+    # from a hashed lockfile. A skip or a failure never fails the install: the
+    # plugin stays loaded and the note says why its packages are missing.
+    notes = list(staged.notes)
+    try:
+        from ziro.plugins import node_deps
+
+        result = node_deps.install_node_deps(staged.plugin_id, dest)
+        if result.status in ("skipped", "failed"):
+            notes.append(f"dependencies not installed: {result.reason}")
+    except Exception:  # noqa: BLE001 - the packages are never worth a failed install
+        logger.debug("the plugin Node dependencies could not be installed")
+
     try:
         discovery.reload_registry()  # surface into the process registry
     except Exception:  # noqa: BLE001 - a scan failure never fails the install
@@ -756,7 +783,7 @@ def commit(
     status: Literal["installed", "safe_only"] = (
         "safe_only" if decision == "safe_only" else "installed")
     return InstallResult(status, staged.plugin_id, str(dest), "", staged.manifest,
-                          notes=list(staged.notes))
+                          notes=notes)
 
 
 def _mark_orphan(previous_path: object, dest: Path) -> None:
