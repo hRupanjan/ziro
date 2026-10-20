@@ -782,7 +782,7 @@ def test_rebuild_for_agent_reassigns_objects(monkeypatch):
     )
     monkeypatch.setattr(
         sess_mod, "build_graph",
-        lambda llm, store, cp, registry, profile, model=None, provider=None: "NEW_GRAPH",
+        lambda llm, store, cp, registry, profile, model=None, provider=None, **_kw: "NEW_GRAPH",
     )
 
     s = make_session()
@@ -853,7 +853,7 @@ def test_rebuild_for_model_reassigns_llm_keeps_registry(monkeypatch):
     )
     monkeypatch.setattr(
         sess_mod, "build_graph",
-        lambda llm, store, cp, registry, profile, model=None, provider=None: "NEW_G",
+        lambda llm, store, cp, registry, profile, model=None, provider=None, **_kw: "NEW_G",
     )
 
     asyncio.run(s.rebuild_for_model("vendor/new-model"))

@@ -1656,7 +1656,8 @@ class ZiroTUI(App):
 
                     async def _apply_model_pick() -> None:
                         assert self.runner is not None
-                        await self.runner.switch_model(model)
+                        await self.runner.switch_model(
+                            model, source="picker", approve=self._approve_cross)
 
                     if self._defer_or_run(
                         f"[dim]{notice} queued, applies when this turn "
@@ -1675,7 +1676,9 @@ class ZiroTUI(App):
                     _picked_model,
                 )
                 return True
-            self._switch(self.runner.switch_model(arg), f"model → {arg}", clear=False)
+            self._switch(
+                self.runner.switch_model(arg, source="command", approve=self._approve_cross),
+                f"model → {arg}", clear=False)
             return True
         if name in ("capability", "cap"):
             if not arg:

@@ -188,7 +188,7 @@ class _FakeRunner:
         self.profile = _FakeProfile(agent_id=agent_id)
         self.thread_id = f"{agent_id}-thread"
 
-    async def switch_model(self, model: str) -> None:
+    async def switch_model(self, model: str, *, source: str | None = None, approve: object = None) -> None:
         self.switches.append(("model", model))
         self.active_model = model
 
@@ -2333,7 +2333,7 @@ async def test_deferred_action_drains_at_switch_end_without_a_turn(monkeypatch):
     release = asyncio.Event()
 
     class _SlowSwitchRunner(_FakeRunner):
-        async def switch_model(self, model: str) -> None:
+        async def switch_model(self, model: str, *, source: str | None = None, approve: object = None) -> None:
             await release.wait()  # hold the switch open until the test releases it
             await super().switch_model(model)
 

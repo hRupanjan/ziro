@@ -2188,7 +2188,7 @@ def test_fire_setup_maintenance_and_init_once_per_version(tmp_path, monkeypatch)
   - REPL: `ChatSession.rebuild_for_model(model, *, source=None, approve=None)` and `ChatSession.switch_thread` mirror the runner (same events, same refusal); `builtins._model` queues `rebuild_for_model(arg, source="command", approve=lambda req: asyncio.to_thread(render_interactive, req, console))` wrapped so `ModelSwitchRefused` prints `[yellow]Model switch refused: <reason>[/yellow]`. `ChatSession._bind_graph` now passes its own runner (the F30 comment is replaced: `build_hook_runner` tolerates profiles without `load_hooks_config`).
   - `orchestrator.run_subagent`: in `for i, model in enumerate(candidates)`, when `i > 0` and `spawn_ctx.runner` is set, `await spawn_ctx.runner.arun(HookEvent.post_model_switch, hook_context(..., config, event_data=_model_switch_data(candidates[i - 1], model, model, "auto", [])))` inside the existing `try`; its context goes to `add_pending_context(parent_thread, ...)`. This is the only `auto` source: the top-level agent has no provider failover in Ziro.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_model_switch.py
@@ -2282,10 +2282,10 @@ async def test_ask_uses_approve():
 
   Plus one test appended to `tests/test_subagents.py` (its helpers): with `spawn_ctx.runner` holding a native `post_model_switch` spec, a first candidate whose fake child graph raises and a second that succeeds produce one `post_model_switch` call with `source == "auto"` and `from_model` = the first candidate (`resolve_subagent_run_config` monkeypatched to two candidates).
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_model_switch.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: switch_model() got an unexpected keyword argument 'source'`.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_model_switch.py tests/test_subagents.py tests/test_subagent_failover.py tests/test_runner.py tests/test_tui.py tests/test_session_coupling.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): PreModelSwitch and PostModelSwitch on /model, picker, resume and subagent failover (D78)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_model_switch.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: switch_model() got an unexpected keyword argument 'source'`.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_model_switch.py tests/test_subagents.py tests/test_subagent_failover.py tests/test_runner.py tests/test_tui.py tests/test_session_coupling.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): PreModelSwitch and PostModelSwitch on /model, picker, resume and subagent failover (D78)` (trailer).
 
 ### Task 19: `MessageDisplay` (D78)
 

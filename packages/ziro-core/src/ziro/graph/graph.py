@@ -379,8 +379,10 @@ def build_hook_runner(profile: ProfileLike, *, headless: bool, top_level: bool) 
     top-level build (a child never inherits third-party or host hooks). Plugin hooks are trust-gated and
     headless-inert inside the surfacer."""
     from ziro.hooks import HookRegistry, HookRunner
+    from ziro.hooks.models import HooksConfig
 
-    hooks_cfg = profile.load_hooks_config()
+    loader = getattr(profile, "load_hooks_config", None)  # a minimal profile has no native hooks
+    hooks_cfg = loader() if loader is not None else HooksConfig()
     if top_level:
         from ziro.plugins.discovery import _resolve_plugin_gate
 

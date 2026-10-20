@@ -19,7 +19,7 @@ import sys
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Optional, cast
+from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Literal, Optional, cast
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphRecursionError
@@ -52,6 +52,8 @@ from ziro.graph.interrupts import (
     render_non_interactive,
 )
 from ziro.graph.state import TURN_OVERRIDES_KEY, collect_turn_reply, extract_text
+from ziro.hooks.model_switch import ModelSwitchRefused  # noqa: F401 - re-exported: the TUI prints it in red
+from ziro.hooks.model_switch import model_switch_data as _model_switch_data
 from ziro.io.attachments import build_turn
 from ziro.core.agent_profiles import select_profile
 from ziro.core.config import get_agent_llm, get_langfuse_handler
@@ -834,14 +836,35 @@ class TurnRunner:
         self._refresh_mode()
         await self._rebuild()
 
-    async def switch_model(self, model: str) -> None:
+    async def switch_model(
+        self, model: str, *, source: Literal["command", "picker"] | None = None,
+        approve: Callable[[InterruptRequest], Awaitable[InterruptResponse]] | None = None,
+    ) -> None:
         """/model <id>: override the model and rebind the graph to it. The model
         carries its provider (keeps the pair consistent even for a cross-provider
         custom id); the choice persists to the thread. Tool surface + MCP are
-        profile-scoped (unchanged), so this reuses the live registry/connections."""
+        profile-scoped (unchanged), so this reuses the live registry/connections.
+
+        ``source`` marks a switch the user asked for (D78): PreModelSwitch may refuse it
+        (``ModelSwitchRefused``) or ask the human via ``approve``, PostModelSwitch follows it.
+        ``None`` is an internal rebind (key change, provider default, flavour) and fires nothing."""
+        prev, data = self.active_model, None
+        if source is not None:
+            from ziro.hooks.model_switch import gate_model_switch
+
+            data = _model_switch_data(prev, model, model, source, await self.get_state_messages())
+            await gate_model_switch(self._hook_runner, self._config, data, approve)
         self.model_override = model
         self._persist_thread_llm()
         self._rebuild_graph()
+        if data is not None:
+            await self._post_model_switch(data, model)
+
+    async def _post_model_switch(self, pre_data: dict[str, object], requested: str) -> None:
+        from ziro.hooks.model_switch import post_model_switch
+
+        data = {**pre_data, "to_model": self.active_model, "requested_model": requested}
+        await post_model_switch(self._hook_runner, self._config, self.thread_id, data)
 
     async def switch_provider(self, provider: str, model: str | None = None) -> None:
         """/settings provider row: switch the active provider GLOBALLY and land on
@@ -932,6 +955,11 @@ class TurnRunner:
         self._config = self._build_config()
         if (provider, model) != prev and self._registry is not None:
             self._rebuild_graph()
+        if (provider, model) != prev and (runner := getattr(self, "_hook_runner", None)) is not None:
+            from ziro.hooks.model_switch import fire_resume_switch
+
+            fire_resume_switch(
+                runner, self._config, thread_id, _model_switch_data(prev[1], model, model, "resume", []))
 
     async def _resync_plugin_mcp(self) -> None:
         """Reconcile the live McpManager to THIS thread's active plugin set. Cheap

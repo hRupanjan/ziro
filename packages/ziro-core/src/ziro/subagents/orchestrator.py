@@ -597,6 +597,16 @@ async def run_subagent(
             pass
     last_error: Exception | None = None
     for i, model in enumerate(candidates):
+        if i > 0 and spawn_ctx.runner is not None:
+            # failover is the one `auto` switch: tell PostModelSwitch hooks (own guard, so a hook
+            # failure never counts as a model failure)
+            try:
+                from ziro.hooks.model_switch import model_switch_data, post_model_switch
+
+                await post_model_switch(spawn_ctx.runner, config, parent_thread, model_switch_data(
+                    candidates[i - 1], model, model, "auto", []))
+            except Exception:  # noqa: BLE001 - a hook must never break a subagent run
+                pass
         # --- cached compile + isolated, per-attempt thread ---
         child_graph = get_child_graph(
             agent_id, ceiling_rights, store=spawn_ctx.store,

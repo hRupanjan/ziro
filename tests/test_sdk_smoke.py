@@ -75,7 +75,7 @@ class _FakeRunner:
     async def switch_agent(self, agent_id):
         self.profile = _Profile()
 
-    async def switch_model(self, model):
+    async def switch_model(self, model, **_kw):
         self.model = model
 
     def switch_thread(self, thread_id):

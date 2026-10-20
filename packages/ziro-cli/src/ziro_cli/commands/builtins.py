@@ -20,6 +20,7 @@ from ziro.plugins.text import printable_ascii
 from ziro_cli.commands.registry import Command, CommandRegistry, CommandResult
 from ziro_cli.commands.session import ChatSession
 from ziro.core.agent_profiles import list_agent_profiles
+from ziro.graph.interrupts import render_interactive
 from ziro.graph.state import extract_text, is_synthetic_human
 
 if TYPE_CHECKING:
@@ -533,8 +534,19 @@ def _model(session: ChatSession, arg: str, console: Console) -> CommandResult:
     if not arg:
         console.print(f"[dim]Current model: {session.active_model}[/dim]")
         return CommandResult()
-    session.pending_coro = session.rebuild_for_model(arg)
-    console.print(f"[green]Model -> '{arg}'.[/green]")
+    from ziro.hooks.model_switch import ModelSwitchRefused
+
+    async def _switch() -> None:
+        try:
+            await session.rebuild_for_model(
+                arg, source="command",
+                approve=lambda req: asyncio.to_thread(render_interactive, req, console))
+        except ModelSwitchRefused as exc:
+            console.print(f"[yellow]Model switch refused: {escape(str(exc))}[/yellow]")
+            return
+        console.print(f"[green]Model -> '{arg}'.[/green]")
+
+    session.pending_coro = _switch()
     return CommandResult()
 
 
