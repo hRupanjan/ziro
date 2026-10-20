@@ -530,7 +530,19 @@ def _fetch_local(spec: SourceSpec, dest: Path) -> str:
     src = Path(spec.path)
     if not src.is_dir():
         raise FetchError(f"local source not found: {_safe(spec.path)}")
-    shutil.copytree(src, dest)
+    # Links are copied as links (never followed) and checked below: one that
+    # points out of the copied tree would smuggle outside data in as content.
+    shutil.copytree(src, dest, symlinks=True)
+    root = dest.resolve()
+    for path in dest.rglob("*"):
+        if path.is_symlink():
+            try:
+                inside = path.resolve().is_relative_to(root)
+            except (OSError, RuntimeError):
+                inside = False
+            if not inside:
+                rmtree(dest)
+                raise FetchError(f"local source holds a link out of the tree: {_safe(path.relative_to(dest).as_posix())}")
     return ""
 
 

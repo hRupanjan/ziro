@@ -37,6 +37,7 @@ import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
 from loguru import logger
 
@@ -149,7 +150,12 @@ def add_marketplace(name: str, source: str, ref: str | None = None) -> None:
     if problem:
         raise MarketplaceRefused(f'Marketplace name "{printable_ascii(name)}" {problem}')
     data = load_marketplaces()
-    data[name] = {"source": source, "ref": ref, "spec": source_dict_for(source, ref)}
+    spec = source_dict_for(source, ref)
+    if name in data and _market_spec(name) != spec:
+        # another source under the same name: the old checkout must never be served for it.
+        _rmtree(_market_cache(name), root=_cache_root())
+        _rmtree(_market_staging(name), root=_cache_root())
+    data[name] = {"source": source, "ref": ref, "spec": spec}
     _save_marketplaces(data)
 
 
@@ -543,13 +549,25 @@ def _ensure_fetched_status(name: str, *, force: bool = False) -> tuple[Path | No
     if not ok:
         _rmtree(new, root=_cache_root())
         return (dest if dest.is_dir() else None), False
-    _rmtree(dest, root=_cache_root())
+    # The old checkout is moved aside, not deleted, until the new one is in place (D59).
+    old = _cache_root() / f".{name}.old"
+    _rmtree(old, root=_cache_root())
+    moved = False
     try:
+        if dest.is_dir():
+            dest.rename(old)
+            moved = True
         new.rename(dest)
     except OSError as exc:
         logger.debug("marketplace cache swap failed: {}", type(exc).__name__)
+        if moved and not dest.exists():
+            try:
+                old.rename(dest)
+            except OSError:
+                logger.debug("marketplace cache could not be restored")
         _rmtree(new, root=_cache_root())
-        return None, False
+        return (dest if dest.is_dir() else None), False
+    _rmtree(old, root=_cache_root())
     return dest, True
 
 
@@ -723,7 +741,7 @@ def parse_marketplace(name: str, *, force: bool = False) -> Marketplace | None:
     index = [e for e in plugins if isinstance(e, dict)] if isinstance(plugins, list) else []
     entry = load_marketplaces().get(name) or {}
     return Marketplace(
-        name=_bounded_text(data.get("name"), MAX_METADATA_KEY_CHARS) or name,
+        name=name,  # the registry name is the identity; the json name is only a label
         source=PluginSource(kind="local", locator=str(entry.get("source", "")),
                             ref=entry.get("ref")),
         index=index,
@@ -857,32 +875,17 @@ def _dict_source_spec(
             return unsupported()
         return SourceSpec("git", url=github_url, ref=ref, sha=sha,
                           headers=headers, headers_helper=helper), []
-    if kind in ("url", "git"):
-        git_url = _entry_text(src.get("url"))
+    if kind in ("url", "git", "git-subdir"):
+        git_url, notes = _dict_git_url(src, name)
         if git_url is None:
-            repo = _entry_text(src.get("repo"))
-            if repo is None:
-                return unsupported()
-            try:
-                git_url = fetchers.github_clone_url(repo)
-            except Exception:  # noqa: BLE001 - an invalid repo is a skipped entry
-                return unsupported()
-        return SourceSpec("git", url=git_url, ref=ref, sha=sha,
-                          headers=headers, headers_helper=helper), []
-    if kind == "git-subdir":
-        sub_url = _entry_text(src.get("url"))
-        if sub_url is None:
-            repo = _entry_text(src.get("repo"))
-            if repo is None:
-                return unsupported()
-            try:
-                sub_url = fetchers.github_clone_url(repo)
-            except Exception:  # noqa: BLE001 - an invalid repo is a skipped entry
-                return unsupported()
+            return None, notes
+        if kind != "git-subdir":
+            return SourceSpec("git", url=git_url, ref=ref, sha=sha,
+                              headers=headers, headers_helper=helper), []
         sub_path = _entry_text(src.get("path"))
         if sub_path is None:
             return unsupported()
-        return SourceSpec("git-subdir", url=sub_url, path=sub_path, ref=ref, sha=sha,
+        return SourceSpec("git-subdir", url=git_url, path=sub_path, ref=ref, sha=sha,
                           headers=headers, headers_helper=helper), []
     if kind == "npm":
         package = _entry_text(src.get("package"))
@@ -915,6 +918,46 @@ def _dict_source_spec(
     return unsupported()
 
 
+_REMOTE_GIT_SCHEMES = frozenset({"https", "http", "ssh", "git"})
+_SCHEME_PREFIX = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+:")
+
+
+def _remote_git_url(text: str) -> str | None:
+    """``text`` when it is a real remote git url (``https``/``http``/``ssh``/``git``
+    or ``git@host:path``) the fetcher accepts; None for a path, ``file:`` or
+    anything else. A marketplace entry never reaches a local repo through this."""
+    url = text.strip()
+    if url.startswith("git@") and ":" in url:
+        ok = True
+    else:
+        try:
+            ok = "://" in url and urlparse(url).scheme.lower() in _REMOTE_GIT_SCHEMES
+        except ValueError:
+            ok = False
+    if not ok:
+        return None
+    try:
+        return fetchers.validate_git_url(url)
+    except fetchers.FetchError:
+        return None
+
+
+def _dict_git_url(src: dict, name: str) -> tuple[str | None, list[str]]:
+    """The remote git url of a ``url``/``git``/``git-subdir`` source (or its
+    GitHub ``repo``). (url, notes): a local path or ``file:`` url is refused."""
+    raw = _entry_text(src.get("url"))
+    if raw is None:
+        repo = _entry_text(src.get("repo"))
+        if repo is None:
+            return None, [_unsupported_note(name)]
+        try:
+            return fetchers.github_clone_url(repo), []
+        except Exception:  # noqa: BLE001 - an invalid repo is a skipped entry
+            return None, [_unsupported_note(name)]
+    url = _remote_git_url(raw)
+    return (url, []) if url is not None else (None, [_escape_note(name)])
+
+
 def _entry_spec(
     entry: dict, base: Path | None, market_ref: str | None
 ) -> tuple[SourceSpec | None, list[str]]:
@@ -931,8 +974,11 @@ def _entry_spec(
             if base is None:
                 return None, [RELATIVE_SOURCE_NOTE]
             return SourceSpec("local", path=str(base)), []
-        if fetchers.looks_git(text):
-            return SourceSpec("git", url=text, ref=market_ref), []
+        url = _remote_git_url(text)
+        if url is not None:
+            return SourceSpec("git", url=url, ref=market_ref), []
+        if _SCHEME_PREFIX.match(text) or text.startswith("git@"):
+            return None, [_escape_note(name)]  # file:, ext::, any other scheme: not a path
         path, notes = _contained_local(base, text, name)
         if path is None:
             return None, notes
