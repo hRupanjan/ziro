@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
+from urllib.parse import urlsplit
 
 from loguru import logger
 
@@ -129,3 +131,122 @@ def load_cc_settings(project_dir: Path | None) -> CCSettings:
     except Exception:  # noqa: BLE001, a settings file must never break discovery
         logger.debug("cc settings unreadable")
         return CCSettings()
+
+
+# ---- marketplace allow/deny policy (D58) ----------------------------------------------------
+
+_MAX_TEXT = 4096  # longest string a policy regex is run on; longer is undecidable
+_SCP = re.compile(r"^[\w.-]+@([\w.-]+):(.+)$")
+_SCHEME = re.compile(r"^(ssh|git|http)s?://([^@/]+@)?")
+_KINDS = ("github", "git", "url", "file", "directory", "skills-dir")
+
+
+def _canon(source: Mapping[str, object]) -> str | None:
+    kind, repo, url = source.get("source"), source.get("repo"), source.get("url")
+    if kind == "github" and isinstance(repo, str):
+        text = f"https://github.com/{repo}"
+    elif kind in ("git", "url") and isinstance(url, str):
+        text = url
+    else:
+        return None
+    text = text.lower().strip()
+    if m := _SCP.match(text):
+        text = f"https://{m.group(1)}/{m.group(2)}"
+    text = _SCHEME.sub("https://", text).rstrip("/")
+    text = text.removesuffix(".git")
+    return text.replace("://www.", "://", 1)
+
+
+def _search(pattern: object, text: str | None) -> bool | None:
+    """``re.search`` of an untrusted policy pattern; None = undecidable (bad, too long or too slow)."""
+    from ziro.hooks.cc import _REGEX_TIMEOUT, _compile_matcher
+
+    compiled = _compile_matcher(pattern) if isinstance(pattern, str) else None
+    if compiled is None or (text is not None and len(text) > _MAX_TEXT):
+        return None
+    if text is None:
+        return False
+    try:
+        return compiled.search(text, timeout=_REGEX_TIMEOUT) is not None
+    except TimeoutError:
+        return None
+
+
+def _valid_source(source: Mapping[str, object]) -> bool:
+    kind = source.get("source")
+    field_ = {"github": "repo", "git": "url", "url": "url", "file": "path", "directory": "path"}.get(str(kind))
+    located = kind == "skills-dir" or (field_ is not None and isinstance(source.get(field_), str) and source[field_])
+    pins = (source.get("ref"), source.get("path"))
+    return bool(located) and all(p is None or isinstance(p, str) for p in pins)
+
+
+def _matches(entry: object, source: Mapping[str, object], *, blocklist: bool) -> bool:
+    """One policy entry against one source. A malformed entry blocks (blocklist) or admits nothing."""
+    bad = blocklist
+    if not isinstance(entry, Mapping):
+        return bad
+    kind = entry.get("source")
+    ref, path = entry.get("ref"), entry.get("path")
+    if not isinstance(kind, str) or any(p is not None and not isinstance(p, str) for p in (ref, path)):
+        return bad
+    src_kind = source.get("source")
+    if kind in ("hostPattern", "pathPattern"):
+        if kind == "hostPattern":
+            canon = _canon(source)
+            text = urlsplit(canon).hostname if canon is not None else None
+        else:
+            raw = source.get("path")
+            text = raw if src_kind in ("file", "directory") and isinstance(raw, str) else None
+        hit = _search(entry.get(kind), text)
+        return bad if hit is None else hit
+    if kind == "skills-dir":
+        return src_kind == "skills-dir"
+    if kind in ("file", "directory"):
+        if not isinstance(path, str):
+            return bad
+        return src_kind == kind and source.get("path") == path and source.get("ref") == ref
+    if kind not in _KINDS:
+        return False  # a kind Ziro does not know cannot match a source it does
+    locator = entry.get("repo" if kind == "github" else "url")
+    if not isinstance(locator, str) or not locator:
+        return bad
+    if kind == "github" and locator.endswith("/*"):
+        owner = locator[:-2].lower()
+        if not owner or "/" in owner:
+            return bad
+        canon = _canon(source)
+        return canon is not None and canon.startswith(f"https://github.com/{owner}/")
+    if ref != source.get("ref") or path != source.get("path"):
+        return False
+    if blocklist:
+        mine, theirs = _canon(entry), _canon(source)
+        return mine is not None and mine == theirs
+    return src_kind == kind and source.get("repo" if kind == "github" else "url") == locator
+
+
+def marketplace_allowed(source: Mapping[str, object], settings: CCSettings) -> tuple[bool, str]:
+    """D58: may this marketplace source be used? Blocklist first (canonical URLs), then the allowlist
+    (exact). Fails closed: a malformed source, entry or unevaluable pattern never widens access. Never raises."""
+    name = ""
+    try:
+        name = str(source.get("name") or source.get("repo") or source.get("url") or source.get("path") or "")[:200]
+    except Exception:  # noqa: BLE001
+        pass
+    from ziro.plugins.text import printable_ascii
+
+    shown = printable_ascii(name)
+    not_listed = (False, f'Marketplace "{shown}" is not in the allowed marketplace list')
+    try:
+        strict = settings.strict_known_marketplaces
+        if not (settings.blocked_marketplaces or strict is not None):
+            return True, ""
+        if not _valid_source(source):
+            return not_listed
+        if any(_matches(e, source, blocklist=True) for e in settings.blocked_marketplaces):
+            return False, f'Marketplace "{shown}" is blocked by enterprise policy'
+        if strict is not None and not any(_matches(e, source, blocklist=False) for e in strict):
+            return not_listed
+        return True, ""
+    except Exception:  # noqa: BLE001, a policy check must never raise
+        logger.debug("marketplace policy check failed closed")
+        return not_listed

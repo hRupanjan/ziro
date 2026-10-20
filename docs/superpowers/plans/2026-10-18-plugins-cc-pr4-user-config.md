@@ -368,7 +368,7 @@ def test_default_skills_dirs_follow_claude_config_dir(dirs):
 **Interfaces:**
 - Produces: `def marketplace_allowed(source: Mapping[str, object], settings: CCSettings) -> tuple[bool, str]`. `source` is a CC marketplace source object (`{"source": "github"|"git"|"url"|"file"|"directory"|"skills-dir", "repo"?, "url"?, "path"?, "ref"?}`) optionally carrying `"name"`. Returns `(True, "")`, `(False, 'Marketplace "<name>" is blocked by enterprise policy')` or `(False, 'Marketplace "<name>" is not in the allowed marketplace list')`. Consumed by PR 5.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_cc_marketplace_policy.py
@@ -440,15 +440,15 @@ def test_name_falls_back_to_locator():
     assert msg == 'Marketplace "x/y" is not in the allowed marketplace list'
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_cc_marketplace_policy.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'marketplace_allowed'`.
-- [ ] **Step 3: Implement** in `cc_settings.py`:
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_cc_marketplace_policy.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'marketplace_allowed'`.
+- [x] **Step 3: Implement** in `cc_settings.py`:
   - `_canon(source) -> str | None`: `github` with a `repo` string gives `https://github.com/<repo>`; `git`/`url` with a `url` string gives that url; else `None`. Then lowercase and strip; rewrite scp form `^[\w.-]+@([\w.-]+):(.+)$` to `https://<host>/<path>`; `re.sub(r"^(ssh|git|http)s?://([^@/]+@)?", "https://", url)`; strip trailing `/`, then a trailing `.git`; replace `://www.` with `://`.
   - `_search(pattern: object, text: str | None) -> bool`: `False` unless both are strings; `re.search` inside `try/except re.error` returning `False`.
   - `_same_pin(entry, source)`: `entry.get("ref") == source.get("ref") and entry.get("path") == source.get("path")`.
   - `_matches(entry, source, *, canonical: bool) -> bool`, in this order: `hostPattern` (search on `urlsplit(_canon(source)).hostname`), `pathPattern` (search on `source["path"]` only when `source["source"]` is `file` or `directory`), `skills-dir` (`source.get("source") == "skills-dir"`), github owner wildcard (`repo` ending `/*`: `_canon(source)` starts with `https://github.com/<owner lower>/`), `file`/`directory` (same kind and equal `path`); then require `_same_pin`; then `canonical` compares `_canon(entry) == _canon(source)` (both not None); non-canonical: `github` equal `repo` with `source` kind `github`, `git`/`url` equal `url` with the same kind.
   - `marketplace_allowed`: `name = str(source.get("name") or source.get("repo") or source.get("url") or source.get("path") or "")`; blocklist with `canonical=True` first; then, when `strict_known_marketplaces is not None`, allowlist with `canonical=False`.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): CC marketplace allowlist and blocklist matcher` (trailer).
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): CC marketplace allowlist and blocklist matcher` (trailer).
 
 ### Task 4: `user_config.py` schema, coercion, rendering
 
