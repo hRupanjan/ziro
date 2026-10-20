@@ -1,5 +1,8 @@
 # tests/test_plugin_user_config_store.py
 import json
+import multiprocessing
+import os
+import stat
 
 import pytest
 
@@ -196,3 +199,78 @@ def test_malformed_store_is_ignored_and_rewritten(plugin):
     assert get_values("mkt/lf", include_sensitive=False)["MAX"] == "20000"
     set_value("mkt/lf", "MAX", "3")
     assert json.loads(_config_file().read_text(encoding="utf-8")) == {"mkt/lf": {"MAX": 3}}
+
+
+def test_config_json_is_private(plugin):
+    set_value("mkt/lf", "MAX", "3")
+    assert stat.S_IMODE(_config_file().stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_concurrent_writers_keep_every_plugin(plugin):
+    ids = [f"mkt/p{i}" for i in range(6)]
+    schema, _ = parse_user_config(SCHEMA)
+    _register(*(Plugin(id=i, name=i, user_config_schema=schema) for i in ids))
+    procs = [multiprocessing.get_context("fork").Process(target=_hammer, args=(i,)) for i in ids]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(60)
+        assert p.exitcode == 0
+    stored = json.loads(_config_file().read_text(encoding="utf-8"))
+    assert {i: stored[i]["MAX"] for i in ids} == {i: 39 for i in ids}
+
+
+def _hammer(plugin_id):
+    for n in range(40):
+        set_value(plugin_id, "MAX", str(n))
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a non-root POSIX user")
+def test_unreadable_store_raises_and_is_not_overwritten(plugin):
+    set_value("mkt/lf", "MAX", "3")
+    path = _config_file()
+    path.chmod(0)
+    try:
+        with pytest.raises(UserConfigError):
+            set_value("mkt/lf", "NAME", "n")
+        with pytest.raises(UserConfigError):
+            get_values("mkt/lf", include_sensitive=False)
+    finally:
+        path.chmod(0o600)
+    assert json.loads(path.read_text(encoding="utf-8")) == {"mkt/lf": {"MAX": 3}}
+
+
+def test_unset_sensitive_surfaces_keyring_refusal(plugin, memory_keyring, monkeypatch):
+    set_value("mkt/lf", "TOKEN", "sk-secret")
+
+    def boom(*args):
+        raise RuntimeError("keyring locked sk-secret")
+
+    monkeypatch.setattr(memory_keyring, "delete_password", boom)
+    with pytest.raises(UserConfigError, match="refused to remove TOKEN: RuntimeError") as info:
+        unset_value("mkt/lf", "TOKEN")
+    assert "sk-secret" not in str(info.value)
+    assert info.value.__context__ is None
+
+
+def test_unset_sensitive_when_absent_is_quiet(plugin, memory_keyring):
+    unset_value("mkt/lf", "TOKEN")
+    set_value("mkt/lf", "TOKEN", "sk-1")
+    unset_value("mkt/lf", "TOKEN")
+    unset_value("mkt/lf", "TOKEN")
+    assert (KEYRING_SERVICE, "mkt/lf:TOKEN") not in memory_keyring.store
+    assert "TOKEN" in missing_required(plugin)
+
+
+def test_presence_checks_do_not_read_secrets(plugin, memory_keyring, monkeypatch):
+    set_value("mkt/lf", "TOKEN", "sk-1")
+    set_value("mkt/lf", "NAME", "n")
+
+    def no_read(*args):
+        raise AssertionError("secret read")
+
+    monkeypatch.setattr(memory_keyring, "get_password", no_read)
+    assert missing_required(plugin) == []
+    assert needs_prompt(plugin) is False
+    assert "TOKEN (string, required, sensitive): set" in describe_options(plugin)

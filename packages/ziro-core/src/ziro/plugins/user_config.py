@@ -6,20 +6,27 @@ a note, a log line or an exception message."""
 
 from __future__ import annotations
 
+import json
+import contextlib
+import json
 import math
+import os
 import re
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from loguru import logger
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from rich.markup import escape
 
 from ziro.plugins import cc_settings
 from ziro.plugins.text import printable_ascii
 
 if TYPE_CHECKING:
-    from ziro.plugins.models import Plugin
+    from collections.abc import Callable, Iterator
+
+    from ziro.plugins.models import Plugin, PluginComponent
 
 OptionType = Literal["string", "number", "boolean", "directory", "file"]
 OptionValue = str | int | float | bool | list[str]
@@ -239,6 +246,55 @@ def refs_in(text: str) -> list[str]:
     return list(dict.fromkeys(REF_RE.findall(text)))
 
 
+def _first_ref(value: object) -> str | None:
+    refs = refs_in(value) if isinstance(value, str) else []
+    return refs[0] if refs else None
+
+
+def refuse_shell_refs(components: list[PluginComponent]) -> tuple[list[PluginComponent], list[str]]:
+    """Drop components whose shell text would interpolate a user value (shell injection). Hooks in exec
+    form (``args``) are fine: the values are argv entries, never parsed by a shell."""
+    kept: list[PluginComponent] = []
+    errors: list[str] = []
+    for comp in components:
+        payload = comp.payload
+        config = payload.get("config")
+        cfg = config if isinstance(config, dict) else {}
+        key: str | None = None
+        where = ""
+        if comp.kind == "hook" and payload.get("hook_type", payload.get("type", "command")) == "command" \
+                and not payload.get("args"):
+            key, where = _first_ref(payload.get("command")), f"a shell-form hook command ({payload.get('cc_event') or comp.name})"
+        elif comp.kind == "monitor":
+            key, where = _first_ref(cfg.get("command")), f"a monitor command ({comp.name})"
+        elif comp.kind == "mcp_server":
+            key, where = _first_ref(cfg.get("headersHelper")), f"headersHelper ({comp.name})"
+        if key is None:
+            kept.append(comp)
+        else:
+            errors.append(f"${{user_config.{key}}} is not allowed in {printable_ascii(where)}")
+    return kept, errors
+
+
+def annotate_refs(components: list[PluginComponent], plugin_dir: Path) -> None:
+    """Record the ``${user_config.KEY}`` keys each component's own text uses (payload plus its Markdown file)."""
+    root: Path | None
+    try:
+        root = plugin_dir.resolve()
+    except (OSError, RuntimeError):
+        root = None
+    for comp in components:
+        text = ""
+        if root is not None and comp.path.endswith(".md"):
+            try:
+                f = (plugin_dir / comp.path).resolve()
+                if f.is_relative_to(root) and f.is_file():
+                    text = f.read_text(encoding="utf-8")
+            except (OSError, ValueError, RuntimeError):  # unreadable, NUL byte, symlink loop: payload text only
+                text = ""
+        comp.payload["user_config_refs"] = refs_in(json.dumps(comp.payload, default=str) + text)
+
+
 # ---- storage: non-sensitive values in config.json, sensitive ones only in the OS keyring ----
 
 
@@ -248,10 +304,21 @@ def _config_path() -> Path:
     return resolve_user_root() / "plugins" / "config.json"
 
 
-def _load_store() -> dict[str, dict[str, object]]:
-    from ziro.state.fileio import load_json
+_SET_MARK = "$sensitive_set"  # not a valid option key; lists the sensitive keys held in the keyring
 
-    return {k: v for k, v in load_json(_config_path()).items() if isinstance(v, dict)}
+
+def _load_store() -> dict[str, dict[str, object]]:
+    """Missing or non-JSON file reads as empty; any other read error raises, so a transient
+    failure can never lead to the next save wiping every other plugin's options."""
+    try:
+        data = json.loads(_config_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except ValueError:  # JSONDecodeError and UnicodeDecodeError
+        return {}
+    except OSError:
+        raise UserConfigError("plugin options could not be read") from None
+    return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
 
 
 def _save_store(data: dict[str, dict[str, object]]) -> None:
@@ -261,6 +328,37 @@ def _save_store(data: dict[str, dict[str, object]]) -> None:
         atomic_write_json(_config_path(), data)
     except OSError:
         raise UserConfigError("plugin options could not be saved") from None
+
+
+@contextlib.contextmanager
+def _locked() -> Iterator[None]:
+    """Exclusive cross-process lock around a config.json read-modify-write."""
+    lock = _config_path().with_name("config.json.lock")
+    try:
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        raise UserConfigError("plugin options could not be saved") from None
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # closing releases the lock
+
+
+def _update_store(change: Callable[[dict[str, dict[str, object]]], bool]) -> None:
+    """Re-read the store under the lock, apply ``change`` (True = modified), save atomically."""
+    with _locked():
+        store = _load_store()
+        if change(store):
+            _save_store(store)
 
 
 def _plugin(plugin_id: str) -> Plugin | None:
@@ -307,17 +405,22 @@ def _secret_get(plugin_id: str, key: str) -> str | None:
         return None
 
 
-def _values(plugin: object, *, include_sensitive: bool) -> dict[str, str]:
+def _values(plugin: object, *, include_sensitive: bool, peek: bool = False) -> dict[str, str]:
+    """``peek``: report a held sensitive option as ``<set>`` from its config.json marker
+    instead of reading the secret (a locked keyring can prompt on every read)."""
     pid: str = getattr(plugin, "id", "")
     schema = _schema(plugin)
     stored = _load_store().get(pid, {})
     cc = cc_settings.load_cc_settings(cc_settings.default_project_dir()).plugin_configs.get(cc_settings.cc_key(pid), {})
-    have_keyring = include_sensitive and any(o.sensitive for o in schema.values()) and keyring_available()
+    held = stored.get(_SET_MARK)
+    have_keyring = include_sensitive and not peek and any(o.sensitive for o in schema.values()) and keyring_available()
     out: dict[str, str] = {}
     for key, opt in schema.items():
         if opt.sensitive:
             secret = _secret_get(pid, key) if have_keyring else None
-            if secret is not None:
+            if peek and include_sensitive and isinstance(held, list) and key in held:
+                out[key] = "<set>"
+            elif secret is not None:
                 out[key] = secret
             elif include_sensitive and opt.default is not None:
                 out[key] = render(opt.default)
@@ -367,35 +470,66 @@ def set_value(plugin_id: str, key: str, value: str) -> None:
             failure = type(exc).__name__  # raised below, outside the handler: no secret in __context__
         if failure:
             raise UserConfigError(f"The OS credential store refused {key}: {failure}")
-        mark_configured(plugin_id)
+        _update_store(lambda store: _mark_held(store, plugin_id, key, held=True))
         return
-    store = _load_store()
-    store.setdefault(plugin_id, {})[key] = typed
-    _save_store(store)
+
+    def change(store: dict[str, dict[str, object]]) -> bool:
+        store.setdefault(plugin_id, {})[key] = typed
+        return True
+
+    _update_store(change)
+
+
+def _mark_held(store: dict[str, dict[str, object]], plugin_id: str, key: str, *, held: bool) -> bool:
+    entry = store.setdefault(plugin_id, {})  # the entry itself marks the plugin as configured
+    current = entry.get(_SET_MARK)
+    keys = {k for k in current if isinstance(k, str)} if isinstance(current, list) else set()
+    keys.add(key) if held else keys.discard(key)
+    if keys:
+        entry[_SET_MARK] = sorted(keys)
+    else:
+        entry.pop(_SET_MARK, None)
+    return True
 
 
 def unset_value(plugin_id: str, key: str) -> None:
     opt = _option(plugin_id, key)
     if opt.sensitive:
-        try:
-            import keyring
+        failure = ""
+        if keyring_available():
+            try:
+                import keyring
 
-            keyring.delete_password(KEYRING_SERVICE, _secret_name(plugin_id, key))
-        except Exception:  # noqa: BLE001, nothing stored or no backend: already unset
-            pass
+                name = _secret_name(plugin_id, key)
+                if keyring.get_password(KEYRING_SERVICE, name) is not None:  # an absent entry is already unset
+                    keyring.delete_password(KEYRING_SERVICE, name)
+            except Exception as exc:  # noqa: BLE001
+                failure = type(exc).__name__
+        if failure:
+            raise UserConfigError(f"The OS credential store refused to remove {key}: {failure}")
+        _update_store(lambda store: plugin_id in store and _mark_held(store, plugin_id, key, held=False))
         return
-    store = _load_store()
-    if key in store.get(plugin_id, {}):
-        del store[plugin_id][key]  # the entry stays, so the plugin still counts as configured
-        _save_store(store)
+
+    def change(store: dict[str, dict[str, object]]) -> bool:
+        entry = store.get(plugin_id, {})  # the entry stays, so the plugin still counts as configured
+        return entry.pop(key, _MISSING) is not _MISSING
+
+    _update_store(change)
+
+
+_MISSING = object()
 
 
 def mark_configured(plugin_id: str) -> None:
     _require(plugin_id)
-    store = _load_store()
-    if plugin_id not in store:
+
+    def change(store: dict[str, dict[str, object]]) -> bool:
+        if plugin_id in store:
+            return False
         store[plugin_id] = {}
-        _save_store(store)
+        return True
+
+    _update_store(change)
 
 
 def is_configured(plugin_id: str) -> bool:
@@ -404,7 +538,7 @@ def is_configured(plugin_id: str) -> bool:
 
 
 def missing_required(plugin: Plugin) -> list[str]:
-    values = _values(plugin, include_sensitive=True)
+    values = _values(plugin, include_sensitive=True, peek=True)
     return [k for k, o in _schema(plugin).items() if o.required and not values.get(k)]
 
 
@@ -441,7 +575,7 @@ def option_env(plugin_id: str) -> dict[str, str]:
 
 
 def describe_options(plugin: Plugin) -> list[str]:
-    values = _values(plugin, include_sensitive=True)
+    values = _values(plugin, include_sensitive=True, peek=True)
     lines = []
     for key, opt in _schema(plugin).items():
         flags = "".join(f", {n}" for n in ("required", "sensitive", "multiple") if getattr(opt, n))
