@@ -2319,15 +2319,17 @@ class ZiroTUI(App):
             log.write(f"[green]{notice}[/green]  [dim]({self.runner.thread_id})[/dim]")
             if replay_history:
                 await self._replay_history()  # A3: show the resumed thread's history
-        except ValueError as exc:
-            log.write(f"[red]{exc}[/red]")
+        except ValueError as exc:  # ModelSwitchRefused carries a plugin hook's reason
+            log.write(f"[red]{markup_escape(printable_ascii(str(exc)))}[/red]")
         except Exception as exc:  # noqa: BLE001 — never wedge the UI
-            log.write(f"[bold red]switch failed:[/bold red] {exc}")
+            log.write(f"[bold red]switch failed:[/bold red] {markup_escape(printable_ascii(str(exc)))}")
         finally:
             self._busy = False
             self.query_one(WorkingIndicator).stop()
             # P2 review follow-up: ``_busy`` is also True during /agent-/model-/
             # think-style switches, so a popup mutation committed MID-SWITCH
+        from ziro.plugins.text import printable_ascii
+
             # defers too — drain at the switch-end boundary as well, or the
             # action would linger until the NEXT typed message's turn ended
             # (running on the old thread/user first: an ordering violation, with

@@ -7,8 +7,12 @@ and nothing is printed: this can run from the graph's background thread.
 
 from __future__ import annotations
 
+import contextlib
 import json
-from collections.abc import Mapping
+import os
+import sys
+from collections.abc import Iterator, Mapping
+from pathlib import Path
 from typing import Literal
 
 from loguru import logger
@@ -18,6 +22,37 @@ from ziro.hooks.registry import HookRegistry
 from ziro.hooks.runner import HookRunner
 
 _STATE_FILE = "setup_state.json"
+
+
+@contextlib.contextmanager
+def _init_lock(path: Path) -> Iterator[bool]:
+    """Yield True when this process holds the init lock, False when another process does (it is running
+    `init` now, so skip). An OS file lock, so a crashed holder never leaves it stuck. shortcut: a platform
+    with neither fcntl nor msvcrt (or a lock file that cannot be opened) runs unlocked, so two sessions that
+    start together can both run `init`; upgrade if such a platform matters."""
+    fd = -1
+    try:
+        fd = os.open(path.with_name(path.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        if sys.platform == "win32":
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (ImportError, AttributeError):
+        pass
+    except OSError:
+        if fd >= 0:  # the lock file opened but is held elsewhere
+            os.close(fd)
+            yield False
+            return
+    try:
+        yield True
+    finally:
+        if fd >= 0:
+            os.close(fd)  # closing releases the lock
 
 
 def fire_setup(plugin_id: str, trigger: Literal["init", "maintenance"], *, headless: bool = False) -> int:
@@ -51,22 +86,32 @@ def fire_setup_init(configurable: Mapping[str, object]) -> None:
         from ziro.state.fileio import atomic_write_json
 
         path = resolve_user_root() / "plugins" / _STATE_FILE
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            loaded = {}
-        state = {k: v for k, v in loaded.items() if isinstance(v, str)} if isinstance(loaded, dict) else {}
-        active = discovery.active_ids_from_configurable(dict(configurable))
-        changed = False
-        for plugin in discovery.get_registry().plugins():
-            if plugin.id not in active or state.get(plugin.id) == plugin.version:
-                continue
-            if not any(c.kind == "hook" and c.payload.get("cc_event") == "Setup" for c in plugin.components):
-                continue
-            if fire_setup(plugin.id, "init"):  # a gated (untrusted, strict) plugin is not recorded: it has not been set up
-                state[plugin.id] = plugin.version
-                changed = True
-        if changed:
-            atomic_write_json(path, state)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _init_lock(path) as held:
+            if held:
+                _run_init(path, configurable)
     except Exception as exc:  # noqa: BLE001
         logger.debug("setup init failed: {}", type(exc).__name__)
+
+
+def _run_init(path: Path, configurable: Mapping[str, object]) -> None:
+    from ziro.plugins import discovery
+    from ziro.state.fileio import atomic_write_json
+
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        loaded = {}
+    state = {k: v for k, v in loaded.items() if isinstance(v, str)} if isinstance(loaded, dict) else {}
+    active = discovery.active_ids_from_configurable(dict(configurable))
+    changed = False
+    for plugin in discovery.get_registry().plugins():
+        if plugin.id not in active or state.get(plugin.id) == plugin.version:
+            continue
+        if not any(c.kind == "hook" and c.payload.get("cc_event") == "Setup" for c in plugin.components):
+            continue
+        if fire_setup(plugin.id, "init"):  # a gated (untrusted, strict) plugin is not recorded: it has not been set up
+            state[plugin.id] = plugin.version
+            changed = True
+    if changed:
+        atomic_write_json(path, state)

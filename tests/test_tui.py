@@ -3932,3 +3932,37 @@ async def test_queued_macro_is_awaited_by_the_drain_not_a_new_worker(monkeypatch
         await app.workers.wait_for_complete()
         assert [h.content for h in runner.runs] == [r"X at \@home", "second"]
 
+
+
+async def test_model_switch_refusal_reason_is_shown_literally():
+    """A PreModelSwitch reason is plugin text: '[/nope]' must not crash the switch worker or render as markup."""
+    from ziro.hooks.model_switch import ModelSwitchRefused
+
+    class _RefusingRunner(_FakeRunner):
+        async def switch_model(self, model: str, *, source: str | None = None, approve: object = None) -> None:
+            raise ModelSwitchRefused("no [/nope] [link=https://evil.example]x[/link] \x1b[31mred")
+
+    runner = _RefusingRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/model other")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        text = _transcript_text(app)
+        assert "no [/nope] [link=https://evil.example]x[/link]" in text
+        assert "\x1b" not in text
+        assert app._busy is False
+
+
+async def test_message_display_content_with_markup_is_shown_literally():
+    """MessageDisplay text goes through Markdown, never markup: '[/nope]' prints as written."""
+    runner = _FakeRunner(shown="answer [/nope] [bold]x[/bold]")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.query_one(ChatInput).text = "hello"
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "[/nope]" in _transcript_text(app)

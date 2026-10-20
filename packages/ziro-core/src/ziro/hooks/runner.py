@@ -50,8 +50,9 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 _CC_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="ziro-hook")
 # `fire_async` jobs get their own pool: `run` submits handler jobs to `_CC_POOL` and waits, so a job
-# sitting on a `_CC_POOL` worker could starve itself of one.
-_ASYNC_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ziro-hook-async")
+# sitting on a `_CC_POOL` worker could starve itself of one. Four workers, so a slow InstructionsLoaded hook
+# cannot hold up the resume PostModelSwitch context.
+_ASYNC_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ziro-hook-async")
 _DEFAULT_HOOK_S = 30.0  # a parallel-step hook with no timeout of its own is given this long
 _GRACE_S = 5.0  # a handler enforces its own timeout; this only stops a wedged one from hanging the turn
 _warned: set[tuple[str, str, str]] = set()

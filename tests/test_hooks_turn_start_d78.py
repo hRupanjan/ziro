@@ -282,3 +282,36 @@ async def test_combined_turn_text_is_capped(tmp_path, monkeypatch):
     runner = HookRunner(HookRegistry.from_config(HooksConfig(hooks=[])), max_context_chars=100)
     snap = await HooksContextProvider(runner).snapshot(_turn([HumanMessage("a")], tmp_path))
     assert len(snap.text) < 300 and "truncated" in snap.text
+
+
+async def test_refused_expansion_does_not_register_the_skills_hooks(tmp_path):
+    from ziro.context.providers import HooksContextProvider
+
+    tagged = HumanMessage("Review x", additional_kwargs={"ziro_plugin_command": "mp:review"})
+    seen: list = []
+    denying = _runner("_deny", HookEvent.prompt_expansion)
+    denying.register_skill_hooks = lambda conf, **kw: seen.append(kw) or 1  # type: ignore[method-assign]
+    with pytest.raises(TurnBlocked):
+        await HooksContextProvider(denying).snapshot(_turn([tagged], tmp_path))
+    assert seen == []
+    allowing = _runner("_rec", HookEvent.prompt_expansion)
+    allowing.register_skill_hooks = lambda conf, **kw: seen.append(kw) or 1  # type: ignore[method-assign]
+    await HooksContextProvider(allowing).snapshot(_turn([tagged], tmp_path))
+    assert seen == [{"command_name": "mp:review", "plugin_id": None}]
+
+
+def test_setup_init_skips_when_another_process_holds_the_lock(tmp_path, monkeypatch):
+    fcntl = pytest.importorskip("fcntl")  # POSIX flock; elsewhere the lock is msvcrt or absent (documented)
+    from ziro.hooks.setup import fire_setup_init
+
+    out = tmp_path / "out.txt"
+    pid = _setup_plugin(tmp_path, monkeypatch, out)
+    lock = tmp_path / "home" / "plugins" / "setup_state.json.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    cfg = {"plugins_headless": False, "plugin_active_ids": [pid]}
+    with open(lock, "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fire_setup_init(cfg)  # the "other process" is running init: skip, record nothing
+        assert not out.exists() and not (lock.parent / "setup_state.json").exists()
+    fire_setup_init(cfg)
+    assert out.read_text(encoding="utf-8").split() == ["init"]

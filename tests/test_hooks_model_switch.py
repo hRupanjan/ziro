@@ -199,3 +199,24 @@ async def test_switch_thread_fires_resume_only_when_the_pair_changed(monkeypatch
     r.switch_thread("t3")  # same pair now: nothing to announce
     await asyncio.sleep(0.2)
     assert seen == []
+
+
+async def test_repl_model_command_prints_a_hostile_reason_literally():
+    import io
+
+    from rich.console import Console
+
+    from tests.test_commands import make_session
+    from ziro.runtime.runner import ModelSwitchRefused
+    from ziro_cli.commands.builtins import _model
+
+    s = make_session()
+
+    async def refuse(*a, **k):
+        raise ModelSwitchRefused("no [/nope] [link=https://evil.example]x[/link]")
+
+    s.rebuild_for_model = refuse  # type: ignore[method-assign]
+    out = io.StringIO()
+    _model(s, "m/b", Console(file=out, force_terminal=False, width=200))
+    await s.pending_coro
+    assert "no [/nope] [link=https://evil.example]x[/link]" in out.getvalue()

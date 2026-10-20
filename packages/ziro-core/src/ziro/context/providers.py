@@ -158,7 +158,8 @@ class HooksContextProvider:
         source = ""
         if fired:
             has_ai = any(m.type == "ai" for m in turn.messages)
-            source = "compact" if turn.reset else "resume" if has_ai else "startup"
+            fresh = "clear" if configurable.get("session_start_source") == "clear" else "startup"  # set by /clear (D96)
+            source = "compact" if turn.reset else "resume" if has_ai else fresh
             pending = self._pending.pop(thread, None)  # a refused turn rendered nothing: reuse its SessionStart rather than fire again
             if pending and pending[0] == source:
                 session_text = pending[1]
@@ -177,14 +178,15 @@ class HooksContextProvider:
         turn_texts: list[str] = []
         if isinstance(tag, str) and tag and last is not None:  # D35: a `#` skill's own UserPromptSubmit hook runs on its own turn
             owner = last.additional_kwargs.get("ziro_plugin_id")
-            await asyncio.to_thread(self.runner.register_skill_hooks, configurable,
-                                    command_name=tag, plugin_id=owner if isinstance(owner, str) and owner else None)
             expansion = await self._fire(HookEvent.prompt_expansion, turn, expansion_type="slash_command", command_name=tag,
                                          command_args=last.additional_kwargs.get("ziro_plugin_args", ""),
                                          command_source="plugin", prompt=turn.user_message)
             if expansion.verb in ("deny", "interrupt"):
                 self._refuse(thread, fired, source, session_text)
                 raise TurnBlocked(expansion.reason or "no reason given")
+            # only once the expansion allows: a refused skill never ran, so its hooks must not outlive the refusal
+            await asyncio.to_thread(self.runner.register_skill_hooks, configurable,
+                                    command_name=tag, plugin_id=owner if isinstance(owner, str) and owner else None)
             turn_texts.append(expansion.context_text)
         outcome = await self._fire(HookEvent.pre_turn, turn, prompt=turn.user_message)
         if outcome.verb in ("deny", "interrupt"):

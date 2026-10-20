@@ -342,7 +342,7 @@ class ChatSession:
 
         # One runner per session, as in TurnRunner._wire_graph: build_hook_runner tolerates a
         # profile without load_hooks_config (a test double), which gets no native hooks.
-        hook_runner = build_hook_runner(self.profile, headless=False, top_level=True)
+        hook_runner = build_hook_runner(self.profile, headless=self._plugins_headless(), top_level=True)
         self._hook_runner = hook_runner
         spawn_ctx = SpawnContext(
             llm=self.llm, store=self.store, checkpointer=self.checkpointer,
