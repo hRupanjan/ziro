@@ -28,8 +28,11 @@ Claude Code's settings may list marketplaces Ziro does not know yet
 (``extraKnownMarketplaces``). They are never added silently: an interactive
 session offers them once (``session_start_notices``) and the user accepts
 (``register_extra_marketplaces``) or declines them
-(``decline_extra_marketplaces``). An accepted marketplace goes through the same
-reserved-name rules and the same marketplace policy as a hand-added one.
+(``decline_extra_marketplaces``). An accepted marketplace keeps the source it
+was consented to (the CC source dict is the registry's spec), goes through the
+same reserved-name rules and the same marketplace policy as a hand-added one,
+and the consent is keyed by the name AND the source (a changed source is
+offered again).
 
 Import-light (stdlib + git subprocess + the canonical model). Reuses the
 fetchers' primitives; no graph/torch.
@@ -37,11 +40,16 @@ fetchers' primitives; no graph/torch.
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import math
+import os
+import posixpath
 import re
+import threading
 import warnings
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -53,7 +61,7 @@ from ziro.core.safepath import UnsafePathError, check_rel_path
 from ziro.plugins import fetchers
 from ziro.plugins.entry_source import ROOT_SOURCE, source_resolves_to_root
 from ziro.plugins.fetchers import SourceSpec
-from ziro.plugins.installer import _rmtree, segment_error
+from ziro.plugins.installer import _lock_fd, _rmtree, segment_error
 from ziro.plugins.models import Marketplace, PluginSource
 from ziro.plugins.text import printable_ascii
 
@@ -133,6 +141,37 @@ def _markets_path() -> Path:
     return resolve_user_root() / _MARKETS_FILE
 
 
+# The state files (the registry, the consent records) are read-modify-write, so a
+# write holds their lock: two terminals that accept a marketplace at the same time
+# cannot lose a record.
+_STATE_LOCK = threading.RLock()
+
+
+@contextlib.contextmanager
+def _state_guard(path: Path) -> Iterator[None]:
+    """Hold a state file's lock (a thread lock plus an exclusive file lock).
+
+    A lock file that cannot be created is not fatal: the write is still atomic.
+    """
+    with _STATE_LOCK:
+        fd: int | None = None
+        try:
+            lock = path.with_name(path.name + ".lock")
+            try:
+                lock.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+                _lock_fd(fd)
+            except OSError:
+                fd = None
+            yield
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)  # closing releases the lock
+                except OSError:
+                    pass
+
+
 def load_marketplaces() -> dict[str, dict]:
     """The registered marketplaces, or ``{}`` when absent/malformed (never raises)."""
     try:
@@ -143,9 +182,18 @@ def load_marketplaces() -> dict[str, dict]:
 
 
 def _save_marketplaces(data: dict[str, dict]) -> None:
+    """Write the registry atomically, under the lock.
+
+    Raises ``OSError`` when the registry could not be written: the caller turns it
+    into a message (a marketplace that cannot be recorded is not registered).
+    """
+    from ziro.state.fileio import atomic_write_text
+
     path = _markets_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+    text = json.dumps(data, indent=2, sort_keys=True)
+    with _state_guard(path):
+        atomic_write_text(path, text)
 
 
 def add_marketplace(name: str, source: str, ref: str | None = None) -> None:
@@ -156,20 +204,44 @@ def add_marketplace(name: str, source: str, ref: str | None = None) -> None:
     not one safe install segment (the name becomes a directory name) and for a
     source the Claude Code marketplace policy refuses (D58).
     """
+    _register_marketplace(name, source, source_dict_for(source, ref))
+
+
+def add_marketplace_spec(name: str, spec: Mapping[str, object]) -> None:
+    """Register (or update) a marketplace from a CC source dict.
+
+    The spec IS the source the user consented to: its kind is kept as it is (a
+    GitHub repo is never re-typed as a local directory, a ``url`` stays a
+    ``url``), so the policy check and the later fetch see exactly that source.
+
+    Raises ``MarketplaceRefused`` for a source Ziro cannot register, for a
+    reserved name, for an unsafe name and for a source the marketplace policy
+    refuses (D58).
+    """
+    clean = _clean_source_spec(spec)
+    if not clean:
+        raise MarketplaceRefused(
+            f'Marketplace "{printable_ascii(name)}" has an unsupported source')
+    _register_marketplace(name, _source_string(clean), clean)
+
+
+def _register_marketplace(name: str, source: str, spec: Mapping[str, object]) -> None:
+    """The shared write path of ``add_marketplace`` and ``add_marketplace_spec``."""
     _check_reserved(name, source)
     problem = segment_error(name)
     if problem:
         raise MarketplaceRefused(f'Marketplace name "{printable_ascii(name)}" {problem}')
-    data = load_marketplaces()
-    spec = source_dict_for(source, ref)
     refusal = check_marketplace(name, spec)
     if refusal:
         raise MarketplaceRefused(refusal)
-    if name in data and _market_spec(name) != spec:
+    data = load_marketplaces()
+    if name in data and _market_spec(name) != dict(spec):
         # another source under the same name: the old checkout must never be served for it.
         _rmtree(_market_cache(name), root=_cache_root())
         _rmtree(_market_staging(name), root=_cache_root())
-    data[name] = {"source": source, "ref": ref, "spec": spec}
+    ref = spec.get("ref")
+    data[name] = {"source": source, "ref": ref if isinstance(ref, str) else None,
+                  "spec": dict(spec)}
     _save_marketplaces(data)
 
 
@@ -231,6 +303,68 @@ def source_dict_for(source: str, ref: str | None) -> dict[str, object]:
     if ref:
         spec["ref"] = ref
     return spec
+
+
+def _clean_source_spec(spec: Mapping[str, object]) -> dict[str, object]:
+    """The CC source dict to register (known keys only, bounded values).
+
+    The kind is kept as it is: a GitHub repo stays a GitHub repo and a ``url``
+    stays a ``url`` (a source kind Ziro cannot fetch is refused, never re-typed).
+    ``ref``, ``sha`` and ``headers`` are kept: they are part of the source the
+    user consented to.
+    """
+    source = dict(spec)
+    kind = str(source.get("source", "")).strip().lower()
+    out: dict[str, object] = {}
+    if kind == "github":
+        repo = _entry_text(source.get("repo"))
+        if repo is None or not _GITHUB_REPO_RE.fullmatch(repo):
+            return {}
+        out["source"] = "github"
+        out["repo"] = repo
+    elif kind == "git":
+        url = _entry_text(source.get("url"))
+        if url is None:
+            return {}
+        validated = _remote_git_url(url)
+        if validated is None:
+            return {}
+        out["source"] = "git"
+        out["url"] = validated
+    elif kind == "url":
+        url = _entry_text(source.get("url"))
+        if url is None or not url.lower().startswith("https://"):
+            return {}
+        out["source"] = "url"
+        out["url"] = url
+    elif kind in ("directory", "file"):
+        path = _entry_text(source.get("path"))
+        if path is None:
+            return {}
+        out["source"] = kind
+        out["path"] = path
+    else:
+        return {}
+    ref = _entry_text(source.get("ref"))
+    if ref:
+        out["ref"] = ref
+    sha = _entry_text(source.get("sha"))
+    if sha:
+        out["sha"] = sha
+    headers = _entry_headers(source, {})
+    if headers:
+        out["headers"] = dict(headers)
+    return out
+
+
+def _source_string(spec: Mapping[str, object]) -> str:
+    """The registry's source string of a CC source dict (the locator it names)."""
+    kind = str(spec.get("source", "")).strip().lower()
+    if kind == "github":
+        return str(spec.get("repo", ""))
+    if kind in ("git", "url"):
+        return str(spec.get("url", ""))
+    return str(spec.get("path", ""))
 
 
 def _market_spec(name: str) -> dict[str, object]:
@@ -370,12 +504,27 @@ def source_dict_for_spec(spec: SourceSpec, name: str = "") -> dict[str, object]:
 # Claude Code's settings may list marketplaces Ziro does not know yet
 # (``extraKnownMarketplaces``). They are never added silently: the user is
 # offered them once (an interactive session only) and accepts or declines them.
-# An accepted marketplace goes through the SAME policy as a hand-added one (the
-# reserved-name rules and the D58 allowlist/blocklist), and a project-level
-# entry stays invisible until the project is trusted (PR 4's reader drops the
-# project and local entries of an untrusted workspace).
+# An accepted marketplace KEEPS the source it was consented to (the CC source
+# dict IS the registry's spec, so a GitHub repo is never re-typed as a local
+# directory), goes through the SAME policy as a hand-added one (the reserved-name
+# rules and the D58 allowlist/blocklist), and a project-level entry stays
+# invisible until the project is trusted (PR 4's reader drops the project and
+# local entries of an untrusted workspace).
+#
+# The consent is keyed by the name AND the canonical form of the source: a
+# marketplace whose source changed in the settings is a DIFFERENT marketplace and
+# is offered again.
 
 _PROMPTS_FILE = "marketplace_prompts.json"
+# The consent records are capped: a settings file with thousands of entries must
+# not fill the state file.
+MAX_PROMPT_RECORDS = 200
+# How many pending marketplaces the notice names (the rest are counted).
+MAX_NOTICE_NAMES = 10
+# How long a shown name or source may be.
+MAX_DISPLAY_CHARS = 200
+# How long a recorded refusal reason may be.
+MAX_REASON_CHARS = 200
 
 
 def _prompts_path() -> Path:
@@ -384,26 +533,125 @@ def _prompts_path() -> Path:
     return resolve_user_root() / _PROMPTS_FILE
 
 
-def _declined_marketplaces() -> list[str]:
-    """The marketplace names the user declined (never raises)."""
+def _prompt_records() -> dict[str, dict]:
+    """The recorded consent decisions (never raises).
+
+    ``{"declined": {name: consent key}, "refused": {name: {"source": key,
+    "reason": ...}}}``. The old list format (``{"declined": ["team"]}``) is read
+    as a decline for ANY source of that name (the empty key is that wildcard),
+    so a decision taken before the source was part of the key is never forgotten.
+    """
     try:
         data = json.loads(_prompts_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return []
+        return {}
     if not isinstance(data, dict):
-        return []
-    declined = data.get("declined")
-    if not isinstance(declined, list):
-        return []
-    return [name for name in declined if isinstance(name, str)]
+        return {}
+    declined: dict[str, str] = {}
+    raw_declined = data.get("declined")
+    if isinstance(raw_declined, dict):
+        declined = {str(k): str(v) for k, v in raw_declined.items() if isinstance(v, str)}
+    elif isinstance(raw_declined, list):
+        declined = {str(k): "" for k in raw_declined if isinstance(k, str)}
+    refused: dict[str, dict] = {}
+    raw_refused = data.get("refused")
+    if isinstance(raw_refused, dict):
+        for key, value in raw_refused.items():
+            if not isinstance(key, str):
+                continue
+            if isinstance(value, dict):
+                refused[key] = {
+                    "source": str(value.get("source", "")),
+                    "reason": str(value.get("reason", ""))[:MAX_REASON_CHARS],
+                }
+            elif isinstance(value, str):
+                refused[key] = {"source": value, "reason": ""}
+    return {"declined": declined, "refused": refused}
 
 
-def _save_declined(names: list[str]) -> None:
-    """Remember the declined marketplace names."""
+def _save_prompt_records(declined: dict[str, str], refused: dict[str, dict]) -> None:
+    """Write the consent records atomically, under the lock.
+
+    Raises ``OSError`` when the file could not be written: the caller turns it
+    into a message (a decision that cannot be recorded is not a decision).
+    """
+    from ziro.state.fileio import atomic_write_text
+
     path = _prompts_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"declined": sorted(set(names))}
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    payload = {
+        "declined": dict(sorted(declined.items())[:MAX_PROMPT_RECORDS]),
+        "refused": dict(sorted(refused.items())[:MAX_PROMPT_RECORDS]),
+    }
+    text = json.dumps(payload, indent=2, sort_keys=True)
+    with _state_guard(path):
+        atomic_write_text(path, text)
+
+
+def _record_key(name: str) -> str:
+    """The key a consent record is stored under.
+
+    The name itself when it is a safe install segment (that is what the user
+    sees), else a hash of it: an unbounded or unsafe name is never written to
+    the state file.
+    """
+    if not segment_error(name) and name.isascii():
+        return name
+    return "#" + hashlib.sha256(name.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _canonical_source(spec: Mapping[str, object]) -> str:
+    """One canonical form per source (half of the consent key).
+
+    A network source is canonicalised the way the policy matches it (one form
+    per repository, so a GitHub repo and its clone url are one source), a local
+    path is its normalised spelling.
+    """
+    kind = str(spec.get("source", "")).strip().lower()
+    if kind in ("github", "git", "url"):
+        from ziro.plugins import cc_settings
+
+        try:
+            canon = cc_settings.canonical_source(spec)
+        except Exception:  # noqa: BLE001 - a canonical form is best effort
+            canon = None
+        if canon:
+            return canon
+        locator = spec.get("repo") if kind == "github" else spec.get("url")
+        return f"{kind}:{str(locator or '').strip().lower()}"
+    if kind in ("directory", "file"):
+        raw = str(spec.get("path") or "")
+        return f"{kind}:{posixpath.normpath(raw)}" if raw else f"{kind}:"
+    return f"{kind}:"
+
+
+def _consent_key(name: str, canonical: str) -> str:
+    """The consent key of a marketplace: its name and the canonical source.
+
+    A changed source is a different key, so it is offered again.
+    """
+    return hashlib.sha256(f"{name}\x00{canonical}".encode("utf-8", "replace")).hexdigest()
+
+
+def _raw_source_text(entry: Mapping[str, object]) -> str:
+    """A stable text for an entry whose source Ziro cannot register."""
+    try:
+        return json.dumps(entry.get("source"), sort_keys=True, default=str)[:MAX_DISPLAY_CHARS]
+    except (TypeError, ValueError):
+        return ""
+
+
+def _entry_consent_key(name: str, entry: Mapping[str, object]) -> str:
+    """The consent key of an extra known marketplace entry."""
+    spec = _extra_spec(entry)
+    if spec is None:
+        return _consent_key(name, f"raw:{_raw_source_text(entry)}")
+    return _consent_key(name, _canonical_source(spec))
+
+
+def _registered_consent_key(name: str) -> str:
+    """The consent key of a registered marketplace (the source it was given)."""
+    return _consent_key(name, _canonical_source(_market_spec(name)))
 
 
 def _extra_marketplaces(project_dir: Path | None) -> dict[str, dict[str, object]]:
@@ -424,144 +672,282 @@ def _extra_marketplaces(project_dir: Path | None) -> dict[str, dict[str, object]
 
 
 def pending_extra_marketplaces(project_dir: Path | None) -> dict[str, dict[str, object]]:
-    """The extra known marketplaces that are neither registered nor declined."""
+    """The extra known marketplaces that are neither registered nor declined.
+
+    The consent is keyed by the name AND the canonical form of the source: a
+    marketplace that is registered with a DIFFERENT source, or that was declined
+    for a different source, is pending again (the settings changed under it).
+    """
     registered = load_marketplaces()
-    declined = set(_declined_marketplaces())
-    return {
-        name: entry
-        for name, entry in _extra_marketplaces(project_dir).items()
-        if name not in registered and name not in declined
-    }
+    records = _prompt_records()
+    declined = records.get("declined", {})
+    refused = records.get("refused", {})
+    out: dict[str, dict[str, object]] = {}
+    for name, entry in _extra_marketplaces(project_dir).items():
+        key = _record_key(name)
+        consent = _entry_consent_key(name, entry)
+        if name in registered and _registered_consent_key(name) == consent:
+            continue  # registered with exactly this source
+        decision = declined.get(key)
+        if decision is not None and decision in ("", consent):
+            continue  # declined (the empty key is the legacy "any source" decline)
+        refusal = refused.get(key)
+        if refusal is not None and refusal.get("source", "") in ("", consent):
+            continue  # refused and recorded: it is not offered again
+        out[name] = entry
+    return out
 
 
-def _extra_source(entry: Mapping[str, object]) -> tuple[str, str | None] | None:
-    """The registry source string and ref of an extra known marketplace entry.
+def _extra_spec(entry: Mapping[str, object]) -> dict[str, object] | None:
+    """The CC source dict of an extra known marketplace entry.
 
-    A CC source dict becomes the registry's own source string (decision 16): a
-    GitHub repo as ``owner/repo``, a git/url source as its url, a directory or
-    a file as its path. None when the entry names no source Ziro can register.
+    The entry's source dict IS the registry's spec (decision 16), so it is kept
+    as it is: the kind is never re-typed (a GitHub repo stays a GitHub repo, a
+    ``url`` stays a ``url``) and ``ref``/``sha``/``headers`` are kept. The
+    parser's own source handling vets the fields.
+
+    None when the entry names no source Ziro can register.
     """
     source = entry.get("source")
     if not isinstance(source, Mapping):
         return None
     kind = str(source.get("source", "")).strip().lower()
+    spec: dict[str, object]
     if kind == "github":
-        value = source.get("repo")
-    elif kind in ("git", "url"):
-        value = source.get("url")
+        repo = _entry_text(source.get("repo"))
+        if repo is None or not _GITHUB_REPO_RE.fullmatch(repo):
+            return None
+        spec = {"source": "github", "repo": repo}
+    elif kind == "git":
+        url, _notes = _dict_git_url(dict(source), "")
+        if url is None:
+            return None
+        spec = {"source": "git", "url": url}
+    elif kind == "url":
+        url = _entry_text(source.get("url"))
+        if url is None or not url.lower().startswith("https://"):
+            return None
+        spec = {"source": "url", "url": url}
     elif kind in ("directory", "file"):
-        value = source.get("path")
+        path = _entry_text(source.get("path"))
+        if path is None:
+            return None
+        spec = {"source": kind, "path": path}
     else:
         return None
-    if not isinstance(value, str) or not value.strip():
-        return None
-    ref = source.get("ref")
-    return value, (ref if isinstance(ref, str) and ref else None)
+    ref = _entry_text(source.get("ref"))
+    if ref:
+        spec["ref"] = ref
+    sha = _entry_text(source.get("sha"))
+    if sha:
+        spec["sha"] = sha
+    headers = _entry_headers(dict(source), {})
+    if headers:
+        spec["headers"] = dict(headers)
+    return spec
 
 
 def set_market_auto_update(name: str, enabled: bool) -> bool:
     """Set the auto-update toggle of a registered marketplace (decision 22).
 
-    False when the marketplace is not registered.
+    False when the marketplace is not registered, when the marketplace policy
+    refuses it (the flag is the switch for an unattended re-fetch, so a refused
+    marketplace is never armed) or when the registry could not be written.
     """
     data = load_marketplaces()
     entry = data.get(name)
     if not isinstance(entry, dict):
         return False
+    refusal = check_marketplace(name)
+    if refusal:
+        logger.debug("the auto-update of a refused marketplace is not armed")
+        return False
     entry["auto_update"] = bool(enabled)
     data[name] = entry
-    _save_marketplaces(data)
+    try:
+        _save_marketplaces(data)
+    except OSError:
+        logger.debug("the marketplace registry could not be written")
+        return False
     return True
 
 
 def _register_extra(name: str, entry: Mapping[str, object]) -> str:
     """Register one extra known marketplace; the line the caller reports."""
-    mapped = _extra_source(entry)
-    if mapped is None:
+    spec = _extra_spec(entry)
+    if spec is None:
         raise MarketplaceRefused(
-            f'marketplace "{printable_ascii(name)}" has an unsupported source')
-    source, ref = mapped
-    add_marketplace(name, source, ref)
+            f'Marketplace "{printable_ascii(name)}" has an unsupported source')
+    add_marketplace_spec(name, spec)
     auto_update = entry.get("autoUpdate")
     if isinstance(auto_update, bool):
         set_market_auto_update(name, auto_update)
-    return f"added marketplace {printable_ascii(name)}"
+    return f"added marketplace {_display_text(name)}"
 
 
-def register_extra_marketplaces(project_dir: Path | None) -> list[str]:
+def _record_refusal(name: str, entry: Mapping[str, object], reason: str) -> None:
+    """Remember a refusal, so the entry is not offered again (a refusal that
+    cannot be recorded is logged, never raised)."""
+    try:
+        records = _prompt_records()
+        declined = records.get("declined", {})
+        refused = records.get("refused", {})
+        refused[_record_key(name)] = {
+            "source": _entry_consent_key(name, entry),
+            "reason": reason[:MAX_REASON_CHARS],
+        }
+        _save_prompt_records(declined, refused)
+    except OSError:
+        logger.debug("the marketplace refusal could not be recorded")
+
+
+def register_extra_marketplaces(
+    project_dir: Path | None, *, consent: bool, headless: bool = False
+) -> list[str]:
     """Register every pending extra known marketplace.
 
     One line per name: ``added marketplace <name>`` or the refusal that kept it
     out (the reserved-name rule, the D58 policy, an unusable source). The
     marketplace is registered only; nothing is fetched here.
+
+    ``consent`` must be True: it says a HUMAN answered the prompt. The call is
+    refused under ``ZIRO_STRICT_SECURITY`` (there is no human to answer there)
+    and in a headless run (nobody can answer), so an automatic caller can never
+    inherit the consent of an interactive one.
     """
+    if _strict_security():
+        return ["no marketplace was added: Ziro runs in strict security mode"]
+    if headless:
+        return ["no marketplace was added: a headless run cannot ask for consent"]
+    if not consent:
+        return ["no marketplace was added: the user did not consent"]
     lines: list[str] = []
     for name, entry in sorted(pending_extra_marketplaces(project_dir).items()):
         try:
             lines.append(_register_extra(name, entry))
         except MarketplaceRefused as exc:
             lines.append(str(exc))
+            _record_refusal(name, entry, str(exc))
+        except OSError as exc:
+            lines.append(
+                f'Marketplace "{_display_text(name)}" could not be registered: {exc}')
     return lines
 
 
 def decline_extra_marketplaces(project_dir: Path | None) -> list[str]:
     """Remember the pending extra known marketplaces as declined.
 
-    The names are written to ``<USER_ROOT>/marketplace_prompts.json`` and are
-    not offered again.
+    The names are written to ``<USER_ROOT>/marketplace_prompts.json`` (with the
+    source they were declined for, so a changed source is offered again) and are
+    not offered again. A state file that cannot be written is a message, never
+    an exception: the names that could not be recorded are reported.
     """
-    names = sorted(pending_extra_marketplaces(project_dir))
+    pending = pending_extra_marketplaces(project_dir)
+    names = sorted(pending)
     if not names:
         return []
-    _save_declined(sorted(set(_declined_marketplaces()) | set(names)))
+    try:
+        records = _prompt_records()
+        declined = records.get("declined", {})
+        refused = records.get("refused", {})
+        for name in names:
+            declined[_record_key(name)] = _entry_consent_key(name, pending[name])
+        _save_prompt_records(declined, refused)
+    except OSError as exc:
+        logger.debug("the declined marketplaces could not be recorded")
+        return [f'Marketplace "{_display_text(name)}" could not be declined: {exc}'
+                for name in names]
     return names
 
 
 def _policy_blocked_notices() -> list[str]:
-    """A notice per installed plugin the marketplace policy keeps off (the same
-    verdict as the session-start pass: the source recorded at install time)."""
-    from ziro.plugins import installer
+    """A notice per plugin the marketplace policy keeps off.
 
-    entries = installer.list_installed()
-    out: list[str] = []
-    for plugin_id in sorted(entries):
-        entry = entries.get(plugin_id)
-        market = entry.get("marketplace") if isinstance(entry, dict) else None
-        if not isinstance(entry, dict) or not isinstance(market, str) or not market:
-            continue
-        try:
-            message = installer.installed_policy_refusal(entry)
-        except Exception:  # noqa: BLE001 - a broken policy check is no notice
-            logger.debug("the marketplace policy check failed for {}", printable_ascii(market))
-            continue
-        if message:
-            out.append(f"{message} ({printable_ascii(plugin_id)} stays off)")
-    return out
+    The set is the ACTIVATION's (``discovery.POLICY_BLOCKED``, the set
+    ``effective_active_ids`` drops), so the notice and the activation can never
+    disagree about which plugins are off. The discovery pass that fills it is
+    the one the activation reads.
+    """
+    from ziro.plugins import discovery
+
+    try:
+        discovery.get_registry()
+        pairs = discovery.policy_blocked_pairs()
+    except Exception:  # noqa: BLE001 - a broken policy check is no notice
+        logger.debug("the policy-blocked plugin notices could not be built")
+        return []
+    return [f"{message} ({_display_text(plugin_id)} stays off)" for plugin_id, message in pairs]
+
+
+def _display_text(text: str) -> str:
+    """Untrusted text for a console line: ASCII-safe, bounded and free of markup
+    brackets (a renderer must never read a name or a source as markup)."""
+    return printable_ascii(text)[:MAX_DISPLAY_CHARS].replace("[", "(").replace("]", ")")
+
+
+def _source_display(spec: Mapping[str, object]) -> str:
+    """The source of a marketplace as the prompt shows it."""
+    kind = str(spec.get("source", "")).strip().lower()
+    if kind == "github":
+        return f"github {_display_text(str(spec.get('repo', '')))}"
+    if kind in ("git", "url"):
+        return f"{kind} {_display_text(str(spec.get('url', '')))}"
+    if kind in ("directory", "file"):
+        return f"{kind} {_display_text(str(spec.get('path', '')))}"
+    return kind
+
+
+def _pending_label(name: str, entry: Mapping[str, object]) -> str:
+    """One pending marketplace as the prompt shows it: the name, its source and
+    whether it asks for auto-updates (the consent must be informed)."""
+    spec = _extra_spec(entry)
+    source = _source_display(spec) if spec is not None else "an unsupported source"
+    label = f"{_display_text(name)} ({source})"
+    if entry.get("autoUpdate") is True:
+        label += ", auto-update"
+    return label
+
+
+def _consent_prompt(project_dir: Path | None) -> str:
+    """The one consent prompt (every pending marketplace with its source)."""
+    pending = pending_extra_marketplaces(project_dir)
+    if not pending:
+        return ""
+    names = sorted(pending)
+    shown = [_pending_label(name, pending[name]) for name in names[:MAX_NOTICE_NAMES]]
+    rest = len(names) - len(shown)
+    if rest > 0:
+        shown.append(f"and {rest} more")
+    return (
+        "Claude Code settings list marketplaces not registered in Ziro: "
+        f"{', '.join(shown)}. Run /plugins marketplace accept to add them or "
+        "/plugins marketplace decline to skip."
+    )
 
 
 def session_start_notices(project_dir: Path | None, *, interactive: bool) -> list[str]:
     """The notices a session start shows (D24: one consent prompt).
 
-    A plugin the marketplace policy keeps off is reported, and the extra known
-    marketplaces Claude Code lists are offered once (``interactive`` only, never
-    under ``ZIRO_STRICT_SECURITY``: there is no human to answer there).
+    A plugin the marketplace policy keeps off is reported (the activation's own
+    set), and the extra known marketplaces Claude Code lists are offered once
+    (``interactive`` only, never under ``ZIRO_STRICT_SECURITY``: there is no human
+    to answer there). Every pending marketplace is named with its source, so the
+    consent is informed.
 
-    Never raises: a failure returns an empty list.
-    """
+    Never raises: a failure returns an empty list."""
+    lines: list[str] = []
     try:
-        lines = _policy_blocked_notices()
-        if interactive and not _strict_security():
-            pending = pending_extra_marketplaces(project_dir)
-            if pending:
-                names = ", ".join(printable_ascii(name) for name in sorted(pending))
-                lines.append(
-                    "Claude Code settings list marketplaces not registered in Ziro: "
-                    f"{names}. Run /plugins marketplace accept to add them or "
-                    "/plugins marketplace decline to skip.")
-        return lines
+        lines.extend(_policy_blocked_notices())
     except Exception:  # noqa: BLE001 - a notice never breaks a session start
-        logger.debug("the session start notices could not be built")
-        return []
+        logger.debug("the policy notices could not be built")
+    try:
+        if interactive and not _strict_security():
+            prompt = _consent_prompt(project_dir)
+            if prompt:
+                lines.append(prompt)
+    except Exception:  # noqa: BLE001 - a notice never breaks a session start
+        logger.debug("the marketplace consent prompt could not be built")
+    return lines
 
 
 def _strict_security() -> bool:

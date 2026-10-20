@@ -56,6 +56,18 @@ _COMPONENT_MARKERS = (
 # its dependents). It is filled by ``discover_plugins`` and read by
 # ``effective_active_ids``.
 POLICY_BLOCKED: set[str] = set()
+# The reason every policy-blocked plugin id is off. It is filled with
+# ``POLICY_BLOCKED`` and read by the session-start notice, so the notice and the
+# activation always report the same plugins.
+POLICY_BLOCKED_MESSAGES: dict[str, str] = {}
+
+
+def policy_blocked_pairs() -> list[tuple[str, str]]:
+    """The (plugin id, reason) pairs the marketplace policy keeps off.
+
+    The same set the activation drops (``POLICY_BLOCKED``): the session-start
+    notice and the activation can never disagree about which plugins are off."""
+    return sorted(POLICY_BLOCKED_MESSAGES.items())
 
 
 # --- enabled-state ledger ---------------------------------------------------
@@ -396,6 +408,7 @@ def _apply_marketplace_policy(plugins: list[Plugin], cc_dir: Path | None = None)
     settings are read for the unrelated installs. Never raises.
     """
     POLICY_BLOCKED.clear()
+    POLICY_BLOCKED_MESSAGES.clear()
     entries = _ledger_entries()
     cc_markets: dict[str, str | None] = {}
     for p in plugins:
@@ -424,6 +437,7 @@ def _apply_marketplace_policy(plugins: list[Plugin], cc_dir: Path | None = None)
         if message not in p.import_errors:
             p.import_errors.append(message)
         POLICY_BLOCKED.add(p.id)
+        POLICY_BLOCKED_MESSAGES[p.id] = message
 
 
 def discover_plugins(

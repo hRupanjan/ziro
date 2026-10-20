@@ -492,18 +492,19 @@ def test_an_extra_known_marketplace_with_a_ref_cannot_evade_the_blocklist(plugin
     github = {"source": "github", "repo": "corp/team-plugins"}
     _settings(plugin_env / "userhome", blockedMarketplaces=[github],
               extraKnownMarketplaces={"team": {"source": {**github, "ref": "v2"}}})
-    lines = marketplace.register_extra_marketplaces(None)
+    lines = marketplace.register_extra_marketplaces(None, consent=True)
     assert lines == ['Marketplace "team" is blocked by enterprise policy']
     assert "team" not in marketplace.list_marketplaces()
 
 
 def test_session_start_notices_use_the_recorded_marketplace_source(plugin_env):
-    from ziro.plugins import installer, marketplace
+    from ziro.plugins import discovery, installer, marketplace
 
     d1 = _acme(plugin_env)
     assert installer.install_from_arg("tools@acme", consent=lambda m: "install").status == "installed"
     _settings(plugin_env / "userhome", blockedMarketplaces=[{"source": "directory", "path": str(d1.resolve())}])
     d2 = marketplace_dir(plugin_env / "m2", "acme", [{"name": "tools", "source": "./plugins/tools"}])
     marketplace.add_marketplace("acme", str(d2))
+    discovery.reload_registry()  # the session-start discovery pass
     assert marketplace.session_start_notices(None, interactive=False) == [
         f"{BLOCKED} (acme/tools stays off)"]

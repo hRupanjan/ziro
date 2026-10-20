@@ -219,6 +219,16 @@ def _canon(source: Mapping[str, object]) -> str | None:
     return f"https://{f'[{host}]' if ':' in host else host}/{'/'.join(segs)}"
 
 
+def canonical_source(source: Mapping[str, object]) -> str | None:
+    """The canonical form of a NETWORK source (one per repository), or None when
+    it has none (a local path, an unparseable url).
+
+    The public face of the matcher\'s canonicaliser: a caller that must recognise
+    "the same source" (the marketplace consent key) uses the same form the policy
+    matches on, so a GitHub repo and its clone url are one source."""
+    return _canon(source)
+
+
 def _search(pattern: object, text: str | None) -> bool | None:
     """``re.search`` of an untrusted policy pattern; None = undecidable (bad, too long or too slow)."""
     from ziro.hooks.cc import _REGEX_TIMEOUT, _compile_matcher

@@ -2602,6 +2602,24 @@ def test_prompt_only_interactive_and_not_strict(settings, monkeypatch):
 > accept|decline` in the CLI) are Task 13's and Task 14's deliverable; this
 > task ships the engine side they call.
 
+> Run 2026-10-20 (fix batch 8, after the Task 10 review): the engine API
+> changed, so the answer surfaces (Tasks 13 and 14) must use the new one.
+> - `register_extra_marketplaces(project_dir, *, consent: bool, headless: bool =
+>   False)`: `consent` says a HUMAN answered the prompt (it is required), and
+>   the call is refused under `ZIRO_STRICT_SECURITY` and in a headless run (the
+>   gate `session_start_notices` applies is applied to the mutation too).
+> - An accepted marketplace keeps the source it was consented to: the CC source
+>   dict IS the registry's spec (`add_marketplace_spec`), so a GitHub repo is
+>   never re-typed as a local directory and a `url` stays a `url`.
+> - The consent is keyed by the name AND the canonical source
+>   (`<USER_ROOT>/marketplace_prompts.json`: `{"declined": {name: key},
+>   "refused": {name: {"source": key, "reason": ...}}}`); a changed source is
+>   offered again.
+> - The consent prompt names every pending marketplace WITH its source (and the
+>   auto-update the settings ask for).
+> - The policy notices come from the activation's own set
+>   (`discovery.POLICY_BLOCKED`), so the notice and the activation agree.
+
 ---
 
 ### Task 11: Dependency installs: semver tags and the cross-marketplace allowlist (D60)
