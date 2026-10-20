@@ -30,14 +30,20 @@ MAX_VALUE_LEN = 4096
 MAX_ITEMS = 64
 _MAX_SHOWN = 200
 
-_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")  # fullmatch: "$" would admit a trailing newline
+_NUMBER_RE = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?", re.ASCII)
+MAX_TITLE = 200
+MAX_DESCRIPTION = 1000
+_MAX_LISTED = 10
 REF_RE = re.compile(r"\$\{user_config\.([A-Za-z_][A-Za-z0-9_]*)\}")
 _TRUE = frozenset({"true", "yes", "on", "1"})
 _FALSE = frozenset({"false", "no", "off", "0"})
 
 
 class UserConfigError(ValueError):
-    """A value was rejected. The message never contains the rejected value."""
+    """A value was rejected. The message never contains the rejected value. It may carry plugin
+    text (option names, paths, option lists) already stripped of control characters but NOT markup
+    escaped: pass it through ``display_text`` before showing it in Rich or Textual."""
 
 
 def render(value: OptionValue) -> str:
@@ -58,7 +64,9 @@ def _check_value(opt: UserConfigOption, value: object) -> OptionValue:
             raise ValueError("expected a boolean")
         return value
     if opt.type == "number":
-        if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise ValueError("expected a number")
+        if abs(value) >= 2**63 if isinstance(value, int) else not math.isfinite(value):  # bound ints: isfinite overflows
             raise ValueError("expected a number")
         if opt.min is not None and value < opt.min:
             raise ValueError(f"must be at least {render(opt.min)}")
@@ -73,13 +81,18 @@ def _check_value(opt: UserConfigOption, value: object) -> OptionValue:
             raise ValueError(f"must have at most {MAX_ITEMS} items")
         if any(len(i) > MAX_VALUE_LEN for i in items):
             raise ValueError(f"each item must be at most {MAX_VALUE_LEN} characters")
+        if opt.required and not any(i.strip() for i in items):
+            raise ValueError("must not be blank")
         return list(items)
     if not isinstance(value, str):
         raise ValueError("expected a string")
     if len(value) > MAX_VALUE_LEN:
         raise ValueError(f"must be at most {MAX_VALUE_LEN} characters")
+    if opt.required and not value.strip():
+        raise ValueError("must not be blank")
     if opt.options is not None and value not in opt.options:
-        raise ValueError(f"must be one of: {', '.join(opt.options)}")
+        shown = ", ".join(_clean(o) for o in opt.options[:_MAX_LISTED])
+        raise ValueError(f"must be one of: {shown}{', ...' if len(opt.options) > _MAX_LISTED else ''}")
     return value
 
 
@@ -87,11 +100,11 @@ class UserConfigOption(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     type: OptionType
-    title: str = Field(min_length=1)
-    description: str
+    title: str = Field(min_length=1, max_length=MAX_TITLE)
+    description: str = Field(max_length=MAX_DESCRIPTION)
     required: bool = False
     default: OptionValue | None = None
-    options: list[str] | None = None
+    options: list[str] | None = Field(default=None, max_length=MAX_OPTIONS)
     multiple: bool = False
     sensitive: bool = False
     min: float | None = None
@@ -99,6 +112,8 @@ class UserConfigOption(BaseModel):
 
     @model_validator(mode="after")
     def _rules(self) -> UserConfigOption:
+        if not printable_ascii(self.title).strip():
+            raise ValueError("title must not be blank")
         if self.multiple and self.type != "string":
             raise ValueError("multiple applies only to type string")
         if (self.min is not None or self.max is not None) and self.type != "number":
@@ -145,7 +160,7 @@ def parse_user_config(raw: object) -> tuple[dict[str, UserConfigOption], list[st
         errors.append(f"userConfig has more than {MAX_OPTIONS} options; the rest are ignored")
         items = items[:MAX_OPTIONS]
     for key, spec in items:
-        if not isinstance(key, str) or not _KEY_RE.match(key):
+        if not isinstance(key, str) or not _KEY_RE.fullmatch(key):
             errors.append(f'userConfig key "{_clean(key)}" is not a valid identifier')
         elif not isinstance(spec, dict):
             errors.append(f"userConfig.{key} must be an object")
@@ -154,6 +169,8 @@ def parse_user_config(raw: object) -> tuple[dict[str, UserConfigOption], list[st
                 schema[key] = UserConfigOption.model_validate(spec)
             except ValidationError as exc:
                 errors.append(f"userConfig.{key}: {_first_error(exc)}")
+            except Exception:  # noqa: BLE001, a hostile value (OverflowError, RecursionError) must not break import
+                errors.append(f"userConfig.{key}: invalid option")
     return schema, errors
 
 
@@ -182,7 +199,7 @@ def _coerce(opt: UserConfigOption, raw: str) -> OptionValue:
         raise ValueError("expected true or false")
     if opt.type == "number":
         try:
-            num = float(text)
+            num = float(text) if _NUMBER_RE.fullmatch(text) else math.nan
         except ValueError:
             raise ValueError("expected a number") from None
         if not math.isfinite(num):

@@ -28,10 +28,10 @@ def test_none_and_non_object():
     assert parse_user_config([1]) == ({}, ["userConfig must be an object"])
 
 
-@pytest.mark.parametrize("key", ["1abc", "a-b", "a b", ""])
+@pytest.mark.parametrize("key", ["1abc", "a-b", "a b", "", "K\n", "K\r\n", "\nK"])
 def test_bad_keys(key):
     schema, errors = parse_user_config({key: {"type": "string", **BASE}})
-    assert schema == {} and errors == [f'userConfig key "{key}" is not a valid identifier']
+    assert schema == {} and errors == [f'userConfig key "{key.translate({10: None, 13: None})}" is not a valid identifier']
 
 
 def test_unknown_option_key_rejected():
@@ -149,3 +149,77 @@ def test_masked_and_display_text():
     assert render_masked(p, 3.0) == "3" and render_masked(p, None) == "not set"
     out = display_text("[bold]hi\x1b[31m\u202e" + "x" * 500)
     assert "\x1b" not in out and "\\[bold]" in out and "\\u202e" in out and len(out) <= 204
+
+
+# ---- review fix batch 2: parse never raises, caps, strict number grammar, blank required ----
+
+
+@pytest.mark.parametrize("big", [10**400, -(10**400)])
+def test_huge_int_default_min_max_is_a_note_not_an_exception(big):
+    for field in ("default", "min", "max"):
+        schema, errors = parse_user_config({"K": {"type": "number", **BASE, field: big}})
+        assert schema == {} and len(errors) == 1 and errors[0].startswith("userConfig.K:")
+
+
+def test_non_validation_error_from_a_validator_becomes_a_note(monkeypatch):
+    import ziro.plugins.user_config as uc
+
+    def boom(*_a, **_k):
+        raise OverflowError("x")
+
+    monkeypatch.setattr(uc, "_check_value", boom)
+    schema, errors = parse_user_config({"K": {"type": "string", **BASE, "default": "a"}, "J": {"type": "string", **BASE}})
+    assert list(schema) == ["J"] and errors == ["userConfig.K: invalid option"]
+
+
+@pytest.mark.parametrize("bad", ["inf", "-Infinity", "nan", "1e999", "9" * 400, "1_0", "١٢٣", "0x10", "1e", "+", "."])
+def test_number_grammar_is_ascii_and_strict(bad):
+    with pytest.raises(UserConfigError, match="expected a number"):
+        coerce(_opt(type="number"), bad)
+
+
+@pytest.mark.parametrize("good,want", [("+5", 5), (".5", 0.5), ("5.", 5), ("-1.5e2", -150), ("1E3", 1000)])
+def test_number_grammar_accepts_plain_decimals(good, want):
+    assert coerce(_opt(type="number"), good) == want
+
+
+def test_title_and_description_caps_and_blank_title():
+    long = "x" * 1001
+    assert parse_user_config({"K": {"type": "string", "title": "t" * 201, "description": "d"}})[0] == {}
+    assert parse_user_config({"K": {"type": "string", "title": "t", "description": long}})[0] == {}
+    assert parse_user_config({"K": {"type": "string", "title": "t" * 200, "description": "d" * 1000}})[1] == []
+    for blank in ("   ", "\x1b\x07", "\n"):
+        _, errors = parse_user_config({"K": {"type": "string", "title": blank, "description": "d"}})
+        assert len(errors) == 1 and "title" in errors[0]
+
+
+def test_options_list_is_capped_and_messages_are_cleaned():
+    many = [f"o{i}" for i in range(65)]
+    assert parse_user_config({"K": {"type": "string", **BASE, "options": many, "required": True}})[0] == {}
+    opt = _opt(type="string", options=["[red]a\x1b[2J"] + [f"o{i}" for i in range(30)], required=True)
+    with pytest.raises(UserConfigError) as exc:
+        coerce(opt, "nope")
+    msg = str(exc.value)
+    assert "\x1b" not in msg and msg.count(",") <= 10 and len(msg) < 300
+
+
+def test_default_text_caps_flow_through_the_note():
+    _, errors = parse_user_config({"K": {"type": "string", **BASE, "default": "x" * 5000}})
+    assert errors and "\x1b" not in errors[0] and len(errors[0]) < 300
+
+
+@pytest.mark.parametrize("raw", ["", "   ", "\t\n"])
+def test_blank_required_string_rejected_optional_blank_allowed(raw):
+    with pytest.raises(UserConfigError, match="must not be blank"):
+        coerce(_opt(type="string", required=True), raw)
+    assert coerce(_opt(type="string"), raw) == ""
+
+
+def test_blank_required_multiple_and_default_rejected():
+    with pytest.raises(UserConfigError, match="must not be blank"):
+        coerce(_opt(type="string", multiple=True, required=True), " , ,")
+    assert parse_user_config({"K": {"type": "string", **BASE, "required": True, "default": "  "}})[1]
+
+
+def test_int_default_beyond_64_bits_rejected():
+    assert parse_user_config({"K": {"type": "number", **BASE, "default": 2**64}})[1]
