@@ -1076,36 +1076,73 @@ def active_ids_from_configurable(configurable: dict | None) -> set[str]:
     return effective_active_ids(cfg.get("thread_id"), gate=cfg.get("plugin_gate"))
 
 
+_PERSONA_CAP = 20_000  # bytes of persona text injected into the system prompt on every step
+_PERSONA_TTL = 2.0  # seconds a thread's resolved persona is reused (it is looked up on every LLM step)
+_persona_cache: dict[tuple[object, ...], tuple[float, object, str | None]] = {}
+
+
 def plugin_persona_override(configurable: Mapping[str, object] | None) -> str | None:
     """The persona body a plugin's ``settings.agent`` sets for this run (S1), else ``None``.
 
-    Only an ACTIVE plugin counts, the lowest id wins, and only the agent's Markdown body
-    is used (never its tools or model). Never raises.
-    """
+    Only an ACTIVE plugin counts, and only one the trust gate allows (``plugin_dangerous_allowed``: a
+    headless run or ``ZIRO_STRICT_SECURITY`` never applies it). The lowest id wins and only the agent's
+    Markdown body is used (never its tools or model), capped at ``_PERSONA_CAP``. The caller keeps the
+    user's own soul over it. Never raises."""
     try:
-        from ziro.core.paths import resolve_workspace_root
-        from ziro.plugins import user_config
-        from ziro.plugins.vars import expand_plugin_vars
-        from ziro.skills.frontmatter import read_frontmatter
-
-        active = active_ids_from_configurable(dict(configurable) if configurable else None)
-        for p in sorted(_surface_plugins(), key=lambda x: x.id):
-            want, base = p.settings.get("agent"), _plugin_dir(p)
-            if p.id not in active or not want or base is None:
-                continue
-            seg = p.id.rsplit("/", 1)[-1]
-            comp = next((c for c in p.components if c.kind == "agent" and want in (c.name, f"{seg}:{c.name}")), None)
-            if comp is None or user_config.component_blocked(p, comp):
-                continue
-            path = base / comp.path
-            if not path.resolve().is_relative_to(base.resolve()) or not path.is_file():
-                continue
-            body = read_frontmatter(path)[1]
-            if body:
-                return expand_plugin_vars(body, plugin_root=base, plugin_id=p.id, project_dir=resolve_workspace_root(),
-                                          user_config=user_config.markdown_values(p.id), allow_sensitive=False)
+        reg = _REGISTRY
+        if not any(p.settings.get("agent") for p in _surface_plugins()):
+            return None  # the common case: no disk work per LLM step
+        cfg = dict(configurable) if configurable else {}
+        headless = cfg.get("plugins_headless", True) is not False
+        if headless:
+            return None
+        explicit = cfg.get("plugin_active_ids")
+        ids = tuple(sorted(str(x) for x in explicit)) if isinstance(explicit, (list, tuple, set, frozenset)) else None
+        key = (cfg.get("thread_id"), ids, repr(cfg.get("plugin_gate")))
+        now = time.monotonic()
+        hit = _persona_cache.get(key)
+        if hit is not None and hit[1] is reg and now - hit[0] < _PERSONA_TTL:
+            return hit[2]
+        result = _compute_persona(cfg)
+        if len(_persona_cache) > 64:
+            _persona_cache.clear()
+        _persona_cache[key] = (now, reg, result)
+        return result
     except Exception:  # noqa: BLE001, a persona override must never break a turn
         logger.debug("plugin_persona_override failed", exc_info=True)
+    return None
+
+
+def _compute_persona(cfg: dict) -> str | None:
+    from ziro.core import trust
+    from ziro.core.paths import resolve_workspace_root
+    from ziro.plugins import user_config
+    from ziro.plugins.vars import expand_plugin_vars
+    from ziro.skills.frontmatter import read_frontmatter
+
+    active = active_ids_from_configurable(cfg)
+    for p in sorted(_surface_plugins(), key=lambda x: x.id):
+        want, base = p.settings.get("agent"), _plugin_dir(p)
+        if p.id not in active or not want or base is None:
+            continue
+        seg = p.id.rsplit("/", 1)[-1]
+        comp = next((c for c in p.components if c.kind == "agent" and want in (c.name, f"{seg}:{c.name}")), None)
+        if comp is None or user_config.component_blocked(p, comp):
+            continue
+        if not trust.plugin_dangerous_allowed(p.id, base, headless=False, entry=p.trust_entry):
+            continue
+        path = base / comp.path
+        if not path.resolve().is_relative_to(base.resolve()) or not path.is_file():
+            continue
+        body = read_frontmatter(path)[1]
+        if body:
+            text = expand_plugin_vars(body, plugin_root=base, plugin_id=p.id, project_dir=resolve_workspace_root(),
+                                      user_config=user_config.markdown_values(p.id), allow_sensitive=False)
+            if len(text) > _PERSONA_CAP:
+                text = text[:_PERSONA_CAP] + "\n[persona truncated]"
+                add_note(p, f"settings.agent persona is longer than {_PERSONA_CAP} characters and was truncated")
+            logger.debug("plugin %s sets the persona", p.id)
+            return text
     return None
 
 

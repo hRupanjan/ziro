@@ -155,6 +155,11 @@ def _plugin_persona(cfg: Mapping[str, object]) -> str | None:
         return None
 
 
+def _soul_with_plugin(soul: str, cfg: Mapping[str, object]) -> str:
+    """A plugin's persona fills an empty soul only: the user's own ``soul_prompt`` or flavour persona wins."""
+    return soul if soul.strip() else (_plugin_persona(cfg) or soul)
+
+
 def _strip_malformed_thinking(messages: list) -> list:
     """Drop MALFORMED Anthropic ``thinking`` content blocks — a signed block that
     lost its ``thinking`` text during streamed chunk aggregation. Anthropic rejects
@@ -366,9 +371,7 @@ def make_agent_node(
         soul = compose_soul(
             agent_cfg.soul_prompt, active_flavour(), bool(cfg.get("flavour"))
         )
-        override = _plugin_persona(cfg)
-        if override:
-            soul = override
+        soul = _soul_with_plugin(soul, cfg)
         intro = (agent_cfg.intro or DEFAULT_INTRO).strip()
 
         prompt = skill_discovery_wording(
