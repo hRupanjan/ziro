@@ -239,7 +239,9 @@ def _assert_intact(tmp_path, ledger):
 
     home = tmp_path / "home"
     assert (home / "users.json").read_text(encoding="utf-8") == "{}"
-    assert (home / "plugins" / "keeper" / ".claude-plugin" / "plugin.json").is_file()
+    # the install tree is the versioned one the ledger points at
+    keeper = Path(installer.list_installed()["local/keeper"]["path"])
+    assert (keeper / ".claude-plugin" / "plugin.json").is_file()
     assert (home / "plugins" / "installed.json").is_file()
     assert json.dumps(installer.list_installed(), sort_keys=True) == ledger
 
@@ -362,9 +364,13 @@ def test_update_local_rehash_re_consents_on_change(tmp_path):
     res = installer.install(str(src), consent=lambda m: "install")
     assert trust.is_plugin_trusted("local/risky", Path(res.path)) is True
 
-    # change the source, then update → content hash drifts → trust must be re-consented
+    # change the source, then update → content hash drifts → trust must be re-consented.
+    # The manifest version is bumped too: a pinned version makes the update a no-op
+    # (the version decides, not the content).
     (src / "skills" / "s1" / "SKILL.md").write_text(
         "---\nname: s1\ndescription: d\n---\nCHANGED\n", encoding="utf-8")
+    (src / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "risky", "version": "1.1.0"}), encoding="utf-8")
     seen = {}
 
     def _consent(m):

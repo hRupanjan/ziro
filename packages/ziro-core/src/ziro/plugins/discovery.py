@@ -25,7 +25,14 @@ from typing import TYPE_CHECKING, Callable, TypedDict, Unpack
 from urllib.parse import quote, quote_plus, urlsplit
 
 from ziro.plugins.adapters.import_claude_code import import_claude_code
-from ziro.plugins.models import Plugin, PluginComponent, PluginDependency, PluginSource, add_note
+from ziro.plugins.models import (
+    Plugin,
+    PluginComponent,
+    PluginDependency,
+    PluginSource,
+    SourceKind as PluginSourceKind,
+    add_note,
+)
 from ziro.plugins.registry import PluginRegistry
 from ziro.plugins.text import printable_ascii
 from ziro.state.threads_index import thread_plugin_overrides
@@ -89,15 +96,158 @@ def _looks_like_plugin(d: Path) -> bool:
     return any((d / marker).exists() for marker in _COMPONENT_MARKERS)
 
 
-def _discover_native(root: Path) -> list[Plugin]:
-    """Every plugin dir directly under a native ``plugins/`` root."""
+def _resolved(path: Path) -> Path | None:
+    """The resolved form of a path (None when it cannot be resolved: a symlink
+    loop, an unreadable parent, a NUL byte)."""
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _within(base: Path, path: Path) -> bool:
+    """Whether ``path`` is a strict child of ``base`` (both resolved).
+
+    The plugins root itself is not a child of itself: a ledger entry that
+    points at the root would make the root a plugin."""
+    b = _resolved(base)
+    p = _resolved(path)
+    if b is None or p is None or p == b:
+        return False
+    return p.is_relative_to(b)
+
+
+def _orphan_marker(tree: Path) -> Path:
+    """The marker a superseded install tree carries (it lives NEXT TO the tree,
+    so it never changes the tree's content hash)."""
+    return Path(f"{tree}.orphaned_at")
+
+
+def _is_orphaned(tree: Path) -> bool:
+    """Whether the tree was superseded (its marker exists)."""
+    try:
+        return _orphan_marker(tree).exists()
+    except OSError:
+        return False
+
+
+def _ledger_entries() -> dict[str, dict]:
+    """The install ledger (empty when it cannot be read). Never raises."""
+    try:
+        from ziro.plugins import installer
+
+        return installer.list_installed()
+    except Exception:  # noqa: BLE001 — a broken ledger never sinks discovery
+        logger.debug("the plugin install ledger could not be read")
+        return {}
+
+
+def _ledger_path(entry: dict) -> Path | None:
+    """The install tree a ledger entry names (None when it names none)."""
+    raw = entry.get("path")
+    if not isinstance(raw, str) or not raw:
+        return None
+    return Path(raw)
+
+
+def _ledger_entry_file(tree: Path) -> dict[str, object] | None:
+    """The marketplace entry stored in an installed tree (None when there is
+    none). Never raises."""
+    try:
+        data = json.loads((tree / ".ziro-entry.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # ValueError covers JSONDecodeError and UnicodeDecodeError
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _ledger_trees(plugins: list[Plugin]) -> frozenset[Path]:
+    """The resolved install trees the ledger owns.
+
+    The native scan skips them: a ledger install is discovered from the ledger
+    (with its recorded id), never re-derived from the tree."""
+    out: set[Path] = set()
+    for p in plugins:
+        if p.source is None:
+            continue
+        resolved = _resolved(Path(p.source.locator))
+        if resolved is not None:
+            out.add(resolved)
+    return frozenset(out)
+
+
+def _discover_ledger(native_roots: list[Path]) -> list[Plugin]:
+    """Every plugin the install ledger records.
+
+    The id and the path come from the ledger (NOT from re-deriving them), so
+    the id the installer recorded is the id discovery surfaces — and the trust
+    and the enabled state apply to git and marketplace installs too. An entry
+    whose tree is gone, was superseded (it carries an orphan marker) or lies
+    outside the plugins roots is skipped.
+    """
+    out: list[Plugin] = []
+    for plugin_id, entry in sorted(_ledger_entries().items()):
+        if not isinstance(entry, dict):
+            continue
+        tree = _ledger_path(entry)
+        if tree is None or not tree.is_dir():
+            continue
+        if not any(_within(root, tree) for root in native_roots):
+            continue
+        if _is_orphaned(tree):
+            continue
+        market = entry.get("marketplace")
+        source = str(entry.get("source") or "")
+        kind: PluginSourceKind = (
+            "marketplace" if isinstance(market, str) and market
+            else "git" if _looks_git_source(source) else "local")
+        scope = "project" if entry.get("scope") == "project" else "user"
+        raw_ref = entry.get("ref")
+        ref = raw_ref if isinstance(raw_ref, str) else None
+        try:
+            plugin = import_claude_code(
+                tree, source=PluginSource(kind=kind, locator=str(tree), ref=ref),
+                scope=scope, entry=_ledger_entry_file(tree),
+                name_hint=plugin_id.rsplit("/", 1)[-1], origin="marketplace")
+        except Exception:  # noqa: BLE001 — one bad plugin never sinks discovery
+            continue
+        plugin.id = plugin_id
+        out.append(plugin)
+    return out
+
+
+def _looks_git_source(source: str) -> bool:
+    """Whether a recorded source names a git remote."""
+    from ziro.plugins import fetchers
+
+    try:
+        return fetchers.looks_git(source)
+    except Exception:  # noqa: BLE001 — never raise from a discovery scan
+        return False
+
+
+def _discover_native(root: Path, skip: frozenset[Path] = frozenset()) -> list[Plugin]:
+    """Every plugin dir directly under a native ``plugins/`` root.
+
+    A dir the ledger already owns (the install tree) and a superseded tree (it
+    carries an orphan marker) are skipped: the ledger is the source of truth
+    for the installed plugins.
+    """
     out: list[Plugin] = []
     if not root.is_dir():
         return out
-    for d in sorted(root.iterdir()):
+    try:
+        children = sorted(root.iterdir())
+    except OSError:
+        return out
+    for d in children:
         if not d.is_dir() or d.name.startswith("."):
             continue
         if not _looks_like_plugin(d):
+            continue
+        if _is_orphaned(d):
+            continue
+        resolved = _resolved(d)
+        if resolved is not None and resolved in skip:
             continue
         try:
             out.append(import_claude_code(
@@ -237,8 +387,14 @@ def discover_plugins(
         enabled_state = load_enabled_state()
 
     seen: dict[str, Plugin] = {}
+    # The ledger comes first: its ids and paths are the source of truth, so the
+    # native scan only fills in the plugins Ziro does not own.
+    ledger_plugins = _discover_ledger(native_roots)
+    for p in ledger_plugins:
+        seen.setdefault(p.id, p)
+    ledger_paths = _ledger_trees(ledger_plugins)
     for root in native_roots:
-        for p in _discover_native(Path(root)):
+        for p in _discover_native(Path(root), ledger_paths):
             seen.setdefault(p.id, p)
     for p in _discover_claude_code(Path(claude_code_dir)):
         seen.setdefault(p.id, p)

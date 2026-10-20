@@ -1624,7 +1624,19 @@ def test_failed_refresh_keeps_checkout(market, plugin_env):
   - `retrust(plugin_id, *, consent) -> InstallResult`: imports the installed tree, builds the manifest, calls `consent`; `install` records trust at the current hash and clears `pending_trust`; `safe_only` keeps it untrusted; `cancel` changes nothing.
   - Discovery: `_discover_ledger(native_roots) -> list[Plugin]` imports each ledger entry whose `path` exists, has no `.orphaned_at` marker, and lies inside one of `native_roots`; sets `plugin.id` from the ledger key and `plugin.source = PluginSource(kind="marketplace" if marketplace else ("git" if looks_git(source) else "local"), locator=path, ref=ref)`; passes `entry=json(.ziro-entry.json)` when present. `discover_plugins` calls it before the native scan; `_discover_native` skips dirs whose resolved path is a ledger path and dirs with a sibling marker.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
+
+> Run 2026-10-20 (worker): the plan's eight tests are used as they are. The extra
+> tests are the guard tests the worker brief asks for: the pending trust never
+> grants trust, a `safe_only` retrust keeps the plugin untrusted and a `cancel`
+> changes nothing, a command source needs an approval (and is refused under
+> `ZIRO_STRICT_SECURITY`), a plugin-controlled version never becomes a path
+> segment, the orphan cleanup removes only a marked and old dir, it never
+> touches a dir outside the plugins root, a ledger path outside the plugins
+> root is not discovered, a ledger write failure is an error (and keeps the
+> ledger), the install of a plugin the marketplace does not offer is an error,
+> the ledger records the spec and the pending flag, the cleanup honours the
+> given clock and age, and a retrust of a missing tree is an error.
 
 ```python
 import json
@@ -1748,10 +1760,104 @@ def test_slot_collision_refused(acme, plugin_env):
     assert res.status == "error" and 'plugin directory "tools" is already used by local/tools' in res.message
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_installer_versions.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.plugins.installer' has no attribute 'install_from_arg'`.
-- [ ] **Step 3: Implement** the interfaces above. Call `import_claude_code(staging, source=..., scope=scope, entry=entry, name_hint=entry_name, origin="marketplace")` for listings (PR 1 signature). The K10 root-skills rule and the Node note are Task 8. Existing tests in `tests/test_plugin_installer.py` that read `res.path` keep working (it is the versioned dir); if one asserts `dest == plugins/<name>`, change only the expected path and record it in the run log.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_installer_versions.py tests/test_plugin_installer.py tests/test_plugin_cli.py tests/test_plugins_discovery.py tests/test_plugin_marketplace.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
-- [ ] **Step 5: Commit** `feat(plugins): versioned installs with ledger ids, version pins, orphan cleanup, pending trust` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_installer_versions.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.plugins.installer' has no attribute 'install_from_arg'`.
+
+> Run 2026-10-20 (worker): 17 failed, 1 passed. The failures were exactly the
+> stated ones: `AttributeError: module 'ziro.plugins.installer' has no attribute
+> 'install_from_arg'` (and the same for `stage_listing` / `cleanup_orphans` /
+> `retrust`).
+
+- [x] **Step 3: Implement** the interfaces above. Call `import_claude_code(staging, source=..., scope=scope, entry=entry, name_hint=entry_name, origin="marketplace")` for listings (PR 1 signature). The K10 root-skills rule and the Node note are Task 8. Existing tests in `tests/test_plugin_installer.py` that read `res.path` keep working (it is the versioned dir); if one asserts `dest == plugins/<name>`, change only the expected path and record it in the run log.
+
+> Run 2026-10-20 (worker): implemented in `ziro/plugins/installer.py` and
+> `ziro/plugins/discovery.py`. The decisions and the adaptations:
+>
+> 1. **The versioned layout.** An install lives in
+>    `<plugins>/.versions/<slot>/<version>-<hash8>/`. The slot is the last
+>    segment of the install id (the PR 1 slot rules still decide it, and
+>    `.versions` joined the reserved names); the version key is the sanitised
+>    version plus the first eight hex of the new content hash. A version is
+>    plugin-controlled, so every character outside `[A-Za-z0-9._-]` becomes a
+>    dash, the name is capped at 64 chars and the leading dots are dropped (so
+>    it can never be `.` or `..`). A hostile version therefore never becomes a
+>    path: it is sanitised, not refused.
+> 2. **The content hash covers the entry.** The marketplace entry is written to
+>    `<tree>/.ziro-entry.json` (canonical JSON, `indent=2`, sorted keys) BEFORE
+>    the import and before the hash, so the trust hash covers it and a changed
+>    entry re-requires a consent (decision 6).
+> 3. **The slot collision is checked at stage time** against the ledger: an
+>    entry whose id's last segment is the same slot but whose id differs gives
+>    `plugin directory "<slot>" is already used by <id>`.
+> 4. **The ask-first statuses.** A `FetchError` whose text is
+>    `COMMAND_REFUSED` maps to `refused` under `ZIRO_STRICT_SECURITY` and to
+>    `needs_approval` (with `command=approval_text(spec)`) when the caller
+>    passed no approval callback; a refusal by the human and the
+>    `COMMAND_NOT_ALLOWED` context are `refused` too; every other failure is an
+>    `error`. The approval text is the argv the fetchers build (the fetchers
+>    worker changed it in `f729933`), so the test checks that the text names
+>    the command instead of pinning its format.
+> 5. **The ledger is written under a lock and atomically** (the PR 4
+>    `user_config` pattern): a re-entrant in-process lock plus an exclusive
+>    `installed.json.lock`, and the write goes through
+>    `state/fileio.atomic_write_text` (a temp file + `os.replace`). A ledger
+>    that cannot be written is an `error` result and the moved tree is undone:
+>    an install that cannot be recorded is not an install.
+> 6. **The pending trust never grants trust.** `commit(..., pending_trust=True)`
+>    keeps the old record (it no longer matches the new content, so the plugin
+>    is inert), records nothing, and stores `pending_trust: True` in the
+>    ledger. `retrust` is the only way back: `install` records the trust at the
+>    current hash and clears the flag, `safe_only` keeps the plugin untrusted
+>    (and leaves the flag set), `cancel` changes nothing. The persona consent
+>    follows the same rule (it is a separate record with the same hash).
+> 7. **The orphan marker lives next to the tree** (`<dir>.orphaned_at`, ISO-8601
+>    UTC), so the tree's own content hash does not change. `cleanup_orphans`
+>    scans `<root>/*.orphaned_at` and `<root>/.versions/*/*.orphaned_at` of
+>    every `discovery._native_plugin_roots()` root and removes only a dir that
+>    carries a marker older than 14 days; a marker that cannot be parsed
+>    removes nothing. The removal is guarded by the same containment rule as
+>    the install: only a strict child of the plugins root (the legacy layout)
+>    or of `<root>/.versions/<slot>/` is ever deleted, and the shared data root
+>    never is.
+> 8. **The ledger is the source of truth for the ids and the paths**
+>    (`discovery._discover_ledger`): the id comes from the ledger key, the path
+>    from the ledger entry, the source kind is `marketplace` / `git` / `local`
+>    and the entry file in the tree is passed as `entry=`. An entry whose tree
+>    is gone, was superseded (it carries a marker) or lies outside the plugins
+>    roots is skipped, and the native scan skips the trees the ledger owns.
+> 9. **`update` keeps the installed id.** A marketplace install re-resolves its
+>    listing (a rename re-points the entry name, a removed entry is an error
+>    with the removal notice); a raw install re-fetches its source. The id is
+>    forced to the ledger id, so a plugin that renames itself keeps its
+>    install id. The version pin: the update is a no-op (`unchanged`, no trust
+>    change) when the new version equals the recorded one, and when both are
+>    `unknown` the content hash decides.
+> 10. **Two deviations from the plan's text**, both recorded here:
+>     - `stage_from_arg` returns a clear error (`plugin "<name>" is not offered
+>       by marketplace "<market>"`) when the marketplace IS registered but does
+>       not offer the plugin. The plan's literal flow falls back to `stage(arg)`
+>       there, which would try to fetch the id as a path and report a
+>       confusing fetch failure.
+>     - `stage_listing` reaches the marketplace cache dir through
+>       `marketplace._market_base` (the headers helper's cwd, decision 14)
+>       instead of adding a public accessor to `marketplace.py`; the plan's
+>       file list for this task names only the installer and the discovery.
+> 11. **The existing installer tests changed** (as the plan's Step 3 allows):
+>     `_assert_intact` now looks the tree up in the ledger instead of the
+>     legacy `<plugins>/<name>` path, and
+>     `test_update_local_rehash_re_consents_on_change` bumps the manifest
+>     version (a pinned version makes an update a no-op, which is the plan's
+>     own rule, so the old expectation contradicted it).
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_installer_versions.py tests/test_plugin_installer.py tests/test_plugin_cli.py tests/test_plugins_discovery.py tests/test_plugin_marketplace.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+
+> Run 2026-10-20 (worker): 134 passed (the six files named in the step) and 23
+> passed for the new file alone. `uv run mypy .`: Success (698 source files).
+> The whole plugin/marketplace selection (`pytest tests -k "plugin or
+> marketplace"`) is 1419 passed, 0 failed. The whole suite is 5799 passed,
+> 3 skipped, 0 failed (the three skips are the pre-existing ones: the DeBERTa
+> ONNX export is not cached, `reportlab` is missing, a Windows-only path form).
+
+- [x] **Step 5: Commit** `feat(plugins): versioned installs with ledger ids, version pins, orphan cleanup, pending trust` (trailer).
 
 ---
 

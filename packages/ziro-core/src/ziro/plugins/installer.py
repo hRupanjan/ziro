@@ -1,19 +1,33 @@
 """Plugin installer (Track J F34.2).
 
-Install / update / remove / enable / disable a plugin from a **git url or a local
-path**, gated by the F34.1 consent manifest + trust records. Marketplace-resolved
-sources (``name:plugin``) are F35; the CLI/TUI consent prompt is F34.3/F36 — this
-module takes a ``consent`` callback so it stays UI-free and testable.
+Install / update / remove / enable / disable a plugin from a **git url, a local
+path or a marketplace listing**, gated by the F34.1 consent manifest + trust
+records. The CLI/TUI consent prompt is F34.3/F36 - this module takes a
+``consent`` callback so it stays UI-free and testable.
 
-Install flow (design spec §6.2): resolve source → fetch (clone/copy) at pinned ref
-into ``<scope>/.ziro/plugins/`` (verbatim CC layout) → import → build consent
-manifest → ``consent(manifest)`` → on approval record trust + ledger + enable →
-reload the registry so components surface. Dangerous grants are trusted only on a
-full ``install`` decision; ``safe_only`` installs but leaves them inert; ``cancel``
+Install flow (design spec §6.2): resolve source -> fetch (clone/copy) at pinned
+ref into ``<scope>/.ziro/plugins/`` -> import -> build consent manifest ->
+``consent(manifest)`` -> on approval record trust + ledger + enable -> reload
+the registry so components surface. Dangerous grants are trusted only on a full
+``install`` decision; ``safe_only`` installs but leaves them inert; ``cancel``
 removes the fetched tree and records nothing.
 
+**Versioned layout (PR 5).** An install lives in
+``<plugins>/.versions/<slot>/<version>-<hash8>/``: the slot is the last segment
+of the install id, the version key is the sanitised version plus the first
+eight hex of the new content hash. A previous tree is never deleted on update:
+it gets a sibling marker ``<dir>.orphaned_at`` (ISO-8601 UTC, written OUTSIDE
+the tree so the tree's hash does not change) and is removed 14 days later by
+:func:`cleanup_orphans`. A slot owned by a different ledger id is refused.
+
+**The ledger is the source of truth for the ids and the paths.** Discovery
+takes both from ``<USER_ROOT>/plugins/installed.json`` instead of re-deriving
+them, so the id the installer records is the id discovery surfaces (and the
+trust and the enabled state finally apply to git and marketplace installs).
+
 State: a single user-level ledger ``<USER_ROOT>/plugins/installed.json``
-(``plugin_id -> {source, ref, scope, path, trusted}``). Trust lives in
+(``plugin_id -> {source, ref, scope, path, trusted, version, marketplace,
+entry_name, spec, content_hash, pending_trust, installed_at}``). Trust lives in
 ``trusted.json`` (F34.1). Import-light (stdlib + git subprocess + the canonical
 model); every failure is a returned ``InstallResult`` status, never a raised
 exception to the caller.
@@ -21,33 +35,68 @@ exception to the caller.
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import json
+import logging
+import os
 import re
 import shutil
-from dataclasses import dataclass
+import sys
+import threading
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Literal
+from typing import TYPE_CHECKING, Callable, Iterator, Literal
 
 from ziro.core import trust
 from ziro.plugins import discovery, fetchers, vars
 from ziro.plugins.adapters.import_claude_code import import_claude_code
 from ziro.plugins.consent import ConsentManifest, build_consent_manifest
+from ziro.plugins.fetchers import SourceSpec
 from ziro.plugins.fetchers import fetch_raw as _fetch
 from ziro.plugins.fetchers import looks_git as _looks_git
 from ziro.plugins.models import PluginSource
+from ziro.plugins.text import printable_ascii
+
+if TYPE_CHECKING:  # pragma: no cover - the import is only for the types
+    from ziro.plugins.marketplace import PluginListing
+
+logger = logging.getLogger(__name__)
 
 ConsentDecision = Literal["install", "safe_only", "cancel"]
 ConsentFn = Callable[[ConsentManifest], ConsentDecision]
+ApproveFn = Callable[[str], bool]
 Scope = Literal["user", "project"]
+
+# The versioned layout: ``<plugins>/.versions/<slot>/<version>-<hash8>/``.
+VERSIONS_DIR = ".versions"
+# The marker a superseded version dir carries (it lives NEXT TO the dir, so it
+# never changes the tree's content hash).
+ORPHAN_SUFFIX = ".orphaned_at"
+# How long an orphaned version dir is kept before the cleanup removes it.
+ORPHAN_MAX_AGE_DAYS = 14
+# The marketplace entry written into the installed tree (so the trust hash
+# covers it and a changed entry re-requires consent).
+ENTRY_FILE = ".ziro-entry.json"
+# A version string is plugin-controlled: it becomes ONE directory name.
+MAX_VERSION_CHARS = 64
+_UNSAFE_VERSION = re.compile(r"[^A-Za-z0-9._-]")
 
 
 @dataclass
 class InstallResult:
-    status: Literal["installed", "safe_only", "cancelled", "error"]
+    status: Literal[
+        "installed", "safe_only", "cancelled", "error", "unchanged", "needs_approval", "refused"
+    ]
     plugin_id: str
     path: str | None
     message: str
     manifest: ConsentManifest | None
+    # The command a human has to approve (the ask-first flow, D18).
+    command: str | None = None
+    # The notes the resolution produced (a rename notice, a skipped entry...).
+    notes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -65,6 +114,17 @@ class StagedInstall:
     # entry: the persona consent is recorded with the same hash the runtime uses.
     persona_agent: str = ""
     trust_entry: dict[str, object] | None = None
+    # the installed version (D60), the marketplace it came from and the entry
+    # name inside it, the source spec (the ledger shape) and the content hash
+    # of the staged tree.
+    version: str = ""
+    marketplace: str | None = None
+    entry_name: str | None = None
+    spec: dict[str, object] = field(default_factory=dict)
+    content_hash: str = ""
+    notes: list[str] = field(default_factory=list)
+    # the ledger id this install replaces (an update keeps the id).
+    replaces: str | None = None
 
 
 # --- consent helpers --------------------------------------------------------
@@ -97,19 +157,102 @@ def _ledger_path() -> Path:
 def _load_ledger() -> dict[str, dict]:
     try:
         data = json.loads(_ledger_path().read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # ValueError covers JSONDecodeError and UnicodeDecodeError
         return {}
     return data if isinstance(data, dict) else {}
 
 
+# The ledger is written under an exclusive lock (in-process and cross-process),
+# so a read-modify-write never loses a concurrent install.
+_LEDGER_LOCK = threading.RLock()
+_LEDGER_LOCK_DEPTH = 0
+
+
+@contextlib.contextmanager
+def _ledger_guard() -> Iterator[None]:
+    """Hold the ledger lock for the duration of the block.
+
+    Re-entrant inside one thread (the read-modify-write helpers nest), and
+    exclusive across processes (the lock file is flocked). A lock file that
+    cannot be created is not fatal: the write is still atomic.
+    """
+    global _LEDGER_LOCK_DEPTH
+    with _LEDGER_LOCK:
+        depth = _LEDGER_LOCK_DEPTH
+        _LEDGER_LOCK_DEPTH += 1
+        fd: int | None = None
+        try:
+            if depth == 0:
+                fd = _open_lock_file()
+                if fd is not None:
+                    _lock_fd(fd)
+            yield
+        finally:
+            _LEDGER_LOCK_DEPTH = depth
+            if fd is not None:
+                try:
+                    os.close(fd)  # closing releases the lock
+                except OSError:
+                    pass
+
+
+def _open_lock_file() -> int | None:
+    """The ledger lock file's descriptor (None when it cannot be opened)."""
+    lock = _ledger_path().with_name(_ledger_path().name + ".lock")
+    try:
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        return os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        return None
+
+
+def _lock_fd(fd: int) -> None:
+    """Take the exclusive lock on ``fd`` (best effort: a failure is not fatal)."""
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        logger.debug("the plugin ledger lock could not be taken")
+
+
 def _save_ledger(data: dict[str, dict]) -> None:
+    """Write the ledger atomically, under the lock.
+
+    Raises ``OSError`` when the ledger could not be written: the caller turns
+    it into a status (an install that cannot be recorded is not an install).
+    """
+    from ziro.state.fileio import atomic_write_text
+
     path = _ledger_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+    text = json.dumps(data, indent=2, sort_keys=True)
+    with _ledger_guard():
+        atomic_write_text(path, text)
+
+
+def _update_ledger(change: Callable[[dict[str, dict]], bool]) -> bool:
+    """Re-read the ledger under the lock, apply ``change`` (True = modified),
+    write it atomically. False when the ledger could not be written."""
+    try:
+        with _ledger_guard():
+            data = _load_ledger()
+            if not change(data):
+                return True
+            _save_ledger(data)
+        return True
+    except OSError:
+        logger.debug("the plugin install ledger could not be written")
+        return False
 
 
 def list_installed() -> dict[str, dict]:
-    """The install ledger: ``{plugin_id: {source, ref, scope, path, trusted}}``."""
+    """The install ledger: ``{plugin_id: {source, ref, scope, path, trusted, ...}}``."""
     return _load_ledger()
 
 
@@ -148,7 +291,7 @@ def _install_spec_error(source: str) -> str:
 
 # The slot is plugin-controlled (last segment of plugin.id): it must be ONE plain path segment
 # that cannot alias the plugins root, the user root, the data root, the staging tree or the ledger.
-_RESERVED_SLOTS = frozenset({"data", ".staging", "installed.json"})
+_RESERVED_SLOTS = frozenset({"data", ".staging", "installed.json", VERSIONS_DIR})
 _SLOT_OK = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")  # no leading dot, so never "." or ".."
 MAX_SEGMENT_CHARS = 128  # a segment becomes a directory name: keep it inside every filesystem limit
 
@@ -177,6 +320,14 @@ def segment_error(name: str) -> str:
     return ""
 
 
+def _resolved(path: Path) -> Path | None:
+    """The resolved form of a path (None when it cannot be resolved)."""
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def _rmtree(path: Path, *, root: Path | None = None) -> None:
     # Only ever delete a strict child of the plugins dir, never the plugins root, the user
     # root or the shared data root (which holds every plugin's data).
@@ -187,23 +338,108 @@ def _rmtree(path: Path, *, root: Path | None = None) -> None:
     fetchers.rmtree(path)
 
 
+def _install_path_allowed(path: Path, root: Path) -> bool:
+    """Whether ``path`` is an install tree this module may delete.
+
+    Two layouts count: a strict child of the plugins root (the legacy layout)
+    and a version dir under ``<root>/.versions/<slot>/``. The shared data root
+    (every plugin's data) is never one of them. Nothing else is ever a delete
+    candidate.
+    """
+    target = _resolved(path)
+    base = _resolved(root)
+    if target is None or base is None or target == base:
+        return False
+    data_root = _resolved(vars.data_root())
+    if data_root is not None and target == data_root:
+        return False
+    if target.parent == base:
+        return True  # <root>/<slot> (the legacy layout)
+    versions = _resolved(base / VERSIONS_DIR)
+    if versions is None:
+        return False
+    if target.parent.parent != versions:
+        return False
+    return not _slot_error(target.parent.name)
+
+
+def _rmtree_install(path: Path, *, root: Path) -> None:
+    """Delete an install tree (the legacy or the versioned layout). Never raises
+    and never touches anything outside the plugins root."""
+    if not _install_path_allowed(path, root):
+        logger.debug("refused to delete an install tree outside the plugins root")
+        return
+    fetchers.rmtree(path)
+
+
+def _safe_version(version: str) -> str:
+    """A version string as ONE safe directory name.
+
+    The version is plugin-controlled, so it never becomes a path: every
+    character outside ``[A-Za-z0-9._-]`` becomes a dash, the name is capped and
+    the leading dots are dropped (so it can never be ``.`` or ``..``)."""
+    name = _UNSAFE_VERSION.sub("-", version)[:MAX_VERSION_CHARS].strip(".")
+    return name or "unknown"
+
+
+def _utc_now() -> str:
+    """The current UTC time as an ISO-8601 stamp (the ledger and the markers)."""
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _slot_owner(slot: str, plugin_id: str) -> str:
+    """The ledger id that already owns ``slot`` ("" when the slot is free)."""
+    for pid in _load_ledger():
+        if pid != plugin_id and pid.rsplit("/", 1)[-1] == slot:
+            return pid
+    return ""
+
+
 # --- install / update / remove ---------------------------------------------
 
-def stage(
-    source: str,
+def _fetch_error_result(
+    exc: fetchers.FetchError, spec: SourceSpec, approve_command: ApproveFn | None
+) -> InstallResult:
+    """The status of a failed fetch.
+
+    A command (or a ``headersHelper``) is ask-first (D18): without an approval
+    callback the install waits for a human (``needs_approval``), under
+    ``ZIRO_STRICT_SECURITY`` or after a refusal it is ``refused``. Every other
+    failure is an ``error``.
+    """
+    text = str(exc)
+    if text == fetchers.COMMAND_REFUSED:
+        if trust.strict_security():
+            return InstallResult("refused", "", None, fetchers.COMMAND_REFUSED, None)
+        if approve_command is None:
+            return InstallResult(
+                "needs_approval", "", None, fetchers.COMMAND_REFUSED, None,
+                command=fetchers.approval_text(spec) or "")
+        return InstallResult("refused", "", None, fetchers.COMMAND_REFUSED, None)
+    if text in (fetchers.COMMAND_NOT_ALLOWED, "command not approved"):
+        return InstallResult("refused", "", None, text, None)
+    return InstallResult("error", "", None, f"fetch failed: {text}", None)
+
+
+def _stage_spec(
+    spec: SourceSpec,
     *,
-    ref: str | None = None,
     scope: Scope = "user",
     plugins_dir: Path | None = None,
+    approve_command: ApproveFn | None = None,
+    entry: dict[str, object] | None = None,
+    market: str | None = None,
+    market_dir: Path | None = None,
+    plugin_id: str | None = None,
+    display_source: str = "",
+    ref: str | None = None,
 ) -> StagedInstall | InstallResult:
-    """Fetch + import a plugin into a staging tree and build its consent manifest,
-    WITHOUT committing. Returns a ``StagedInstall`` (pass to ``commit``) or an
-    ``error`` ``InstallResult``. Never raises."""
-    spec_error = _install_spec_error(source)
-    if spec_error:
-        # an install id that cannot be one (a reserved name, a path in a name): a
-        # clear message, not a confusing fetch failure.
-        return InstallResult("error", "", None, spec_error, None)
+    """Fetch one source into the staging tree and build the consent manifest.
+
+    The install tree is ``<plugins>/.versions/<slot>/<version>-<hash8>/``; the
+    marketplace entry (when there is one) is written into the tree first, so
+    the trust hash covers it.
+    """
     pdir = plugins_dir or _plugins_dir(scope)
     try:
         pdir.mkdir(parents=True, exist_ok=True)
@@ -213,37 +449,210 @@ def stage(
     _rmtree(staging, root=pdir)
 
     try:
-        _fetch(source, ref, staging)
-    except Exception as exc:  # noqa: BLE001 — surface as a status, don't crash the caller
+        hint = fetchers.fetch(spec, staging, approve=approve_command, market_dir=market_dir)
+    except fetchers.FetchError as exc:
+        _rmtree(staging, root=pdir)
+        return _fetch_error_result(exc, spec, approve_command)
+    except Exception as exc:  # noqa: BLE001 - a fetch failure is a status, not a crash
         _rmtree(staging, root=pdir)
         return InstallResult("error", "", None, f"fetch failed: {exc}", None)
 
-    kind: Literal["git", "local"] = "git" if _looks_git(source) else "local"
+    if entry is not None:
+        try:
+            (staging / ENTRY_FILE).write_text(
+                json.dumps(entry, indent=2, sort_keys=True), encoding="utf-8")
+        except (OSError, TypeError, ValueError) as exc:
+            _rmtree(staging, root=pdir)
+            return InstallResult("error", "", None, f"the marketplace entry was not stored: {exc}", None)
+
+    kind: Literal["git", "local", "marketplace"]
+    if market:
+        kind = "marketplace"
+    elif spec.kind in ("git", "git-subdir"):
+        kind = "git"
+    else:
+        kind = "local"
+    entry_name = ""
+    if entry is not None:
+        raw_name = entry.get("name")
+        entry_name = raw_name if isinstance(raw_name, str) else ""
     try:
         plugin = import_claude_code(
-            staging, source=PluginSource(kind=kind, locator=source, ref=ref), scope=scope)
+            staging, source=PluginSource(kind=kind, locator=display_source or spec.display(), ref=ref),
+            scope=scope, entry=entry, name_hint=entry_name or None, origin="marketplace")
     except Exception as exc:  # noqa: BLE001
         _rmtree(staging, root=pdir)
         return InstallResult("error", "", None, f"import failed: {exc}", None)
 
-    slot = plugin.id.rsplit("/", 1)[-1]
-    if err := _slot_error(slot):
+    if plugin_id:
+        pid = plugin_id
+    elif market:
+        pid = f"{market}/{entry_name or plugin.name}"
+    else:
+        pid = plugin.id
+
+    slot = pid.rsplit("/", 1)[-1]
+    err = _slot_error(slot)
+    if not err:
+        owner = _slot_owner(slot, pid)
+        if owner:
+            err = f'plugin directory "{slot}" is already used by {owner}'
+    if err:
         _rmtree(staging, root=pdir)
-        return InstallResult("error", plugin.id, None, err, None)
+        return InstallResult("error", pid, None, err, None)
+
+    version = fetchers.compute_version(
+        plugin.version, str(entry.get("version", "")) if entry else "", spec, hint)
+    content_hash = trust.plugin_content_hash(staging)
+    dest = pdir / VERSIONS_DIR / slot / f"{_safe_version(version)}-{content_hash[:8]}"
+    manifest = dataclasses.replace(build_consent_manifest(plugin), plugin_id=pid)
     return StagedInstall(
-        plugin_id=plugin.id, manifest=build_consent_manifest(plugin),
-        staging=str(staging), dest=str(pdir / slot),
-        source=source, ref=ref, scope=scope,
+        plugin_id=pid, manifest=manifest,
+        staging=str(staging), dest=str(dest),
+        source=display_source or spec.display(), ref=ref, scope=scope,
         persona_agent=str(plugin.settings.get("agent") or ""),
         trust_entry=plugin.trust_entry,
+        version=version, marketplace=market, entry_name=entry_name or None,
+        spec=spec.to_json(), content_hash=content_hash,
     )
 
 
-def commit(staged: StagedInstall, decision: ConsentDecision) -> InstallResult:
+def stage(
+    source: str,
+    *,
+    ref: str | None = None,
+    scope: Scope = "user",
+    plugins_dir: Path | None = None,
+    approve_command: ApproveFn | None = None,
+    plugin_id: str | None = None,
+) -> StagedInstall | InstallResult:
+    """Fetch + import a raw plugin (a git url or a local path) into a staging
+    tree and build its consent manifest, WITHOUT committing. Returns a
+    ``StagedInstall`` (pass to ``commit``) or an ``error`` ``InstallResult``.
+    Never raises.
+
+    ``plugin_id`` forces the ledger id (an update keeps the id it was
+    installed under, even when the plugin renames itself)."""
+    spec_error = _install_spec_error(source)
+    if spec_error:
+        # an install id that cannot be one (a reserved name, a path in a name): a
+        # clear message, not a confusing fetch failure.
+        return InstallResult("error", "", None, spec_error, None)
+    if _looks_git(source):
+        spec = SourceSpec("git", url=source, ref=ref)
+    else:
+        spec = SourceSpec("local", path=source)
+    return _stage_spec(
+        spec, scope=scope, plugins_dir=plugins_dir, approve_command=approve_command,
+        entry=None, market=None, market_dir=None, plugin_id=plugin_id,
+        display_source=source, ref=ref)
+
+
+def stage_listing(
+    listing: "PluginListing",
+    *,
+    scope: Scope = "user",
+    plugins_dir: Path | None = None,
+    approve_command: ApproveFn | None = None,
+    plugin_id: str | None = None,
+) -> StagedInstall | InstallResult:
+    """Stage a marketplace listing (every CC source kind). Never raises."""
+    from ziro.plugins.marketplace import PluginListing
+
+    if not isinstance(listing, PluginListing):
+        return InstallResult("error", "", None, "not a marketplace listing", None)
+    spec = listing.spec
+    if spec is None:
+        return InstallResult("error", "", None, "the marketplace entry has no source", None)
+    market_dir: Path | None = None
+    try:
+        from ziro.plugins import marketplace
+
+        market_dir = marketplace._market_base(listing.marketplace)
+    except Exception:  # noqa: BLE001 - the headers helper just runs in the cwd
+        market_dir = None
+    staged = _stage_spec(
+        spec, scope=scope, plugins_dir=plugins_dir, approve_command=approve_command,
+        entry=dict(listing.entry), market=listing.marketplace, market_dir=market_dir,
+        plugin_id=plugin_id, display_source=listing.source, ref=listing.ref)
+    if isinstance(staged, StagedInstall):
+        staged.notes.extend(listing.notes)
+    return staged
+
+
+def stage_from_arg(
+    arg: str,
+    *,
+    ref: str | None = None,
+    scope: Scope = "user",
+    plugins_dir: Path | None = None,
+    approve_command: ApproveFn | None = None,
+) -> StagedInstall | InstallResult:
+    """Stage an install argument: a marketplace install id (``plugin@market`` /
+    ``market:plugin``) or a raw source (a git url or a local path). Never raises."""
+    from ziro.plugins import marketplace
+
+    try:
+        parsed = marketplace.parse_install_spec(arg)
+    except Exception:  # noqa: BLE001 - a bad id is never a crash
+        parsed = None
+    if parsed is not None:
+        market, name = parsed
+        try:
+            listing, notes = marketplace.find_listing(market, name)
+        except Exception:  # noqa: BLE001 - a broken marketplace is a status
+            listing, notes = None, []
+        if listing is None:
+            # the marketplace is registered but does not offer the plugin (it was
+            # removed, or the name is wrong): a clear message, not a fetch error.
+            message = notes[0] if notes else (
+                f'plugin "{printable_ascii(name)}" is not offered by '
+                f'marketplace "{printable_ascii(market)}"')
+            return InstallResult("error", f"{market}/{name}", None, message, None,
+                                 notes=list(notes))
+        staged = stage_listing(
+            listing, scope=scope, plugins_dir=plugins_dir, approve_command=approve_command)
+        if isinstance(staged, StagedInstall):
+            staged.notes.extend(notes)
+        return staged
+    return stage(arg, ref=ref, scope=scope, plugins_dir=plugins_dir, approve_command=approve_command)
+
+
+def _dest_error(dest: Path, pdir: Path, plugin_id: str) -> str:
+    """The reason ``dest`` is not a valid install destination ("" when it is).
+
+    The destination is ``<plugins>/.versions/<slot>/<version>-<hash8>/``: every
+    name in it is checked (a reserved or unsafe name is refused) and the whole
+    path must stay inside the plugins root."""
+    target = _resolved(dest)
+    base = _resolved(pdir)
+    if target is None or base is None:
+        return "install destination is not usable"
+    for name in (target.name, target.parent.name):
+        err = _slot_error(name)
+        if err:
+            return err
+    versions = _resolved(base / VERSIONS_DIR)
+    if versions is None or target.parent.parent != versions:
+        return "install destination is outside the plugins directory"
+    if target.parent.name != plugin_id.rsplit("/", 1)[-1]:
+        return "install destination does not match the plugin"
+    return ""
+
+
+def commit(
+    staged: StagedInstall, decision: ConsentDecision, *, pending_trust: bool = False
+) -> InstallResult:
     """Apply a consent decision to a ``StagedInstall``: ``cancel`` discards the
     staging tree; ``install``/``safe_only`` move it into place, record trust (only
     on a full ``install`` of a dangerous plugin), write the ledger, and reload the
-    registry so components surface. Never raises."""
+    registry so components surface. Never raises.
+
+    ``pending_trust`` marks an update that must NOT be trusted yet (the
+    auto-update path): the old trust record is kept (it no longer matches the
+    new content, so the plugin stays inert) and the ledger says the plugin
+    waits for a new consent. It never grants trust.
+    """
     staging = Path(staged.staging)
     pdir = staging.parent
     if decision == "cancel":
@@ -251,52 +660,107 @@ def commit(staged: StagedInstall, decision: ConsentDecision) -> InstallResult:
         return InstallResult("cancelled", staged.plugin_id, None, "cancelled", staged.manifest)
 
     dest = Path(staged.dest)
-    err = _slot_error(dest.name)
-    if not err and (staging.name != ".staging" or dest.resolve().parent != pdir.resolve()):
-        err = "install destination is outside the plugins directory"
+    err = _dest_error(dest, pdir, staged.plugin_id)
     if err:
         _rmtree(staging, root=pdir)
         return InstallResult("error", staged.plugin_id, None, err, staged.manifest)
     if not staging.exists():
         return InstallResult("error", staged.plugin_id, None, "staging tree missing", staged.manifest)
+
+    created = False
     if dest.exists():
-        _rmtree(dest, root=pdir)
-    try:
-        shutil.move(str(staging), str(dest))
-    except OSError as exc:
+        # the same content is already installed (the version key holds the
+        # content hash): the staging tree is dropped, the installed one kept.
+        if not dest.is_dir():
+            _rmtree(staging, root=pdir)
+            return InstallResult("error", staged.plugin_id, None, "install destination is not a directory",
+                                 staged.manifest)
         _rmtree(staging, root=pdir)
-        return InstallResult("error", staged.plugin_id, None, f"install failed: {exc}", staged.manifest)
-
-    trusted = decision == "install" and staged.manifest.has_dangerous
-    if trusted:
-        trust.record_plugin_trust(staged.plugin_id, dest)
     else:
-        # A reinstall/downgrade must never leave a stale trust record standing.
-        trust.revoke_plugin_trust(staged.plugin_id)
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(staging), str(dest))
+            created = True
+        except OSError as exc:
+            _rmtree(staging, root=pdir)
+            return InstallResult("error", staged.plugin_id, None, f"install failed: {exc}", staged.manifest)
 
-    # The persona consent (S1): a plugin that declares ``settings.agent`` sets the
-    # ACTIVE PERSONA while it is on, so it needs a consent of its own. The user
-    # gave one by approving the FULL plugin ("install"); a "safe_only" install
-    # keeps the persona inert (the user declined the whole plugin). The consent
-    # is a separate record from the dangerous trust: it never enables a hook or a
-    # stdio MCP server.
-    if staged.persona_agent and decision == "install":
-        trust.record_plugin_persona_consent(staged.plugin_id, dest, staged.trust_entry)
-    else:
-        trust.revoke_plugin_persona_consent(staged.plugin_id)
+    previous = _load_ledger().get(staged.plugin_id)
+    prev_path = previous.get("path") if isinstance(previous, dict) else None
+    prev_trusted = bool(previous.get("trusted")) if isinstance(previous, dict) else False
+    # A pending trust keeps the old record (it no longer matches the new
+    # content, so the plugin is inert) and never records a new one.
+    keep_pending = bool(pending_trust and prev_trusted)
+    trusted = decision == "install" and staged.manifest.has_dangerous and not keep_pending
 
-    ledger = _load_ledger()
-    ledger[staged.plugin_id] = {
+    entry: dict[str, object] = {
         "source": staged.source, "ref": staged.ref, "scope": staged.scope,
-        "path": str(dest), "trusted": trusted,
+        "path": str(dest), "trusted": prev_trusted if keep_pending else trusted,
+        "version": staged.version, "marketplace": staged.marketplace,
+        "entry_name": staged.entry_name, "spec": staged.spec,
+        "content_hash": staged.content_hash, "pending_trust": keep_pending,
+        "installed_at": _utc_now(),
     }
-    _save_ledger(ledger)
-    discovery.set_enabled(staged.plugin_id, True)
-    discovery.reload_registry()  # surface into the process registry
+    if not _update_ledger(lambda data: _set_entry(data, staged.plugin_id, entry)):
+        # the install is not recorded, so it is not an install: undo the move.
+        if created:
+            _rmtree_install(dest, root=pdir)
+        return InstallResult("error", staged.plugin_id, None,
+                             "the install ledger could not be written", staged.manifest)
+
+    if not keep_pending:
+        try:
+            if trusted:
+                trust.record_plugin_trust(staged.plugin_id, dest)
+            else:
+                # A reinstall/downgrade must never leave a stale trust record standing.
+                trust.revoke_plugin_trust(staged.plugin_id)
+        except OSError:
+            logger.debug("the plugin trust record could not be written")
+        # The persona consent (S1): a plugin that declares ``settings.agent`` sets the
+        # ACTIVE PERSONA while it is on, so it needs a consent of its own. The user
+        # gave one by approving the FULL plugin ("install"); a "safe_only" install
+        # keeps the persona inert (the user declined the whole plugin). The consent
+        # is a separate record from the dangerous trust: it never enables a hook or a
+        # stdio MCP server.
+        try:
+            if staged.persona_agent and decision == "install":
+                trust.record_plugin_persona_consent(staged.plugin_id, dest, staged.trust_entry)
+            else:
+                trust.revoke_plugin_persona_consent(staged.plugin_id)
+        except OSError:
+            logger.debug("the plugin persona consent could not be written")
+
+    _mark_orphan(prev_path, dest)
+    try:
+        discovery.set_enabled(staged.plugin_id, True)
+    except OSError:
+        logger.debug("the plugin enabled state could not be written")
+    try:
+        discovery.reload_registry()  # surface into the process registry
+    except Exception:  # noqa: BLE001 - a scan failure never fails the install
+        logger.debug("the plugin registry could not be reloaded")
 
     status: Literal["installed", "safe_only"] = (
         "safe_only" if decision == "safe_only" else "installed")
-    return InstallResult(status, staged.plugin_id, str(dest), "", staged.manifest)
+    return InstallResult(status, staged.plugin_id, str(dest), "", staged.manifest,
+                          notes=list(staged.notes))
+
+
+def _mark_orphan(previous_path: object, dest: Path) -> None:
+    """Mark the superseded install tree as an orphan (it is removed 14 days
+    later). The marker lives NEXT TO the tree, so the tree's hash is unchanged."""
+    if not isinstance(previous_path, str) or not previous_path:
+        return
+    if previous_path == str(dest):
+        return
+    old = Path(previous_path)
+    try:
+        if not old.is_dir():
+            return
+        Path(str(old) + ORPHAN_SUFFIX).write_text(_utc_now(), encoding="utf-8")
+    except OSError:
+        logger.debug("the orphan marker could not be written")
 
 
 def install(
@@ -306,32 +770,239 @@ def install(
     scope: Scope = "user",
     consent: ConsentFn,
     plugins_dir: Path | None = None,
+    approve_command: ApproveFn | None = None,
 ) -> InstallResult:
     """Fetch, consent-gate, and install a plugin in one call (stage → commit with
     the consent callback's decision). Never raises — failures are an ``error``
     status."""
-    staged = stage(source, ref=ref, scope=scope, plugins_dir=plugins_dir)
+    staged = stage(source, ref=ref, scope=scope, plugins_dir=plugins_dir,
+                   approve_command=approve_command)
     if isinstance(staged, InstallResult):
         return staged  # fetch/import error
     return commit(staged, consent(staged.manifest))
 
 
-def update(plugin_id: str, *, consent: ConsentFn) -> InstallResult:
-    """Re-fetch a plugin from its recorded source and re-run the install/consent
-    flow. Because the content hash re-derives, any change re-revokes trust until
-    re-consented (F34.1)."""
-    entry = _load_ledger().get(plugin_id)
+def install_from_arg(
+    arg: str,
+    *,
+    ref: str | None = None,
+    scope: Scope = "user",
+    consent: ConsentFn,
+    plugins_dir: Path | None = None,
+    approve_command: ApproveFn | None = None,
+) -> InstallResult:
+    """Install an install id (``plugin@market`` / ``market:plugin``) or a raw
+    source (a git url or a local path). Never raises."""
+    staged = stage_from_arg(arg, ref=ref, scope=scope, plugins_dir=plugins_dir,
+                             approve_command=approve_command)
+    if isinstance(staged, InstallResult):
+        return staged
+    return commit(staged, consent(staged.manifest))
+
+
+def update(
+    plugin_id: str, *, consent: ConsentFn, approve_command: ApproveFn | None = None
+) -> InstallResult:
+    """Re-fetch a plugin and re-run the install/consent flow.
+
+    A marketplace install re-resolves its listing (a rename re-points the entry
+    name, a removed entry is an error); a raw install re-fetches its source.
+    When the new version equals the recorded one the update is a no-op
+    (``unchanged``, no trust change): the manifest version pins the update. When
+    both versions are ``unknown`` the content hash decides. Any other change
+    re-revokes the trust until it is re-consented (F34.1)."""
+    pid = normalize_plugin_id(plugin_id)
+    entry = _load_ledger().get(pid)
     if not isinstance(entry, dict):
-        return InstallResult("error", plugin_id, None, "not installed", None)
-    # Force re-consent: drop the old trust so an unchanged full-install re-records it.
-    trust.revoke_plugin_trust(plugin_id)
-    trust.revoke_plugin_persona_consent(plugin_id)
-    return install(
-        str(entry.get("source", "")),
-        ref=entry.get("ref"),
-        scope=entry.get("scope", "user"),
-        consent=consent,
-    )
+        return InstallResult("error", pid, None, "not installed", None)
+    scope: Scope = "user" if entry.get("scope") != "project" else "project"
+    market = entry.get("marketplace")
+    entry_name = entry.get("entry_name")
+    notes: list[str] = []
+    if isinstance(market, str) and market and isinstance(entry_name, str) and entry_name:
+        from ziro.plugins import marketplace
+
+        try:
+            listing, notes = marketplace.find_listing(market, entry_name)
+        except Exception:  # noqa: BLE001 - a broken marketplace is a status
+            listing, notes = None, []
+        if listing is None:
+            message = notes[0] if notes else (
+                f'plugin "{entry_name}" is not offered by marketplace "{market}"')
+            return InstallResult("error", pid, None, message, None, notes=list(notes))
+        staged = stage_listing(listing, scope=scope, approve_command=approve_command, plugin_id=pid)
+    else:
+        staged = stage(str(entry.get("source", "")), ref=entry.get("ref"), scope=scope,
+                       approve_command=approve_command, plugin_id=pid)
+    if isinstance(staged, InstallResult):
+        return staged
+    staged.replaces = pid
+    staged.notes.extend(notes)
+
+    previous_version = str(entry.get("version") or "")
+    previous_hash = str(entry.get("content_hash") or "")
+    if staged.version == previous_version and (
+            staged.version != "unknown" or staged.content_hash == previous_hash):
+        # unchanged: the staging tree is dropped and nothing is touched.
+        _rmtree(Path(staged.staging), root=Path(staged.staging).parent)
+        if staged.entry_name and staged.entry_name != entry.get("entry_name"):
+            # a rename re-points the entry name (the content did not change)
+            _update_ledger(lambda data_: _set_flag(data_, pid, "entry_name", staged.entry_name))
+        return InstallResult("unchanged", pid, str(entry.get("path") or ""),
+                             f"already at {staged.version}", staged.manifest,
+                             notes=list(staged.notes))
+    # Force re-consent: drop the old trust so a changed tree is inert until the
+    # user consented to the new content.
+    trust.revoke_plugin_trust(pid)
+    trust.revoke_plugin_persona_consent(pid)
+    return commit(staged, consent(staged.manifest))
+
+
+def retrust(plugin_id: str, *, consent: ConsentFn) -> InstallResult:
+    """Consent to the INSTALLED tree again (no refetch): the answer to a
+    "pending trust" update. ``install`` records the trust at the current hash
+    and clears the pending flag; ``safe_only`` keeps the plugin untrusted;
+    ``cancel`` changes nothing. Never raises."""
+    pid = normalize_plugin_id(plugin_id)
+    entry = _load_ledger().get(pid)
+    if not isinstance(entry, dict):
+        return InstallResult("error", pid, None, "not installed", None)
+    raw_path = entry.get("path")
+    path = Path(raw_path) if isinstance(raw_path, str) and raw_path else None
+    if path is None or not path.is_dir():
+        return InstallResult("error", pid, None, "the installed tree is missing", None)
+    scope: Scope = "user" if entry.get("scope") != "project" else "project"
+    data = _read_entry_file(path)
+    kind: Literal["git", "local", "marketplace"] = (
+        "marketplace" if entry.get("marketplace") else
+        "git" if _looks_git(str(entry.get("source", ""))) else "local")
+    try:
+        plugin = import_claude_code(
+            path, source=PluginSource(kind=kind, locator=str(path), ref=entry.get("ref")),
+            scope=scope, entry=data, name_hint=pid.rsplit("/", 1)[-1], origin="marketplace")
+    except Exception as exc:  # noqa: BLE001
+        return InstallResult("error", pid, None, f"import failed: {exc}", None)
+    manifest = dataclasses.replace(build_consent_manifest(plugin), plugin_id=pid)
+    try:
+        decision = consent(manifest)
+    except Exception:  # noqa: BLE001 - a failing prompt is a refusal
+        decision = "cancel"
+    if decision == "cancel":
+        return InstallResult("cancelled", pid, str(path), "cancelled", manifest)
+    if decision == "safe_only":
+        try:
+            trust.revoke_plugin_trust(pid)
+            trust.revoke_plugin_persona_consent(pid)
+        except OSError:
+            logger.debug("the plugin trust record could not be written")
+        _update_ledger(lambda data_: _set_flag(data_, pid, "pending_trust", True))
+        return InstallResult("safe_only", pid, str(path), "", manifest)
+    try:
+        trust.record_plugin_trust(pid, path)
+        if plugin.settings.get("agent"):
+            trust.record_plugin_persona_consent(pid, path)
+    except OSError:
+        logger.debug("the plugin trust record could not be written")
+        return InstallResult("error", pid, str(path), "the trust record could not be written", manifest)
+    _update_ledger(lambda data_: _set_flag(data_, pid, "pending_trust", False))
+    return InstallResult("installed", pid, str(path), "", manifest)
+
+
+def _set_entry(data: dict[str, dict], plugin_id: str, entry: dict[str, object]) -> bool:
+    """Write one ledger entry (the change callback of :func:`_update_ledger`)."""
+    data[plugin_id] = entry
+    return True
+
+
+def _set_flag(data: dict[str, dict], plugin_id: str, key: str, value: object) -> bool:
+    """Set one flag of a ledger entry (the change callback of
+    :func:`_update_ledger`). A missing entry is left alone."""
+    entry = data.get(plugin_id)
+    if not isinstance(entry, dict):
+        return False
+    entry[key] = value
+    return True
+
+
+def _read_entry_file(path: Path) -> dict[str, object] | None:
+    """The marketplace entry stored in an installed tree (None when there is
+    none). Never raises."""
+    try:
+        data = json.loads((path / ENTRY_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+# --- the orphan cleanup ------------------------------------------------------
+
+def _orphan_markers(root: Path) -> list[Path]:
+    """Every orphan marker of a plugins root: ``<root>/*.orphaned_at`` (the
+    legacy layout) and ``<root>/.versions/*/*.orphaned_at`` (the versioned one)."""
+    out: list[Path] = []
+    try:
+        out.extend(p for p in root.glob(f"*{ORPHAN_SUFFIX}") if p.is_file())
+    except OSError:
+        pass
+    try:
+        versions = root / VERSIONS_DIR
+        for slot in sorted(versions.iterdir()) if versions.is_dir() else []:
+            if not slot.is_dir():
+                continue
+            out.extend(p for p in slot.glob(f"*{ORPHAN_SUFFIX}") if p.is_file())
+    except OSError:
+        pass
+    return out
+
+
+def _marker_stamp(marker: Path) -> datetime | None:
+    """When a marker was written (None when it cannot be read or parsed: such a
+    marker never removes anything)."""
+    try:
+        text = marker.read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return None
+    try:
+        stamp = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp
+
+
+def cleanup_orphans(
+    now: datetime | None = None, *, max_age_days: int = ORPHAN_MAX_AGE_DAYS
+) -> list[Path]:
+    """Remove the install trees that were orphaned more than ``max_age_days``
+    ago (14 days by default).
+
+    Only a dir that carries Ziro's own marker is ever removed, and only inside a
+    plugins root. Returns the removed dirs."""
+    moment = now or datetime.now(timezone.utc)
+    cutoff = moment - timedelta(days=max_age_days)
+    removed: list[Path] = []
+    for root in discovery._native_plugin_roots():
+        for marker in _orphan_markers(root):
+            stamp = _marker_stamp(marker)
+            if stamp is None or stamp >= cutoff:
+                continue
+            target = Path(str(marker)[: -len(ORPHAN_SUFFIX)])
+            if not target.is_dir():
+                try:
+                    marker.unlink()
+                except OSError:
+                    pass
+                continue
+            if not _install_path_allowed(target, root):
+                continue
+            _rmtree_install(target, root=root)
+            try:
+                marker.unlink()
+            except OSError:
+                pass
+            removed.append(target)
+    return sorted(removed)
 
 
 def remove(plugin_id: str, *, keep_data: bool = False) -> bool:
@@ -344,8 +1015,13 @@ def remove(plugin_id: str, *, keep_data: bool = False) -> bool:
     path = entry.get("path")
     if isinstance(path, str):
         try:
-            _rmtree(Path(path), root=_plugins_dir(entry.get("scope", "user")))
+            _rmtree_install(Path(path), root=_plugins_dir(entry.get("scope", "user")))
         except RuntimeError:  # project layer gone: nothing safe to delete
+            pass
+        # the orphan marker of that tree goes with it
+        try:
+            Path(path + ORPHAN_SUFFIX).unlink(missing_ok=True)
+        except OSError:
             pass
     if not keep_data:
         data = vars._data_dir_path(plugin_id)
