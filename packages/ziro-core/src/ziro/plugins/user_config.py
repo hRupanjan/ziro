@@ -438,6 +438,11 @@ def _values(plugin: object, *, include_sensitive: bool, peek: bool = False) -> d
     return out
 
 
+def peek_values(plugin: Plugin) -> dict[str, str]:
+    """Values for display: a held sensitive option reads ``<set>``, the secret itself is never fetched."""
+    return _values(plugin, include_sensitive=True, peek=True)
+
+
 def get_values(plugin_id: str, *, include_sensitive: bool) -> dict[str, str]:
     plugin = _plugin(plugin_id)
     return {} if plugin is None else _values(plugin, include_sensitive=include_sensitive)

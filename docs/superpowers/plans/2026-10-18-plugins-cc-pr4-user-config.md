@@ -1403,7 +1403,7 @@ def test_cli_info_lists_options(capsys):
   - `ziro plugin config <id> [--set KEY=VALUE]... [--unset KEY]...`: unknown id prints `no such plugin: <id>` (exit 1); no options prints `<id> declares no options.` (exit 0); `--set` on a sensitive key prints `sensitive option <KEY> can only be set from the prompt (run ziro plugin config <id> in a terminal)` (exit 1); `--set` errors print the `UserConfigError` text (exit 1); with no `--set`/`--unset`, prompts when `sys.stdin.isatty()`, else lists `describe_options`; always ends by printing `describe_options`.
   - `_maybe_prompt(plugin_id)`: after `enable` (want True) and a successful `install`, if `needs_prompt`: TTY prompts with `input`/`getpass.getpass`/`print`; non-TTY prints `<id> needs configuration: run "ziro plugin config <id>" in a terminal.`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_user_config_cli.py
@@ -1509,10 +1509,10 @@ def test_unknown_plugin(plugin, capsys):
 
 The answer order in `test_config_tty_prompts` follows schema order: `TOKEN` (secret), `MAX` (`""` keeps the default), `NAME` (`"n"`). In `test_prompt_required_retries_then_gives_up` the secret is accepted, `MAX` takes `""`, `NAME` takes three empty answers (two `NAME is required`, then `NAME was not set`).
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_cli.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'prompt_user_config'`.
-- [ ] **Step 3: Implement** the interfaces. Parser: `cfg = sub.add_parser("config", help="Set a plugin's userConfig options.")`, `cfg.add_argument("id")`, `cfg.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")`, `cfg.add_argument("--unset", action="append", default=[], metavar="KEY")`; route `config` in `run`. `_install` calls `_maybe_prompt(res.plugin_id)` when the status is `installed` or `safe_only`. Plugin lookup via `discovery.get_registry().plugins()`. Update the module docstring command list to include `config`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_cli.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(cli): ziro plugin config and prompt on enable` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_cli.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'prompt_user_config'`.
+- [x] **Step 3: Implement** the interfaces. Parser: `cfg = sub.add_parser("config", help="Set a plugin's userConfig options.")`, `cfg.add_argument("id")`, `cfg.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")`, `cfg.add_argument("--unset", action="append", default=[], metavar="KEY")`; route `config` in `run`. `_install` calls `_maybe_prompt(res.plugin_id)` when the status is `installed` or `safe_only`. Plugin lookup via `discovery.get_registry().plugins()`. Update the module docstring command list to include `config`.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_cli.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(cli): ziro plugin config and prompt on enable` (trailer).
 
 ### Task 12: REPL `/plugins config` and prompt on enable or confirm
 
