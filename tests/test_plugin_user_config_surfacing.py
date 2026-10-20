@@ -260,3 +260,18 @@ def test_sensitive_option_in_url_is_refused_and_noted(tmp_path):
     assert discovery.enabled_plugin_mcp_servers(active_ids={p.id}) == {}
     notes = [n for n in p.import_errors if "TOKEN" in n]
     assert notes and "sk-secret" not in " ".join(p.import_errors)
+
+
+def test_hooks_blocked_is_cached_briefly_and_follows_a_change(tmp_path, monkeypatch):
+    from ziro.plugins import user_config
+
+    p = _setup(tmp_path, {})
+    user_config._hooks_blocked_cache.clear()
+    calls = []
+    real = user_config.missing_required
+    monkeypatch.setattr(user_config, "missing_required", lambda pl: calls.append(1) or real(pl))
+    assert user_config.hooks_blocked(p.id) and user_config.hooks_blocked(p.id)
+    assert len(calls) == 1
+    set_value(p.id, "TOKEN", "sk-1")
+    set_value(p.id, "NAME", "n")
+    assert not user_config.hooks_blocked(p.id)  # configuring takes effect at once, not after the TTL

@@ -13,6 +13,7 @@ import math
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -621,13 +622,33 @@ def blocked_components(plugin: Plugin) -> list[str]:
     return [n for n in notes if n]
 
 
+_HOOKS_TTL = 3.0  # seconds; bounds how stale a verdict is when only CC settings changed
+_hooks_blocked_cache: dict[str, tuple[float, tuple[object, ...], bool]] = {}
+
+
 def hooks_blocked(plugin_id: str) -> bool:
-    """True when the registered plugin has a required option without a value. Never raises."""
+    """True when the registered plugin has a required option without a value. Never raises. Called on every
+    hook run, so the verdict is reused for ``_HOOKS_TTL`` seconds unless ``config.json`` or the registry changed."""
     try:
-        plugin = _plugin(plugin_id)
-        return plugin is not None and bool(missing_required(plugin))
+        from ziro.plugins import discovery
+
+        st = _config_path().stat()
+        stamp: tuple[object, ...] = (discovery._REGISTRY, st.st_mtime_ns, st.st_size)
+    except OSError:
+        stamp = (discovery._REGISTRY, None)
     except Exception:  # noqa: BLE001
         return False
+    now = time.monotonic()
+    hit = _hooks_blocked_cache.get(plugin_id)
+    if hit is not None and hit[1] == stamp and now - hit[0] < _HOOKS_TTL:
+        return hit[2]
+    try:
+        plugin = _plugin(plugin_id)
+        blocked = plugin is not None and bool(missing_required(plugin))
+    except Exception:  # noqa: BLE001
+        return False
+    _hooks_blocked_cache[plugin_id] = (now, stamp, blocked)
+    return blocked
 
 
 def describe_options(plugin: Plugin) -> list[str]:
