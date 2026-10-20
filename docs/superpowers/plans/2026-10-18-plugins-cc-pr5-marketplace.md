@@ -2295,6 +2295,52 @@ def test_claude_code_installs_untouched(pm, plugin_env):
 - [x] **Step 4: Run** `uv run pytest tests/test_plugin_node_deps.py tests/test_plugin_entry_rules.py tests/test_plugin_installer_versions.py tests/test_plugin_installer.py tests/test_plugin_trust_hash.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
 - [x] **Step 5: Commit** `feat(plugins): restricted Node dependency install for Ziro-installed plugins (D93)` (trailer).
 
+> Review fix batch 6 (worker, 2026-10-20, after the read-only review of `2835f60`):
+> the rules the plan states are now the rules the code enforces, and the ones that
+> were open are pinned.
+> * **The strip fails closed.** `strip_node_modules` raises `OSError` when a directory
+>   cannot be read (and when an entry cannot be removed): a tree that hides its content
+>   is never installed, and the failure message appears once
+>   (`the shipped node_modules could not be removed: <error>`).
+> * **The trust hash covers what it cannot read.** A directory the walk cannot enter is
+>   part of the current hash (the tree no longer matches the hash it was consented with),
+>   and `trust.record_plugin_trust` (and the persona consent) refuse a tree that holds
+>   one. The hash of a normal tree is unchanged, so the existing records stay valid.
+> * **Only the default registry may serve the packages.** A `resolved` (npm) or a
+>   registry field (Bun) that points at another host is refused with the new reason
+>   `<name> is not downloaded from the npm registry`. The install runs isolated (the
+>   allowlist environment, an empty npm user/global config, the registry pinned), so the
+>   default registry is the only host the child can reach.
+> * **The `present` status only ever applies to a node_modules Ziro installed.** Ziro
+>   writes a marker (`node_modules/.ziro-node-deps`, the digest of the lockfile that
+>   produced it) in the tree it installs. A node_modules without a matching marker is
+>   removed and rebuilt from the hashed lockfile, and the trust check now comes BEFORE
+>   the presence check.
+> * **Every spelling of an override is refused.** `resolutions` (yarn/bun) and
+>   `pnpm.overrides` join `overrides` and `patchedDependencies` (the reason stays
+>   `npm overrides are set`).
+> * **A lockfile that cannot be parsed never raises.** A lockfile that is not valid
+>   UTF-8 (or not JSON) is the `<lockfile> could not be parsed` reason.
+> * **The re-consent applies the same strip and the same install as the commit**
+>   (`node_deps.prepare_node_deps`), before the trust record is written.
+> * **The install runs isolated and dies with its group.** The child gets the allowlist
+>   environment, an empty npm user/global config and the pinned registry; it runs in its
+>   own process group (`ziro.core.proctree.kill_tree` on a timeout); its stderr is logged
+>   (never stdout); the executable is resolved to an absolute path; the move refuses an
+>   existing destination; the leftovers of an earlier install are swept.
+> * **The gate stays the plan's.** `install_node_deps` is gated on
+>   `trust.plugin_dangerous_allowed` (the plan's `Consumes` list and its
+>   `test_untrusted_or_strict_never_runs`): a plugin that carries no dangerous grant
+>   never gets its packages. The plan's reason `plugin is not trusted` is kept.
+> * New reasons (the plan's list is extended by these two): `<name> is not downloaded
+>   from the npm registry` and `node_modules already exists` (a node_modules that
+>   appeared while the install ran is never moved into).
+> * The plan's test `test_existing_node_modules_is_left_alone` is superseded by the
+>   documented override (the `present` status only applies to a node_modules Ziro
+>   installed): it is now `test_a_node_modules_ziro_did_not_install_is_removed_and_rebuilt`.
+>   The fake package manager records through `$HOME` (the environment of the child is
+>   scrubbed now, so the switches cannot travel through the environment).
+
 ---
 
 ### Task 9: Marketplace policy: `marketplace_allowed` and enforcement everywhere (D24, D58, K8)
