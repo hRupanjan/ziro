@@ -2487,7 +2487,7 @@ def test_dependent_of_blocked_plugin_stays_off(plugin_env, monkeypatch):
   - Every caller outside tests passes `cc_settings.default_project_dir()` as `project_dir`.
   - `session_start_notices(project_dir: Path | None, *, interactive: bool) -> list[str]`: (a) for each ledger plugin blocked by policy: `f"{msg} ({plugin_id} stays off)"`; (b) when `interactive` and not strict and pending is non-empty: `Claude Code settings list marketplaces not registered in Ziro: a, b. Run /plugins marketplace accept to add them or /plugins marketplace decline to skip.` Never raises (returns `[]` on any error, logged).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import json
@@ -2546,10 +2546,61 @@ def test_prompt_only_interactive_and_not_strict(settings, monkeypatch):
     assert marketplace.session_start_notices(settings, interactive=True) == []
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_extra_marketplaces.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.plugins.marketplace' has no attribute 'pending_extra_marketplaces'`.
-- [ ] **Step 3: Implement** the interfaces above. `register_extra_marketplaces` routes through `add_marketplace` (reserved-name and policy checks apply). The declined file is written with `json.dumps(..., indent=2, sort_keys=True)`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_extra_marketplaces.py tests/test_plugin_marketplace_policy.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(plugins): offer Claude Code extraKnownMarketplaces with one consent prompt` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_extra_marketplaces.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.plugins.marketplace' has no attribute 'pending_extra_marketplaces'`.
+
+> Run 2026-10-20 (worker): 14 failed, 0 passed, every one with the expected
+> `AttributeError: module 'ziro.plugins.marketplace' has no attribute
+> 'pending_extra_marketplaces'` (or `register_extra_marketplaces`). The file
+> holds the plan's four tests plus: a blocked extra marketplace (the D58
+> blocklist), a reserved name, an entry outside the allowlist, the project
+> trust rule at accept time, the declined file on disk, a declined name not
+> offered again, a policy-blocked install reported at session start, the ASCII
+> safety of the notice names, a broken source entry and an entry with a `ref`.
+
+- [x] **Step 3: Implement** the interfaces above. `register_extra_marketplaces` routes through `add_marketplace` (reserved-name and policy checks apply). The declined file is written with `json.dumps(..., indent=2, sort_keys=True)`.
+
+> Run 2026-10-20 (worker): implemented in `packages/ziro-core/src/ziro/plugins/marketplace.py`:
+>
+> - `_extra_marketplaces(project_dir)`, `pending_extra_marketplaces(project_dir)`,
+>   `register_extra_marketplaces(project_dir)`,
+>   `decline_extra_marketplaces(project_dir)` and
+>   `session_start_notices(project_dir, *, interactive)`.
+> - `register_extra_marketplaces` maps the CC source dict to the registry's own
+>   source string (github `owner/repo`, git/url the url, directory/file the
+>   path), keeps the `ref` and copies `autoUpdate` to `auto_update`, and routes
+>   through `add_marketplace`: the reserved-name rule and the D58 policy apply
+>   to an accepted marketplace exactly as they do to a hand-added one. A
+>   refused name is reported, never added.
+> - The declined names live in `<USER_ROOT>/marketplace_prompts.json`
+>   (`{"declined": [...]}`), written with `json.dumps(..., indent=2,
+>   sort_keys=True)`.
+> - `session_start_notices` reports every ledger plugin whose marketplace the
+>   policy refuses (`<msg> (<plugin id> stays off)`) and, in an interactive
+>   session that is not strict, the one consent prompt naming the pending
+>   marketplaces. It never raises (an empty list on any error).
+> - The trust rule is PR 4's: `load_cc_settings` keeps the project and local
+>   `extraKnownMarketplaces` entries only for a TRUSTED workspace, so a cloned
+>   repo adds nothing until the user trusts it. No trust check was added here.
+> - `set_market_auto_update(name, enabled)` was added next to
+>   `add_marketplace`: the registry record needs the `auto_update` key that
+>   Task 12 reads and Task 13's `marketplace auto-update` writes.
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_extra_marketplaces.py tests/test_plugin_marketplace_policy.py -q -p no:cacheprovider`. Expected: PASS.
+
+> Run 2026-10-20 (worker): 32 passed (the task file's 14 plus Task 9's 18).
+> The whole plugin/marketplace selection (`pytest -q -k "plugin or
+> marketplace"`) is 1576 passed, 4406 deselected. The full suite
+> (`pytest tests -q -n 4 -m "not e2e"`) is 5956 passed, 3 skipped (the three
+> pre-existing skips). `uv run mypy .`: Success (707 source files).
+
+- [x] **Step 5: Commit** `feat(plugins): offer Claude Code extraKnownMarketplaces with one consent prompt` (trailer).
+
+> Run 2026-10-20 (worker): committed as `feat(plugins): extra known
+> marketplaces from settings, added after one consent prompt` (the task
+> prompt's wording). The answer surfaces (`/plugins marketplace
+> accept|decline` in the TUI and the REPL, `ziro plugin marketplace
+> accept|decline` in the CLI) are Task 13's and Task 14's deliverable; this
+> task ships the engine side they call.
 
 ---
 

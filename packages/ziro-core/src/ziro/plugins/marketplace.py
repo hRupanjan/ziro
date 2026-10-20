@@ -24,6 +24,13 @@ A marketplace entry names its plugin in one of the CC source kinds (``github``,
 path). Every relative path stays inside the marketplace dir: a ``..``, an
 absolute path or a symlink that points out of the dir is skipped with a note.
 
+Claude Code's settings may list marketplaces Ziro does not know yet
+(``extraKnownMarketplaces``). They are never added silently: an interactive
+session offers them once (``session_start_notices``) and the user accepts
+(``register_extra_marketplaces``) or declines them
+(``decline_extra_marketplaces``). An accepted marketplace goes through the same
+reserved-name rules and the same marketplace policy as a hand-added one.
+
 Import-light (stdlib + git subprocess + the canonical model). Reuses the
 fetchers' primitives; no graph/torch.
 """
@@ -356,6 +363,219 @@ def source_dict_for_spec(spec: SourceSpec, name: str = "") -> dict[str, object]:
     if name:
         out["name"] = name
     return out
+
+
+# --- the Claude Code extra known marketplaces (D24, D58) ----------------------
+#
+# Claude Code's settings may list marketplaces Ziro does not know yet
+# (``extraKnownMarketplaces``). They are never added silently: the user is
+# offered them once (an interactive session only) and accepts or declines them.
+# An accepted marketplace goes through the SAME policy as a hand-added one (the
+# reserved-name rules and the D58 allowlist/blocklist), and a project-level
+# entry stays invisible until the project is trusted (PR 4's reader drops the
+# project and local entries of an untrusted workspace).
+
+_PROMPTS_FILE = "marketplace_prompts.json"
+
+
+def _prompts_path() -> Path:
+    from ziro.core.paths import resolve_user_root
+
+    return resolve_user_root() / _PROMPTS_FILE
+
+
+def _declined_marketplaces() -> list[str]:
+    """The marketplace names the user declined (never raises)."""
+    try:
+        data = json.loads(_prompts_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    declined = data.get("declined")
+    if not isinstance(declined, list):
+        return []
+    return [name for name in declined if isinstance(name, str)]
+
+
+def _save_declined(names: list[str]) -> None:
+    """Remember the declined marketplace names."""
+    path = _prompts_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"declined": sorted(set(names))}
+    path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def _extra_marketplaces(project_dir: Path | None) -> dict[str, dict[str, object]]:
+    """The Claude Code ``extraKnownMarketplaces`` entries (D24).
+
+    PR 4's reader keeps the project and local entries only for a TRUSTED
+    workspace, so a cloned repo cannot add a marketplace before the user trusts
+    it. This function adds no trust check of its own.
+    """
+    from ziro.plugins import cc_settings
+
+    try:
+        settings = cc_settings.load_cc_settings(project_dir)
+    except Exception:  # noqa: BLE001 - an unreadable settings file offers nothing
+        logger.debug("the Claude Code settings could not be read")
+        return {}
+    return {str(name): dict(entry) for name, entry in settings.extra_known_marketplaces.items()}
+
+
+def pending_extra_marketplaces(project_dir: Path | None) -> dict[str, dict[str, object]]:
+    """The extra known marketplaces that are neither registered nor declined."""
+    registered = load_marketplaces()
+    declined = set(_declined_marketplaces())
+    return {
+        name: entry
+        for name, entry in _extra_marketplaces(project_dir).items()
+        if name not in registered and name not in declined
+    }
+
+
+def _extra_source(entry: Mapping[str, object]) -> tuple[str, str | None] | None:
+    """The registry source string and ref of an extra known marketplace entry.
+
+    A CC source dict becomes the registry's own source string (decision 16): a
+    GitHub repo as ``owner/repo``, a git/url source as its url, a directory or
+    a file as its path. None when the entry names no source Ziro can register.
+    """
+    source = entry.get("source")
+    if not isinstance(source, Mapping):
+        return None
+    kind = str(source.get("source", "")).strip().lower()
+    if kind == "github":
+        value = source.get("repo")
+    elif kind in ("git", "url"):
+        value = source.get("url")
+    elif kind in ("directory", "file"):
+        value = source.get("path")
+    else:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    ref = source.get("ref")
+    return value, (ref if isinstance(ref, str) and ref else None)
+
+
+def set_market_auto_update(name: str, enabled: bool) -> bool:
+    """Set the auto-update toggle of a registered marketplace (decision 22).
+
+    False when the marketplace is not registered.
+    """
+    data = load_marketplaces()
+    entry = data.get(name)
+    if not isinstance(entry, dict):
+        return False
+    entry["auto_update"] = bool(enabled)
+    data[name] = entry
+    _save_marketplaces(data)
+    return True
+
+
+def _register_extra(name: str, entry: Mapping[str, object]) -> str:
+    """Register one extra known marketplace; the line the caller reports."""
+    mapped = _extra_source(entry)
+    if mapped is None:
+        raise MarketplaceRefused(
+            f'marketplace "{printable_ascii(name)}" has an unsupported source')
+    source, ref = mapped
+    add_marketplace(name, source, ref)
+    auto_update = entry.get("autoUpdate")
+    if isinstance(auto_update, bool):
+        set_market_auto_update(name, auto_update)
+    return f"added marketplace {printable_ascii(name)}"
+
+
+def register_extra_marketplaces(project_dir: Path | None) -> list[str]:
+    """Register every pending extra known marketplace.
+
+    One line per name: ``added marketplace <name>`` or the refusal that kept it
+    out (the reserved-name rule, the D58 policy, an unusable source). The
+    marketplace is registered only; nothing is fetched here.
+    """
+    lines: list[str] = []
+    for name, entry in sorted(pending_extra_marketplaces(project_dir).items()):
+        try:
+            lines.append(_register_extra(name, entry))
+        except MarketplaceRefused as exc:
+            lines.append(str(exc))
+    return lines
+
+
+def decline_extra_marketplaces(project_dir: Path | None) -> list[str]:
+    """Remember the pending extra known marketplaces as declined.
+
+    The names are written to ``<USER_ROOT>/marketplace_prompts.json`` and are
+    not offered again.
+    """
+    names = sorted(pending_extra_marketplaces(project_dir))
+    if not names:
+        return []
+    _save_declined(sorted(set(_declined_marketplaces()) | set(names)))
+    return names
+
+
+def _policy_blocked_notices() -> list[str]:
+    """A notice per installed plugin whose marketplace the policy refuses."""
+    from ziro.plugins import installer
+
+    entries = installer.list_installed()
+    messages: dict[str, str | None] = {}
+    out: list[str] = []
+    for plugin_id in sorted(entries):
+        entry = entries.get(plugin_id)
+        if not isinstance(entry, dict):
+            continue
+        market = entry.get("marketplace")
+        if not isinstance(market, str) or not market:
+            continue
+        if market not in messages:
+            try:
+                messages[market] = check_marketplace(market)
+            except Exception:  # noqa: BLE001 - a broken policy check is no notice
+                logger.debug("the marketplace policy check failed for {}", printable_ascii(market))
+                messages[market] = None
+        message = messages[market]
+        if message:
+            out.append(f"{message} ({printable_ascii(plugin_id)} stays off)")
+    return out
+
+
+def session_start_notices(project_dir: Path | None, *, interactive: bool) -> list[str]:
+    """The notices a session start shows (D24: one consent prompt).
+
+    A plugin the marketplace policy keeps off is reported, and the extra known
+    marketplaces Claude Code lists are offered once (``interactive`` only, never
+    under ``ZIRO_STRICT_SECURITY``: there is no human to answer there).
+
+    Never raises: a failure returns an empty list.
+    """
+    try:
+        lines = _policy_blocked_notices()
+        if interactive and not _strict_security():
+            pending = pending_extra_marketplaces(project_dir)
+            if pending:
+                names = ", ".join(printable_ascii(name) for name in sorted(pending))
+                lines.append(
+                    "Claude Code settings list marketplaces not registered in Ziro: "
+                    f"{names}. Run /plugins marketplace accept to add them or "
+                    "/plugins marketplace decline to skip.")
+        return lines
+    except Exception:  # noqa: BLE001 - a notice never breaks a session start
+        logger.debug("the session start notices could not be built")
+        return []
+
+
+def _strict_security() -> bool:
+    """Whether ``ZIRO_STRICT_SECURITY`` forbids third-party code (fail-closed)."""
+    from ziro.core import trust
+
+    try:
+        return trust.strict_security()
+    except Exception:  # noqa: BLE001 - an unreadable setting means strict
+        return True
 
 
 def remove_marketplace(name: str) -> bool:
