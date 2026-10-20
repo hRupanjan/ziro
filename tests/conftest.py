@@ -70,6 +70,39 @@ def _disable_update_check(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def memory_keyring():
+    """PR 4: every test sees an in-memory OS credential store, never the real
+    one. A test that needs the no-backend path sets keyring.backends.fail.Keyring
+    itself; the previous backend is restored either way."""
+    import keyring
+    from keyring.backend import KeyringBackend
+    from keyring.errors import PasswordDeleteError
+
+    class _MemoryKeyring(KeyringBackend):
+        priority = 1  # type: ignore[assignment]
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.store: dict[tuple[str, str], str] = {}
+
+        def get_password(self, service, username):
+            return self.store.get((service, username))
+
+        def set_password(self, service, username, password):
+            self.store[(service, username)] = password
+
+        def delete_password(self, service, username):
+            if self.store.pop((service, username), None) is None:
+                raise PasswordDeleteError(username)
+
+    previous = keyring.get_keyring()
+    backend = _MemoryKeyring()
+    keyring.set_keyring(backend)
+    yield backend
+    keyring.set_keyring(previous)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_user_root(monkeypatch, tmp_path_factory):
     """Point ``ZIRO_HOME`` at a per-test tmp dir so nothing a test does lands in
     the developer's real ``~/.ziro``. Seen: every ``init_project`` test recorded

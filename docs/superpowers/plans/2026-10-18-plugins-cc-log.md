@@ -44,3 +44,10 @@ One section per PR, in order.
 - PR URL: https://github.com/hRupanjan/ziro/pull/155
 - Stop reason: none.
 - Manual follow-ups: PR 5 calls `ziro.hooks.setup.fire_setup(plugin_id, "maintenance")` after `ziro plugin update <id>`; optional live check (Task 20 Step 5) skipped, it needs a paid model call; `mcp_tool` hooks need an async call site; child graphs run no plugin hooks; D89 transcript gap (no `transcript_path`); SessionEnd reasons `logout` and `prompt_input_exit` are never produced.
+
+## PR 4: user config, dependencies, defaults
+
+- Plan: `2026-10-18-plugins-cc-pr4-user-config.md`; branch `feat/plugins-cc-4-user-config` from `feat/plugins-cc-3-hooks`.
+- PR 4 start commit: f69b59393629ed150b6c0f571b145d9dc44f2252.
+- Before-scan (read-only, real install): `scripts/plugins_cc_scan.py --json` total 27, `manifest.userConfig` 1, `manifest.hooks` 1, `manifest.mcpServers` 1.
+- Task 1 done: `keyring` hard dependency, mypy override, autouse `memory_keyring` fixture, `tests/test_pr4_contract.py` (4 passed).

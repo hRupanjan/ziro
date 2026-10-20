@@ -81,7 +81,7 @@
 - Consumes (PR 1, spec section 14): `ziro.plugins.vars.expand_plugin_vars(text, *, plugin_root, plugin_id, project_dir, user_config=None, allow_sensitive=False, extra=None) -> str`; `ziro.plugins.manifest.load_manifest`, `resolve_components(plugin_dir, manifest, *, plugin_name, entry=None)`; `ziro.plugins.models.Plugin` fields `import_errors`, `origin`.
 - Produces: `keyring>=25.6,<27` in `ziro-core` dependencies; a mypy override `module = ["keyring", "keyring.*"]`, `ignore_missing_imports = true`; autouse fixture `memory_keyring` in `tests/conftest.py` that installs an in-memory `KeyringBackend` (attribute `store: dict[tuple[str, str], str]`) for every test and restores the previous backend after.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_pr4_contract.py
@@ -122,8 +122,8 @@ def test_memory_keyring_is_active(memory_keyring):
     assert keyring.get_password("svc", "user") == "secret"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_pr4_contract.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'keyring'` (and `fixture 'memory_keyring' not found`). The other three tests pass already (they pin PR 1).
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_pr4_contract.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'keyring'` (and `fixture 'memory_keyring' not found`). The other three tests pass already (they pin PR 1).
+- [x] **Step 3: Implement.**
   - `uv add --package ziro-core "keyring>=25.6,<27"` (edits `packages/ziro-core/pyproject.toml` and `uv.lock`). Add the comment `# OS credential store for sensitive plugin userConfig values (spec D12)` after the entry. Then `uv sync --all-packages --group evals`.
   - Root `pyproject.toml`: add after the onnxruntime override:
     ```toml
@@ -166,8 +166,8 @@ def test_memory_keyring_is_active(memory_keyring):
         yield backend
         keyring.set_keyring(previous)
     ```
-- [ ] **Step 4: Run** the same command. Expected: PASS. Then `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `build(plugins): keyring hard dependency and hermetic keyring fixture` (trailer).
+- [x] **Step 4: Run** the same command. Expected: PASS. Then `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `build(plugins): keyring hard dependency and hermetic keyring fixture` (trailer).
 
 ### Task 2: `cc_settings.py` reader
 
