@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TypedDict
 from urllib.parse import urlparse
 
+from ziro.plugins.entry_source import source_resolves_to_root
 from ziro.plugins.manifest import (  # noqa: F401  (_read_frontmatter: kept for old importers)
     _contained,
     _is_dir,
@@ -33,6 +34,8 @@ from ziro.plugins.models import (
     cap_notes,
     parse_dependencies,
 )
+from ziro.plugins.notes import NODE_NOTE
+from ziro.plugins.node_deps import NODE_LOCKFILES
 from ziro.plugins.text import printable_ascii
 from ziro.plugins.user_config import (
     OPTIONS_TRUNCATED_NOTE,
@@ -175,44 +178,15 @@ def _manifest_extras(
     return fields, components, errors
 
 
-ROOT_ENTRY_SOURCES: frozenset[str] = frozenset({"./", ".", ""})
-"""The marketplace entry sources that point at the marketplace root itself (K10)."""
+def _is_root_entry(entry: Mapping[str, object] | None, base: Path) -> bool:
+    """Whether the marketplace entry points at the marketplace root (K10).
 
-NODE_LOCKFILES: tuple[str, ...] = (
-    "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb",
-)
-"""Every lockfile that makes a plugin a Node plugin (D60)."""
-
-NODE_NOTE = "dependencies not installed"
-"""The import note of a plugin whose Node packages are not installed (D60, D93)."""
-
-
-def _is_root_entry(entry: Mapping[str, object] | None) -> bool:
-    """Whether the marketplace entry points at the marketplace root (K10)."""
+    The source is resolved the way the marketplace parser resolves it, so every
+    spelling of the root is the root (``.``, ``./``, ``local``, ``./.``, the
+    object form)."""
     if not entry:
         return False
-    source = entry.get("source")
-    return isinstance(source, str) and source.strip() in ROOT_ENTRY_SOURCES
-
-
-def _apply_root_skills_rule(plugin: Plugin, entry: Mapping[str, object] | None) -> None:
-    """K10: a marketplace-root entry that lists ``skills`` loads only those.
-
-    The default ``skills/`` folder of the marketplace root is dropped, so a
-    marketplace root cannot smuggle skills past the list its entry declares.
-    The declared skills (origin ``manifest-path``) stay. Never raises.
-    """
-    try:
-        if entry is None or not _is_root_entry(entry):
-            return
-        if entry.get("skills") is None:
-            return  # the entry lists no skills: the default folder is the plugin's own
-        plugin.components = [
-            c for c in plugin.components
-            if not (c.kind == "skill" and c.payload.get("origin") == "default")
-        ]
-    except Exception:  # noqa: BLE001 - a rule never breaks an import
-        return
+    return source_resolves_to_root(entry.get("source"), base)
 
 
 def _node_note(plugin_dir: Path, plugin_id: str) -> str | None:
@@ -220,7 +194,10 @@ def _node_note(plugin_dir: Path, plugin_id: str) -> str | None:
 
     ``None`` when the plugin is not a Node plugin (no ``package.json``), when it
     has no lockfile, or when its packages are installed (in the plugin tree or in
-    the plugin data dir). A read only: it never creates a dir, and never raises.
+    the plugin data dir). The data dir is keyed by the id the plugin is
+    INSTALLED under (the ledger id), which is the id the runtime hands to
+    ``${CLAUDE_PLUGIN_DATA}``. A read only: it never creates a dir, and never
+    raises.
     """
     try:
         if not _is_file(plugin_dir / "package.json"):
@@ -246,8 +223,13 @@ def import_claude_code(
     entry: Mapping[str, object] | None = None,
     name_hint: str | None = None,
     origin: PluginOrigin = "marketplace",
+    plugin_id: str | None = None,
 ) -> Plugin:
-    """Parse a Claude-Code plugin directory into a canonical Plugin."""
+    """Parse a Claude-Code plugin directory into a canonical Plugin.
+
+    ``plugin_id`` is the id the tree is INSTALLED under (the ledger id). It is
+    used for the plugin data dir of the Node note, which the runtime keys by
+    that id. It never becomes the plugin's own id."""
     manifest, errors = load_manifest(plugin_dir)
     m = manifest or RawManifest.model_validate({})
     e: Mapping[str, object] = entry or {}
@@ -260,11 +242,20 @@ def import_claude_code(
             owner = parts[-2]
     author, author_email, author_url = _author(m.author or e.get("author"))
     homepage = m.homepage or (str(e["homepage"]) if e.get("homepage") else "")
+    # K10: a marketplace-root entry that lists skills loads ONLY those. The
+    # rule is decided here (the tree is the marketplace root) and applied where
+    # the skill dirs are known, so a declared skill is never dropped.
+    root_skills_only = (
+        origin == "marketplace"
+        and e.get("skills") is not None
+        and _is_root_entry(entry, plugin_dir)
+    )
     if homepage and not _is_url(homepage):
         components: list[PluginComponent] = []
         errors.append("homepage is not a valid URL")
     else:
-        components, comp_errors = resolve_components(plugin_dir, manifest, plugin_name=name, entry=entry)
+        components, comp_errors = resolve_components(
+            plugin_dir, manifest, plugin_name=name, entry=entry, root_skills_only=root_skills_only)
         errors += comp_errors
     extras: _ManifestExtras
     extras, components, extra_errors = _manifest_extras(plugin_dir, manifest, components, name)
@@ -301,9 +292,10 @@ def import_claude_code(
     from ziro.plugins.frontmatter import apply_frontmatter
 
     apply_frontmatter(plugin, plugin_dir)
-    _apply_root_skills_rule(plugin, entry)
     if origin != "claude-code":  # D93: a Claude Code install already has its packages
-        note = _node_note(plugin_dir, plugin.id)
+        # the data dir is keyed by the id the plugin is installed under (the
+        # ledger id), which is the id the runtime hands to the plugin.
+        note = _node_note(plugin_dir, plugin_id or plugin.id)
         if note is not None:
             add_note(plugin, note)
     plugin.import_errors = cap_notes(plugin.import_errors)

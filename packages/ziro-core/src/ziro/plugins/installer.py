@@ -491,10 +491,15 @@ def _stage_spec(
     if entry is not None:
         raw_name = entry.get("name")
         entry_name = raw_name if isinstance(raw_name, str) else ""
+    # the id the tree is installed under: the ledger id. It is known before the
+    # import, so the plugin data dir of the Node note is the one the runtime
+    # uses (the id the plugin is installed under, not the import-time one).
+    pid_hint = plugin_id or (f"{market}/{entry_name}" if market and entry_name else None)
     try:
         plugin = import_claude_code(
             staging, source=PluginSource(kind=kind, locator=display_source or spec.display(), ref=ref),
-            scope=scope, entry=entry, name_hint=entry_name or None, origin="marketplace")
+            scope=scope, entry=entry, name_hint=entry_name or None, origin="marketplace",
+            plugin_id=pid_hint)
     except Exception as exc:  # noqa: BLE001
         _rmtree(staging, root=pdir)
         return InstallResult("error", "", None, f"import failed: {exc}", None)
@@ -929,7 +934,8 @@ def retrust(plugin_id: str, *, consent: ConsentFn) -> InstallResult:
     try:
         plugin = import_claude_code(
             path, source=PluginSource(kind=kind, locator=str(path), ref=entry.get("ref")),
-            scope=scope, entry=data, name_hint=pid.rsplit("/", 1)[-1], origin="marketplace")
+            scope=scope, entry=data, name_hint=pid.rsplit("/", 1)[-1], origin="marketplace",
+            plugin_id=pid)
     except Exception as exc:  # noqa: BLE001
         return InstallResult("error", pid, None, f"import failed: {exc}", None)
     manifest = dataclasses.replace(build_consent_manifest(plugin), plugin_id=pid)

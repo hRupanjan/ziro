@@ -33,6 +33,7 @@ from ziro.plugins.models import (
     SourceKind as PluginSourceKind,
     add_note,
 )
+from ziro.plugins.notes import is_informational
 from ziro.plugins.registry import PluginRegistry
 from ziro.plugins.text import printable_ascii
 from ziro.state.threads_index import thread_plugin_overrides
@@ -207,7 +208,8 @@ def _discover_ledger(native_roots: list[Path]) -> list[Plugin]:
             plugin = import_claude_code(
                 tree, source=PluginSource(kind=kind, locator=str(tree), ref=ref),
                 scope=scope, entry=_ledger_entry_file(tree),
-                name_hint=plugin_id.rsplit("/", 1)[-1], origin="marketplace")
+                name_hint=plugin_id.rsplit("/", 1)[-1], origin="marketplace",
+                plugin_id=plugin_id)
         except Exception:  # noqa: BLE001 — one bad plugin never sinks discovery
             continue
         plugin.id = plugin_id
@@ -1125,8 +1127,13 @@ def _dep_ids(p: Plugin) -> list[str]:
 
 
 def _loaded(p: Plugin) -> bool:
-    """False for a plugin that imported with errors and yielded no components."""
-    return bool(getattr(p, "components", None) or not getattr(p, "import_errors", None))
+    """False for a plugin that imported with errors and yielded no components.
+
+    An INFORMATIONAL note (the Node packages are not installed, the marketplace
+    root's default skills folder was ignored) is not an error: a plugin whose
+    only note is informational works, and it must not be switched off."""
+    errors = [e for e in (getattr(p, "import_errors", None) or []) if not is_informational(e)]
+    return bool(getattr(p, "components", None) or not errors)
 
 
 def _resolve_dependencies(

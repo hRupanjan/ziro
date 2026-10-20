@@ -43,6 +43,7 @@ from loguru import logger
 
 from ziro.core.safepath import UnsafePathError, check_rel_path
 from ziro.plugins import fetchers
+from ziro.plugins.entry_source import ROOT_SOURCE, source_resolves_to_root
 from ziro.plugins.fetchers import SourceSpec
 from ziro.plugins.installer import _rmtree, segment_error
 from ziro.plugins.models import Marketplace, PluginSource
@@ -1011,11 +1012,18 @@ def _market_listings(nm: str) -> tuple[Marketplace | None, list[PluginListing]]:
             for note in notes:
                 logger.info("marketplace {}: {}", printable_ascii(nm), note)
             continue
+        entry = dict(e)
+        if source_resolves_to_root(e.get("source"), base):
+            # every spelling of the marketplace root is the root ("./", "local",
+            # "./.", the object form): the entry is stored with the canonical
+            # spelling, so the rule that reads it (and the tree it is installed
+            # into) cannot be bypassed by another spelling of the same path.
+            entry["source"] = ROOT_SOURCE
         out.append(PluginListing(
             marketplace=nm, name=name,
             description=_bounded_text(e.get("description"), MAX_DESCRIPTION_CHARS),
             source=spec.display(), ref=spec.ref,
-            spec=spec, entry=dict(e), notes=notes,
+            spec=spec, entry=entry, notes=notes,
         ))
     return mkt, out
 

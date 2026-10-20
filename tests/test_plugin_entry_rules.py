@@ -10,7 +10,9 @@ import json
 import os
 from pathlib import Path
 
-from tests.plugin_fx import plugin_env, plugin_tree  # noqa: F401
+import pytest
+
+from tests.plugin_fx import marketplace_dir, plugin_env, plugin_tree  # noqa: F401
 
 
 def _skill(root: Path, name: str) -> Path:
@@ -142,6 +144,116 @@ def test_root_entry_declared_skill_outside_the_root_is_refused(plugin_env):
     assert any("escapes plugin directory" in e for e in p.import_errors)
 
 
+# --- every spelling of the marketplace root IS the root (K10) ----------------
+
+
+@pytest.mark.parametrize("source", [
+    "", ".", "./", "local", "./.", {"source": "local", "path": "."},
+])
+def test_every_root_spelling_loads_only_the_declared_skills(plugin_env, source):
+    """The rule resolves the source like the marketplace parser does.
+
+    Every spelling of the marketplace root is the root, so none of them can
+    smuggle the root's default ``skills/`` folder past the declared list."""
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+    root = plugin_env / "sci"
+    _skill(root / "scientific-skills", "adaptyv")
+    _skill(root / "skills", "decoy")
+    entry = {"name": "scientific-skills", "source": source,
+             "skills": ["./scientific-skills/adaptyv"]}
+    p = import_claude_code(root, entry=entry)
+    assert [c.name for c in p.components if c.kind == "skill"] == ["adaptyv"]
+
+
+def test_a_source_that_is_not_the_root_keeps_the_default_skills(plugin_env):
+    """Only the root itself is the root: a plugin inside the marketplace is not."""
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+    root = plugin_env / "sci"
+    _skill(root / "skills", "decoy")
+    _skill(root / "pack", "x")
+    entry = {"name": "scientific-skills", "source": "./pack", "skills": ["./pack/x"]}
+    p = import_claude_code(root, entry=entry)
+    assert "decoy" in [c.name for c in p.components if c.kind == "skill"]
+
+
+def test_a_root_spelling_end_to_end_through_a_marketplace(plugin_env):
+    """The whole path: a marketplace entry that spells the root another way.
+
+    The consent manifest counts the skills the plugin really loads, so the user
+    sees that the default folder did not sneak in."""
+    from ziro.plugins import installer, marketplace
+    m = marketplace_dir(plugin_env / "m", "acme", [
+        {"name": "sci", "source": "local", "skills": ["./scientific-skills/adaptyv"]}])
+    _skill(m / "scientific-skills", "adaptyv")
+    _skill(m / "skills", "decoy")
+    marketplace.add_marketplace("acme", str(m))
+    res = installer.install_from_arg("sci@acme", consent=lambda _m: "install")
+    assert res.status == "installed"
+    assert res.manifest is not None and res.manifest.component_counts == {"skill": 1}
+
+
+def test_the_marketplace_stores_the_canonical_root_source(plugin_env):
+    """The entry that is stored names the root in ONE spelling."""
+    from ziro.plugins import marketplace
+    m = marketplace_dir(plugin_env / "m", "acme", [{"name": "sci", "source": "local"}])
+    marketplace.add_marketplace("acme", str(m))
+    listing, _ = marketplace.find_listing("acme", "sci")
+    assert listing is not None and listing.entry["source"] == "./"
+
+
+# --- a declared skill is never dropped (K10) --------------------------------
+
+
+def test_a_declared_skill_inside_the_default_folder_survives(plugin_env):
+    """The default folder is not scanned, so the declared skill inside it wins."""
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+    root = plugin_env / "sci"
+    _skill(root / "skills", "declared")
+    entry = {"name": "scientific-skills", "source": "./", "skills": ["./skills/declared"]}
+    p = import_claude_code(root, entry=entry)
+    skills = [c for c in p.components if c.kind == "skill"]
+    assert [c.name for c in skills] == ["declared"]
+    assert skills[0].payload.get("origin") == "manifest-path"
+
+
+def test_a_declared_skill_wins_over_a_default_skill_of_the_same_id(plugin_env):
+    """The declared skill is the one that loads, not the default folder's copy."""
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+    root = plugin_env / "sci"
+    _skill(root / "skills", "adaptyv")
+    _skill(root / "scientific-skills", "adaptyv")
+    entry = {"name": "scientific-skills", "source": "./", "skills": ["./scientific-skills/adaptyv"]}
+    p = import_claude_code(root, entry=entry)
+    skills = [c for c in p.components if c.kind == "skill"]
+    assert [c.name for c in skills] == ["adaptyv"]
+    assert skills[0].payload.get("origin") == "manifest-path"
+
+
+def test_the_root_rule_says_the_default_folder_was_ignored(plugin_env):
+    """The user can see why the root's default skills folder did not load."""
+    from ziro.plugins import discovery
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+    from ziro.plugins.notes import ROOT_SKILLS_NOTE
+    root = plugin_env / "sci"
+    _skill(root / "scientific-skills", "adaptyv")
+    _skill(root / "skills", "decoy")
+    entry = {"name": "scientific-skills", "source": "./", "skills": ["./scientific-skills/adaptyv"]}
+    p = import_claude_code(root, entry=entry)
+    assert ROOT_SKILLS_NOTE in p.import_errors
+    assert discovery._loaded(p)  # an informational note never switches a plugin off
+
+
+def test_an_empty_skills_list_fails_closed_with_a_note(plugin_env):
+    """An entry that lists no skill loads none, and says so."""
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+    from ziro.plugins.notes import NO_SKILLS_NOTE
+    root = plugin_env / "sci"
+    _skill(root / "skills", "decoy")
+    p = import_claude_code(root, entry={"name": "scientific-skills", "source": "./", "skills": []})
+    assert not [c for c in p.components if c.kind == "skill"]
+    assert NO_SKILLS_NOTE in p.import_errors
+
+
 # --- the entry precedence (K3, D60) ----------------------------------------
 
 
@@ -247,3 +359,38 @@ def test_node_note_never_raises(plugin_env):
         return
     p = import_claude_code(d)
     assert p.id
+
+
+def test_node_note_uses_the_installed_ledger_id(plugin_env):
+    """The data dir is keyed by the id the plugin is installed under.
+
+    The runtime hands ``${CLAUDE_PLUGIN_DATA}`` to the plugin under its ledger
+    id, so the note must look there and not under the import-time id."""
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+    from ziro.plugins.vars import sanitize_plugin_id
+    d = plugin_tree(plugin_env, "n")
+    (d / "package.json").write_text("{}")
+    (d / "package-lock.json").write_text("{}")
+    data = Path(os.environ["ZIRO_HOME"]) / "plugins" / "data" / sanitize_plugin_id("acme/sci")
+    (data / "node_modules").mkdir(parents=True)
+    p = import_claude_code(d, plugin_id="acme/sci")
+    assert "dependencies not installed" not in p.import_errors
+    # the import-time id is a different dir: the packages are not there
+    assert "dependencies not installed" in import_claude_code(d).import_errors
+
+
+def test_node_note_does_not_switch_a_component_less_plugin_off(plugin_env):
+    """A plugin whose tree holds only a package.json still loads.
+
+    The note is informational: it must not make discovery treat the plugin as
+    one that loaded nothing (and switch it off)."""
+    from ziro.plugins import discovery
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+    d = plugin_env / "n"
+    d.mkdir()
+    (d / "package.json").write_text("{}")
+    (d / "package-lock.json").write_text("{}")
+    p = import_claude_code(d)
+    assert "dependencies not installed" in p.import_errors
+    assert not p.components
+    assert discovery._loaded(p)

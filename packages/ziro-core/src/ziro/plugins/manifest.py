@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
 
 from ziro.plugins.models import Grant, PluginComponent
+from ziro.plugins.notes import NO_SKILLS_NOTE, ROOT_SKILLS_NOTE
 from ziro.plugins.text import printable_ascii
 from ziro.plugins.user_config import refs_in
 from ziro.skills.frontmatter import read_frontmatter, tool_list
@@ -200,8 +201,15 @@ def _walk_md(plugin_dir: Path, d: Path, suffix: str, key: str, errors: list[str]
 
 
 def _skills(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str, JsonValue],
-            plugin_name: str, errors: list[str]) -> list[PluginComponent]:
+            plugin_name: str, errors: list[str], *, root_skills_only: bool = False) -> list[PluginComponent]:
     """Skills from ``skills/``, manifest/entry ``skills`` paths, single-skill dirs and a root ``SKILL.md`` (X7).
+
+    ``root_skills_only`` is K10: the plugin IS the marketplace root and its
+    entry lists the skills it wants, so the root's default ``skills/`` folder is
+    not scanned at all. The rule is decided HERE, where the dirs are known: a
+    default folder that was scanned first would win the id of a declared skill
+    (and the rule would then drop the winner, losing the skill the entry
+    declared).
 
     Extra notes: ``skill id is not usable: <id>``, ``skills path must be a directory: <rel>``,
     ``skill "<id>" is declared more than once; the first is used``.
@@ -209,7 +217,7 @@ def _skills(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str,
     from ziro.sources.base import safe_id
 
     dirs: list[tuple[Path, str]] = []
-    if _is_dir(plugin_dir / "skills"):
+    if not root_skills_only and _is_dir(plugin_dir / "skills"):
         dirs.append((plugin_dir / "skills", "default"))
     for raw in _as_list(view.get("skills")) + _as_list(extra.get("skills")):
         p = resolve_path(plugin_dir, raw, key="skills", errors=errors)  # type: ignore[arg-type]
@@ -269,6 +277,15 @@ def _skills(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str,
                 payload={"description": fm.get("description", ""), "body": body,
                          "root": _rel(plugin_dir, sd if single else d) or ".",
                          "skill_id": sid, "single": single, "origin": origin}))
+    if root_skills_only:
+        # K10: the default skills of the marketplace root are ignored because the
+        # entry lists the skills it wants. The note says so (the user cannot see
+        # what was skipped), and the "no usable skills" note says when the
+        # declared list yielded nothing at all.
+        if _is_dir(plugin_dir / "skills") or _is_file(plugin_dir / "SKILL.md"):
+            errors.append(ROOT_SKILLS_NOTE)
+        if not [c for c in out if c.payload.get("origin") == "manifest-path"]:
+            errors.append(NO_SKILLS_NOTE)
     return out
 
 
@@ -765,14 +782,19 @@ def _entry_views(manifest: RawManifest | None, entry: Mapping[str, object] | Non
 
 
 def resolve_components(plugin_dir: Path, manifest: RawManifest | None, *, plugin_name: str,
-                       entry: Mapping[str, object] | None = None) -> tuple[list[PluginComponent], list[str]]:
-    """Every component of the plugin plus the notes for rejected pieces."""
+                       entry: Mapping[str, object] | None = None,
+                       root_skills_only: bool = False) -> tuple[list[PluginComponent], list[str]]:
+    """Every component of the plugin plus the notes for rejected pieces.
+
+    ``root_skills_only`` is K10: the tree is the marketplace root and the
+    entry lists the skills it wants, so the root's default ``skills/`` folder is
+    never scanned."""
     errors: list[str] = []
     views = _entry_views(manifest, entry, plugin_name=plugin_name, errors=errors)
     if views is None:
         return [], errors
     view, extra = views
-    comps = _skills(plugin_dir, view, extra, plugin_name, errors)
+    comps = _skills(plugin_dir, view, extra, plugin_name, errors, root_skills_only=root_skills_only)
     comps += _agents(plugin_dir, view, extra, errors)
     comps += _commands(plugin_dir, view, extra, errors)
     comps += _hooks(plugin_dir, view, extra, errors)
