@@ -354,7 +354,9 @@ def _install_path_allowed(path: Path, root: Path) -> bool:
     if data_root is not None and target == data_root:
         return False
     if target.parent == base:
-        return True  # <root>/<slot> (the legacy layout)
+        # <root>/<slot> (the legacy layout); a reserved or dotted name (.versions,
+        # .marketplaces, data...) is a Ziro dir, never an install tree.
+        return not _slot_error(target.name)
     versions = _resolved(base / VERSIONS_DIR)
     if versions is None:
         return False
@@ -366,7 +368,7 @@ def _install_path_allowed(path: Path, root: Path) -> bool:
 def _rmtree_install(path: Path, *, root: Path) -> None:
     """Delete an install tree (the legacy or the versioned layout). Never raises
     and never touches anything outside the plugins root."""
-    if not _install_path_allowed(path, root):
+    if path.is_symlink() or not _install_path_allowed(path, root):
         logger.debug("refused to delete an install tree outside the plugins root")
         return
     fetchers.rmtree(path)
@@ -655,7 +657,7 @@ def commit(
     """
     staging = Path(staged.staging)
     pdir = staging.parent
-    if decision == "cancel":
+    if decision not in ("install", "safe_only"):  # cancel, and anything unknown
         _rmtree(staging, root=pdir)
         return InstallResult("cancelled", staged.plugin_id, None, "cancelled", staged.manifest)
 
@@ -685,20 +687,25 @@ def commit(
             _rmtree(staging, root=pdir)
             return InstallResult("error", staged.plugin_id, None, f"install failed: {exc}", staged.manifest)
 
+    # The consent was given for the staged tree: whatever sits at dest must be it.
+    if trust.plugin_content_hash(dest) != staged.content_hash:
+        if created:
+            _rmtree_install(dest, root=pdir)
+        return InstallResult("error", staged.plugin_id, None,
+                             "the installed tree does not match the staged one", staged.manifest)
+
     previous = _load_ledger().get(staged.plugin_id)
     prev_path = previous.get("path") if isinstance(previous, dict) else None
-    prev_trusted = bool(previous.get("trusted")) if isinstance(previous, dict) else False
     # A pending trust keeps the old record (it no longer matches the new
     # content, so the plugin is inert) and never records a new one.
-    keep_pending = bool(pending_trust and prev_trusted)
-    trusted = decision == "install" and staged.manifest.has_dangerous and not keep_pending
+    trusted = decision == "install" and staged.manifest.has_dangerous and not pending_trust
 
     entry: dict[str, object] = {
         "source": staged.source, "ref": staged.ref, "scope": staged.scope,
-        "path": str(dest), "trusted": prev_trusted if keep_pending else trusted,
+        "path": str(dest), "trusted": trusted,
         "version": staged.version, "marketplace": staged.marketplace,
         "entry_name": staged.entry_name, "spec": staged.spec,
-        "content_hash": staged.content_hash, "pending_trust": keep_pending,
+        "content_hash": staged.content_hash, "pending_trust": pending_trust,
         "installed_at": _utc_now(),
     }
     if not _update_ledger(lambda data: _set_entry(data, staged.plugin_id, entry)):
@@ -707,8 +714,13 @@ def commit(
             _rmtree_install(dest, root=pdir)
         return InstallResult("error", staged.plugin_id, None,
                              "the install ledger could not be written", staged.manifest)
+    # this tree is the active one again (a roll-back): it is no longer an orphan.
+    try:
+        Path(str(dest) + ORPHAN_SUFFIX).unlink(missing_ok=True)
+    except OSError:
+        logger.debug("the orphan marker could not be removed")
 
-    if not keep_pending:
+    if not pending_trust:
         try:
             if trusted:
                 trust.record_plugin_trust(staged.plugin_id, dest)
@@ -851,11 +863,22 @@ def update(
         return InstallResult("unchanged", pid, str(entry.get("path") or ""),
                              f"already at {staged.version}", staged.manifest,
                              notes=list(staged.notes))
-    # Force re-consent: drop the old trust so a changed tree is inert until the
-    # user consented to the new content.
-    trust.revoke_plugin_trust(pid)
-    trust.revoke_plugin_persona_consent(pid)
+    if _is_older(staged.version, previous_version):
+        staged.notes.append(f"version {printable_ascii(staged.version)[:MAX_VERSION_CHARS]} is older than "
+                            f"the installed {printable_ascii(previous_version)[:MAX_VERSION_CHARS]}")
+    # A changed tree is inert until the user consents to it: ``commit`` records or
+    # revokes the trust itself, so a cancelled update leaves the installed one alone.
     return commit(staged, consent(staged.manifest))
+
+
+def _is_older(new: str, old: str) -> bool:
+    """Whether version ``new`` sorts below ``old`` (False when either is not a version)."""
+    try:
+        from packaging.version import Version
+
+        return Version(new) < Version(old)
+    except Exception:  # noqa: BLE001 - "unknown" or a free-form string is not comparable
+        return False
 
 
 def retrust(plugin_id: str, *, consent: ConsentFn) -> InstallResult:
@@ -887,7 +910,7 @@ def retrust(plugin_id: str, *, consent: ConsentFn) -> InstallResult:
         decision = consent(manifest)
     except Exception:  # noqa: BLE001 - a failing prompt is a refusal
         decision = "cancel"
-    if decision == "cancel":
+    if decision not in ("install", "safe_only"):  # cancel, and anything unknown
         return InstallResult("cancelled", pid, str(path), "cancelled", manifest)
     if decision == "safe_only":
         try:
@@ -900,7 +923,7 @@ def retrust(plugin_id: str, *, consent: ConsentFn) -> InstallResult:
     try:
         trust.record_plugin_trust(pid, path)
         if plugin.settings.get("agent"):
-            trust.record_plugin_persona_consent(pid, path)
+            trust.record_plugin_persona_consent(pid, path, plugin.trust_entry)
     except OSError:
         logger.debug("the plugin trust record could not be written")
         return InstallResult("error", pid, str(path), "the trust record could not be written", manifest)
@@ -982,6 +1005,8 @@ def cleanup_orphans(
     moment = now or datetime.now(timezone.utc)
     cutoff = moment - timedelta(days=max_age_days)
     removed: list[Path] = []
+    active = {r for e in _load_ledger().values() if isinstance(e, dict)
+              and isinstance(e.get("path"), str) and (r := _resolved(Path(e["path"]))) is not None}
     for root in discovery._native_plugin_roots():
         for marker in _orphan_markers(root):
             stamp = _marker_stamp(marker)
@@ -994,7 +1019,7 @@ def cleanup_orphans(
                 except OSError:
                     pass
                 continue
-            if not _install_path_allowed(target, root):
+            if not _install_path_allowed(target, root) or _resolved(target) in active:
                 continue
             _rmtree_install(target, root=root)
             try:
@@ -1007,30 +1032,47 @@ def cleanup_orphans(
 
 def remove(plugin_id: str, *, keep_data: bool = False) -> bool:
     """Delete the plugin tree, its ledger entry, and its trust record. Returns
-    False when the plugin is not in the ledger."""
-    ledger = _load_ledger()
-    entry = ledger.pop(plugin_id, None)
-    if entry is None:
+    False when the plugin is not in the ledger or the ledger cannot be written
+    (then nothing is deleted). Never raises."""
+    found: list[dict] = []
+
+    def drop(data: dict[str, dict]) -> bool:
+        entry = data.get(plugin_id)
+        if not isinstance(entry, dict):
+            return False
+        found.append(entry)
+        del data[plugin_id]
+        return True
+
+    if not _update_ledger(drop) or not found:
         return False
+    entry = found[0]
     path = entry.get("path")
     if isinstance(path, str):
         try:
-            _rmtree_install(Path(path), root=_plugins_dir(entry.get("scope", "user")))
-        except RuntimeError:  # project layer gone: nothing safe to delete
-            pass
-        # the orphan marker of that tree goes with it
-        try:
-            Path(path + ORPHAN_SUFFIX).unlink(missing_ok=True)
-        except OSError:
+            root = _plugins_dir("project" if entry.get("scope") == "project" else "user")
+            if _install_path_allowed(Path(path), root):
+                _rmtree_install(Path(path), root=root)
+                # the orphan marker of that tree goes with it
+                Path(path + ORPHAN_SUFFIX).unlink(missing_ok=True)
+        except (OSError, RuntimeError):  # project layer gone: nothing safe to delete
             pass
     if not keep_data:
-        data = vars._data_dir_path(plugin_id)
-        if data.is_dir():
-            _rmtree(data, root=vars.data_root())
-    _save_ledger(ledger)
-    trust.revoke_plugin_trust(plugin_id)
-    trust.revoke_plugin_persona_consent(plugin_id)
-    discovery.reload_registry()
+        try:
+            data_dir = vars._data_dir_path(plugin_id)
+            if data_dir.is_dir():
+                _rmtree(data_dir, root=vars.data_root())
+        except (OSError, RuntimeError, ValueError):
+            logger.debug("the plugin data dir could not be removed")
+    try:
+        trust.revoke_plugin_trust(plugin_id)
+        trust.revoke_plugin_persona_consent(plugin_id)
+    except OSError:
+        logger.debug("the plugin trust record could not be removed")
+    try:
+        discovery.reload_registry()
+    except Exception:  # noqa: BLE001 - a scan failure never fails the removal
+        logger.debug("the plugin registry could not be reloaded")
     return True
 
 
