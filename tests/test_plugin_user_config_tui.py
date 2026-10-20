@@ -219,6 +219,31 @@ async def test_enable_without_options_opens_no_config():
         assert not isinstance(app.screen, PluginConfigModal)
 
 
+async def test_modal_survives_an_unreadable_config_store(plugin):
+    """An unreadable ``plugins/config.json`` (a directory here) must not kill the
+    Textual app: the modal opens, shows the error and saves nothing."""
+    from textual.widgets import Static
+
+    from ziro.core.paths import resolve_user_root
+    from ziro_cli.tui.plugin_panel import PluginConfigModal
+
+    cfg = resolve_user_root() / "plugins" / "config.json"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.mkdir(exist_ok=True)  # a directory: reading it raises OSError (EISDIR)
+
+    app, results = _host(PluginConfigModal(plugin))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        error = str(app.screen.query_one("#ucfg-error", Static).content)
+        assert "plugin options could not be read" in error
+        await pilot.click("#ucfg-save")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        error = str(app.screen.query_one("#ucfg-error", Static).content)
+    assert results == []  # nothing was saved: the store could not be read
+    assert "plugin options could not be read" in error
+
+
 def test_pending_route_pushes_modal(plugin):
     from ziro_cli.tui.app import ZiroTUI
     from ziro_cli.tui.plugin_panel import PluginConfigModal

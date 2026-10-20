@@ -350,10 +350,8 @@ class PluginConfigModal(ModalScreen[bool]):
         return escape_markup(" · ".join(parts))
 
     def compose(self) -> ComposeResult:
-        from ziro.plugins import user_config as uc
-
         p = self._plugin
-        current = uc.peek_values(p)
+        current, read_error = self._read_values()
         title = p.display_name or p.id
         with Vertical(id="plugin-config"):
             yield Static(
@@ -373,10 +371,31 @@ class PluginConfigModal(ModalScreen[bool]):
                         password=opt.sensitive,
                         id=f"ucfg-{key}",
                     )
-            yield Static("", id="ucfg-error")
+            error_line = Static(escape_markup(printable_ascii(read_error)), id="ucfg-error")
+            if read_error:
+                error_line.styles.height = "auto"  # the line is empty (no room) until there is one
+            yield error_line
             with Horizontal(classes="modal-actions"):
                 yield Button("Save", id="ucfg-save", variant="primary")
                 yield Button("Cancel", id="ucfg-cancel")
+
+    # ---- reading ----------------------------------------------------------
+
+    def _read_values(self) -> tuple[dict[str, str], str]:
+        """The stored values for display and the error line.
+
+        An unreadable ``plugins/config.json`` (a directory, EACCES) must never crash
+        the modal - and never the Textual app around it: there are no values to show
+        and the error is said instead."""
+        from ziro.plugins import user_config as uc
+        from ziro_cli.cli.plugin import OPTIONS_UNREADABLE
+
+        try:
+            return uc.peek_values(self._plugin), ""
+        except uc.UserConfigError:
+            return {}, OPTIONS_UNREADABLE
+        except Exception:  # noqa: BLE001 - a display must never take the app down
+            return {}, OPTIONS_UNREADABLE
 
     # ---- saving ----------------------------------------------------------
 
@@ -396,7 +415,9 @@ class PluginConfigModal(ModalScreen[bool]):
         from ziro.plugins import user_config as uc
 
         errors: list[str] = []
-        current = uc.peek_values(self._plugin)
+        current, read_error = self._read_values()
+        if read_error:
+            errors.append(read_error)  # the store could not be read: nothing below can succeed
         for key, opt in self._schema().items():
             raw = (values.get(key) or "").strip()
             if not raw:
