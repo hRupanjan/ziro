@@ -1834,7 +1834,7 @@ The SKILL.md frontmatter puts `hooks` as an inline JSON map (valid YAML flow sty
   - `build_graph`: both `tools` branches (with and without the compaction check) first test `_route_after_tools(state)`: `END` when the last message is an `AIMessage` with `additional_kwargs.get(HOOK_BLOCK_TAG)`, so a batch block never reaches the next model call.
   - **TaskCreated / TaskCompleted** (seam: the `isinstance(result, Command)` branch, before the update is merged, when `qname` is `tasks:write_todos` or `tasks:update_todo`): `result = await _apply_task_hooks(_runner, result, prev=state.get("todos") or [], qname=qname, config=config, state=state, modes_config=_modes_config)`. Created items: for `write_todos`, every item of the `ReplaceTodos` list whose `id` is not in `prev`. Completed items: every item of the update (the `ReplaceTodos` list or the `update_todo` patch list) whose `status` is `"done"` (Ziro's completed status) while the previous status of that id was not `"done"` (an item created as `"done"` fires both events, created first). Per item: `hook_context(event, config, state=state, modes_config=_modes_config, event_data={"task_id": id, "task_subject": content})` (`task_description` is omitted: Ziro todo items have no description field; `agent_id` comes from the common stdin fields inside subagents). A `deny` on `task_created` drops the item from the `ReplaceTodos` list; a `deny` on `task_completed` restores the previous status (or `"pending"` for a new item). Each refusal appends `\nTask "<content>" was rejected by a hook: <reason>` or `\nTask <id> was kept incomplete by a hook: <reason>` to the Command's ack `ToolMessage`. No matcher; `continue: false` is ignored (Task 3).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_tool_round_d78.py
@@ -1939,10 +1939,10 @@ async def test_task_created_block_drops_item_and_completed_block_keeps_status():
     assert "Task t1 was kept incomplete by a hook: enough" in out.update["messages"][0].content
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_tool_round_d78.py -q -p no:cacheprovider`. Expected: FAIL (`AssertionError` on the missing retry sentence; `seen == []` for the batch; no `HOOK_BLOCK_TAG` message; the rejected todo is still in the update).
-- [ ] **Step 3: Implement** the interfaces above. Hook specs in the test use the `<event>__<suffix>` name convention only to pick the event.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_tool_round_d78.py tests/test_hooks_tool_node_pr3.py tests/test_nodes.py tests/test_graph_router.py tests/test_tasks*.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): PermissionDenied, PostToolBatch, TaskCreated and TaskCompleted at the tool node (D78)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_tool_round_d78.py -q -p no:cacheprovider`. Expected: FAIL (`AssertionError` on the missing retry sentence; `seen == []` for the batch; no `HOOK_BLOCK_TAG` message; the rejected todo is still in the update).
+- [x] **Step 3: Implement** the interfaces above. Hook specs in the test use the `<event>__<suffix>` name convention only to pick the event.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_tool_round_d78.py tests/test_hooks_tool_node_pr3.py tests/test_nodes.py tests/test_graph_router.py tests/test_tasks*.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): PermissionDenied, PostToolBatch, TaskCreated and TaskCompleted at the tool node (D78)` (trailer).
 
 ### Task 16: `StopFailure` (D78)
 

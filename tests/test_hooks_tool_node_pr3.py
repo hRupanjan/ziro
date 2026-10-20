@@ -7,6 +7,7 @@ from langchain_core.tools import StructuredTool
 
 from ziro.hooks import HookRegistry, HookRunner
 from ziro.hooks.cc import cc_handler
+from ziro.graph.nodes import _HOOK_DATA_LABEL  # hook text on a tool result is labelled as data
 from ziro.hooks.models import HookDecision, HookEvent, HooksConfig, HookSpec
 
 
@@ -53,7 +54,7 @@ async def test_pre_and_post_context_appended_and_notice():
     node = make_dynamic_tool_node([_tool()], [], _reg(),
                                   runner=_runner(pre_tool_a="_pre_ctx", post_tool_b="_post_ctx"))
     out = await _run(node)  # a notice makes a state update, so the node returns a Command
-    assert out.update["messages"][0].content == "ran q\n\nPRE NOTE\n\nPOST NOTE"
+    assert out.update["messages"][0].content == f"ran q\n\n{_HOOK_DATA_LABEL}\nPRE NOTE\n\nPOST NOTE"
     assert out.update["turn_notices"] == ["hello user"]
 
 
@@ -86,7 +87,7 @@ async def test_exception_fires_post_tool_failure_and_its_context_joins_the_error
                                   runner=HookRunner(HookRegistry.from_config(HooksConfig(hooks=[spec]))))
     msg = (await _run(node))["messages"][0]
     assert msg.status == "error"
-    assert msg.content == "Error: kaput\n\nsaw PostToolUseFailure: kaput"
+    assert msg.content == f"Error: kaput\n\n{_HOOK_DATA_LABEL}\nsaw PostToolUseFailure: kaput"
 
 
 _hitl = lambda ctx: HookDecision(verb="interrupt", reason="sure?", payload={"hitl": True})

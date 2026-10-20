@@ -347,6 +347,13 @@ def _route_after_context(state: AgentState) -> str:
     return END if isinstance(last, AIMessage) and last.additional_kwargs.get(HOOK_BLOCK_TAG) else "agent"
 
 
+def _route_after_tools(state: AgentState, otherwise: str = "agent") -> str:
+    """A PostToolBatch hook block ends the turn: it never reaches the next model call."""
+    messages = state.get("messages") or []
+    last = messages[-1] if messages else None
+    return END if isinstance(last, AIMessage) and last.additional_kwargs.get(HOOK_BLOCK_TAG) else otherwise
+
+
 def mcp_hook_access(registry: ToolRegistry, policy: PermissionPolicy, modes_config: ModesConfig | None):
     """What an `mcp_tool` hook may call: an MCP-only tool lookup, and the F06 allow check. A hook cannot ask the
     human and holds no grants, so only a tool every execution mode would run unprompted passes."""
@@ -660,11 +667,11 @@ def build_graph(
     needs = getattr(compaction_node, "needs_compaction", None)
     if needs is not None:
         graph.add_conditional_edges(
-            "tools", lambda s: "compaction" if needs(s) else "agent",
-            {"compaction": "compaction", "agent": "agent"},
+            "tools", lambda s: _route_after_tools(s, "compaction" if needs(s) else "agent"),
+            {"compaction": "compaction", "agent": "agent", END: END},
         )
     else:
-        graph.add_edge("tools", "agent")
+        graph.add_conditional_edges("tools", _route_after_tools, {"agent": "agent", END: END})
 
     if policies.enable_output_guard:
         graph.add_node("output_guard", make_output_guard_node(evaluator))
