@@ -512,3 +512,9 @@ def test_prompt_hook_is_inert_when_untrusted_or_strict(plug, monkeypatch):
     build_callable(_spec(plug, HookEvent.post_turn, "Stop", raw))(
         hook_context(HookEvent.post_turn, {"configurable": {}}))
     assert calls == {}
+
+
+@pytest.mark.parametrize("url", ["ftp://example.com/x", "file:///etc/passwd", "gopher://93.184.216.34/"])
+def test_http_post_refuses_a_non_http_scheme_at_call_time(url):
+    with pytest.raises(PermissionError):
+        cc._http_post(url, body="{}", headers={}, timeout=2)
