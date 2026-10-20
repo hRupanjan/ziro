@@ -290,7 +290,7 @@ async def test_combined_turn_text_is_capped(tmp_path, monkeypatch):
     add_pending_context("t1", "x" * 500)
     runner = HookRunner(HookRegistry.from_config(HooksConfig(hooks=[])), max_context_chars=100)
     snap = await HooksContextProvider(runner).snapshot(_turn([HumanMessage("a")], tmp_path))
-    assert len(snap.text) < 300 and "truncated" in snap.text
+    assert len(snap.text) < 350 and "truncated" in snap.text
 
 
 async def test_refused_expansion_does_not_register_the_skills_hooks(tmp_path):

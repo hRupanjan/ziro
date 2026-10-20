@@ -584,6 +584,7 @@ async def run_subagent(
     if spawn_ctx.runner is not None:
         try:
             from ziro.context.render import escape_context
+            from ziro.graph.nodes import hook_feedback_label
             from ziro.hooks.models import HookEvent, hook_context
 
             # arun: off the loop, killed on cancel (a plugin hook can take seconds)
@@ -591,7 +592,8 @@ async def run_subagent(
                 HookEvent.subagent_start, config, state=state, tool_name=agent_id,
                 event_data={"agent_id": run_id, "agent_type": agent_id}))
             if start.context_text:
-                first_message = f"{first_message}\n\n{escape_context(start.context_text)}"
+                first_message = (f"{first_message}\n\n{hook_feedback_label('SubagentStart')}\n"
+                                 f"{escape_context(start.context_text)}")
             for note in start.notices:
                 logger.info("SubagentStart hook notice: {}", note)
         except Exception:  # noqa: BLE001 - a hook must never break a subagent run
@@ -679,7 +681,7 @@ async def run_subagent(
                     break
                 try:  # the same child graph and config: the child continues its own thread
                     final = await child_graph.ainvoke(
-                        {"messages": [_stop_continue_message(stop.reason, stop.context_text)]}, child_config)
+                        {"messages": [_stop_continue_message(stop.reason, stop.context_text, "SubagentStop")]}, child_config)
                 except GraphBubbleUp:
                     raise
                 except Exception as exc:  # noqa: BLE001 - the reply the child already gave stands
