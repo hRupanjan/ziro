@@ -1006,11 +1006,32 @@ def _resolve_dependencies(
     return allowed
 
 
+_DEPENDENCY_NOTES: dict[str, str] = {}  # plugin id -> the "off: dependency X is Y" note we added
+
+
+def _clear_dependency_notes(by_id: Mapping[str, Plugin]) -> None:
+    """Drop the runtime notes of the last computation.
+
+    A note in ``import_errors`` makes a plugin look like it "loaded nothing", so a
+    stale note would keep a plugin off forever once its dependency came back. The
+    notes are recomputed on every call instead."""
+    for pid, note in list(_DEPENDENCY_NOTES.items()):
+        p = by_id.get(pid)
+        if p is not None:
+            errors = getattr(p, "import_errors", None)
+            if errors is not None and note in errors:
+                errors.remove(note)
+        _DEPENDENCY_NOTES.pop(pid, None)
+
+
 def _note_dependency_off(
     wanted: set[str], result: set[str], by_id: Mapping[str, Plugin], blocked: set[str]
 ) -> None:
     """Tell the user why a plugin that was meant to be on is off: a dependency that is
-    disabled, missing or loaded nothing. Skips ones the gate or a failed load removed."""
+    disabled, missing or loaded nothing. Skips ones the gate or a failed load removed.
+
+    The note is a RUNTIME note (cleared on the next call), and it goes through
+    ``add_note`` so the note cap (MAX_NOTES) still applies."""
     for pid in wanted - result:
         p = by_id[pid]
         dep = next((d for d in _dep_ids(p) if d not in result), None)
@@ -1018,9 +1039,8 @@ def _note_dependency_off(
             continue
         why = "disabled" if dep in blocked else "not installed" if dep not in by_id else "not available"
         note = f"off: dependency {dep} is {why}"
-        errors = getattr(p, "import_errors", None)
-        if errors is not None and note not in errors:
-            errors.append(note)
+        add_note(p, note)
+        _DEPENDENCY_NOTES[pid] = note
 
 
 def effective_active_ids(
@@ -1048,6 +1068,7 @@ def effective_active_ids(
 
     plugins = _surface_plugins()
     by_id = {p.id: p for p in plugins}
+    _clear_dependency_notes(by_id)  # a stale note would keep the plugin off (and it looks unloaded)
     out: set[str] = set()
     blocked: set[str] = set()
     for p in plugins:

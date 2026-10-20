@@ -12,10 +12,43 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import itertools
 import os
 import sys
 
 import pytest
+
+from keyring.backend import KeyringBackend
+from keyring.errors import PasswordDeleteError
+
+
+class _MemoryKeyring(KeyringBackend):
+    """PR 4: the in-memory OS credential store every test sees (never the real one).
+
+    Defined once (not per test): the class body ran for every one of the ~5 450
+    tests, which is setup cost nobody needs. A test that needs the no-backend path
+    sets ``keyring.backends.fail.Keyring`` itself; the previous backend is restored
+    either way. Subprocesses get the fail backend through the env, so they can never
+    reach the real store."""
+
+    priority = 1
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.store: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service, username):
+        return self.store.get((service, username))
+
+    def set_password(self, service, username, password):
+        self.store[(service, username)] = password
+
+    def delete_password(self, service, username):
+        if self.store.pop((service, username), None) is None:
+            raise PasswordDeleteError(username)
+
+
+_CLAUDE_HOME_SEQ = itertools.count()
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -77,25 +110,6 @@ def memory_keyring(monkeypatch):
     fail backend through the env, so they can never reach the real store."""
     import keyring
     from keyring import core as keyring_core
-    from keyring.backend import KeyringBackend
-    from keyring.errors import PasswordDeleteError
-
-    class _MemoryKeyring(KeyringBackend):
-        priority = 1  # type: ignore[assignment]
-
-        def __init__(self) -> None:
-            super().__init__()
-            self.store: dict[tuple[str, str], str] = {}
-
-        def get_password(self, service, username):
-            return self.store.get((service, username))
-
-        def set_password(self, service, username, password):
-            self.store[(service, username)] = password
-
-        def delete_password(self, service, username):
-            if self.store.pop((service, username), None) is None:
-                raise PasswordDeleteError(username)
 
     # Read the private slot instead of get_keyring(): no backend auto-discovery (D-Bus probe) per test.
     previous = keyring_core._keyring_backend
@@ -110,8 +124,12 @@ def memory_keyring(monkeypatch):
 def _isolate_claude_code_settings(monkeypatch, tmp_path_factory):
     """PR 4: Claude Code settings are read from a per-test empty dir, and the
     project layer (the repo commits its own .claude/settings.json) is off unless
-    a test patches ziro.plugins.cc_settings.default_project_dir itself."""
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path_factory.mktemp("claude-home")))
+    a test patches ziro.plugins.cc_settings.default_project_dir itself.
+
+    The dir is NOT created: a test that writes settings creates it (and only it),
+    so the per-test cost is a path, not a mkdir for every test in the suite."""
+    home = tmp_path_factory.getbasetemp() / f"claude-home-{next(_CLAUDE_HOME_SEQ)}"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
     import ziro.plugins.cc_settings as _ccs
 
     monkeypatch.setattr(_ccs, "default_project_dir", lambda: None)

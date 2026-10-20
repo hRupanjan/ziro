@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
+from typing import TypedDict
 from urllib.parse import urlparse
 
 from ziro.plugins.manifest import (  # noqa: F401  (_read_frontmatter: kept for old importers)
@@ -22,9 +23,23 @@ from ziro.plugins.manifest import (  # noqa: F401  (_read_frontmatter: kept for 
     load_manifest,
     resolve_components,
 )
-from ziro.plugins.models import Plugin, PluginComponent, PluginOrigin, PluginSource, cap_notes, parse_dependencies
+from ziro.plugins.models import (
+    Plugin,
+    PluginComponent,
+    PluginDependency,
+    PluginOrigin,
+    PluginSource,
+    cap_notes,
+    parse_dependencies,
+)
 from ziro.plugins.text import printable_ascii
-from ziro.plugins.user_config import OPTIONS_TRUNCATED_NOTE, annotate_refs, parse_user_config, refuse_shell_refs
+from ziro.plugins.user_config import (
+    OPTIONS_TRUNCATED_NOTE,
+    UserConfigOption,
+    annotate_refs,
+    parse_user_config,
+    refuse_shell_refs,
+)
 
 
 def _is_url(value: str) -> bool:
@@ -111,9 +126,19 @@ def _channel_errors(raw: object, mcp_names: set[str]) -> list[str]:
     return errors
 
 
+class _ManifestExtras(TypedDict):
+    """The PR 4 fields of a plugin: a typed bundle, so a rename in
+    ``UserConfigOption`` or ``PluginDependency`` is a type error here (and not a
+    silent ``**extras`` that mypy cannot check)."""
+
+    user_config_schema: dict[str, UserConfigOption]
+    dependencies: list[PluginDependency]
+    settings: dict[str, str]
+
+
 def _manifest_extras(
     plugin_dir: Path, manifest: RawManifest | None, components: list[PluginComponent], plugin_name: str,
-) -> tuple[dict[str, object], list[PluginComponent], list[str]]:
+) -> tuple[_ManifestExtras, list[PluginComponent], list[str]]:
     """The PR 4 pass over a resolved plugin: userConfig, dependencies, refusals, refs, settings, channels."""
     schema, errors = parse_user_config(_raw_field(manifest, "userConfig", "user_config"))
     uc_failed = any(e != OPTIONS_TRUNCATED_NOTE for e in errors)
@@ -145,7 +170,7 @@ def _manifest_extras(
     if uc_failed or channel_errors:
         components, dependencies = [], []
         settings.pop("agent", None)
-    fields: dict[str, object] = {"user_config_schema": schema, "dependencies": dependencies, "settings": settings}
+    fields: _ManifestExtras = {"user_config_schema": schema, "dependencies": dependencies, "settings": settings}
     return fields, components, errors
 
 
@@ -177,7 +202,7 @@ def import_claude_code(
     else:
         components, comp_errors = resolve_components(plugin_dir, manifest, plugin_name=name, entry=entry)
         errors += comp_errors
-    extras: dict[str, object]
+    extras: _ManifestExtras
     extras, components, extra_errors = _manifest_extras(plugin_dir, manifest, components, name)
     errors += extra_errors
     entry_display, entry_enabled = e.get("displayName"), e.get("defaultEnabled")
@@ -204,7 +229,10 @@ def import_claude_code(
         has_bin=_is_dir(plugin_dir / "bin"),
         import_errors=list(dict.fromkeys(errors)),
         origin=origin,
-        **extras,  # type: ignore[arg-type]
+        # the PR 4 fields are passed by name (typed), not through ``**extras``
+        user_config_schema=extras["user_config_schema"],
+        dependencies=extras["dependencies"],
+        settings=extras["settings"],
     )
     from ziro.plugins.frontmatter import apply_frontmatter
 

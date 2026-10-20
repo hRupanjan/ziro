@@ -421,7 +421,7 @@ class PluginConfigModal(ModalScreen[bool]):
         for key, opt in self._schema().items():
             raw = (values.get(key) or "").strip()
             if not raw:
-                if opt.required and not current.get(key):
+                if opt.required and not current.get(key) and not read_error:
                     errors.append(f"{key} is required")
                 continue
             if not opt.sensitive and raw == current.get(key, ""):

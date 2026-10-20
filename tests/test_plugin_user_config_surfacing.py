@@ -277,6 +277,105 @@ def test_hooks_blocked_is_cached_briefly_and_follows_a_change(tmp_path, monkeypa
     assert not user_config.hooks_blocked(p.id)  # configuring takes effect at once, not after the TTL
 
 
+def test_the_code_view_cannot_expand_without_allow_sensitive(tmp_path):
+    """``allow_sensitive`` is the gate, not a comment: the code view (which holds the
+    real secret) is refused unless the caller asks for it."""
+    from ziro.plugins import user_config
+    from ziro.plugins.vars import expand_plugin_vars
+
+    p = _setup(tmp_path, {})
+    set_value(p.id, "TOKEN", "sk-1")
+    code = user_config.code_values(p.id)
+    assert code["TOKEN"] == "sk-1"
+    with pytest.raises(ValueError) as e:
+        expand_plugin_vars("x ${user_config.TOKEN}", plugin_root=tmp_path, plugin_id=p.id,
+                          project_dir=None, user_config=code, allow_sensitive=False)
+    assert "sk-1" not in str(e.value)  # the message never carries a value
+    assert expand_plugin_vars("x ${user_config.TOKEN}", plugin_root=tmp_path, plugin_id=p.id,
+                              project_dir=None, user_config=code, allow_sensitive=True) == "x sk-1"
+
+
+def test_the_masked_view_expands_without_allow_sensitive(tmp_path):
+    from ziro.plugins import user_config
+    from ziro.plugins.vars import expand_plugin_vars
+
+    p = _setup(tmp_path, {})
+    set_value(p.id, "TOKEN", "sk-1")
+    masked = user_config.markdown_values(p.id)
+    assert masked["TOKEN"] == "<sensitive:TOKEN>"
+    assert expand_plugin_vars("x ${user_config.TOKEN}", plugin_root=tmp_path, plugin_id=p.id,
+                              project_dir=None, user_config=masked, allow_sensitive=False) == "x <sensitive:TOKEN>"
+
+
+def test_markdown_sinks_never_expand_a_secret(tmp_path):
+    """Every Markdown sink gets the MASKED view: a secret never reaches the model."""
+    p = _setup(tmp_path, {
+        "skills/s/SKILL.md": "---\nname: s\ndescription: d\n---\n${user_config.TOKEN}\n",
+        "commands/go.md": "---\ndescription: d\n---\n${user_config.TOKEN}\n",
+    })
+    set_value(p.id, "TOKEN", "sk-1")
+    set_value(p.id, "NAME", "n")
+    skill = discovery.expand_for_plugin("${user_config.TOKEN}", p.id)
+    assert "<sensitive:TOKEN>" in skill and "sk-1" not in skill
+    specs = discovery.enabled_plugin_command_specs()
+    template = next(s[1] for s in specs if s[3] == p.id)
+    assert "<sensitive:TOKEN>" in template and "sk-1" not in template
+
+
+def test_hooks_blocked_fails_closed_on_an_unreadable_store(tmp_path):
+    """An unreadable config store must leave a hook that needs an option OFF: the
+    fail-open direction of a configuration gate is the dangerous one."""
+    from ziro.core.paths import resolve_user_root
+    from ziro.plugins import user_config
+
+    p = _setup(tmp_path, {})
+    cfg = resolve_user_root() / "plugins" / "config.json"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    if cfg.exists():
+        cfg.unlink()
+    cfg.mkdir()  # a directory: every read raises OSError (EISDIR)
+    user_config._hooks_blocked_cache.clear()
+    assert user_config.hooks_blocked(p.id) is True
+    assert user_config.option_env(p.id) == {}  # the hook env stays empty
+
+
+def test_a_plugin_without_a_required_option_is_not_blocked_by_an_unreadable_store(tmp_path):
+    """The gate is about a MISSING value: a plugin that needs no option is not
+    blocked by a store it never reads."""
+    from ziro.core.paths import resolve_user_root
+    from ziro.plugins import user_config
+    from ziro.plugins.registry import PluginRegistry
+
+    p = _setup(tmp_path, {})
+    p.user_config_schema = {}  # the plugin needs no option
+    reg = PluginRegistry()
+    reg.add(p)
+    discovery._REGISTRY = reg
+    cfg = resolve_user_root() / "plugins" / "config.json"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    if cfg.exists():
+        cfg.unlink()
+    cfg.mkdir()
+    user_config._hooks_blocked_cache.clear()
+    assert user_config.hooks_blocked(p.id) is False
+
+
+def test_component_blocked_fails_closed_on_an_unreadable_store(tmp_path):
+    """The same for a component that needs an option: it stays off (and says so)."""
+    from ziro.core.paths import resolve_user_root
+    from ziro.plugins import user_config
+
+    p = _setup(tmp_path, {"commands/go.md": "---\ndescription: d\n---\nuse ${user_config.NAME}\n"})
+    cfg = resolve_user_root() / "plugins" / "config.json"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    if cfg.exists():
+        cfg.unlink()
+    cfg.mkdir()
+    comp = next(c for c in p.components if c.kind == "command")
+    note = user_config.component_blocked(p, comp)
+    assert note is not None and "could not be read" in note
+
+
 def test_hooks_blocked_follows_the_cc_settings_file(tmp_path, monkeypatch):
     """A required option satisfied only by a CC value stops satisfying it when the
     CC file changes - the cached verdict must not outlive the file (the TTL)."""

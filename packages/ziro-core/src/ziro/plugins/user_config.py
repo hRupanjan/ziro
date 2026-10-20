@@ -6,7 +6,6 @@ a note, a log line or an exception message."""
 
 from __future__ import annotations
 
-import json
 import contextlib
 import json
 import math
@@ -53,6 +52,14 @@ class UserConfigError(ValueError):
     """A value was rejected. The message never contains the rejected value. It may carry plugin
     text (option names, paths, option lists) already stripped of control characters but NOT markup
     escaped: pass it through ``display_text`` before showing it in Rich or Textual."""
+
+
+class UserConfigReadError(UserConfigError):
+    """The option store could not be READ (a directory, EACCES, a symlink loop).
+
+    Distinct from a rejected value: the options are not known at all, so a gate that
+    depends on them must fail closed (a hook that needs an option stays off) instead
+    of treating the unknown as "no option is missing"."""
 
 
 def render(value: OptionValue) -> str:
@@ -319,7 +326,7 @@ def _load_store() -> dict[str, dict[str, object]]:
     except ValueError:  # JSONDecodeError and UnicodeDecodeError
         return {}
     except OSError:
-        raise UserConfigError("plugin options could not be read") from None
+        raise UserConfigReadError("plugin options could not be read") from None
     return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
 
 
@@ -549,8 +556,13 @@ def is_configured(plugin_id: str) -> bool:
 
 
 def missing_required(plugin: Plugin) -> list[str]:
+    """The required options that have no value. A plugin with no required option never
+    reads the store: the gate is about a MISSING value, not about the store."""
+    required = [k for k, o in _schema(plugin).items() if o.required]
+    if not required:
+        return []
     values = _values(plugin, include_sensitive=True, peek=True)
-    return [k for k, o in _schema(plugin).items() if o.required and not values.get(k)]
+    return [k for k in required if not values.get(k)]
 
 
 def needs_prompt(plugin: object) -> bool:
@@ -571,11 +583,26 @@ def _view(plugin_id: str, *, mask_sensitive: bool) -> dict[str, str]:
 
 
 def markdown_values(plugin_id: str) -> dict[str, str]:
+    """The MASKED view: a sensitive option reads ``<sensitive:KEY>``. Safe for a
+    Markdown body (it reaches the model)."""
     return _view(plugin_id, mask_sensitive=True)
 
 
-def code_values(plugin_id: str) -> dict[str, str]:
-    return _view(plugin_id, mask_sensitive=False)
+class CodeValues(dict[str, str]):
+    """The CODE view: a sensitive option carries the REAL value.
+
+    ``expand_plugin_vars`` refuses to expand this view unless the caller passes
+    ``allow_sensitive=True``, so a secret cannot reach a sink that asked for the
+    masked view (a Markdown body, an argv entry, ...). The marker is an attribute,
+    so the check needs no import and no plugin model."""
+
+    holds_secrets = True
+
+
+def code_values(plugin_id: str) -> CodeValues:
+    """The CODE view: a sensitive option carries the REAL value. Only for a sink
+    that is allowed to see it (an MCP env/header, a hook env)."""
+    return CodeValues(_view(plugin_id, mask_sensitive=False))
 
 
 def argv_values(plugin_id: str) -> dict[str, str]:
@@ -616,6 +643,12 @@ def component_blocked(plugin: Plugin, comp: PluginComponent) -> str | None:
         kind = comp.kind.replace("_", " ")
         return (f"{kind} {printable_ascii(comp.name)[:80]} is off: it needs plugin option {key} "
                 f"(run /plugins config {printable_ascii(plugin.id)[:80]})")
+    except UserConfigReadError:
+        # The store cannot be read: the options are unknown, so the component stays off
+        # (the fail-open direction would run it without the options it needs).
+        kind = comp.kind.replace("_", " ")
+        return (f"{kind} {printable_ascii(comp.name)[:80]} is off: "
+                "plugin options could not be read")
     except Exception:  # noqa: BLE001, an advisory check must never break discovery
         logger.debug("component_blocked failed for {}", getattr(plugin, "id", "?"))
         return None
@@ -661,7 +694,16 @@ def hooks_blocked(plugin_id: str) -> bool:
         return hit[2]
     try:
         plugin = _plugin(plugin_id)
-        blocked = plugin is not None and bool(missing_required(plugin))
+        if plugin is None:
+            blocked = False
+        else:
+            try:
+                blocked = bool(missing_required(plugin))
+            except UserConfigReadError:
+                # The store cannot be read: the options are unknown, so the hook stays
+                # OFF. Running it without the options it needs is the fail-open
+                # direction of a configuration gate.
+                blocked = True
     except Exception:  # noqa: BLE001
         return False
     _hooks_blocked_cache[plugin_id] = (now, stamp, blocked)

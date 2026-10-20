@@ -127,6 +127,36 @@ def test_a_waiting_prompt_takes_the_line_the_reader_reads():
     assert got == ["typed-answer"] and not errors
 
 
+def test_a_prompt_that_arrives_while_the_reader_starts_is_still_shown():
+    """The question must be shown even when it arrives in the window between the
+    reader taking the pending request and marking the read in flight: the user has
+    to learn which option is being asked."""
+    import time
+
+    console = _BlockingConsole(["typed-answer"])
+    repl = ReplInput(console)
+    real_current = repl._current
+
+    def _slow_current():
+        # The reader is exactly in that window: it took the request (none yet) and
+        # has not marked the read in flight. The prompt lands here.
+        result = real_current()
+        deadline = time.time() + 2
+        while time.time() < deadline and repl._request is None:
+            time.sleep(0.005)
+        return result
+
+    repl._current = _slow_current  # type: ignore[method-assign]
+    reader, reader_out = _start_reader(repl, 1)
+    worker, got, errors = _start_asker(repl, "Token (TOKEN): ")
+    console.release.set()  # the user types the answer
+    reader.join(3)
+    worker.join(3)
+    shown = [*console.prompts, *console.printed]
+    assert any("Token (TOKEN): " in text for text in shown), shown
+    assert got == ["typed-answer"] and not errors
+
+
 def test_a_secret_is_never_echoed(armed_echo):
     """The echo is turned off BEFORE the user types, so the value the reader picks up
     from the in-flight chat read is never printed."""

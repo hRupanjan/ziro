@@ -87,6 +87,7 @@ def test_no_pr4_errors_and_defaults(tmp_path):
 
 
 def test_langfuse_schema_prompt_hooks_and_env(tmp_path):
+    from ziro.core.paths import resolve_user_root
     from ziro.plugins.user_config import (component_blocked, missing_required, needs_prompt,
                                           option_env, set_value)
 
@@ -104,11 +105,65 @@ def test_langfuse_schema_prompt_hooks_and_env(tmp_path):
     set_value(lf.id, "LANGFUSE_PUBLIC_KEY", "pk-lf-1")
     env = option_env(lf.id)
     assert len(env) == 7
+    # the secret REACHES the hook env (without it the feature would not work)
+    assert env["CLAUDE_PLUGIN_OPTION_LANGFUSE_SECRET_KEY"] == "sk-lf-1"
+    assert env["CLAUDE_PLUGIN_OPTION_LANGFUSE_PUBLIC_KEY"] == "pk-lf-1"
     assert env["CLAUDE_PLUGIN_OPTION_LANGFUSE_BASE_URL"] == "https://us.cloud.langfuse.com"
     assert env["CLAUDE_PLUGIN_OPTION_CC_LANGFUSE_DEBUG"] == "false"
     assert env["CLAUDE_PLUGIN_OPTION_CC_LANGFUSE_MAX_CHARS"] == "20000"
     assert component_blocked(lf, hook) is None
     assert discovery.effective_active_ids(None) == {lf.id, sk.id}
+    # ... and it is in the credential store ONLY: never in config.json on disk
+    config_json = resolve_user_root() / "plugins" / "config.json"
+    on_disk = config_json.read_text(encoding="utf-8") if config_json.exists() else ""
+    assert "sk-lf-1" not in on_disk
+    assert "$sensitive_set" in on_disk  # only the marker of the held secret
+
+
+def _tui_host(screen):
+    """A Textual host that pushes ``screen`` (the plugin config modal)."""
+    import ziro_cli.tui.app as tui_app
+    from textual.app import App, ComposeResult
+    from textual.widgets import Static
+
+    results: list[object] = []
+
+    class Host(App):
+        CSS_PATH = str(Path(tui_app.__file__).with_name("styles.tcss"))
+
+        def compose(self) -> ComposeResult:
+            yield Static("host")
+
+        def on_mount(self) -> None:
+            self.push_screen(screen, callback=results.append)
+
+    return Host(), results
+
+
+async def test_the_tui_modal_saves_the_secret_only_in_the_credential_store(tmp_path):
+    """The TUI half of the prompt: the modal opens for a plugin that needs options,
+    saves, and the secret reaches neither the modal's own text nor config.json."""
+    from textual.widgets import Input, Static
+
+    from ziro.core.paths import resolve_user_root
+    from ziro_cli.tui.plugin_panel import PluginConfigModal
+
+    lf, _sk = _plugins(tmp_path)
+    _registry(lf)
+    app, results = _tui_host(PluginConfigModal(lf))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.screen.query_one("#ucfg-LANGFUSE_SECRET_KEY", Input).value = "sk-lf-1"
+        app.screen.query_one("#ucfg-LANGFUSE_PUBLIC_KEY", Input).value = "pk-lf-1"
+        await pilot.click("#ucfg-save")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        shown = " ".join(str(w.content) for w in app.screen.query(Static))
+    assert results == [True]
+    assert "sk-lf-1" not in shown  # never in the modal's own text
+    config_json = resolve_user_root() / "plugins" / "config.json"
+    on_disk = config_json.read_text(encoding="utf-8") if config_json.exists() else ""
+    assert "sk-lf-1" not in on_disk
 
 
 # --- the review fixes, on the same plugin shapes ----------------------------

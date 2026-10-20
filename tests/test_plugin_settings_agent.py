@@ -98,6 +98,23 @@ def test_agent_file_escaping_the_plugin_root_is_ignored(tmp_path):
     assert discovery.plugin_persona_override(_cfg(p)) is None
 
 
+def test_the_persona_body_never_carries_a_secret(tmp_path):
+    """The persona body is Markdown: it gets the MASKED view, so a secret never
+    replaces the agent's soul."""
+    uc = {"TOKEN": {"type": "string", "title": "t", "description": "d", "sensitive": True}}
+    p = _setup(tmp_path, {"agent": "rev"}, user_config=uc)
+    _consent(p)
+    from ziro.plugins.user_config import set_value
+
+    set_value(p.id, "TOKEN", "sk-1")
+    (tmp_path / "p" / "agents" / "rev.md").write_text(
+        "---\nname: rev\ndescription: d\n---\nYou are ${user_config.TOKEN}\n", encoding="utf-8")
+    _consent(p)  # after the edit: the consent is hash-bound
+    out = discovery.plugin_persona_override(_cfg(p))
+    assert out is not None
+    assert "<sensitive:TOKEN>" in out and "sk-1" not in out
+
+
 def test_node_helper_top_level_only(monkeypatch):
     from ziro.graph import nodes
 

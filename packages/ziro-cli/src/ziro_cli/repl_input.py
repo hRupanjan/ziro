@@ -132,10 +132,15 @@ class ReplInput:
         A waiting prompt takes the line (masked when the prompt asked for a
         secret) and ``None`` is returned - the line is not a chat line. Otherwise
         the chat line is returned."""
-        request = self._current()
+        with self._lock:
+            # The pending request and the "a read is in flight" flag are taken in ONE
+            # lock acquisition: a prompt that arrived between them would find
+            # ``_reading`` False (so it would not print its question) while the
+            # reader was already blocking on the chat prompt - the user would never
+            # see which option is being asked.
+            request = self._request
+            self._reading = True
         if request is not None:
-            with self._lock:
-                self._reading = True
             try:
                 line = self._read(request.question, secret=request.secret, armed=request.armed)
             except (EOFError, KeyboardInterrupt) as exc:
@@ -149,8 +154,6 @@ class ReplInput:
             self._finish()
             self._deliver(request, line)
             return None
-        with self._lock:
-            self._reading = True
         try:
             line = self._read(CHAT_PROMPT, secret=False, armed=False)
         finally:

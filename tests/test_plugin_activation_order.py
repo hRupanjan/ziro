@@ -218,6 +218,20 @@ def test_thread_enabled_plugin_with_disabled_dependency_gets_a_note():
     assert len(a.import_errors) == 1  # not repeated per call
 
 
+def test_the_dependency_off_note_is_dropped_when_the_dependency_comes_back():
+    """The note is a RUNTIME note: a dependency that is enabled again must not leave a
+    stale "off" line on the plugin forever."""
+    _reg(_p("m/a", "b", on=False), _p("m/b"))
+    discovery.set_enabled("m/b", False)
+    ti.set_thread_plugin("t1", "m/a", True)
+    assert discovery.effective_active_ids("t1") == set()
+    a = next(p for p in discovery.get_registry().plugins() if p.id == "m/a")
+    assert a.import_errors == ["off: dependency m/b is disabled"]
+    discovery.set_enabled("m/b", True)
+    assert discovery.effective_active_ids("t1") == {"m/a", "m/b"}
+    assert a.import_errors == []
+
+
 def test_missing_dependency_off_note_is_not_duplicated_by_discovery_note():
     _reg(_p("m/a", "ghost"))
     assert discovery.effective_active_ids(None) == set()
