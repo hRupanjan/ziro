@@ -201,3 +201,87 @@ def test_huge_value_does_not_raise():
 def test_never_raises_on_garbage_policy():
     s = CCSettings(strict_known_marketplaces=(object(),), blocked_marketplaces=(None,))  # type: ignore[arg-type]
     assert marketplace_allowed(GH, s)[0] is False
+
+
+# ---- canonicalisation: equivalent or hostile forms must not evade a block or slip past an allowlist ----
+
+_HOST_ALLOW = _strict({"source": "hostPattern", "hostPattern": r"^git\.corp\.example$"})
+_OWNER_ALLOW = _strict({"source": "github", "repo": "acme/*"})
+_BLOCK_EVIL = _blocked({"source": "github", "repo": "evil/x"})
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.example#@git.corp.example/r",
+        "https://evil.example?@git.corp.example/r",
+        "https://evil.example\\@git.corp.example/r",
+        "https://evil.example/x#@git.corp.example/r",
+    ],
+)
+def test_userinfo_lookalike_in_fragment_or_query_does_not_pass_host_allowlist(url):
+    assert marketplace_allowed({"name": "tools", "source": "git", "url": url}, _HOST_ALLOW)[0] is False
+
+
+def test_real_userinfo_is_dropped_for_host_matching():
+    ok = {"name": "tools", "source": "git", "url": "https://user:pw@GIT.corp.example:8443/r.git"}
+    assert marketplace_allowed(ok, _HOST_ALLOW) == (True, "")
+
+
+def test_fragment_at_does_not_pass_owner_wildcard():
+    src = {"name": "tools", "source": "git", "url": "https://evil.example#@github.com/acme/x"}
+    assert marketplace_allowed(src, _OWNER_ALLOW)[0] is False
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com:443/evil/x",
+        "https://github.com//evil/x",
+        "https://github.com/evil/./x",
+        "https://github.com/evil/x?a=1",
+        "https://github.com/evil/x#f",
+        "ssh://git@github.com:22/evil/x",
+        "ssh://git@github.com:2222/evil/x.git/",
+        "git@github.com:evil/x.git",
+        "git@github.com:/evil/x",
+        "HTTPS://WWW.GitHub.com/Evil/X/",
+        "https://github.com/evil/x/",
+    ],
+)
+def test_equivalent_forms_of_a_blocked_repo_stay_blocked(url):
+    src = {"name": "tools", "source": "git", "url": url}
+    assert marketplace_allowed(src, _BLOCK_EVIL)[0] is False
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"source": "github", "repo": "acme/../evil/x"},
+        {"source": "git", "url": "https://github.com/acme/../evil/x"},
+        {"source": "git", "url": "https://github.com/acme/%2e%2e/evil/x"},
+        {"source": "git", "url": "https://github.com/acme//x"},
+    ],
+)
+def test_dotdot_and_empty_segments_are_refused(source):
+    src = {"name": "tools", **source}
+    assert marketplace_allowed(src, _OWNER_ALLOW) == (False, NOT_LISTED)
+    assert marketplace_allowed(src, _blocked({"source": "github", "repo": "other/y"}))[0] is False
+
+
+def test_owner_wildcard_compares_first_segment_exactly():
+    assert marketplace_allowed({**GH, "repo": "acme/tools"}, _OWNER_ALLOW) == (True, "")
+    assert marketplace_allowed({**GH, "repo": "acmecorp/tools"}, _OWNER_ALLOW)[0] is False
+    assert marketplace_allowed({**GH, "source": "git", "url": "https://github.com/acme"}, _OWNER_ALLOW)[0] is False
+
+
+def test_unparseable_urls_are_refused_not_raised():
+    for url in ("https://[bad", "ftp://github.com/acme/x", "https:///acme/x", "https://github.com/acme/x\x00"):
+        src = {"name": "tools", "source": "git", "url": url}
+        assert marketplace_allowed(src, _OWNER_ALLOW)[0] is False
+        assert marketplace_allowed(src, _blocked({"source": "github", "repo": "a/b"}))[0] is False
+
+
+def test_malformed_blocklist_url_entry_blocks():
+    entry = {"source": "git", "url": "https://github.com/a/../b"}
+    assert marketplace_allowed(GH, _blocked(entry))[0] is False

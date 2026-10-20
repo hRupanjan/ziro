@@ -153,24 +153,45 @@ def load_cc_settings(project_dir: Path | None) -> CCSettings:
 
 _MAX_TEXT = 4096  # longest string a policy regex is run on; longer is undecidable
 _SCP = re.compile(r"^[\w.-]+@([\w.-]+):(.+)$")
-_SCHEME = re.compile(r"^(ssh|git|http)s?://([^@/]+@)?")
+_SCHEMES = frozenset({"ssh", "git", "http", "https"})
+_UNSAFE = re.compile(r"[\x00-\x20\x7f\\]|%2[ef]")  # controls, backslash, encoded dot or slash
 _KINDS = ("github", "git", "url", "file", "directory", "skills-dir")
 
 
 def _canon(source: Mapping[str, object]) -> str | None:
+    """One form per repository (``https://host/owner/repo``) so equivalent URLs cannot evade a block.
+    Built from ``urlsplit`` pieces only (never a regex over userinfo), dropping userinfo, port, query and
+    fragment. None = not a canonicalisable network source (bad scheme, no host, ``..``, empty segment)."""
     kind, repo, url = source.get("source"), source.get("repo"), source.get("url")
-    if kind == "github" and isinstance(repo, str):
-        text = f"https://github.com/{repo}"
-    elif kind in ("git", "url") and isinstance(url, str):
-        text = url
-    else:
+    try:
+        if kind == "github" and isinstance(repo, str):
+            host, path = "github.com", repo.strip().lower()
+            if not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", path):
+                return None
+        elif kind in ("git", "url") and isinstance(url, str):
+            text = url.strip().lower()
+            if _UNSAFE.search(text):
+                return None
+            if m := _SCP.match(text):
+                text = f"ssh://{m.group(1)}/{m.group(2).removeprefix('/')}"
+            parts = urlsplit(text)
+            if parts.scheme not in _SCHEMES or not parts.hostname:
+                return None
+            host, path = parts.hostname.removeprefix("www."), parts.path
+        else:
+            return None
+    except ValueError:
         return None
-    text = text.lower().strip()
-    if m := _SCP.match(text):
-        text = f"https://{m.group(1)}/{m.group(2)}"
-    text = _SCHEME.sub("https://", text).rstrip("/")
-    text = text.removesuffix(".git")
-    return text.replace("://www.", "://", 1)
+    segs = path.split("/")
+    segs = segs[1:] if segs[:1] == [""] else segs
+    segs = segs[:-1] if segs[-1:] == [""] else segs
+    segs = [s for s in segs if s != "."]
+    if not segs or any(s in ("", "..") for s in segs):
+        return None
+    segs[-1] = segs[-1].removesuffix(".git")
+    if not segs[-1]:
+        return None
+    return f"https://{f'[{host}]' if ':' in host else host}/{'/'.join(segs)}"
 
 
 def _search(pattern: object, text: str | None) -> bool | None:
@@ -230,13 +251,13 @@ def _matches(entry: object, source: Mapping[str, object], *, blocklist: bool) ->
         owner = locator[:-2].lower()
         if not owner or "/" in owner:
             return bad
-        canon = _canon(source)
+        canon = _canon(source)  # no ".." or empty segment survives, so this compares the first segment exactly
         return canon is not None and canon.startswith(f"https://github.com/{owner}/")
     if ref != source.get("ref") or path != source.get("path"):
         return False
     if blocklist:
         mine, theirs = _canon(entry), _canon(source)
-        return mine is not None and mine == theirs
+        return bad if mine is None else mine == theirs
     return src_kind == kind and source.get("repo" if kind == "github" else "url") == locator
 
 
@@ -258,6 +279,8 @@ def marketplace_allowed(source: Mapping[str, object], settings: CCSettings) -> t
             return True, ""
         if not _valid_source(source):
             return not_listed
+        if source.get("source") in ("github", "git", "url") and _canon(source) is None:
+            return not_listed  # unparseable, "..", empty segment, odd scheme: never equivalent to anything listed
         if any(_matches(e, source, blocklist=True) for e in settings.blocked_marketplaces):
             return False, f'Marketplace "{shown}" is blocked by enterprise policy'
         if strict is not None and not any(_matches(e, source, blocklist=False) for e in strict):
