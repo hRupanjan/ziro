@@ -478,10 +478,10 @@ official_marketplaces:
     auto_update: false
 ```
   - `ziro.plugins.vendor_policy` (stdlib, pydantic and yaml only; every model `ConfigDict(frozen=True, extra="forbid")`): `class ReservedPluginNames(BaseModel)`: `error_prefixes: tuple[str, ...]`, `error_exact: frozenset[str]`, `official_with: frozenset[str]`, `warning_words: frozenset[str]` (PR 7 applies them to the normalized name: error when it equals one of `error_exact`, starts with one of `error_prefixes`, or has the word `official` and a word in `official_with`; warning when a word is in `warning_words`). `class ReservedMarketplaceNames(BaseModel)`: `names: frozenset[str]`, `official_with: frozenset[str]`, `allowed_github_org: str`; `is_reserved(self, name: str) -> bool` (`n = name.lower()`; `n in self.names or ("official" in n and any(w in n for w in self.official_with))`); `source_allowed(self, source: str) -> bool` (`s = source.strip().lower()`, `org = self.allowed_github_org.lower()`: `s.startswith(f"{org}/") and s.count("/") == 1`, or `s` starts with `https://github.com/{org}/`, `git@github.com:{org}/` or `ssh://git@github.com/{org}/`). `class OfficialMarketplace(BaseModel)`: `name: str`, `source: str | None = None`, `auto_update: bool = False`. `class VendorPolicy(BaseModel)`: `reserved_plugin_names: ReservedPluginNames`, `reserved_marketplace_names: ReservedMarketplaceNames`, `official_marketplaces: tuple[OfficialMarketplace, ...]`; `official_auto_update(self, name: str) -> bool` (`True` only for an entry with that exact name and `auto_update: true`).
-  - `@functools.cache def load_vendor_policy() -> VendorPolicy`: reads the bundled file with `importlib.resources`, `yaml.safe_load`, `VendorPolicy.model_validate`. A missing or invalid bundled file raises (`FileNotFoundError` / `pydantic.ValidationError`): it is a packaging bug, never user input.
+  - `@functools.cache def load_vendor_policy() -> VendorPolicy`: reads the bundled file with `importlib.resources`, `yaml.safe_load`, `VendorPolicy.model_validate`. A missing or invalid bundled file raises (`FileNotFoundError` / `pydantic.ValidationError`): it is a packaging bug, never user input. **Implemented as a never-raising loader** (worker, 2026-10-20): the read is bounded (`MAX_POLICY_BYTES`), and a missing, unreadable, oversized, non-UTF-8, non-YAML or wrongly shaped file logs a debug line and returns `VendorPolicy.fail_closed()` (every marketplace name reserved, no source allowed, no marketplace auto-updating). `load_vendor_policy_strict()` keeps the raising contract for a caller that must see the packaging bug. Reason: `add_marketplace` may only raise `MarketplaceRefused` (Global Constraints) and the never-raise rule of the worker brief; the fail-closed policy refuses where a broken policy could widen access.
 - Consumes: nothing.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_vendor_policy.py
@@ -540,10 +540,43 @@ def test_no_other_module_hardcodes_vendor_lists():
     assert hits == []
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_vendor_policy.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.vendor_policy'` and the data-file assertion.
-- [ ] **Step 3: Implement** the two files above (`vendor_policy.py` holds no name list of its own; its docstring points at the YAML file and D102).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_vendor_policy.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
-- [ ] **Step 5: Commit** `feat(plugins): bundled vendor policy for reserved names and official marketplaces (D102)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_vendor_policy.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.vendor_policy'` and the data-file assertion.
+
+> Run 2026-10-20 (worker): 11 errors, 0 failed. Every test errored at setup with
+> `ModuleNotFoundError: No module named 'ziro.plugins.vendor_policy'` (the autouse cache-clear
+> fixture imports the module), so the data-file assertion never ran either: the reason is the
+> stated one.
+- [x] **Step 3: Implement** the two files above (`vendor_policy.py` holds no name list of its own; its docstring points at the YAML file and D102).
+
+> Run 2026-10-20 (worker): the YAML file is the plan's content verbatim (plus one comment line
+> about the empty rule set). The module holds the four models and the loader, with two
+> adaptations of the plan's interface, both recorded in the run log:
+> 1. `load_vendor_policy()` never raises: the read is bounded (`MAX_POLICY_BYTES = 64 KB`,
+>   `res.open("rb").read(MAX + 1)`), and a missing, unreadable, oversized, non-UTF-8, non-YAML or
+>   wrongly shaped file yields the fail-closed policy (every marketplace name reserved, no source
+>   allowed, no marketplace auto-updating) plus a `logger.debug` line. The plan's own global
+>   constraint ("the single deliberate exception is `MarketplaceRefused` from `add_marketplace`")
+>   and the never-raise rule both require a loader that cannot crash a caller; the fail-closed
+>   policy can only refuse, never widen access.
+> 2. `load_vendor_policy_strict()` keeps the plan's literal contract (a missing or malformed
+>   bundled file raises `FileNotFoundError` / `pydantic.ValidationError`: a packaging bug, never
+>   user input) for a caller that must see it.
+>
+> The fail-closed policy is expressed with the plan's model fields (no extra field): an empty
+> rule set means "the file could not be read", so `is_reserved` is True for every name and
+> `source_allowed` is False for every source (an empty `allowed_github_org` refuses everything);
+> the plugin-name rules refuse every name (the empty prefix matches every name).
+> `source_allowed` also requires the repo part to be a single segment (the plan's bare
+> `owner/repo` form; the URL forms get the same rule, so a nested path is refused too).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_vendor_policy.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+
+> Run 2026-10-20 (worker): 13 passed (the plan's five tests plus eight guard tests: a missing
+> file, a malformed file, a wrongly shaped file, a non-UTF-8 file, an unexpected error, an oversize
+> file, the fail-closed policy itself and the strict loader). `uv run mypy .`: Success (684 source
+> files). `pytest tests -k "plugin or marketplace"`: 1114 passed, 0 failed. A built wheel ships
+> `ziro/plugins/data/vendor_policy.yaml` (checked with `uv build --package ziro-core`), so
+> `pyproject.toml` needs no change.
+- [x] **Step 5: Commit** `feat(plugins): bundled vendor policy for reserved names and official marketplaces (D102)` (trailer).
 
 ---
 
