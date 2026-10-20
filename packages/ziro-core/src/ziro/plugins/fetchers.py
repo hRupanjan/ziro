@@ -36,6 +36,7 @@ import shlex
 import shutil
 import socket
 import stat
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -77,6 +78,8 @@ MAX_REDIRECTS = 5
 MAX_ENTRIES = 100_000
 MAX_FILE_BYTES = 512 * 1024 * 1024
 MAX_TOTAL_BYTES = 1024 * 1024 * 1024
+# The zip central directory is parsed whole: ~46 bytes of header plus the name per entry.
+MAX_ZIP_DIRECTORY_BYTES = 16 * 1024 * 1024
 MAX_RATIO = 50
 CHUNK_BYTES = 1024 * 1024
 
@@ -735,17 +738,67 @@ def _download(
 
 @dataclass(frozen=True)
 class _Member:
-    """One archive member: its safe name, its size and whether it is a dir."""
+    """One archive member: its safe name, its size and whether it is a dir.
+
+    ``ref`` is the archive's own entry object (``ZipInfo`` or ``TarInfo``): the
+    extraction reads exactly this entry, never "the entry with this name".
+    """
 
     name: str
     target: str
     size: int
     is_dir: bool
+    executable: bool
+    ref: object
+
+
+def _add_member(members: list[_Member], seen: set[str], member: _Member) -> None:
+    """Collect a member, refusing the 100,001st and a second one for the same target."""
+    key = member.target.casefold()  # a case-insensitive filesystem folds these together
+    if key in seen:
+        raise FetchError(f"archive has duplicate entries: {_safe(member.name)}")
+    seen.add(key)
+    members.append(member)
+    if len(members) > MAX_ENTRIES:
+        raise FetchError("archive has too many entries")
+
+
+def _check_zip_directory(archive: Path) -> None:
+    """Refuse a zip whose end record announces too many entries, before ``ZipFile`` parses them.
+
+    ``ZipFile`` builds a ``ZipInfo`` for every central directory entry up front, so
+    the count and the directory size are read from the end-of-central-directory
+    record first (and from its zip64 twin when the 16/32 bit fields overflow).
+    """
+    try:
+        with archive.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            tail_len = min(size, 22 + 65535)
+            fh.seek(size - tail_len)
+            tail = fh.read(tail_len)
+            at = tail.rfind(b"PK\x05\x06")
+            if at < 0 or len(tail) - at < 22:
+                raise FetchError("could not read the archive: not a zip file")
+            entries, directory = struct.unpack("<HL", tail[at + 10 : at + 16])
+            if (entries == 0xFFFF or directory == 0xFFFFFFFF) and at >= 20 and tail[at - 20 : at - 16] == b"PK\x06\x07":
+                offset = struct.unpack("<Q", tail[at - 12 : at - 4])[0]
+                fh.seek(offset)
+                record = fh.read(56)
+                if len(record) < 56 or record[:4] != b"PK\x06\x06":
+                    raise FetchError("could not read the archive: bad zip64 record")
+                entries, directory = struct.unpack("<QQ", record[32:48])
+    except (OSError, struct.error):
+        raise FetchError("could not read the archive") from None
+    if entries > MAX_ENTRIES or directory > MAX_ZIP_DIRECTORY_BYTES:
+        raise FetchError("archive has too many entries")
 
 
 def _zip_members(archive: Path) -> list[_Member]:
-    """The members of a zip, refusing a link or a device file."""
+    """The members of a zip, refusing a link, a device file or a duplicate."""
     members: list[_Member] = []
+    seen: set[str] = set()
+    _check_zip_directory(archive)
     try:
         with zipfile.ZipFile(archive) as zf:
             for info in zf.infolist():
@@ -754,16 +807,18 @@ def _zip_members(archive: Path) -> list[_Member]:
                     raise FetchError(f"archive contains a link: {_safe(info.filename)}")
                 if stat.S_ISCHR(mode) or stat.S_ISBLK(mode) or stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
                     raise FetchError(f"archive contains a device file: {_safe(info.filename)}")
-                members.append(
+                _add_member(
+                    members,
+                    seen,
                     _Member(
                         info.filename,
                         _member_name(info.filename),
                         int(info.file_size),
                         info.is_dir(),
-                    )
+                        bool(mode & stat.S_IXUSR),
+                        info,
+                    ),
                 )
-                if len(members) > MAX_ENTRIES:
-                    raise FetchError("archive has too many entries")
     except FetchError:
         raise
     except (OSError, zipfile.BadZipFile, RuntimeError, ValueError) as exc:
@@ -772,20 +827,32 @@ def _zip_members(archive: Path) -> list[_Member]:
 
 
 def _tar_members(archive: Path) -> list[_Member]:
-    """The members of a tar, refusing a link or a device file."""
+    """The members of a tar, refusing a link, a device file or a duplicate.
+
+    The headers are read one at a time (never ``getmembers``), so the entry cap
+    stops the walk at entry 100,001 instead of after every header is in memory.
+    """
     members: list[_Member] = []
+    seen: set[str] = set()
     try:
         with tarfile.open(archive, mode="r:*") as tf:
-            for info in tf.getmembers():
+            for info in tf:
                 if info.issym() or info.islnk():
                     raise FetchError(f"archive contains a link: {_safe(info.name)}")
                 if info.isdev() or info.isfifo():
                     raise FetchError(f"archive contains a device file: {_safe(info.name)}")
-                members.append(
-                    _Member(info.name, _member_name(info.name), int(info.size), info.isdir())
+                _add_member(
+                    members,
+                    seen,
+                    _Member(
+                        info.name,
+                        _member_name(info.name),
+                        int(info.size),
+                        info.isdir(),
+                        bool(info.mode & stat.S_IXUSR),
+                        info,
+                    ),
                 )
-                if len(members) > MAX_ENTRIES:
-                    raise FetchError("archive has too many entries")
     except FetchError:
         raise
     except (OSError, tarfile.TarError, RuntimeError, ValueError) as exc:
@@ -817,9 +884,14 @@ def _check_member_caps(members: list[_Member], archive_size: int) -> None:
         raise FetchError("archive compression ratio too high")
 
 
-def _write_member(dest: Path, name: str, source: IO[bytes], limit: int) -> int:
-    """Write one member into ``dest``, bounded by ``limit`` bytes."""
-    target = dest / name
+def _write_member(dest: Path, member: _Member, source: IO[bytes], limit: int) -> int:
+    """Write one member into ``dest``, bounded by ``limit`` bytes.
+
+    The mode is never taken from the archive: a file is ``0o644``, or ``0o755``
+    when the archive marked it executable (a hook script, ``bin/*``). No setuid,
+    setgid, sticky or group/world-writable bit survives.
+    """
+    target = dest / member.target
     target.parent.mkdir(parents=True, exist_ok=True)
     written = 0
     with target.open("wb") as fh:
@@ -829,59 +901,54 @@ def _write_member(dest: Path, name: str, source: IO[bytes], limit: int) -> int:
                 break
             written += len(chunk)
             if written > limit:
-                raise FetchError(f"archive entry is too large: {_safe(name)}")
+                raise FetchError(f"archive entry is too large: {_safe(member.name)}")
             fh.write(chunk)
+    target.chmod(0o755 if member.executable else 0o644)
     return written
 
 
 def _extract_zip(archive: Path, dest: Path, members: list[_Member]) -> None:
+    total = 0
     with zipfile.ZipFile(archive) as zf:
         for member in members:
             if member.is_dir:
                 (dest / member.target).mkdir(parents=True, exist_ok=True)
                 continue
-            try:
-                source = zf.open(member.name)
-            except KeyError:
-                continue
-            with source:
-                _write_member(dest, member.target, source, MAX_FILE_BYTES)
+            with zf.open(cast(zipfile.ZipInfo, member.ref)) as source:
+                total += _write_member(dest, member, source, min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - total))
 
 
 def _extract_tar(archive: Path, dest: Path, members: list[_Member]) -> None:
+    total = 0
     with tarfile.open(archive, mode="r:*") as tf:
-        infos = {info.name: info for info in tf.getmembers()}
         for member in members:
             if member.is_dir:
                 (dest / member.target).mkdir(parents=True, exist_ok=True)
                 continue
-            info = infos.get(member.name)
-            if info is None:
-                continue
-            source = tf.extractfile(info)
+            source = tf.extractfile(cast(tarfile.TarInfo, member.ref))
             if source is None:
                 continue
             with source:
-                _write_member(dest, member.target, source, MAX_FILE_BYTES)
+                total += _write_member(dest, member, source, min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - total))
 
 
 def _strip_single_top(dest: Path) -> None:
-    """A single top level directory becomes the plugin root."""
-    try:
-        entries = list(dest.iterdir())
-    except OSError:
-        return
+    """A single top level directory becomes the plugin root.
+
+    The top is renamed aside first, so a child with the same name as the top
+    (``x/x/plugin.json``) cannot collide with it. Any failure raises (the caller
+    removes the tree and reports it): the content is never silently dropped.
+    """
+    entries = list(dest.iterdir())
     if len(entries) != 1:
         return
     top = entries[0]
     if top.is_symlink() or not top.is_dir():
         return
-    try:
-        for child in list(top.iterdir()):
-            shutil.move(str(child), str(dest / child.name))
-        top.rmdir()
-    except OSError:
-        shutil.rmtree(top, ignore_errors=True)
+    aside = top.rename(dest / ".ziro-strip-top") if top.name != ".ziro-strip-top" else top
+    for child in list(aside.iterdir()):
+        shutil.move(str(child), str(dest / child.name))
+    aside.rmdir()
 
 
 def safe_extract(archive: Path, dest: Path, *, strip_top: bool = True) -> None:
