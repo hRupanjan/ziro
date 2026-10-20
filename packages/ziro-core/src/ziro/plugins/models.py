@@ -63,6 +63,7 @@ class PluginDependency(BaseModel):
 _DEP_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}")  # one safe segment: no "/", "..", control chars
 _DEP_VERSION = re.compile(r"[0-9A-Za-z.^~<>=*|, +-]{0,64}")  # a semver range, never control chars
 MAX_DEPENDENCIES = 64
+MAX_NOTES = 200  # import notes kept per plugin; the rest are counted in one closing line
 
 
 def parse_dependencies(raw: object) -> tuple[list[PluginDependency], list[str]]:
@@ -91,8 +92,21 @@ def parse_dependencies(raw: object) -> tuple[list[PluginDependency], list[str]]:
                 seen.add((name, market))
                 deps.append(PluginDependency(name=name, marketplace=market, version=version))
         else:
-            errors.append(f"dependencies entry is invalid: {json.dumps(item, default=str)[:80]}")
+            errors.append(f"dependencies entry is invalid: {json.dumps(item[:80] if isinstance(item, str) else item if isinstance(item, (int, float, bool, type(None))) else repr(item)[:80])[:80]}")
     return deps, errors
+
+
+def cap_notes(notes: list[str]) -> list[str]:
+    """``notes`` limited to ``MAX_NOTES`` entries, the last one counting what was left out."""
+    if len(notes) <= MAX_NOTES:
+        return notes
+    return [*notes[:MAX_NOTES - 1], f"{len(notes) - MAX_NOTES + 1} more notes not shown"]
+
+
+def add_note(plugin: "Plugin", note: str) -> None:
+    """Append a runtime note once, and never past the cap."""
+    if note not in plugin.import_errors and len(plugin.import_errors) < MAX_NOTES:
+        plugin.import_errors.append(note)
 
 
 class Plugin(BaseModel):

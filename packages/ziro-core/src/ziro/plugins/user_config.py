@@ -33,6 +33,7 @@ OptionValue = str | int | float | bool | list[str]
 
 KEYRING_SERVICE = "ziro-plugins"
 MAX_OPTIONS = 64
+OPTIONS_TRUNCATED_NOTE = f"userConfig has more than {MAX_OPTIONS} options; the rest are ignored"
 MAX_VALUE_LEN = 4096
 MAX_ITEMS = 64
 _MAX_SHOWN = 200
@@ -164,7 +165,7 @@ def parse_user_config(raw: object) -> tuple[dict[str, UserConfigOption], list[st
     errors: list[str] = []
     items = list(raw.items())
     if len(items) > MAX_OPTIONS:
-        errors.append(f"userConfig has more than {MAX_OPTIONS} options; the rest are ignored")
+        errors.append(OPTIONS_TRUNCATED_NOTE)
         items = items[:MAX_OPTIONS]
     for key, spec in items:
         if not isinstance(key, str) or not _KEY_RE.fullmatch(key):

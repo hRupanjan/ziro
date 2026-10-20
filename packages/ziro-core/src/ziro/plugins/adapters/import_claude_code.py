@@ -22,9 +22,9 @@ from ziro.plugins.manifest import (  # noqa: F401  (_read_frontmatter: kept for 
     load_manifest,
     resolve_components,
 )
-from ziro.plugins.models import Plugin, PluginComponent, PluginOrigin, PluginSource, parse_dependencies
+from ziro.plugins.models import Plugin, PluginComponent, PluginOrigin, PluginSource, cap_notes, parse_dependencies
 from ziro.plugins.text import printable_ascii
-from ziro.plugins.user_config import annotate_refs, parse_user_config, refuse_shell_refs
+from ziro.plugins.user_config import OPTIONS_TRUNCATED_NOTE, annotate_refs, parse_user_config, refuse_shell_refs
 
 
 def _is_url(value: str) -> bool:
@@ -116,6 +116,7 @@ def _manifest_extras(
 ) -> tuple[dict[str, object], list[PluginComponent], list[str]]:
     """The PR 4 pass over a resolved plugin: userConfig, dependencies, refusals, refs, settings, channels."""
     schema, errors = parse_user_config(_raw_field(manifest, "userConfig", "user_config"))
+    uc_failed = any(e != OPTIONS_TRUNCATED_NOTE for e in errors)
     dependencies, dep_errors = parse_dependencies(_raw_field(manifest, "dependencies"))
     errors += dep_errors
     enabled = _raw_field(manifest, "defaultEnabled", "default_enabled")
@@ -141,7 +142,6 @@ def _manifest_extras(
     if channels is not None and not channel_errors:
         errors.append("channels are not supported in Ziro")
     # parse_user_config notes make the plugin strict, except the benign truncation note
-    uc_failed = any(e.startswith("userConfig") and not e.endswith("the rest are ignored") for e in errors)
     if uc_failed or channel_errors:
         components, dependencies = [], []
         settings.pop("agent", None)
@@ -209,4 +209,5 @@ def import_claude_code(
     from ziro.plugins.frontmatter import apply_frontmatter
 
     apply_frontmatter(plugin, plugin_dir)
+    plugin.import_errors = cap_notes(plugin.import_errors)
     return plugin

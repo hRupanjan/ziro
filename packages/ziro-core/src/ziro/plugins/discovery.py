@@ -21,11 +21,13 @@ import re
 import time
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, TypedDict, Unpack
+from typing import TYPE_CHECKING, Callable, TypedDict, Unpack
+from urllib.parse import quote, quote_plus, urlsplit
 
 from ziro.plugins.adapters.import_claude_code import import_claude_code
-from ziro.plugins.models import Plugin, PluginComponent, PluginDependency, PluginSource
+from ziro.plugins.models import Plugin, PluginComponent, PluginDependency, PluginSource, add_note
 from ziro.plugins.registry import PluginRegistry
+from ziro.plugins.text import printable_ascii
 from ziro.state.threads_index import thread_plugin_overrides
 
 logger = logging.getLogger(__name__)
@@ -490,6 +492,47 @@ def enabled_plugin_command_specs() -> list[tuple[str, str, str, str]]:
     return out
 
 
+class _SinkError(ValueError):
+    """A plugin option cannot be used where a manifest put it; the message names keys only, never a value."""
+
+
+_UC_REF = re.compile(r"\$\{user_config\.([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _expand_url(tpl: str, plain: Callable[[str], str], values: Mapping[str, str]) -> str:
+    """Fill ``${user_config.KEY}`` in an MCP url, encoding each value for the component it lands in so a
+    value cannot rewrite the path, query or fragment. A placeholder that starts the template is the whole
+    URL and is checked instead. Raises ``ValueError`` (no value in the message) for an unusable result."""
+    out: list[str] = []
+    pos, used = 0, False
+    for m in _UC_REF.finditer(tpl):
+        if m.group(1) not in values:
+            continue
+        out.append(plain(tpl[pos:m.start()]))
+        prefix, v = tpl[:m.start()], values[m.group(1)]
+        if not prefix:
+            out.append(v)
+        elif "#" in prefix:
+            out.append(quote(v, safe=""))
+        elif "?" in prefix:
+            out.append(quote_plus(v))
+        elif "://" in prefix and "/" not in prefix.partition("://")[2]:  # authority: keep host:port
+            out.append(quote(v, safe=":"))
+        else:
+            out.append(quote(v, safe=""))
+        pos, used = m.end(), True
+    out.append(plain(tpl[pos:]))
+    url = "".join(out)
+    if used:
+        try:
+            scheme = urlsplit(url).scheme.lower()
+        except ValueError:
+            scheme = ""
+        if scheme not in ("http", "https", "ws", "wss") or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+            raise _SinkError("url is not valid once plugin options are filled in")
+    return url
+
+
 def _cc_mcp_to_server(
     cfg: dict, *, name: str, plugin_root: Path, plugin_id: str, allow_helper: bool = False,
     user_config: Mapping[str, str] | None = None,
@@ -500,8 +543,9 @@ def _cc_mcp_to_server(
     (stdio) nor a url, and for ``ws`` with headers. ``allow_helper`` (the caller's
     trust verdict) carries ``headersHelper`` as ``headers_helper*`` runtime keys. ``user_config`` (the code
     view, sensitive values included) fills ``${user_config.KEY}`` in env, url and headers only: never in a
-    command line (a sensitive reference there raises ``ValueError`` naming the key) and never in
-    ``headersHelper``."""
+    command line or url (a sensitive reference there raises ``ValueError`` naming the key) and never in
+    ``headersHelper``; url values are encoded per component, header values reject control characters and
+    env values NUL."""
     if not isinstance(cfg, dict):
         return None
     from ziro.core.paths import resolve_workspace_root
@@ -517,10 +561,28 @@ def _cc_mcp_to_server(
         return expand_plugin_vars(v, plugin_root=plugin_root, plugin_id=plugin_id, project_dir=project_dir,
                                   user_config=user_config, allow_sensitive=True)
 
+    def _xu(v: str) -> str:
+        key = user_config_mod.sensitive_ref(plugin_id, v) if user_config else None
+        if key:
+            raise _SinkError(f"option {key} is sensitive and cannot be used in a url")
+        return _expand_url(v, _x, user_config or {})
+
+    def _xh(name: str, v: str) -> str:
+        out = _xc(v)
+        if user_config and any(ord(c) < 32 or ord(c) == 127 for c in out):
+            raise _SinkError(f"header {printable_ascii(name)[:80]} value has control characters")
+        return out
+
+    def _xe(name: str, v: str) -> str:
+        out = _xc(v)
+        if "\x00" in out:
+            raise _SinkError(f"env {printable_ascii(name)[:80]} value has a NUL character")
+        return out
+
     def _xa(v: str) -> str:
         key = user_config_mod.sensitive_ref(plugin_id, v) if user_config else None
         if key:
-            raise ValueError(f"option {key} is sensitive and cannot be used in a command line")
+            raise _SinkError(f"option {key} is sensitive and cannot be used in a command line")
         return _xc(v)
 
     if cfg.get("command"):
@@ -531,7 +593,7 @@ def _cc_mcp_to_server(
             "command": _xa(str(cfg["command"])),
             "args": [_xa(str(a)) for a in args] if isinstance(args, list) else [],
             "env": {
-                **({str(k): _xc(str(v)) for k, v in env.items()} if isinstance(env, dict) else {}),
+                **({str(k): _xe(str(k), str(v)) for k, v in env.items()} if isinstance(env, dict) else {}),
                 "CLAUDE_PLUGIN_ROOT": plugin_root.as_posix(),
                 "CLAUDE_PLUGIN_DATA": plugin_data_dir(plugin_id).as_posix(),
             },
@@ -541,11 +603,11 @@ def _cc_mcp_to_server(
         return None
     t = str(cfg.get("type", "")).lower()
     raw_headers = cfg.get("headers")
-    headers = {str(k): _xc(str(v)) for k, v in raw_headers.items()} if isinstance(raw_headers, dict) else {}
+    headers = {str(k): _xh(str(k), str(v)) for k, v in raw_headers.items()} if isinstance(raw_headers, dict) else {}
     helper = cfg.get("headersHelper")
     if t == "ws":
-        return None if headers or helper else {"transport": "websocket", "url": _xc(url)}
-    server: dict = {"transport": "sse" if t == "sse" else "streamable_http", "url": _xc(url)}
+        return None if headers or helper else {"transport": "websocket", "url": _xu(url)}
+    server: dict = {"transport": "sse" if t == "sse" else "streamable_http", "url": _xu(url)}
     if headers:
         server["headers"] = headers
     if allow_helper and isinstance(helper, str) and helper.strip():
@@ -618,6 +680,8 @@ def enabled_plugin_mcp_servers(
                 )
             except Exception as exc:  # noqa: BLE001 (one bad component must not block a session)
                 logger.debug("plugin %s mcp server %r skipped: %s", p.id, comp.name, exc)
+                if isinstance(exc, _SinkError):  # our own messages: option and header names, never a value
+                    add_note(p, f"mcp server {printable_ascii(comp.name)[:80]} is off: {printable_ascii(str(exc))[:200]}")
                 continue
             if server is None:
                 continue
@@ -651,7 +715,6 @@ def _cc_hook_spec(
     (``cc_hook_import_notes`` says why)."""
     from ziro.hooks.cc import CC_EVENT_MAP, cc_handler, effective_timeout
     from ziro.hooks.models import HookSpec
-    from ziro.plugins.text import printable_ascii
 
     h = cc_handler(cc_event, raw, plugin_root=str(base))
     if h is None:

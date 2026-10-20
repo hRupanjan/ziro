@@ -172,3 +172,30 @@ def test_headers_helper_note_sanitizes_server_name(tmp_path):
     p = _imp(_plugin_dir(tmp_path, {"name": "p", "userConfig": {"K": OPT}}, {".mcp.json": {"mcpServers": srv}}))
     note = next(e for e in p.import_errors if "headersHelper" in e)
     assert "\x1b" not in note
+
+
+def test_option_overflow_note_is_benign_but_a_bad_option_still_drops_components(tmp_path):
+    many = {f"K{i}": OPT for i in range(70)}
+    p = _imp(_plugin_dir(tmp_path, {"name": "p", "userConfig": many}, {"skills/s/SKILL.md": SKILL}))
+    assert any(c.kind == "skill" for c in p.components) and any("the rest are ignored" in e for e in p.import_errors)
+    bad = {"A": {"type": "nope"}, **many}
+    q = _imp(_plugin_dir(tmp_path / "q", {"name": "q", "userConfig": bad}, {"skills/s/SKILL.md": SKILL}))
+    assert not q.components
+
+
+def test_invalid_dependency_note_is_truncated_before_it_is_built():
+    from ziro.plugins.models import parse_dependencies
+
+    huge = {"name": "x" * 5000, "version": ["y"] * 5000}
+    _, errors = parse_dependencies([huge, "z" * 5000])
+    assert errors and all(len(e) < 140 for e in errors)
+
+
+def test_import_notes_are_capped_with_a_closing_line():
+    from ziro.plugins.models import MAX_NOTES, Plugin, add_note, cap_notes
+
+    notes = cap_notes([f"n{i}" for i in range(MAX_NOTES + 50)])
+    assert len(notes) == MAX_NOTES and notes[-1] == "51 more notes not shown" and notes[0] == "n0"
+    p = Plugin(id="m/p", name="p", import_errors=notes)
+    add_note(p, "late")
+    assert len(p.import_errors) == MAX_NOTES and "late" not in p.import_errors

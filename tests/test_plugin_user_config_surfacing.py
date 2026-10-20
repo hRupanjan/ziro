@@ -2,6 +2,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 from ziro.plugins import discovery
 from ziro.plugins.registry import PluginRegistry
 from ziro.plugins.user_config import set_value
@@ -199,3 +201,62 @@ def test_invocable_body_gets_markdown_view_and_quotes_in_shell_blocks(tmp_path):
     r = render_invocable(inv, "", thread_id="t", effort="low", project_dir=None, trusted=True)
     assert "t=<sensitive:TOKEN> n=a b; rm -rf / u=${user_config.UNDECLARED}" in r.text and "sk-1" not in r.text
     assert r.commands == ("echo 'a b; rm -rf /'",)  # one quoted word inside the bash block
+
+
+def _translate(p, cfg, **uc):
+    return discovery._cc_mcp_to_server(cfg, name="api", plugin_root=Path("/r"), plugin_id=p.id, user_config=uc)
+
+
+def test_url_values_are_encoded_per_component(tmp_path):
+    p = _setup(tmp_path, HTTP)
+    cfg = {"type": "http", "url": "https://h.example/${user_config.NAME}?k=${user_config.URL}#${user_config.NAME}"}
+    out = _translate(p, cfg, NAME="a b/../?x=1#f", URL="x y&z=1#")
+    assert out is not None
+    assert out["url"] == "https://h.example/a%20b%2F..%2F%3Fx%3D1%23f?k=x+y%26z%3D1%23#a%20b%2F..%2F%3Fx%3D1%23f"
+
+
+def test_url_authority_keeps_port_but_not_userinfo_or_path(tmp_path):
+    p = _setup(tmp_path, HTTP)
+    cfg = {"type": "http", "url": "https://${user_config.NAME}/mcp"}
+    assert _translate(p, cfg, NAME="host.example:8080")["url"] == "https://host.example:8080/mcp"  # type: ignore[index]
+    assert _translate(p, cfg, NAME="evil@h/x?y")["url"] == "https://evil%40h%2Fx%3Fy/mcp"  # type: ignore[index]
+
+
+def test_whole_url_option_passes_when_valid_and_is_refused_otherwise(tmp_path):
+    p = _setup(tmp_path, HTTP)
+    cfg = {"type": "http", "url": "${user_config.URL}"}
+    assert _translate(p, cfg, URL="https://a.example/mcp?q=1")["url"] == "https://a.example/mcp?q=1"  # type: ignore[index]
+    for bad in ("javascript:alert(1)", "https://a.example/\r\nX: 1", "https://a.example/a b"):
+        with pytest.raises(ValueError):
+            _translate(p, cfg, URL=bad)
+
+
+def test_header_value_with_control_characters_is_refused(tmp_path):
+    p = _setup(tmp_path, HTTP)
+    cfg = {"type": "http", "url": "https://x.example", "headers": {"Authorization": "Bearer ${user_config.TOKEN}"}}
+    assert _translate(p, cfg, TOKEN="tok")["headers"] == {"Authorization": "Bearer tok"}  # type: ignore[index]
+    for bad in ("tok\r\nX-Evil: 1", "tok\nx", "tok\x00", "tok\x7f"):
+        with pytest.raises(ValueError, match="Authorization") as e:
+            _translate(p, cfg, TOKEN=bad)
+        assert "tok" not in str(e.value)
+
+
+def test_env_value_with_nul_is_refused(tmp_path):
+    p = _setup(tmp_path, {})
+    cfg = {"command": "node", "env": {"T": "${user_config.TOKEN}"}}
+    assert _translate(p, cfg, TOKEN="ok")["env"]["T"] == "ok"  # type: ignore[index]
+    with pytest.raises(ValueError, match="env T"):
+        _translate(p, cfg, TOKEN="a\x00b")
+
+
+def test_sensitive_option_in_url_is_refused_and_noted(tmp_path):
+    p = _setup(tmp_path, {".mcp.json": {"mcpServers": {"api": {
+        "type": "http", "url": "https://x.example/${user_config.TOKEN}/mcp",
+        "headers": {"Authorization": "Bearer ${user_config.TOKEN}"}}}}})
+    with pytest.raises(ValueError, match="TOKEN") as e:
+        _translate(p, {"type": "http", "url": "https://x.example/${user_config.TOKEN}"}, TOKEN="sk-secret")
+    assert "sk-secret" not in str(e.value)
+    set_value(p.id, "TOKEN", "sk-secret")
+    assert discovery.enabled_plugin_mcp_servers(active_ids={p.id}) == {}
+    notes = [n for n in p.import_errors if "TOKEN" in n]
+    assert notes and "sk-secret" not in " ".join(p.import_errors)
