@@ -100,7 +100,7 @@ class _LogConsole:
         else:
             self._write(renderables)
 
-    def _write(self, renderables: tuple[Any, ...]) -> None:
+    def _write(self, renderables: tuple[object, ...]) -> None:
         if not renderables:
             self._log.write("")
             return
