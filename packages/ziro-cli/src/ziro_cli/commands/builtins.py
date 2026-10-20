@@ -1185,21 +1185,11 @@ def _plugins_install(session: ChatSession, rest: str, console: Console) -> Comma
     raw_source, _, raw_ref = rest.partition(" ")
     source: str = raw_source.strip()
     ref: str | None = raw_ref.strip() or None
-    # F35: a `<marketplace>:<plugin>` spec resolves through a registered marketplace;
-    # anything else (git url, path) is used as-is (a Windows C:\ path never matches).
-    from ziro.plugins import marketplace
-
-    # the marketplace policy first (D58): a marketplace the policy refuses is
-    # never fetched, so it is never installed from.
-    refusal = marketplace.install_refusal(source)
-    if refusal:
-        console.print(f"[red]install failed:[/red] {_safe(refusal)}")
-        return CommandResult()
-    resolved = marketplace.resolve(source)
-    if resolved is not None:
-        source, ref = resolved
+    # F35: a `<marketplace>:<plugin>` spec resolves through a registered marketplace
+    # (the policy is checked before any fetch and the ledger links the install to
+    # its marketplace); anything else (git url, path) is used as-is.
     console.print(f"[dim]fetching {_safe(source)}...[/dim]")
-    staged = installer.stage(source, ref=ref)
+    staged = installer.stage_from_arg(source, ref=ref)
     if isinstance(staged, installer.InstallResult):  # error
         console.print(f"[red]install failed:[/red] {_safe(staged.message)}")
         return CommandResult()

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 import stat
 from collections.abc import Mapping
@@ -265,6 +266,9 @@ def _matches(entry: object, source: Mapping[str, object], *, blocklist: bool) ->
     if kind in ("file", "directory"):
         if not isinstance(path, str):
             return bad
+        if blocklist:  # an entry that pins no ref blocks every ref: a pin must not evade the block
+            return (src_kind == kind and posixpath.normpath(str(source.get("path") or "")) == posixpath.normpath(path)
+                    and (ref is None or source.get("ref") == ref))
         return src_kind == kind and source.get("path") == path and source.get("ref") == ref
     if kind not in _KINDS:
         return False  # a kind Ziro does not know cannot match a source it does
@@ -277,11 +281,13 @@ def _matches(entry: object, source: Mapping[str, object], *, blocklist: bool) ->
             return bad
         canon = _canon(source)  # no ".." or empty segment survives, so this compares the first segment exactly
         return canon is not None and canon.startswith(f"https://github.com/{owner}/")
-    if ref != source.get("ref") or path != source.get("path"):
-        return False
-    if blocklist:
+    if blocklist:  # canonical repository first; a pin narrows the block only when the entry carries one
+        if (ref is not None and ref != source.get("ref")) or (path is not None and path != source.get("path")):
+            return False
         mine, theirs = _canon(entry), _canon(source)
         return bad if mine is None else mine == theirs
+    if ref != source.get("ref") or path != source.get("path"):
+        return False
     return src_kind == kind and source.get("repo" if kind == "github" else "url") == locator
 
 

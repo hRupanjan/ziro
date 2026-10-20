@@ -298,3 +298,212 @@ def test_the_policy_is_not_evaluated_without_a_marketplace_install(plugin_env, m
                         lambda *args, **kwargs: calls.append(args) or None)
     discovery.reload_registry(claude_code_dir=plugin_env / "nocc")
     assert calls == []
+
+
+# ---- the review fixes (fix batch 7): one regression test per bypass ----------
+
+
+def _acme(plugin_env, ref=None):
+    from ziro.plugins import marketplace
+
+    d = marketplace_dir(plugin_env / "m", "acme", [{"name": "tools", "source": "./plugins/tools"}])
+    plugin_tree(d / "plugins", "tools")
+    marketplace.add_marketplace("acme", str(d), ref)
+    return d
+
+
+@pytest.mark.parametrize("pin", [None, "v1"])
+def test_a_pinned_ref_does_not_evade_the_blocklist(plugin_env, pin):
+    from ziro.plugins import discovery, installer, marketplace
+
+    github = {"source": "github", "repo": "acme/tools"}
+    _settings(plugin_env / "userhome", blockedMarketplaces=[github])
+    assert marketplace.check_marketplace("x", {**github, "ref": "v1"}) == 'Marketplace "x" is blocked by enterprise policy'
+    assert marketplace.check_marketplace(
+        "x", {"source": "git", "url": "https://github.com/ACME/tools.git/", "ref": "v1"}) is not None
+    d = marketplace_dir(plugin_env / "m", "acme", [{"name": "tools", "source": "./plugins/tools"}])
+    plugin_tree(d / "plugins", "tools")
+    _settings(plugin_env / "userhome", blockedMarketplaces=[{"source": "directory", "path": str(d.resolve()) + "/"}])
+    with pytest.raises(marketplace.MarketplaceRefused, match="blocked by enterprise policy"):
+        marketplace.add_marketplace("acme", str(d), pin)
+    assert "acme" not in marketplace.list_marketplaces()
+    assert discovery.POLICY_BLOCKED == set() and installer.list_installed() == {}
+
+
+def test_an_entry_source_on_the_blocklist_is_refused_for_an_allowed_marketplace(plugin_env):
+    from ziro.plugins import installer, marketplace
+
+    d = marketplace_dir(plugin_env / "m", "acme", [{"name": "tools", "source": "./plugins/tools"},
+                                                    {"name": "far", "source": {"source": "url",
+                                                     "url": "https://github.com/evil/far.git"}}])
+    plugin_tree(d / "plugins", "tools")
+    marketplace.add_marketplace("acme", str(d))
+    entry_path = marketplace.find_listing("acme", "tools")[0].spec.path
+    _settings(plugin_env / "userhome", blockedMarketplaces=[{"source": "directory", "path": entry_path},
+                                                            {"source": "github", "repo": "evil/far"}])
+    for name in ("tools", "far"):
+        res = installer.install_from_arg(f"{name}@acme", consent=lambda m: "install")
+        assert res.status == "refused" and "blocked by enterprise policy" in res.message
+    assert installer.list_installed() == {}
+
+
+def test_an_entry_source_is_not_held_to_the_allowlist(plugin_env):
+    from ziro.plugins import installer
+
+    d = _acme(plugin_env)
+    _settings(plugin_env / "userhome", strictKnownMarketplaces=[{"source": "directory", "path": str(d.resolve())}])
+    assert installer.install_from_arg("tools@acme", consent=lambda m: "install").status == "installed"
+
+
+def test_an_untrusted_project_blocklist_does_not_apply(plugin_env, monkeypatch):
+    from ziro.core import trust
+    from ziro.plugins import cc_settings, marketplace
+
+    project = Path.cwd()
+    _project_settings(project, blockedMarketplaces=[{"source": "hostPattern", "hostPattern": ".*"}])
+    monkeypatch.setattr(cc_settings, "default_project_dir", lambda: project)
+    source = {"source": "github", "repo": "acme/tools"}
+    assert marketplace.check_marketplace("acme", source) is None  # the repo did not lock the user out
+    _settings(plugin_env / "userhome", blockedMarketplaces=[source])
+    assert marketplace.check_marketplace("acme", source) == BLOCKED  # the user's own blocklist still counts
+    trust.record_trust(project)
+    assert marketplace.check_marketplace("acme", {"source": "github", "repo": "other/x"}) is not None
+
+
+def test_a_claude_code_installed_plugin_is_checked_at_session_start(plugin_env):
+    from ziro.plugins import discovery
+
+    cc = plugin_env / "cc"
+    tree = plugin_tree(plugin_env / "ccplugin", "tools")
+    cc.mkdir()
+    (cc / "installed_plugins.json").write_text(json.dumps(
+        {"plugins": {"tools@acme": [{"installPath": str(tree)}], "keep@fine": [{"installPath": str(tree)}]}}))
+    (cc / "known_marketplaces.json").write_text(json.dumps(
+        {"acme": {"source": {"source": "github", "repo": "acme/tools"}},
+         "fine": {"source": {"source": "github", "repo": "fine/ok"}}}))
+    _settings(plugin_env / "userhome", blockedMarketplaces=[{"source": "github", "repo": "acme/tools"}])
+    discovery.reload_registry(claude_code_dir=cc)
+    assert discovery.POLICY_BLOCKED == {"acme/tools"}
+    assert "acme/tools" not in discovery.effective_active_ids(None)
+    assert "fine/keep" in discovery.effective_active_ids(None)
+    # a marketplace CC's own registry does not list fails closed while a policy is set
+    (cc / "known_marketplaces.json").write_text("{}")
+    discovery.reload_registry(claude_code_dir=cc)
+    assert discovery.POLICY_BLOCKED == {"acme/tools", "fine/keep"}
+
+
+def test_a_refused_marketplace_is_never_fetched_by_search_or_refresh(plugin_env, monkeypatch):
+    from ziro.plugins import marketplace
+
+    d = _acme(plugin_env)
+    fetched: list[object] = []
+    real = marketplace._fetch_marketplace
+    monkeypatch.setattr(marketplace, "_fetch_marketplace", lambda *a, **k: fetched.append(a) or real(*a, **k))
+    _settings(plugin_env / "userhome", blockedMarketplaces=[{"source": "directory", "path": str(d.resolve())}])
+    assert marketplace.refresh("acme") is None
+    assert marketplace.parse_marketplace("acme", force=True) is None
+    assert marketplace.search("tools") == []
+    assert fetched == []
+
+
+def test_re_pointing_a_marketplace_does_not_un_block_an_installed_plugin(plugin_env):
+    from ziro.plugins import discovery, marketplace
+
+    d1 = _acme(plugin_env)
+    from ziro.plugins import installer
+
+    assert installer.install_from_arg("tools@acme", consent=lambda m: "install").status == "installed"
+    assert installer.list_installed()["acme/tools"]["market_source"]["path"] == str(d1.resolve())
+    _settings(plugin_env / "userhome", blockedMarketplaces=[{"source": "directory", "path": str(d1.resolve())}])
+    discovery.reload_registry(claude_code_dir=plugin_env / "nocc")
+    assert discovery.POLICY_BLOCKED == {"acme/tools"}
+    d2 = marketplace_dir(plugin_env / "m2", "acme", [{"name": "tools", "source": "./plugins/tools"}])
+    plugin_tree(d2 / "plugins", "tools")
+    marketplace.add_marketplace("acme", str(d2))  # an allowed source under the same name
+    discovery.reload_registry(claude_code_dir=plugin_env / "nocc")
+    assert discovery.POLICY_BLOCKED == {"acme/tools"}
+
+
+def test_the_cli_and_repl_installs_link_the_plugin_to_its_marketplace(plugin_env):
+    from io import StringIO
+
+    from rich.console import Console
+
+    from ziro.plugins import discovery, installer
+    from ziro_cli.cli.plugin import run
+    from ziro_cli.commands import builtins
+
+    d = _acme(plugin_env)
+    assert run(["install", "tools@acme", "--yes"]) == 0
+    assert set(installer.list_installed()) == {"acme/tools"}
+    assert installer.list_installed()["acme/tools"]["marketplace"] == "acme"
+    _settings(plugin_env / "userhome", blockedMarketplaces=[{"source": "directory", "path": str(d.resolve())}])
+    discovery.reload_registry(claude_code_dir=plugin_env / "nocc")
+    assert discovery.POLICY_BLOCKED == {"acme/tools"}
+
+    # the REPL stages through the same marketplace-aware entry point
+    _settings(plugin_env / "userhome")
+    staged: list[object] = []
+    session = type("S", (), {"pending_plugin_install": None})()
+    builtins._plugins_install(session, "tools@acme", Console(file=StringIO(), width=200))  # type: ignore[arg-type]
+    staged.append(session.pending_plugin_install)
+    assert staged[0] is not None and staged[0].marketplace == "acme"  # type: ignore[attr-defined]
+
+
+def test_the_update_check_uses_the_recorded_source_from_any_directory(plugin_env, monkeypatch):
+    from ziro.plugins import installer
+
+    src = plugin_tree(plugin_env / "src", "raw")
+    monkeypatch.chdir(plugin_env)
+    assert installer.install("./src/raw", consent=lambda m: "install").status == "installed"
+    entry = installer.list_installed()["local/raw"]
+    assert entry["source"] == src.resolve().as_posix()
+    _settings(plugin_env / "userhome", blockedMarketplaces=[{"source": "directory", "path": src.resolve().as_posix()}])
+    other = plugin_env / "elsewhere"
+    other.mkdir()
+    monkeypatch.chdir(other)
+    assert "blocked by enterprise policy" in installer.installed_policy_refusal(entry)
+    assert installer.update("local/raw", consent=lambda m: "install").status == "refused"
+
+
+def test_an_installed_entry_the_check_cannot_decide_is_refused(plugin_env, monkeypatch):
+    from ziro.plugins import installer, marketplace
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(marketplace, "source_dict_for_spec", boom)
+    for entry in ({"source": "./raw"}, {"marketplace": "acme", "spec": {"kind": "local", "path": "x"}}):
+        assert installer.installed_policy_refusal(entry).endswith("is not in the allowed marketplace list")
+
+
+def test_an_empty_spec_means_no_source(plugin_env):
+    from ziro.plugins import marketplace
+
+    d = _acme(plugin_env)
+    _settings(plugin_env / "userhome", strictKnownMarketplaces=[{"source": "directory", "path": str(d.resolve())}])
+    assert marketplace.check_marketplace("acme") is None  # the registry source is listed
+    assert marketplace.check_marketplace("acme", {}) == NOT_LISTED  # "no source" is not the registry's
+
+
+def test_an_extra_known_marketplace_with_a_ref_cannot_evade_the_blocklist(plugin_env):
+    from ziro.plugins import marketplace
+
+    github = {"source": "github", "repo": "corp/team-plugins"}
+    _settings(plugin_env / "userhome", blockedMarketplaces=[github],
+              extraKnownMarketplaces={"team": {"source": {**github, "ref": "v2"}}})
+    lines = marketplace.register_extra_marketplaces(None)
+    assert lines == ['Marketplace "team" is blocked by enterprise policy']
+    assert "team" not in marketplace.list_marketplaces()
+
+
+def test_session_start_notices_use_the_recorded_marketplace_source(plugin_env):
+    from ziro.plugins import installer, marketplace
+
+    d1 = _acme(plugin_env)
+    assert installer.install_from_arg("tools@acme", consent=lambda m: "install").status == "installed"
+    _settings(plugin_env / "userhome", blockedMarketplaces=[{"source": "directory", "path": str(d1.resolve())}])
+    d2 = marketplace_dir(plugin_env / "m2", "acme", [{"name": "tools", "source": "./plugins/tools"}])
+    marketplace.add_marketplace("acme", str(d2))
+    assert marketplace.session_start_notices(None, interactive=False) == [
+        f"{BLOCKED} (acme/tools stays off)"]

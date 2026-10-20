@@ -114,8 +114,12 @@ def test_blocklist_does_not_overblock():
     b = _blocked({"source": "github", "repo": "acme/tools"})
     assert marketplace_allowed({**GH, "repo": "acme/other"}, b) == (True, "")
     assert marketplace_allowed({"name": "tools", "source": "git", "url": "https://github.com/acme/tools-evil"}, b)[0] is True
-    # a pinned ref is a different source than the unpinned blocked one
-    assert marketplace_allowed({**GH, "ref": "v1"}, b)[0] is True
+    # an entry that pins no ref blocks every ref; a pinned entry blocks only that ref
+    assert marketplace_allowed({**GH, "ref": "v1"}, b)[0] is False
+    pinned = _blocked({"source": "github", "repo": "acme/tools", "ref": "v1"})
+    assert marketplace_allowed({**GH, "ref": "v1"}, pinned)[0] is False
+    assert marketplace_allowed({**GH, "ref": "v2"}, pinned)[0] is True
+    assert marketplace_allowed(GH, pinned)[0] is True
 
 
 def test_blocklist_patterns_and_local_kinds():

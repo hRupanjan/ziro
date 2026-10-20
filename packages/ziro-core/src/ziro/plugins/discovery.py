@@ -370,43 +370,55 @@ def _discover_skills_dirs(dirs: list[tuple[Path, str]]) -> list[Plugin]:
     return out
 
 
-def _apply_marketplace_policy(plugins: list[Plugin]) -> None:
+def _cc_market_source(cc_dir: Path, market: str) -> dict[str, object]:
+    """The source Claude Code recorded for a marketplace in its own registry
+    (``known_marketplaces.json``); ``{}`` when it names none."""
+    try:
+        data = json.loads((cc_dir / "known_marketplaces.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    record = data.get(market) if isinstance(data, dict) else None
+    source = record.get("source") if isinstance(record, dict) else None
+    return dict(source) if isinstance(source, dict) else {}
+
+
+def _apply_marketplace_policy(plugins: list[Plugin], cc_dir: Path | None = None) -> None:
     """The session-start marketplace policy (D58).
 
     A plugin that came from a marketplace the Claude Code policy refuses is off:
     the refusal message goes into the plugin's import errors and its id into
     ``POLICY_BLOCKED`` (so the activation drops it, and its dependents with it).
+    A Ziro install is checked against the source recorded when it was installed;
+    a plugin Claude Code installed itself against the source in CC's own marketplace
+    registry (a marketplace CC does not list fails closed while a policy is set).
 
     The policy is only read when an installed plugin names a marketplace: no CC
     settings are read for the unrelated installs. Never raises.
     """
     POLICY_BLOCKED.clear()
     entries = _ledger_entries()
-    markets: dict[str, str | None] = {}
-    for entry in entries.values():
-        if not isinstance(entry, dict):
-            continue
-        market = entry.get("marketplace")
-        if isinstance(market, str) and market and market not in markets:
-            markets[market] = None
-    if not markets:
-        return
-    from ziro.plugins import marketplace
-
-    for market in markets:
-        try:
-            markets[market] = marketplace.check_marketplace(market)
-        except Exception:  # noqa: BLE001 - a broken policy never sinks discovery
-            logger.debug("the marketplace policy check failed for %s", market)
-            markets[market] = None
+    cc_markets: dict[str, str | None] = {}
     for p in plugins:
         record = entries.get(p.id)
-        if not isinstance(record, dict):
-            continue
-        market = record.get("marketplace")
-        if not isinstance(market, str) or not market:
-            continue
-        message = markets.get(market)
+        try:
+            if isinstance(record, dict):
+                if not (isinstance(record.get("marketplace"), str) and record["marketplace"]):
+                    continue
+                from ziro.plugins import installer
+
+                message: str | None = installer.installed_policy_refusal(record)
+            elif p.origin == "claude-code" and cc_dir is not None and "/" in p.id and not p.id.startswith("cc/"):
+                market = p.id.split("/", 1)[0]
+                if market not in cc_markets:
+                    from ziro.plugins import marketplace
+
+                    cc_markets[market] = marketplace.check_marketplace(market, _cc_market_source(cc_dir, market))
+                message = cc_markets[market]
+            else:
+                continue
+        except Exception:  # noqa: BLE001 - a broken policy never sinks discovery, and never opens the gate
+            logger.debug("the marketplace policy check failed for %s", p.id)
+            message = "Marketplace policy could not be checked"
         if not message:
             continue
         if message not in p.import_errors:
@@ -456,7 +468,7 @@ def discover_plugins(
     plugins = list(seen.values())
     from ziro.plugins.cc_settings import cc_key
 
-    _apply_marketplace_policy(plugins)
+    _apply_marketplace_policy(plugins, Path(claude_code_dir))
     cc = _cc_enabled()
     for p in plugins:
         p.enabled = enabled_state.get(p.id, cc.get(cc_key(p.id), p.default_enabled))

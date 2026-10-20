@@ -119,8 +119,8 @@ def test_install_via_marketplace_spec(tmp_path, capsys):
     run(["marketplace", "add", "acme", str(mkt)])
     capsys.readouterr()
     assert run(["install", "acme:git-tools", "--yes"]) == 0
-    assert "installed: local/git-tools" in capsys.readouterr().out
-    assert "local/git-tools" in installer.list_installed()
+    assert "installed: acme/git-tools" in capsys.readouterr().out
+    assert installer.list_installed()["acme/git-tools"]["marketplace"] == "acme"
 
 
 # --- Finding 1: `ziro plugin install market:plugin` must self-register any
@@ -158,8 +158,8 @@ def test_install_market_plugin_uses_preapproved_marketplace_without_prior_add(
     assert marketplace.list_marketplaces() == {}  # no prior `marketplace add`
     assert run(["install", "premkt:git-tools", "--yes"]) == 0
     out = capsys.readouterr().out
-    assert "installed: local/git-tools" in out
-    assert "local/git-tools" in installer.list_installed()
+    assert "installed: premkt/git-tools" in out
+    assert installer.list_installed()["premkt/git-tools"]["marketplace"] == "premkt"
     # The CLI registered the preapproved origin as a side effect of `install`.
     assert "premkt" in marketplace.list_marketplaces()
 

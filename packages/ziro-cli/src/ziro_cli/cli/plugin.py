@@ -118,20 +118,13 @@ def _status_line(res: "InstallResult") -> str:
 
 
 def _install(args: argparse.Namespace) -> int:
-    from ziro.plugins import installer, marketplace
+    from ziro.plugins import installer
 
-    source, ref = args.source, args.ref
-    # the marketplace policy first (D58): a marketplace the policy refuses is
-    # never fetched, so it is never installed from.
-    refusal = marketplace.install_refusal(args.source)
-    if refusal:
-        print(printable_ascii(f"refused: {refusal}"))
-        return 1
-    resolved = marketplace.resolve(source)
-    if resolved is not None:
-        source, ref = resolved
-    print(printable_ascii(f"fetching {source} ..."))
-    res = installer.install(source, ref=ref, scope=args.scope, consent=_consent_for(args))
+    # a marketplace install id goes through the marketplace-aware installer, which
+    # applies the policy before any fetch and records the marketplace in the ledger.
+    print(printable_ascii(f"fetching {args.source} ..."))
+    res = installer.install_from_arg(
+        args.source, ref=args.ref, scope=args.scope, consent=_consent_for(args))
     print(printable_ascii(_status_line(res)))
     if res.status in ("installed", "safe_only"):
         _maybe_prompt(res.plugin_id)

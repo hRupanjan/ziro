@@ -279,8 +279,8 @@ def _market_policy() -> "CCSettings":
 
     The user file always counts. The project (and local) file counts only when
     the workspace is TRUSTED: a cloned repo must not be able to lock the user
-    out of every marketplace (its own allowlist) nor to widen the policy. The
-    blocklist stays the merged one (it can only restrict).
+    out of every marketplace (its own allowlist or a catch-all blocklist) nor to
+    widen the policy, so an untrusted workspace contributes neither list.
     """
     from ziro.plugins import cc_settings
 
@@ -289,7 +289,8 @@ def _market_policy() -> "CCSettings":
     if project is None or _project_trusted(project):
         return settings
     user = cc_settings.load_cc_settings(None)
-    return replace(settings, strict_known_marketplaces=user.strict_known_marketplaces)
+    return replace(settings, strict_known_marketplaces=user.strict_known_marketplaces,
+                   blocked_marketplaces=user.blocked_marketplaces)
 
 
 def marketplace_source_spec(name: str) -> dict[str, object]:
@@ -307,35 +308,34 @@ def check_marketplace(name: str, spec: Mapping[str, object] | None = None) -> st
     from ziro.plugins import cc_settings
 
     try:
-        source: dict[str, object] = dict(spec) if spec else marketplace_source_spec(name)
+        source: dict[str, object] = dict(spec) if spec is not None else marketplace_source_spec(name)
         source["name"] = name
         allowed, message = cc_settings.marketplace_allowed(source, _market_policy())
         return None if allowed else message
     except Exception:  # noqa: BLE001 - a policy check must never raise
         logger.debug("the marketplace policy check failed closed")
-        return f'Marketplace "{printable_ascii(name)}" is not in the allowed marketplace list'
+        return not_allowed_message(name)
 
 
-def install_refusal(spec: str) -> str:
-    """The policy refusal for an install argument that names a marketplace ("" when
-    it is allowed, or when the argument is not an install id)."""
-    try:
-        parsed = parse_install_spec(spec)
-    except Exception:  # noqa: BLE001 - a bad id is never a crash
-        return ""
-    if parsed is None:
-        return ""
-    return check_marketplace(parsed[0]) or ""
+def not_allowed_message(name: str) -> str:
+    """The fail-closed policy message (one text for every check that cannot decide)."""
+    return f'Marketplace "{printable_ascii(name)[:200]}" is not in the allowed marketplace list'
 
 
-def check_source(source: Mapping[str, object]) -> str | None:
+def check_source(source: Mapping[str, object], *, allowlist: bool = True) -> str | None:
     """The marketplace policy verdict for a RAW (non-marketplace) source: the
     refusal message, or ``None`` when it is allowed (decision 19). Never raises:
-    a failure fails closed."""
+    a failure fails closed.
+
+    ``allowlist=False`` checks the blocklist only: the source is a marketplace
+    entry's own source, and the allowlist names marketplaces, not their plugins."""
     from ziro.plugins import cc_settings
 
     try:
-        allowed, message = cc_settings.marketplace_allowed(source, _market_policy())
+        policy = _market_policy()
+        if not allowlist:
+            policy = replace(policy, strict_known_marketplaces=None)
+        allowed, message = cc_settings.marketplace_allowed(source, policy)
         return None if allowed else message
     except Exception:  # noqa: BLE001 - a policy check must never raise
         logger.debug("the marketplace policy check failed closed")
@@ -344,7 +344,7 @@ def check_source(source: Mapping[str, object]) -> str | None:
             name = str(source.get("name") or source.get("path") or source.get("url") or "")[:200]
         except Exception:  # noqa: BLE001
             pass
-        return f'Marketplace "{printable_ascii(name)}" is not in the allowed marketplace list'
+        return not_allowed_message(name)
 
 
 def source_dict_for_spec(spec: SourceSpec, name: str = "") -> dict[str, object]:
@@ -518,26 +518,22 @@ def decline_extra_marketplaces(project_dir: Path | None) -> list[str]:
 
 
 def _policy_blocked_notices() -> list[str]:
-    """A notice per installed plugin whose marketplace the policy refuses."""
+    """A notice per installed plugin the marketplace policy keeps off (the same
+    verdict as the session-start pass: the source recorded at install time)."""
     from ziro.plugins import installer
 
     entries = installer.list_installed()
-    messages: dict[str, str | None] = {}
     out: list[str] = []
     for plugin_id in sorted(entries):
         entry = entries.get(plugin_id)
-        if not isinstance(entry, dict):
+        market = entry.get("marketplace") if isinstance(entry, dict) else None
+        if not isinstance(entry, dict) or not isinstance(market, str) or not market:
             continue
-        market = entry.get("marketplace")
-        if not isinstance(market, str) or not market:
+        try:
+            message = installer.installed_policy_refusal(entry)
+        except Exception:  # noqa: BLE001 - a broken policy check is no notice
+            logger.debug("the marketplace policy check failed for {}", printable_ascii(market))
             continue
-        if market not in messages:
-            try:
-                messages[market] = check_marketplace(market)
-            except Exception:  # noqa: BLE001 - a broken policy check is no notice
-                logger.debug("the marketplace policy check failed for {}", printable_ascii(market))
-                messages[market] = None
-        message = messages[market]
         if message:
             out.append(f"{message} ({printable_ascii(plugin_id)} stays off)")
     return out
@@ -866,6 +862,10 @@ def _ensure_fetched_status(name: str, *, force: bool = False) -> tuple[Path | No
     if segment_error(name):
         # a hand-edited registry cannot point the cache outside the marketplace root
         logger.debug("marketplace name is not a safe install segment: skipped")
+        return None, False
+    if check_marketplace(name):
+        # D58: a marketplace the policy refuses is never fetched, read or listed
+        # (search, refresh and install all come through here).
         return None, False
     dest = _market_cache(name)
     if dest.is_dir() and not force:

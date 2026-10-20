@@ -121,6 +121,9 @@ class StagedInstall:
     marketplace: str | None = None
     entry_name: str | None = None
     spec: dict[str, object] = field(default_factory=dict)
+    # the marketplace's own source as registered at install time: the session-start
+    # policy checks THIS, so re-pointing or renaming the registry name cannot un-block it.
+    market_source: dict[str, object] = field(default_factory=dict)
     content_hash: str = ""
     notes: list[str] = field(default_factory=list)
     # the ledger id this install replaces (an update keeps the id).
@@ -428,40 +431,64 @@ def _policy_refusal(
 ) -> str:
     """The marketplace policy refusal for this install ("" when it is allowed).
 
-    A marketplace listing is checked against its MARKETPLACE (D58); a raw install
-    is checked as the source it fetches (decision 19). The check runs BEFORE the
-    fetch: a source the policy forbids is never downloaded.
+    A marketplace listing is checked against its MARKETPLACE (D58) and its own
+    entry source (against the blocklist: the allowlist names marketplaces); a raw
+    install is checked as the source it fetches (decision 19). The check runs
+    BEFORE the fetch: a source the policy forbids is never downloaded.
     """
     from ziro.plugins import marketplace
 
     try:
-        if market:
-            return marketplace.check_marketplace(market) or ""
         source = marketplace.source_dict_for_spec(spec, display_source or spec.display())
+        if market:
+            refusal = marketplace.check_marketplace(market)
+            if refusal or not source.get("source"):
+                return refusal or ""
+            return marketplace.check_source(source, allowlist=False) or ""
         if not source.get("source"):
             return ""
         return marketplace.check_source(source) or ""
     except Exception:  # noqa: BLE001 - a policy check must never raise
         logger.debug("the marketplace policy check failed")
-        return f'Marketplace "{printable_ascii(display_source)[:200]}" is not in the allowed marketplace list'
+        return marketplace.not_allowed_message(market or display_source)
 
 
-def _installed_policy_refusal(entry: dict) -> str:
+def installed_policy_refusal(entry: dict) -> str:
     """The marketplace policy refusal for an INSTALLED plugin ("" when it is
-    allowed): its marketplace for a marketplace install, its recorded source for
-    a raw one (D58)."""
+    allowed). Fails closed.
+
+    A marketplace install is checked against the marketplace source recorded at
+    install time AND the registry's current one, and against its own recorded
+    entry source (blocklist); a raw install against its recorded source (D58)."""
     from ziro.plugins import marketplace
 
+    market = entry.get("marketplace")
     try:
-        market = entry.get("marketplace")
         if isinstance(market, str) and market:
-            return marketplace.check_marketplace(market) or ""
-        source = str(entry.get("source") or "")
-        spec = SourceSpec("git", url=source) if _looks_git(source) else SourceSpec("local", path=source)
-        return marketplace.check_source(marketplace.source_dict_for_spec(spec, source)) or ""
+            recorded = entry.get("market_source")
+            refusal = (marketplace.check_marketplace(market, recorded)
+                       if isinstance(recorded, dict) and recorded else None)
+            refusal = refusal or marketplace.check_marketplace(market)
+            raw = entry.get("spec")
+            if refusal or not isinstance(raw, dict):
+                return refusal or ""
+            source = marketplace.source_dict_for_spec(SourceSpec.from_json(raw), market)
+            return (marketplace.check_source(source, allowlist=False) if source.get("source") else None) or ""
+        source_text = str(entry.get("source") or "")
+        spec = SourceSpec("git", url=source_text) if _looks_git(source_text) else SourceSpec("local", path=source_text)
+        return marketplace.check_source(marketplace.source_dict_for_spec(spec, source_text)) or ""
     except Exception:  # noqa: BLE001 - a policy check must never raise
         logger.debug("the marketplace policy check failed")
-        return ""
+        return marketplace.not_allowed_message(str(market or entry.get("source") or ""))
+
+
+def _market_source(market: str | None) -> dict[str, object]:
+    """The registered source of a marketplace, to record in the ledger ({} for a raw install)."""
+    if not market:
+        return {}
+    from ziro.plugins import marketplace
+
+    return marketplace.marketplace_source_spec(market)
 
 
 def _stage_spec(
@@ -586,6 +613,7 @@ def _stage_spec(
         trust_entry=plugin.trust_entry,
         version=version, marketplace=market, entry_name=entry_name or None,
         spec=spec.to_json(), content_hash=content_hash,
+        market_source=_market_source(market),
     )
 
 
@@ -613,6 +641,10 @@ def stage(
     if _looks_git(source):
         spec = SourceSpec("git", url=source, ref=ref)
     else:
+        # the resolved path is what the ledger records: an update (and its policy
+        # check) from another working directory must name the same tree.
+        resolved = _resolved(Path(source).expanduser())
+        source = resolved.as_posix() if resolved is not None else source
         spec = SourceSpec("local", path=source)
     return _stage_spec(
         spec, scope=scope, plugins_dir=plugins_dir, approve_command=approve_command,
@@ -784,6 +816,7 @@ def commit(
         "version": staged.version, "marketplace": staged.marketplace,
         "entry_name": staged.entry_name, "spec": staged.spec,
         "content_hash": staged.content_hash, "pending_trust": pending_trust,
+        "market_source": staged.market_source,
         "installed_at": _utc_now(),
     }
     if not _update_ledger(lambda data: _set_entry(data, staged.plugin_id, entry)):
@@ -925,7 +958,7 @@ def update(
     notes: list[str] = []
     # The policy is re-checked first: a marketplace that is no longer allowed
     # must not be fetched again (D58).
-    refusal = _installed_policy_refusal(entry)
+    refusal = installed_policy_refusal(entry)
     if refusal:
         return InstallResult("refused", pid, None, refusal, None)
     if isinstance(market, str) and market and isinstance(entry_name, str) and entry_name:
