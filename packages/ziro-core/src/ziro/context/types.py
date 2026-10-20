@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, NotRequired, Protocol, TypedDict
 
 from langchain_core.messages import BaseMessage
@@ -20,6 +21,7 @@ class TurnContext:
     messages: tuple[BaseMessage, ...] = ()
     reset: bool = False  # the context run follows a compaction
     notices: list[str] = field(default_factory=list)  # a provider appends user-visible notices
+    state: Mapping[str, object] = field(default_factory=dict)  # the graph state, for hooks that read it
 
 
 class TurnBlocked(Exception):

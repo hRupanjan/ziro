@@ -124,11 +124,9 @@ class HooksContextProvider:
     def __init__(self, runner: HookRunner, modes_config: ModesConfig | None = None) -> None:
         self.runner = runner
         self.modes_config = modes_config
-        self._pending: dict[str, tuple[str, str]] = {}  # SessionStart (source, text) of a refused turn
-        self._session: dict[str, str] = {}  # shortcut: unbounded, keyed by thread id (tiny entries), bound if sessions get long-lived
 
     async def _fire(self, event: HookEvent, turn: TurnContext, **data: object):
-        state = {"messages": list(turn.messages)}
+        state = {**turn.state, "messages": list(turn.messages)}
         outcome = await self.runner.arun(event, hook_context(event, turn.config, state=state, modes_config=self.modes_config, event_data=data))
         turn.notices.extend(outcome.notices)
         return outcome
@@ -152,18 +150,18 @@ class HooksContextProvider:
     async def snapshot(self, turn: TurnContext) -> ContextSnapshot | None:
         from ziro.graph.state import is_synthetic_human  # graph.state imports ziro.context at load
         from ziro.hooks.registry import pop_pending_context
-        from ziro.hooks.setup import fire_setup_init
+        from ziro.hooks.setup import fire_setup_init_async
 
         configurable = turn.config.get("configurable") or {}
         thread = str(configurable.get("thread_id") or "")
-        first = thread not in self._session
+        first = thread not in self.runner.session_text
         fired = turn.reset or first
         source = ""
         if fired:
             has_ai = any(m.type == "ai" for m in turn.messages)
             fresh = "clear" if configurable.get("session_start_source") == "clear" else "startup"  # set by /clear (D96)
             source = "compact" if turn.reset else "resume" if has_ai else fresh
-            pending = self._pending.pop(thread, None)  # a refused turn rendered nothing: reuse its SessionStart rather than fire again
+            pending = self.runner.pending_session.pop(thread, None)  # a refused turn rendered nothing: reuse its SessionStart rather than fire again
             if pending and pending[0] == source:
                 session_text = pending[1]
             else:
@@ -173,9 +171,9 @@ class HooksContextProvider:
                 except Exception as exc:  # noqa: BLE001 - an observer never stops a turn
                     logger.debug("InstructionsLoaded not fired: {}", type(exc).__name__)
                 if first:
-                    await asyncio.to_thread(fire_setup_init, configurable)
+                    fire_setup_init_async(configurable)  # Setup never blocks the turn (D78)
         else:
-            session_text = self._session[thread]
+            session_text = self.runner.session_text[thread]
         last = next((m for m in reversed(turn.messages) if m.type == "human" and not is_synthetic_human(m)), None)
         tag = last.additional_kwargs.get("ziro_plugin_command") if last is not None else None
         turn_texts: list[str] = []
@@ -196,7 +194,7 @@ class HooksContextProvider:
             self._refuse(thread, fired, source, session_text)
             raise TurnBlocked(outcome.reason or "no reason given")
         turn_texts += [outcome.context_text, pop_pending_context(thread) if thread else ""]
-        self._session[thread] = session_text = _no_headings(session_text)
+        self.runner.session_text[thread] = session_text = _no_headings(session_text)
         turn_text = _no_headings(cap_hook_text("\n\n".join(t for t in turn_texts if t), hook_name="turn-start",
                                                thread_id=thread or None, limit=self.runner.max_context_chars))  # each hook is capped; so is their sum
         if not session_text and not turn_text:
@@ -211,7 +209,7 @@ class HooksContextProvider:
 
     def _refuse(self, thread: str, fired: bool, source: str, session_text: str) -> None:
         if fired:
-            self._pending[thread] = (source, session_text)
+            self.runner.pending_session[thread] = (source, session_text)
 
 
 def builtin_providers(memory: MemoryProvider, modes_config: ModesConfig | None) -> list[ContextProvider]:

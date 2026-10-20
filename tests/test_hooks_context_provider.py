@@ -197,3 +197,14 @@ async def test_rebuilt_runner_adopting_the_session_does_not_refire_session_start
     rebuilt.adopt_session(first)  # what TurnRunner._wire_graph and ChatSession do on /model
     await HooksContextProvider(rebuilt).snapshot(_turn([HumanMessage("hi"), AIMessage("yo"), HumanMessage("again")]))
     assert [c[0] for c in calls] == ["session_start", "pre_turn", "pre_turn"]
+
+
+async def test_hooks_see_the_graph_state_not_only_messages():
+    from dataclasses import replace
+
+    from ziro.context.providers import HooksContextProvider
+    seen: list = []
+    setattr(sys.modules[__name__], "_state_probe", lambda ctx: seen.append(dict(ctx.state)) or HookDecision.allow())
+    p = HooksContextProvider(_runner("_state_probe", (HookEvent.pre_turn,)))
+    await p.snapshot(replace(_turn([HumanMessage("hi")]), state={"todos": ["t"], "active_tools": ["x"]}))
+    assert seen[0]["todos"] == ["t"] and seen[0]["active_tools"] == ["x"] and len(seen[0]["messages"]) == 1

@@ -201,3 +201,31 @@ def test_cap_never_returns_more_than_the_input(tmp_path, monkeypatch):
     text = "z" * 1500
     out = cap_hook_text(text, hook_name="h", thread_id="t", limit=1000)
     assert out.endswith("z" * 1000) and "z" * 1001 not in out
+
+
+def test_updated_input_replaces_the_arguments_it_speaks_for():
+    from ziro.hooks.models import HookContext, HookDecision
+
+    out = json.dumps({"hookSpecificOutput": {"updatedInput": {"file_path": "/b"}}})  # drops offset and limit
+    d = cc_decision(E.pre_tool, CcHookResult(exit_code=0, stdout=out, cc_tool_name="Read"))
+    ctx = HookContext(event=E.pre_tool, state={}, config={}, tool_args={"path": "/a", "offset": 5, "limit": 9, "ziro_only": 1})
+    assert ctx.apply(d).tool_args == {"path": "/b", "ziro_only": 1}  # the hook's omissions stick, a Ziro-only arg stays
+    # an unmapped (MCP) tool: the update is the whole input
+    out = json.dumps({"hookSpecificOutput": {"updatedInput": {"q": "x"}}})
+    d = cc_decision(E.pre_tool, CcHookResult(exit_code=0, stdout=out, cc_tool_name=None))
+    assert HookContext(event=E.pre_tool, state={}, config={}, tool_args={"q": "1", "flag": True}).apply(d).tool_args == {"q": "x"}
+    # a native hook's modify still merges
+    native = HookDecision(verb="modify", payload={"tool_args": {"q": "2"}})
+    assert HookContext(event=E.pre_tool, state={}, config={}, tool_args={"q": "1", "flag": True}).apply(native).tool_args == {"q": "2", "flag": True}
+
+
+def test_overflow_files_are_pruned_to_the_newest(tmp_path, monkeypatch):
+    from ziro.hooks.cc import MAX_OVERFLOW_FILES
+
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    for i in range(MAX_OVERFLOW_FILES + 6):
+        out = cap_hook_text(f"{i}" * 50, hook_name="h", thread_id="t", limit=10)
+    folder = tmp_path / "sessions" / "t" / "hook-output"
+    names = sorted(p.name for p in folder.glob("*.txt"))
+    assert len(names) == MAX_OVERFLOW_FILES and f"h-{MAX_OVERFLOW_FILES + 6}.txt" in names and "h-1.txt" not in names
+    assert f"h-{MAX_OVERFLOW_FILES + 6}.txt" in out

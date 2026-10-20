@@ -49,7 +49,7 @@ def make_context_node(providers: Sequence[ContextProvider], profile: ProfileLike
 
         user_message = next((extract_text(m.content) for m in reversed(messages) if m.type == "human" and not is_synthetic_human(m)), "")
         turn = TurnContext(config=config, profile=profile, user_message=user_message, todos=list(state.get("todos") or []),
-                           messages=tuple(messages), reset=reset)
+                           messages=tuple(messages), reset=reset, state=dict(state))
         results = await asyncio.gather(
             *(asyncio.wait_for(provider.snapshot(turn), timeout=getattr(provider, "timeout_s", PROVIDER_TIMEOUT_S)) for provider in ordered),
             return_exceptions=True,

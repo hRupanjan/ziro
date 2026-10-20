@@ -324,3 +324,27 @@ def test_setup_init_skips_when_another_process_holds_the_lock(tmp_path, monkeypa
         assert not out.exists() and not (lock.parent / "setup_state.json").exists()
     fire_setup_init(cfg)
     assert out.read_text(encoding="utf-8").split() == ["init"]
+
+
+def test_fire_setup_runs_for_a_plugin_active_only_in_this_thread(tmp_path, monkeypatch):
+    from ziro.hooks.setup import fire_setup
+    from ziro.plugins import discovery
+
+    out = tmp_path / "out.txt"
+    pid = _setup_plugin(tmp_path, monkeypatch, out)
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {pid} if tid == "t1" else set())
+    assert fire_setup(pid, "init", configurable={"thread_id": "t1"}) == 1
+    assert out.read_text(encoding="utf-8").split() == ["init"]  # the thread's set reached the hook's active gate
+
+
+async def test_setup_init_does_not_block_the_first_snapshot(monkeypatch):
+    import threading
+
+    from ziro.context.providers import HooksContextProvider
+    from ziro.hooks import setup as setup_mod
+
+    gate, started = threading.Event(), threading.Event()
+    monkeypatch.setattr(setup_mod, "fire_setup_init", lambda cfg: (started.set(), gate.wait(10)))
+    await HooksContextProvider(_runner("_rec")).snapshot(_turn([HumanMessage("a")], None))
+    assert started.wait(5) and not gate.is_set()  # the snapshot returned while init still ran
+    gate.set()

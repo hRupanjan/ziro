@@ -149,6 +149,13 @@ def _first_ziro_for_cc(name: str) -> tuple[str, dict[str, str]] | None:
     return None
 
 
+def ziro_replaced_args(cc_name: str) -> list[str] | None:
+    """The Ziro argument names a Claude Code ``updatedInput`` for ``cc_name`` speaks for; ``None`` when it speaks
+    for every argument (an unmapped or MCP tool). Ziro-only arguments are not part of the CC input."""
+    table = _first_ziro_for_cc(cc_name)
+    return None if table is None else list(table[1])
+
+
 def ziro_tool_args(cc_name: str, tool_input: Mapping[str, object]) -> dict[str, object]:
     table = _first_ziro_for_cc(cc_name)
     if table is None:

@@ -55,8 +55,13 @@ def _init_lock(path: Path) -> Iterator[bool]:
             os.close(fd)  # closing releases the lock
 
 
-def fire_setup(plugin_id: str, trigger: Literal["init", "maintenance"], *, headless: bool = False) -> int:
-    """Run the plugin's `Setup` hooks for ``trigger``; returns how many hooks matched the plugin."""
+_SCOPE_KEYS = ("thread_id", "plugin_active_ids", "plugin_gate")  # what decides which plugins are active
+
+
+def fire_setup(plugin_id: str, trigger: Literal["init", "maintenance"], *, headless: bool = False,
+               configurable: Mapping[str, object] | None = None) -> int:
+    """Run the plugin's `Setup` hooks for ``trigger``; returns how many hooks matched the plugin. ``configurable``
+    carries the thread's active-plugin scope, so a plugin enabled for one thread only still has its hook run."""
     try:
         from ziro.core.paths import resolve_workspace_root
         from ziro.plugins import discovery
@@ -66,13 +71,24 @@ def fire_setup(plugin_id: str, trigger: Literal["init", "maintenance"], *, headl
         if not specs:
             return 0
         runner = HookRunner(HookRegistry.from_config(HooksConfig(hooks=specs)), headless=headless)
-        ctx = hook_context(HookEvent.setup, {"configurable": {"thread_id": None, "workspace": str(resolve_workspace_root())}},
+        scope = {"thread_id": None, **{k: configurable[k] for k in _SCOPE_KEYS if configurable and k in configurable}}
+        ctx = hook_context(HookEvent.setup, {"configurable": {**scope, "workspace": str(resolve_workspace_root())}},
                            event_data={"trigger": trigger})
         runner.run(HookEvent.setup, ctx)
         return len(specs)
     except Exception as exc:  # noqa: BLE001 - setup never takes a session down
         logger.debug("setup hook failed: {}", type(exc).__name__)
         return 0
+
+
+def fire_setup_init_async(configurable: Mapping[str, object]) -> None:
+    """`fire_setup_init` on the hook worker pool: Setup never blocks the first model call (D78)."""
+    from ziro.hooks.runner import _ASYNC_POOL
+
+    try:
+        _ASYNC_POOL.submit(fire_setup_init, dict(configurable))
+    except Exception as exc:  # noqa: BLE001 - e.g. the pool is shut down at interpreter exit
+        logger.debug("setup init not started: {}", type(exc).__name__)
 
 
 def fire_setup_init(configurable: Mapping[str, object]) -> None:
@@ -110,7 +126,7 @@ def _run_init(path: Path, configurable: Mapping[str, object]) -> None:
             continue
         if not any(c.kind == "hook" and c.payload.get("cc_event") == "Setup" for c in plugin.components):
             continue
-        if fire_setup(plugin.id, "init"):  # a gated (untrusted, strict) plugin is not recorded: it has not been set up
+        if fire_setup(plugin.id, "init", configurable=configurable):  # a gated (untrusted, strict) plugin is not recorded: it has not been set up
             state[plugin.id] = plugin.version
             changed = True
     if changed:

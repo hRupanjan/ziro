@@ -513,12 +513,13 @@ def test_shipped_parents_lose_no_child_tools_in_default_mode(tmp_path, monkeypat
 
 def test_session_bind_graph_hook_runner_follows_plugins_headless(monkeypatch):
     import ziro_cli.commands.session as s
+    from ziro.hooks import HookRegistry, HookRunner
 
     seen = {}
     monkeypatch.setattr(s, "build_graph", lambda *a, **k: object())
     monkeypatch.setattr("ziro.tools.bootstrap.register_subagent_tools", lambda *a, **k: None)
     monkeypatch.setattr("ziro.subagents.orchestrator.SpawnContext", lambda **kw: object())
-    monkeypatch.setattr("ziro.graph.graph.build_hook_runner", lambda profile, **kw: seen.update(kw) or object())
+    monkeypatch.setattr("ziro.graph.graph.build_hook_runner", lambda profile, **kw: seen.update(kw) or HookRunner(HookRegistry({})))
 
     sess = s.ChatSession.__new__(s.ChatSession)
     sess.profile = _profile()

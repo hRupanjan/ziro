@@ -185,7 +185,11 @@ class HookContext(BaseModel):
         patch = decision.payload or {}
         update: dict[str, Any] = {}
         if "tool_args" in patch:
-            update["tool_args"] = {**(self.tool_args or {}), **patch["tool_args"]}
+            kept = self.tool_args or {}
+            if "replace" in patch:  # a Claude Code `updatedInput`: the arguments it speaks for are replaced, not merged
+                gone = patch["replace"]
+                kept = {k: v for k, v in kept.items() if gone is not None and k not in gone}
+            update["tool_args"] = {**kept, **patch["tool_args"]}
         if "tool_result" in patch:
             update["tool_result"] = patch["tool_result"]
         return self.model_copy(update=update)
