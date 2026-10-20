@@ -275,3 +275,25 @@ def test_hooks_blocked_is_cached_briefly_and_follows_a_change(tmp_path, monkeypa
     set_value(p.id, "TOKEN", "sk-1")
     set_value(p.id, "NAME", "n")
     assert not user_config.hooks_blocked(p.id)  # configuring takes effect at once, not after the TTL
+
+
+def test_hooks_blocked_follows_the_cc_settings_file(tmp_path, monkeypatch):
+    """A required option satisfied only by a CC value stops satisfying it when the
+    CC file changes - the cached verdict must not outlive the file (the TTL)."""
+    import os
+
+    from ziro.plugins import cc_settings, user_config
+
+    p = _setup(tmp_path, {})
+    set_value(p.id, "TOKEN", "sk-1")  # the sensitive option is held (the keyring)
+    cc_dir = Path(os.environ["CLAUDE_CONFIG_DIR"])
+    settings = cc_dir / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps(
+        {"pluginConfigs": {cc_settings.cc_key(p.id): {"options": {"NAME": "cc-n"}}}}),
+        encoding="utf-8")
+    user_config._hooks_blocked_cache.clear()
+    assert not user_config.hooks_blocked(p.id)  # the CC value satisfies the required option
+
+    settings.write_text(json.dumps({"pluginConfigs": {}}), encoding="utf-8")
+    assert user_config.hooks_blocked(p.id)  # at once, not after the TTL

@@ -630,14 +630,27 @@ _HOOKS_TTL = 3.0  # seconds; bounds how stale a verdict is when only CC settings
 _hooks_blocked_cache: dict[str, tuple[float, tuple[object, ...], bool]] = {}
 
 
+def _cc_settings_stamp() -> tuple[object, ...]:
+    """The CC settings files' stamp: a required option that was satisfied only by a
+    CC value must flip the verdict when the CC file changes, not after the TTL."""
+    from ziro.plugins import cc_settings
+
+    try:
+        return cc_settings.settings_files_stamp(cc_settings.default_project_dir())
+    except Exception:  # noqa: BLE001 - a stamp is best-effort
+        return ()
+
+
 def hooks_blocked(plugin_id: str) -> bool:
     """True when the registered plugin has a required option without a value. Never raises. Called on every
-    hook run, so the verdict is reused for ``_HOOKS_TTL`` seconds unless ``config.json`` or the registry changed."""
+    hook run, so the verdict is reused for ``_HOOKS_TTL`` seconds unless ``config.json``, the CC settings
+    files or the registry changed."""
     try:
         from ziro.plugins import discovery
 
         st = _config_path().stat()
-        stamp: tuple[object, ...] = (discovery._REGISTRY, st.st_mtime_ns, st.st_size)
+        stamp: tuple[object, ...] = (discovery._REGISTRY, st.st_mtime_ns, st.st_size,
+                                     _cc_settings_stamp())
     except OSError:
         stamp = (discovery._REGISTRY, None)
     except Exception:  # noqa: BLE001

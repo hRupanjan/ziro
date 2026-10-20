@@ -50,6 +50,27 @@ def cc_key(plugin_id: str) -> str:
     return f"{name}@{owner}" if sep and name else plugin_id
 
 
+def settings_files_stamp(project_dir: Path | None = None) -> tuple[object, ...]:
+    """A cheap stamp of the CC settings files the reader consults.
+
+    ``(path, mtime_ns, size)`` per file (a missing file contributes ``None``). The
+    user file carries the ``pluginConfigs`` layer, so a value that was satisfied
+    only by CC stops satisfying it as soon as that file changes - a cached
+    "unblocked" verdict must not outlive it. Never raises."""
+    files = [user_settings_dir() / "settings.json"]
+    if project_dir is not None:
+        files.append(project_dir / ".claude" / "settings.json")
+        files.append(project_dir / ".claude" / "settings.local.json")
+    out: list[object] = []
+    for path in files:
+        try:
+            st = path.stat()
+            out.append((str(path), st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append((str(path), None, None))
+    return tuple(out)
+
+
 _MAX_BYTES = 1_048_576  # a settings file is small; more is hostile or not a settings file
 
 
