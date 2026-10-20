@@ -1,6 +1,7 @@
 # tests/test_clear_compact.py
 """D96: /clear and /compact [instructions], hook source clear, trigger manual, SessionEnd reason clear."""
 import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -137,7 +138,12 @@ def test_repl_clear_and_compact_commands():
     s = SimpleNamespace(thread_id="t2", pending_coro=None, clear_conversation=lambda: calls.append("clear"),
                         compact_now=compact_now)
     console = Console(record=True, width=100)
-    assert reg.dispatch("/clear", s, console).handled and calls == ["clear"]  # type: ignore[arg-type]
+    assert reg.dispatch("/clear", s, console).handled and calls == []  # type: ignore[arg-type]
+    main_thread = threading.get_ident()
+    s.clear_conversation = lambda: calls.append(("clear", threading.get_ident() != main_thread))
+    asyncio.run(s.pending_coro)  # SessionEnd hooks run on a worker thread, not the prompt's loop
+    assert calls == [("clear", True)] and "Started a fresh conversation: t2" in console.export_text()
+    calls.clear()
     assert reg.dispatch("/compact keep API names", s, console).handled  # type: ignore[arg-type]
     asyncio.run(s.pending_coro)
     assert calls[-1] == "keep API names" and "Compacted 4 messages." in console.export_text()

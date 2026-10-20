@@ -1019,12 +1019,23 @@ class ZiroTUI(App):
     async def _compact_now(self, instructions: str) -> None:
         """/compact [instructions] (D96): compact now on the graph loop; the notices go to the transcript."""
         from rich.markup import escape
+        from ziro.plugins.text import printable_ascii
 
         assert self.runner is not None
         log = self.query_one(TranscriptLog)
-        for notice in await self._submit(self.runner.compact_now(instructions)):
-            log.write(f"[dim]{escape(notice)}[/dim]")
-        await self._refresh_usage()
+        try:  # the caller set `_busy` and the indicator: typed lines queue, a turn cannot start mid-compaction
+            for notice in await self._submit(self.runner.compact_now(instructions)):
+                log.write(f"[dim]{escape(notice)}[/dim]")
+            await self._refresh_usage()
+        except Exception as exc:  # noqa: BLE001 - never wedge the UI
+            log.write(f"[bold red]compact failed:[/bold red] {markup_escape(printable_ascii(str(exc)))}")
+        finally:
+            self._busy = False
+            self.query_one(WorkingIndicator).stop()
+            if self._deferred_actions:
+                await self._drain_deferred_actions()
+            if self._build_ready and self._pending_input:
+                self.call_after_refresh(self._drain_pending)
 
     def action_toggle_sidebar(self) -> None:
         """Ctrl+G / /sidebar: show or hide the right pane (todos / tools / plugins).
@@ -1509,7 +1520,15 @@ class ZiroTUI(App):
             self.action_clear_conversation()
             return True
         if name == "compact":
-            self.run_worker(self._compact_now(arg), exclusive=True)
+            if self._busy:  # a turn or switch is running: compacting under it would race its checkpoint
+                log.write("[yellow]Wait for the current turn to finish, then run /compact.[/yellow]")
+                return True
+            self._busy = True
+            self.query_one(WorkingIndicator).start("Compacting…")
+            if await_turn:  # replayed from the queue inside the drain worker: run inline, do not cancel it
+                await self._compact_now(arg)
+            else:
+                self.run_worker(self._compact_now(arg), exclusive=True)
             return True
         if name in ("thread", "threads", "resume"):
             from ziro.state.threads_index import threads_for

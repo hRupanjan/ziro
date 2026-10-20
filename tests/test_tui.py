@@ -1962,6 +1962,61 @@ async def test_tui_compact_writes_notices():
         assert "Compacted 3 messages." in _transcript_text(app)
 
 
+async def test_tui_compact_holds_busy_and_queues_typed_lines():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    seen: dict = {}
+    real = runner.compact_now
+
+    async def compact_now(instructions: str = "") -> list[str]:
+        seen["busy"] = app._busy
+        return await real(instructions)
+
+    runner.compact_now = compact_now
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert await app._handle_command("/compact") is True
+        assert app._busy is True  # set before the worker runs: a line typed now is queued, not started
+        await app.workers.wait_for_complete()
+        assert seen["busy"] is True and app._busy is False
+
+
+async def test_tui_compact_replayed_from_the_queue_runs_inline():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert await app._handle_command("/compact keep", await_turn=True) is True
+        assert runner.compact_calls == ["keep"] and app._busy is False  # done on return: the drain worker is not cancelled
+
+
+async def test_tui_compact_refused_while_busy():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._busy = True
+        assert await app._handle_command("/compact") is True
+        await app.workers.wait_for_complete()
+        assert runner.compact_calls == [] and app._busy is True
+        assert "Wait for the current turn" in _transcript_text(app)
+
+
+async def test_tui_compact_failure_resets_busy():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+
+    async def boom(instructions: str = "") -> list[str]:
+        raise RuntimeError("[/nope] bad")
+
+    runner.compact_now = boom
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert await app._handle_command("/compact") is True
+        await app.workers.wait_for_complete()
+        assert app._busy is False and "compact failed" in _transcript_text(app)
+
+
 async def test_settings_theme_edit_posts_theme_changed():
     """A /settings → theme edit must repaint the store-bound widgets
     (HeaderBar/SidePane re-bake literal hex on store.theme): the dismiss

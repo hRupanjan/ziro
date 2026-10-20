@@ -331,9 +331,14 @@ def _new(session: ChatSession, arg: str, console: Console) -> CommandResult:
 
 def _clear(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/clear (D96): a fresh conversation. SessionEnd and the next SessionStart see it as ``clear``."""
-    session.clear_conversation()
-    console.print(f"[dim]Started a fresh conversation: {session.thread_id}[/dim]")
+    session.pending_coro = _clear_coro(session, console)
     return CommandResult()
+
+
+async def _clear_coro(session: ChatSession, console: Console) -> None:
+    # SessionEnd hooks block (up to their timeout): off the prompt's event loop
+    await asyncio.to_thread(session.clear_conversation)
+    console.print(f"[dim]Started a fresh conversation: {session.thread_id}[/dim]")
 
 
 async def _compact_coro(session: ChatSession, instructions: str, console: Console) -> None:
