@@ -6,12 +6,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol, runtime_checkable
 
+from ziro.core.safepath import UnsafePathError as UnsafePathError  # re-exported: callers import them from here
+from ziro.core.safepath import check_rel_path as check_rel_path
+
 Origin = Literal["bundled", "workspace", "plugin", "host"]
 SKIP_DIRS = frozenset({"__pycache__", "node_modules"})
-
-
-class UnsafePathError(ValueError):
-    pass
 
 
 @runtime_checkable
@@ -33,12 +32,6 @@ class Diagnostic:
     source_id: str
     path: str
     message: str
-
-
-def check_rel_path(path: str) -> str:
-    if not path or path.startswith("/") or "\\" in path or ":" in path or any(not p or p == ".." for p in path.split("/")):
-        raise UnsafePathError(f"unsafe relative path: {path!r}")
-    return path
 
 
 def safe_id(name: str) -> bool:

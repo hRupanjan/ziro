@@ -141,7 +141,7 @@ def remove_marketplace(name: str) -> bool:
     if data.pop(name, None) is None:
         return False
     _save_marketplaces(data)
-    _rmtree(_market_cache(name))
+    _rmtree(_market_cache(name), root=_cache_root())
     return True
 
 
@@ -349,11 +349,11 @@ def _ensure_fetched(name: str, *, force: bool = False) -> Path | None:
     if dest.is_dir() and not force:
         return dest
     try:
-        _rmtree(dest)
+        _rmtree(dest, root=_cache_root())
         dest.parent.mkdir(parents=True, exist_ok=True)
         _fetch(str(entry.get("source", "")), entry.get("ref"), dest)
     except Exception:  # noqa: BLE001 — git/network/missing path → skip this marketplace
-        _rmtree(dest)
+        _rmtree(dest, root=_cache_root())
         return None
     return dest
 

@@ -49,8 +49,8 @@ from typing import IO, TYPE_CHECKING, Callable, Literal, Mapping, NamedTuple, Se
 from urllib.parse import urljoin, urlparse, urlunparse
 
 from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree
+from ziro.core.safepath import UnsafePathError, check_rel_path
 from ziro.plugins.text import printable_ascii
-from ziro.sources.base import UnsafePathError, check_rel_path
 from ziro.webfetch.ssrf import classify_address
 
 if TYPE_CHECKING:  # pragma: no cover - the import is only for the types
