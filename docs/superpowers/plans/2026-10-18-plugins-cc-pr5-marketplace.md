@@ -2638,7 +2638,7 @@ def test_prompt_only_interactive_and_not_strict(settings, monkeypatch):
   - `installer.next_dependency_stage(plugin_id: str, *, approve_command: ApproveFn | None = None) -> tuple[StagedInstall | None, list[str]]`: walks the installed plugin's `dependencies` in order; skips deps whose id `<market>/<name>` is in the ledger; applies the cross-marketplace rule (decision 27) and the range rule (a git spec: `run_git(["ls-remote", "--tags", spec.url, f"refs/tags/{name}--v*"])`, `best_tag`, staged with `replace(spec, ref=tag, sha=None)`); returns the first stageable dep plus every note gathered on the way (entries with `headersHelper` are skipped with note `dependency "<name>" needs a headersHelper and is not installed automatically`).
   - `install_from_arg` after a successful commit loops `next_dependency_stage` and commits each with the same `consent`, collecting notes into `InstallResult.notes` (stops when it returns `None`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import json
@@ -2710,10 +2710,63 @@ def test_cross_marketplace_allowed_when_listed(deps):
     assert "other/far" in installer.list_installed()
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_semver_deps.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.semver'`.
-- [ ] **Step 3: Implement.** `semver.satisfies`: split on `||`; each alternative split on whitespace into comparators; expand `^a.b.c` to `>=a.b.c <(a+1).0.0` (or `<0.(b+1).0` when `a == 0`, `<0.0.(c+1)` when `a == b == 0`), `~a.b.c` to `>=a.b.c <a.(b+1).0`, `a.x`/`a.*`/`a` to `>=a.0.0 <(a+1).0.0`, `a.b.x` to `>=a.b.0 <a.(b+1).0`, `*`/`x`/`""` to always true, missing minor/patch read as 0; compare `(major, minor, patch)` tuples; a version with a prerelease satisfies only a bare `=`/exact comparator with the same full string. Dependencies' marketplace: a bare name or one equal to the dependent's ledger `marketplace` uses that marketplace; the allowlist is the dependent marketplace's `Marketplace.allow_cross_marketplace_dependencies_on` (Task 2). A plugin without a ledger `marketplace` (raw install) resolves bare names nowhere: note `dependency "<name>" has no marketplace to resolve from`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_semver_deps.py tests/test_plugin_installer_versions.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
-- [ ] **Step 5: Commit** `feat(plugins): install dependencies by semver tag with the cross-marketplace allowlist` (trailer).
+> Run 2026-10-20 (worker): the plan's tests are in `tests/test_plugin_semver_deps.py`,
+> with two fixture corrections (the plan's `app` tree sat outside the marketplace
+> dir, and the plan's `{"source": "url", "url": <local path>}` entry is refused by
+> the landed Task 4 hardening: a marketplace entry never reaches a local repo).
+> The git dependency is now a `git` source whose remote is a LOCAL bare repo,
+> reached through git's `url.<base>.insteadOf` (the real `git ls-remote` and the
+> real clone at the tag run, the network is never touched). The file adds the
+> plan's tests plus: the raw-install note, the headers helper, the blocked
+> marketplace, the cycle, the local source, the no-tag range, the consent and the
+> "the parent stays off" cases.
+
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_semver_deps.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.semver'`.
+
+> Run 2026-10-20 (worker): 50 failed, every one of them with
+> `ModuleNotFoundError: No module named 'ziro.plugins.semver'` (checked against the
+> pre-implementation tree: the semver module and the installer changes removed).
+
+- [x] **Step 3: Implement.** `semver.satisfies`: split on `||`; each alternative split on whitespace into comparators; expand `^a.b.c` to `>=a.b.c <(a+1).0.0` (or `<0.(b+1).0` when `a == 0`, `<0.0.(c+1)` when `a == b == 0`), `~a.b.c` to `>=a.b.c <a.(b+1).0`, `a.x`/`a.*`/`a` to `>=a.0.0 <(a+1).0.0`, `a.b.x` to `>=a.b.0 <a.(b+1).0`, `*`/`x`/`""` to always true, missing minor/patch read as 0; compare `(major, minor, patch)` tuples; a version with a prerelease satisfies only a bare `=`/exact comparator with the same full string. Dependencies' marketplace: a bare name or one equal to the dependent's ledger `marketplace` uses that marketplace; the allowlist is the dependent marketplace's `Marketplace.allow_cross_marketplace_dependencies_on` (Task 2). A plugin without a ledger `marketplace` (raw install) resolves bare names nowhere: note `dependency "<name>" has no marketplace to resolve from`.
+
+> Run 2026-10-20 (worker): implemented.
+>
+> - `ziro/plugins/semver.py` (new): `parse_version`, `satisfies`, `best_tag`
+>   (stdlib only). A bare `a.b` is the wildcard range `>=a.b.0 <a.(b+1).0` (npm's
+>   reading); a bare `a.b.c` is the exact pin. A pre-release matches only an
+>   exact pin of the same full version.
+> - `installer.py`: `_dep_fields`, `next_dependency_stage` (public seam) and
+>   `_install_dependencies` (the chain `install_from_arg` walks). The
+>   dependency goes through the NORMAL staging path (`stage_listing` ->
+>   `_stage_spec`): the same policy check (the marketplace AND the entry
+>   source), the shipped `node_modules` are stripped, and the same consent
+>   callback is asked for the dependency's OWN manifest. A dependency install
+>   never runs a command (`allow_commands=False`) and never runs a headers
+>   helper (it is skipped with a note). A dependency already in the ledger is
+>   skipped (that ends a cycle) and the chain is bounded
+>   (`MAX_DEPENDENCY_DEPTH`, `MAX_DEPENDENCY_INSTALLS`).
+> - The notes are the plan's exact strings: `dependency "<name>" from
+>   marketplace "<m>" is not allowed by marketplace "<own>"`, `no tag of
+>   "<name>" satisfies <range>`, `version range ignored for <name> (not a git
+>   source)`, `dependency "<name>" has no marketplace to resolve from`,
+>   `dependency "<name>" needs a headersHelper and is not installed
+>   automatically`.
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_semver_deps.py tests/test_plugin_installer_versions.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+
+> Run 2026-10-20 (worker): 50 passed (the task file), 74 passed with the plan's
+> step 4 set. The whole plugin/marketplace selection
+> (`pytest -q -k "plugin or marketplace"`) is 1663 passed, 4406 deselected. The
+> full suite (`pytest tests -q -n 4 -m "not e2e"`) is 6043 passed, 3 skipped (the
+> three pre-existing skips). `uv run mypy .`: Success (709 source files). No
+> network in any test.
+
+- [x] **Step 5: Commit** `feat(plugins): install dependencies by semver tag with the cross-marketplace allowlist` (trailer).
+
+> Run 2026-10-20 (worker): committed as `feat(plugins): plugin dependencies
+> resolve semver tags and honour the cross-marketplace allowlist` (the task
+> prompt's wording).
+
 
 ---
 

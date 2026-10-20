@@ -56,7 +56,7 @@ from ziro.plugins.consent import ConsentManifest, build_consent_manifest
 from ziro.plugins.fetchers import SourceSpec
 from ziro.plugins.fetchers import fetch_raw as _fetch
 from ziro.plugins.fetchers import looks_git as _looks_git
-from ziro.plugins.models import PluginSource
+from ziro.plugins.models import PluginDependency, PluginSource
 from ziro.plugins.text import printable_ascii
 
 if TYPE_CHECKING:  # pragma: no cover - the import is only for the types
@@ -503,6 +503,7 @@ def _stage_spec(
     plugin_id: str | None = None,
     display_source: str = "",
     ref: str | None = None,
+    allow_commands: bool = True,
 ) -> StagedInstall | InstallResult:
     """Fetch one source into the staging tree and build the consent manifest.
 
@@ -512,6 +513,10 @@ def _stage_spec(
 
     A source the Claude Code marketplace policy refuses is refused before the
     fetch (D58).
+
+    ``allow_commands`` is False in the paths where no command may run at all
+    (a dependency install, D60): a command source is refused there instead of
+    being asked about.
     """
     refusal = _policy_refusal(spec, market=market, display_source=display_source)
     if refusal:
@@ -530,7 +535,8 @@ def _stage_spec(
     _rmtree(staging, root=pdir)
 
     try:
-        hint = fetchers.fetch(spec, staging, approve=approve_command, market_dir=market_dir)
+        hint = fetchers.fetch(spec, staging, approve=approve_command, market_dir=market_dir,
+                              allow_commands=allow_commands)
     except fetchers.FetchError as exc:
         _rmtree(staging, root=pdir)
         return _fetch_error_result(exc, spec, approve_command)
@@ -659,6 +665,7 @@ def stage_listing(
     plugins_dir: Path | None = None,
     approve_command: ApproveFn | None = None,
     plugin_id: str | None = None,
+    allow_commands: bool = True,
 ) -> StagedInstall | InstallResult:
     """Stage a marketplace listing (every CC source kind). Never raises."""
     from ziro.plugins.marketplace import PluginListing
@@ -678,7 +685,8 @@ def stage_listing(
     staged = _stage_spec(
         spec, scope=scope, plugins_dir=plugins_dir, approve_command=approve_command,
         entry=dict(listing.entry), market=listing.marketplace, market_dir=market_dir,
-        plugin_id=plugin_id, display_source=listing.source, ref=listing.ref)
+        plugin_id=plugin_id, display_source=listing.source, ref=listing.ref,
+        allow_commands=allow_commands)
     if isinstance(staged, StagedInstall):
         staged.notes.extend(listing.notes)
     return staged
@@ -929,12 +937,270 @@ def install_from_arg(
     approve_command: ApproveFn | None = None,
 ) -> InstallResult:
     """Install an install id (``plugin@market`` / ``market:plugin``) or a raw
-    source (a git url or a local path). Never raises."""
+    source (a git url or a local path). Never raises.
+
+    The dependencies of the installed plugin are installed with it (D60): each
+    one goes through the same install path (the same policy check, the same
+    staging, the same consent), so a dependency is never installed with less
+    consent than a direct install of the same plugin would ask for.
+    """
     staged = stage_from_arg(arg, ref=ref, scope=scope, plugins_dir=plugins_dir,
                              approve_command=approve_command)
     if isinstance(staged, InstallResult):
         return staged
-    return commit(staged, consent(staged.manifest))
+    result = commit(staged, consent(staged.manifest))
+    if result.status in ("installed", "safe_only"):
+        result.notes.extend(_install_dependencies(
+            result.plugin_id, consent=consent, approve_command=approve_command,
+            plugins_dir=plugins_dir))
+    return result
+
+
+# --- dependencies (D60) ------------------------------------------------------
+
+# The chain of dependencies is bounded: a dependency cycle must never loop
+# forever, and a deep chain must never be unbounded.
+MAX_DEPENDENCY_DEPTH = 5
+MAX_DEPENDENCY_INSTALLS = 32
+# The timeout of the ``git ls-remote`` that reads a dependency's tags.
+LS_REMOTE_TIMEOUT_S = 30.0
+
+
+def _dep_fields(dep: PluginDependency) -> tuple[str, str | None, str | None]:
+    """The (name, marketplace, version) of a dependency.
+
+    An unset field is None (the marketplace of a bare name is the dependent's
+    own marketplace, an unset version means "no range").
+    """
+    return (dep.name, dep.marketplace or None, dep.version or None)
+
+
+def _installed_dependencies(plugin_id: str) -> list[PluginDependency]:
+    """The dependencies an INSTALLED plugin declares.
+
+    The manifest of the installed tree is the source (the marketplace entry
+    does not carry them). An empty list when the plugin is not installed, its
+    tree is gone or it cannot be read. Never raises.
+    """
+    entry = _load_ledger().get(plugin_id)
+    if not isinstance(entry, dict):
+        return []
+    raw = entry.get("path")
+    path = Path(raw) if isinstance(raw, str) and raw else None
+    if path is None or not path.is_dir():
+        return []
+    scope: Scope = "user" if entry.get("scope") != "project" else "project"
+    kind: Literal["git", "local", "marketplace"] = (
+        "marketplace" if entry.get("marketplace") else
+        "git" if _looks_git(str(entry.get("source", ""))) else "local")
+    try:
+        plugin = import_claude_code(
+            path, source=PluginSource(kind=kind, locator=str(path), ref=entry.get("ref")),
+            scope=scope, entry=_read_entry_file(path),
+            name_hint=plugin_id.rsplit("/", 1)[-1], origin="marketplace",
+            plugin_id=plugin_id)
+    except Exception:  # noqa: BLE001 - a tree that cannot be read has no deps
+        logger.debug("the dependencies of the installed plugin could not be read")
+        return []
+    return list(plugin.dependencies)
+
+
+def _cross_marketplace_allowed(own: str, other: str) -> bool:
+    """Whether the marketplace ``own`` allows a dependency from ``other``.
+
+    The allowlist is the dependent marketplace's
+    ``allowCrossMarketplaceDependenciesOn`` (D60). A marketplace that cannot be
+    read allows nothing: the rule fails closed.
+    """
+    from ziro.plugins import marketplace
+
+    try:
+        parsed = marketplace.parse_marketplace(own)
+    except Exception:  # noqa: BLE001 - a broken marketplace allows nothing
+        logger.debug("the marketplace allowlist could not be read")
+        return False
+    if parsed is None:
+        return False
+    return other in (parsed.allow_cross_marketplace_dependencies_on or [])
+
+
+def _git_tags(url: str, pattern: str) -> list[str]:
+    """The names of the tags of a git remote that match ``pattern``.
+
+    An empty list when the remote cannot be read (no network, no such repo):
+    a dependency that cannot be resolved is a note, never a crash.
+    """
+    try:
+        safe = fetchers.validate_git_url(url)
+        proc = fetchers.run_git(["ls-remote", "--tags", safe, pattern],
+                                timeout=LS_REMOTE_TIMEOUT_S)
+    except Exception:  # noqa: BLE001 - a remote that fails has no tags
+        logger.debug("the tags of a dependency source could not be read")
+        return []
+    names: list[str] = []
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 2 and parts[1].strip():
+            names.append(parts[1].strip())
+    return names
+
+
+def next_dependency_stage(
+    plugin_id: str,
+    *,
+    approve_command: ApproveFn | None = None,
+    plugins_dir: Path | None = None,
+) -> tuple[StagedInstall | None, list[str]]:
+    """The next dependency of an installed plugin that can be installed now.
+
+    The dependencies are walked in order. A dependency that is already in the
+    ledger is skipped: that is what ends a dependency cycle. The
+    cross-marketplace rule (D60) and the version range (the highest
+    ``<name>--v<version>`` tag that satisfies it) are applied, and every
+    refusal or skip becomes a note.
+
+    Returns the first dependency that could be staged, with the notes gathered
+    on the way, or ``(None, notes)`` when there is nothing left to install.
+    Never raises.
+    """
+    from ziro.plugins import marketplace, semver
+
+    pid = normalize_plugin_id(plugin_id)
+    entry = _load_ledger().get(pid)
+    if not isinstance(entry, dict):
+        return None, []
+    raw_market = entry.get("marketplace")
+    own = raw_market if isinstance(raw_market, str) and raw_market else ""
+    scope: Scope = "user" if entry.get("scope") != "project" else "project"
+    notes: list[str] = []
+    installed = _load_ledger()
+    for dep in _installed_dependencies(pid):
+        name, dep_market, version = _dep_fields(dep)
+        if not name:
+            continue
+        if not own:
+            # A raw install has no marketplace: a bare name resolves nowhere.
+            notes.append(f'dependency "{printable_ascii(name)}" has no marketplace to resolve from')
+            continue
+        target = dep_market or own
+        if target != own and not _cross_marketplace_allowed(own, target):
+            notes.append(f'dependency "{printable_ascii(name)}" from marketplace '
+                         f'"{printable_ascii(target)}" is not allowed by marketplace '
+                         f'"{printable_ascii(own)}"')
+            continue
+        dep_id = f"{target}/{name}"
+        if dep_id in installed:
+            # already installed: this is what ends a dependency cycle
+            continue
+        try:
+            refusal = marketplace.check_marketplace(target) or ""
+        except Exception:  # noqa: BLE001 - a broken policy fails closed
+            refusal = ""
+        if refusal:
+            # the same policy check a direct install of that plugin gets
+            notes.append(refusal)
+            continue
+        try:
+            listing, listing_notes = marketplace.find_listing(target, name)
+        except Exception:  # noqa: BLE001 - a broken marketplace is a note
+            listing, listing_notes = None, []
+        if listing is None:
+            if listing_notes:
+                notes.extend(listing_notes)
+            else:
+                notes.append(f'plugin "{printable_ascii(name)}" is not offered by '
+                             f'marketplace "{printable_ascii(target)}"')
+            continue
+        notes.extend(listing_notes)
+        spec = listing.spec
+        if spec is None:
+            notes.append(f'dependency "{printable_ascii(name)}" has no source')
+            continue
+        if spec.headers_helper:
+            # the headers helper is ask-first: a dependency install never asks,
+            # so the dependency is left alone (D60).
+            notes.append(f'dependency "{printable_ascii(name)}" needs a headersHelper '
+                         f'and is not installed automatically')
+            continue
+        if version:
+            if spec.kind == "git":
+                tags = _git_tags(spec.url, f"refs/tags/{name}--v*")
+                tag = semver.best_tag(tags, name, version)
+                if tag is None:
+                    notes.append(f'no tag of "{printable_ascii(name)}" satisfies '
+                                 f'{printable_ascii(version)}')
+                    continue
+                spec = dataclasses.replace(spec, ref=tag, sha=None)
+                listing = dataclasses.replace(listing, spec=spec, ref=tag)
+            else:
+                notes.append(f"version range ignored for {printable_ascii(name)} "
+                             f"(not a git source)")
+        staged = stage_listing(
+            listing, scope=scope, plugins_dir=plugins_dir,
+            approve_command=approve_command, plugin_id=dep_id, allow_commands=False)
+        if isinstance(staged, InstallResult):
+            notes.append(staged.message
+                         or f'dependency "{printable_ascii(name)}" could not be installed')
+            continue
+        return staged, notes
+    return None, notes
+
+
+def _install_dependencies(
+    plugin_id: str,
+    *,
+    consent: ConsentFn,
+    approve_command: ApproveFn | None = None,
+    plugins_dir: Path | None = None,
+) -> list[str]:
+    """Install the dependencies of an installed plugin (the chain).
+
+    Every dependency goes through the normal install path: the same policy
+    check (the marketplace AND the entry source), the same staging (the shipped
+    node_modules are stripped) and the same consent callback, so a dependency
+    is never installed with less consent than a direct install of the same
+    plugin would ask for.
+
+    A dependency that cannot be installed never leaves a half-installed plugin
+    behind: the install of the dependency itself is atomic, and the plugin that
+    depends on it stays OFF at runtime (the runtime drops a plugin whose
+    dependency is missing).
+
+    Returns the notes the chain produced. Never raises.
+    """
+    notes: list[str] = []
+    queue: list[tuple[str, int]] = [(plugin_id, 0)]
+    seen: set[str] = set()
+    installs = 0
+    while queue:
+        pid, depth = queue.pop(0)
+        if pid in seen:
+            continue
+        seen.add(pid)
+        if depth > MAX_DEPENDENCY_DEPTH:
+            notes.append(f'the dependencies of "{printable_ascii(pid)}" are nested too deeply')
+            continue
+        while True:
+            staged, dep_notes = next_dependency_stage(
+                pid, approve_command=approve_command, plugins_dir=plugins_dir)
+            notes.extend(dep_notes)
+            if staged is None:
+                break
+            try:
+                decision = consent(staged.manifest)
+            except Exception:  # noqa: BLE001 - a failing prompt is a refusal
+                decision = "cancel"
+            result = commit(staged, decision)
+            notes.extend(result.notes)
+            if result.status not in ("installed", "safe_only"):
+                notes.append(f'dependency "{printable_ascii(staged.plugin_id)}" was not installed')
+                return notes
+            installs += 1
+            if installs >= MAX_DEPENDENCY_INSTALLS:
+                notes.append("too many dependencies were installed")
+                return notes
+            queue.append((staged.plugin_id, depth + 1))
+    return notes
 
 
 def update(
