@@ -127,7 +127,7 @@ def _run_notification(runner: object, ctx: "HookContext") -> None:
     """Notify-only, so the result is dropped; the runner logs its own failures and never prints."""
     try:
         runner.run(ctx.event, ctx)  # type: ignore[attr-defined]
-    except Exception as exc:  # noqa: BLE001 — nothing may escape a background thread
+    except Exception as exc:  # noqa: BLE001 - nothing may escape a background thread
         logger.debug("notification hook failed: {}", type(exc).__name__)
 
 

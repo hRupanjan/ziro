@@ -5,10 +5,10 @@ installing/trusting this plugin actually authorize? Counts components by kind an
 groups the trust-relevant grants so a human (or the headless fail-closed policy)
 can make an informed decision. No filesystem, no network, no graph.
 
-The DANGEROUS grant kinds — ``shell_exec`` (hooks / ``!bash`` commands run shell),
+The DANGEROUS grant kinds (``shell_exec`` (hooks / ``!bash`` commands run shell),
 ``process_spawn`` (stdio MCP launches a subprocess), ``permission_widen``
 (``permissions.yaml`` grants more authority), ``network`` (an http hook sends hook data, possibly env
-secrets, to a URL) — are what the F34 trust gate (``ziro.core.trust.plugin_dangerous_allowed``) governs.
+secrets, to a URL)) are what the F34 trust gate (``ziro.core.trust.plugin_dangerous_allowed``) governs.
 """
 
 from __future__ import annotations
