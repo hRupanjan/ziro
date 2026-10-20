@@ -8,6 +8,7 @@ full graph build).
 
 from __future__ import annotations
 
+import asyncio
 import sys
 
 from ziro.hooks.models import HookDecision, HookEvent
@@ -67,7 +68,7 @@ def test_turn_runner_fire_session_end_wiring(tmp_path):
         agent_id="default", name="d", description="", config_dir=tmp_path
     )
 
-    runner._fire_session_end()
+    asyncio.run(runner._fire_session_end())
 
     assert fired == ["session_end"]
 
@@ -102,7 +103,7 @@ def test_turn_runner_fire_session_end_carries_thread_id(tmp_path):
     )
     runner.thread_id = "u1_default_abcd1234"
 
-    runner._fire_session_end()
+    asyncio.run(runner._fire_session_end())
 
     assert seen_configs == [{"agent_id": "default", "thread_id": "u1_default_abcd1234"}]
 
@@ -115,7 +116,7 @@ def test_turn_runner_fire_session_end_never_raises(tmp_path):
     runner = rr.TurnRunner.__new__(rr.TurnRunner)
     runner.profile = object()  # no load_hooks_config() -> AttributeError inside
 
-    runner._fire_session_end()  # must not raise
+    asyncio.run(runner._fire_session_end())  # must not raise
 
 
 def test_session_end_reaches_agent_events_observers():
@@ -133,7 +134,7 @@ def test_session_end_reaches_agent_events_observers():
     r.thread_id = "t"
     r.events = ch
     r._hook_runner = HookRunner(HookRegistry.from_config(HooksConfig()))
-    r._fire_session_end()
+    asyncio.run(r._fire_session_end())
     end = time.monotonic() + 2
     while not got and time.monotonic() < end:
         time.sleep(0.01)

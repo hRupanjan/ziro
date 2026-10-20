@@ -232,6 +232,16 @@ class HookRunner:
         self.tool_allowed: Callable[[str], bool] | None = None
         self.tool_source: Callable[[str], str] | None = None  # registry.source_of: "mcp" | "local"
         self._last_loop: asyncio.AbstractEventLoop | None = None
+        # Per-thread SessionStart state of `HooksContextProvider`. It lives here, not on the provider, because the
+        # runner is the session's and the provider is rebuilt with the graph (`/model`, effort, plugin toggles).
+        # shortcut: unbounded, keyed by thread id (tiny entries), bound if sessions get long-lived
+        self.session_text: dict[str, str] = {}
+        self.pending_session: dict[str, tuple[str, str]] = {}  # (source, text) of a refused turn
+
+    def adopt_session(self, prev: "HookRunner | None") -> None:
+        """Carry the thread SessionStart state over from the runner this one replaces (a graph rebuild)."""
+        if prev is not None:
+            self.session_text, self.pending_session = prev.session_text, prev.pending_session
 
     def register_skill_hooks(self, configurable: Mapping[str, object], *, skill_id: str | None = None,
                              command_name: str | None = None, plugin_id: str | None = None) -> int:

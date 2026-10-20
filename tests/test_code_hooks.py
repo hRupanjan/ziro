@@ -107,8 +107,12 @@ def test_session_end_uses_shared_runner_when_present():
     r.thread_id = "t"
     r._hook_runner = HookRunner(HookRegistry.from_config(HooksConfig()),
                                 code_hooks=[Hook(HookEvent.pre_turn, fn=lambda c: None)])
-    r._hook_runner.run = lambda event, ctx: seen.append(event)
-    r._fire_session_end()
+
+    async def arun(event, ctx):
+        seen.append(event)
+
+    r._hook_runner.arun = arun
+    asyncio.run(r._fire_session_end())
     assert seen == [HookEvent.session_end]
 
 

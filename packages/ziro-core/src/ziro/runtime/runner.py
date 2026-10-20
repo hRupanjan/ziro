@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Literal, O
 from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
+from loguru import logger
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -189,17 +190,21 @@ class TurnResult:
         }
 
 
-def fire_session_end(profile: "ProfileLike", thread_id: str | None, *, reason: str,
-                     runner: "HookRunner | None" = None, channel: object | None = None) -> None:
+SESSION_END_TIMEOUT_S = 10.0  # teardown and /clear wait this long for SessionEnd hooks, then kill them
+
+
+async def afire_session_end(profile: "ProfileLike", thread_id: str | None, *, reason: str,
+                            runner: "HookRunner | None" = None, channel: object | None = None) -> None:
     """Fire ``session_end`` for ``thread_id`` (``reason``: ``clear`` for ``/clear``, else ``other``). ``runner``
-    falls back to a hooks.yaml-only runner. For ``clear`` it then drops what hooks hold for that thread (skill
-    hooks, queued context); the thread stays resumable. Never raises."""
+    falls back to a hooks.yaml-only runner. The hooks run off the loop and are killed after
+    ``SESSION_END_TIMEOUT_S``, so a hung one cannot hold teardown. For ``clear`` it then drops what hooks hold
+    for that thread (skill hooks, queued context); the thread stays resumable. Never raises."""
     try:
         from ziro.hooks import HookRegistry, HookRunner
         from ziro.hooks.models import HookContext, HookEvent
 
         hook_runner = runner or HookRunner(HookRegistry.from_config(profile.load_hooks_config()))
-        hook_runner.run(
+        await asyncio.wait_for(hook_runner.arun(
             HookEvent.session_end,
             HookContext(
                 event=HookEvent.session_end,
@@ -216,9 +221,9 @@ def fire_session_end(profile: "ProfileLike", thread_id: str | None, *, reason: s
                 event_data={"reason": reason},
                 channel=channel,  # so agent.events observers see SessionEnd
             ),
-        )
-    except Exception:  # noqa: BLE001 - a teardown/clear hook must never break the caller
-        pass
+        ), SESSION_END_TIMEOUT_S)
+    except Exception as exc:  # noqa: BLE001 - a teardown/clear hook must never break the caller (timeout included)
+        logger.debug("SessionEnd not completed: {}", type(exc).__name__)
     if reason == "clear" and thread_id:
         from ziro.hooks.registry import forget_thread
 
@@ -716,6 +721,7 @@ class TurnRunner:
         # One runner per session: the graph, the spawn context (subagent_start/stop) and session_end share it,
         # so no hook runs twice and plugin and code hooks reach every event.
         hook_runner = build_hook_runner(self.profile, headless=self._plugins_headless(), top_level=True)
+        hook_runner.adopt_session(getattr(self, "_hook_runner", None))  # a rebuild is not a new session
         self._hook_runner = hook_runner
         spawn_ctx = SpawnContext(
             llm=llm, store=self._store, checkpointer=self._checkpointer,
@@ -791,7 +797,7 @@ class TurnRunner:
                 from ziro.memory.extract import drain_extractions
 
                 await drain_extractions()
-                self._fire_session_end()  # F30: teardown hook, before MCP cleanup
+                await self._fire_session_end()  # F30: teardown hook, before MCP cleanup
                 # Kill persistent bash sessions while the loop is still alive, else
                 # their asyncio subprocess transports get GC'd after loop close and
                 # Windows' proactor __del__ spews "I/O operation on closed pipe".
@@ -807,13 +813,13 @@ class TurnRunner:
                 if self.mcp_manager is not None:
                     await self.mcp_manager.aclose()
 
-    def _fire_session_end(self, reason: str = "other") -> None:
+    async def _fire_session_end(self, reason: str = "other") -> None:
         """F30: fire the ``session_end`` hook event once during ``session()``
         teardown (and for ``/clear``, reason ``clear``). Extracted from the
         ``finally`` block so it can be unit-tested without a full graph build.
         Must never raise: a broken/misconfigured hook must not break cleanup."""
-        fire_session_end(self.profile, getattr(self, "thread_id", None), reason=reason,
-                         runner=getattr(self, "_hook_runner", None), channel=getattr(self, "events", None))
+        await afire_session_end(self.profile, getattr(self, "thread_id", None), reason=reason,
+                                runner=getattr(self, "_hook_runner", None), channel=getattr(self, "events", None))
 
     # ---- live session control (TUI /agent · /model · /thread) ----
 
@@ -1061,10 +1067,10 @@ class TurnRunner:
         close_bash_session(self.thread_id)
         close_subagent_bg(self.thread_id)  # cancel detached bg subagents too
 
-    def clear_conversation(self) -> None:
+    async def clear_conversation(self) -> None:
         """/clear (D96): SessionEnd (reason ``clear``) for the old thread, then a fresh thread whose first
-        SessionStart has source ``clear``. Blocks while the hooks run: callers off the event loop."""
-        self._fire_session_end("clear")
+        SessionStart has source ``clear``. The hooks run off the loop; the thread switch stays on it."""
+        await self._fire_session_end("clear")
         self.new_thread()
         self._config["configurable"]["session_start_source"] = "clear"
 

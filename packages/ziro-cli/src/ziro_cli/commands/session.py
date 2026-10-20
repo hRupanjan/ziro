@@ -343,6 +343,7 @@ class ChatSession:
         # One runner per session, as in TurnRunner._wire_graph: build_hook_runner tolerates a
         # profile without load_hooks_config (a test double), which gets no native hooks.
         hook_runner = build_hook_runner(self.profile, headless=self._plugins_headless(), top_level=True)
+        hook_runner.adopt_session(self._hook_runner)  # a rebuild is not a new session
         self._hook_runner = hook_runner
         spawn_ctx = SpawnContext(
             llm=self.llm, store=self.store, checkpointer=self.checkpointer,
@@ -647,12 +648,16 @@ class ChatSession:
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self.config = self._make_config()
 
-    def clear_conversation(self) -> None:
+    async def end_session(self, reason: str = "other") -> None:
+        """SessionEnd for the current thread, off the loop and bounded (never raises)."""
+        from ziro.runtime.runner import afire_session_end
+
+        await afire_session_end(self.profile, self.thread_id, reason=reason, runner=self._hook_runner)
+
+    async def clear_conversation(self) -> None:
         """/clear (D96): SessionEnd (reason ``clear``) for the old thread, then a fresh thread whose first
         SessionStart has source ``clear``. Old checkpoints stay resumable by id."""
-        from ziro.runtime.runner import fire_session_end
-
-        fire_session_end(self.profile, self.thread_id, reason="clear", runner=self._hook_runner)  # never raises
+        await self.end_session("clear")
         self.clear_thread()
         self.config["configurable"]["session_start_source"] = "clear"
 

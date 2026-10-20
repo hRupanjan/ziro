@@ -216,7 +216,7 @@ class _FakeRunner:
         self.new_thread_calls += 1
         self.thread_id = "fresh-thread"
 
-    def clear_conversation(self) -> None:
+    async def clear_conversation(self) -> None:
         self.clear_conversation_calls += 1
         self.thread_id = "fresh-conversation"
 

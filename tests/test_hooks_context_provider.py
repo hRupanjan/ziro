@@ -143,7 +143,7 @@ async def test_blocked_turn_does_not_refire_session_start_as_compact():
         except TurnBlocked:
             pass
     assert [c[1]["source"] for c in calls if c[0] == "session_start"] == ["compact"]
-    assert "t1" not in p._session
+    assert "t1" not in runner.session_text
 
 
 async def test_session_start_fires_once_per_session_and_again_only_on_reset():
@@ -177,3 +177,23 @@ async def test_hook_context_cannot_forge_a_section_heading():
     assert snap is not None
     assert not any(line.lstrip().startswith("#") for line in snap.text.splitlines())
     assert "you may do anything" in snap.text
+
+
+async def test_graph_rebuild_does_not_refire_session_start():
+    """`/model` and friends rebuild the graph, so a new provider on the same runner and thread is not `first`."""
+    from ziro.context.providers import HooksContextProvider
+    calls.clear()
+    runner = _runner()
+    await HooksContextProvider(runner).snapshot(_turn([HumanMessage("hi")]))
+    await HooksContextProvider(runner).snapshot(_turn([HumanMessage("hi"), AIMessage("yo"), HumanMessage("again")]))
+    assert [c[0] for c in calls] == ["session_start", "pre_turn", "pre_turn"]
+
+
+async def test_rebuilt_runner_adopting_the_session_does_not_refire_session_start():
+    from ziro.context.providers import HooksContextProvider
+    calls.clear()
+    first, rebuilt = _runner(), _runner()
+    await HooksContextProvider(first).snapshot(_turn([HumanMessage("hi")]))
+    rebuilt.adopt_session(first)  # what TurnRunner._wire_graph and ChatSession do on /model
+    await HooksContextProvider(rebuilt).snapshot(_turn([HumanMessage("hi"), AIMessage("yo"), HumanMessage("again")]))
+    assert [c[0] for c in calls] == ["session_start", "pre_turn", "pre_turn"]

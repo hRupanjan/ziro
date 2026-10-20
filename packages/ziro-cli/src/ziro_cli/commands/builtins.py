@@ -336,8 +336,7 @@ def _clear(session: ChatSession, arg: str, console: Console) -> CommandResult:
 
 
 async def _clear_coro(session: ChatSession, console: Console) -> None:
-    # SessionEnd hooks block (up to their timeout): off the prompt's event loop
-    await asyncio.to_thread(session.clear_conversation)
+    await session.clear_conversation()  # SessionEnd hooks run off the loop inside
     console.print(f"[dim]Started a fresh conversation: {session.thread_id}[/dim]")
 
 

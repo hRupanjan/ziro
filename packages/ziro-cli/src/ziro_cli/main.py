@@ -447,6 +447,7 @@ async def chat(
                 from ziro.memory.extract import drain_extractions
 
                 await drain_extractions()  # C4: no extraction task outlives the loop
+                await session.end_session()  # D104: teardown SessionEnd (reason other), bounded
                 print("\nGoodbye.")
 
 

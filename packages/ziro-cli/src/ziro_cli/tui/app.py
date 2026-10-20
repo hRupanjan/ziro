@@ -2407,8 +2407,8 @@ class ZiroTUI(App):
         sole announcer. That keeps every spelling of "start a fresh thread"
         producing byte-identical transcript output."""
         assert self.runner is not None
-        if clear:  # SessionEnd hooks block, so never on the UI loop
-            await asyncio.to_thread(self.runner.clear_conversation)
+        if clear:  # SessionEnd hooks run off the loop inside
+            await self.runner.clear_conversation()
         else:
             self.runner.new_thread()
         await self.runner._resync_plugin_mcp()
