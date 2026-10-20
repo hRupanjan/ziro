@@ -3201,7 +3201,7 @@ async def test_panel_toggles_marketplace_auto_update(acme, monkeypatch):
 **Interfaces:**
 - Consumes: Tasks 2 to 8. Every fixture is built in tmp by the test (never the real `~/.claude`). The shapes copy what real Claude Code marketplaces use: an official-style file (`$schema`, `owner` with email, `renames`, relative `./plugins/<n>` sources, `url` git sources with `sha`, `git-subdir` with `ref` + `sha`, an entry with `lspServers`), a single-plugin root marketplace (`source: "./"`), and a skills-collection root entry (`source: "./"`, `strict: false`, entry `skills` list, no manifest).
 
-- [ ] **Step 1: Write the test**
+- [x] **Step 1: Write the test**
 
 ```python
 """PR 5 acceptance: marketplace.json shapes taken from real Claude Code marketplaces,
@@ -3303,8 +3303,10 @@ def test_single_plugin_root_marketplace(plugin_env):
     assert installer.install_from_arg("caveman@caveman", consent=lambda m: "install").status == "installed"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_marketplace_shapes.py -q -p no:cacheprovider`. Expected: PASS. A failure is a defect in Tasks 2 to 8: fix it there (do not loosen the assertion).
-- [ ] **Step 3: Commit** `test(plugins): marketplace acceptance on real-world marketplace shapes` (trailer).
+> Run note: a marketplace entry's git `url` may never be a local path or `file:` url (a hostile marketplace must not reach local repos), so the fixtures serve https URLs from local bare repos through git's `url.<tmp>/remote/.insteadOf=https://` (the `remote` fixture), and the official marketplace is a real `github` source served the same way. The file also covers the landed behaviour (policy, extra marketplaces, Node deps, semver dependencies, auto-update MCP consent, CLI accept off a TTY, ledger-linked ids).
+
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_marketplace_shapes.py -q -p no:cacheprovider`. Expected: PASS. A failure is a defect in Tasks 2 to 8: fix it there (do not loosen the assertion).
+- [x] **Step 3: Commit** `test(plugins): marketplace acceptance on real-world marketplace shapes` (trailer).
 
 ---
 
