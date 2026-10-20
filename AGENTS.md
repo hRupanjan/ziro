@@ -693,9 +693,79 @@ explicitly trusted** — the security spine.
   Gate `plugin_dangerous_allowed(...)` **force-inert under `ZIRO_STRICT_SECURITY` or an unattended
   queue job** (fail-closed); a `-p` run honors recorded trust like the TUI (`TurnRunner._plugins_headless`). `consent.py` manifest.
 - **Installer** `installer.py` `stage()`→`commit(decision)` (`install`/`safe_only`/`cancel`); ledger
-  `<USER_ROOT>/plugins/installed.json`. Never raises. `/plugins install <src> [ref]` is staged→confirm
-  (`/plugins confirm [safe]`/`cancel`), then live hot-load (skills reindex + `McpManager.sync_servers()` +
-  macro re-register, no restart). TUI `PluginPanel`.
+  `<USER_ROOT>/plugins/installed.json` (owns ids and paths: `<market>/<plugin>` for marketplace installs,
+  and records `market_source`). Never raises. Ids are `plugin@market` or `market:plugin` (CLI, REPL and
+  `config`/`trust`/`untrust` take both; a discovered Claude Code id wins a clash). `install_from_arg` /
+  `stage_from_arg` are the one entry for CLI and REPL, so every marketplace install is ledger-linked.
+  `/plugins install <src> [ref]` is staged→confirm (`/plugins confirm [safe]`/`cancel`; a second staging
+  cancels the first), then live hot-load (skills reindex + `McpManager.sync_servers()` + macro re-register,
+  no restart). `/plugins update` fetches in a worker thread (`pending_coro`); `_LogConsole.print` posts
+  non-UI-thread writes to the UI thread. `update` never pre-revokes trust and never re-enables a disabled
+  plugin; `retrust` re-consents an installed tree. A cancelled install, update or retrust exits 2 in the CLI.
+  TUI `PluginPanel`.
+- **Sources and installs**: `plugins/fetchers.py` fetches every CC source kind (`github`/`url` as git,
+  `git-subdir`, `archive`, `npm`, ask-first `command`); `sha` pins clone non-shallow; git runs
+  non-interactive with `core.fsmonitor=false`; downloads are https-only, DNS-pinned, max 5 redirects, never
+  loopback/link-local/metadata (`classify_address`), archives bounded (entries, bytes, zip directory) and
+  extracted through `safe_extract`; npm runs in an empty tmp cwd with empty user/global config and the
+  registry forced, and refuses tarball-looking names. Every child runs in its own process group and a
+  timeout kills the tree (`core/proctree.py::kill_tree`, shared with shell and CC hooks). A `command`
+  source refuses control characters and shows its argv with visible escapes before the prompt; off a TTY
+  it is refused. Installs live in `<plugins>/.versions/<slot>/<version>-<hash8>/` (slot = last id segment,
+  so same-named plugins of two marketplaces collide); old trees get a sibling `.orphaned_at` and are
+  removed after 14 days. Local installs record the resolved source path and refuse symlinks that escape
+  the tree. A dependency in `plugin.json` installs one level only (the named plugin's own `dependencies`,
+  `semver.py` ranges, an entry `sha` pin kept and checked against the range); nested ones get a note.
+- **Trust hash** (`core/trust.py`) skips `.git/`, `.mcpb-cache/` (except top-level `.mcpb-cache/downloads/`,
+  which is hashed) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
+  or repairing packages never untrusts). A tree holding a directory the walk cannot enter is never
+  consented to and its hash folds that path in. A legacy-algorithm record migrates silently only when the
+  tree holds no symlink resolving outside the plugin root; otherwise the legacy comparison keeps
+  applying. A future-algorithm record is never rewritten. The marketplace entry is written into the tree
+  as `.ziro-entry.json`, so the hash covers it, and the entry `source` is rewritten to the canonical `./`
+  when it resolves to the marketplace root (`plugins/entry_source.py::source_resolves_to_root`, the one
+  place that decides "is root"). K10: a root entry that lists `skills` loads only those, never the default
+  `skills/` folder.
+- **Policy and auto-update**: CC `strictKnownMarketplaces`/`blockedMarketplaces` enforced on add, install,
+  update, auto-update, search/refresh (a refused marketplace is never fetched) and session start
+  (`cc_settings.marketplace_allowed`; `discovery.policy_blocked_pairs()` is the one set the activation and
+  the notices read). An unpinned blocklist entry blocks every ref/path of that repo (a pinned one only its
+  own); the allowlist stays exact. The entry's own source is checked against the blocklist only. The ledger
+  records `market_source`, so re-pointing a marketplace does not un-block an installed plugin; untrusted
+  project settings contribute nothing to either list. `extraKnownMarketplaces` are offered once per source
+  (`marketplace_prompts.json`, keyed by name plus canonical source, global across projects; a refusal is
+  recorded and not re-offered) and registered with the structured CC source (kind, `ref`, `sha` kept) only
+  with a human consent (`register_extra_marketplaces(consent=True)`, refused under `ZIRO_STRICT_SECURITY`
+  and headless). `ziro plugin marketplace accept` needs a TTY or `--yes` and fails closed otherwise;
+  `/plugins marketplace accept|decline` is the REPL form; the prompt names each source and any auto-update.
+  `plugins/autoupdate.py` runs one pass per interactive session after the first turn (random delay up to
+  10 min, daemon thread `THREAD_NAME`, `stop_auto_update()` at teardown; never headless, never
+  `ZIRO_STRICT_SECURITY`); auto-update default is off except the official marketplaces
+  (`vendor_policy.yaml`) and a CC `autoUpdate` only fills a missing user record (the user's opt-out wins). It
+  never removes (a plugin the marketplace dropped is marked `unlisted` and kept) and a dangerous, persona
+  or new/changed MCP-server update stays `pending_trust`: inert, with no MCP server surfaced, until
+  `retrust`. Notices go to the TUI/REPL with markup off, never stdout in `-p`/`--json`, and the thread's
+  loguru records go to `<workspace data>/logs/plugin-autoupdate.log`, never stderr
+  (`main._route_autoupdate_logging`).
+- **Node packages (D93)**: `plugins/node_deps.py` installs a Ziro-installed, trusted plugin's packages the
+  way Claude Code does, under strict rules. A `node_modules` a plugin SHIPS is never kept: every staged
+  tree is stripped before hashing (fail-closed on an unreadable dir) and the packages are rebuilt from the
+  hashed lockfile; only a tree carrying Ziro's marker `node_modules/.ziro-node-deps` (the lockfile sha256)
+  counts as `present`. Inputs: `package.json` plus `bun.lock`, `npm-shrinkwrap.json` or `package-lock.json`
+  (in that order, next manager if one is missing); exact pins from the default registry host over https,
+  no git/file/tarball deps, no `overrides`/`resolutions`/`pnpm.overrides`. Runs in a separate
+  `.node-install-*` folder holding only those two files, scrubbed env, empty npm/bun config, 60 s,
+  `npm ci --ignore-scripts` or `bun install --frozen-lockfile --ignore-scripts`, then `node_modules` is
+  moved in. Gate is `plugin_dangerous_allowed`, so a plugin with no dangerous component never gets packages
+  (plan decision). Runs at install, version update, `retrust`, and on the auto-update thread (after its
+  start delay) when an enabled plugin lacks them. Any skip or failure keeps the plugin with the note
+  `dependencies not installed: <reason>` (informational, does not switch the plugin off). Residual: a
+  Ziro-installed `node_modules` stays mutable on disk after consent. Claude Code installs are never
+  touched. Tests use fake `npm`/`bun` on PATH (`tests/plugin_fx.fake_bin`).
+- **Vendor policy (D102)**: reserved plugin and marketplace names and the official marketplaces (auto-update
+  default) live only in `ziro/plugins/data/vendor_policy.yaml`, read through
+  `plugins/vendor_policy.py::load_vendor_policy()`; never hardcode them in Python
+  (`tests/test_plugin_vendor_policy.py` guards it).
 - **Thread-scoped activation**: installation/trust are global, ACTIVATION is per-thread
   (`threads.json plugins:{id:bool}` override). `discovery.effective_active_ids(tid,*,gate=)` precedence
   thread override -> Ziro global state (plugins_state.json) -> CC enabledPlugins -> defaultEnabled, then
