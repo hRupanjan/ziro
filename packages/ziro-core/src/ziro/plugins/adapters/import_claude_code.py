@@ -29,6 +29,7 @@ from ziro.plugins.models import (
     PluginDependency,
     PluginOrigin,
     PluginSource,
+    add_note,
     cap_notes,
     parse_dependencies,
 )
@@ -174,6 +175,69 @@ def _manifest_extras(
     return fields, components, errors
 
 
+ROOT_ENTRY_SOURCES: frozenset[str] = frozenset({"./", ".", ""})
+"""The marketplace entry sources that point at the marketplace root itself (K10)."""
+
+NODE_LOCKFILES: tuple[str, ...] = (
+    "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb",
+)
+"""Every lockfile that makes a plugin a Node plugin (D60)."""
+
+NODE_NOTE = "dependencies not installed"
+"""The import note of a plugin whose Node packages are not installed (D60, D93)."""
+
+
+def _is_root_entry(entry: Mapping[str, object] | None) -> bool:
+    """Whether the marketplace entry points at the marketplace root (K10)."""
+    if not entry:
+        return False
+    source = entry.get("source")
+    return isinstance(source, str) and source.strip() in ROOT_ENTRY_SOURCES
+
+
+def _apply_root_skills_rule(plugin: Plugin, entry: Mapping[str, object] | None) -> None:
+    """K10: a marketplace-root entry that lists ``skills`` loads only those.
+
+    The default ``skills/`` folder of the marketplace root is dropped, so a
+    marketplace root cannot smuggle skills past the list its entry declares.
+    The declared skills (origin ``manifest-path``) stay. Never raises.
+    """
+    try:
+        if entry is None or not _is_root_entry(entry):
+            return
+        if entry.get("skills") is None:
+            return  # the entry lists no skills: the default folder is the plugin's own
+        plugin.components = [
+            c for c in plugin.components
+            if not (c.kind == "skill" and c.payload.get("origin") == "default")
+        ]
+    except Exception:  # noqa: BLE001 - a rule never breaks an import
+        return
+
+
+def _node_note(plugin_dir: Path, plugin_id: str) -> str | None:
+    """The D60 note for a plugin whose Node packages are not installed.
+
+    ``None`` when the plugin is not a Node plugin (no ``package.json``), when it
+    has no lockfile, or when its packages are installed (in the plugin tree or in
+    the plugin data dir). A read only: it never creates a dir, and never raises.
+    """
+    try:
+        if not _is_file(plugin_dir / "package.json"):
+            return None
+        if not any(_is_file(plugin_dir / name) for name in NODE_LOCKFILES):
+            return None
+        if _is_dir(plugin_dir / "node_modules"):
+            return None
+        from ziro.plugins.vars import data_root, sanitize_plugin_id
+
+        if _is_dir(data_root() / sanitize_plugin_id(plugin_id) / "node_modules"):
+            return None
+    except Exception:  # noqa: BLE001 - a note is never worth an exception
+        return None
+    return NODE_NOTE
+
+
 def import_claude_code(
     plugin_dir: Path,
     *,
@@ -237,5 +301,10 @@ def import_claude_code(
     from ziro.plugins.frontmatter import apply_frontmatter
 
     apply_frontmatter(plugin, plugin_dir)
+    _apply_root_skills_rule(plugin, entry)
+    if origin != "claude-code":  # D93: a Claude Code install already has its packages
+        note = _node_note(plugin_dir, plugin.id)
+        if note is not None:
+            add_note(plugin, note)
     plugin.import_errors = cap_notes(plugin.import_errors)
     return plugin

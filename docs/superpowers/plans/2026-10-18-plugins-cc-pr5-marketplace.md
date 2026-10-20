@@ -1946,10 +1946,68 @@ def test_node_dependencies_note(plugin_env):
     assert "dependencies not installed" not in import_claude_code(d3, origin="claude-code").import_errors  # D93: CC installs untouched
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_entry_rules.py -q -p no:cacheprovider`. Expected: FAIL on `test_marketplace_root_skills_list_loads_only_those` (`decoy` still loads) and `test_node_dependencies_note` (no note yet); the hooks-inline and precedence tests already pass on PR 1's code.
-- [ ] **Step 3: Implement.** At the end of `import_claude_code`, after the `Plugin` is built: `_apply_root_skills_rule(plugin, entry)`, then append `_node_note(plugin_dir, plugin.id)` when not `None` and `origin != "claude-code"` (D93). `_node_note` must not create the data dir: it checks `resolve_user_root() / "plugins" / "data" / sanitize_plugin_id(plugin_id) / "node_modules"` (the D5 path) and `plugin_dir / "node_modules"`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_entry_rules.py tests/test_plugins_import.py tests/test_plugin_installer_versions.py -q -p no:cacheprovider` plus PR 1's manifest tests (`grep -l resolve_components tests/*.py`). Expected: PASS.
-- [ ] **Step 5: Commit** `feat(plugins): marketplace entry rules, entry precedence and the Node dependencies note` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_entry_rules.py -q -p no:cacheprovider`. Expected: FAIL on `test_marketplace_root_skills_list_loads_only_those` (`decoy` still loads) and `test_node_dependencies_note` (no note yet); the hooks-inline and precedence tests already pass on PR 1's code.
+
+> Run 2026-10-20 (worker): 5 failed, 11 passed. The failures were exactly the stated ones:
+> the two marketplace-root skills tests (`decoy` still loaded, the default-folder skill was
+> not dropped) and the three Node-note tests (no note yet). The hooks-inline, the
+> precedence and the containment tests passed on PR 1's code, as the step says.
+>
+> The test file holds the plan's six tests plus eleven more: the root rule with and
+> without a `skills` list, a hostile entry (a bad list, a path that leaves the root),
+> the containment of a symlinked-out skill (declared and default folder), the
+> precedence of a native skill over a marketplace copy (end to end, through a real
+> install), every lockfile of decision 28, the data dir that is never created, the
+> packages in the plugin data dir and a symlinked `package.json`.
+
+- [x] **Step 3: Implement.** At the end of `import_claude_code`, after the `Plugin` is built: `_apply_root_skills_rule(plugin, entry)`, then append `_node_note(plugin_dir, plugin.id)` when not `None` and `origin != "claude-code"` (D93). `_node_note` must not create the data dir: it checks `resolve_user_root() / "plugins" / "data" / sanitize_plugin_id(plugin_id) / "node_modules"` (the D5 path) and `plugin_dir / "node_modules"`.
+
+> Run 2026-10-20 (worker): implemented in
+> `packages/ziro-core/src/ziro/plugins/adapters/import_claude_code.py`:
+>
+> 1. **`_apply_root_skills_rule(plugin, entry)`** (decision 29): the rule fires when
+>    the entry's `source` is `"./"`, `"."` or `""` (the marketplace root) AND the
+>    entry has a `skills` key that is not `None`. Then every skill component whose
+>    `payload["origin"] == "default"` is dropped, so the marketplace root's default
+>    `skills/` folder never loads next to the declared list. The declared skills
+>    (`origin == "manifest-path"`) stay. The rule never raises and never re-reads
+>    the tree: it only filters the components `resolve_components` already built, so
+>    PR 1's containment rules (a symlink out of the plugin root is skipped with the
+>    `skills path escapes plugin directory: <rel>` note) are the ones that apply.
+> 2. **`_node_note(plugin_dir, plugin_id)`** (decision 28): `package.json` AND one of
+>    the six lockfiles, and neither `<plugin>/node_modules` nor
+>    `<user root>/plugins/data/<sanitized id>/node_modules` exists, gives the note
+>    `dependencies not installed`. It only reads (`vars.data_root()` does not create
+>    the dir, `vars.plugin_data_dir()` would) and it never raises.
+> 3. The note is appended with `models.add_note` (once, never past the cap) before
+>    the final `cap_notes`, so the note list stays capped at `MAX_NOTES` and the note
+>    is a fixed string (nothing marketplace-controlled reaches it).
+> 4. The note is skipped for `origin == "claude-code"` (D93: a Claude Code install
+>    already has its packages).
+> 5. Two decisions where the plan left a choice, both recorded here:
+>    - The rule fires on a `skills` key that is present and not `None` (an empty or a
+>      malformed list still drops the default skills). That is the fail-closed
+>      reading of "a marketplace-root entry listing `skills` loads only those": a
+>      broken list loads nothing rather than everything. The plan's own test uses a
+>      non-empty list, so both readings pass it.
+>    - The source set is the plan's three values (`"./"`, `"."`, `""`). The
+>      marketplace parser (`marketplace._entry_spec`) also maps `"local"` onto the
+>      marketplace root, so an entry with `"source": "local"` and a `skills` list
+>      keeps its default folder. The plan's decision 29 names three values, so the
+>      rule follows it; the divergence is left for the reviewer.
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_entry_rules.py tests/test_plugins_import.py tests/test_plugin_installer_versions.py -q -p no:cacheprovider` plus PR 1's manifest tests (`grep -l resolve_components tests/*.py`). Expected: PASS.
+
+> Run 2026-10-20 (worker): 160 passed (the three files named in the step plus PR 1's
+> `tests/test_plugin_manifest.py` and `tests/test_pr4_contract.py`, the two files
+> that name `resolve_components`). `uv run mypy .`: Success (699 source files). The
+> whole plugin/marketplace selection (`pytest tests -k "plugin or marketplace"`) is
+> 1436 passed, 0 failed. The whole suite is 5816 passed, 3 skipped, 0 failed (the
+> three skips are the pre-existing ones: the DeBERTa ONNX export is not cached,
+> `reportlab` is missing, a Windows-only path form).
+
+- [x] **Step 5: Commit** `feat(plugins): marketplace entry rules, entry precedence and the Node dependencies note` (trailer).
+
 
 ---
 
