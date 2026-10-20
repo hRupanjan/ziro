@@ -465,7 +465,7 @@ def test_name_falls_back_to_locator():
   - `coerce(option: UserConfigOption, raw: str) -> OptionValue` (raises `UserConfigError`); `render(value: OptionValue) -> str`; `REF_RE` (compiled `\$\{user_config\.([A-Za-z_][A-Za-z0-9_]*)\}`); `refs_in(text: str) -> list[str]` (unique, first-seen order).
 - Imports: only stdlib, pydantic, loguru at module level; `Plugin`/`PluginComponent` under `TYPE_CHECKING` (models.py will import this module).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_user_config_schema.py
@@ -569,8 +569,8 @@ def test_render_and_refs():
     assert refs_in("x ${user_config.A} ${user_config.B} ${user_config.A} ${other.C}") == ["A", "B"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_schema.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.user_config'`.
-- [ ] **Step 3: Implement** the interfaces. Concrete pieces:
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_schema.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.user_config'`.
+- [x] **Step 3: Implement** the interfaces. Concrete pieces:
   - `_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")`.
   - `_check_value(opt, value: object) -> OptionValue` raising `ValueError`: `boolean` needs `bool`; `number` needs `int`/`float` and not `bool`, then bounds (`must be at least <render(min)>`, `must be at most <render(max)>`); `multiple` accepts a `str` (wrapped) or a list of `str`; else needs `str` and, with `options`, membership (`must be one of: <comma list>`). No existence check here (defaults may name paths that do not exist yet).
   - Model validator `_rules` raising `ValueError` with exactly: `multiple applies only to type string`, `min and max apply only to type number`, `min is greater than max`, `options apply only to a string option that is not multiple or sensitive`, `each option must be 1 to 64 characters` (also for an empty list), `an option list needs a default from the list or required: true`; then `_check_value(self, self.default)` when `default` is not None.
@@ -578,8 +578,8 @@ def test_render_and_refs():
   - `parse_user_config`: messages `userConfig must be an object`, `userConfig key "<k>" is not a valid identifier`, `userConfig.<k> must be an object`, `userConfig.<k>: <_first_error>`; invalid options are left out of the returned dict.
   - `coerce`: `text = raw.strip()`; boolean words per Decision 8; number via `float(text)`, reject `not math.isfinite`, `int(num) if num.is_integer() else num`, then `_check_value`; `directory`/`file` via `Path(text).expanduser()` existence (`not a directory: <text>` / `not a file: <text>`), returns `p.resolve().as_posix()`; `multiple` splits on `,`; every `ValueError` re-raised as `UserConfigError(str(exc))`.
   - `render`: Decision 8.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): strict userConfig schema and value coercion` (trailer).
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): strict userConfig schema and value coercion` (trailer).
 
 ### Task 5: `user_config.py` storage, keyring, CC defaults, value views
 
