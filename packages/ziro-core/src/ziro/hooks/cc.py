@@ -845,7 +845,7 @@ def run_bounded(argv: list[str], stdin: bytes, *, env: Mapping[str, str] | None,
         cwd=cwd if cwd and os.path.isdir(cwd) else None,
         start_new_session=os.name != "nt", creationflags=0x00000200 if os.name == "nt" else 0)  # own group: killable
     assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
-    from ziro.tools.shell import _kill_tree
+    from ziro.core.proctree import kill_tree
 
     out, err = bytearray(), bytearray()
     pairs = [(proc.stdin, threading.Thread(target=_feed, args=(proc.stdin, stdin), daemon=True)),
@@ -860,7 +860,7 @@ def run_bounded(argv: list[str], stdin: bytes, *, env: Mapping[str, str] | None,
             code = _wait(proc, timeout, cancelled)
         except subprocess.TimeoutExpired:
             timed_out = True
-            _kill_tree(proc)
+            kill_tree(proc)
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -868,7 +868,7 @@ def run_bounded(argv: list[str], stdin: bytes, *, env: Mapping[str, str] | None,
         for _, w in pairs:
             w.join(timeout=2)
     except BaseException:
-        _kill_tree(proc)
+        kill_tree(proc)
         try:
             proc.wait(timeout=5)  # reap it, so the pid is really gone
         except subprocess.TimeoutExpired:

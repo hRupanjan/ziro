@@ -5,6 +5,7 @@ fake on ``PATH``. Nothing here touches the network.
 """
 
 import hashlib
+import os
 import subprocess
 
 import pytest
@@ -63,17 +64,24 @@ def test_run_git_is_non_interactive(monkeypatch):
 
     seen = {}
 
-    def fake_run(cmd, **kw):
-        seen.update(cmd=cmd, env=kw["env"], timeout=kw["timeout"])
-        return subprocess.CompletedProcess(cmd, 0, "", "")
+    class FakePopen:
+        returncode = 0
 
-    monkeypatch.setattr(fetchers.subprocess, "run", fake_run)
+        def __init__(self, cmd, **kw):
+            seen.update(cmd=cmd, env=kw["env"], new_session=kw["start_new_session"])
+
+        def communicate(self, timeout=None):
+            seen["timeout"] = timeout
+            return "", ""
+
+    monkeypatch.setattr(fetchers.subprocess, "Popen", FakePopen)
     monkeypatch.setenv("GIT_SSH_COMMAND", "ssh -i k")
     fetchers.run_git(["status"])
     assert seen["cmd"][:3] == ["git", "-c", "core.fsmonitor=false"]
     env = seen["env"]
     assert env["GIT_TERMINAL_PROMPT"] == "0" and env["GCM_INTERACTIVE"] == "never"
     assert env["GIT_SSH_COMMAND"] == "ssh -i k -o BatchMode=yes" and seen["timeout"] == 300.0
+    assert env["GIT_ASKPASS"] == "" and seen["new_session"] is (os.name != "nt")
 
 
 def test_compute_version_order():
@@ -172,12 +180,17 @@ def test_git_runs_from_an_argv_list_and_never_a_shell(remote, plugin_env, monkey
     bare, _, _ = remote
     seen: list[list[str]] = []
 
-    def fake_run(cmd, **kw):
-        seen.append(list(cmd))
-        assert kw.get("shell") in (None, False)
-        return subprocess.CompletedProcess(cmd, 0, "a" * 40 + "\n", "")
+    class FakePopen:
+        returncode = 0
 
-    monkeypatch.setattr(fetchers.subprocess, "run", fake_run)
+        def __init__(self, cmd, **kw):
+            seen.append(list(cmd))
+            assert kw.get("shell") in (None, False)
+
+        def communicate(self, timeout=None):
+            return "a" * 40 + "\n", ""
+
+    monkeypatch.setattr(fetchers.subprocess, "Popen", FakePopen)
     fetchers.fetch(fetchers.SourceSpec("git", url=str(bare)), plugin_env / "d")
     clone = seen[0]
     assert clone[:4] == ["git", "-c", "core.fsmonitor=false", "clone"]

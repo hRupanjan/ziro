@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Callable, Literal, Mapping, NamedTuple, Sequence, cast
 from urllib.parse import urljoin, urlparse, urlunparse
 
+from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree
 from ziro.plugins.text import printable_ascii
 from ziro.sources.base import UnsafePathError, check_rel_path
 from ziro.webfetch.ssrf import classify_address
@@ -278,6 +279,9 @@ def git_env() -> dict[str, str]:
     """The environment every git process runs in (D59): no terminal prompt, no
     interactive credential manager, an ssh that never asks."""
     env = dict(os.environ)
+    # An empty askpass program outranks core.askPass and SSH_ASKPASS, and git
+    # then falls back to the terminal, which GIT_TERMINAL_PROMPT=0 disables.
+    env["GIT_ASKPASS"] = ""
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GCM_INTERACTIVE"] = "never"
     env["GIT_SSH_COMMAND"] = (os.environ.get("GIT_SSH_COMMAND") or "ssh") + " -o BatchMode=yes"
@@ -290,19 +294,37 @@ def run_git(
     cwd: Path | None = None,
     timeout: float = GIT_TIMEOUT_S,
 ) -> subprocess.CompletedProcess[str]:
-    """Run ``git`` with the repo-local config neutered, captured, and bounded."""
+    """Run ``git`` with the repo-local config neutered, captured, and bounded.
+
+    git runs in its own process group: a timeout kills the whole tree (``ssh``,
+    ``git-remote-https``, a credential helper), not just ``git`` itself.
+    """
     cmd = ["git", "-c", "core.fsmonitor=false", *args]
-    return subprocess.run(
+    proc = subprocess.Popen(
         cmd,
         cwd=cwd,
-        check=True,
-        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
         env=git_env(),
-        timeout=timeout,
+        start_new_session=os.name != "nt",
+        creationflags=CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
     )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except BaseException:
+        kill_tree(proc)
+        try:
+            proc.communicate(timeout=5)  # reap it, so the pid is really gone
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    if proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, cmd, stdout, stderr)
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 
 def looks_git(source: str) -> bool:
@@ -371,12 +393,12 @@ def _fetch_git_subdir(spec: SourceSpec, dest: Path) -> str:
     return sha
 
 
-_CRED_RE = re.compile(r"(?P<pre>[A-Za-z][A-Za-z0-9+.-]*://)(?P<user>[^/\s:@]+):(?P<pw>[^/\s@]*)@")
+_CRED_RE = re.compile(r"(?P<pre>[A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]*@")
 
 
 def _redact(text: str) -> str:
-    """Hide the password of a url: a git error must never print a token."""
-    return _CRED_RE.sub(lambda m: f"{m.group('pre')}{m.group('user')}:***@", text)
+    """Hide the whole userinfo of a url (``user:pw@``, ``token@``, ``:token@``)."""
+    return _CRED_RE.sub(lambda m: f"{m.group('pre')}***@", text)
 
 
 def _describe(exc: BaseException) -> str:
@@ -384,11 +406,11 @@ def _describe(exc: BaseException) -> str:
     if isinstance(exc, subprocess.CalledProcessError):
         detail = exc.stderr.strip() if isinstance(exc.stderr, str) else ""
         first = detail.splitlines()[0] if detail else ""
-        return _redact(first) or f"git failed with exit code {exc.returncode}"
+        return _safe(_redact(first)) or f"git failed with exit code {exc.returncode}"
     if isinstance(exc, subprocess.TimeoutExpired):
         limit = exc.timeout if isinstance(exc.timeout, (int, float)) else GIT_TIMEOUT_S
         return f"git timed out after {float(limit):g} s"
-    return _redact(str(exc)) or exc.__class__.__name__
+    return _safe(_redact(str(exc))) or exc.__class__.__name__
 
 
 def _empty_dir(path: Path) -> bool:
