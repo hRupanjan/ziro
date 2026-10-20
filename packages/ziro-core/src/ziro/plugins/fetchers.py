@@ -20,6 +20,18 @@ with :func:`safe_extract`, which refuses every member that could escape the
 staging directory and caps the entry count, the file size, the total size and
 the compression ratio.
 
+The ``npm`` kind packs the package with ``--ignore-scripts`` (a lifecycle
+script is code, and no code runs before the user consented to the plugin) and
+the ``command`` kind runs the entry's command. Both run a program, so both are
+ask-first (D18): :func:`approval_text` returns the exact text a human must
+approve, and :func:`fetch` refuses to run anything without an explicit yes for
+that text, under ``ZIRO_STRICT_SECURITY``, or when the caller says that no
+command may run (the auto-update path). A command runs from an argv list (never
+a shell), in its own process group, with the allowlisted environment of the
+hooks (no provider key), a bounded runtime that kills the whole group and a
+capped output that is never logged, never in a message and never in the
+context of an exception.
+
 Import-light: no graph, no torch, no langchain. ``httpx`` is imported only
 when a download actually runs.
 """
@@ -34,6 +46,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import struct
@@ -73,6 +86,27 @@ ARCHIVE_TIMEOUT_S = 120.0
 MARKET_JSON_MAX_BYTES = 5 * 1024 * 1024
 MARKET_JSON_TIMEOUT_S = 10.0
 MAX_REDIRECTS = 5
+
+# The npm and the command kinds run a program (D18, D60).
+NPM_TIMEOUT_S = 300.0
+COMMAND_TIMEOUT_S = 600.0
+HEADERS_HELPER_TIMEOUT_S = 10.0
+# The bytes kept per stream: a chattier command is drained and the rest dropped.
+MAX_PROCESS_OUTPUT_BYTES = 256 * 1024
+# The longest command text a human can be asked to approve. A longer one is
+# refused: the user has to see the whole command to say yes to it.
+MAX_COMMAND_CHARS = 2000
+
+# The one message a refused command gets (the CLI and the TUI show it as it is).
+COMMAND_REFUSED = (
+    "commands from plugin sources need an interactive yes and are refused in "
+    "non-interactive runs and under ZIRO_STRICT_SECURITY"
+)
+# The message for a context where no command may run at all (the auto-update and
+# the dependency installs, D60). It is a different message on purpose: a
+# refusal a human can still say yes to is not the same as a context that forbids
+# the command, and the installer maps the two differently.
+COMMAND_NOT_ALLOWED = "commands from plugin sources are refused in this context"
 
 # Extraction caps (D60).
 MAX_ENTRIES = 100_000
@@ -211,10 +245,129 @@ def _command_text(spec: SourceSpec) -> str:
 
 def approval_text(spec: SourceSpec) -> str | None:
     """The text a human must approve before the source runs (None when it runs
-    nothing)."""
+    nothing).
+
+    A ``command`` source runs a command: its text is the string, or the joined
+    argv of a list. An archive with a ``headersHelper`` runs that helper: its
+    text is the helper command. Both are ask-first (D18).
+    """
     if spec.kind == "command":
         return _command_text(spec)
+    if spec.kind == "archive" and spec.headers_helper:
+        return spec.headers_helper
     return None
+
+
+def approval_display(spec: SourceSpec) -> str:
+    """The approval text as a console can show it (ASCII only, no control characters).
+
+    A marketplace entry writes this text, so it could carry escape sequences
+    that repaint or forge the approval prompt. The text that runs is the exact
+    text of :func:`approval_text`; this is only its rendering.
+    """
+    text = approval_text(spec)
+    if text is None:
+        return ""
+    return printable_ascii(text)
+
+
+def _strict_security() -> bool:
+    """Whether ``ZIRO_STRICT_SECURITY`` forbids third-party code (fail-closed)."""
+    from ziro.core.trust import strict_security
+
+    return strict_security()
+
+
+def _process_env() -> dict[str, str]:
+    """The environment a plugin-run process inherits (the hooks allowlist, PR 3).
+
+    Only the OS basics, the locale and the proxy/CA variables: a provider key,
+    a token and every ``ZIRO_*`` setting stay out.
+    """
+    from ziro.hooks.cc import allowed_env
+
+    return allowed_env()
+
+
+def _kill_group(proc: subprocess.Popen[bytes]) -> None:
+    """Kill the process AND its children (a bare ``proc.kill`` orphans them)."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+        else:
+            # POSIX only; resolved dynamically so mypy on Windows does not flag
+            # the platform specific attributes that are absent there.
+            killpg = getattr(os, "killpg")
+            getpgid = getattr(os, "getpgid")
+            sigkill = getattr(signal, "SIGKILL")
+            killpg(getpgid(proc.pid), sigkill)
+    except Exception:  # noqa: BLE001 - a process that is already gone is fine
+        try:
+            proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _drain(stream: IO[bytes], sink: bytearray) -> None:
+    """Read a stream into a capped sink (the rest is dropped, never kept)."""
+    try:
+        while chunk := stream.read(65536):
+            if len(sink) < MAX_PROCESS_OUTPUT_BYTES:
+                sink += chunk[: MAX_PROCESS_OUTPUT_BYTES - len(sink)]
+    except (OSError, ValueError):
+        pass
+
+
+def _run_bounded(argv: list[str], *, cwd: Path | None, timeout: float) -> tuple[int, bytes, bool]:
+    """Run ``argv`` (never a shell) and return ``(exit code, stdout, timed out)``.
+
+    The process runs in its own group, so a timeout kills the whole tree. The
+    stdin is closed, the stderr is dropped and the stdout is capped: what a
+    plugin prints is never kept beyond the cap, never logged and never put in a
+    message. The command text itself is the approved text, not a secret.
+    """
+    proc: subprocess.Popen[bytes] | None = None
+    try:
+        proc = subprocess.Popen(
+            argv,
+            cwd=str(cwd) if cwd is not None else None,
+            env=_process_env(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=os.name != "nt",
+            creationflags=0x00000200 if os.name == "nt" else 0,  # own group: killable
+        )
+    except OSError:
+        proc = None
+    if proc is None:
+        # Raised outside the except block: the original error never becomes
+        # this exception's context.
+        raise FetchError("the command could not be started")
+    out = bytearray()
+    stdout = proc.stdout
+    assert stdout is not None
+    reader = threading.Thread(target=_drain, args=(stdout, out), daemon=True)
+    reader.start()
+    timed_out = False
+    code = 0
+    try:
+        code = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _kill_group(proc)
+        try:
+            code = proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            code = -1
+    finally:
+        reader.join(timeout=5)
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+    return code, bytes(out), timed_out
 
 
 # --- validation (every ref, sha and url is checked before it is used) --------
@@ -425,19 +578,24 @@ def _empty_dir(path: Path) -> bool:
         return False
 
 
-def _fetch_archive(spec: SourceSpec, dest: Path) -> str:
+def _fetch_archive(spec: SourceSpec, dest: Path, *, market_dir: Path | None = None) -> str:
     """Download an archive and unpack it into ``dest`` (D60).
 
     The sha256 pin is honored before anything is unpacked. The archive is
     unpacked into a fresh staging directory and only moved into ``dest`` when
     it is complete, so a failed extraction never leaves a half tree behind.
+    The entry's headers (and the headers helper, when it has one) are sent to
+    the entry's own host only.
     """
     url = spec.url.strip()
     if not url:
         raise FetchError("empty archive url")
+    headers = dict(spec.headers)
+    if spec.headers_helper:
+        headers.update(_run_headers_helper(spec.headers_helper, market_dir))
     data = download(
         url,
-        headers=dict(spec.headers),
+        headers=headers,
         max_bytes=ARCHIVE_MAX_BYTES,
         timeout=ARCHIVE_TIMEOUT_S,
     )
@@ -459,19 +617,200 @@ def _fetch_archive(spec: SourceSpec, dest: Path) -> str:
     return digest
 
 
+# --- the npm source ------------------------------------------------------------
+
+# A package name: an optional scope, then the name. Never a dash (an option),
+# never a colon (a ``file:``, ``git+`` or url spec).
+_NPM_NAME_RE = re.compile(r"^(?:@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*$")
+# A version or a range: no space (it would smuggle a second argument), no colon.
+_NPM_VERSION_RE = re.compile(r"^[A-Za-z0-9~^*<>=|][A-Za-z0-9~^*<>=|.\-+]*$")
+
+
+def _npm_package(spec: SourceSpec) -> str:
+    """The package spec ``npm pack`` gets: a package name and an optional version."""
+    package = spec.package.strip()
+    if not package or not _NPM_NAME_RE.fullmatch(package):
+        raise FetchError(f"invalid npm package: {_safe(package)}")
+    version = (spec.version or "").strip()
+    if version and not _NPM_VERSION_RE.fullmatch(version):
+        raise FetchError(f"invalid npm version: {_safe(version)}")
+    return f"{package}@{version}" if version else package
+
+
+def _npm_registry(spec: SourceSpec) -> str | None:
+    """The registry to pack from: https only (a plain http registry is refused)."""
+    registry = (spec.registry or "").strip()
+    if not registry:
+        return None
+    try:
+        parsed = urlparse(registry)
+        host = parsed.hostname
+    except ValueError:
+        raise FetchError("invalid npm registry") from None
+    if parsed.scheme.lower() != "https" or not host:
+        raise FetchError("npm registry must be an https url")
+    return registry
+
+
+def _newest_tarball(directory: Path) -> Path | None:
+    """The newest ``*.tgz`` of a directory (``npm pack`` writes exactly one)."""
+    try:
+        packs = sorted(
+            (p for p in directory.glob("*.tgz") if p.is_file()),
+            key=lambda p: p.stat().st_mtime,
+        )
+    except OSError:
+        return None
+    return packs[-1] if packs else None
+
+
+def _fetch_npm(spec: SourceSpec, dest: Path) -> str:
+    """``npm pack`` the package and unpack the tarball into ``dest`` (D60).
+
+    The pack runs with ``--ignore-scripts``: a lifecycle script is code, and
+    no code of the package runs before the user consented to the plugin. The
+    pack destination is a fresh directory and the tarball is unpacked into a
+    fresh staging tree, so a failed pack leaves nothing behind.
+    """
+    exe = shutil.which("npm")
+    if not exe:
+        raise FetchError("npm not found on PATH")
+    package = _npm_package(spec)
+    registry = _npm_registry(spec)
+    with tempfile.TemporaryDirectory(prefix="ziro-npm-") as tmp:
+        cmd = [exe, "pack", package, "--ignore-scripts", "--pack-destination", tmp]
+        if registry:
+            cmd += ["--registry", registry]
+        code, _out, timed_out = _run_bounded(cmd, cwd=None, timeout=NPM_TIMEOUT_S)
+        if timed_out:
+            raise FetchError(f"npm timed out after {NPM_TIMEOUT_S:g} s")
+        if code != 0:
+            raise FetchError(f"npm failed with exit code {code}")
+        tarball = _newest_tarball(Path(tmp))
+        if tarball is None:
+            raise FetchError("npm pack produced no tarball")
+        staging = Path(tmp) / "tree"
+        staging.mkdir()
+        safe_extract(tarball, staging, strip_top=True)
+        shutil.move(str(staging), str(dest))
+    return ""
+
+
+# --- the command source (ask first, D18) ---------------------------------------
+
+def _command_argv(spec: SourceSpec) -> list[str]:
+    """The argv of a command source.
+
+    A list is used as it is; a string is tokenized and never handed to a
+    shell: a shell would give a marketplace entry a way to run more than the
+    text the user approved.
+    """
+    argv: list[str] = []
+    broken = False
+    if isinstance(spec.command, str):
+        try:
+            argv = shlex.split(spec.command)
+        except ValueError:
+            broken = True
+    else:
+        argv = [str(part) for part in spec.command]
+    if broken:
+        raise FetchError("invalid command")
+    if not argv:
+        raise FetchError("empty command")
+    return argv
+
+
+def _fetch_command(spec: SourceSpec, dest: Path) -> str:
+    """Run the entry's command in an empty staging dir and keep what it wrote.
+
+    The command runs from an argv list, in its own process group, with the
+    allowlisted environment and a bounded runtime. Its output is never logged
+    and never in a message.
+    """
+    argv = _command_argv(spec)
+    dest.mkdir(parents=True, exist_ok=True)
+    code, _out, timed_out = _run_bounded(argv, cwd=dest, timeout=COMMAND_TIMEOUT_S)
+    if timed_out:
+        raise FetchError(f"command timed out after {COMMAND_TIMEOUT_S:g} s")
+    if code != 0:
+        raise FetchError(f"command failed with exit code {code}")
+    if _empty_dir(dest):
+        raise FetchError("command produced no files")
+    _strip_single_top(dest)
+    return ""
+
+
+# --- the entry headers helper (ask first, D60) ---------------------------------
+
+def _run_headers_helper(cmd: str, cwd: Path | None) -> dict[str, str]:
+    """Run the entry's headers helper and read the JSON object it prints.
+
+    Fails closed: anything but one JSON object of string values is refused.
+    The output holds secrets, so it is never logged, never in a message and
+    never in the context of the exception.
+    """
+    argv: list[str] = []
+    broken = False
+    try:
+        argv = shlex.split(cmd)
+    except ValueError:
+        broken = True
+    if broken or not argv:
+        raise FetchError("headersHelper failed")
+    code, out, timed_out = _run_bounded(argv, cwd=cwd, timeout=HEADERS_HELPER_TIMEOUT_S)
+    if timed_out or code != 0:
+        raise FetchError("headersHelper failed")
+    text = out.decode("utf-8", errors="replace")
+    parsed: object = None
+    unreadable = False
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        unreadable = True
+    if unreadable or not isinstance(parsed, dict):
+        raise FetchError("headersHelper failed")
+    headers: dict[str, str] = {}
+    for key, value in parsed.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            raise FetchError("headersHelper failed")
+        headers[key] = value
+    return headers
+
+
 def fetch(
     spec: SourceSpec,
     dest: Path,
     *,
     approve: ApproveFn | None = None,
     market_dir: Path | None = None,
+    allow_commands: bool = True,
 ) -> str:
     """Materialize ``spec`` into ``dest`` (which must not exist) and return the
     version hint. Raises :class:`FetchError` and nothing else.
 
     ``approve`` and ``market_dir`` belong to the command and archive kinds
     (ask-first and the headers helper); the git kinds ignore them.
+    ``allow_commands`` is the caller's switch for the paths where no command
+    may run (the auto-update and the dependency installs, D60).
     """
+    text = approval_text(spec)
+    if text is not None:
+        if not text.strip():
+            raise FetchError("empty command")
+        if len(text) > MAX_COMMAND_CHARS:
+            raise FetchError("the command is too long to show")
+        if not allow_commands:
+            raise FetchError(COMMAND_NOT_ALLOWED)
+        if _strict_security() or approve is None:
+            raise FetchError(COMMAND_REFUSED)
+        approved = False
+        try:
+            approved = bool(approve(text))
+        except Exception:  # noqa: BLE001 - a prompt that fails is a refusal
+            approved = False
+        if not approved:
+            raise FetchError("command not approved")
     if dest.is_symlink() or (dest.exists() and not _empty_dir(dest)):
         raise FetchError(f"destination already exists: {_safe(str(dest))}")
     if dest.exists():
@@ -491,7 +830,11 @@ def fetch(
         elif spec.kind == "git-subdir":
             hint = _fetch_git_subdir(spec, dest)
         elif spec.kind == "archive":
-            hint = _fetch_archive(spec, dest)
+            hint = _fetch_archive(spec, dest, market_dir=market_dir)
+        elif spec.kind == "npm":
+            hint = _fetch_npm(spec, dest)
+        elif spec.kind == "command":
+            hint = _fetch_command(spec, dest)
         else:
             raise FetchError(f"unsupported source kind: {spec.kind}")
     except FetchError as exc:

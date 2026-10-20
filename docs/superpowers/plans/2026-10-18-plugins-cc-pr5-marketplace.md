@@ -1234,13 +1234,18 @@ def test_url_marketplace_json_caps(tmp_path, monkeypatch):
 **Interfaces:**
 - Produces:
   - `COMMAND_REFUSED = "commands from plugin sources need an interactive yes and are refused in non-interactive runs and under ZIRO_STRICT_SECURITY"`.
+  - `COMMAND_NOT_ALLOWED = "commands from plugin sources are refused in this context"`: the message of a context where no command may run at all (`allow_commands=False`: the auto-update and the dependency installs, D60). It is a different message on purpose: the installer maps `COMMAND_REFUSED` to `needs_approval` (a human can still say yes) and every other fetch error to `error`.
   - `approval_text(spec: SourceSpec) -> str | None`: the command text (string, or `shlex.join` of argv) for `command`; `spec.headers_helper` for an archive with a helper; else `None`.
-  - In `fetch`: when `approval_text(spec)` is not `None`: strict (`trust._strict_security()`) or `approve is None` raises `FetchError(COMMAND_REFUSED)`; `approve(text)` False raises `FetchError("command not approved")`.
-  - `npm`: `exe = shutil.which("npm")` else `FetchError("npm not found on PATH")`; `[exe, "pack", f"{package}@{version}" if version else package, "--pack-destination", tmp] + (["--registry", registry] if registry else [])`, 300 s, captured; the tarball is the newest `*.tgz` in `tmp`; `safe_extract` into `dest`; returns `""`.
-  - `command`: `dest.mkdir()`; string runs `subprocess.run(text, shell=True, cwd=dest, capture_output=True, text=True, timeout=600)`; tuple runs argv; non-zero exit raises `FetchError(f"command failed with exit code {rc}")`; empty `dest` afterwards raises `FetchError("command produced no files")`; single top dir stripped (reuse the helper from `safe_extract`); returns `""`.
-  - `_run_headers_helper(cmd: str, cwd: Path | None) -> dict[str, str]`: `shell=True`, 10 s, captured; exit 0 and stdout one JSON object of string values, else `FetchError("headersHelper failed")`. Merged over `spec.headers` for archive downloads. `market_dir` (from `fetch(..., market_dir=)`) is its cwd.
+  - `approval_display(spec: SourceSpec) -> str`: the approval text as a console may show it (`printable_ascii`, no control characters, no truncation). A marketplace entry writes that text, so it must never be able to repaint or forge the approval prompt. The text that RUNS is the exact text of `approval_text`.
+  - `MAX_COMMAND_CHARS = 2000`: a longer command text is refused (`FetchError("the command is too long to show")`), because the user has to see the whole command to say yes to it.
+  - In `fetch`: when `approval_text(spec)` is not `None`: strict (`trust.strict_security()`) or `approve is None` raises `FetchError(COMMAND_REFUSED)`; `approve(text)` False raises `FetchError("command not approved")`; `allow_commands=False` raises `FetchError(COMMAND_NOT_ALLOWED)`. The check runs before any network or process start.
+  - `fetch(spec, dest, *, approve=None, market_dir=None, allow_commands=True)`: `allow_commands` is the caller's switch for the paths where no command may run (the auto-update, the dependency installs).
+  - `npm`: `exe = shutil.which("npm")` else `FetchError("npm not found on PATH")`; the package spec is validated (a plain package name and an optional version: never an option, never a `file:`/`git+`/url spec); the registry must be https; `[exe, "pack", f"{package}@{version}" if version else package, "--ignore-scripts", "--pack-destination", tmp] + (["--registry", registry] if registry else [])`, 300 s, captured; the tarball is the newest `*.tgz` in `tmp`; `safe_extract` into `dest`; returns `""`.
+  - `command`: `dest.mkdir()`; the argv runs `subprocess` (never a shell: a list is used as it is, a string is tokenized with `shlex.split`) with `cwd=dest`, the allowlisted environment, its own process group, a 600 s timeout that kills the whole group and a capped output; non-zero exit raises `FetchError(f"command failed with exit code {rc}")`; a timeout raises `FetchError("command timed out after 600 s")`; empty `dest` afterwards raises `FetchError("command produced no files")`; single top dir stripped (reuse the helper from `safe_extract`); returns `""`.
+  - `_run_headers_helper(cmd: str, cwd: Path | None) -> dict[str, str]`: the argv (the command is tokenized, never run through a shell), 10 s, captured; exit 0 and stdout one JSON object of string values, else `FetchError("headersHelper failed")`. Merged over `spec.headers` for archive downloads. `market_dir` (from `fetch(..., market_dir=)`) is its cwd.
+  - `ziro/hooks/cc.py::allowed_env()`: the hooks env allowlist (PR 3), now public and reused by the plugin fetchers, so a plugin-run process inherits the OS basics, the locale and the proxy/CA variables only (no provider key, no token, no `ZIRO_*` setting).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import json
@@ -1338,10 +1343,85 @@ def test_headers_helper_bad_output_fails_closed(plugin_env, monkeypatch):
         fetchers.fetch(spec, plugin_env / "d", approve=lambda t: True)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_fetchers_npm_command.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'COMMAND_REFUSED'`.
-- [ ] **Step 3: Implement** the interfaces above. `trust` is imported lazily inside `fetch` (`from ziro.core.trust import _strict_security`). The approval check runs before any network or process start.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_fetchers_npm_command.py tests/test_plugin_fetchers_archive.py tests/test_plugin_fetchers_git.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
-- [ ] **Step 5: Commit** `feat(plugins): npm and ask-first command sources, entry headersHelper` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_fetchers_npm_command.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'COMMAND_REFUSED'`.
+
+> Run 2026-10-20 (worker): 35 failed, 0 passed. The failures were exactly the stated ones:
+> the module has no `COMMAND_REFUSED` and no `approval_text` for a helper, and the
+> `npm` and `command` kinds are refused as an unsupported source kind. The test file is
+> the plan's one plus the guard tests (every guard has a negative test): the npm package
+> name (an option, a `file:`/`git+`/url spec, a scope without a name, a space), the npm
+> version, a registry that is not https, a failing pack, a pack without a tarball, the
+> missing `--ignore-scripts`, the `allow_commands` switch, the strict refusal, a string
+> command that is tokenized, a command that never reaches a shell, the staging dir, a
+> failure that leaks its output, a command that writes nothing, the environment
+> allowlist, the timeout that kills the process group, a command that cannot start, a
+> command that is too long to show, the approval rendering, a failing helper, a helper
+> that is not a JSON object of strings and a helper in a context where no command may
+> run.
+
+- [x] **Step 3: Implement** the interfaces above. `trust` is imported lazily inside `fetch` (`from ziro.core.trust import _strict_security`). The approval check runs before any network or process start.
+
+> Run 2026-10-20 (worker): implemented in `packages/ziro-core/src/ziro/plugins/fetchers.py`
+> with the adaptations below (each one is a decision the plan left open or a place where
+> the plan contradicted the code):
+>
+> 1. **No shell, anywhere.** The plan ran a string command and the headers helper with
+>    `shell=True`. Both are tokenized (`shlex.split`) and run from an argv list instead: a
+>    shell would give a marketplace entry a way to run more than the text the user
+>    approved (pipes, redirections, `$(...)`). A string command still works (the entry
+>    declares `"make plugin"`), it just runs `make plugin` and not a shell pipeline.
+> 2. **The command runs in its own process group.** The plan used `subprocess.run(...,
+>    timeout=600)`, which kills the direct child and orphans its children. The runner
+>    (`fetchers._run_bounded`) starts the process in a new session (`start_new_session` /
+>    `CREATE_NEW_PROCESS_GROUP`), drains the stdout into a capped sink (256 KiB, the rest
+>    is dropped), closes the stdin, drops the stderr and kills the whole group on a
+>    timeout. A test starts a grandchild that would write a file three seconds later and
+>    pins that the file never appears.
+> 3. **The environment is the hooks allowlist (PR 3).** `ziro/hooks/cc.py` gained a public
+>    `allowed_env()` (the allowlist of PR 3, `hook_env` now calls it) and the fetchers
+>    use it: a plugin-run process inherits the OS basics, the locale and the proxy/CA
+>    variables only. No provider key, no token, no `ZIRO_*` setting.
+> 4. **The npm pack runs with `--ignore-scripts`.** The plan's argv had no
+>    `--ignore-scripts`; a lifecycle script (`prepack`, `prepare`) is code, and no code of
+>    the package may run before the user consented to the plugin. The flag sits between
+>    the package spec and `--pack-destination`, so the plan's own assertions (`argv[:2]`
+>    and `argv[-2:]`) still hold.
+> 5. **The npm package spec is validated.** The plan passed the package through. It is
+>    now a plain package name (an optional scope and a name: never a dash, so never an
+>    option, and never a colon, so never a `file:`, `git+` or url spec) plus an optional
+>    version (no space, so it cannot smuggle a second argument). The registry must be an
+>    https url. The pack runs in a fresh temp dir and the tarball is unpacked into a
+>    fresh staging tree, so a failed pack leaves nothing behind.
+> 6. **The approval text is bounded and renderable.** `MAX_COMMAND_CHARS` (2000) refuses a
+>    command too long to show (the user has to see the whole command to say yes to it) and
+>    `approval_display()` returns the `printable_ascii` rendering of the text, so a
+>    marketplace entry cannot repaint or forge the approval prompt. The text that runs is
+>    the exact text of `approval_text`.
+> 7. **Two refusal messages.** `COMMAND_REFUSED` (the plan's exact string) is the refusal
+>    a human can still say yes to; `COMMAND_NOT_ALLOWED` is the context that forbids the
+>    command (the new `allow_commands=False` switch, which the auto-update and the
+>    dependency installs use, D60). They are different messages on purpose: the installer
+>    maps `COMMAND_REFUSED` to `needs_approval` and every other fetch error to `error`.
+> 8. **The output never leaves the process.** The command's stdout is capped and dropped,
+>    its stderr goes to the null device, and no message, log line, exception message or
+>    exception context carries any of it. The helper's stdout (the secret headers) is
+>    parsed, never logged and never in a message; a helper that fails, that times out or
+>    that does not print one JSON object of string values fails closed with
+>    `headersHelper failed` and the download never starts.
+> 9. **The headers helper runs before the download and only after the approval.** The
+>    approval covers the helper text too (`approval_text` returns it for an archive with a
+>    helper), so an archive with a helper is ask-first as a whole.
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_fetchers_npm_command.py tests/test_plugin_fetchers_archive.py tests/test_plugin_fetchers_git.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+
+> Run 2026-10-20 (worker): 38 passed (the task's own file), 128 passed with the two
+> neighbouring fetcher files. `uv run mypy .`: Success (690 source files). The whole
+> plugin/hook selection (`pytest tests -k "plugin or marketplace or hook"`) is 2157
+> passed, 0 failed. The whole suite is 5683 passed, 3 skipped, 0 failed (the three skips
+> are the pre-existing ones: the DeBERTa ONNX export is not cached, `reportlab` is missing,
+> a Windows-only path form).
+
+- [x] **Step 5: Commit** `feat(plugins): npm and ask-first command sources, entry headersHelper` (trailer).
 
 ---
 
