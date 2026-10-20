@@ -103,6 +103,17 @@ def memory_keyring():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_claude_code_settings(monkeypatch, tmp_path_factory):
+    """PR 4: Claude Code settings are read from a per-test empty dir, and the
+    project layer (the repo commits its own .claude/settings.json) is off unless
+    a test patches ziro.plugins.cc_settings.default_project_dir itself."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path_factory.mktemp("claude-home")))
+    import ziro.plugins.cc_settings as _ccs
+
+    monkeypatch.setattr(_ccs, "default_project_dir", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_user_root(monkeypatch, tmp_path_factory):
     """Point ``ZIRO_HOME`` at a per-test tmp dir so nothing a test does lands in
     the developer's real ``~/.ziro``. Seen: every ``init_project`` test recorded

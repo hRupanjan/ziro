@@ -183,7 +183,7 @@ def test_memory_keyring_is_active(memory_keyring):
   - `def user_settings_dir() -> Path`; `def default_project_dir() -> Path | None`; `def cc_key(plugin_id: str) -> str`.
 - Consumes: `ziro.core.trust.is_trusted(project_dir)`, `ziro.core.paths.resolve_workspace_root()`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_cc_settings.py
@@ -301,8 +301,8 @@ def test_default_skills_dirs_follow_claude_config_dir(dirs):
     assert (Path.home() / ".claude" / "skills").resolve() not in {p.resolve() for p, _ in discovery._default_skills_dirs()}
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_cc_settings.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'cc_settings' from 'ziro.plugins'`.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_cc_settings.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'cc_settings' from 'ziro.plugins'`.
+- [x] **Step 3: Implement.**
   - `ziro/plugins/cc_settings.py`: module docstring "Read-only reader for the plugin keys of Claude Code's settings files (spec D13, D58). Ziro never writes these files." Implement:
     ```python
     _ALIASES: dict[str, str] = {
@@ -356,8 +356,8 @@ def test_default_skills_dirs_follow_claude_config_dir(dirs):
         monkeypatch.setattr(_ccs, "default_project_dir", lambda: None)
     ```
   - `ziro/plugins/discovery.py::discover_plugins`: replace `claude_code_dir = Path.home() / ".claude" / "plugins"` with `from ziro.plugins.cc_settings import user_settings_dir` and `claude_code_dir = user_settings_dir() / "plugins"`. In PR 1's `_default_skills_dirs`, replace the `Path.home() / ".claude" / "skills"` entry with `user_settings_dir() / "skills"` (D67).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_cc_settings.py tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): read-only Claude Code settings reader` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_cc_settings.py tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): read-only Claude Code settings reader` (trailer).
 
 ### Task 3: `marketplace_allowed` (D58 matching)
 

@@ -169,10 +169,11 @@ def _discover_claude_code(cc_dir: Path) -> list[Plugin]:
 def _default_skills_dirs() -> list[tuple[Path, str]]:
     """The D60 skills-dir roots, project first so a project copy wins the id."""
     from ziro.core.paths import resolve_user_root, resolve_workspace_root
+    from ziro.plugins.cc_settings import user_settings_dir
 
     ws = resolve_workspace_root()
     dirs = [ws / ".claude" / "skills", ws / ".ziro" / "skills",
-            Path.home() / ".claude" / "skills", resolve_user_root() / "skills"]
+            user_settings_dir() / "skills", resolve_user_root() / "skills"]
     seen: set[Path] = set()
     out: list[tuple[Path, str]] = []
     for d in dirs:
@@ -224,7 +225,9 @@ def discover_plugins(
     if native_roots is None:
         native_roots = _native_plugin_roots()
     if claude_code_dir is None:
-        claude_code_dir = Path.home() / ".claude" / "plugins"
+        from ziro.plugins.cc_settings import user_settings_dir
+
+        claude_code_dir = user_settings_dir() / "plugins"
     if enabled_state is None:
         enabled_state = load_enabled_state()
 

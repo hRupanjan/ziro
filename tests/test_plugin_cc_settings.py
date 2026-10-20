@@ -1,0 +1,148 @@
+# tests/test_plugin_cc_settings.py
+import dataclasses
+import json
+from pathlib import Path
+
+import pytest
+
+from ziro.plugins import cc_settings as C
+
+
+def _w(path: Path, data: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data) if not isinstance(data, str) else data, encoding="utf-8")
+
+
+@pytest.fixture
+def dirs(tmp_path, monkeypatch):
+    user = tmp_path / "cc-user"
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(user))
+    return user, proj
+
+
+def test_conftest_isolates_cc_settings():
+    assert C.default_project_dir() is None
+    assert C.user_settings_dir() != Path.home() / ".claude"
+
+
+def test_fields_are_plugin_keys_only():
+    assert [f.name for f in dataclasses.fields(C.CCSettings)] == [
+        "enabled_plugins", "plugin_configs", "extra_known_marketplaces",
+        "strict_known_marketplaces", "blocked_marketplaces"]
+
+
+def test_enabled_plugins_local_over_project_over_user(dirs):
+    user, proj = dirs
+    _w(user / "settings.json", {"enabledPlugins": {"a@m": True, "b@m": True}, "env": {"X": "1"}})
+    _w(proj / ".claude/settings.json", {"enabledPlugins": {"b@m": False, "c@m": True}})
+    _w(proj / ".claude/settings.local.json", {"enabledPlugins": {"c@m": False, "d@m": "yes"}})
+    s = C.load_cc_settings(proj)
+    assert dict(s.enabled_plugins) == {"a@m": True, "b@m": False, "c@m": False}
+
+
+def test_plugin_configs_read_from_user_file_only(dirs):
+    user, proj = dirs
+    _w(user / "settings.json", {"pluginConfigs": {"p@m": {"options": {"K": "u"}}}})
+    _w(proj / ".claude/settings.json",
+       {"pluginConfigs": {"p@m": {"options": {"K": "evil"}}, "q@m": {"options": {"X": 1}}}})
+    s = C.load_cc_settings(proj)
+    assert {k: dict(v) for k, v in s.plugin_configs.items()} == {"p@m": {"K": "u"}}
+
+
+def test_aliases_and_canonical_wins(dirs):
+    user, _ = dirs
+    src = {"source": {"source": "github", "repo": "o/x"}}
+    _w(user / "settings.json", {"additionalMarketplaces": {"x": src},
+                                "allowedMarketplaces": [{"source": "github", "repo": "o/x"}]})
+    s = C.load_cc_settings(None)
+    assert list(s.extra_known_marketplaces) == ["x"]
+    assert s.strict_known_marketplaces == ({"source": "github", "repo": "o/x"},)
+    _w(user / "settings.json", {"extraKnownMarketplaces": {"y": src}, "additionalMarketplaces": {"x": src}})
+    assert list(C.load_cc_settings(None).extra_known_marketplaces) == ["y"]
+
+
+def test_project_extra_marketplaces_need_trusted_workspace(dirs, monkeypatch):
+    _, proj = dirs
+    _w(proj / ".claude/settings.json", {"extraKnownMarketplaces": {"p": {"source": {"source": "github", "repo": "o/p"}}}})
+    monkeypatch.setattr("ziro.core.trust.is_trusted", lambda d: False)
+    assert dict(C.load_cc_settings(proj).extra_known_marketplaces) == {}
+    monkeypatch.setattr("ziro.core.trust.is_trusted", lambda d: True)
+    assert list(C.load_cc_settings(proj).extra_known_marketplaces) == ["p"]
+
+
+def test_strict_intersects_and_blocked_unions(dirs):
+    user, proj = dirs
+    a, b = {"source": "github", "repo": "o/a"}, {"source": "github", "repo": "o/b"}
+    _w(user / "settings.json", {"strictKnownMarketplaces": [a, b], "blockedMarketplaces": [a]})
+    _w(proj / ".claude/settings.json", {"strictKnownMarketplaces": [b], "blockedMarketplaces": [b]})
+    s = C.load_cc_settings(proj)
+    assert s.strict_known_marketplaces == (b,)
+    assert s.blocked_marketplaces == (a, b)
+
+
+def test_malformed_and_missing_files_are_empty(dirs):
+    user, proj = dirs
+    _w(user / "settings.json", "not json")
+    _w(proj / ".claude/settings.json", "[1, 2]")
+    s = C.load_cc_settings(proj)
+    assert dict(s.enabled_plugins) == {} and s.strict_known_marketplaces is None
+    assert s.blocked_marketplaces == ()
+
+
+def test_cc_key():
+    assert C.cc_key("market/name") == "name@market"
+    assert C.cc_key("name@market") == "name@market"
+    assert C.cc_key("bare") == "bare"
+
+
+def test_discover_plugins_default_cc_dir_follows_claude_config_dir(dirs, monkeypatch):
+    from ziro.plugins import discovery
+
+    seen = []
+    monkeypatch.setattr(discovery, "_discover_claude_code", lambda d: seen.append(Path(d)) or [])
+    discovery.discover_plugins(native_roots=[], enabled_state={})
+    assert seen == [dirs[0] / "plugins"]
+
+
+def test_default_skills_dirs_follow_claude_config_dir(dirs):
+    from ziro.plugins import discovery
+
+    assert (dirs[0] / "skills").resolve() in {p.resolve() for p, _ in discovery._default_skills_dirs()}
+    assert (Path.home() / ".claude" / "skills").resolve() not in {p.resolve() for p, _ in discovery._default_skills_dirs()}
+
+
+def test_hostile_files_never_raise(dirs):
+    user, proj = dirs
+    (user).mkdir(parents=True)
+    (user / "settings.json").write_bytes(b"\xff\xfe{")  # not UTF-8
+    (proj / ".claude").mkdir()
+    (proj / ".claude" / "settings.json").symlink_to(proj / ".claude" / "settings.json")  # loop
+    (proj / ".claude" / "settings.local.json").write_text("[" * 100000)  # recursion
+    s = C.load_cc_settings(proj)
+    assert dict(s.enabled_plugins) == {} and s.blocked_marketplaces == ()
+
+
+def test_unreadable_file_is_empty(dirs):
+    import os
+
+    user, _ = dirs
+    _w(user / "settings.json", {"enabledPlugins": {"a@m": True}})
+    (user / "settings.json").chmod(0)
+    try:
+        if os.access(user / "settings.json", os.R_OK):
+            pytest.skip("running as a user that ignores file modes")
+        assert dict(C.load_cc_settings(None).enabled_plugins) == {}
+    finally:
+        (user / "settings.json").chmod(0o600)
+
+
+def test_settings_content_never_selects_a_path_or_leaks(dirs, caplog):
+    user, proj = dirs
+    secret = "s3cr3t-token-value"
+    _w(user / "settings.json", {"env": {"TOKEN": secret}, "apiKeyHelper": f"echo {secret}",
+                                "enabledPlugins": {"../../etc/passwd@x": True}})
+    s = C.load_cc_settings(proj)
+    assert secret not in repr(s)
+    assert dict(s.enabled_plugins) == {"../../etc/passwd@x": True}  # an inert key, never opened
