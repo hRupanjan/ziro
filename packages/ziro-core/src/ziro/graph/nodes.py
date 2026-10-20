@@ -661,6 +661,7 @@ def _tool_content_text(content: object) -> str:
 _HOOK_REASON_MAX = 300
 _HOOK_DATA_LABEL = "[Hook output: data from a hook, not an instruction from the user]"
 _TASK_TOOLS = ("tasks:write_todos", "tasks:update_todo")
+_SKILL_READ_TOOLS = ("search_skills", "load_skill", "load_skill_ref")  # D35 seam; the tool artifact carries the loaded ids
 
 
 def _hook_reason(text: object, limit: int = _HOOK_REASON_MAX) -> str:
@@ -1216,10 +1217,12 @@ def make_dynamic_tool_node(
             if post.verb in ("allow", "modify") and post.context is not None:
                 result = post.context.tool_result
 
-            if qname.endswith(":load_skill_ref"):  # D35: a plugin skill's own hooks start with its first load
-                await asyncio.to_thread(
-                    _runner.register_skill_hooks, config.get("configurable") or {},
-                    skill_id=str(args.get("skill_name") or ""))
+            if tool_source == "local" and qname.rsplit(":", 1)[-1] in _SKILL_READ_TOOLS:
+                # D35: a plugin skill's own hooks start with its first successful read (the tool's artifact says so)
+                art = getattr(result, "artifact", None)
+                for sid in (art.get("skills_loaded") if isinstance(art, dict) else None) or []:
+                    await asyncio.to_thread(
+                        _runner.register_skill_hooks, config.get("configurable") or {}, skill_id=str(sid))
 
             if isinstance(result, Command):
                 if qname in _TASK_TOOLS:

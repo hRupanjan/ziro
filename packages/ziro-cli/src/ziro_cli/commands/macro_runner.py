@@ -45,7 +45,7 @@ async def finish_pending_macro(
 
     inv, rendered = macro.invocable, macro.rendered
     name = inv.name
-    tags: dict[str, object] = {"ziro_plugin_command": name, "ziro_plugin_args": macro.args}
+    tags: dict[str, object] = {"ziro_plugin_command": name, "ziro_plugin_args": macro.args, "ziro_plugin_id": inv.plugin_id}
     config = getattr(session, "config", None) or {}
     try:
         text = rendered.text

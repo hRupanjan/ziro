@@ -6,6 +6,7 @@ through their raw ``.func`` so the InjectedToolArg config is passed directly."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import pytest
 
@@ -64,8 +65,14 @@ def _skills(monkeypatch, docs):
     return lib
 
 
+def _text_func(tool):
+    """``tool.func`` returning just the text: the skill tools also return a success artifact (D35 seam)."""
+    f = tool.func
+    return SimpleNamespace(func=lambda *a, **k: (out[0] if isinstance(out := f(*a, **k), tuple) else out))
+
+
 def _tools():
-    return {t.name: t for t in r.make_rag_tools()}
+    return {t.name: _text_func(t) for t in r.make_rag_tools()}
 
 
 @pytest.fixture(autouse=True)

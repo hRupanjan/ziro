@@ -640,8 +640,11 @@ def enabled_plugin_hook_specs(*, headless: bool = False) -> list[HookSpec]:
     return out
 
 
-def _find_skill(skill_id: str | None, command_name: str | None) -> tuple[Plugin, PluginComponent] | None:
-    """The skill component a ``load_skill_ref`` skill id or a ``#`` command tag names, first plugin wins."""
+def _find_skill(
+    skill_id: str | None, command_name: str | None, plugin_id: str | None = None,
+) -> tuple[Plugin, PluginComponent] | None:
+    """The skill component a ``load_skill_ref`` skill id or a ``#`` command tag names. A ``#`` tag that carries
+    its full ``plugin_id`` resolves inside that plugin only; an older tag (no id) falls back to the first match."""
     plugins = _surface_plugins()
     if skill_id:
         owner = plugin_skill_owners().get(skill_id)
@@ -656,6 +659,8 @@ def _find_skill(skill_id: str | None, command_name: str | None) -> tuple[Plugin,
     if command_name:
         want = command_name.lower()
         for p in plugins:
+            if plugin_id is not None and p.id != plugin_id:
+                continue
             ns = p.id.rsplit("/", 1)[-1]
             for comp in p.components:
                 if comp.kind == "skill" and want in (f"{ns}:{comp.name.lower()}", comp.name.lower()):
@@ -664,7 +669,8 @@ def _find_skill(skill_id: str | None, command_name: str | None) -> tuple[Plugin,
 
 
 def plugin_skill_hook_specs(
-    *, skill_id: str | None = None, command_name: str | None = None, active_ids: set[str], headless: bool,
+    *, skill_id: str | None = None, command_name: str | None = None, plugin_id: str | None = None,
+    active_ids: set[str], headless: bool,
 ) -> tuple[str, list[HookSpec]] | None:
     """``(key, specs)`` for the frontmatter hooks of one plugin skill (D35), or ``None`` when the skill is not
     found, its plugin is not active for the thread, or it is not trusted right now (``plugin_dangerous_allowed``:
@@ -672,7 +678,7 @@ def plugin_skill_hook_specs(
     from ziro.core import trust
     from ziro.hooks.cc import CC_EVENT_MAP
 
-    found = _find_skill(skill_id, command_name)
+    found = _find_skill(skill_id, command_name, plugin_id)
     if found is None:
         return None
     p, comp = found

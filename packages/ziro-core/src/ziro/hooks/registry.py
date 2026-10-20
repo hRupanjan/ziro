@@ -137,3 +137,9 @@ def mark_skill_registered(thread_id: str, skill_key: str) -> bool:
         first = skill_key not in seen
         seen.add(skill_key)
     return first
+
+
+def unmark_skill_registered(thread_id: str, skill_key: str) -> None:
+    """Forget a mark whose hooks never got added, so the skill can register again."""
+    with _LOCK:
+        _THREAD_SKILLS.get(thread_id, set()).discard(skill_key)

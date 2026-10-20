@@ -142,7 +142,7 @@ def make_invocable_command(inv: "PluginInvocable", *, allow_shell: bool = True) 
         # The rendered body IS the prompt (like Claude Code) - no injected
         # environment note: it made the model write long "this is a no-op / I won't
         # fabricate" essays. The tag drives the compact chip on display/replay.
-        tags: dict[str, object] = {"ziro_plugin_command": inv.name, "ziro_plugin_args": arg}
+        tags: dict[str, object] = {"ziro_plugin_command": inv.name, "ziro_plugin_args": arg, "ziro_plugin_id": inv.plugin_id}
         overrides = turn_overrides(inv)
         if overrides is not None:
             tags[TURN_OVERRIDES_KEY] = overrides

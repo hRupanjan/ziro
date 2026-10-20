@@ -41,7 +41,7 @@ from ziro.hooks.models import (
     coerce_decision,
 )
 from ziro.hooks.registry import (
-    BuiltHook, HookRegistry, add_thread_hooks, drop_thread_hook, mark_skill_registered, thread_hooks,
+    BuiltHook, HookRegistry, add_thread_hooks, drop_thread_hook, mark_skill_registered, thread_hooks, unmark_skill_registered,
 )
 
 if TYPE_CHECKING:
@@ -230,7 +230,7 @@ class HookRunner:
         self._last_loop: asyncio.AbstractEventLoop | None = None
 
     def register_skill_hooks(self, configurable: Mapping[str, object], *, skill_id: str | None = None,
-                             command_name: str | None = None) -> int:
+                             command_name: str | None = None, plugin_id: str | None = None) -> int:
         """Register a plugin skill's frontmatter hooks for this thread the first time it runs (D35). Only the
         top-level runner does, never headless; trust, activation and strict mode are checked by
         ``plugin_skill_hook_specs``. Returns how many hooks were added; never raises."""
@@ -241,12 +241,20 @@ class HookRunner:
             from ziro.plugins.discovery import active_ids_from_configurable, plugin_skill_hook_specs
 
             found = plugin_skill_hook_specs(
-                skill_id=skill_id, command_name=command_name,
+                skill_id=skill_id, command_name=command_name, plugin_id=plugin_id,
                 active_ids=active_ids_from_configurable(dict(configurable)), headless=self.headless)
             if found is None or not found[1]:
                 return 0
             key, specs = found
-            return add_thread_hooks(thread, specs) if mark_skill_registered(thread, key) else 0
+            if not mark_skill_registered(thread, key):
+                return 0
+            added = 0
+            try:
+                added = add_thread_hooks(thread, specs)
+            finally:
+                if not added:  # nothing was added: leave the skill free to retry
+                    unmark_skill_registered(thread, key)
+            return added
         except Exception as exc:  # noqa: BLE001 - registering never takes a turn down
             logger.debug("skill hook registration failed: {}", type(exc).__name__)
             return 0
