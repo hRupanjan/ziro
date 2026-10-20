@@ -25,6 +25,8 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
+from loguru import logger
+
 from ziro.core.paths import CONFIG_DIRNAME, resolve_user_root
 
 # Project-layer files whose contents can cause a side effect or widen authority.
@@ -146,6 +148,22 @@ def revoke_trust(project_dir: Path) -> None:
 # editing any file in the plugin re-revokes trust — the same "edit re-confirms"
 # rule as folder trust above. Safe components (skills, agents, non-``!bash``
 # prompt-commands, http MCP) never need trust.
+#
+# The hash covers the plugin's CONTENT only. VCS metadata (``.git``), the
+# marketplace cache (``.mcpb-cache``) and the installed node packages
+# (``node_modules``) are EXCLUDED (D15, D103): they are not plugin content,
+# they churn on their own (a ``git fetch`` must not untrust a plugin), and the
+# packages are fully determined by ``package.json`` and the lockfile, which
+# stay hashed. A record written by the previous algorithm is migrated silently
+# (once) instead of revoking trust: the old hash still has to match.
+
+# Path components that never contribute to the plugin trust hash (D15, D103).
+HASH_EXCLUDED_DIRS: frozenset[str] = frozenset({".git", ".mcpb-cache", "node_modules"})
+
+# The trust-hash algorithm of a record. 2 = the current one (excluded dirs).
+# A record without the marker was written by the previous algorithm and may be
+# migrated (D15).
+TRUST_HASH_ALGO = 2
 
 
 def _strict_security() -> bool:
@@ -157,11 +175,51 @@ def strict_security() -> bool:
     return _strict_security()
 
 
+def _inside(base: Path, path: Path) -> bool:
+    """True when ``path`` really lives inside ``base``.
+
+    A plugin tree may hold a symlink that points outside it. The hash covers
+    plugin content only, so such a file is skipped instead of being read."""
+    try:
+        return path.resolve().is_relative_to(base)
+    except (OSError, RuntimeError, ValueError):  # symlink loop, unreadable path
+        return False
+
+
 def plugin_content_hash(plugin_dir: Path) -> str:
     """Stable content hash of every file in the plugin tree (sorted, content-based).
 
     Editing/adding/removing any file changes the hash, which revokes trust until
-    the new content is re-consented."""
+    the new content is re-consented. The excluded directories (``.git``,
+    ``.mcpb-cache``, ``node_modules``) and any file that resolves outside the
+    plugin tree are skipped (D15, D103)."""
+    base = Path(plugin_dir).resolve()
+    h = hashlib.sha256()
+    if base.is_dir():
+        for f in sorted(base.rglob("*")):
+            if not f.is_file():
+                continue
+            rel = f.relative_to(base)
+            if any(part in HASH_EXCLUDED_DIRS for part in rel.parts):
+                continue
+            if not _inside(base, f):
+                continue
+            h.update(rel.as_posix().encode("utf-8"))
+            h.update(b"\0")
+            try:
+                h.update(f.read_bytes())
+            except OSError:
+                continue
+            h.update(b"\0")
+    return h.hexdigest()
+
+
+def _legacy_plugin_content_hash(plugin_dir: Path) -> str:
+    """The hash of the previous algorithm: EVERY file of the tree, VCS metadata
+    and installed packages included.
+
+    Kept so a record written before D15 can be recognized (and migrated once)
+    instead of silently revoking trust."""
     base = Path(plugin_dir).resolve()
     h = hashlib.sha256()
     if base.is_dir():
@@ -178,24 +236,59 @@ def plugin_content_hash(plugin_dir: Path) -> str:
     return h.hexdigest()
 
 
+def _bind_entry(tree_hash: str, entry: Mapping[str, object] | None) -> str:
+    """Fold a marketplace entry into a tree hash (canonical JSON)."""
+    if not entry:
+        return tree_hash
+    canon = json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
+    return hashlib.sha256(f"{tree_hash}\0entry\0{canon}".encode()).hexdigest()
+
+
+def _migrate_record(plugin_id: str, plugin_dir: Path, entry: Mapping[str, object] | None, *,
+                    persona: bool = False) -> None:
+    """Rewrite a record written by the previous hash algorithm with the current
+    one (D15). A trust store that cannot be written must not break the check:
+    the plugin keeps its (still matching) trust and the migration is retried
+    later."""
+    try:
+        if persona:
+            record_plugin_persona_consent(plugin_id, plugin_dir, entry)
+        else:
+            record_plugin_trust(plugin_id, plugin_dir, entry)
+    except OSError:  # read-only or full trust store
+        logger.debug("plugin trust record could not be migrated")
+
+
 def plugin_trust_hash(plugin_dir: Path, entry: Mapping[str, object] | None = None) -> str:
     """What plugin trust records and checks: the tree hash, plus the canonical JSON of a
     marketplace entry that lives OUTSIDE the tree (Claude Code discovered plugins), so a
     changed entry re-requires consent. No entry: exactly ``plugin_content_hash``."""
-    base = plugin_content_hash(plugin_dir)
-    if not entry:
-        return base
-    canon = json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
-    return hashlib.sha256(f"{base}\0entry\0{canon}".encode()).hexdigest()
+    return _bind_entry(plugin_content_hash(plugin_dir), entry)
+
+
+def _legacy_plugin_trust_hash(plugin_dir: Path, entry: Mapping[str, object] | None = None) -> str:
+    """The trust hash of the previous algorithm: the legacy tree hash with the
+    same entry binding."""
+    return _bind_entry(_legacy_plugin_content_hash(plugin_dir), entry)
 
 
 def is_plugin_trusted(plugin_id: str, plugin_dir: Path, entry: Mapping[str, object] | None = None) -> bool:
     """True only if ``plugin_id`` was explicitly trusted **and** its trust hash
-    still matches what was trusted (any edit since → untrusted until re-consented)."""
+    still matches what was trusted (any edit since → untrusted until re-consented).
+
+    A record written by the previous algorithm is migrated silently (D15): when
+    the old-algorithm hash still matches, the record is rewritten with the new
+    hash and the algorithm marker, and the plugin stays trusted. A migrated
+    record never falls back to the old algorithm again."""
     rec = _load().get("plugins", {}).get(plugin_id)
     if not isinstance(rec, dict):
         return False
-    return rec.get("hash") == plugin_trust_hash(plugin_dir, entry)
+    if rec.get("hash") == plugin_trust_hash(plugin_dir, entry):
+        return True
+    if rec.get("algo") != TRUST_HASH_ALGO and rec.get("hash") == _legacy_plugin_trust_hash(plugin_dir, entry):
+        _migrate_record(plugin_id, plugin_dir, entry)  # D15 silent one-time migration
+        return True
+    return False
 
 
 def is_plugin_recorded(plugin_id: str) -> bool:
@@ -227,7 +320,7 @@ def record_plugin_trust(
         return False
     global _revision
     data = _load()
-    data.setdefault("plugins", {})[plugin_id] = {"hash": h}
+    data.setdefault("plugins", {})[plugin_id] = {"hash": h, "algo": TRUST_HASH_ALGO}
     _save(data)
     _revision += 1
     return True
@@ -262,7 +355,7 @@ def record_plugin_persona_consent(
     h = plugin_trust_hash(plugin_dir, entry)
     global _revision
     data = _load()
-    data.setdefault("personas", {})[plugin_id] = {"hash": h}
+    data.setdefault("personas", {})[plugin_id] = {"hash": h, "algo": TRUST_HASH_ALGO}
     _save(data)
     _revision += 1
     return True
@@ -272,11 +365,19 @@ def is_plugin_persona_consented(
     plugin_id: str, plugin_dir: Path, entry: Mapping[str, object] | None = None
 ) -> bool:
     """True only if the user consented to this plugin's persona AND the plugin is
-    unchanged since (any edit re-revokes the consent)."""
+    unchanged since (any edit re-revokes the consent).
+
+    A record written by the previous hash algorithm is migrated silently, like
+    the dangerous trust record (D15)."""
     rec = _load().get("personas", {}).get(plugin_id)
     if not isinstance(rec, dict):
         return False
-    return rec.get("hash") == plugin_trust_hash(plugin_dir, entry)
+    if rec.get("hash") == plugin_trust_hash(plugin_dir, entry):
+        return True
+    if rec.get("algo") != TRUST_HASH_ALGO and rec.get("hash") == _legacy_plugin_trust_hash(plugin_dir, entry):
+        _migrate_record(plugin_id, plugin_dir, entry, persona=True)  # D15 silent one-time migration
+        return True
+    return False
 
 
 def revoke_plugin_persona_consent(plugin_id: str) -> None:

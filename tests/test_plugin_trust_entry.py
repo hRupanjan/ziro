@@ -82,7 +82,7 @@ def test_unchanged_entry_stays_trusted_and_native_plugin_is_unchanged(tmp_path):
     (native / "f").write_text("x", encoding="utf-8")
     trust.record_plugin_trust("local/n", native)
     assert trust.is_plugin_trusted("local/n", native)
-    assert trust._load()["plugins"]["local/n"] == {"hash": trust.plugin_content_hash(native)}
+    assert trust._load()["plugins"]["local/n"] == {"hash": trust.plugin_content_hash(native), "algo": 2}
 
 
 def test_record_refuses_when_content_changed_since_expected_hash(tmp_path):

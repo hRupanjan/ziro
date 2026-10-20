@@ -105,6 +105,8 @@ Names this plan reads from earlier plans (the earlier plan is authoritative, D77
     8. `install_node_deps(plugin_id, plugin_dir)` then: `node_modules` already present: nothing to do; `trust.plugin_dangerous_allowed(plugin_id, plugin_dir)` False (untrusted, pending trust, `ZIRO_STRICT_SECURITY`): skip; the package manager is `shutil.which("bun")` or `shutil.which("npm")` from `PATH`, missing: skip. It copies only `package.json` and the selected lockfile into a fresh `tempfile.TemporaryDirectory(prefix=".node-install-", dir=plugin_dir.parent)` (the plugin's own `.npmrc`, `bunfig.toml` and code are never copied), runs `[npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"]` or `[bun, "install", "--frozen-lockfile", "--ignore-scripts"]` there with `capture_output=True` and `timeout=NODE_INSTALL_TIMEOUT_S` (60.0), then `shutil.move`s `<tmp>/node_modules` to `<plugin_dir>/node_modules`. Trust is never re-recorded: `node_modules/` is outside the trust hash (D103, Task 1), so installing or repairing the packages leaves the existing record valid, while `package.json` and the lockfile stay hashed.
     9. Triggers: `installer.commit` after every `install`/`safe_only` decision (install, and update to a new version, because `update` only reaches `commit` when the version changed); and `node_deps.ensure_enabled_node_deps()` for every enabled ledger plugin whose version dir has `package.json` but no `node_modules`, run on the auto-update thread of interactive sessions before the auto-update env switches are read (it is a repair, not an update; Task 12).
     10. A skip or failure never fails the install: the plugin stays loaded with the import note `dependencies not installed` (decision 28), `InstallResult.notes` gets `dependencies not installed: <reason>`, and the reason is logged with loguru. Reasons (exact): `plugin is not trusted`, `<npm|bun> not found on PATH`, `<file> is not supported` (for `bun.lockb`, `yarn.lock`, `pnpm-lock.yaml`), `<lockfile> lockfileVersion <v> is not supported`, `<lockfile> could not be parsed`, `npm overrides are set`, `patchedDependencies are set`, `package.json and <lockfile> list different dependencies`, `<name> is not pinned to an exact version`, `<name> is not a registry package pinned to an exact version`, `<name> is not downloaded over https`, `<npm|bun> exited with code <rc>`, `<npm|bun> timed out after 60 s` (the number is `f"{NODE_INSTALL_TIMEOUT_S:g}"`), `node_modules was not created`.
+33. **Trust hash (D15, D103) lands in the existing helper.** The change is in `trust.plugin_content_hash`; PR 2's `trust.plugin_trust_hash(plugin_dir, entry=None)` keeps binding the marketplace entry and stays the ONLY hash a record holds (`{"hash": plugin_trust_hash(...), "algo": 2}`): no second hash function. The previous algorithm survives as `trust._legacy_plugin_content_hash` (the old body verbatim) and `trust._legacy_plugin_trust_hash` (the same entry binding over the legacy tree hash). `is_plugin_trusted` re-records a legacy record with the new hash and `algo: 2` when the legacy hash still matches (silent one-time migration, D15); a migrated record never falls back to the old algorithm. PR 4's persona consent (`record_plugin_persona_consent`) uses the same record shape and the same migration, so the hash change does not silently revoke a persona consent. The excluded names (`.git`, `.mcpb-cache`, `node_modules`) are skipped at ANY depth (the plan's own test says "anywhere"); `package.json` and every lockfile stay hashed, so the packages Ziro installs (D93: exact pins, https, `--ignore-scripts`, frozen lockfile) stay determined by hashed content.
+34. **The tree hash skips a file that resolves outside the plugin root** (a symlink out of the tree): the hash covers plugin content only, never a file the tree merely points at. The legacy hash keeps the previous body verbatim, so an old record is still recognized; a tree that holds such a symlink is the one case where the legacy and the new hash differ, and its record is not migrated (fail-closed).
 
 ## Review Focus
 
@@ -323,7 +325,7 @@ def _isolate_claude_home_for_plugin_tests(request, tmp_path_factory, monkeypatch
 - Produces: `trust.HASH_EXCLUDED_DIRS: frozenset[str] = frozenset({".git", ".mcpb-cache", "node_modules"})` (D103: the packages are fully determined by `package.json` and the lockfile, which stay hashed); `plugin_content_hash(plugin_dir)` skips every file with a path component in that set; `_legacy_plugin_content_hash(plugin_dir)` is the previous body verbatim; trust records are `{"hash": h, "algo": 2}`; `is_plugin_trusted(id, dir)`: new hash equal is True; otherwise, a record without `"algo": 2` whose hash equals the legacy hash is re-recorded with the new hash and `algo: 2` and returns True; else False (record left in place).
 - PR 2 already landed `trust.plugin_trust_hash(plugin_dir, entry=None)`: the tree hash, plus (only when `entry` is given) the canonical JSON of a marketplace entry that lives OUTSIDE the tree. It is used by `is_plugin_trusted(id, dir, entry=None)`, `record_plugin_trust(id, dir, entry=None, *, expected_hash=None)` and `plugin_dangerous_allowed(..., entry=None)`; `Plugin.trust_entry` is set only for `origin="claude-code"` plugins. Ziro installs keep `trust_entry=None` because their entry is in the tree (`.ziro-entry.json`). This task only changes the tree hash inside `plugin_content_hash` (and the `algo: 2` record/legacy migration around it): keep `plugin_trust_hash` calling `plugin_content_hash`, and record `{"hash": plugin_trust_hash(...), "algo": 2}`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import json
@@ -388,8 +390,13 @@ def test_migrated_record_never_falls_back_to_legacy(plugin_env):
     assert trust.is_plugin_trusted("local/p", d) is False
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_trust_hash.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.core.trust' has no attribute '_legacy_plugin_content_hash'` and the first test's hash inequality.
-- [ ] **Step 3: Implement.** Copy the current `plugin_content_hash` body into `_legacy_plugin_content_hash`. In `plugin_content_hash`, after `if not f.is_file(): continue` add `rel = f.relative_to(base); if any(part in HASH_EXCLUDED_DIRS for part in rel.parts): continue` and hash `rel.as_posix()`. `record_plugin_trust` writes `{"hash": plugin_content_hash(plugin_dir), "algo": 2}`. `is_plugin_trusted`:
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_trust_hash.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.core.trust' has no attribute '_legacy_plugin_content_hash'` and the first test's hash inequality.
+
+> Run 2026-10-20 (worker): 8 failed, 2 passed. The failures were exactly the stated ones:
+> `AttributeError: module 'ziro.core.trust' has no attribute '_legacy_plugin_content_hash'` and the
+> hash inequality of the first test (the excluded dirs changed the hash).
+
+- [x] **Step 3: Implement.** Copy the current `plugin_content_hash` body into `_legacy_plugin_content_hash`. In `plugin_content_hash`, after `if not f.is_file(): continue` add `rel = f.relative_to(base); if any(part in HASH_EXCLUDED_DIRS for part in rel.parts): continue` and hash `rel.as_posix()`. `record_plugin_trust` writes `{"hash": plugin_content_hash(plugin_dir), "algo": 2}`. `is_plugin_trusted`:
 
 ```python
     entry = _load().get("plugins", {}).get(plugin_id)
@@ -405,8 +412,27 @@ def test_migrated_record_never_falls_back_to_legacy(plugin_env):
 ```
 
 Update the module comment block above `_strict_security` to say VCS, `.mcpb-cache/` and `node_modules/` are excluded (D103).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_trust_hash.py tests/test_plugin_trust_consent.py tests/test_plugin_installer.py tests/test_plugin_hook_gate.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
-- [ ] **Step 5: Commit** `feat(plugins): trust hash ignores .git, .mcpb-cache and node_modules with silent migration (D15, D103)` (trailer).
+
+> Run 2026-10-20 (worker): implemented in `packages/ziro-core/src/ziro/core/trust.py` with the
+> adaptations of decisions 33 and 34: the record holds `plugin_trust_hash(...)` (PR 2's entry
+> binding kept, no second hash function), the legacy comparison uses
+> `_legacy_plugin_trust_hash` (the same entry binding over the legacy tree hash), the persona
+> consent record migrates the same way, and a file that resolves outside the plugin root is
+> skipped. `tests/test_plugin_trust_hash.py` adds the plan's four tests plus the entry-binding,
+> legacy-entry, persona-consent, lockfile and symlink-escape cases.
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_trust_hash.py tests/test_plugin_trust_consent.py tests/test_plugin_installer.py tests/test_plugin_hook_gate.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+
+> Run 2026-10-20 (worker): 71 passed (the four files named in the step) and 86 passed with the
+> two neighbouring trust files. `uv run mypy .`: Success (682 source files). The whole suite is
+> 5483 passed, 3 skipped, 0 failed (the three skips are the pre-existing ones: the DeBERTa ONNX
+> export is not cached, `reportlab` is missing, a Windows-only path form).
+> One existing assertion changed to the new seam: `tests/test_plugin_trust_entry.py` asserted the
+> old record shape `{"hash": ...}` and now asserts `{"hash": ..., "algo": 2}` (the plan names the
+> new shape). The silent migration never turns a trust check into an error: a trust store that
+> cannot be written leaves the plugin trusted (the old hash still matches) and logs a debug line.
+
+- [x] **Step 5: Commit** `feat(plugins): trust hash ignores .git, .mcpb-cache and node_modules with silent migration (D15, D103)` (trailer).
 
 ---
 
