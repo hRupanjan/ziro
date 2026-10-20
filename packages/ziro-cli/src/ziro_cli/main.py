@@ -131,6 +131,7 @@ async def chat(
     from ziro_cli.commands.builtins import _print_resume_history, is_stop_command, register_builtins
     from ziro_cli.commands.registry import CommandRegistry
     from ziro_cli.commands.session import ChatSession
+    from ziro_cli.repl_input import ReplInput
     from ziro.core.agent_profiles import select_profile
     from ziro.core.config import get_langfuse_handler
     from ziro.graph.interrupts import InterruptRequest, render_interactive
@@ -158,6 +159,11 @@ async def chat(
     # (the accent rule) — a legacy Windows cp1252 console would otherwise crash on it.
     _make_console_encoding_safe()
     console = Console(theme=to_rich_theme(active()))
+    # The REPL's ONE reader of the terminal (the producer task below). A slash
+    # command that needs an answer (e.g. `/plugins config`) asks THIS reader, so
+    # exactly one reader consumes each line - a second reader on the same stdin
+    # races the chat reader and the typed answer is sent to the model.
+    repl_input = ReplInput(console)
 
     commands = CommandRegistry()
     register_builtins(commands)  # F11/F13/F12 also register here
@@ -175,6 +181,9 @@ async def chat(
                 langfuse_handler=langfuse_handler, commands=commands,
                 flavour=flavour,
             )
+            # The REPL's one terminal reader, shared with the slash commands that
+            # need an answer (the producer below is its only reader).
+            session.repl_input = repl_input
             # Build llm / tool-registry / graph / config for the chosen agent.
             # rebuild_for_agent starts a fresh thread; honour an explicit --thread
             # by swapping it back in afterwards.
@@ -243,7 +252,7 @@ async def chat(
             async def _producer() -> None:
                 while not stop.is_set():
                     try:
-                        if session.voice_on and session.voice_session is not None:
+                        if session.voice_on and session.voice_session is not None and not repl_input.has_request():
                             # F11: push-to-talk capture → STT. Off-loop in a thread so
                             # mic record + transcription never block the event loop.
                             line = (await asyncio.to_thread(session.voice_session.listen)).strip()
@@ -252,16 +261,15 @@ async def chat(
                             else:
                                 # empty transcription (no speech / STT fail) → typed fallback
                                 line = (
-                                    await asyncio.to_thread(
-                                        console.input, "[you]You:[/you] "
-                                    )
-                                ).strip()
+                                    await asyncio.to_thread(repl_input.read_chat_line)
+                                ) or ""
                         else:
+                            # The ONE reader of the terminal: a waiting prompt (e.g.
+                            # `/plugins config`) takes the line instead of the chat.
                             line = (
-                                await asyncio.to_thread(
-                                    console.input, "[you]You:[/you] "
-                                )
-                            ).strip()
+                                await asyncio.to_thread(repl_input.read_chat_line)
+                            ) or ""
+                        line = line.strip()
                     except (EOFError, KeyboardInterrupt):
                         stop.set()
                         break

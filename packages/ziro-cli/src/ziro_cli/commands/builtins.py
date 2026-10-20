@@ -1226,8 +1226,10 @@ def _plugins_confirm(session: ChatSession, rest: str, console: Console) -> Comma
     if res.status in ("installed", "safe_only"):
         tail = " (dangerous parts inert)" if res.status == "safe_only" else ""
         console.print(f"[green]installed[/green] {_safe(res.plugin_id)}{tail}.")
-        session.pending_coro = _plugin_hotload_coro(session, console)
+        # The REPL prompt is queued BEFORE the hot-load, so the reindex and the MCP
+        # reconcile see the values the user just typed.
         _after_enable_config(session, res.plugin_id, console)
+        _queue_coro(session, _plugin_hotload_coro(session, console))
     else:
         console.print(f"[red]{res.status}:[/red] {_safe(res.message)}")
     return CommandResult()
@@ -1342,16 +1344,75 @@ def _config_plugin(rest: str, console: Console):
     return None
 
 
-def _repl_prompt_config(plugin, console: Console) -> None:
-    """Prompt on the REPL's own terminal via the CLI helper (secrets through getpass, so
-    never echoed or kept in history). Runs in the command handler, never the graph thread."""
-    import getpass
+def _queue_coro(session: ChatSession, coro: "Awaitable[None]") -> None:
+    """Queue an awaitable AFTER the one already queued (the REPL awaits them in order).
 
+    A queued coroutine never raises: the REPL's turn loop only catches
+    ``ValueError``, so anything else would end the session with a traceback."""
+    pending = session.pending_coro
+    if pending is None:
+        session.pending_coro = coro
+        return
+    steps = (pending, coro)
+
+    async def _both() -> None:
+        try:
+            for step in steps:
+                try:
+                    await step
+                except Exception as exc:  # noqa: BLE001 - a queued step must not end the session
+                    from loguru import logger
+
+                    logger.debug("queued coroutine failed: {}", exc)
+        finally:
+            # closing the outer coroutine (a test skips the hot-load) must not leave
+            # the inner ones "never awaited"
+            for step in steps:
+                close = getattr(step, "close", None)
+                if callable(close):
+                    close()
+
+    session.pending_coro = _both()
+
+
+def _repl_prompt_config(session: ChatSession, plugin, console: Console) -> "Awaitable[None] | None":
+    """Queue the REPL prompt for the plugin's options; return the coroutine that runs it.
+
+    The answers come from the REPL's ONE reader (``session.repl_input``): a second
+    reader on the same stdin races the chat reader, so the typed answer is sent to
+    the model as a chat message and the option stays unset. The prompt runs in a
+    worker thread (the event loop must stay free so the reader can fetch the next
+    answer), never on the graph thread. A secret is read with echo off.
+
+    Returns ``None`` when nothing is prompted: no reader (not the REPL) or no TTY
+    (headless never prompts) - the hint then says how to configure the plugin."""
+    import sys
+
+    repl_input = getattr(session, "repl_input", None)
+    if repl_input is None or not sys.stdin.isatty():
+        console.print(_safe(
+            f'{plugin.id} needs configuration: run "ziro plugin config {plugin.id}" in a terminal.'))
+        return None
+
+    async def _prompt() -> None:
+        try:
+            await asyncio.to_thread(_prompt_on_repl, plugin, console, repl_input)
+        except Exception as exc:  # noqa: BLE001 - config is optional; the command succeeded
+            console.print(f"[dim]config prompt skipped: {_safe(exc)}[/dim]")
+
+    return _prompt()
+
+
+def _prompt_on_repl(plugin, console: Console, repl_input) -> None:
+    """Ask the plugin's options on the REPL's terminal (the shared CLI helper, so the
+    sensitive option goes through the masked read only)."""
     from ziro_cli.cli.plugin import prompt_user_config
 
     try:
         prompt_user_config(
-            plugin, ask=input, ask_secret=getpass.getpass,
+            plugin,
+            ask=lambda prompt: repl_input.ask(prompt),
+            ask_secret=lambda prompt: repl_input.ask(prompt, secret=True),
             say=lambda line: console.print(_safe(line)))
     except (EOFError, KeyboardInterrupt):
         console.print("\n[dim]cancelled[/dim]")
@@ -1387,11 +1448,13 @@ def _plugins_config(session: ChatSession, rest: str, console: Console) -> Comman
             return CommandResult()
         console.print(f"[green]set[/green] {_safe(key)}")
     elif isinstance(session, ChatSession):
-        _repl_prompt_config(plugin, console)
+        prompt = _repl_prompt_config(session, plugin, console)
+        if prompt is not None:
+            _queue_coro(session, prompt)
     else:
         session.pending_plugin_config = plugin.id  # the TUI opens its modal for this
         return CommandResult()
-    session.pending_coro = _plugin_hotload_coro(session, console)
+    _queue_coro(session, _plugin_hotload_coro(session, console))
     return CommandResult()
 
 
@@ -1405,7 +1468,9 @@ def _after_enable_config(session: ChatSession, plugin_id: str, console: Console)
         if plugin is None or not uc.needs_prompt(plugin):
             return
         if isinstance(session, ChatSession):
-            _repl_prompt_config(plugin, console)
+            prompt = _repl_prompt_config(session, plugin, console)
+            if prompt is not None:
+                _queue_coro(session, prompt)
         else:
             session.pending_plugin_config = plugin.id
     except Exception as exc:  # noqa: BLE001 - config is optional; enable already succeeded
@@ -1584,9 +1649,11 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
 
         set_thread_plugin(session.thread_id, rest, want)
         console.print(f"[green]{sub}d[/green] {_safe(rest)} [dim]for this thread.[/dim]")
-        session.pending_coro = _plugin_hotload_coro(session, console)
         if want:
+            # The REPL prompt is queued BEFORE the hot-load, so the reindex and the
+            # MCP reconcile see the values the user just typed.
             _after_enable_config(session, rest, console)
+        _queue_coro(session, _plugin_hotload_coro(session, console))
         return CommandResult()
 
     _render_plugin_list(console)

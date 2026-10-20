@@ -1,5 +1,7 @@
+import asyncio
 import builtins
 import getpass
+import sys
 import types
 
 import pytest
@@ -24,6 +26,30 @@ class _Console:
         self.lines.append(" ".join(str(x) for x in a))
 
 
+class _FakeReplInput:
+    """Stands in for the REPL's ONE reader: hands the queued answers to the prompt."""
+
+    def __init__(self, answers=()):
+        self.answers = list(answers)
+        self.asked: list[tuple[str, bool]] = []
+
+    def ask(self, question, *, secret=False):
+        self.asked.append((question, secret))
+        if not self.answers:
+            raise EOFError
+        return self.answers.pop(0)
+
+
+class _Noop:
+    """An awaitable that does nothing (the hot-load is exercised elsewhere)."""
+
+    def __await__(self):
+        return iter(())
+
+    def close(self) -> None:
+        return None
+
+
 @pytest.fixture(autouse=True)
 def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(ti, "index_path", lambda: tmp_path / "threads.json")
@@ -31,49 +57,93 @@ def setup(tmp_path, monkeypatch):
     reg = PluginRegistry()
     reg.add(Plugin(id="mkt/lf", name="lf", user_config_schema=schema))
     discovery._REGISTRY = reg
+    # the hot-load is exercised elsewhere: keep this file about the prompt
+    monkeypatch.setattr(b, "_plugin_hotload_coro", lambda session, console: _Noop())
 
 
-def _repl_session():
+def _repl_session(answers=("sk-1", "n")):
     s = ChatSession.__new__(ChatSession)
     s.thread_id, s.pending_coro, s.plugin_gate = "t1", None, None
     s.commands = s.mcp_manager = s.profile = None
+    s.repl_input = _FakeReplInput(answers)
     return s
 
 
+def _run_pending(session) -> None:
+    """The REPL awaits the queued coroutine right after the command returns."""
+    coro, session.pending_coro = session.pending_coro, None
+    if coro is None:
+        return
+
+    async def _run() -> None:
+        await coro
+
+    asyncio.run(_run())
+
+
 def test_repl_config_prompts(monkeypatch):
-    answers = iter(["n"])
-    monkeypatch.setattr(builtins, "input", lambda p="": next(answers))
-    monkeypatch.setattr(getpass, "getpass", lambda p="": "sk-1")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     s = _repl_session()
     console = _Console()
     b._plugins(s, "config mkt/lf", console)
+    _run_pending(s)
     assert get_values("mkt/lf", include_sensitive=True) == {"TOKEN": "sk-1", "NAME": "n"}
-    assert s.pending_coro is not None
     assert not any("sk-1" in line for line in console.lines)
-    s.pending_coro.close()
 
 
-def test_repl_secret_never_goes_through_input(monkeypatch):
-    seen = []
-    monkeypatch.setattr(builtins, "input", lambda p="": seen.append(p) or "n")
-    monkeypatch.setattr(getpass, "getpass", lambda p="": "sk-1")
+def test_repl_prompt_never_opens_a_second_stdin_reader(monkeypatch):
+    """The REPL's own reader answers the prompt: a second reader on the same stdin
+    races the chat reader and the typed answer is sent to the model."""
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(builtins, "input", lambda *a: pytest.fail("the prompt opened its own stdin reader"))
+    monkeypatch.setattr(getpass, "getpass", lambda *a: pytest.fail("the prompt opened its own stdin reader"))
     s = _repl_session()
     b._plugins(s, "config mkt/lf", _Console())
-    assert not any("TOKEN" in p for p in seen)
-    s.pending_coro.close()
+    _run_pending(s)
+    assert get_values("mkt/lf", include_sensitive=True) == {"TOKEN": "sk-1", "NAME": "n"}
+
+
+def test_repl_secret_goes_through_the_masked_read_only(monkeypatch):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    s = _repl_session()
+    b._plugins(s, "config mkt/lf", _Console())
+    _run_pending(s)
+    asked = s.repl_input.asked
+    assert [secret for _q, secret in asked] == [True, False]
+    assert any("TOKEN" in q for q, _s in asked)
+
+
+def test_repl_prompt_without_a_tty_prints_the_hint(monkeypatch):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    s = _repl_session()
+    console = _Console()
+    b._plugins(s, "config mkt/lf", console)
+    _run_pending(s)
+    assert any('run "ziro plugin config mkt/lf" in a terminal' in line for line in console.lines)
+    assert get_values("mkt/lf", include_sensitive=True) == {}
 
 
 def test_repl_prompt_cancel_does_not_raise(monkeypatch):
-    def _eof(p=""):
-        raise EOFError
-
-    monkeypatch.setattr(builtins, "input", _eof)
-    monkeypatch.setattr(getpass, "getpass", _eof)
-    s = _repl_session()
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    s = _repl_session(answers=())  # the reader raises EOFError
     console = _Console()
     b._plugins(s, "config mkt/lf", console)
+    _run_pending(s)
     assert any("cancelled" in line for line in console.lines)
-    s.pending_coro.close()
+
+
+def test_repl_prompt_failure_never_ends_the_session(monkeypatch):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    s = _repl_session()
+
+    def _boom(question, *, secret=False):
+        raise RuntimeError("reader died")
+
+    s.repl_input.ask = _boom
+    console = _Console()
+    b._plugins(s, "config mkt/lf", console)
+    _run_pending(s)  # must not raise
+    assert any("config prompt skipped" in line for line in console.lines)
 
 
 def test_unknown_and_optionless_plugin():
@@ -111,13 +181,11 @@ def test_inline_set_refuses_sensitive():
 
 
 def test_enable_prompts_on_repl_and_defers_on_tui(monkeypatch):
-    answers = iter(["n"])
-    monkeypatch.setattr(builtins, "input", lambda p="": next(answers))
-    monkeypatch.setattr(getpass, "getpass", lambda p="": "sk-1")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     s = _repl_session()
     b._plugins(s, "enable mkt/lf", _Console())
+    _run_pending(s)
     assert get_values("mkt/lf", include_sensitive=False) == {"NAME": "n"}
-    s.pending_coro.close()
     t = types.SimpleNamespace(thread_id="t2", pending_coro=None, pending_plugin_config=None, plugin_gate=None)
     from ziro.plugins.user_config import unset_value
 
