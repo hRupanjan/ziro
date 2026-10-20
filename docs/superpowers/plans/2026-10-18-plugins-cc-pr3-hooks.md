@@ -2046,7 +2046,7 @@ async def test_returned_failure_fires_with_fallback_text(monkeypatch):
   - `ziro.hooks.setup.fire_setup_init(configurable: Mapping[str, object]) -> None`: only when `configurable.get("plugins_headless") is False` (an interactive session, D66): for each id in `discovery.active_ids_from_configurable(configurable)` whose plugin has a `setup` hook component and whose `version` differs from `<USER_ROOT>/plugins/setup_state.json[id]`, `fire_setup(id, "init")` then records `{id: version}` (`atomic_write_json`). Never raises.
   - `HooksContextProvider.snapshot`, in this order (Task 10's steps keep their place): at the `session_start` point (first fire for the thread, or `turn.reset`): (1) `session_start` (Task 10); (2) InstructionsLoaded: unless `configurable.get("omit_agents_md")`, `cfg = turn.profile.load_agents_md_config()`; when `cfg.enabled` and `find_agents_md(cfg, workspace)` returns a path (the file `AgentsMdProvider.snapshot` loads through `load_agents_md`), `self.runner.fire_async(HookEvent.instructions_loaded, hook_context(..., event_data={"file_path": str(path), "memory_type": "Project", "load_reason": "compact" if turn.reset else "session_start"}))` (`memory_type` is always `Project`: Ziro reads AGENTS.md only from the workspace root); (3) on the first fire only, `await asyncio.to_thread(fire_setup_init, configurable)`. Then (4) Task 14's skill-hook registration; (5) UserPromptExpansion: when the last non-synthetic human message carries `additional_kwargs["ziro_plugin_command"]` (set by PR 2's `make_invocable_command` and `finish_pending_macro`, the `#` expansion seam; reading it here covers TUI, REPL and `-p` in the one place that holds the runner), `await self.runner.arun(HookEvent.prompt_expansion, hook_context(..., event_data={"expansion_type": "slash_command", "command_name": tag, "command_args": additional_kwargs.get("ziro_plugin_args", ""), "command_source": "plugin", "prompt": turn.user_message}))`; `deny` raises `TurnBlocked(reason)` (the refusal shows the reason to the user, no model call); its context joins this turn's text; (6) `pre_turn` (Task 10); (7) `pop_pending_context(thread_id)` joins this turn's text (PostModelSwitch, Task 18). A backgrounded `#` fork (no tagged turn) fires no expansion event.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_turn_start_d78.py
@@ -2167,10 +2167,10 @@ def test_fire_setup_maintenance_and_init_once_per_version(tmp_path, monkeypatch)
     assert out.read_text(encoding="utf-8").split() == ["maintenance", "init"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_turn_start_d78.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.hooks.setup'` and `ImportError: cannot import name 'add_pending_context'`.
-- [ ] **Step 3: Implement** the interfaces above. Reuse the autouse fixture that clears the module stores (Task 6), extended to `_PENDING_CONTEXT`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_turn_start_d78.py tests/test_hooks_context_provider.py tests/test_skill_hooks.py tests/test_agents_md.py tests/test_agents_md_injection.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): UserPromptExpansion, InstructionsLoaded and Setup (init, maintenance call point) (D78)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_turn_start_d78.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.hooks.setup'` and `ImportError: cannot import name 'add_pending_context'`.
+- [x] **Step 3: Implement** the interfaces above. Reuse the autouse fixture that clears the module stores (Task 6), extended to `_PENDING_CONTEXT`.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_turn_start_d78.py tests/test_hooks_context_provider.py tests/test_skill_hooks.py tests/test_agents_md.py tests/test_agents_md_injection.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): UserPromptExpansion, InstructionsLoaded and Setup (init, maintenance call point) (D78)` (trailer).
 
 ### Task 18: Model switch: `PreModelSwitch`, `PostModelSwitch` (D78)
 

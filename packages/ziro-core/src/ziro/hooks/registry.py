@@ -143,3 +143,20 @@ def unmark_skill_registered(thread_id: str, skill_key: str) -> None:
     """Forget a mark whose hooks never got added, so the skill can register again."""
     with _LOCK:
         _THREAD_SKILLS.get(thread_id, set()).discard(skill_key)
+
+
+# Text a hook produced between turns (PostModelSwitch), delivered with the next turn's hook context.
+# shortcut: a thread that never takes another turn keeps its small entry, upgrade if hosts run unbounded threads.
+_PENDING_CONTEXT: dict[str, list[str]] = {}
+
+
+def add_pending_context(thread_id: str, text: str) -> None:
+    if text:
+        with _LOCK:
+            _PENDING_CONTEXT.setdefault(thread_id, []).append(text)
+
+
+def pop_pending_context(thread_id: str) -> str:
+    """The thread's queued texts joined by a blank line; the queue is cleared."""
+    with _LOCK:
+        return "\n\n".join(_PENDING_CONTEXT.pop(thread_id, []))

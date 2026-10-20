@@ -29,10 +29,9 @@ def _cap(text: str, max_tokens: int) -> str:
     return text[:max_chars] + f"\n\n[...truncated {dropped} chars: AGENTS.md exceeded max_tokens={max_tokens}...]"
 
 
-def load_agents_md(cfg: AgentsMdConfig, root: Path | None = None) -> str:
-    """Return the size-capped project-instructions text, or "" when disabled/absent."""
+def _find(cfg: AgentsMdConfig, root: Path | None) -> tuple[Path, str] | None:
     if not cfg.enabled:
-        return ""
+        return None
     if root is None:
         from ziro.core.paths import resolve_workspace_root
 
@@ -45,5 +44,17 @@ def load_agents_md(cfg: AgentsMdConfig, root: Path | None = None) -> str:
             except (OSError, UnicodeDecodeError):
                 continue
             if text:
-                return _cap(text, cfg.max_tokens)
-    return ""
+                return path, text
+    return None
+
+
+def find_agents_md(cfg: AgentsMdConfig, root: Path | None = None) -> Path | None:
+    """The file `load_agents_md` reads: the first `cfg.fallback` file under `root` with non-empty text."""
+    found = _find(cfg, root)
+    return found[0] if found else None
+
+
+def load_agents_md(cfg: AgentsMdConfig, root: Path | None = None) -> str:
+    """Return the size-capped project-instructions text, or "" when disabled/absent."""
+    found = _find(cfg, root)
+    return _cap(found[1], cfg.max_tokens) if found else ""

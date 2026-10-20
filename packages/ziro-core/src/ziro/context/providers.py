@@ -8,9 +8,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 
+from loguru import logger
+
 from ziro.context.skills import SkillsContextProvider
 from ziro.context.types import ContextProvider, ContextSnapshot, TurnBlocked, TurnContext
 from ziro.hooks import HookEvent, HookRunner
+from ziro.hooks.cc import cap_hook_text
 from ziro.hooks.models import hook_context
 from ziro.memory.provider import MemoryProvider, render_entry
 from ziro.memory.scopes import resolve_scopes
@@ -127,32 +130,70 @@ class HooksContextProvider:
         turn.notices.extend(outcome.notices)
         return outcome
 
+    def _fire_instructions_loaded(self, turn: TurnContext, configurable: Mapping[str, object]) -> None:
+        """InstructionsLoaded (D78): observe the AGENTS.md file `AgentsMdProvider` loads. Fire and forget; the
+        hook sees the path only and its output is discarded, so it cannot change what the model reads."""
+        from ziro.agents_md import find_agents_md
+
+        if configurable.get("omit_agents_md"):
+            return
+        cfg = turn.profile.load_agents_md_config()
+        workspace = configurable.get("workspace")
+        path = find_agents_md(cfg, Path(str(workspace)) if workspace else None)
+        if path is None:
+            return
+        event = HookEvent.instructions_loaded
+        self.runner.fire_async(event, hook_context(event, turn.config, event_data={
+            "file_path": str(path), "memory_type": "Project", "load_reason": "compact" if turn.reset else "session_start"}))
+
     async def snapshot(self, turn: TurnContext) -> ContextSnapshot | None:
         from ziro.graph.state import is_synthetic_human  # graph.state imports ziro.context at load
+        from ziro.hooks.registry import pop_pending_context
+        from ziro.hooks.setup import fire_setup_init
 
-        thread = str(turn.config.get("configurable", {}).get("thread_id") or "")
-        fired = turn.reset or thread not in self._session
+        configurable = turn.config.get("configurable") or {}
+        thread = str(configurable.get("thread_id") or "")
+        first = thread not in self._session
+        fired = turn.reset or first
         source = ""
         if fired:
             has_ai = any(m.type == "ai" for m in turn.messages)
             source = "compact" if turn.reset else "resume" if has_ai else "startup"
             pending = self._pending.pop(thread, None)  # a refused turn rendered nothing: reuse its SessionStart rather than fire again
-            session_text = pending[1] if pending and pending[0] == source else (await self._fire(HookEvent.session_start, turn, source=source)).context_text
+            if pending and pending[0] == source:
+                session_text = pending[1]
+            else:
+                session_text = (await self._fire(HookEvent.session_start, turn, source=source)).context_text
+                try:
+                    await asyncio.to_thread(self._fire_instructions_loaded, turn, configurable)
+                except Exception as exc:  # noqa: BLE001 - an observer never stops a turn
+                    logger.debug("InstructionsLoaded not fired: {}", type(exc).__name__)
+                if first:
+                    await asyncio.to_thread(fire_setup_init, configurable)
         else:
             session_text = self._session[thread]
         last = next((m for m in reversed(turn.messages) if m.type == "human" and not is_synthetic_human(m)), None)
         tag = last.additional_kwargs.get("ziro_plugin_command") if last is not None else None
-        if isinstance(tag, str) and tag:  # D35: a `#` skill's own UserPromptSubmit hook runs on its own turn
-            owner = last.additional_kwargs.get("ziro_plugin_id") if last is not None else None
-            await asyncio.to_thread(self.runner.register_skill_hooks, turn.config.get("configurable") or {},
+        turn_texts: list[str] = []
+        if isinstance(tag, str) and tag and last is not None:  # D35: a `#` skill's own UserPromptSubmit hook runs on its own turn
+            owner = last.additional_kwargs.get("ziro_plugin_id")
+            await asyncio.to_thread(self.runner.register_skill_hooks, configurable,
                                     command_name=tag, plugin_id=owner if isinstance(owner, str) and owner else None)
+            expansion = await self._fire(HookEvent.prompt_expansion, turn, expansion_type="slash_command", command_name=tag,
+                                         command_args=last.additional_kwargs.get("ziro_plugin_args", ""),
+                                         command_source="plugin", prompt=turn.user_message)
+            if expansion.verb in ("deny", "interrupt"):
+                self._refuse(thread, fired, source, session_text)
+                raise TurnBlocked(expansion.reason or "no reason given")
+            turn_texts.append(expansion.context_text)
         outcome = await self._fire(HookEvent.pre_turn, turn, prompt=turn.user_message)
         if outcome.verb in ("deny", "interrupt"):
-            if fired:
-                self._pending[thread] = (source, session_text)
+            self._refuse(thread, fired, source, session_text)
             raise TurnBlocked(outcome.reason or "no reason given")
+        turn_texts += [outcome.context_text, pop_pending_context(thread) if thread else ""]
         self._session[thread] = session_text = _no_headings(session_text)
-        turn_text = _no_headings(outcome.context_text)
+        turn_text = _no_headings(cap_hook_text("\n\n".join(t for t in turn_texts if t), hook_name="turn-start",
+                                               thread_id=thread or None, limit=self.runner.max_context_chars))  # each hook is capped; so is their sum
         if not session_text and not turn_text:
             return None
         ids = (_version(session_text),)
@@ -161,6 +202,10 @@ class HooksContextProvider:
             self.key, f"{ids[0]}:{turns if turn_text else ''}", "\n\n".join(t for t in (session_text, turn_text) if t),
             ids=ids, turn_text=turn_text,
         )
+
+    def _refuse(self, thread: str, fired: bool, source: str, session_text: str) -> None:
+        if fired:
+            self._pending[thread] = (source, session_text)
 
 
 def builtin_providers(memory: MemoryProvider, modes_config: ModesConfig | None) -> list[ContextProvider]:
