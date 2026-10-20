@@ -1527,7 +1527,7 @@ The answer order in `test_config_tty_prompts` follows schema order: `TOKEN` (sec
   - `_after_enable_config(session, plugin_id, console)`: called after `set_thread_plugin` in the `enable` branch and after a successful `_plugins_confirm` commit; when `needs_prompt`, REPL prompts (then the hot-load is already queued), other sessions set `pending_plugin_config`.
   - Usage line in `_render_plugin_list` adds `config <id>` (`/plugins install <src> · info|enable|disable|config|update|remove <id> · reload`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_user_config_repl.py
@@ -1625,10 +1625,10 @@ def test_runner_has_pending_plugin_config_attr():
     assert "pending_plugin_config" in inspect.getsource(TurnRunner.__init__)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_repl.py -q -p no:cacheprovider`. Expected: FAIL (`config` falls through to the plugin list; no `pending_plugin_config`).
-- [ ] **Step 3: Implement** the interfaces. In `_plugins` add `if sub == "config": return _plugins_config(session, rest, console)` before the `enable`/`disable` branch. `_plugins_config` parses `rest` as `<id>` plus optional `KEY=VALUE` (split on the first space, then the first `=`); unknown id prints `[yellow]No such plugin: <id>[/yellow]`; a plugin without options prints `[dim]<id> declares no options.[/dim]`. Import `getpass` and `prompt_user_config` (from `ziro_cli.cli.plugin`) inside the functions. In the `enable` branch call `_after_enable_config(session, rest, console)` after `session.pending_coro = _plugin_hotload_coro(...)`. In `_plugins_confirm`, after a successful commit, call `_after_enable_config(session, res.plugin_id, console)`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_repl.py tests/test_plugins_command_thread_scope.py tests/test_plugin_installer.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(repl): /plugins config and prompt on enable` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_repl.py -q -p no:cacheprovider`. Expected: FAIL (`config` falls through to the plugin list; no `pending_plugin_config`).
+- [x] **Step 3: Implement** the interfaces. In `_plugins` add `if sub == "config": return _plugins_config(session, rest, console)` before the `enable`/`disable` branch. `_plugins_config` parses `rest` as `<id>` plus optional `KEY=VALUE` (split on the first space, then the first `=`); unknown id prints `[yellow]No such plugin: <id>[/yellow]`; a plugin without options prints `[dim]<id> declares no options.[/dim]`. Import `getpass` and `prompt_user_config` (from `ziro_cli.cli.plugin`) inside the functions. In the `enable` branch call `_after_enable_config(session, rest, console)` after `session.pending_coro = _plugin_hotload_coro(...)`. In `_plugins_confirm`, after a successful commit, call `_after_enable_config(session, res.plugin_id, console)`.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_repl.py tests/test_plugins_command_thread_scope.py tests/test_plugin_installer.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(repl): /plugins config and prompt on enable` (trailer).
 
 ### Task 13: TUI `PluginConfigModal`, panel binding, pending route
 

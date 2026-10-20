@@ -1168,7 +1168,7 @@ def _render_plugin_list(console: Console) -> None:
             line += f"  [yellow]! {', '.join(sorted(grants))}[/yellow]"
         console.print(line)
     console.print(
-        "[dim]/plugins install <src> · info|enable|disable|update|remove <id> · reload[/dim]"
+        "[dim]/plugins install <src> · info|enable|disable|config|update|remove <id> · reload[/dim]"
     )
 
 
@@ -1227,6 +1227,7 @@ def _plugins_confirm(session: ChatSession, rest: str, console: Console) -> Comma
         tail = " (dangerous parts inert)" if res.status == "safe_only" else ""
         console.print(f"[green]installed[/green] {_safe(res.plugin_id)}{tail}.")
         session.pending_coro = _plugin_hotload_coro(session, console)
+        _after_enable_config(session, res.plugin_id, console)
     else:
         console.print(f"[red]{res.status}:[/red] {_safe(res.message)}")
     return CommandResult()
@@ -1324,6 +1325,90 @@ def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandR
             console.print(
                 f"[dim]trust: {'trusted' if trusted else 'UNTRUSTED (dangerous parts inert)'}[/dim]")
     return CommandResult()
+
+
+def _config_plugin(rest: str, console: Console):
+    """The registry plugin named by ``rest``, or None after saying why (unknown id, no options)."""
+    from ziro.plugins import discovery
+
+    plugin = next((p for p in discovery.get_registry().plugins() if p.id == rest), None)
+    if plugin is None:
+        console.print(f"[yellow]No such plugin: {_safe(rest)}[/yellow]")
+    elif not plugin.user_config_schema:
+        console.print(f"[dim]{_safe(plugin.id)} declares no options.[/dim]")
+    else:
+        return plugin
+    return None
+
+
+def _repl_prompt_config(plugin, console: Console) -> None:
+    """Prompt on the REPL's own terminal via the CLI helper (secrets through getpass, so
+    never echoed or kept in history). Runs in the command handler, never the graph thread."""
+    import getpass
+
+    from ziro_cli.cli.plugin import prompt_user_config
+
+    try:
+        prompt_user_config(
+            plugin, ask=input, ask_secret=getpass.getpass,
+            say=lambda line: console.print(_safe(line)))
+    except (EOFError, KeyboardInterrupt):
+        console.print("\n[dim]cancelled[/dim]")
+
+
+def _plugins_config(session: ChatSession, rest: str, console: Console) -> CommandResult:
+    """/plugins config <id> [KEY=VALUE]: prompt (REPL) or defer to the TUI modal; the
+    inline form sets one non-sensitive option on either surface."""
+    from ziro.plugins import user_config as uc
+
+    plugin_id, _, assign = rest.partition(" ")
+    if not plugin_id:
+        console.print("[yellow]Usage: /plugins config <id> [KEY=VALUE][/yellow]")
+        return CommandResult()
+    plugin = _config_plugin(plugin_id, console)
+    if plugin is None:
+        return CommandResult()
+    assign = assign.strip()
+    if assign:
+        key, eq, value = assign.partition("=")
+        opt = plugin.user_config_schema.get(key)
+        if not eq:
+            console.print("[yellow]Usage: /plugins config <id> KEY=VALUE[/yellow]")  # never echo: may be a secret
+            return CommandResult()
+        if opt is not None and opt.sensitive:
+            console.print(_safe(
+                f"sensitive option {key} can only be set from the prompt (run /plugins config {plugin.id})"))
+            return CommandResult()
+        try:
+            uc.set_value(plugin.id, key, value)
+        except uc.UserConfigError as exc:
+            console.print(_safe(exc))
+            return CommandResult()
+        console.print(f"[green]set[/green] {_safe(key)}")
+    elif isinstance(session, ChatSession):
+        _repl_prompt_config(plugin, console)
+    else:
+        session.pending_plugin_config = plugin.id  # the TUI opens its modal for this
+        return CommandResult()
+    session.pending_coro = _plugin_hotload_coro(session, console)
+    return CommandResult()
+
+
+def _after_enable_config(session: ChatSession, plugin_id: str, console: Console) -> None:
+    """After an enable or a confirmed install: ask for the plugin's options when it still
+    needs them (REPL prompts; any other session hands off to its modal). Never raises."""
+    from ziro.plugins import discovery, user_config as uc
+
+    try:
+        plugin = next((p for p in discovery.get_registry().plugins() if p.id == plugin_id), None)
+        if plugin is None or not uc.needs_prompt(plugin):
+            return
+        if isinstance(session, ChatSession):
+            _repl_prompt_config(plugin, console)
+        else:
+            session.pending_plugin_config = plugin.id
+    except Exception as exc:  # noqa: BLE001 - config is optional; enable already succeeded
+        console.print(f"[dim]config prompt skipped: {_safe(exc)}[/dim]")
 
 
 def _plugins_trust(session: ChatSession, rest: str, console: Console, trust_it: bool) -> CommandResult:
@@ -1468,6 +1553,8 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
         return _plugins_remove(session, rest, console)
     if sub == "info":
         return _plugins_info(session, rest, console)
+    if sub == "config":
+        return _plugins_config(session, rest, console)
     if sub == "reload":
         return _reload_plugins(session, "", console)
     if sub in ("enable", "disable"):
@@ -1497,6 +1584,8 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
         set_thread_plugin(session.thread_id, rest, want)
         console.print(f"[green]{sub}d[/green] {_safe(rest)} [dim]for this thread.[/dim]")
         session.pending_coro = _plugin_hotload_coro(session, console)
+        if want:
+            _after_enable_config(session, rest, console)
         return CommandResult()
 
     _render_plugin_list(console)
