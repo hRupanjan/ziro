@@ -266,6 +266,7 @@ def make_agent_node(
 
     # Hooks: an empty runner means every event is a no-op (zero hot-path cost).
     from ziro.hooks import HookEvent
+    from ziro.hooks.cc import cc_failure_type
     from ziro.hooks.models import hook_context
 
     if runner is None:
@@ -437,60 +438,68 @@ def make_agent_node(
         # backoff pause before the fallback net below. Only an empty failure is
         # re-called: a partial answer was already streamed, and a second call would
         # show the user a full reply stacked under the truncated one.
-        for attempt in range(len(_RETURNED_FAILURE_BACKOFF_S) + 1):
-            if attempt:
-                time.sleep(_RETURNED_FAILURE_BACKOFF_S[attempt - 1])
-            runner.run(HookEvent.pre_model, _hook_ctx(HookEvent.pre_model))
-            try:
-                response = llm_with_tools.invoke([system] + clean_messages, config)
-            except Exception as exc:
-                lowered = None
-                if _is_bad_request(exc) and "effort" in str(exc).lower():
-                    from ziro.llm import registry as _llm_registry
-
-                    lowered = _llm_registry.lower_effort_adapter(
-                        _llm_box[0], thread_id
-                    )
-                if lowered is not None:
-                    _llm_box[0] = lowered
-                    llm_with_tools = _llm_box[0].bind_tools(tools)
+        try:
+            for attempt in range(len(_RETURNED_FAILURE_BACKOFF_S) + 1):
+                if attempt:
+                    time.sleep(_RETURNED_FAILURE_BACKOFF_S[attempt - 1])
+                runner.run(HookEvent.pre_model, _hook_ctx(HookEvent.pre_model))
+                try:
                     response = llm_with_tools.invoke([system] + clean_messages, config)
-                else:
-                    # Unknown capability was permissive; the provider said no. Remember
-                    # it for this thread and resend the same turn with media stubbed.
-                    # The resend is part of the same model round: pre_model fired
-                    # once above and post_model fires once below, on its response.
-                    from langchain_core.exceptions import ContextOverflowError
+                except Exception as exc:
+                    lowered = None
+                    if _is_bad_request(exc) and "effort" in str(exc).lower():
+                        from ziro.llm import registry as _llm_registry
 
-                    if isinstance(exc, ContextOverflowError) or not (sent_kinds and _is_bad_request(exc)):
-                        raise  # overflow is a size problem, not a media rejection
-                    logger.warning("provider rejected media {}: {}", sorted(sent_kinds), exc)
-                    if model:
-                        mark_rejected(model, provider, sent_kinds, thread_id)
-                    clean_messages, sent_kinds, _ = prepare_for_model(
-                        raw_messages, model, provider, force_stub=True, thread=thread_id
-                    )
-                    rejected_note = "model rejected media; sent as text"
-                    if rejected_note not in seen:
-                        seen.add(rejected_note)
-                        media_notices.append(rejected_note)
-                    response = llm_with_tools.invoke([system] + clean_messages, config)
-            runner.run(
-                HookEvent.post_model, _hook_ctx(HookEvent.post_model, tool_result=response)
+                        lowered = _llm_registry.lower_effort_adapter(
+                            _llm_box[0], thread_id
+                        )
+                    if lowered is not None:
+                        _llm_box[0] = lowered
+                        llm_with_tools = _llm_box[0].bind_tools(tools)
+                        response = llm_with_tools.invoke([system] + clean_messages, config)
+                    else:
+                        # Unknown capability was permissive; the provider said no. Remember
+                        # it for this thread and resend the same turn with media stubbed.
+                        # The resend is part of the same model round: pre_model fired
+                        # once above and post_model fires once below, on its response.
+                        from langchain_core.exceptions import ContextOverflowError
+
+                        if isinstance(exc, ContextOverflowError) or not (sent_kinds and _is_bad_request(exc)):
+                            raise  # overflow is a size problem, not a media rejection
+                        logger.warning("provider rejected media {}: {}", sorted(sent_kinds), exc)
+                        if model:
+                            mark_rejected(model, provider, sent_kinds, thread_id)
+                        clean_messages, sent_kinds, _ = prepare_for_model(
+                            raw_messages, model, provider, force_stub=True, thread=thread_id
+                        )
+                        rejected_note = "model rejected media; sent as text"
+                        if rejected_note not in seen:
+                            seen.add(rejected_note)
+                            media_notices.append(rejected_note)
+                        response = llm_with_tools.invoke([system] + clean_messages, config)
+                runner.run(
+                    HookEvent.post_model, _hook_ctx(HookEvent.post_model, tool_result=response)
+                )
+                finish_reason = getattr(response, "response_metadata", {}).get(
+                    "finish_reason", ""
+                )
+                failed = finish_reason == "error" or (
+                    not response.content and not getattr(response, "tool_calls", None)
+                )
+                streamed = response.content or getattr(response, "tool_calls", None)
+                if not failed or streamed or attempt == len(_RETURNED_FAILURE_BACKOFF_S):
+                    break
+                logger.warning(
+                    "agent_turn LLM returned empty/error response finish_reason={}; retrying in {}s",
+                    finish_reason, _RETURNED_FAILURE_BACKOFF_S[attempt],
+                )
+        except GraphBubbleUp:
+            raise
+        except Exception as exc:
+            _fire_stop_failure(
+                runner, _hook_ctx, error=cc_failure_type(exc), details=str(exc), last=f"Error: {exc}",
             )
-            finish_reason = getattr(response, "response_metadata", {}).get(
-                "finish_reason", ""
-            )
-            failed = finish_reason == "error" or (
-                not response.content and not getattr(response, "tool_calls", None)
-            )
-            streamed = response.content or getattr(response, "tool_calls", None)
-            if not failed or streamed or attempt == len(_RETURNED_FAILURE_BACKOFF_S):
-                break
-            logger.warning(
-                "agent_turn LLM returned empty/error response finish_reason={}; retrying in {}s",
-                finish_reason, _RETURNED_FAILURE_BACKOFF_S[attempt],
-            )
+            raise
 
         # Don't persist empty error responses — they corrupt subsequent turns.
         if failed:
@@ -519,6 +528,10 @@ def make_agent_node(
                 for k in ("finish_reason", "native_finish_reason", "error")
                 if resp_md.get(k)
             }
+            _fire_stop_failure(
+                runner, _hook_ctx, error=cc_failure_type(None, finish_reason=finish_reason),
+                details=json.dumps(why), last=fallback,
+            )
             fb: dict[str, object] = {
                 "messages": [AIMessage(content=fallback, response_metadata={"ziro_fallback": why})]
             }
@@ -547,6 +560,28 @@ def make_agent_node(
         return update
 
     return agent_node
+
+
+_STOP_FAILURE_TEXT_CAP = 2000
+
+
+def _hook_error_text(text: str) -> str:
+    """Error text for a hook's stdin: a credential-looking message is withheld whole, then capped."""
+    from ziro.memory.secrets import looks_like_secret
+
+    return "[redacted: possible credential]" if looks_like_secret(text) else text[:_STOP_FAILURE_TEXT_CAP]
+
+
+def _fire_stop_failure(runner, hook_ctx, *, error: str, details: str, last: str) -> None:
+    """D78 StopFailure, notify only: runs on the graph's worker thread and never raises or masks the failure."""
+    try:
+        from ziro.hooks import HookEvent
+
+        runner.run(HookEvent.stop_failure, hook_ctx(HookEvent.stop_failure, event_data={
+            "error": error, "error_details": _hook_error_text(details),
+            "last_assistant_message": _hook_error_text(last)}))
+    except Exception as exc:  # noqa: BLE001 - a StopFailure hook must not replace the model failure
+        logger.debug("StopFailure hook failed: {}", type(exc).__name__)
 
 
 MAX_STOP_CONTINUATIONS = 10  # Stop hook continuations per turn, as for a subagent's SubagentStop

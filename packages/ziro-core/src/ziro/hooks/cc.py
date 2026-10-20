@@ -89,6 +89,24 @@ def is_tool_failure(ctx: HookContext) -> bool:
     return bool(ctx.tool_error or getattr(ctx.tool_result, "status", None) == "error")
 
 
+def cc_failure_type(exc: BaseException | None, *, finish_reason: str = "") -> str:
+    """D78: the Claude Code ``StopFailure`` matcher value for a failed model call."""
+    status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+    if status == 429:
+        return "rate_limit"
+    if status == 529 or (exc is not None and "overloaded" in str(exc).lower()):
+        return "overloaded"
+    if status in (401, 403):
+        return "authentication_failed"
+    if status == 400:
+        return "invalid_request"
+    if status == 404:
+        return "model_not_found"
+    if isinstance(status, int) and 500 <= status <= 599:
+        return "server_error"
+    return "max_output_tokens" if finish_reason == "length" else "unknown"
+
+
 def cc_event_name(ctx: HookContext) -> str:
     if ctx.event is HookEvent.post_tool and is_tool_failure(ctx):
         return "PostToolUseFailure"

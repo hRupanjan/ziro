@@ -1955,7 +1955,7 @@ async def test_task_created_block_drops_item_and_completed_block_keeps_status():
   - `cc_failure_type(exc: BaseException | None, *, finish_reason: str = "") -> str`: status = `getattr(exc, "status_code", None)` or `getattr(getattr(exc, "response", None), "status_code", None)`; `429` -> `rate_limit`; `529` or `"overloaded"` in `str(exc).lower()` -> `overloaded`; `401`/`403` -> `authentication_failed`; `400` -> `invalid_request`; `404` -> `model_not_found`; `500..599` -> `server_error`; `finish_reason == "length"` -> `max_output_tokens`; else `unknown`.
   - Seam: `agent_node`'s model-call block (`for attempt in range(len(_RETURNED_FAILURE_BACKOFF_S) + 1)` with `llm_with_tools.invoke`). Ziro's retries are the retry-wrapped adapter beneath `invoke` plus that returned-failure loop; the main agent has no provider failover (only subagent candidate lists do), so "after retries and failover" means after both. (a) An exception escaping the block (`except Exception as exc`, not `GraphBubbleUp`): `_fire_stop_failure(runner, _hook_ctx, error=cc_failure_type(exc), details=str(exc)[:2000], last=f"Error: {exc}")`, then re-raise. (b) The `if failed:` fallback path: `_fire_stop_failure(..., error=cc_failure_type(None, finish_reason=finish_reason), details=json.dumps(why), last=fallback)` before returning the fallback. `_fire_stop_failure` runs `runner.run(HookEvent.stop_failure, _hook_ctx(HookEvent.stop_failure, event_data={"error": ..., "error_details": ..., "last_assistant_message": ...}))` inside `try/except Exception` (logged; never masks the original failure). Matcher on `error`. Output ignored (Task 3).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_stop_failure.py
@@ -2025,10 +2025,10 @@ async def test_returned_failure_fires_with_fallback_text(monkeypatch):
     assert seen[0]["error"] == "max_output_tokens" and seen[0]["last_assistant_message"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_stop_failure.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'cc_failure_type'`.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_stop_failure.py tests/test_nodes.py tests/test_hooks.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): StopFailure after the model call fails past retries (D78)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_stop_failure.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'cc_failure_type'`.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_stop_failure.py tests/test_nodes.py tests/test_hooks.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): StopFailure after the model call fails past retries (D78)` (trailer).
 
 ### Task 17: Turn-start events: `UserPromptExpansion`, `InstructionsLoaded`, `Setup` (D78)
 
