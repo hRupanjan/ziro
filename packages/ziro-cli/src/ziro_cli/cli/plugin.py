@@ -385,7 +385,11 @@ def _marketplace(args: argparse.Namespace) -> int:
 
     op = args.mcmd
     if op == "add":
-        marketplace.add_marketplace(args.name, args.source, args.ref)
+        try:
+            marketplace.add_marketplace(args.name, args.source, args.ref)
+        except marketplace.MarketplaceRefused as exc:
+            print(printable_ascii(str(exc)))
+            return 1
         print(printable_ascii(f"added marketplace {args.name} -> {args.source}"))
         return 0
     if op == "remove":

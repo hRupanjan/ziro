@@ -112,6 +112,31 @@ def list_installed() -> dict[str, dict]:
     return _load_ledger()
 
 
+# --- install ids ------------------------------------------------------------
+
+def normalize_plugin_id(s: str) -> str:
+    """Map an install id to the ledger id: ``plugin@market`` / ``market:plugin`` →
+    ``market/plugin`` (D14). Anything else (a raw source, an unknown marketplace) is
+    returned unchanged. Never raises."""
+    from ziro.plugins.marketplace import parse_install_spec
+
+    try:
+        parsed = parse_install_spec(s)
+    except Exception:  # noqa: BLE001 - a bad id is never a crash
+        return s
+    return f"{parsed[0]}/{parsed[1]}" if parsed else s
+
+
+def _install_spec_error(source: str) -> str:
+    """A clear message when the source looks like an install id but is not one."""
+    from ziro.plugins.marketplace import install_spec_error
+
+    try:
+        return install_spec_error(source)
+    except Exception:  # noqa: BLE001 - a bad id is never a crash
+        return ""
+
+
 # --- fetch ------------------------------------------------------------------
 
 def _looks_git(source: str) -> bool:
@@ -137,6 +162,7 @@ def _fetch(source: str, ref: str | None, dest: Path) -> None:
 # that cannot alias the plugins root, the user root, the data root, the staging tree or the ledger.
 _RESERVED_SLOTS = frozenset({"data", ".staging", "installed.json"})
 _SLOT_OK = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")  # no leading dot, so never "." or ".."
+MAX_SEGMENT_CHARS = 128  # a segment becomes a directory name: keep it inside every filesystem limit
 
 
 def _slot_error(slot: str) -> str:
@@ -144,6 +170,22 @@ def _slot_error(slot: str) -> str:
         return f"a plugin named '{slot}' cannot be installed: that name is reserved"
     if not _SLOT_OK.fullmatch(slot):
         return "plugin name is not a safe install directory name"
+    return ""
+
+
+def segment_error(name: str) -> str:
+    """Why ``name`` cannot be used as ONE install path segment ("" when it can).
+
+    The PR 1 installer slot rules: one plain path segment (never ``.``/``..``, never a
+    separator) and never a reserved name (``data``, ``.staging``, ``installed.json``).
+    A segment is also a directory name, so it stays short.
+    """
+    if name in _RESERVED_SLOTS:
+        return "is a reserved install name"
+    if len(name) > MAX_SEGMENT_CHARS:
+        return "is too long for an install name"
+    if not _SLOT_OK.fullmatch(name):
+        return "is not a safe install name"
     return ""
 
 
@@ -169,8 +211,16 @@ def stage(
     """Fetch + import a plugin into a staging tree and build its consent manifest,
     WITHOUT committing. Returns a ``StagedInstall`` (pass to ``commit``) or an
     ``error`` ``InstallResult``. Never raises."""
+    spec_error = _install_spec_error(source)
+    if spec_error:
+        # an install id that cannot be one (a reserved name, a path in a name): a
+        # clear message, not a confusing fetch failure.
+        return InstallResult("error", "", None, spec_error, None)
     pdir = plugins_dir or _plugins_dir(scope)
-    pdir.mkdir(parents=True, exist_ok=True)
+    try:
+        pdir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return InstallResult("error", "", None, f"install directory is not usable: {exc}", None)
     staging = pdir / ".staging"
     _rmtree(staging, root=pdir)
 

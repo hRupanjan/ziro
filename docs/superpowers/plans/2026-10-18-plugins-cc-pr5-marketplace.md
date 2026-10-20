@@ -610,7 +610,7 @@ def test_no_other_module_hardcodes_vendor_lists():
   - `installer.normalize_plugin_id(s: str) -> str`: `parse_install_spec(s)` hit becomes `f"{market}/{plugin}"`, else `s` unchanged.
 - Consumes: Task 1b `ziro.plugins.vendor_policy.load_vendor_policy` (imported inside `_check_reserved`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import pytest
@@ -669,8 +669,12 @@ def test_metadata_parsed(acme):
     assert m.force_remove_deleted_plugins is True and m.allow_cross_marketplace_dependencies_on == ["other"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_install_ids.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'parse_install_spec'`.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_install_ids.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'parse_install_spec'`.
+
+> Run 2026-10-20 (worker): 42 failed, 4 passed. The failures were exactly the stated ones:
+> `ImportError: cannot import name 'parse_install_spec'` (and the missing `Marketplace`
+> metadata fields / the missing `MarketplaceRefused`).
+- [x] **Step 3: Implement.**
 
 ```python
 class MarketplaceRefused(ValueError):
@@ -701,8 +705,54 @@ def parse_install_spec(spec: str) -> tuple[str, str] | None:
 ```
 
 `add_marketplace`: before writing, `_check_reserved(name, source)`. Rewrite `resolve()` to use `parse_install_spec` (keeps its return contract `(source, ref)`; Task 6 replaces its body). Extend `Marketplace` in `models.py` with the fields above and fill them in `parse_marketplace`. `installer.normalize_plugin_id` imports `parse_install_spec` lazily inside the function (marketplace imports installer at module top).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_install_ids.py tests/test_plugin_vendor_policy.py tests/test_plugin_marketplace.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS (`test_no_other_module_hardcodes_vendor_lists` stays green: `marketplace.py` holds no reserved name).
-- [ ] **Step 5: Commit** `feat(plugins): plugin@market install ids, reserved marketplace names, marketplace metadata` (trailer).
+
+> Run 2026-10-20 (worker): implemented with the adaptations below (each one recorded in the
+> run log):
+>
+> 1. **One safe segment per part.** The plan's `parse_install_spec` only checked the
+>    marketplace name against the registry. The brief requires BOTH parts to be one safe
+>    install segment, so the PR 1 installer slot rules live in a new
+>    `installer.segment_error(name)` (one plain path segment: never `.`/`..`, never a
+>    separator, never `data`/`.staging`/`installed.json`, at most 128 chars) and the
+>    vendor policy's reserved plugin names (`reserved_plugin_names`: the exact names, the
+>    error prefixes and the `official` rule) are applied to the plugin part. No vendor
+>    name is hardcoded anywhere (`test_no_other_module_hardcodes_vendor_lists` stays green).
+> 2. **Parsing never raises, an invalid id is a clear error result.** `parse_install_spec`
+>    returns `None` for anything that is not a usable id and never raises (the whole body
+>    is guarded). The new `marketplace.install_spec_error(spec) -> str` returns the clear
+>    message (`invalid install id "data@acme": "data" is a reserved install name`, ...
+>    `marketplace "nope" is not registered`) for an id that cannot be one, and "" for a
+>    raw source. `installer.stage()` turns that message into an `InstallResult(status=
+>    "error")` instead of a confusing fetch failure.
+> 3. **Marketplace names are safe too.** `add_marketplace` refuses a name that is not one
+>    safe segment (`MarketplaceRefused`), because the name becomes a directory name, and
+>    `_ensure_fetched` skips an unsafe name from a hand-edited registry (path containment).
+> 4. **Metadata from untrusted JSON is bounded and sanitized.** The marketplace.json read
+>    is bounded (5 MiB), a non-UTF-8 or malformed file is skipped (never raises), and
+>    every metadata value is length-bounded and ASCII-safe (`printable_ascii`) before it
+>    reaches the model: description, owner (values coerced to `str`), metadata (a bounded
+>    JSON tree), renames and the cross-marketplace list. The listing name/description are
+>    bounded only (they are identity strings; their renderers sanitize them).
+> 5. **The CLI catches the refusal.** `add_marketplace` may now raise
+>    `MarketplaceRefused` (the one deliberate exception), so both callers catch it and
+>    print the message (`ziro plugin marketplace add` exits 1, `/plugins marketplace add`
+>    prints a yellow notice). The CLI files are not in this task's file list: the change
+>    is the smallest one that keeps the deliberate exception from becoming a traceback.
+>
+> Note for Task 6: it replaces `list_plugins`/`resolve`/`_ensure_fetched`/`add_marketplace`.
+> Keep the reserved-name check and the metadata bounding when it rewrites them.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_install_ids.py tests/test_plugin_vendor_policy.py tests/test_plugin_marketplace.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS (`test_no_other_module_hardcodes_vendor_lists` stays green: `marketplace.py` holds no reserved name).
+
+> Run 2026-10-20 (worker): 46 passed (the plan's five tests plus the guard tests: the
+> reserved install names, the separators and traversal, the vendor's reserved plugin
+> names, an over-long segment, the clear error messages, a spec that never raises, the
+> installer error result, both id forms in `resolve`, the unsafe marketplace name, a
+> hand-edited registry, the metadata bounds, a non-UTF-8 and an oversized
+> marketplace.json, and the CLI refusal). With the neighbouring files
+> (`test_plugin_installer.py`, `test_plugin_config_seams.py`, `test_plugins_discovery.py`):
+> 189 passed. `uv run mypy .`: Success (685 source files). `pytest tests -k "plugin or
+> marketplace"`: 1174 passed, 0 failed.
+- [x] **Step 5: Commit** `feat(plugins): plugin@market install ids, reserved marketplace names, marketplace metadata` (trailer).
 
 ---
 

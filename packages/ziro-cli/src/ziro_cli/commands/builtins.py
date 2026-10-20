@@ -1569,7 +1569,11 @@ def _plugins_marketplace(session: ChatSession, rest: str, console: Console) -> C
         if not name.strip() or not src:
             console.print("[yellow]Usage: /plugins marketplace add <name> <git-url|path> [ref][/yellow]")
             return CommandResult()
-        marketplace.add_marketplace(name.strip(), src, ref.strip() or None)
+        try:
+            marketplace.add_marketplace(name.strip(), src, ref.strip() or None)
+        except marketplace.MarketplaceRefused as exc:
+            console.print(f"[yellow]{_safe(str(exc))}[/yellow]")
+            return CommandResult()
         console.print(f"[green]added marketplace[/green] {_safe(name.strip())} -> {_safe(src)}")
         return CommandResult()
     if op == "remove":
