@@ -85,6 +85,23 @@ def _start_reader(repl: ReplInput, reads: int):
     return reader, out
 
 
+@pytest.fixture
+def armed_echo(monkeypatch):
+    """Pretend the terminal echo could be turned off (POSIX termios)."""
+    calls: list[object] = []
+
+    def _off():
+        calls.append("off")
+        return ("attrs",)
+
+    def _restore(saved):
+        calls.append(("restore", saved))
+
+    monkeypatch.setattr("ziro_cli.repl_input._echo_off", _off)
+    monkeypatch.setattr("ziro_cli.repl_input._echo_restore", _restore)
+    return calls
+
+
 def test_an_idle_reader_reads_the_prompt_question():
     console = _Console(["answer"])
     repl = ReplInput(console)
@@ -110,18 +127,47 @@ def test_a_waiting_prompt_takes_the_line_the_reader_reads():
     assert got == ["typed-answer"] and not errors
 
 
-def test_a_secret_is_read_with_echo_off(monkeypatch):
-    monkeypatch.setattr("ziro_cli.repl_input.can_hide_input", lambda: True)
-    console = _Console(["sk-1"])
+def test_a_secret_is_never_echoed(armed_echo):
+    """The echo is turned off BEFORE the user types, so the value the reader picks up
+    from the in-flight chat read is never printed."""
+    console = _BlockingConsole(["sk-1"])
     repl = ReplInput(console)
+    reader, reader_out = _start_reader(repl, 1)
+    assert console.reading.wait(2)  # the reader is blocked in the chat read
     worker, got, errors = _start_asker(repl, "Token (TOKEN): ", secret=True)
-    assert repl.read_line() is None
+    assert armed_echo == ["off"]  # the echo went off before the value was typed
+    console.release.set()  # the user types the secret (not echoed: the tty is quiet)
+    reader.join(2)
     worker.join(2)
+    assert reader_out == [None]
     assert got == ["sk-1"] and not errors
-    assert console.passwords == [True]
+    assert armed_echo[0] == "off" and armed_echo[1][0] == "restore"
+
+
+def test_a_secret_read_without_the_echo_off_is_dropped(monkeypatch):
+    """The terminal could not be armed (no termios) and the read was in flight, so
+    the value was echoed: it is discarded, never stored and never a chat line."""
+    monkeypatch.setattr("ziro_cli.repl_input._echo_off", lambda: None)
+    monkeypatch.setattr("ziro_cli.repl_input.can_hide_input", lambda: True)
+    console = _BlockingConsole(["echoed-secret", "real-secret"])
+    repl = ReplInput(console)
+    reader, reader_out = _start_reader(repl, 2)
+    assert console.reading.wait(2)  # the reader is blocked in the UNMASKED chat read
+    worker, got, errors = _start_asker(repl, "Token (TOKEN): ", secret=True)
+    console.release.set()  # the user types the secret (echoed: the tty was not quiet)
+    reader.join(2)
+    # the prompt is still waiting: the next read is masked
+    console.release.set()
+    reader.join(2)
+    worker.join(2)
+    assert reader_out == [None, None]  # neither line became a chat line
+    assert got == ["real-secret"] and not errors
+    assert console.passwords == [False, True]
+    assert any("discarded" in line for line in console.printed)
 
 
 def test_a_terminal_that_cannot_hide_refuses_the_secret(monkeypatch):
+    monkeypatch.setattr("ziro_cli.repl_input._echo_off", lambda: None)
     monkeypatch.setattr("ziro_cli.repl_input.can_hide_input", lambda: False)
     console = _Console(["sk-1"])
     repl = ReplInput(console)
@@ -132,27 +178,6 @@ def test_a_terminal_that_cannot_hide_refuses_the_secret(monkeypatch):
     assert not got
     # nothing was read (the value would have been echoed)
     assert console.prompts == []
-
-
-def test_a_secret_read_unmasked_is_dropped_and_never_reaches_the_chat(monkeypatch):
-    """The reader was blocked in an UNMASKED read when the secret was asked: the value
-    was echoed, so it is discarded (never stored, never a chat line)."""
-    monkeypatch.setattr("ziro_cli.repl_input.can_hide_input", lambda: True)
-    console = _BlockingConsole(["echoed-secret", "real-secret"])
-    repl = ReplInput(console)
-    reader, reader_out = _start_reader(repl, 2)
-    assert console.reading.wait(2)  # the reader is blocked in the UNMASKED chat read
-    worker, got, errors = _start_asker(repl, "Token (TOKEN): ", secret=True)
-    console.release.set()  # the user types the secret (echoed: the read was not masked)
-    reader.join(2)
-    # the prompt is still waiting: the next read is masked
-    console.release.set()
-    reader.join(2)
-    worker.join(2)
-    assert reader_out == [None, None]  # neither line became a chat line
-    assert got == ["real-secret"] and not errors
-    assert console.passwords == [False, True]
-    assert any("discarded" in line for line in console.printed)
 
 
 def test_eof_fails_the_waiting_prompt():

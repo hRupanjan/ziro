@@ -16,21 +16,28 @@ line.
 - ``ask()`` is called by a command handler (in its own thread): it registers a
   request and waits for the producer's next read to deliver the line.
 
-A secret is read with echo off. A terminal that cannot hide the input refuses the
-read instead of echoing the value (the same rule the CLI prompt uses, see
-``ziro_cli.cli.plugin._ask_hidden``).
+A secret is never echoed. The tty's echo is turned off BEFORE the user types
+(POSIX: the echo is a device attribute, so it covers the read that is already
+blocked on the tty), and a terminal that cannot hide the input refuses the read
+instead of printing the value - the same rule the CLI prompt uses, see
+``ziro_cli.cli.plugin._ask_hidden``.
 """
 
 from __future__ import annotations
 
+import copy
 import getpass
 import os
+import sys
 import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from rich.console import Console
+
+    # the shape termios.tcgetattr returns (typeshed's union of the three layouts)
+    _Attrs = list[int | list[bytes | int]] | list[int | list[bytes]] | list[int | list[int]]
 
 CHAT_PROMPT = "[you]You:[/you] "
 
@@ -52,13 +59,52 @@ def can_hide_input() -> bool:
     return True
 
 
+def _echo_off() -> "_Attrs | None":
+    """Turn the terminal echo off; returns the saved attributes (pass them to
+    :func:`_echo_restore`) or ``None`` when the echo could not be turned off.
+
+    POSIX only: the echo is a device attribute, so turning it off covers the read
+    that is ALREADY blocked on the tty - the value the user types for a secret is
+    never printed. Windows has no termios: the reader falls back to a masked
+    ``getpass`` read there."""
+    if os.name == "nt":
+        return None
+    try:
+        import termios
+
+        fd = sys.stdin.fileno()
+        attrs = termios.tcgetattr(fd)
+    except Exception:  # noqa: BLE001 - not a tty, or no termios
+        return None
+    try:
+        quiet = copy.deepcopy(attrs)
+        quiet[3] &= ~termios.ECHO
+        termios.tcsetattr(fd, termios.TCSANOW, quiet)
+    except Exception:  # noqa: BLE001 - the tty refused the change
+        return None
+    return attrs
+
+
+def _echo_restore(saved: "_Attrs | None") -> None:
+    """Restore the terminal attributes saved by :func:`_echo_off`."""
+    if saved is None or os.name == "nt":
+        return
+    try:
+        import termios
+
+        termios.tcsetattr(sys.stdin.fileno(), termios.TCSANOW, saved)
+    except Exception:  # noqa: BLE001 - the tty is gone; nothing to restore
+        pass
+
+
 @dataclass
 class _Request:
     """One pending question: the text to show and (for a secret) the echo rule."""
 
     question: str
     secret: bool
-    shown: bool = False
+    # the terminal echo is off, so a plain read is already masked
+    armed: bool = False
     value: str = ""
     error: BaseException | None = None
     event: threading.Event = field(default_factory=threading.Event)
@@ -76,6 +122,7 @@ class ReplInput:
         self._console = console
         self._lock = threading.Lock()
         self._request: _Request | None = None
+        self._reading = False  # a read is in flight (the reader thread)
 
     # --- reader side (the producer's worker thread) --------------------------
 
@@ -88,26 +135,34 @@ class ReplInput:
         request = self._current()
         if request is not None:
             with self._lock:
-                request.shown = True
+                self._reading = True
             try:
-                line = self._read(request.question, secret=request.secret)
+                line = self._read(request.question, secret=request.secret, armed=request.armed)
             except (EOFError, KeyboardInterrupt) as exc:
+                self._finish()
                 self._fail(request, exc)
                 raise
             except BaseException as exc:  # noqa: BLE001 - the waiter reports it
+                self._finish()
                 self._fail(request, exc)
                 return None
+            self._finish()
             self._deliver(request, line)
             return None
-        line = self._read(CHAT_PROMPT, secret=False)
+        with self._lock:
+            self._reading = True
+        try:
+            line = self._read(CHAT_PROMPT, secret=False, armed=False)
+        finally:
+            self._finish()
         request = self._current()
         if request is not None:
             # A prompt registered while this read was in flight: the line the user
             # typed is its answer.
-            if request.secret:
-                # The read was NOT masked, so the value was echoed. It is never
-                # accepted and never reaches the transcript; the next read (the
-                # one the prompt is still waiting for) is masked.
+            if request.secret and not request.armed:
+                # The read was NOT masked and the echo was on, so the value was
+                # printed. It is never accepted and never reaches the transcript;
+                # the next read (the one the prompt still waits for) is masked.
                 self._console.print(
                     "[dim]that value was read with echo on and was discarded; "
                     "type it again[/dim]"
@@ -125,10 +180,14 @@ class ReplInput:
         """One line for the chat ("" when a waiting prompt took it)."""
         return self.read_line() or ""
 
-    def _read(self, prompt: str, *, secret: bool) -> str:
-        if secret and not can_hide_input():
-            raise getpass.GetPassWarning("this terminal cannot read a secret without echoing it")
-        return self._console.input(prompt, password=secret)
+    def _read(self, prompt: str, *, secret: bool, armed: bool) -> str:
+        if secret and not armed:
+            # The echo could not be turned off: read the value masked (getpass) or
+            # refuse it when even that cannot hide it.
+            if not can_hide_input():
+                raise getpass.GetPassWarning("this terminal cannot read a secret without echoing it")
+            return self._console.input(prompt, password=True)
+        return self._console.input(prompt, password=False)
 
     # --- prompt side (a command handler's thread) ---------------------------
 
@@ -138,15 +197,23 @@ class ReplInput:
         Raises ``EOFError``/``KeyboardInterrupt`` when the terminal closes, and
         ``getpass.GetPassWarning`` when a secret cannot be read without echo."""
         request = _Request(question=question, secret=secret)
+        # The echo goes off BEFORE the request is published: the user must not see
+        # a secret while typing it, and the read that is already blocked on the
+        # tty is covered by the device attribute.
+        saved = _echo_off() if secret else None
         with self._lock:
             self._request = request
-            shown = request.shown
-        if not shown:
-            # The reader was already blocked in a chat read, so it did not print
-            # the question: print it here (on its own line, the chat prompt is
-            # already on the terminal).
+            request.armed = saved is not None
+            reading = self._reading
+        if reading:
+            # A read is already in flight: it printed the chat prompt, so this
+            # question is printed here (on its own line).
             self._console.print("\n" + question, end="")
-        request.event.wait()
+        try:
+            request.event.wait()
+        finally:
+            if saved is not None:
+                _echo_restore(saved)
         with self._lock:
             if self._request is request:
                 self._request = None
@@ -159,6 +226,10 @@ class ReplInput:
     def _current(self) -> _Request | None:
         with self._lock:
             return self._request
+
+    def _finish(self) -> None:
+        with self._lock:
+            self._reading = False
 
     def _deliver(self, request: _Request, line: str) -> None:
         request.value = line
