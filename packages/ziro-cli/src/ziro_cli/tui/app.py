@@ -2494,7 +2494,8 @@ class ZiroTUI(App):
         self.post_message(BusyChanged(busy=True, turn_active=True))
         try:
             res = await self._submit_turn(human)
-            self._finalize_turn(res)
+            shown = await self.runner.display_reply(res) if self.runner is not None else None
+            self._finalize_turn(res, shown=shown)
             # F11: read the reply back aloud when voice is on (fail-open).
             if self._voice_on and self._voice_session is not None:
                 await asyncio.to_thread(self._voice_session.speak, res.reply)
@@ -2661,12 +2662,18 @@ class ZiroTUI(App):
             log.commit_reasoning(elapsed)
             self._reasoning_t0 = None
 
-    def _finalize_turn(self, res: "TurnResult") -> None:
-        """Commit the streamed turn to scrollback + reconcile with res.reply."""
+    def _finalize_turn(self, res: "TurnResult", *, shown: str | None = None) -> None:
+        """Commit the streamed turn to scrollback + reconcile with res.reply. ``shown`` (MessageDisplay)
+        replaces only what is printed: state, the checkpoint and voice keep res.reply."""
         log = self.query_one(TranscriptLog)
         live = self.query_one(LiveTurn)
         self._commit_reasoning_if_open(log, live)
-        if live.has_answer:
+        if shown and shown != res.reply:
+            if live.has_answer:
+                live.take_answer()
+            log.add_agent(shown)
+            self._answer_committed = True
+        elif live.has_answer:
             log.add_agent(live.take_answer())
             self._answer_committed = True
         live.clear()

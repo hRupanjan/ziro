@@ -165,6 +165,9 @@ def test_print_once_json_describes_every_turn_it_ran(monkeypatch):
         async def run_turn(self, human, renderer):
             return first
 
+        async def display_reply(self, res):
+            return res.reply.upper()
+
     async def drain(runner, done):
         return [second]
 
@@ -175,3 +178,4 @@ def test_print_once_json_describes_every_turn_it_ran(monkeypatch):
     assert out["recursion_limited"] is True and out["interrupted"] is True
     assert out["interrupts"] == [{"kind": "tool_permission", "action": "deny"}]
     assert out["reply"] == "cut\n\nfollow"
+    assert out["display_reply"] == "CUT\n\nFOLLOW"  # MessageDisplay: -p prints this, --json keeps reply too

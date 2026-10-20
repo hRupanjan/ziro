@@ -836,6 +836,19 @@ class TurnRunner:
         self._refresh_mode()
         await self._rebuild()
 
+    async def display_reply(self, res: TurnResult) -> str:
+        """MessageDisplay (D78): the text front-ends print for ``res.reply``. The hook runs in a worker thread;
+        the stored message and the model keep the original."""
+        import uuid
+
+        from ziro.hooks.display import display_text
+
+        msgs = res.raw.get("messages") or []
+        message_id = next((str(m.id or "") for m in reversed(msgs) if getattr(m, "type", "") == "ai"), "")
+        return await asyncio.to_thread(
+            display_text, getattr(self, "_hook_runner", None), self._config, res.reply,
+            message_id=message_id, turn_id=uuid.uuid4().hex)
+
     async def switch_model(
         self, model: str, *, source: Literal["command", "picker"] | None = None,
         approve: Callable[[InterruptRequest], Awaitable[InterruptResponse]] | None = None,
@@ -1368,6 +1381,7 @@ async def print_once(
         human, _ = runner.make_human(message, attach, outside_media=typed)
         res = await runner.run_turn(human, renderer=render_non_interactive)
         turns = [res, *await _drain_background(runner, done)]
+        shown = [await runner.display_reply(t) for t in turns]
     # One -p call may run follow-up turns; the JSON describes all of them, so a
     # cut-off or a denied ask in the first turn is not hidden by a later one.
     for t in turns:
@@ -1375,6 +1389,7 @@ async def print_once(
             print(f"[ziro] {n}", file=sys.stderr)
     out = turns[-1].to_json()
     out["reply"] = "\n\n".join(t.reply for t in turns if t.reply)
+    out["display_reply"] = "\n\n".join(s for s in shown if s)
     out["notices"] = [n for t in turns for n in t.notices]
     out["recursion_limited"] = any(t.recursion_limited for t in turns)
     out["interrupted"] = any(t.interrupted for t in turns)

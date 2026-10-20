@@ -117,6 +117,7 @@ class _FakeRunner:
     active_provider: str | None = None
     reasoning_effort: str | None = None
     reply: str = "hi there"
+    shown: str | None = None  # MessageDisplay: what display_reply returns (None: the reply itself)
     emit_state: bool = False
     runs: list = field(default_factory=list)
     switches: list = field(default_factory=list)
@@ -181,6 +182,9 @@ class _FakeRunner:
                 }
             )
         return TurnResult(thread_id=self.thread_id, agent_id="fake", reply=self.reply)
+
+    async def display_reply(self, res) -> str:
+        return res.reply if self.shown is None else self.shown
 
     # session-control surface used by the TUI command handlers
     async def switch_agent(self, agent_id: str) -> None:
@@ -405,6 +409,22 @@ async def test_submitting_input_runs_turn_and_paints_reply():
         side = app.query_one(SidePane)
         assert "do X" in side.last_text
         assert "rag:search_rag" in side.last_text
+
+
+async def test_message_display_replaces_committed_answer_only():
+    runner = _FakeRunner(reply="ORIGINAL", shown="SHOWN")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from ziro_cli.tui.widgets import ChatInput
+
+        app.query_one(ChatInput).value = "hello agent"
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        text = _transcript_text(app)
+        assert "SHOWN" in text and "ORIGINAL" not in text
+        assert len(runner.runs) == 1 and runner.runs[0].content == "hello agent"  # the graph got the user's text unchanged
 
 
 async def test_prompt_macro_command_expands_and_runs_turn(monkeypatch):

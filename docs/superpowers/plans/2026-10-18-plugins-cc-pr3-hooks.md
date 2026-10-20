@@ -2302,7 +2302,7 @@ async def test_ask_uses_approve():
   - REPL `chat`: `display = await asyncio.to_thread(display_text, session._hook_runner, session.config, reply_text, message_id=..., turn_id=uuid.uuid4().hex)` (Task 18 gives `ChatSession` its runner) and prints `Markdown(display)`; titles and voice keep `reply_text`.
   - `-p`: `print_once` adds `out["display_reply"]` (each turn's `display_reply` joined like `reply`); plain `-p` prints `out["display_reply"]`; `--json` keeps `reply` (the original) and carries `display_reply`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_message_display.py
@@ -2344,10 +2344,10 @@ def test_failure_or_no_runner_shows_original():
 
   In `tests/test_tui.py`, beside the existing `_finalize_turn` / reply tests, add `test_message_display_replaces_committed_answer_only`: the fake runner's `display_reply` returns `"SHOWN"` for a turn whose `res.reply` is `"ORIGINAL"`; after the turn the transcript contains `SHOWN` and not `ORIGINAL`, and `runner.runs[0]` (what the graph got) is unchanged.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_message_display.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k message_display`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.hooks.display'` and the TUI test sees `ORIGINAL`.
-- [ ] **Step 3: Implement** the interfaces above. The TUI never runs the hook on the UI thread (`display_reply` uses `asyncio.to_thread`).
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_message_display.py tests/test_tui.py tests/test_runner.py tests/test_repl_banner.py -q -p no:cacheprovider`; on Linux also `uv run pytest tests/test_tui_snapshots.py -q -p no:cacheprovider` (must pass unchanged: no hook, no change). Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): MessageDisplay rewrites only the printed final answer (D78)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_message_display.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k message_display`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.hooks.display'` and the TUI test sees `ORIGINAL`.
+- [x] **Step 3: Implement** the interfaces above. The TUI never runs the hook on the UI thread (`display_reply` uses `asyncio.to_thread`).
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_message_display.py tests/test_tui.py tests/test_runner.py tests/test_repl_banner.py -q -p no:cacheprovider`; on Linux also `uv run pytest tests/test_tui_snapshots.py -q -p no:cacheprovider` (must pass unchanged: no hook, no change). Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): MessageDisplay rewrites only the printed final answer (D78)` (trailer).
 
 ### Task 19b: `/clear` and `/compact [instructions]` (D96)
 
