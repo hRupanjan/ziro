@@ -20,7 +20,7 @@ import json
 import math
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, TypeVar
@@ -40,7 +40,9 @@ from ziro.hooks.models import (
     HookOutcome,
     coerce_decision,
 )
-from ziro.hooks.registry import BuiltHook, HookRegistry, drop_thread_hook, thread_hooks
+from ziro.hooks.registry import (
+    BuiltHook, HookRegistry, add_thread_hooks, drop_thread_hook, mark_skill_registered, thread_hooks,
+)
 
 if TYPE_CHECKING:
     from langchain_core.tools import BaseTool
@@ -226,6 +228,28 @@ class HookRunner:
         self.tool_allowed: Callable[[str], bool] | None = None
         self.tool_source: Callable[[str], str] | None = None  # registry.source_of: "mcp" | "local"
         self._last_loop: asyncio.AbstractEventLoop | None = None
+
+    def register_skill_hooks(self, configurable: Mapping[str, object], *, skill_id: str | None = None,
+                             command_name: str | None = None) -> int:
+        """Register a plugin skill's frontmatter hooks for this thread the first time it runs (D35). Only the
+        top-level runner does, never headless; trust, activation and strict mode are checked by
+        ``plugin_skill_hook_specs``. Returns how many hooks were added; never raises."""
+        thread = configurable.get("thread_id")
+        if not self.top_level or self.headless or not isinstance(thread, str) or not thread:
+            return 0
+        try:
+            from ziro.plugins.discovery import active_ids_from_configurable, plugin_skill_hook_specs
+
+            found = plugin_skill_hook_specs(
+                skill_id=skill_id, command_name=command_name,
+                active_ids=active_ids_from_configurable(dict(configurable)), headless=self.headless)
+            if found is None or not found[1]:
+                return 0
+            key, specs = found
+            return add_thread_hooks(thread, specs) if mark_skill_registered(thread, key) else 0
+        except Exception as exc:  # noqa: BLE001 - registering never takes a turn down
+            logger.debug("skill hook registration failed: {}", type(exc).__name__)
+            return 0
 
     # --- planning (cheap, safe on the event loop) ---
 

@@ -1065,6 +1065,11 @@ def make_dynamic_tool_node(
             if post.verb in ("allow", "modify") and post.context is not None:
                 result = post.context.tool_result
 
+            if qname.endswith(":load_skill_ref"):  # D35: a plugin skill's own hooks start with its first load
+                await asyncio.to_thread(
+                    _runner.register_skill_hooks, config.get("configurable") or {},
+                    skill_id=str(args.get("skill_name") or ""))
+
             if isinstance(result, Command):
                 # Collect ack ToolMessage(s) from Command; accumulate state updates.
                 cmd_update = result.update or {}

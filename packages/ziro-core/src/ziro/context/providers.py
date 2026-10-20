@@ -140,6 +140,10 @@ class HooksContextProvider:
             session_text = pending[1] if pending and pending[0] == source else (await self._fire(HookEvent.session_start, turn, source=source)).context_text
         else:
             session_text = self._session[thread]
+        last = next((m for m in reversed(turn.messages) if m.type == "human" and not is_synthetic_human(m)), None)
+        tag = last.additional_kwargs.get("ziro_plugin_command") if last is not None else None
+        if isinstance(tag, str) and tag:  # D35: a `#` skill's own UserPromptSubmit hook runs on its own turn
+            await asyncio.to_thread(self.runner.register_skill_hooks, turn.config.get("configurable") or {}, command_name=tag)
         outcome = await self._fire(HookEvent.pre_turn, turn, prompt=turn.user_message)
         if outcome.verb in ("deny", "interrupt"):
             if fired:

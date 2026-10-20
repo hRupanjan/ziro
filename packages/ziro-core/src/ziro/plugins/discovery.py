@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict, Unpack
 
 from ziro.plugins.adapters.import_claude_code import import_claude_code
-from ziro.plugins.models import Plugin, PluginSource
+from ziro.plugins.models import Plugin, PluginComponent, PluginSource
 from ziro.plugins.registry import PluginRegistry
 from ziro.state.threads_index import thread_plugin_overrides
 
@@ -638,6 +638,64 @@ def enabled_plugin_hook_specs(*, headless: bool = False) -> list[HookSpec]:
             if spec is not None:
                 out.append(spec)
     return out
+
+
+def _find_skill(skill_id: str | None, command_name: str | None) -> tuple[Plugin, PluginComponent] | None:
+    """The skill component a ``load_skill_ref`` skill id or a ``#`` command tag names, first plugin wins."""
+    plugins = _surface_plugins()
+    if skill_id:
+        owner = plugin_skill_owners().get(skill_id)
+        for p in plugins:
+            if p.id != owner:
+                continue
+            skills = [c for c in p.components if c.kind == "skill"]
+            comp = next((c for c in skills if c.payload.get("skill_id") == skill_id), None) \
+                or next((c for c in skills if c.name == skill_id), None)
+            if comp is not None:
+                return p, comp
+    if command_name:
+        want = command_name.lower()
+        for p in plugins:
+            ns = p.id.rsplit("/", 1)[-1]
+            for comp in p.components:
+                if comp.kind == "skill" and want in (f"{ns}:{comp.name.lower()}", comp.name.lower()):
+                    return p, comp
+    return None
+
+
+def plugin_skill_hook_specs(
+    *, skill_id: str | None = None, command_name: str | None = None, active_ids: set[str], headless: bool,
+) -> tuple[str, list[HookSpec]] | None:
+    """``(key, specs)`` for the frontmatter hooks of one plugin skill (D35), or ``None`` when the skill is not
+    found, its plugin is not active for the thread, or it is not trusted right now (``plugin_dangerous_allowed``:
+    inert under ``ZIRO_STRICT_SECURITY`` and headless). The trust gate runs before any spec is built."""
+    from ziro.core import trust
+    from ziro.hooks.cc import CC_EVENT_MAP
+
+    found = _find_skill(skill_id, command_name)
+    if found is None:
+        return None
+    p, comp = found
+    base = _plugin_dir(p)
+    if base is None or p.id not in active_ids:
+        return None
+    if not trust.plugin_dangerous_allowed(p.id, base, headless=headless, entry=p.trust_entry):
+        return None
+    hooks = comp.payload.get("hooks")
+    specs: list[HookSpec] = []
+    for cc_event, groups in (hooks if isinstance(hooks, Mapping) else {}).items():
+        if cc_event not in CC_EVENT_MAP or not isinstance(groups, list):
+            continue
+        for group in groups:
+            handlers = group.get("hooks") if isinstance(group, Mapping) else None
+            for raw in handlers if isinstance(handlers, list) else []:
+                if not isinstance(raw, Mapping):
+                    continue
+                spec = _cc_hook_spec(p, base, cc_event, str(group.get("matcher") or "*"), raw, len(specs),
+                                     origin=f"skill-{comp.name}")
+                if spec is not None:
+                    specs.append(spec)
+    return f"{p.id}:{comp.name}", specs
 
 
 def combined_skill_roots() -> list[Path]:

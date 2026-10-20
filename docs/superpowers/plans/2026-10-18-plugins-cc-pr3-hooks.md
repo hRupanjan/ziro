@@ -1745,7 +1745,7 @@ def test_notification_carries_type_and_message(monkeypatch):
   - Tool node: `_runner.register_skill_hooks(config["configurable"], skill_id=str(args.get("skill_name") or ""))` (via `asyncio.to_thread`) after a successful `load_skill_ref` call.
   - Provider: the last non-synthetic human message in `turn.messages` with `additional_kwargs.get("ziro_plugin_command")` calls `register_skill_hooks(turn.config["configurable"], command_name=<tag>)` (via `asyncio.to_thread`) before `pre_turn` fires, so a skill's `UserPromptSubmit` hook runs on its own `#` turn.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_skill_hooks.py
@@ -1815,10 +1815,10 @@ def test_child_runner_never_registers(tmp_path, monkeypatch):
 
 The SKILL.md frontmatter puts `hooks` as an inline JSON map (valid YAML flow style), which PR 2's frontmatter parser stores on the component as `payload["hooks"]`. Reuse the autouse fixture that clears `registry._THREAD_HOOKS` and `registry._THREAD_SKILLS` (copy it from Task 6's test module).
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_skill_hooks.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'HookRunner' object has no attribute 'register_skill_hooks'`.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_skill_hooks.py tests/test_hooks_context_provider.py tests/test_hooks_tool_node_pr3.py tests/test_plugin_skill_scope.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): skill hooks register on first skill run, once removal, trust-gated` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_skill_hooks.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'HookRunner' object has no attribute 'register_skill_hooks'`.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_skill_hooks.py tests/test_hooks_context_provider.py tests/test_hooks_tool_node_pr3.py tests/test_plugin_skill_scope.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): skill hooks register on first skill run, once removal, trust-gated` (trailer).
 
 ### Task 15: Tool-node events: `PermissionDenied`, `PostToolBatch`, `TaskCreated`, `TaskCompleted` (D78)
 
