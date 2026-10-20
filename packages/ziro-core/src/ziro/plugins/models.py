@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from ziro.plugins.user_config import UserConfigOption
+
 GrantKind = Literal["shell_exec", "process_spawn", "permission_widen", "network"]
 ComponentKind = Literal[
     "skill",
@@ -66,6 +68,7 @@ class Plugin(BaseModel):
     default_enabled: bool = True
     settings: dict[str, str] = Field(default_factory=dict)
     has_bin: bool = False
+    user_config_schema: dict[str, UserConfigOption] = Field(default_factory=dict)
     import_errors: list[str] = Field(default_factory=list)  # visible import notes
     origin: PluginOrigin = "marketplace"
     # the CC marketplace entry (lives outside the plugin tree), bound into the trust hash

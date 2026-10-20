@@ -599,7 +599,7 @@ def test_render_and_refs():
   - `describe_options(plugin: "Plugin") -> list[str]`: one line per option, `<KEY> (<type>[, required][, sensitive][, multiple]): <value>`; sensitive shows `set` or `not set`; non-sensitive shows the rendered value or `not set`.
 - Consumes: `ziro.plugins.discovery.get_registry()` (plugin lookup by id), `ziro.plugins.cc_settings` (`load_cc_settings`, `default_project_dir`, `cc_key`), `ziro.core.paths.resolve_user_root`, `ziro.state.fileio.atomic_write_json`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_user_config_store.py
@@ -782,8 +782,8 @@ def test_describe_options_masks_sensitive(plugin):
     assert all("sk-1" not in line for line in lines)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_store.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'KEYRING_SERVICE'`.
-- [ ] **Step 3: Implement** the `Plugin.user_config_schema` field in `models.py`, then in `user_config.py`:
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_store.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'KEYRING_SERVICE'`.
+- [x] **Step 3: Implement** the `Plugin.user_config_schema` field in `models.py`, then in `user_config.py`:
   - Storage helpers `_config_path()`, `_load_store() -> dict[str, dict[str, object]]` (malformed file or non-dict entries ignored), `_save_store(data)` (mkdir parents, `atomic_write_json`).
   - `_plugin(plugin_id)`: `next((p for p in discovery.get_registry().plugins() if p.id == plugin_id), None)` (import inside the function to avoid an import cycle). `_schema(plugin) -> dict[str, UserConfigOption]` via `getattr(plugin, "user_config_schema", None) or {}`.
   - `keyring_available()` per Decision 10 (all imports inside, any exception gives `False`). `_secret_name(pid, key) = f"{pid}:{key}"`. `_secret_get` returns `None` on any exception and logs `logger.warning("plugin option {} unreadable from the credential store", key)`.
@@ -795,8 +795,8 @@ def test_describe_options_masks_sensitive(plugin):
   - `needs_prompt`: Decision 11.
   - `markdown_values` / `code_values` / `option_env`: Decision 12; each looks up the plugin with `_plugin`, unknown gives `{}`; `option_env` wraps its body in `try/except Exception: return {}`.
   - `describe_options`: as in Interfaces; the sensitive check uses `get_values(..., include_sensitive=True)` presence only and never prints the value.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_store.py tests/test_plugin_user_config_schema.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): userConfig storage with keyring secrets and CC defaults` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_store.py tests/test_plugin_user_config_schema.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): userConfig storage with keyring secrets and CC defaults` (trailer).
 
 ### Task 6: Model fields and the import pass (userConfig, refusals, refs, dependencies, defaultEnabled, settings, channels)
 
