@@ -342,10 +342,10 @@ def test_auto_update_is_not_armed_for_a_refused_marketplace(settings):
     assert marketplace.register_extra_marketplaces(settings, consent=True) == [
         'Marketplace "team" is blocked by enterprise policy']
     marketplace.add_marketplace("acme", "corp/acme")
-    assert marketplace.set_market_auto_update("acme", True) is True
+    assert marketplace.set_auto_update("acme", True) is True
     _write(settings.parent / "userhome" / ".claude" / "settings.json",
            {"blockedMarketplaces": [{"source": "github", "repo": "corp/acme"}]})
-    assert marketplace.set_market_auto_update("acme", True) is False
+    assert marketplace.set_auto_update("acme", True) is False
     assert marketplace.list_marketplaces()["acme"].get("auto_update") is True  # the old value stands
 
 

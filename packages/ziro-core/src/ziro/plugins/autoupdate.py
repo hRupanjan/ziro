@@ -1,0 +1,263 @@
+"""Background plugin auto-update (D25, D59, K9).
+
+One update pass per interactive session, on a daemon thread. The pass goes
+through the installer's normal staging and commit path, and it NEVER grants
+anything: an update that needs a consent (a dangerous component, a persona) is
+committed with ``pending_trust`` and stays inert until a human runs ``retrust``.
+
+The thread never writes stdout or stderr (it froze the TUI once): it logs with
+loguru and queues notices for the front-end (:func:`drain_notices`).
+"""
+
+from __future__ import annotations
+
+import collections
+import os
+import random
+import threading
+import time
+from typing import TYPE_CHECKING
+
+from loguru import logger
+
+from ziro.plugins.text import printable_ascii
+
+if TYPE_CHECKING:
+    from ziro.plugins.marketplace import PluginListing
+    from ziro.plugins.models import Marketplace
+
+# The longest random wait before the first pass (spreads the start-up load).
+_DELAY_MAX_S = 600.0
+# The longest one pass may run; every fetch has its own timeout besides.
+_RUN_BUDGET_S = 900.0
+# The switches that turn the update off (decision 26: "set" = non-empty).
+_OFF_SWITCHES = (
+    "ZIRO_DISABLE_PLUGIN_AUTOUPDATE", "DISABLE_AUTOUPDATER", "DISABLE_UPDATES",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+)
+# The staging dir of the background pass (an interactive install waiting for a
+# consent keeps ``.staging``).
+_STAGING = ".staging-auto"
+
+_NOTICES: collections.deque[str] = collections.deque()
+_LOCK = threading.Lock()
+_STOP = threading.Event()
+_SCHEDULED = False
+_THREAD: threading.Thread | None = None
+
+
+def updates_disabled_by_env() -> bool:
+    """Whether an environment switch turns the update off (D59)."""
+    if os.environ.get("FORCE_AUTOUPDATE_PLUGINS"):
+        return False
+    return any(os.environ.get(name) for name in _OFF_SWITCHES)
+
+
+def drain_notices() -> list[str]:
+    """Pop every queued notice (the front-ends call this from their own thread)."""
+    out: list[str] = []
+    while True:
+        try:
+            out.append(_NOTICES.popleft())
+        except IndexError:
+            return out
+
+
+def _reset_for_tests() -> None:
+    global _SCHEDULED, _THREAD
+    _STOP.set()
+    thread = _THREAD
+    if thread is not None and thread.is_alive():
+        thread.join(timeout=5)
+    with _LOCK:
+        _SCHEDULED = False
+        _THREAD = None
+    _NOTICES.clear()
+    _STOP.clear()
+
+
+def _expired(deadline: float) -> bool:
+    return _STOP.is_set() or time.monotonic() > deadline
+
+
+def _name(plugin_id: str) -> str:
+    return printable_ascii(plugin_id.rsplit("/", 1)[-1])
+
+
+def run_auto_update_once() -> list[str]:
+    """One update pass; the notices it produced. Never raises.
+
+    Nothing runs under ``ZIRO_STRICT_SECURITY`` or when an env switch is set.
+    Every marketplace is checked against the marketplace policy first (a
+    refused one is never fetched), and one failing marketplace or plugin does
+    not stop the others.
+    """
+    notices: list[str] = []
+    try:
+        from ziro.core import trust
+        from ziro.plugins import installer, marketplace
+
+        if updates_disabled_by_env() or trust.strict_security():
+            return notices
+        deadline = time.monotonic() + _RUN_BUDGET_S
+        installed: dict[str, list[tuple[str, dict]]] = {}
+        for plugin_id, entry in sorted(installer.list_installed().items()):
+            market = entry.get("marketplace") if isinstance(entry, dict) else None
+            if isinstance(market, str) and market:
+                installed.setdefault(market, []).append((plugin_id, entry))
+        for market in sorted(marketplace.load_marketplaces()):
+            if _expired(deadline):
+                break
+            if market not in installed:
+                continue  # nothing installed from it: nothing to update, nothing to fetch
+            try:
+                _update_marketplace(market, installed[market], notices, deadline)
+            except Exception as exc:  # noqa: BLE001 - one marketplace never stops the others
+                logger.info("plugin auto-update of marketplace {} failed: {}",
+                            printable_ascii(market), type(exc).__name__)
+    except Exception as exc:  # noqa: BLE001 - the pass never raises
+        logger.info("plugin auto-update failed: {}", type(exc).__name__)
+    return notices
+
+
+def _update_marketplace(
+    market: str, plugins: list[tuple[str, dict]], notices: list[str], deadline: float
+) -> None:
+    from ziro.plugins import marketplace
+
+    if not marketplace.auto_update_enabled(market):
+        return
+    if marketplace.check_marketplace(market):
+        logger.info("plugin auto-update skipped: the policy refuses marketplace {}",
+                    printable_ascii(market))
+        return
+    fresh = marketplace.refresh(market)
+    mkt = fresh
+    if mkt is None:
+        # the old checkout is kept (D59): carry on with the cached index, but never
+        # fetch again here and never act on stale data that removes something.
+        logger.info("marketplace {} could not be refreshed", printable_ascii(market))
+        if not marketplace._market_cache(market).is_dir():
+            return
+        mkt = marketplace.parse_marketplace(market)
+        if mkt is None:
+            return
+    for plugin_id, entry in plugins:
+        if _expired(deadline):
+            return
+        try:
+            _update_plugin(market, plugin_id, entry, mkt, fresh is not None, notices)
+        except Exception as exc:  # noqa: BLE001 - one plugin never stops the others
+            logger.info("plugin auto-update of {} failed: {}", printable_ascii(plugin_id),
+                        type(exc).__name__)
+
+
+def _update_plugin(
+    market: str, plugin_id: str, entry: dict, mkt: Marketplace, fresh: bool, notices: list[str]
+) -> None:
+    from ziro.plugins import discovery, installer, marketplace
+    from ziro.plugins.installer import InstallResult
+
+    if entry.get("scope") == "project":
+        return  # the project layer of another working directory is not ours to write to
+    # the policy again, per plugin: the marketplace as installed and as registered,
+    # and the entry's own source (D58).
+    refusal = marketplace.check_marketplace(market) or installer.installed_policy_refusal(entry)
+    if refusal:
+        logger.info("plugin auto-update skipped for {}: {}", printable_ascii(plugin_id), refusal)
+        return
+    raw_name = entry.get("entry_name")
+    entry_name = raw_name if isinstance(raw_name, str) and raw_name else plugin_id.rsplit("/", 1)[-1]
+    listing, notes = marketplace.find_listing(market, entry_name)
+    if listing is None:
+        listed = {e.get("name") for e in mkt.index if isinstance(e, dict)}
+        # only a fresh index may remove: a stale one proves nothing, and an entry that
+        # is listed but cannot be resolved (an unsupported source) is not a removal.
+        if fresh and mkt.force_remove_deleted_plugins and (notes or entry_name not in listed):
+            if installer.remove(plugin_id):
+                notices.append(f'Plugin "{printable_ascii(entry_name)}" was removed because '
+                               f'marketplace "{printable_ascii(market)}" no longer lists it')
+        return
+    if listing.spec is None or listing.spec.kind == "command" or _headers_helper(listing):
+        return  # a command never runs unattended (defense in depth: no approval is given)
+    staged = installer.stage_listing(
+        listing, scope="user", plugin_id=plugin_id, approve_command=None,
+        allow_commands=False, staging_name=_STAGING)
+    if isinstance(staged, InstallResult):
+        logger.info("plugin auto-update of {} did not stage: {}", printable_ascii(plugin_id),
+                    staged.message)
+        return
+    if installer.is_unchanged(staged, entry):
+        installer.commit(staged, "cancel")  # drops the staging tree
+        if listing.name != entry.get("entry_name"):
+            installer.repoint_entry_name(plugin_id, listing.name)
+            notices.extend(notes)
+        return
+    if installer.is_older(staged.version, str(entry.get("version") or "")):
+        installer.commit(staged, "cancel")
+        logger.info("plugin auto-update of {} skipped: the listed version is older",
+                    printable_ascii(plugin_id))
+        return
+    # Nothing is consented to here. An update that would need a consent (a dangerous
+    # component or a persona) keeps the old trust record, which no longer matches
+    # the new content, so it stays inert until a human re-consents (K9).
+    needs_consent = staged.manifest.has_dangerous or bool(staged.persona_agent)
+    was_enabled = discovery.load_enabled_state().get(plugin_id, True)
+    result = installer.commit(staged, "safe_only" if needs_consent else "install",
+                              pending_trust=needs_consent)
+    if result.status not in ("installed", "safe_only"):
+        logger.info("plugin auto-update of {} failed: {}", printable_ascii(plugin_id), result.message)
+        return
+    if not was_enabled:
+        discovery.set_enabled(plugin_id, False)  # an update never re-enables a disabled plugin
+        discovery.reload_registry()
+    notices.extend(notes)
+    notices.append(f"Plugin updated: {_name(plugin_id)}. Run /reload-plugins to apply")
+
+
+def _headers_helper(listing: PluginListing) -> bool:
+    """Whether the entry names a headers helper (a command), wherever it sits."""
+    source = listing.entry.get("source")
+    return bool(listing.spec and listing.spec.headers_helper
+                or listing.entry.get("headersHelper")
+                or isinstance(source, dict) and source.get("headersHelper"))
+
+
+def _worker() -> None:
+    """The thread body: the orphan cleanup, the Node repair, then (after a random
+    wait) the update pass. Each step is on its own: one failing never skips the next."""
+    try:
+        from ziro.plugins import installer
+
+        installer.cleanup_orphans()
+    except Exception as exc:  # noqa: BLE001
+        logger.info("plugin orphan cleanup failed: {}", type(exc).__name__)
+    try:
+        from ziro.plugins import node_deps
+
+        _NOTICES.extend(node_deps.ensure_enabled_node_deps())
+    except Exception as exc:  # noqa: BLE001
+        logger.info("plugin Node repair failed: {}", type(exc).__name__)
+    if updates_disabled_by_env():
+        return
+    if _STOP.wait(random.uniform(0, _DELAY_MAX_S)):
+        return
+    _NOTICES.extend(run_auto_update_once())
+
+
+def schedule_auto_update(*, interactive: bool) -> None:
+    """Start the background pass: interactive sessions only, once per process."""
+    global _SCHEDULED, _THREAD
+    if not interactive:
+        return
+    with _LOCK:
+        if _SCHEDULED:
+            return
+        _SCHEDULED = True
+        thread = threading.Thread(target=_worker, name="ziro-plugin-autoupdate", daemon=True)
+        try:
+            thread.start()
+        except RuntimeError:
+            _SCHEDULED = False
+            return
+        _THREAD = thread

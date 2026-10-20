@@ -2581,7 +2581,7 @@ def test_prompt_only_interactive_and_not_strict(settings, monkeypatch):
 > - The trust rule is PR 4's: `load_cc_settings` keeps the project and local
 >   `extraKnownMarketplaces` entries only for a TRUSTED workspace, so a cloned
 >   repo adds nothing until the user trusts it. No trust check was added here.
-> - `set_market_auto_update(name, enabled)` was added next to
+> - `set_auto_update(name, enabled)` (named `set_market_auto_update` until Task 12) was added next to
 >   `add_marketplace`: the registry record needs the `auto_update` key that
 >   Task 12 reads and Task 13's `marketplace auto-update` writes.
 
@@ -2786,7 +2786,7 @@ def test_cross_marketplace_allowed_when_listed(deps):
   - `autoupdate.drain_notices() -> list[str]` (pops everything from the `collections.deque`).
   - Module constants: `_DELAY_MAX_S = 600.0`; test hooks `_reset_for_tests()` (clears flag, notices, event).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import json
@@ -2917,12 +2917,21 @@ def test_worker_repairs_node_deps_even_when_updates_disabled(setup, monkeypatch)
     assert autoupdate.drain_notices() == ["Plugin dependencies installed: tools. Run /reload-plugins to apply"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_autoupdate.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.autoupdate'`.
-- [ ] **Step 3: Implement** the interfaces above. `_worker` imports `node_deps` lazily (`from ziro.plugins import node_deps`) and calls `node_deps.ensure_enabled_node_deps()` through the module, so the test's monkeypatch applies. No `print`; loguru only. `run_auto_update_once` never passes an `approve_command`, so command sources and helpers can never run there (the skip is defense in depth).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_autoupdate.py tests/test_plugin_vendor_policy.py tests/test_plugin_installer_versions.py tests/test_plugin_marketplace_policy.py tests/test_plugin_node_deps.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
-- [ ] **Step 5: Commit** `feat(plugins): background auto-update with env switches, renames and re-consent` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_autoupdate.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.autoupdate'`.
+- [x] **Step 3: Implement** the interfaces above. `_worker` imports `node_deps` lazily (`from ziro.plugins import node_deps`) and calls `node_deps.ensure_enabled_node_deps()` through the module, so the test's monkeypatch applies. No `print`; loguru only. `run_auto_update_once` never passes an `approve_command`, so command sources and helpers can never run there (the skip is defense in depth).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_autoupdate.py tests/test_plugin_vendor_policy.py tests/test_plugin_installer_versions.py tests/test_plugin_marketplace_policy.py tests/test_plugin_node_deps.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+- [x] **Step 5: Commit** `feat(plugins): background auto-update with env switches, renames and re-consent` (trailer).
 
 ---
+
+> Run 2026-10-20 (worker): 27 tests in `tests/test_plugin_autoupdate.py`; the step 4 set is 149 passed; gate
+> `-k "plugin or marketplace"` 1690 passed; `uv run mypy .` Success (711 files). Deviations (all toward fewer
+> grants): the Task 10 helper `set_market_auto_update` is renamed `set_auto_update` (the plan's name);
+> the pass does nothing under `ZIRO_STRICT_SECURITY`; it skips project-scope installs, listed versions older
+> than the installed one, and marketplaces with nothing installed; `pending_trust` is set only when the update
+> needs a consent (a dangerous component or a persona), a harmless update is a plain install; a disabled
+> plugin stays disabled; a CC `autoUpdate` setting counts only when its source is the registered one;
+> a removal needs a fresh index and an entry that is really absent; the pass stages in `.staging-auto`.
 
 ### Task 13: `ziro plugin` CLI surface
 

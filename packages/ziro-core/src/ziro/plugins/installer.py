@@ -504,6 +504,7 @@ def _stage_spec(
     display_source: str = "",
     ref: str | None = None,
     allow_commands: bool = True,
+    staging_name: str = ".staging",
 ) -> StagedInstall | InstallResult:
     """Fetch one source into the staging tree and build the consent manifest.
 
@@ -517,6 +518,10 @@ def _stage_spec(
     ``allow_commands`` is False in the paths where no command may run at all
     (a dependency install, D60): a command source is refused there instead of
     being asked about.
+
+    ``staging_name`` is the staging dir under the plugins root: the background
+    auto-update stages in its own dir, so it never clobbers an interactive
+    install that is waiting for a consent.
     """
     refusal = _policy_refusal(spec, market=market, display_source=display_source)
     if refusal:
@@ -531,7 +536,7 @@ def _stage_spec(
         pdir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         return InstallResult("error", "", None, f"install directory is not usable: {exc}", None)
-    staging = pdir / ".staging"
+    staging = pdir / staging_name
     _rmtree(staging, root=pdir)
 
     try:
@@ -666,6 +671,7 @@ def stage_listing(
     approve_command: ApproveFn | None = None,
     plugin_id: str | None = None,
     allow_commands: bool = True,
+    staging_name: str = ".staging",
 ) -> StagedInstall | InstallResult:
     """Stage a marketplace listing (every CC source kind). Never raises."""
     from ziro.plugins.marketplace import PluginListing
@@ -686,7 +692,7 @@ def stage_listing(
         spec, scope=scope, plugins_dir=plugins_dir, approve_command=approve_command,
         entry=dict(listing.entry), market=listing.marketplace, market_dir=market_dir,
         plugin_id=plugin_id, display_source=listing.source, ref=listing.ref,
-        allow_commands=allow_commands)
+        allow_commands=allow_commands, staging_name=staging_name)
     if isinstance(staged, StagedInstall):
         staged.notes.extend(listing.notes)
     return staged
@@ -1248,18 +1254,16 @@ def update(
     staged.notes.extend(notes)
 
     previous_version = str(entry.get("version") or "")
-    previous_hash = str(entry.get("content_hash") or "")
-    if staged.version == previous_version and (
-            staged.version != "unknown" or staged.content_hash == previous_hash):
+    if is_unchanged(staged, entry):
         # unchanged: the staging tree is dropped and nothing is touched.
         _rmtree(Path(staged.staging), root=Path(staged.staging).parent)
         if staged.entry_name and staged.entry_name != entry.get("entry_name"):
             # a rename re-points the entry name (the content did not change)
-            _update_ledger(lambda data_: _set_flag(data_, pid, "entry_name", staged.entry_name))
+            repoint_entry_name(pid, staged.entry_name)
         return InstallResult("unchanged", pid, str(entry.get("path") or ""),
                              f"already at {staged.version}", staged.manifest,
                              notes=list(staged.notes))
-    if _is_older(staged.version, previous_version):
+    if is_older(staged.version, previous_version):
         staged.notes.append(f"version {printable_ascii(staged.version)[:MAX_VERSION_CHARS]} is older than "
                             f"the installed {printable_ascii(previous_version)[:MAX_VERSION_CHARS]}")
     # A changed tree is inert until the user consents to it: ``commit`` records or
@@ -1267,7 +1271,21 @@ def update(
     return commit(staged, consent(staged.manifest))
 
 
-def _is_older(new: str, old: str) -> bool:
+def is_unchanged(staged: StagedInstall, entry: dict) -> bool:
+    """Whether a staged update is the version already installed (K6): the
+    version pins the update, and only two ``unknown`` versions fall back to the
+    content hash."""
+    previous_version = str(entry.get("version") or "")
+    return staged.version == previous_version and (
+        staged.version != "unknown" or staged.content_hash == str(entry.get("content_hash") or ""))
+
+
+def repoint_entry_name(plugin_id: str, entry_name: str) -> bool:
+    """Record the new entry name of a renamed marketplace plugin (the id stays)."""
+    return _update_ledger(lambda data_: _set_flag(data_, plugin_id, "entry_name", entry_name))
+
+
+def is_older(new: str, old: str) -> bool:
     """Whether version ``new`` sorts below ``old`` (False when either is not a version)."""
     try:
         from packaging.version import Version
