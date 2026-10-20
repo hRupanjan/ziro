@@ -966,7 +966,7 @@ def test_plugin_without_pr4_keys_is_unchanged(tmp_path):
 - Consumes: Task 2 (`cc_settings`), Task 6 (`PluginDependency`, `Plugin.default_enabled`); existing `apply_plugin_gate`, `thread_plugin_overrides`, `load_enabled_state`.
 - Unchanged callers that now follow the new order: `active_ids_from_configurable`, `active_plugin_labels`, `runtime/runner.py` (`effective_active_ids` at MCP resync), `queue/worker.py`, `ziro_cli/tui/app.py::_thread_active_ids`, `ziro_cli/commands/builtins.py::_plugin_hotload_coro`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_activation_order.py
@@ -1080,10 +1080,10 @@ def test_discover_plugins_enabled_flag_and_missing_dep_note(tmp_path, monkeypatc
     assert "dependency ghost is not installed" in found["local/b"].import_errors
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_activation_order.py -q -p no:cacheprovider`. Expected: FAIL (`test_default_enabled_false_is_off` returns both ids; dependency tests fail).
-- [ ] **Step 3: Implement** the interfaces in `discovery.py`. In `effective_active_ids` keep `get_registry()` first; read `getattr(p, "dependencies", None) or []` everywhere so registry test stubs keep working. `_resolve_dependencies(active: set[str], by_id: dict[str, Plugin], gate) -> set[str]`: closure with a stack (add a dependency id only when it is in `by_id`), `allowed = set(apply_plugin_gate(closed, gate))`, then loop until no change removing every id with a dependency id outside `allowed`. Update the `effective_active_ids` docstring to the new order. In `discover_plugins` compute `cc = _cc_enabled()` once.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_activation_order.py tests/test_plugins_discovery.py tests/test_plugin_config_gate.py tests/test_plugins_command_thread_scope.py tests/test_plugin_panel_thread_state.py tests/test_sidepane_plugins.py tests/test_runner_thread_plugin_mcp.py tests/test_session_thread_plugin_mcp.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): CC enabledPlugins, defaultEnabled and dependencies in activation` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_activation_order.py -q -p no:cacheprovider`. Expected: FAIL (`test_default_enabled_false_is_off` returns both ids; dependency tests fail).
+- [x] **Step 3: Implement** the interfaces in `discovery.py`. In `effective_active_ids` keep `get_registry()` first; read `getattr(p, "dependencies", None) or []` everywhere so registry test stubs keep working. `_resolve_dependencies(active: set[str], by_id: dict[str, Plugin], gate) -> set[str]`: closure with a stack (add a dependency id only when it is in `by_id`), `allowed = set(apply_plugin_gate(closed, gate))`, then loop until no change removing every id with a dependency id outside `allowed`. Update the `effective_active_ids` docstring to the new order. In `discover_plugins` compute `cc = _cc_enabled()` once.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_activation_order.py tests/test_plugins_discovery.py tests/test_plugin_config_gate.py tests/test_plugins_command_thread_scope.py tests/test_plugin_panel_thread_state.py tests/test_sidepane_plugins.py tests/test_runner_thread_plugin_mcp.py tests/test_session_thread_plugin_mcp.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): CC enabledPlugins, defaultEnabled and dependencies in activation` (trailer).
 
 ### Task 8: Substitution sites, hook env and component blocking
 

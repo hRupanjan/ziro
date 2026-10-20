@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict, Unpack
 
 from ziro.plugins.adapters.import_claude_code import import_claude_code
-from ziro.plugins.models import Plugin, PluginComponent, PluginSource
+from ziro.plugins.models import Plugin, PluginComponent, PluginDependency, PluginSource
 from ziro.plugins.registry import PluginRegistry
 from ziro.state.threads_index import thread_plugin_overrides
 
@@ -241,8 +241,15 @@ def discover_plugins(
         seen.setdefault(p.id, p)
 
     plugins = list(seen.values())
+    from ziro.plugins.cc_settings import cc_key
+
+    cc = _cc_enabled()
     for p in plugins:
-        p.enabled = enabled_state.get(p.id, True)
+        p.enabled = enabled_state.get(p.id, cc.get(cc_key(p.id), p.default_enabled))
+        for dep in p.dependencies:
+            note = f"dependency {dep.label()} is not installed"
+            if dependency_id(dep, p.id) not in seen and note not in p.import_errors:
+                p.import_errors.append(note)
     return sorted(plugins, key=lambda p: p.id)
 
 
@@ -796,30 +803,87 @@ def apply_plugin_gate(ids: set[str], gate: "PluginConfig | None") -> set[str]:
     return out
 
 
+def _cc_enabled() -> dict[str, bool]:
+    """CC ``enabledPlugins`` (user, project, local merged); ``{}`` on any failure."""
+    try:
+        from ziro.plugins import cc_settings
+
+        merged = cc_settings.load_cc_settings(cc_settings.default_project_dir()).enabled_plugins
+        return {k: v for k, v in merged.items() if isinstance(v, bool)}
+    except Exception:  # noqa: BLE001 - a settings problem must never break activation
+        return {}
+
+
+def dependency_id(dep: PluginDependency, owner_id: str) -> str:
+    """Ziro id of a dependency: ``<marketplace>/<name>``, the marketplace defaulting
+    to the dependent's own id prefix."""
+    market = dep.marketplace or (owner_id.partition("/")[0] if "/" in owner_id else "")
+    return f"{market}/{dep.name}" if market else dep.name
+
+
+def _dep_ids(p: Plugin) -> list[str]:
+    return [dependency_id(d, p.id) for d in getattr(p, "dependencies", None) or []]
+
+
+def _resolve_dependencies(
+    active: set[str],
+    by_id: Mapping[str, Plugin],
+    gate: "PluginConfig | None",
+    *,
+    blocked: frozenset[str] = frozenset(),
+) -> set[str]:
+    """Close ``active`` over dependencies, apply the gate, then drop every plugin
+    whose dependency did not survive (to a fixpoint; cycles are fine). ``blocked``
+    ids (explicitly disabled by the user) are never pulled in as a dependency.
+    Each loop adds or removes at least one id, so both terminate in O(plugins)."""
+    closed = set(active)
+    stack = list(active)
+    while stack:
+        for dep in _dep_ids(by_id[stack.pop()]):
+            if dep in by_id and dep not in closed and dep not in blocked:
+                closed.add(dep)
+                stack.append(dep)
+    allowed = apply_plugin_gate(closed, gate)
+    while True:
+        drop = {i for i in allowed if any(d not in allowed for d in _dep_ids(by_id[i]))}
+        if not drop:
+            return allowed
+        allowed -= drop
+
+
 def effective_active_ids(
     thread_id: str | None, *, gate: "PluginConfig | None" = None
 ) -> set[str]:
     """The set of plugin ids ACTIVE for ``thread_id``. Precedence per installed
-    plugin: thread override → global default (``plugins_state.json``) → installed-on
-    (True). ``thread_id`` None/legacy ⇒ pure global default. Builds the registry if
+    plugin: thread override, then Ziro global state (``plugins_state.json``), then
+    CC ``enabledPlugins``, then the plugin's ``defaultEnabled`` (True when absent).
+    ``thread_id`` None/legacy means no thread override. Builds the registry if
     needed so a fresh process resolves correctly.
 
-    ``gate`` (plugin-config) is the POLICY ceiling applied after that walk: state
-    says what is currently on, the gate says what is permitted at all. A thread
-    override can narrow within the gate but can never widen past it.
+    The result is then closed over ``dependencies`` (a dependency of an active plugin
+    turns on unless the user explicitly disabled it), and ``gate`` (plugin-config),
+    the POLICY ceiling, is applied: state says what is currently on, the gate says
+    what is permitted at all. A plugin whose dependency is not active after the gate
+    is removed. A thread override can narrow within the gate but never widen past it.
     """
     get_registry()
     overrides = thread_plugin_overrides(thread_id) if thread_id else {}
     global_state = load_enabled_state()
+    cc = _cc_enabled()
+    from ziro.plugins.cc_settings import cc_key
+
+    plugins = _surface_plugins()
     out: set[str] = set()
-    for p in _surface_plugins():
-        if p.id in overrides:
-            active = overrides[p.id]
-        else:
-            active = global_state.get(p.id, True)
-        if active:
+    blocked: set[str] = set()
+    for p in plugins:
+        explicit = overrides.get(p.id, global_state.get(p.id, cc.get(cc_key(p.id))))
+        if explicit is None:
+            explicit = getattr(p, "default_enabled", True)
+        elif explicit is False:
+            blocked.add(p.id)
+        if explicit:
             out.add(p.id)
-    return apply_plugin_gate(out, gate)
+    return _resolve_dependencies(out, {p.id: p for p in plugins}, gate, blocked=frozenset(blocked))
 
 
 def active_ids_from_configurable(configurable: dict | None) -> set[str]:
