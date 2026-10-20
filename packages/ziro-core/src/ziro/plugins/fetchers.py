@@ -13,25 +13,45 @@ so a source can never become an option, a transport helper (``ext::``) or a
 config injection. A failing fetch leaves no tree behind and never carries a
 credential in its message.
 
-Import-light (stdlib only): no graph, no torch, no langchain.
+The archive kind downloads over https only (D60): every hop is vetted before
+the request fires, the request is pinned to the vetted address (no DNS
+rebinding), the body is bounded while it streams, and the archive is unpacked
+with :func:`safe_extract`, which refuses every member that could escape the
+staging directory and caps the entry count, the file size, the total size and
+the compression ratio.
+
+Import-light: no graph, no torch, no langchain. ``httpx`` is imported only
+when a download actually runs.
 """
 
 from __future__ import annotations
 
 import functools
 import hashlib
+import ipaddress
+import json
 import os
 import re
 import shlex
 import shutil
+import socket
+import stat
 import subprocess
+import tarfile
 import tempfile
+import time
+import zipfile
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Callable, Literal, Mapping, Sequence, cast
+from typing import IO, TYPE_CHECKING, Callable, Literal, Mapping, NamedTuple, Sequence, cast
+from urllib.parse import urljoin, urlparse, urlunparse
 
 from ziro.plugins.text import printable_ascii
 from ziro.sources.base import UnsafePathError, check_rel_path
+from ziro.webfetch.ssrf import classify_address
+
+if TYPE_CHECKING:  # pragma: no cover - the import is only for the types
+    import httpx
 
 SpecKind = Literal["local", "git", "git-subdir", "archive", "npm", "command"]
 ApproveFn = Callable[[str], bool]
@@ -43,6 +63,28 @@ SSH_PROBE_TIMEOUT_S = 10.0
 SSH_PROBE_CONNECT_TIMEOUT_S = 5
 MAX_DISPLAY_CHARS = 500
 MAX_MESSAGE_CHARS = 300
+
+# Download caps (D60).
+ARCHIVE_MAX_BYTES = 256 * 1024 * 1024
+ARCHIVE_TIMEOUT_S = 120.0
+MARKET_JSON_MAX_BYTES = 5 * 1024 * 1024
+MARKET_JSON_TIMEOUT_S = 10.0
+MAX_REDIRECTS = 5
+
+# Extraction caps (D60).
+MAX_ENTRIES = 100_000
+MAX_FILE_BYTES = 512 * 1024 * 1024
+MAX_TOTAL_BYTES = 1024 * 1024 * 1024
+MAX_RATIO = 50
+CHUNK_BYTES = 1024 * 1024
+
+# Host names that name a metadata service: never a download target.
+REFUSED_HOSTNAMES = frozenset({"metadata.google.internal", "metadata"})
+_REDIRECT_STATUS = frozenset({301, 302, 303, 307, 308})
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+# The transport the downloader uses (``None`` = the default one). A test hook.
+_HTTP_TRANSPORT: httpx.BaseTransport | None = None
 
 
 class FetchError(Exception):
@@ -357,6 +399,40 @@ def _empty_dir(path: Path) -> bool:
         return False
 
 
+def _fetch_archive(spec: SourceSpec, dest: Path) -> str:
+    """Download an archive and unpack it into ``dest`` (D60).
+
+    The sha256 pin is honored before anything is unpacked. The archive is
+    unpacked into a fresh staging directory and only moved into ``dest`` when
+    it is complete, so a failed extraction never leaves a half tree behind.
+    """
+    url = spec.url.strip()
+    if not url:
+        raise FetchError("empty archive url")
+    data = download(
+        url,
+        headers=dict(spec.headers),
+        max_bytes=ARCHIVE_MAX_BYTES,
+        timeout=ARCHIVE_TIMEOUT_S,
+    )
+    digest = hashlib.sha256(data).hexdigest()
+    pin = spec.sha256.strip().lower() if spec.sha256 else ""
+    if pin:
+        if not _SHA256_RE.fullmatch(pin):
+            raise FetchError("invalid sha256 pin")
+        if pin != digest:
+            raise FetchError("archive sha256 mismatch")
+    with tempfile.TemporaryDirectory(prefix="ziro-archive-") as tmp:
+        root = Path(tmp)
+        blob = root / "archive.bin"
+        blob.write_bytes(data)
+        staging = root / "tree"
+        staging.mkdir()
+        safe_extract(blob, staging, strip_top=True)
+        shutil.move(str(staging), str(dest))
+    return digest
+
+
 def fetch(
     spec: SourceSpec,
     dest: Path,
@@ -388,6 +464,8 @@ def fetch(
             hint = _fetch_git(spec, dest)
         elif spec.kind == "git-subdir":
             hint = _fetch_git_subdir(spec, dest)
+        elif spec.kind == "archive":
+            hint = _fetch_archive(spec, dest)
         else:
             raise FetchError(f"unsupported source kind: {spec.kind}")
     except FetchError as exc:
@@ -400,6 +478,27 @@ def fetch(
         # hold a url with a token) never becomes this exception's context.
         raise FetchError(error) from None
     return hint
+
+
+def fetch_marketplace_json(url: str, dest_dir: Path) -> None:
+    """Download a marketplace.json (D60: 5 MiB, 10 s) into ``dest_dir``.
+
+    The file must be a JSON object; anything else is refused, so a hostile or
+    broken url can never leave a half marketplace behind.
+    """
+    data = download(url, max_bytes=MARKET_JSON_MAX_BYTES, timeout=MARKET_JSON_TIMEOUT_S)
+    try:
+        parsed = json.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise FetchError("marketplace.json is not valid JSON") from None
+    if not isinstance(parsed, dict):
+        raise FetchError("marketplace.json is not a JSON object")
+    target = dest_dir / ".claude-plugin" / "marketplace.json"
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    except OSError as exc:
+        raise FetchError(f"could not write marketplace.json: {_safe(str(exc))}") from None
 
 
 def fetch_raw(source: str, ref: str | None, dest: Path) -> None:
@@ -422,6 +521,342 @@ def compute_version(manifest_version: str, entry_version: str, spec: SourceSpec,
         path_hash = hashlib.sha256(spec.path.encode("utf-8")).hexdigest()[:8]
         return f"{hint[:12]}-{path_hash}"
     return "unknown"
+
+
+# --- downloads (https only, every hop vetted, every hop pinned) ----------------
+
+
+def _url_host(url: str) -> str:
+    """The host of a url (lower case, no port), or "" when it has none."""
+    try:
+        return (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def vet_download_url(url: str) -> tuple[str | None, str | None]:
+    """Check a download url: ``(refusal reason, vetted address)``.
+
+    Only https is allowed, the host must not name a metadata service and every
+    address it maps to must be public. The address that comes back is the one
+    the caller must connect to: the request is pinned to it, so no second DNS
+    lookup can swap in a refused one (DNS rebinding). Never raises.
+    """
+    try:
+        parsed = urlparse(url)
+        host = parsed.hostname
+        port = parsed.port or 443
+    except ValueError:
+        return "invalid download url", None
+    if parsed.scheme.lower() != "https":
+        return "only https downloads are allowed", None
+    if not host:
+        return "download url has no host", None
+    if host.lower() in REFUSED_HOSTNAMES:
+        return f"host '{host}' is not a download target", None
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return f"host '{host}' could not be resolved", None
+    vetted: list[str] = []
+    for info in infos:
+        addr = str(info[4][0])
+        if classify_address(addr):
+            return f"host '{host}' resolves to a refused address ({addr})", None
+        vetted.append(addr)
+    if not vetted:
+        return f"host '{host}' could not be resolved", None
+    return None, vetted[0]
+
+
+class _Pinned(NamedTuple):
+    """A pinned request: connect to the vetted address, present the name."""
+
+    url: str
+    headers: dict[str, str]
+    extensions: dict[str, str]
+
+
+def _pin(url: str, ip: str) -> _Pinned:
+    """The request that connects to ``ip`` while presenting the original name.
+
+    The Host header and the TLS SNI keep the hostname identity, so the server
+    sees the name it expects while the socket goes to the address that was
+    vetted (no second lookup, no rebinding).
+    """
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    host = parsed.hostname or ""
+    port = parsed.port or 443
+    try:
+        version = ipaddress.ip_address(ip).version
+    except ValueError:
+        version = 4
+    netloc = f"[{ip}]:{port}" if version == 6 else f"{ip}:{port}"
+    pinned = urlunparse((scheme, netloc, parsed.path, parsed.params, parsed.query, ""))
+    host_header = host if port == 443 else f"{host}:{port}"
+    return _Pinned(pinned, {"Host": host_header}, {"sni_hostname": host})
+
+
+def download(
+    url: str,
+    *,
+    headers: Mapping[str, str] | None = None,
+    max_bytes: int,
+    timeout: float,
+) -> bytes:
+    """Download a file over https (D60).
+
+    Every hop is vetted before its request fires (a redirect target is never
+    reached unchecked) and the request is pinned to the vetted address. The
+    caller's headers (an entry's ``headers``) go to the entry's own host only:
+    a redirect to another host never carries them. The body is bounded while it
+    streams, so an endless response cannot fill the disk.
+    """
+    import httpx
+
+    caller_headers = {str(k): str(v) for k, v in (headers or {}).items()}
+    entry_host = _url_host(url)
+    start = time.monotonic()
+    current = url
+    try:
+        with httpx.Client(transport=_HTTP_TRANSPORT, timeout=timeout, follow_redirects=False) as client:
+            for _ in range(MAX_REDIRECTS + 1):
+                reason, ip = vet_download_url(current)
+                if reason is not None or ip is None:
+                    raise FetchError(reason or "download url was refused")
+                if time.monotonic() - start >= timeout:
+                    raise FetchError("download timed out")
+                target = _pin(current, ip)
+                send = caller_headers if _url_host(current) == entry_host else {}
+                with client.stream(
+                    "GET",
+                    target.url,
+                    headers={**send, **target.headers},
+                    extensions=target.extensions,
+                ) as resp:
+                    if resp.status_code in _REDIRECT_STATUS and resp.headers.get("location"):
+                        current = urljoin(current, resp.headers["location"])
+                        continue
+                    if not 200 <= resp.status_code < 300:
+                        raise FetchError(f"download failed: HTTP {resp.status_code}")
+                    data = bytearray()
+                    for chunk in resp.iter_bytes():
+                        data.extend(chunk)
+                        if len(data) > max_bytes:
+                            raise FetchError("download too large")
+                        if time.monotonic() - start >= timeout:
+                            raise FetchError("download timed out")
+                    return bytes(data)
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        # The transport failed (a refused connection, a TLS error, a timeout).
+        # The message names the failure, never the url (it can hold a token).
+        raise FetchError(f"download failed: {type(exc).__name__}") from None
+    raise FetchError("too many redirects")
+
+
+# --- extraction (nothing may escape the staging directory) ---------------------
+
+
+@dataclass(frozen=True)
+class _Member:
+    """One archive member: its safe name, its size and whether it is a dir."""
+
+    name: str
+    target: str
+    size: int
+    is_dir: bool
+
+
+def _zip_members(archive: Path) -> list[_Member]:
+    """The members of a zip, refusing a link or a device file."""
+    members: list[_Member] = []
+    try:
+        with zipfile.ZipFile(archive) as zf:
+            for info in zf.infolist():
+                mode = info.external_attr >> 16
+                if stat.S_ISLNK(mode):
+                    raise FetchError(f"archive contains a link: {_safe(info.filename)}")
+                if stat.S_ISCHR(mode) or stat.S_ISBLK(mode) or stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
+                    raise FetchError(f"archive contains a device file: {_safe(info.filename)}")
+                members.append(
+                    _Member(
+                        info.filename,
+                        _member_name(info.filename),
+                        int(info.file_size),
+                        info.is_dir(),
+                    )
+                )
+                if len(members) > MAX_ENTRIES:
+                    raise FetchError("archive has too many entries")
+    except FetchError:
+        raise
+    except (OSError, zipfile.BadZipFile, RuntimeError, ValueError) as exc:
+        raise FetchError(f"could not read the archive: {_safe(str(exc))}") from None
+    return members
+
+
+def _tar_members(archive: Path) -> list[_Member]:
+    """The members of a tar, refusing a link or a device file."""
+    members: list[_Member] = []
+    try:
+        with tarfile.open(archive, mode="r:*") as tf:
+            for info in tf.getmembers():
+                if info.issym() or info.islnk():
+                    raise FetchError(f"archive contains a link: {_safe(info.name)}")
+                if info.isdev() or info.isfifo():
+                    raise FetchError(f"archive contains a device file: {_safe(info.name)}")
+                members.append(
+                    _Member(info.name, _member_name(info.name), int(info.size), info.isdir())
+                )
+                if len(members) > MAX_ENTRIES:
+                    raise FetchError("archive has too many entries")
+    except FetchError:
+        raise
+    except (OSError, tarfile.TarError, RuntimeError, ValueError) as exc:
+        raise FetchError(f"could not read the archive: {_safe(str(exc))}") from None
+    return members
+
+
+def _member_name(name: str) -> str:
+    """A member name that cannot escape the destination."""
+    candidate = name.rstrip("/").removeprefix("./")
+    try:
+        return check_rel_path(candidate)
+    except UnsafePathError:
+        raise FetchError(f"archive entry escapes the plugin directory: {_safe(name)}") from None
+
+
+def _check_member_caps(members: list[_Member], archive_size: int) -> None:
+    """The entry count, the file size, the total size and the ratio (D60)."""
+    if len(members) > MAX_ENTRIES:
+        raise FetchError("archive has too many entries")
+    total = 0
+    for member in members:
+        if member.size > MAX_FILE_BYTES:
+            raise FetchError(f"archive entry is too large: {_safe(member.name)}")
+        total += member.size
+        if total > MAX_TOTAL_BYTES:
+            raise FetchError("archive is too large")
+    if total / max(archive_size, 1) > MAX_RATIO:
+        raise FetchError("archive compression ratio too high")
+
+
+def _write_member(dest: Path, name: str, source: IO[bytes], limit: int) -> int:
+    """Write one member into ``dest``, bounded by ``limit`` bytes."""
+    target = dest / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    written = 0
+    with target.open("wb") as fh:
+        while True:
+            chunk = source.read(CHUNK_BYTES)
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > limit:
+                raise FetchError(f"archive entry is too large: {_safe(name)}")
+            fh.write(chunk)
+    return written
+
+
+def _extract_zip(archive: Path, dest: Path, members: list[_Member]) -> None:
+    with zipfile.ZipFile(archive) as zf:
+        for member in members:
+            if member.is_dir:
+                (dest / member.target).mkdir(parents=True, exist_ok=True)
+                continue
+            try:
+                source = zf.open(member.name)
+            except KeyError:
+                continue
+            with source:
+                _write_member(dest, member.target, source, MAX_FILE_BYTES)
+
+
+def _extract_tar(archive: Path, dest: Path, members: list[_Member]) -> None:
+    with tarfile.open(archive, mode="r:*") as tf:
+        infos = {info.name: info for info in tf.getmembers()}
+        for member in members:
+            if member.is_dir:
+                (dest / member.target).mkdir(parents=True, exist_ok=True)
+                continue
+            info = infos.get(member.name)
+            if info is None:
+                continue
+            source = tf.extractfile(info)
+            if source is None:
+                continue
+            with source:
+                _write_member(dest, member.target, source, MAX_FILE_BYTES)
+
+
+def _strip_single_top(dest: Path) -> None:
+    """A single top level directory becomes the plugin root."""
+    try:
+        entries = list(dest.iterdir())
+    except OSError:
+        return
+    if len(entries) != 1:
+        return
+    top = entries[0]
+    if top.is_symlink() or not top.is_dir():
+        return
+    try:
+        for child in list(top.iterdir()):
+            shutil.move(str(child), str(dest / child.name))
+        top.rmdir()
+    except OSError:
+        shutil.rmtree(top, ignore_errors=True)
+
+
+def safe_extract(archive: Path, dest: Path, *, strip_top: bool = True) -> None:
+    """Extract an archive into ``dest`` without letting anything escape it.
+
+    Every member name must be a safe relative path, links and device files are
+    refused, and the entry count, the file size, the total size and the
+    compression ratio are capped (D60). The members are written one by one
+    (never ``extractall``), so a member can never land outside ``dest``.
+    """
+    try:
+        is_zip = zipfile.is_zipfile(archive)
+    except (OSError, RuntimeError, ValueError):
+        is_zip = False
+    if is_zip:
+        members = _zip_members(archive)
+    else:
+        members = _tar_members(archive)
+    try:
+        archive_size = archive.stat().st_size
+    except OSError:
+        archive_size = 0
+    _check_member_caps(members, archive_size)
+
+    created = not dest.exists()
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+        base = dest.resolve()
+        for member in members:
+            target = dest / member.target
+            try:
+                resolved = target.resolve()
+            except (OSError, RuntimeError):
+                raise FetchError(f"archive entry escapes the plugin directory: {_safe(member.name)}") from None
+            if resolved == base or not resolved.is_relative_to(base):
+                raise FetchError(f"archive entry escapes the plugin directory: {_safe(member.name)}")
+        if is_zip:
+            _extract_zip(archive, dest, members)
+        else:
+            _extract_tar(archive, dest, members)
+        if strip_top:
+            _strip_single_top(dest)
+    except FetchError:
+        if created:
+            shutil.rmtree(dest, ignore_errors=True)
+        raise
+    except (OSError, RuntimeError, ValueError, zipfile.BadZipFile, tarfile.TarError) as exc:
+        if created:
+            shutil.rmtree(dest, ignore_errors=True)
+        raise FetchError(f"could not extract the archive: {_safe(str(exc))}") from None
 
 
 # --- the SSH probe (D59) -----------------------------------------------------

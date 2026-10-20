@@ -72,7 +72,7 @@ Names this plan reads from earlier plans (the earlier plan is authoritative, D77
 7. **Version (D60)** is computed by `fetchers.compute_version(manifest_version, entry_version, spec, hint)`: manifest, else entry, else `sha[:12]` for `git`, `f"{sha[:12]}-{sha256(path)[:8]}"` for `git-subdir`, `sha256(bytes)[:12]` for `archive`, else `unknown`. K6: `update` is a no-op (`status="unchanged"`) when the new version equals the ledger version; when both are `unknown`, the content hash decides.
 8. **sha pinning** clones without `--depth` (`git clone --no-checkout [--branch ref]` then `checkout --detach <sha>`); a ref-only fetch stays `--depth 1 --branch ref`.
 9. **SSH probe (D59)** `fetchers.ssh_github_ok()` (cached per process): runs `ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new git@github.com` (10 s timeout); success means the combined output contains `successfully authenticated` (GitHub exits 1 on success). Skipped (HTTPS) when `ZIRO_PLUGIN_PREFER_HTTPS=1` or `CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1`. Binaries resolve with `shutil.which` (so a `.cmd` fake works on Windows).
-10. **Downloads.** `fetchers.download(url, *, headers, max_bytes, timeout)`: https only on every hop, at most 5 redirects, each hop resolved once and pinned (connect to the vetted IP, Host header and SNI keep the name). Refused: loopback, link-local (covers `169.254.169.254`), unspecified, multicast, the IPv6 metadata address `fd00:ec2::254`, and the host names `metadata.google.internal`, `metadata`. Private ranges are allowed (corporate mirrors; D60 names only loopback, link-local, metadata). Archive: 256 MiB, 120 s. `url` marketplace JSON: 5 MiB, 10 s.
+10. **Downloads.** `fetchers.download(url, *, headers, max_bytes, timeout)`: https only on every hop, at most 5 redirects, each hop resolved once and pinned (connect to the vetted IP, Host header and SNI keep the name). Refused: loopback, link-local (covers `169.254.169.254`), unspecified, multicast, the IPv6 metadata address `fd00:ec2::254`, and the host names `metadata.google.internal`, `metadata`. Private ranges are allowed (corporate mirrors; D60 names only loopback, link-local, metadata). Archive: 256 MiB, 120 s. `url` marketplace JSON: 5 MiB, 10 s. (Task 4 implements this with the shared `webfetch/ssrf.py::classify_address` rule, which also refuses the private ranges and the shared `100.64.0.0/10` range: the task's own security list asks for that and it only ever refuses more than D60 requires. See the Task 4 run note.)
 11. **Extraction** (`fetchers.safe_extract`, zip and tar/tgz): at most 100,000 entries, 512 MiB per file, 1 GiB total, total-uncompressed / archive-size ratio at most 50; every member name passes `sources.base.check_rel_path`; symlinks, hard links and devices are refused. A single top-level directory (GitHub zipballs, npm `package/`) becomes the plugin root.
 12. **npm source** `{"source": "npm", "package", "version"?, "registry"?}`: `npm pack <package>[@<version>] --pack-destination <tmp> [--registry <r>]`, then `safe_extract` of the tarball. Missing npm: `npm not found on PATH`. Version is never taken from the npm range (D60 lists npm as `unknown` unless manifest or entry say otherwise).
 13. **command source** `{"source": "command", "command": "<shell string>" | [argv...]}`: runs in an empty staging dir (`shell=True` for a string, argv for a list, 600 s timeout); the resulting tree is the plugin (single top dir stripped). Ask-first text is the string, or `shlex.join(argv)`. `--yes` never approves a command; only a typed yes on a TTY or `/plugins confirm` in the TUI.
@@ -995,7 +995,7 @@ def _fetch_git_subdir(spec: SourceSpec, dest: Path) -> str:
   - `fetch` handles `archive`: `data = download(spec.url, headers=dict(spec.headers) | helper_headers, max_bytes=ARCHIVE_MAX_BYTES, timeout=ARCHIVE_TIMEOUT_S)`; `spec.sha256` mismatch raises `FetchError("archive sha256 mismatch")`; writes to a temp file, `safe_extract` into `dest`; returns `hashlib.sha256(data).hexdigest()`. (Helper headers: Task 5.)
   - `fetch_marketplace_json(url: str, dest_dir: Path) -> None`: downloads with the market caps, requires a JSON object, writes `dest_dir/.claude-plugin/marketplace.json`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import hashlib
@@ -1138,14 +1138,90 @@ def test_url_marketplace_json_caps(tmp_path, monkeypatch):
     assert (seen["max_bytes"], seen["timeout"]) == (5 * 1024 * 1024, 10.0)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_fetchers_archive.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'vet_download_url'`.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_fetchers_archive.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'vet_download_url'`.
+
+> Run 2026-10-20 (worker): 22 failed, 27 errors. The failures were exactly the stated ones:
+> the module has no `vet_download_url`, no `socket`, no `download` and no `safe_extract`
+> (`AttributeError: module 'ziro.plugins.fetchers' has no attribute 'socket'` in the fake
+> resolver fixture, `ImportError` for the new names). The test file is the plan's one plus
+> the guard tests (every guard has a negative test): the private and the CGNAT ranges, the
+> IPv4-mapped loopback, the metadata host names, a non-https scheme, a url with no host, a
+> resolver that fails, the vetted address, the pin (the request goes to the checked IP
+> while the name is presented), the entry headers on a cross-host redirect, a refused host,
+> a non-2xx, the timeout, a transport error, a token never reaching a message, tar links,
+> hard links and device files, escaping tar names, the file and total caps, a partial tree,
+> a sanitized member name, a `.` member, a corrupt archive, a malformed sha256 pin, a
+> failed download and a marketplace.json that is not a JSON object.
+
+- [x] **Step 3: Implement.**
   - `vet_download_url`: parse; scheme must be `https` (reason `only https downloads are allowed`); host name in `{"metadata.google.internal", "metadata"}` refused; `socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)`; unwrap `ipv4_mapped`; refuse when `ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip == ipaddress.ip_address("fd00:ec2::254")` with reason `host '<h>' resolves to a refused address (<addr>)`; return `(None, first_addr)`.
   - `download`: loop at most `MAX_REDIRECTS + 1` requests; each hop calls `vet_download_url` (raise `FetchError(reason)`); build the pinned URL as `webfetch/tool.py::_pinned_get` does (IP literal authority, `Host` header with the original host, `extensions={"sni_hostname": host}`), merged with the caller's headers; `httpx.Client(transport=_HTTP_TRANSPORT, timeout=timeout, follow_redirects=False)`; `client.stream("GET", ...)`; on 301/302/303/307/308 take `urljoin(current, location)` and continue; on the sixth redirect raise `FetchError("too many redirects")`; non-2xx raises `FetchError(f"download failed: HTTP {status}")`; accumulate `iter_bytes()` and raise `FetchError("download too large")` past `max_bytes`. Copy the pin logic rather than import webfetch (its module imports langchain at top). Mark it `# ponytail: copy of webfetch _pinned_get with custom headers; share a helper if a third caller appears`.
   - `safe_extract`: collect members first. Zip: name, `info.file_size`, `info.is_dir()`, link = `stat.S_ISLNK(info.external_attr >> 16)`. Tar: refuse `issym() or islnk() or isdev() or isfifo()`. For each: count > `MAX_ENTRIES` raises `FetchError("archive has too many entries")`; name with trailing `/` stripped must pass `check_rel_path` (`FetchError("archive entry escapes the plugin directory: <n>")`); size > `MAX_FILE_BYTES` raises `... file too large`; total > `MAX_TOTAL_BYTES` raises `... too large`; `total / max(archive.stat().st_size, 1) > MAX_RATIO` raises `FetchError("archive compression ratio too high")`. Extract each member by streaming into `dest / name` (never `extractall`). Then, when `strip_top` is true and `dest` holds exactly one entry and it is a dir, move its children up and remove it.
   - `fetch_marketplace_json`: `json.loads` must give a dict (`FetchError("marketplace.json is not a JSON object")`).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_fetchers_archive.py tests/test_plugin_fetchers_git.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
-- [ ] **Step 5: Commit** `feat(plugins): https-only guarded downloads, archive sources and safe extraction` (trailer).
+
+> Run 2026-10-20 (worker): implemented in `packages/ziro-core/src/ziro/plugins/fetchers.py`
+> with the adaptations below (each one is a decision the plan left open or a place where
+> the plan contradicted the code):
+>
+> 1. **One shared SSRF classifier, not a copy.** The plan says to copy the pin logic
+>    "rather than import webfetch (its module imports langchain at top)". Copying the
+>    *classifier* too would give the two callers two rules that can drift. The
+>    classifier now lives in a new import-light module `ziro/webfetch/ssrf.py`
+>    (`classify_address`, the `webfetch/tool.py::_classify` body verbatim, the IPv6
+>    unwrapping of PR 3 included); `webfetch/tool.py` imports it under its old name
+>    (`from ziro.webfetch.ssrf import classify_address as _classify`, so
+>    `tests/test_webfetch.py` keeps working unchanged) and `plugins/fetchers.py` imports
+>    the same function. `ziro/plugins/*` stays import-light (the new module is stdlib
+>    only) and no langchain import is added. The pin itself (`_pin`) is still a copy of
+>    webfetch's, because webfetch's version is bound to its own config.
+> 2. **A private address is refused too (stricter than decision 10).** Decision 10
+>    allowed private ranges ("corporate mirrors") and the plan's test expected
+>    `corp.example` (10.0.0.5) to be allowed; D60 only names loopback, link-local and
+>    metadata. The shared classifier refuses every non-public address (private,
+>    loopback, link-local, reserved, multicast, unspecified and the shared
+>    `100.64.0.0/10` range), which is the rule `web_fetch` already applies to the same
+>    kind of url. The plan's expectation is flipped to `False` and the task's own
+>    security list ("never loopback, link-local, private or cloud-metadata hosts")
+>    is what the code implements. This only ever refuses more, never less: the D60
+>    minimum is still met. A corporate mirror that needs a private address is the one
+>    case that changes (it must be served from a public host or a local path source).
+> 3. **The entry headers go to the entry's own host only.** A redirect to another host
+>    drops the caller's headers (`Authorization` included); the Host header and the TLS
+>    SNI still carry the hop's own name. The plan's test only redirects to the same
+>    host, so this needed its own negative test.
+> 4. **The download has a total deadline.** `httpx`'s timeout is a per-read timeout, so
+>    a slow drip could answer forever. The downloader also measures the wall clock and
+>    refuses with `download timed out` past `timeout` (the archive: 120 s, the
+>    marketplace.json: 10 s).
+> 5. **The archive is unpacked into a fresh staging directory.** `fetch` writes the
+>    downloaded bytes to a temp file, unpacks them into a fresh temp tree and only
+>    moves that tree into the destination when it is complete, so a failed extraction
+>    never leaves a half plugin behind. `safe_extract` also removes the destination it
+>    created when it fails.
+> 6. **The member name and the member lookup are two names.** The name the archive
+>    stores (`./x`) and the safe path it is written to (`x`) differ, so the member
+>    keeps both: the lookup uses the stored name, the write uses the safe one.
+> 7. **The entry count is checked while the members are collected** (an archive with
+>    a million entries is refused before a million names are walked) and the written
+>    bytes are bounded while they stream (a member that lies about its size is caught).
+> 8. **Only `FetchError` leaves `safe_extract` and `download`** (a corrupt archive, a
+>    transport error, an unreadable path): every other exception is converted, so the
+>    shared extractor (PR 6, PR 7) can catch one error type. No message carries a url,
+>    a header value or a token.
+> 9. **The `url` marketplace json keeps the bytes it downloaded** (they are the file),
+>    after checking that they parse as a JSON object.
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_fetchers_archive.py tests/test_plugin_fetchers_git.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+
+> Run 2026-10-20 (worker): 54 passed (the archive file) and 93 passed with the git file.
+> With the neighbouring files (`test_plugin_installer.py`, `test_plugin_marketplace.py`,
+> `test_webfetch.py`): 150 passed. `uv run mypy .`: Success (689 source files). The whole
+> suite is 5647 passed, 3 skipped, 0 failed (the three skips are the pre-existing ones:
+> the DeBERTa ONNX export is not cached, `reportlab` is missing, a Windows-only path
+> form). `pytest tests -k "plugin or marketplace or webfetch"`: 1290 passed.
+
+- [x] **Step 5: Commit** `feat(plugins): https-only guarded downloads, archive sources and safe extraction` (trailer).
+
 
 ---
 
