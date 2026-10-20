@@ -22,8 +22,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
+from typing import Protocol
 
 from loguru import logger
 
@@ -154,15 +155,28 @@ def revoke_trust(project_dir: Path) -> None:
 # (``node_modules``) are EXCLUDED (D15, D103): they are not plugin content,
 # they churn on their own (a ``git fetch`` must not untrust a plugin), and the
 # packages are fully determined by ``package.json`` and the lockfile, which
-# stay hashed. A record written by the previous algorithm is migrated silently
-# (once) instead of revoking trust: the old hash still has to match.
+# stay hashed. The one exception is the bundle cache's download folder: the
+# downloaded archive IS plugin content (the extracted MCP server derives from
+# it), the extracted trees are cache.
+#
+# A record written by the previous algorithm is migrated silently (once)
+# instead of revoking trust: the old hash still has to match. The migration
+# is fail-closed: a tree that holds something resolving OUTSIDE the plugin
+# root keeps its legacy record, because the current hash does not cover that
+# file while the legacy one does. Migrating it would weaken the coverage
+# without a new consent, so the legacy comparison keeps applying instead.
 
 # Path components that never contribute to the plugin trust hash (D15, D103).
 HASH_EXCLUDED_DIRS: frozenset[str] = frozenset({".git", ".mcpb-cache", "node_modules"})
 
+# The one exception to the exclusion above: the bundle cache's download folder
+# at the top level of the plugin tree. The archive is hashed like any other
+# file, the extracted trees next to it stay excluded (PR 6 decision 14).
+HASH_INCLUDED_PATHS: tuple[str, ...] = (".mcpb-cache", "downloads")
+
 # The trust-hash algorithm of a record. 2 = the current one (excluded dirs).
-# A record without the marker was written by the previous algorithm and may be
-# migrated (D15).
+# A record without the marker (or with the one before) was written by the
+# previous algorithm and may be migrated (D15).
 TRUST_HASH_ALGO = 2
 
 
@@ -175,15 +189,110 @@ def strict_security() -> bool:
     return _strict_security()
 
 
+def _resolve(path: Path) -> Path | None:
+    """The resolved path, or None when it cannot be resolved (symlink loop)."""
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError):  # symlink loop, unreadable path
+        return None
+
+
 def _inside(base: Path, path: Path) -> bool:
     """True when ``path`` really lives inside ``base``.
 
     A plugin tree may hold a symlink that points outside it. The hash covers
     plugin content only, so such a file is skipped instead of being read."""
-    try:
-        return path.resolve().is_relative_to(base)
-    except (OSError, RuntimeError, ValueError):  # symlink loop, unreadable path
+    resolved = _resolve(path)
+    return resolved is not None and resolved.is_relative_to(base)
+
+
+def _hash_excluded(rel: Path) -> bool:
+    """True when the current algorithm skips this file.
+
+    The excluded directory names are skipped at ANY depth, except the bundle
+    cache's download folder at the top level: the archive is plugin content."""
+    if rel.parts[: len(HASH_INCLUDED_PATHS)] == HASH_INCLUDED_PATHS:
         return False
+    return any(part in HASH_EXCLUDED_DIRS for part in rel.parts)
+
+
+def _read_bytes(path: Path) -> bytes | None:
+    """The file's bytes, or None when it cannot be read (unreadable, symlink loop)."""
+    try:
+        return path.read_bytes()
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+class _Hasher(Protocol):
+    """The part of ``hashlib``'s hash object the tree hashes use."""
+
+    def update(self, data: bytes) -> None: ...
+
+
+def _update_hash(h: _Hasher, rel: str, data: bytes | None) -> None:
+    """Fold one file into a tree hash: its path always, its bytes when readable."""
+    h.update(rel.encode("utf-8"))
+    h.update(b"\0")
+    if data is not None:
+        h.update(data)
+        h.update(b"\0")
+
+
+def _iter_plugin_entries(base: Path) -> Iterator[tuple[Path, Path]]:
+    """Every entry under ``base`` with its path relative to ``base``.
+
+    Symlinked directories are not descended into (the walk the previous
+    algorithm made)."""
+    if not base.is_dir():
+        return
+    for f in sorted(base.rglob("*")):
+        try:
+            rel = f.relative_to(base)
+        except ValueError:  # pragma: no cover - rglob never leaves base
+            continue
+        yield f, rel
+
+
+def _plugin_hashes(plugin_dir: Path, *, read_all: bool) -> tuple[str, str, bool]:
+    """The current tree hash, the legacy tree hash, and whether the tree holds
+    an entry that resolves OUTSIDE the plugin root.
+
+    One walk of the tree, one read per file: the current algorithm hashes the
+    plugin content only (the excluded directories and the files that resolve
+    outside the root are skipped), the legacy algorithm covers every file of
+    the tree.
+
+    ``read_all`` decides what is read: the current algorithm reads only the
+    files it hashes, the legacy one reads every file (the targets of the
+    symlinks that point outside the tree included). The legacy digest is the
+    legacy one only with ``read_all=True`` (with ``read_all=False`` the legacy
+    files are never read, so that digest means nothing).
+    """
+    base = Path(plugin_dir).resolve()
+    current = hashlib.sha256()
+    legacy = hashlib.sha256()
+    out_of_tree = False
+    for f, rel in _iter_plugin_entries(base):
+        if f.is_symlink():
+            resolved = _resolve(f)
+            if resolved is not None and not resolved.is_relative_to(base):
+                out_of_tree = True
+        if not f.is_file():
+            continue
+        outside = not _inside(base, f)
+        excluded = _hash_excluded(rel)
+        if read_all:
+            data = _read_bytes(f)
+            _update_hash(legacy, rel.as_posix(), data)
+        elif outside or excluded:
+            data = None
+        else:
+            data = _read_bytes(f)
+        if excluded or outside:
+            continue
+        _update_hash(current, rel.as_posix(), data)
+    return current.hexdigest(), legacy.hexdigest(), out_of_tree
 
 
 def plugin_content_hash(plugin_dir: Path) -> str:
@@ -191,27 +300,9 @@ def plugin_content_hash(plugin_dir: Path) -> str:
 
     Editing/adding/removing any file changes the hash, which revokes trust until
     the new content is re-consented. The excluded directories (``.git``,
-    ``.mcpb-cache``, ``node_modules``) and any file that resolves outside the
-    plugin tree are skipped (D15, D103)."""
-    base = Path(plugin_dir).resolve()
-    h = hashlib.sha256()
-    if base.is_dir():
-        for f in sorted(base.rglob("*")):
-            if not f.is_file():
-                continue
-            rel = f.relative_to(base)
-            if any(part in HASH_EXCLUDED_DIRS for part in rel.parts):
-                continue
-            if not _inside(base, f):
-                continue
-            h.update(rel.as_posix().encode("utf-8"))
-            h.update(b"\0")
-            try:
-                h.update(f.read_bytes())
-            except OSError:
-                continue
-            h.update(b"\0")
-    return h.hexdigest()
+    ``.mcpb-cache`` except its download folder, ``node_modules``) and any file
+    that resolves outside the plugin tree are skipped (D15, D103)."""
+    return _plugin_hashes(plugin_dir, read_all=False)[0]
 
 
 def _legacy_plugin_content_hash(plugin_dir: Path) -> str:
@@ -220,20 +311,7 @@ def _legacy_plugin_content_hash(plugin_dir: Path) -> str:
 
     Kept so a record written before D15 can be recognized (and migrated once)
     instead of silently revoking trust."""
-    base = Path(plugin_dir).resolve()
-    h = hashlib.sha256()
-    if base.is_dir():
-        for f in sorted(base.rglob("*")):
-            if not f.is_file():
-                continue
-            h.update(f.relative_to(base).as_posix().encode("utf-8"))
-            h.update(b"\0")
-            try:
-                h.update(f.read_bytes())
-            except OSError:
-                continue
-            h.update(b"\0")
-    return h.hexdigest()
+    return _plugin_hashes(plugin_dir, read_all=True)[1]
 
 
 def _bind_entry(tree_hash: str, entry: Mapping[str, object] | None) -> str:
@@ -279,16 +357,46 @@ def is_plugin_trusted(plugin_id: str, plugin_dir: Path, entry: Mapping[str, obje
     A record written by the previous algorithm is migrated silently (D15): when
     the old-algorithm hash still matches, the record is rewritten with the new
     hash and the algorithm marker, and the plugin stays trusted. A migrated
-    record never falls back to the old algorithm again."""
+    record never falls back to the old algorithm again, and a record of a
+    future algorithm is never downgraded to this one."""
     rec = _load().get("plugins", {}).get(plugin_id)
     if not isinstance(rec, dict):
         return False
-    if rec.get("hash") == plugin_trust_hash(plugin_dir, entry):
-        return True
-    if rec.get("algo") != TRUST_HASH_ALGO and rec.get("hash") == _legacy_plugin_trust_hash(plugin_dir, entry):
-        _migrate_record(plugin_id, plugin_dir, entry)  # D15 silent one-time migration
-        return True
-    return False
+    if _is_legacy_record(rec):
+        return _legacy_record_state(plugin_id, rec, plugin_dir, entry)
+    return rec.get("hash") == plugin_trust_hash(plugin_dir, entry)
+
+
+def _is_legacy_record(rec: Mapping[str, object]) -> bool:
+    """True for a record written by the previous algorithm: no marker at all, or
+    the one before the current one. A record of a FUTURE algorithm is never
+    legacy: it must not be rewritten with the current one (a silent downgrade)."""
+    algo = rec.get("algo")
+    return algo is None or algo == TRUST_HASH_ALGO - 1
+
+
+def _legacy_record_state(plugin_id: str, rec: Mapping[str, object], plugin_dir: Path,
+                         entry: Mapping[str, object] | None, *, persona: bool = False) -> bool:
+    """Whether a record written by the previous algorithm still matches the tree.
+
+    It matches when the legacy hash of the tree equals the record. The record is
+    then migrated to the current algorithm (D15), but ONLY when the tree holds
+    nothing that resolves outside the plugin root: the current hash does not
+    cover such a file while the legacy one does, so migrating would weaken the
+    coverage without a new consent. Such a tree keeps its legacy record and the
+    legacy comparison, so the stronger legacy coverage keeps applying.
+
+    The tree is walked once and every file is read once: the check computes
+    both digests in that single walk."""
+    current, legacy, out_of_tree = _plugin_hashes(plugin_dir, read_all=True)
+    if rec.get("hash") == _bind_entry(current, entry):
+        return True  # the record already holds the current hash
+    if rec.get("hash") != _bind_entry(legacy, entry):
+        return False  # the tree changed since the consent
+    if out_of_tree:
+        return True  # keep the legacy record, keep comparing with the legacy algorithm
+    _migrate_record(plugin_id, plugin_dir, entry, persona=persona)  # D15 silent one-time migration
+    return True
 
 
 def is_plugin_recorded(plugin_id: str) -> bool:
@@ -372,12 +480,9 @@ def is_plugin_persona_consented(
     rec = _load().get("personas", {}).get(plugin_id)
     if not isinstance(rec, dict):
         return False
-    if rec.get("hash") == plugin_trust_hash(plugin_dir, entry):
-        return True
-    if rec.get("algo") != TRUST_HASH_ALGO and rec.get("hash") == _legacy_plugin_trust_hash(plugin_dir, entry):
-        _migrate_record(plugin_id, plugin_dir, entry, persona=True)  # D15 silent one-time migration
-        return True
-    return False
+    if _is_legacy_record(rec):
+        return _legacy_record_state(plugin_id, rec, plugin_dir, entry, persona=True)
+    return rec.get("hash") == plugin_trust_hash(plugin_dir, entry)
 
 
 def revoke_plugin_persona_consent(plugin_id: str) -> None:

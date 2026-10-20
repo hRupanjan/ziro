@@ -1,9 +1,10 @@
 """Shared offline fixtures for the PR 5 plugin marketplace/installer tests.
 
 Everything here is hermetic: no network, no real ``npm``/``bun``/``ssh`` (the
-helpers put fake executables on ``PATH``), no real ``~/.claude`` (the
-``plugin_env`` fixture points ``HOME``/``USERPROFILE``/``CLAUDE_CONFIG_DIR`` at
-tmp) and no real ``~/.ziro`` (``ZIRO_HOME``).
+``fake_bin`` helper writes a fake executable into a bindir that the CALLER puts
+on ``PATH``), no real ``~/.claude`` (the ``plugin_env`` fixture points
+``HOME``/``USERPROFILE``/``CLAUDE_CONFIG_DIR`` at tmp) and no real ``~/.ziro``
+(``ZIRO_HOME``).
 """
 from __future__ import annotations
 
