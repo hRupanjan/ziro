@@ -163,6 +163,29 @@ async def test_enter_opens_info_modal(monkeypatch):
         assert isinstance(app.screen, PluginInfoModal)
 
 
+async def test_info_modal_shows_the_persona_line(monkeypatch):
+    """The TUI shows the consent manifest, so it shows the persona it would take over."""
+    from textual.widgets import Static
+
+    from ziro.plugins.models import Plugin
+    from ziro_cli.tui.plugin_panel import PluginInfoModal
+
+    p = Plugin(id="acme/foo", name="Foo", version="1.0.0", enabled=True, components=[],
+               settings={"agent": "rev"})
+    _patch_registry(monkeypatch, [p])
+
+    async def _apply(pid_, enable):
+        return None
+
+    app = _make_host(_apply, make_submit([]))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.push_screen(PluginInfoModal(p))
+        await pilot.pause()
+        text = " ".join(str(w.content) for w in app.screen.query(Static))
+        assert "Sets the agent persona: rev" in text
+
+
 async def test_info_modal_survives_an_unreadable_config_store(monkeypatch):
     """An unreadable plugins/config.json must not crash the Textual app."""
     from textual.widgets import Static

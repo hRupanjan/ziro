@@ -19,6 +19,19 @@ def _plugin():
                   dependencies=[PluginDependency(name="a"), PluginDependency(name="b", marketplace="m")])
 
 
+def test_repl_info_shows_the_persona_line(monkeypatch):
+    """The REPL shows the consent manifest too, so it shows the persona line."""
+    import ziro_cli.commands.builtins as b
+
+    reg = PluginRegistry()
+    reg.add(Plugin(id="mkt/lf", name="lf", settings={"agent": "rev"}))
+    discovery._REGISTRY = reg
+    console = _Console()
+    b._plugins(types.SimpleNamespace(thread_id="t", pending_coro=None), "info mkt/lf", console)
+    joined = "\n".join(console.lines)
+    assert "Sets the agent persona: rev (replaces the agent's own persona while the plugin is on)" in joined
+
+
 def test_manifest_lists_config_and_dependencies():
     text = render_consent_manifest(build_consent_manifest(_plugin()))
     assert "  Needs config: 3 options (2 required, 1 sensitive)" in text
