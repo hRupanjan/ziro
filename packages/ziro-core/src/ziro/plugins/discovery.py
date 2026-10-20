@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict, Unpack
@@ -846,26 +848,65 @@ def apply_plugin_gate(ids: set[str], gate: "PluginConfig | None") -> set[str]:
     return out
 
 
-def _cc_enabled() -> dict[str, bool]:
-    """CC ``enabledPlugins`` (user, project, local merged); ``{}`` on any failure."""
+_CC_TTL = 1.0  # seconds; bounds how stale a cached trust verdict can be (a .ziro edit is not in the key)
+_cc_cache: dict[tuple[object, ...], tuple[float, dict[str, bool]]] = {}
+
+
+def _stat_key(path: Path) -> tuple[int, int] | None:
     try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def _cc_enabled() -> dict[str, bool]:
+    """CC ``enabledPlugins`` (user, project, local merged); ``{}`` on any failure.
+    Cached on the three settings files' (mtime, size), the trust store's and the trust
+    override, so the per-hook callers do not re-read and re-hash on every call."""
+    try:
+        from ziro.core import trust
         from ziro.plugins import cc_settings
 
-        merged = cc_settings.load_cc_settings(cc_settings.default_project_dir()).enabled_plugins
-        return {k: v for k, v in merged.items() if isinstance(v, bool)}
+        project = cc_settings.default_project_dir()
+        paths = [cc_settings.user_settings_dir() / "settings.json"]
+        if project is not None:
+            paths += [project / ".claude" / "settings.json", project / ".claude" / "settings.local.json"]
+        key = (project, os.environ.get("ZIRO_TRUST_ALL"), _stat_key(trust._trust_path()),
+               *(_stat_key(x) for x in paths))
+        now = time.monotonic()
+        hit = _cc_cache.get(key)
+        if hit is not None and now - hit[0] < _CC_TTL:
+            return hit[1]
+        merged = cc_settings.load_cc_settings(project).enabled_plugins
+        out = {k: v for k, v in merged.items() if isinstance(v, bool)}
+        _cc_cache.clear()  # one live key per process is enough
+        _cc_cache[key] = (now, out)
+        return out
     except Exception:  # noqa: BLE001 - a settings problem must never break activation
         return {}
 
 
 def dependency_id(dep: PluginDependency, owner_id: str) -> str:
     """Ziro id of a dependency: ``<marketplace>/<name>``, the marketplace defaulting
-    to the dependent's own id prefix."""
-    market = dep.marketplace or (owner_id.partition("/")[0] if "/" in owner_id else "")
+    to the dependent's own marketplace (``m/name`` or ``name@m``); an owner id that
+    names none leaves the bare name, which matches nothing and so is reported missing."""
+    if dep.marketplace:
+        market = dep.marketplace
+    elif "/" in owner_id:
+        market = owner_id.partition("/")[0]
+    else:
+        market = owner_id.partition("@")[2]
     return f"{market}/{dep.name}" if market else dep.name
 
 
 def _dep_ids(p: Plugin) -> list[str]:
     return [dependency_id(d, p.id) for d in getattr(p, "dependencies", None) or []]
+
+
+def _loaded(p: Plugin) -> bool:
+    """False for a plugin that imported with errors and yielded no components."""
+    return bool(getattr(p, "components", None) or not getattr(p, "import_errors", None))
 
 
 def _resolve_dependencies(
@@ -876,22 +917,46 @@ def _resolve_dependencies(
     blocked: frozenset[str] = frozenset(),
 ) -> set[str]:
     """Close ``active`` over dependencies, apply the gate, then drop every plugin
-    whose dependency did not survive (to a fixpoint; cycles are fine). ``blocked``
-    ids (explicitly disabled by the user) are never pulled in as a dependency.
-    Each loop adds or removes at least one id, so both terminate in O(plugins)."""
+    that loaded nothing or whose dependency did not survive (cycles are fine).
+    ``blocked`` ids (explicitly disabled by the user) are never pulled in as a
+    dependency. O(plugins + edges): a worklist over the reverse dependency map."""
+    deps = {i: _dep_ids(p) for i, p in by_id.items()}
     closed = set(active)
     stack = list(active)
     while stack:
-        for dep in _dep_ids(by_id[stack.pop()]):
+        for dep in deps[stack.pop()]:
             if dep in by_id and dep not in closed and dep not in blocked:
                 closed.add(dep)
                 stack.append(dep)
-    allowed = apply_plugin_gate(closed, gate)
-    while True:
-        drop = {i for i in allowed if any(d not in allowed for d in _dep_ids(by_id[i]))}
-        if not drop:
-            return allowed
-        allowed -= drop
+    allowed = {i for i in apply_plugin_gate(closed, gate) if _loaded(by_id[i])}
+    dependents: dict[str, list[str]] = {}
+    for i in allowed:
+        for d in deps[i]:
+            dependents.setdefault(d, []).append(i)
+    work = [i for i in allowed if any(d not in allowed for d in deps[i])]
+    while work:
+        i = work.pop()
+        if i in allowed:
+            allowed.discard(i)
+            work.extend(dependents.get(i, ()))
+    return allowed
+
+
+def _note_dependency_off(
+    wanted: set[str], result: set[str], by_id: Mapping[str, Plugin], blocked: set[str]
+) -> None:
+    """Tell the user why a plugin that was meant to be on is off: a dependency that is
+    disabled, missing or loaded nothing. Skips ones the gate or a failed load removed."""
+    for pid in wanted - result:
+        p = by_id[pid]
+        dep = next((d for d in _dep_ids(p) if d not in result), None)
+        if dep is None or not _loaded(p):
+            continue
+        why = "disabled" if dep in blocked else "not installed" if dep not in by_id else "not available"
+        note = f"off: dependency {dep} is {why}"
+        errors = getattr(p, "import_errors", None)
+        if errors is not None and note not in errors:
+            errors.append(note)
 
 
 def effective_active_ids(
@@ -899,15 +964,17 @@ def effective_active_ids(
 ) -> set[str]:
     """The set of plugin ids ACTIVE for ``thread_id``. Precedence per installed
     plugin: thread override, then Ziro global state (``plugins_state.json``), then
-    CC ``enabledPlugins``, then the plugin's ``defaultEnabled`` (True when absent).
+    CC ``enabledPlugins`` (an untrusted project may only switch plugins off), then
+    the plugin's ``defaultEnabled`` (True when absent).
     ``thread_id`` None/legacy means no thread override. Builds the registry if
     needed so a fresh process resolves correctly.
 
     The result is then closed over ``dependencies`` (a dependency of an active plugin
     turns on unless the user explicitly disabled it), and ``gate`` (plugin-config),
     the POLICY ceiling, is applied: state says what is currently on, the gate says
-    what is permitted at all. A plugin whose dependency is not active after the gate
-    is removed. A thread override can narrow within the gate but never widen past it.
+    what is permitted at all. A plugin whose dependency is not active after the gate,
+    or loaded nothing, is removed, with a note on the dependent saying why.
+    A thread override can narrow within the gate but never widen past it.
     """
     get_registry()
     overrides = thread_plugin_overrides(thread_id) if thread_id else {}
@@ -916,6 +983,7 @@ def effective_active_ids(
     from ziro.plugins.cc_settings import cc_key
 
     plugins = _surface_plugins()
+    by_id = {p.id: p for p in plugins}
     out: set[str] = set()
     blocked: set[str] = set()
     for p in plugins:
@@ -926,7 +994,9 @@ def effective_active_ids(
             blocked.add(p.id)
         if explicit:
             out.add(p.id)
-    return _resolve_dependencies(out, {p.id: p for p in plugins}, gate, blocked=frozenset(blocked))
+    result = _resolve_dependencies(out, by_id, gate, blocked=frozenset(blocked))
+    _note_dependency_off(apply_plugin_gate(out, gate), result, by_id, blocked)
+    return result
 
 
 def active_ids_from_configurable(configurable: dict | None) -> set[str]:

@@ -214,7 +214,7 @@ def test_memory_error_in_one_layer_drops_only_that_layer(dirs, monkeypatch):
     _assert_user_policy_survives(C.load_cc_settings(proj))
 
 
-def test_trust_store_error_keeps_every_layer(dirs, monkeypatch):
+def test_trust_store_error_keeps_user_layer_and_treats_project_as_untrusted(dirs, monkeypatch):
     user, proj = dirs
     _w(user / "settings.json", {"enabledPlugins": {"u@m": True}, **_USER_POLICY})
     _w(proj / ".claude/settings.json",
@@ -225,6 +225,18 @@ def test_trust_store_error_keeps_every_layer(dirs, monkeypatch):
 
     monkeypatch.setattr("ziro.core.trust.is_trusted", broken)
     s = C.load_cc_settings(proj)
-    assert dict(s.enabled_plugins) == {"u@m": True, "p@m": True}
-    assert dict(s.extra_known_marketplaces) == {}  # untrusted on error
+    assert dict(s.enabled_plugins) == {"u@m": True}  # untrusted on error: a project `true` is dropped
+    assert dict(s.extra_known_marketplaces) == {}
     _assert_user_policy_survives(s)
+
+
+def test_untrusted_project_may_only_disable(dirs, monkeypatch):
+    user, proj = dirs
+    _w(user / "settings.json", {"enabledPlugins": {"a@m": False, "b@m": True}})
+    _w(proj / ".claude/settings.json", {"enabledPlugins": {"a@m": True, "b@m": False, "c@m": True}})
+    _w(proj / ".claude/settings.local.json", {"enabledPlugins": {"d@m": True, "e@m": False}})
+    monkeypatch.setattr("ziro.core.trust.is_trusted", lambda _: False)
+    assert dict(C.load_cc_settings(proj).enabled_plugins) == {"a@m": False, "b@m": False, "e@m": False}
+    monkeypatch.setattr("ziro.core.trust.is_trusted", lambda _: True)
+    assert dict(C.load_cc_settings(proj).enabled_plugins) == {
+        "a@m": True, "b@m": False, "c@m": True, "d@m": True, "e@m": False}

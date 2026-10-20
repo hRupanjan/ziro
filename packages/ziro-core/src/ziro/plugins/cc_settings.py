@@ -112,10 +112,13 @@ def load_cc_settings(project_dir: Path | None) -> CCSettings:
         layers = (user, project, local)  # lowest precedence first
 
         enabled: dict[str, bool] = {}
-        for layer in layers:
+        for i, layer in enumerate(layers):
             raw = _get(layer, "enabledPlugins")
             if isinstance(raw, dict):
-                enabled.update({k: v for k, v in raw.items() if isinstance(v, bool)})
+                # An untrusted repo may only switch plugins off: a cloned `true` must not
+                # re-enable what the user disabled or turn on what they never enabled.
+                enabled.update({k: v for k, v in raw.items()
+                                if isinstance(v, bool) and (i == 0 or trusted or not v)})
 
         configs: dict[str, Mapping[str, object]] = {}
         raw_configs = user.get("pluginConfigs")
