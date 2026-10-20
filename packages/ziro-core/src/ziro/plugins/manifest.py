@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
 
 from ziro.plugins.models import Grant, PluginComponent
+from ziro.plugins.user_config import refs_in
 from ziro.skills.frontmatter import read_frontmatter, tool_list
 
 COMPONENT_KEYS: tuple[str, ...] = (
@@ -524,7 +525,7 @@ def _mcp_servers(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping
             errors.append(f"ws server {name}: headers are not supported")
             continue
         if isinstance(helper, str) and "${user_config." in helper:
-            errors.append(f"mcpServers {name}: headersHelper cannot use ${{user_config.*}}")
+            errors.append(f"${{user_config.{(refs_in(helper) or ['*'])[0]}}} is not allowed in headersHelper ({name})")
             continue
         grants: list[Grant] = []
         if cfg.get("command"):

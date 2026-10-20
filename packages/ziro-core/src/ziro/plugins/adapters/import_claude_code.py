@@ -22,9 +22,9 @@ from ziro.plugins.manifest import (  # noqa: F401  (_read_frontmatter: kept for 
     load_manifest,
     resolve_components,
 )
-from ziro.plugins.models import Plugin, PluginComponent, PluginOrigin, PluginSource
-
-_SETTINGS_KEYS = ("agent", "subagentStatusLine")
+from ziro.plugins.models import Plugin, PluginComponent, PluginOrigin, PluginSource, parse_dependencies
+from ziro.plugins.text import printable_ascii
+from ziro.plugins.user_config import annotate_refs, parse_user_config, refuse_shell_refs
 
 
 def _is_url(value: str) -> bool:
@@ -43,21 +43,98 @@ def _author(value: object) -> tuple[str, str, str]:
     return "", "", ""
 
 
-def _settings(plugin_dir: Path, manifest_value: object, errors: list[str]) -> dict[str, str]:
-    """Root ``settings.json`` (an object) beats the manifest ``settings`` key; only two string keys are kept."""
-    path = plugin_dir / "settings.json"
+def _raw_field(manifest: RawManifest | None, *names: str) -> object:
+    """First present manifest key among ``names`` (camel and snake spellings; extras included), else None."""
+    if manifest is None:
+        return None
+    data = manifest.model_dump(by_alias=True)
+    return next((data[n] for n in names if n in data), None)
+
+
+def _plugin_settings(plugin_dir: Path, manifest_value: object) -> tuple[dict[str, str], list[str]]:
+    """Root ``settings.json`` (an object) replaces the manifest ``settings`` key whole; only ``agent`` and
+    ``subagentStatusLine`` (stored as its command string, never run) are kept."""
+    errors: list[str] = []
     raw: object = manifest_value
+    path = plugin_dir / "settings.json"
     if _is_file(path) and _contained(plugin_dir, [path], "settings.json", errors):  # _contained notes an escape
         value, ok = _load_json(path)
         if not ok:
-            errors.append("settings.json is not valid JSON")
-        elif isinstance(value, dict):
-            raw = value
-        else:
-            errors.append("settings.json must be a JSON object")
+            return {}, ["settings.json is not valid JSON"]
+        if not isinstance(value, dict):
+            return {}, [*errors, "settings.json must be a JSON object"]
+        raw = value
+    if raw is None:
+        return {}, errors
     if not isinstance(raw, dict):
-        return {}
-    return {k: v for k, v in raw.items() if k in _SETTINGS_KEYS and isinstance(v, str)}
+        return {}, [*errors, "settings must be an object"]
+    out: dict[str, str] = {}
+    agent = raw.get("agent")
+    if "agent" in raw:
+        if isinstance(agent, str) and agent:
+            out["agent"] = agent
+        else:
+            errors.append("settings.agent must be a string")
+    line = raw.get("subagentStatusLine")
+    if isinstance(line, dict) and isinstance(line.get("command"), str):
+        out["subagentStatusLine"] = line["command"]
+        errors.append("settings.subagentStatusLine is not supported in Ziro")
+    return out, errors
+
+
+def _channel_errors(raw: object, mcp_names: set[str]) -> list[str]:
+    if not isinstance(raw, list):
+        return ["channels must be an array"]
+    errors: list[str] = []
+    for i, item in enumerate(raw):
+        if not isinstance(item, dict):
+            errors.append(f"channels[{i}] must be an object")
+            continue
+        errors += [f'channels[{i}]: unknown key "{printable_ascii(str(k))}"'
+                   for k in item if k not in ("server", "displayName", "userConfig")]
+        server = item.get("server")
+        if not isinstance(server, str) or not server:
+            errors.append(f"channels[{i}]: server is required")
+        elif server not in mcp_names:
+            errors.append(f'channels[{i}]: server "{printable_ascii(server)}" is not an MCP server of this plugin')
+        errors += [f"channels[{i}].{e}" for e in parse_user_config(item.get("userConfig"))[1]]
+    return errors
+
+
+def _manifest_extras(
+    plugin_dir: Path, manifest: RawManifest | None, components: list[PluginComponent], plugin_name: str,
+) -> tuple[dict[str, object], list[PluginComponent], list[str]]:
+    """The PR 4 pass over a resolved plugin: userConfig, dependencies, refusals, refs, settings, channels."""
+    schema, errors = parse_user_config(_raw_field(manifest, "userConfig", "user_config"))
+    dependencies, dep_errors = parse_dependencies(_raw_field(manifest, "dependencies"))
+    errors += dep_errors
+    enabled = _raw_field(manifest, "defaultEnabled", "default_enabled")
+    if enabled is not None and not isinstance(enabled, bool):
+        errors.append("defaultEnabled must be a boolean")
+    components, refusals = refuse_shell_refs(components)
+    errors += refusals
+    annotate_refs(components, plugin_dir)
+    settings, setting_errors = _plugin_settings(plugin_dir, _raw_field(manifest, "settings"))
+    errors += setting_errors
+    agent = settings.get("agent")
+    if agent is not None and not any(
+        c.kind == "agent" and agent in (c.name, f"{plugin_name}:{c.name}") for c in components
+    ):
+        del settings["agent"]
+        errors.append(f'settings.agent "{printable_ascii(agent)}" does not name an agent of this plugin')
+    channels = _raw_field(manifest, "channels")
+    channel_errors = (
+        _channel_errors(channels, {c.name for c in components if c.kind == "mcp_server"})
+        if channels is not None else []
+    )
+    errors += channel_errors
+    if channels is not None and not channel_errors:
+        errors.append("channels are not supported in Ziro")
+    uc_failed = any(e.startswith("userConfig") for e in errors)  # parse_user_config notes: the plugin is strict
+    if uc_failed or channel_errors:
+        components = []
+    fields: dict[str, object] = {"user_config_schema": schema, "dependencies": dependencies, "settings": settings}
+    return fields, components, errors
 
 
 def import_claude_code(
@@ -88,6 +165,9 @@ def import_claude_code(
     else:
         components, comp_errors = resolve_components(plugin_dir, manifest, plugin_name=name, entry=entry)
         errors += comp_errors
+    extras: dict[str, object]
+    extras, components, extra_errors = _manifest_extras(plugin_dir, manifest, components, name)
+    errors += extra_errors
     entry_display, entry_enabled = e.get("displayName"), e.get("defaultEnabled")
     plugin = Plugin(
         id=f"{owner}/{name}",
@@ -109,10 +189,10 @@ def import_claude_code(
         license=m.license or "",
         keywords=m.keywords,
         repository=str(m.repository.get("url", "")) if isinstance(m.repository, dict) else m.repository or "",
-        settings=_settings(plugin_dir, m.settings, errors),
         has_bin=_is_dir(plugin_dir / "bin"),
-        import_errors=errors,
+        import_errors=list(dict.fromkeys(errors)),
         origin=origin,
+        **extras,  # type: ignore[arg-type]
     )
     from ziro.plugins.frontmatter import apply_frontmatter
 

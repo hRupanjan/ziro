@@ -1,0 +1,134 @@
+import json
+from pathlib import Path
+
+
+def _plugin_dir(tmp_path: Path, manifest: dict, files: dict | None = None) -> Path:
+    d = tmp_path / manifest.get("name", "p")
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+    for rel, text in (files or {}).items():
+        f = d / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text if isinstance(text, str) else json.dumps(text), encoding="utf-8")
+    return d
+
+
+def _imp(d: Path):
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+    from ziro.plugins.models import PluginSource
+
+    return import_claude_code(d, source=PluginSource(kind="local", locator=str(d)), scope="user")
+
+
+SKILL = "---\nname: s\ndescription: d\n---\nUse ${user_config.URL}\n"
+OPT = {"type": "string", "title": "t", "description": "d"}
+
+
+def test_user_config_parsed_and_refs_annotated(tmp_path):
+    p = _imp(_plugin_dir(tmp_path, {"name": "p", "userConfig": {"URL": OPT}},
+                         {"skills/s/SKILL.md": SKILL,
+                          ".mcp.json": {"mcpServers": {"api": {"command": "node", "env": {"T": "${user_config.TOKEN}"}}}}}))
+    assert list(p.user_config_schema) == ["URL"]
+    by_kind = {c.kind: c for c in p.components}
+    assert by_kind["skill"].payload["user_config_refs"] == ["URL"]
+    assert by_kind["mcp_server"].payload["user_config_refs"] == ["TOKEN"]
+
+
+def test_invalid_user_config_loads_nothing(tmp_path):
+    p = _imp(_plugin_dir(tmp_path, {"name": "p", "userConfig": {"K": {**OPT, "secret": 1}}},
+                         {"skills/s/SKILL.md": SKILL}))
+    assert p.components == []
+    assert 'userConfig.K: unknown key "secret"' in p.import_errors
+
+
+def test_default_enabled(tmp_path):
+    assert _imp(_plugin_dir(tmp_path / "a", {"name": "a", "defaultEnabled": False})).default_enabled is False
+    b = _imp(_plugin_dir(tmp_path / "b", {"name": "b", "defaultEnabled": "no"}))
+    assert b.default_enabled is True and "defaultEnabled must be a boolean" in b.import_errors
+
+
+def test_dependencies_shapes(tmp_path):
+    p = _imp(_plugin_dir(tmp_path, {"name": "p", "dependencies": [
+        "a", "b@m", {"name": "c", "marketplace": "n", "version": "^1"}, 3]}))
+    assert [d.label() for d in p.dependencies] == ["a", "b@m", "c@n"]
+    assert p.dependencies[2].version == "^1"
+    assert "dependencies entry is invalid: 3" in p.import_errors
+
+
+def test_settings_root_file_beats_manifest_and_status_line_noted(tmp_path):
+    p = _imp(_plugin_dir(tmp_path, {"name": "p", "settings": {"agent": "m-agent"}}, {
+        "agents/root-agent.md": "---\nname: root-agent\ndescription: d\n---\nbody\n",
+        "settings.json": {"agent": "root-agent", "theme": "x",
+                          "subagentStatusLine": {"type": "command", "command": "jq ."}}}))
+    assert p.settings == {"agent": "root-agent", "subagentStatusLine": "jq ."}
+    assert "settings.subagentStatusLine is not supported in Ziro" in p.import_errors
+
+
+def test_settings_agent_must_name_own_agent(tmp_path):
+    p = _imp(_plugin_dir(tmp_path, {"name": "p", "settings": {"agent": "ghost"}}))
+    assert "agent" not in p.settings
+    assert 'settings.agent "ghost" does not name an agent of this plugin' in p.import_errors
+
+
+def test_channels_parsed_and_noted(tmp_path):
+    mcp = {".mcp.json": {"mcpServers": {"telegram": {"command": "node"}}}}
+    ok = _imp(_plugin_dir(tmp_path / "ok", {"name": "ok", "channels": [
+        {"server": "telegram", "displayName": "Telegram", "userConfig": {"bot": {**OPT, "sensitive": True}}}]}, mcp))
+    assert "channels are not supported in Ziro" in ok.import_errors and ok.components
+    assert "bot" not in ok.user_config_schema
+    bad = _imp(_plugin_dir(tmp_path / "bad", {"name": "bad", "channels": [{"server": "nope"}]}, mcp))
+    assert bad.components == []
+    assert 'channels[0]: server "nope" is not an MCP server of this plugin' in bad.import_errors
+    extra = _imp(_plugin_dir(tmp_path / "ex", {"name": "ex", "channels": [{"server": "telegram", "x": 1}]}, mcp))
+    assert 'channels[0]: unknown key "x"' in extra.import_errors and extra.components == []
+
+
+def test_shell_form_hook_with_user_config_refused(tmp_path):
+    hooks = {"hooks": {"Stop": [{"hooks": [
+        {"type": "command", "command": "echo ${user_config.TOKEN}"},
+        {"type": "command", "command": "echo ok"}]}]}}
+    p = _imp(_plugin_dir(tmp_path, {"name": "p"}, {"hooks/hooks.json": hooks}))
+    assert [c.payload["command"] for c in p.components if c.kind == "hook"] == ["echo ok"]
+    assert "${user_config.TOKEN} is not allowed in a shell-form hook command (Stop)" in p.import_errors
+
+
+def test_exec_form_hook_args_allowed(tmp_path):
+    hooks = {"hooks": {"Stop": [{"hooks": [
+        {"type": "command", "command": "python", "args": ["x.py", "${user_config.TOKEN}"]}]}]}}
+    p = _imp(_plugin_dir(tmp_path, {"name": "p"}, {"hooks/hooks.json": hooks}))
+    hook = next(c for c in p.components if c.kind == "hook")
+    assert hook.payload["user_config_refs"] == ["TOKEN"]
+
+
+def test_monitor_command_refused(tmp_path):
+    p = _imp(_plugin_dir(tmp_path, {"name": "p"}, {"monitors/monitors.json": [
+        {"name": "m", "command": "tail ${user_config.LOG}", "description": "d"}]}))
+    assert not [c for c in p.components if c.kind == "monitor"]
+    assert "${user_config.LOG} is not allowed in a monitor command (m)" in p.import_errors
+
+
+def test_headers_helper_refused(tmp_path):
+    p = _imp(_plugin_dir(tmp_path, {"name": "p"}, {".mcp.json": {"mcpServers": {"api": {
+        "type": "http", "url": "https://x.example/mcp", "headersHelper": "get-token ${user_config.T}"}}}}))
+    assert not [c for c in p.components if c.kind == "mcp_server"]
+    assert "${user_config.T} is not allowed in headersHelper (api)" in p.import_errors
+
+
+def test_plugin_without_pr4_keys_is_unchanged(tmp_path):
+    p = _imp(_plugin_dir(tmp_path, {"name": "p"}, {"skills/s/SKILL.md": SKILL}))
+    assert (p.default_enabled, p.dependencies, p.user_config_schema, p.settings) == (True, [], {}, {})
+
+
+def test_dependency_names_must_be_safe_ids(tmp_path):
+    p = _imp(_plugin_dir(tmp_path, {"name": "p", "dependencies": [
+        "../evil", "a/b", "ok@m", {"name": "x", "marketplace": "../m"}, "\x1b[31mred"]}))
+    assert [d.label() for d in p.dependencies] == ["ok@m"]
+    assert sum(e.startswith("dependencies entry is invalid") for e in p.import_errors) == 4
+    assert not any("\x1b" in e for e in p.import_errors)
+
+
+def test_invalid_channels_and_dependencies_do_not_raise_on_odd_types(tmp_path):
+    p = _imp(_plugin_dir(tmp_path, {"name": "p", "dependencies": "x", "channels": "y", "userConfig": [1]}))
+    assert "dependencies must be an array" in p.import_errors
+    assert "channels must be an array" in p.import_errors
+    assert p.components == []

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ziro.plugins.user_config import UserConfigOption
 
@@ -47,6 +49,43 @@ class PluginSource(BaseModel):
     ref: str | None = None  # pinned commit/tag
 
 
+class PluginDependency(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    marketplace: str = ""
+    version: str = ""
+
+    def label(self) -> str:
+        return f"{self.name}@{self.marketplace}" if self.marketplace else self.name
+
+
+_DEP_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}")  # one safe segment: no "/", "..", control chars
+
+
+def parse_dependencies(raw: object) -> tuple[list[PluginDependency], list[str]]:
+    """``dependencies`` from a manifest: ``name``, ``name@market`` or ``{name, marketplace?, version?}``.
+    Names become plugin ids, so each must be one safe segment. Never raises."""
+    if raw is None:
+        return [], []
+    if not isinstance(raw, list):
+        return [], ["dependencies must be an array"]
+    deps: list[PluginDependency] = []
+    errors: list[str] = []
+    for item in raw:
+        name, market, version = None, "", ""
+        if isinstance(item, str):
+            name, _, market = item.partition("@")
+        elif isinstance(item, dict):
+            name, market, version = item.get("name"), item.get("marketplace") or "", item.get("version") or ""
+        if (isinstance(name, str) and isinstance(market, str) and isinstance(version, str)
+                and _DEP_ID.fullmatch(name) and (not market or _DEP_ID.fullmatch(market))):
+            deps.append(PluginDependency(name=name, marketplace=market, version=version[:64]))
+        else:
+            errors.append(f"dependencies entry is invalid: {json.dumps(item, default=str)[:80]}")
+    return deps, errors
+
+
 class Plugin(BaseModel):
     id: str  # "<marketplace-or-owner>/<name>"
     name: str
@@ -69,6 +108,7 @@ class Plugin(BaseModel):
     settings: dict[str, str] = Field(default_factory=dict)
     has_bin: bool = False
     user_config_schema: dict[str, UserConfigOption] = Field(default_factory=dict)
+    dependencies: list[PluginDependency] = Field(default_factory=list)
     import_errors: list[str] = Field(default_factory=list)  # visible import notes
     origin: PluginOrigin = "marketplace"
     # the CC marketplace entry (lives outside the plugin tree), bound into the trust hash

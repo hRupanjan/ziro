@@ -814,7 +814,7 @@ def test_describe_options_masks_sensitive(plugin):
   - `user_config.annotate_refs(components: list[PluginComponent], plugin_dir: Path) -> None`: sets `payload["user_config_refs"] = refs_in(json.dumps(payload, default=str) + text)` where `text` is the file at `plugin_dir / comp.path` when it is a `.md` file (else `""`).
   - `import_claude_code` result carries `user_config_schema`, `dependencies` and `settings` from this pass (`default_enabled` stays PR 1's value, Decision 17); `import_errors` deduped in order (`list(dict.fromkeys(...))`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_import_pr4.py
@@ -939,8 +939,8 @@ def test_plugin_without_pr4_keys_is_unchanged(tmp_path):
     assert (p.default_enabled, p.dependencies, p.user_config_schema, p.settings) == (True, [], {}, {})
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_import_pr4.py -q -p no:cacheprovider`. Expected: FAIL (`AttributeError`/`ValidationError` on the new fields, assertion errors on refusals).
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_import_pr4.py -q -p no:cacheprovider`. Expected: FAIL (`AttributeError`/`ValidationError` on the new fields, assertion errors on refusals).
+- [x] **Step 3: Implement.**
   - `models.py`: `import json`; add `PluginDependency`, `parse_dependencies`, `Plugin.dependencies`.
   - `user_config.py`: add `refuse_shell_refs` and `annotate_refs` (Interfaces, Decision 15). `refuse_shell_refs` reads the hook event for the message from `payload.get("cc_event") or comp.name`, the monitor command from `payload["config"]["command"]` when `config` is a dict and the command a string, the monitor name from `comp.name`, the server name from `comp.name`, and `payload["config"].get("headersHelper")` only when `config` is a dict and the helper is a string.
   - `import_claude_code.py`:
@@ -948,8 +948,8 @@ def test_plugin_without_pr4_keys_is_unchanged(tmp_path):
     - `_plugin_settings(plugin_dir, manifest_value) -> tuple[dict[str, str], list[str]]`: Decision 18 and 19; a root `settings.json` that is not valid JSON gives `settings.json is not valid JSON` and no settings; a non-object gives `settings must be an object`; `agent` that is present but not a non-empty string gives `settings.agent must be a string`.
     - `_channel_errors(raw, mcp_names: set[str]) -> list[str]`: non-list gives `channels must be an array`; per entry `i`: non-dict `channels[<i>] must be an object`; unknown keys (allowed `server`, `displayName`, `userConfig`) `channels[<i>]: unknown key "<k>"`; missing or non-string `server` `channels[<i>]: server is required`; unknown server `channels[<i>]: server "<s>" is not an MCP server of this plugin`; `userConfig` errors from `parse_user_config` prefixed `channels[<i>].`. Returns only the error list.
     - `_manifest_extras(plugin_dir, manifest, components) -> tuple[dict[str, object], list[PluginComponent], list[str]]`, called in `import_claude_code` right after PR 1's `resolve_components(...)` call and before the `Plugin(...)` is built. Order: parse `userConfig`; parse `dependencies` (`models.parse_dependencies`); `defaultEnabled`: only the Decision 17 note, from `_raw_field(manifest, "defaultEnabled", "default_enabled")`; `components, refusal_errors = refuse_shell_refs(components)`; `annotate_refs(components, plugin_dir)`; settings, then drop `settings["agent"]` with the note when no agent component has `name == value` or `f"{seg}:{name}" == value` (`seg` = the plugin's manifest name or dir name, the same value PR 1 passes as `plugin_name`); `channels`: when present compute `_channel_errors(raw, {c.name for c in components if c.kind == "mcp_server"})`, and when that is empty append `channels are not supported in Ziro`; finally, when the `userConfig` errors or channel errors are non-empty, `components = []`. Returns the field dict (`user_config_schema`, `dependencies`, `settings`), the components, and the errors. Pass the fields as keyword arguments to `Plugin(...)` (the `settings` value replaces PR 1's), extend `import_errors`, then dedupe.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_import_pr4.py tests/test_plugins_import.py tests/test_plugins_models.py tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): import userConfig, dependencies, defaultEnabled, settings and channels` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_import_pr4.py tests/test_plugins_import.py tests/test_plugins_models.py tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): import userConfig, dependencies, defaultEnabled, settings and channels` (trailer).
 
 ### Task 7: Activation order and dependency resolution in `effective_active_ids`
 
