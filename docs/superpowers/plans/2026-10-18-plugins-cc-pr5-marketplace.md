@@ -776,7 +776,7 @@ def parse_install_spec(spec: str) -> tuple[str, str] | None:
   - `compute_version(manifest_version: str, entry_version: str, spec: SourceSpec, hint: str) -> str` (decision 7).
   - `@functools.lru_cache(maxsize=1) def ssh_github_ok() -> bool` and `github_clone_url(repo: str) -> str` (`git@github.com:<repo>.git` when the probe passes and no prefer-HTTPS switch is set, else `https://github.com/<repo>.git`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import hashlib
@@ -885,8 +885,12 @@ def test_prefer_https_skips_probe(plugin_env, monkeypatch, var):
     assert not (plugin_env / "mark").exists()
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_fetchers_git.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.fetchers'`.
-- [ ] **Step 3: Implement.** Key bodies:
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_fetchers_git.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.fetchers'`.
+
+> Run 2026-10-20 (worker): 38 failed, 0 passed, every failure the stated
+> `ModuleNotFoundError: No module named 'ziro.plugins.fetchers'`.
+
+- [x] **Step 3: Implement.** Key bodies:
 
 ```python
 def git_env() -> dict[str, str]:
@@ -920,8 +924,57 @@ def _fetch_git_subdir(spec: SourceSpec, dest: Path) -> str:
 ```
 
 `fetch()` dispatches on `spec.kind`, wraps `UnsafePathError`, `subprocess.CalledProcessError` (message: first line of `stderr`), `subprocess.TimeoutExpired`, `OSError` into `FetchError`, and `rmtree(dest)` on any failure. `local`: `Path(spec.path)` must be a dir, then `shutil.copytree`. Unimplemented kinds raise `FetchError(f"unsupported source kind: {spec.kind}")` until Tasks 4 and 5. `ssh_github_ok`: `exe = shutil.which("ssh")`; none means False; run `[exe, "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new", "git@github.com"]`, `capture_output=True, text=True, timeout=10`; return `"successfully authenticated" in (out + err)`; any exception is False. `github_clone_url` checks the two prefer-HTTPS env vars (`== "1"`) before calling the probe. In `installer.py` replace `_looks_git`, `_fetch`, `_rmtree` definitions with `from ziro.plugins.fetchers import fetch_raw as _fetch, looks_git as _looks_git, rmtree as _rmtree`. Module docstring: no em-dashes.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_fetchers_git.py tests/test_plugin_installer.py tests/test_plugin_marketplace.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
-- [ ] **Step 5: Commit** `feat(plugins): fetchers module with sha pinning, git-subdir, non-interactive git, SSH probe` (trailer).
+
+> Run 2026-10-20 (worker): implemented in `packages/ziro-core/src/ziro/plugins/fetchers.py`
+> with the adaptations below (the plan's bodies are the shape, the adaptations are
+> recorded in `.nightly/pr5-task3.md`):
+>
+> 1. **`installer._rmtree` keeps its containment guard.** A plain re-export of
+>    `fetchers.rmtree` would delete the plugin data root: the existing
+>    `tests/test_plugin_installer.py::test_rmtree_refuses_data_root` calls
+>    `installer._rmtree(<the data dir>)` and expects the data to survive. The
+>    installer's `_rmtree` therefore keeps its "strict child of the plugins dir"
+>    check and delegates the delete itself to `fetchers.rmtree` (one delete
+>    implementation, no lost containment).
+> 2. **A local path is cloned as `file://`.** `git clone --depth 1 /path` ignores
+>    the depth (git prints "warning: --depth is ignored in local clones"), so the
+>    plan's "a ref-only fetch stays `--depth 1`" would be a full clone for a local
+>    remote and `test_ref_fetch_is_shallow_and_reports_head` could not hold. A
+>    local directory is therefore cloned through its `file://` url (percent
+>    encoded, so a space in the path is harmless).
+> 3. **Every ref, sha and url is validated before use** (the task's security
+>    requirement; the plan only had `check_rel_path` for the subdir): a ref or
+>    url that starts with `-`, a url with git's transport-helper syntax
+>    (`ext::`, `file::`, ...), a url holding `--upload-pack` or whitespace, a ref
+>    that is not a plain ref name and a sha that is not hex are all refused with a
+>    `FetchError` before any process starts. The clone argv ends with `--`, so a
+>    url can never be read as an option and a `-c` config can never be injected
+>    through it.
+> 4. **A fetch error never carries a credential.** The message is the first line
+>    of git's stderr with the password of any url redacted (`user:***@`), and the
+>    `FetchError` is raised outside the `except` block, so the original error
+>    (whose argv holds the url) never becomes its context.
+> 5. **`display()` is the exact text; `safe_display()` is the console text.** The
+>    approval of a command source must compare the exact text, so `display()`
+>    returns it unchanged; `safe_display()` is the ASCII-only, bounded rendering
+>    for the UI. (Task 5 should refuse a command that holds control characters
+>    rather than approve a sanitized twin of it.)
+> 6. **`SourceSpec.from_json` raises `ValueError`** on an unknown kind; the
+>    ledger reader (Task 7) catches it. `to_json`/`from_json` round-trip.
+> 7. **An existing empty destination is accepted** (removed first): `git clone`
+>    clones into an existing empty directory, so the local copy must behave the
+>    same. A destination that exists with content, or a symlink, is refused and
+>    left untouched.
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_fetchers_git.py tests/test_plugin_installer.py tests/test_plugin_marketplace.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+
+> Run 2026-10-20 (worker): 80 passed (the three files named in the step);
+> `tests/test_plugin_fetchers_git.py` alone is 39 passed. `uv run mypy .`:
+> Success (687 source files). The whole suite is 5592 passed, 3 skipped, 0 failed
+> (the three skips are the pre-existing ones: the DeBERTa ONNX export is not
+> cached, `reportlab` is missing, a Windows-only path form).
+
+- [x] **Step 5: Commit** `feat(plugins): fetchers module with sha pinning, git-subdir, non-interactive git, SSH probe` (trailer).
 
 ---
 

@@ -24,15 +24,16 @@ from __future__ import annotations
 import json
 import re
 import shutil
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Literal
 
 from ziro.core import trust
-from ziro.plugins import discovery, vars
+from ziro.plugins import discovery, fetchers, vars
 from ziro.plugins.adapters.import_claude_code import import_claude_code
 from ziro.plugins.consent import ConsentManifest, build_consent_manifest
+from ziro.plugins.fetchers import fetch_raw as _fetch
+from ziro.plugins.fetchers import looks_git as _looks_git
 from ziro.plugins.models import PluginSource
 
 ConsentDecision = Literal["install", "safe_only", "cancel"]
@@ -139,23 +140,10 @@ def _install_spec_error(source: str) -> str:
 
 # --- fetch ------------------------------------------------------------------
 
-def _looks_git(source: str) -> bool:
-    return source.startswith("git@") or source.endswith(".git") or "://" in source
-
-
-def _fetch(source: str, ref: str | None, dest: Path) -> None:
-    """Clone (git) or copy (local path) ``source`` into ``dest`` (must not exist)."""
-    if _looks_git(source):
-        cmd = ["git", "clone", "--depth", "1"]
-        if ref:
-            cmd += ["--branch", ref]
-        cmd += [source, str(dest)]
-        subprocess.run(cmd, check=True, capture_output=True, text=True)
-    else:
-        p = Path(source)
-        if not p.is_dir():
-            raise FileNotFoundError(f"local source not found: {source}")
-        shutil.copytree(p, dest)
+# The fetch itself lives in ``ziro.plugins.fetchers`` (PR 5): one git runner
+# with a non-interactive environment, validated refs and urls, and a sha pin.
+# ``_fetch`` clones (git) or copies (local path) into a destination that must
+# not exist yet.
 
 
 # The slot is plugin-controlled (last segment of plugin.id): it must be ONE plain path segment
@@ -196,7 +184,7 @@ def _rmtree(path: Path, *, root: Path | None = None) -> None:
     target = path.resolve()
     if target.parent != pdir or target == vars.data_root().resolve():
         return
-    shutil.rmtree(path, ignore_errors=True)
+    fetchers.rmtree(path)
 
 
 # --- install / update / remove ---------------------------------------------
