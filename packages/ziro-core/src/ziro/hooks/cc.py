@@ -672,8 +672,10 @@ def cc_stdin(event: HookEvent, ctx: HookContext) -> dict[str, object]:
 
 
 def plugin_option_env(plugin_id: str) -> dict[str, str]:
-    """PR 4 fills this with CLAUDE_PLUGIN_OPTION_<KEY> values."""
-    return {}
+    """``CLAUDE_PLUGIN_OPTION_<KEY>`` for every option with a value (sensitive ones too: the env is the only sink)."""
+    from ziro.plugins.user_config import option_env
+
+    return option_env(plugin_id)
 
 
 # The only inherited variables: what a program needs to find itself, its locale and its proxy and CA settings. Provider keys, tokens and
@@ -785,9 +787,15 @@ def _command_argv(spec: HookSpec, ctx: HookContext, h: CcHandler) -> list[str] |
     if h.args is not None:
         from ziro.plugins.vars import expand_plugin_vars
 
+        from ziro.plugins.user_config import argv_values
+
+        pid = spec.plugin_id or ""
+
         def expand(text: str) -> str:
-            return expand_plugin_vars(text, plugin_root=Path(h.plugin_root), plugin_id=spec.plugin_id or "",
-                                      project_dir=Path(project_dir(ctx)))
+            # argv shows in `ps`: a sensitive value is never substituted here (it reaches the hook via its env)
+            return expand_plugin_vars(text, plugin_root=Path(h.plugin_root), plugin_id=pid,
+                                      project_dir=Path(project_dir(ctx)),
+                                      user_config=argv_values(pid) if pid else None, allow_sensitive=True)
 
         command = expand(h.command)
         return [shutil.which(command) or command, *(expand(a) for a in h.args)]
@@ -881,8 +889,17 @@ def _cancelled(ctx: HookContext) -> Callable[[], bool] | None:
     return fn if callable(fn) else None
 
 
+def _argv_names_secret(plugin_id: str, h: CcHandler) -> bool:
+    from ziro.plugins.user_config import sensitive_ref
+
+    return any(sensitive_ref(plugin_id, t) for t in (h.command, *(h.args or ())))
+
+
 def _run_command(spec: HookSpec, ctx: HookContext, h: CcHandler) -> CcHookResult:
     base = _base(spec, ctx, h)
+    if h.args is not None and spec.plugin_id and _argv_names_secret(spec.plugin_id, h):
+        return CcHookResult(None, error="a sensitive option cannot go on a command line (read its CLAUDE_PLUGIN_OPTION_ variable)",
+                            hook_name=base.hook_name, on_failure=base.on_failure)
     argv = _command_argv(spec, ctx, h)
     if argv is None:
         return CcHookResult(None, error="no interpreter", hook_name=base.hook_name, on_failure=base.on_failure)

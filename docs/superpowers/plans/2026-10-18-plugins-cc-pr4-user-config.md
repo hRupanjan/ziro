@@ -1100,7 +1100,7 @@ def test_discover_plugins_enabled_flag_and_missing_dep_note(tmp_path, monkeypatc
   - `discovery.plugin_skill_config_block(skill_name: str) -> str | None`.
   - `ziro.hooks.cc.plugin_option_env(plugin_id)` returns `user_config.option_env(plugin_id)` (PR 3's hook point filled); the legacy `_run_shell` env for a spec with `plugin_id` also merges it; a plugin hook whose plugin `hooks_blocked` returns `HookDecision.allow()` without running.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_user_config_surfacing.py
@@ -1214,8 +1214,8 @@ def test_native_hook_unaffected(tmp_path):
     assert out.read_text(encoding="utf-8") == "ran"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_surfacing.py -q -p no:cacheprovider`. Expected: FAIL (MCP server present before configuration, literal `${user_config.TOKEN}` in templates, no env var).
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_surfacing.py -q -p no:cacheprovider`. Expected: FAIL (MCP server present before configuration, literal `${user_config.TOKEN}` in templates, no env var).
+- [x] **Step 3: Implement.**
   - `user_config.py`: `component_blocked` per Decision 13 (`needed` = all required keys for `kind == "hook"`, else `set(payload.get("user_config_refs") or []) & required`; first missing key in `missing_required` order); `blocked_components`; `hooks_blocked`.
   - `discovery.py`:
     - `enabled_plugin_mcp_servers`: in the component loop, `if user_config.component_blocked(p, comp): continue` before translation; pass `user_config=user_config.code_values(p.id)` into `_cc_mcp_to_server` (add the keyword-only parameter `user_config: Mapping[str, str] | None = None` to `_cc_mcp_to_server` and forward it with `allow_sensitive=True` to each `expand_plugin_vars` call PR 1 placed inside it). Import `ziro.plugins.user_config` inside the function.
@@ -1231,8 +1231,8 @@ def test_native_hook_unaffected(tmp_path):
     - `hooks/cc.py` exec-form `args` expansion (PR 3 Decision 5): `user_config=user_config.code_values(spec.plugin_id), allow_sensitive=True` when `spec.plugin_id` is set.
     - Shell-form hook `command`, monitor `command` and `headersHelper` expansions get no `user_config` (refused at import, Decision 15).
     Then `grep -rn "expand_plugin_vars(" packages/ziro-core/src packages/ziro-cli/src` must list only these sites plus `ziro/plugins/vars.py` itself and the Task 9 persona call; any other hit is a new site the run log names, given the Markdown view when it expands a body and the code view otherwise.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_surfacing.py tests/test_plugin_hooks.py tests/test_plugin_hook_gate.py tests/test_plugin_mcp_scope.py tests/test_plugin_skill_scope.py tests/test_plugin_agents.py tests/test_plugin_subagent_gate.py tests/test_plugin_macro_gate.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): substitute user config values and keep unconfigured components off` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_surfacing.py tests/test_plugin_hooks.py tests/test_plugin_hook_gate.py tests/test_plugin_mcp_scope.py tests/test_plugin_skill_scope.py tests/test_plugin_agents.py tests/test_plugin_subagent_gate.py tests/test_plugin_macro_gate.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): substitute user config values and keep unconfigured components off` (trailer).
 
 ### Task 9: Plugin `settings.agent` persona (S1)
 

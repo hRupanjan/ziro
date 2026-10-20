@@ -567,11 +567,61 @@ def code_values(plugin_id: str) -> dict[str, str]:
     return _view(plugin_id, mask_sensitive=False)
 
 
+def argv_values(plugin_id: str) -> dict[str, str]:
+    """The code view minus sensitive options: an argv entry shows in ``ps``, so a secret never goes there."""
+    plugin = _plugin(plugin_id)
+    sensitive = {k for k, o in _schema(plugin).items() if o.sensitive}
+    return {k: v for k, v in code_values(plugin_id).items() if k not in sensitive}
+
+
+def sensitive_ref(plugin_id: str, text: str) -> str | None:
+    """The first sensitive option key ``text`` references (the key name only, never a value)."""
+    plugin = _plugin(plugin_id)
+    sensitive = {k for k, o in _schema(plugin).items() if o.sensitive}
+    return next((k for k in refs_in(text) if k in sensitive), None)
+
+
 def option_env(plugin_id: str) -> dict[str, str]:
     try:
-        return {f"CLAUDE_PLUGIN_OPTION_{k.upper()}": v for k, v in get_values(plugin_id, include_sensitive=True).items()}
+        return {f"CLAUDE_PLUGIN_OPTION_{k.upper()}": v for k, v in get_values(plugin_id, include_sensitive=True).items()
+                if "\x00" not in v}  # a NUL in an environment value makes the spawn raise
     except Exception:  # noqa: BLE001, a hook env must never break a run
         return {}
+
+
+def component_blocked(plugin: Plugin, comp: PluginComponent) -> str | None:
+    """Why ``comp`` stays off until a required option has a value (Decision 13), else ``None``. Never raises."""
+    try:
+        required = {k for k, o in _schema(plugin).items() if o.required}
+        if not required:
+            return None
+        refs = comp.payload.get("user_config_refs")
+        needed = required if comp.kind == "hook" else required & set(refs if isinstance(refs, list) else [])
+        if not needed:
+            return None
+        key = next((k for k in missing_required(plugin) if k in needed), None)
+        if key is None:
+            return None
+        kind = comp.kind.replace("_", " ")
+        return (f"{kind} {printable_ascii(comp.name)[:80]} is off: it needs plugin option {key} "
+                f"(run /plugins config {printable_ascii(plugin.id)[:80]})")
+    except Exception:  # noqa: BLE001, an advisory check must never break discovery
+        logger.debug("component_blocked failed for {}", getattr(plugin, "id", "?"))
+        return None
+
+
+def blocked_components(plugin: Plugin) -> list[str]:
+    notes = (component_blocked(plugin, c) for c in plugin.components)
+    return [n for n in notes if n]
+
+
+def hooks_blocked(plugin_id: str) -> bool:
+    """True when the registered plugin has a required option without a value. Never raises."""
+    try:
+        plugin = _plugin(plugin_id)
+        return plugin is not None and bool(missing_required(plugin))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def describe_options(plugin: Plugin) -> list[str]:

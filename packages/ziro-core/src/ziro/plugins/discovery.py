@@ -369,6 +369,23 @@ def plugin_skill_owners() -> dict[str, str]:
     return out
 
 
+def plugin_skill_config_block(skill_name: str) -> str | None:
+    """Why a plugin skill is off until a required option has a value, else ``None``. Never raises."""
+    try:
+        from ziro.plugins import user_config
+
+        owner = plugin_skill_owners().get(skill_name)
+        plugin = next((p for p in _surface_plugins() if p.id == owner), None)
+        if plugin is None:
+            return None
+        for comp in plugin.components:
+            if comp.kind == "skill" and skill_name in (comp.name, Path(comp.path).parent.name):
+                return user_config.component_blocked(plugin, comp)
+    except Exception:  # noqa: BLE001
+        logger.debug("plugin_skill_config_block failed for %s", skill_name)
+    return None
+
+
 def enabled_plugin_agent_specs() -> list[tuple[str, Path]]:
     """``(namespaced_id, agent-md path)`` for every INSTALLED plugin's ``agents/*.md``
     (F33.2), so they surface as spawn-only subagents. Id is ``<plugin>:<agent>`` to
@@ -377,6 +394,8 @@ def enabled_plugin_agent_specs() -> list[tuple[str, Path]]:
     per-thread at spawn time (``ziro.subagents.tool._plugin_gate``), same as
     ``enabled_plugin_skill_roots``/``combined_skill_roots``. ``_REGISTRY is None`` →
     []."""
+    from ziro.plugins import user_config
+
     out: list[tuple[str, Path]] = []
     for p in _surface_plugins():
         base = _plugin_dir(p)
@@ -387,7 +406,7 @@ def enabled_plugin_agent_specs() -> list[tuple[str, Path]]:
         # from the authoritative install key.
         ns = p.id.rsplit("/", 1)[-1]
         for comp in p.components:
-            if comp.kind != "agent":
+            if comp.kind != "agent" or user_config.component_blocked(p, comp):
                 continue
             md = base / comp.path
             if md.is_file():
@@ -398,6 +417,8 @@ def enabled_plugin_agent_specs() -> list[tuple[str, Path]]:
 def plugin_subagent_owners() -> dict[str, str]:
     """``{namespaced_subagent_id: plugin_id}`` for every installed plugin's
     ``agents/*.md`` — used to gate ``spawn_subagent`` by the thread's active set."""
+    from ziro.plugins import user_config
+
     out: dict[str, str] = {}
     for p in _surface_plugins():
         base = _plugin_dir(p)
@@ -405,7 +426,7 @@ def plugin_subagent_owners() -> dict[str, str]:
             continue
         ns = p.id.rsplit("/", 1)[-1]
         for comp in p.components:
-            if comp.kind == "agent" and (base / comp.path).is_file():
+            if comp.kind == "agent" and not user_config.component_blocked(p, comp) and (base / comp.path).is_file():
                 out[f"{ns}:{comp.name}"] = p.id
     return out
 
@@ -418,11 +439,14 @@ def expand_for_plugin(text: str, plugin_id: str) -> str:
         from ziro.core.paths import resolve_workspace_root
         from ziro.plugins.vars import expand_plugin_vars
 
+        from ziro.plugins import user_config
+
         plugin = next((p for p in _surface_plugins() if p.id == plugin_id), None)
         base = _plugin_dir(plugin) if plugin is not None else None
         if base is None:
             return text
-        return expand_plugin_vars(text, plugin_root=base, plugin_id=plugin_id, project_dir=resolve_workspace_root())
+        return expand_plugin_vars(text, plugin_root=base, plugin_id=plugin_id, project_dir=resolve_workspace_root(),
+                                  user_config=user_config.markdown_values(plugin_id), allow_sensitive=False)
     except Exception:
         return text
 
@@ -450,11 +474,13 @@ def enabled_plugin_command_specs() -> list[tuple[str, str, str, str]]:
     """``(namespaced_id, template, description, plugin_id)`` for every INSTALLED
     plugin's ``commands/*.md`` (the union — activation is gated per-thread at dispatch,
     F-thread-plugins). ``_REGISTRY`` None → []. ``!bash`` forms stripped as before."""
+    from ziro.plugins import user_config
+
     out: list[tuple[str, str, str, str]] = []
     for p in _surface_plugins():
         ns = p.id.rsplit("/", 1)[-1].lower()
         for comp in p.components:
-            if comp.kind != "command":
+            if comp.kind != "command" or user_config.component_blocked(p, comp):
                 continue
             template = expand_for_plugin(_strip_shell_blocks(str(comp.payload.get("template", ""))), p.id)
             description = str(comp.payload.get("description", ""))
@@ -464,15 +490,20 @@ def enabled_plugin_command_specs() -> list[tuple[str, str, str, str]]:
 
 def _cc_mcp_to_server(
     cfg: dict, *, name: str, plugin_root: Path, plugin_id: str, allow_helper: bool = False,
+    user_config: Mapping[str, str] | None = None,
 ) -> dict | None:
     """Translate a Claude-Code ``.mcp.json`` server entry into a ziro
     ``mcp_servers.yaml`` server config (the shape ``McpManager`` consumes), expanding
     plugin path variables. Returns None for an entry that names neither a command
     (stdio) nor a url, and for ``ws`` with headers. ``allow_helper`` (the caller's
-    trust verdict) carries ``headersHelper`` as ``headers_helper*`` runtime keys."""
+    trust verdict) carries ``headersHelper`` as ``headers_helper*`` runtime keys. ``user_config`` (the code
+    view, sensitive values included) fills ``${user_config.KEY}`` in env, url and headers only: never in a
+    command line (a sensitive reference there raises ``ValueError`` naming the key) and never in
+    ``headersHelper``."""
     if not isinstance(cfg, dict):
         return None
     from ziro.core.paths import resolve_workspace_root
+    from ziro.plugins import user_config as user_config_mod
     from ziro.plugins.vars import expand_plugin_vars, plugin_data_dir
 
     project_dir = resolve_workspace_root()
@@ -480,15 +511,25 @@ def _cc_mcp_to_server(
     def _x(v: str) -> str:
         return expand_plugin_vars(v, plugin_root=plugin_root, plugin_id=plugin_id, project_dir=project_dir)
 
+    def _xc(v: str) -> str:
+        return expand_plugin_vars(v, plugin_root=plugin_root, plugin_id=plugin_id, project_dir=project_dir,
+                                  user_config=user_config, allow_sensitive=True)
+
+    def _xa(v: str) -> str:
+        key = user_config_mod.sensitive_ref(plugin_id, v) if user_config else None
+        if key:
+            raise ValueError(f"option {key} is sensitive and cannot be used in a command line")
+        return _xc(v)
+
     if cfg.get("command"):
         args = cfg.get("args")
         env = cfg.get("env")
         return {
             "transport": "stdio",
-            "command": _x(str(cfg["command"])),
-            "args": [_x(str(a)) for a in args] if isinstance(args, list) else [],
+            "command": _xa(str(cfg["command"])),
+            "args": [_xa(str(a)) for a in args] if isinstance(args, list) else [],
             "env": {
-                **({str(k): _x(str(v)) for k, v in env.items()} if isinstance(env, dict) else {}),
+                **({str(k): _xc(str(v)) for k, v in env.items()} if isinstance(env, dict) else {}),
                 "CLAUDE_PLUGIN_ROOT": plugin_root.as_posix(),
                 "CLAUDE_PLUGIN_DATA": plugin_data_dir(plugin_id).as_posix(),
             },
@@ -498,11 +539,11 @@ def _cc_mcp_to_server(
         return None
     t = str(cfg.get("type", "")).lower()
     raw_headers = cfg.get("headers")
-    headers = {str(k): _x(str(v)) for k, v in raw_headers.items()} if isinstance(raw_headers, dict) else {}
+    headers = {str(k): _xc(str(v)) for k, v in raw_headers.items()} if isinstance(raw_headers, dict) else {}
     helper = cfg.get("headersHelper")
     if t == "ws":
-        return None if headers or helper else {"transport": "websocket", "url": _x(url)}
-    server: dict = {"transport": "sse" if t == "sse" else "streamable_http", "url": _x(url)}
+        return None if headers or helper else {"transport": "websocket", "url": _xc(url)}
+    server: dict = {"transport": "sse" if t == "sse" else "streamable_http", "url": _xc(url)}
     if headers:
         server["headers"] = headers
     if allow_helper and isinstance(helper, str) and helper.strip():
@@ -545,6 +586,7 @@ def enabled_plugin_mcp_servers(
     if reg is None:
         return {}
     from ziro.core import trust
+    from ziro.plugins import user_config
 
     pool = _surface_plugins() if active_ids is not None else reg.enabled()
     out: dict[str, dict] = {}
@@ -557,7 +599,7 @@ def enabled_plugin_mcp_servers(
         ns = p.id.rsplit("/", 1)[-1]
         trusted: bool | None = None  # computed on first need, once per plugin
         for comp in p.components:
-            if comp.kind != "mcp_server":
+            if comp.kind != "mcp_server" or user_config.component_blocked(p, comp):
                 continue
             cfg = comp.payload.get("config", {})
             dangerous = any(g.kind == "process_spawn" for g in comp.grants)
@@ -570,6 +612,7 @@ def enabled_plugin_mcp_servers(
                 server = _cc_mcp_to_server(
                     cfg, name=comp.name, plugin_root=base, plugin_id=p.id,
                     allow_helper=bool(trusted) and _has_helper(cfg),
+                    user_config=user_config.code_values(p.id) if comp.payload.get("user_config_refs") else None,
                 )
             except Exception as exc:  # noqa: BLE001 (one bad component must not block a session)
                 logger.debug("plugin %s mcp server %r skipped: %s", p.id, comp.name, exc)
