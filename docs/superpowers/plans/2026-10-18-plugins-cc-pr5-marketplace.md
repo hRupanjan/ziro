@@ -2949,7 +2949,7 @@ def test_worker_repairs_node_deps_even_when_updates_disabled(setup, monkeypatch)
   - `list` adds `  update pending trust` to a row whose ledger entry has `pending_trust`.
   - `marketplace add` prints the `MarketplaceRefused` text and exits 1; `marketplace auto-update <name> on|off` (prints `auto-update on for <name>` / `off`, plus `note: Claude Code settings set autoUpdate for "<name>" and win` when the CC entry sets it; unknown name exits 1); `marketplace accept` / `decline` call Task 10 with `cc_settings.default_project_dir()` and print each line.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import json
@@ -3024,10 +3024,10 @@ def test_accept_and_decline(plugin_env, capsys):
     assert "added marketplace team" in capsys.readouterr().out
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_cli_marketplace.py -q -p no:cacheprovider`. Expected: FAIL (`unchanged:` line missing, `invalid choice: 'auto-update'`).
-- [ ] **Step 3: Implement** the interfaces above. Keep `_register_preapproved_best_effort` for `install` and `marketplace`. Every new message is ASCII without em-dashes.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_cli_marketplace.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(cli): ziro plugin accepts plugin@market, asks before commands, toggles marketplace auto-update` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_cli_marketplace.py -q -p no:cacheprovider`. Expected: FAIL (`unchanged:` line missing, `invalid choice: 'auto-update'`).
+- [x] **Step 3: Implement** the interfaces above. Keep `_register_preapproved_best_effort` for `install` and `marketplace`. Every new message is ASCII without em-dashes.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_cli_marketplace.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(cli): ziro plugin accepts plugin@market, asks before commands, toggles marketplace auto-update` (trailer).
 
 ---
 
