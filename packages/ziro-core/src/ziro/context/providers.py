@@ -253,8 +253,10 @@ class MonitorsContextProvider:
         if batch is None:
             return None
         version, text = batch
-        # The header is the framing label: the body is the lines, escaped so a
-        # plugin line cannot forge a prompt section.
+        # The header is the framing label: the body is the lines, framed as
+        # plugin-provided text (the same helper the output styles use), so a
+        # monitor line is fenced data and can neither forge a prompt section
+        # nor read as an instruction of its own.
         body = text[len(HEADER):] if text.startswith(HEADER) else text
         return ContextSnapshot(self.key, version, prompt_block(HEADER.strip(), body))
 

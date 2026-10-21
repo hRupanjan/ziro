@@ -80,3 +80,24 @@ def test_plugin_data_dir_swallows_oserror(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Path, "mkdir", boom)
     assert plugin_data_dir("mk/x").name == "mk-x"
+
+
+def test_the_quote_hook_quotes_the_paths_only(tmp_path):
+    """A caller that puts the expansion into a shell command quotes the paths.
+
+    The path values are transformed; the other values (a user_config value, an
+    ``extra`` value) are not paths and stay as they are."""
+    import shlex
+
+    root = tmp_path / "p r"
+    proj = tmp_path / "proj; rm -rf /"
+    out = _x(
+        "${CLAUDE_PLUGIN_ROOT}/s.sh ${CLAUDE_PROJECT_DIR} ${user_config.K}",
+        root,
+        project=proj,
+        user_config={"K": "v"},
+        quote=shlex.quote,
+    )
+    assert out.startswith(shlex.quote(root.as_posix()))
+    assert shlex.quote(proj.as_posix()) in out
+    assert out.endswith("v")

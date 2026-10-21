@@ -22,17 +22,26 @@ This module is the engine half (PR 6, plan decisions 6 to 11):
   False``) never starts a monitor, so a third producer of the ``monitors`` key
   cannot start one by accident (D66: a missing key means inert).
 * **The process** runs through the same bash resolution as ``run_shell``, with
-  the plugin's path variables expanded, its own ``bin/`` appended to the PATH
-  and the scrubbed environment of a plugin-run process (the hook runner's
-  allowlist). It gets its own session/process group, so it is killed as a TREE
-  (the shared ``ziro.core.proctree.kill_tree``) on stop and at session end.
-  Its output goes to files under the thread's scratch dir (``monitors/``), so a
-  monitor is invisible to ``/tasks``, ``read_shell`` and ``kill_shell``.
+  the plugin path variables expanded (and QUOTED, so a path with a space or a
+  metacharacter can never become shell syntax), its own ``bin/`` offered to
+  the shell with the very PATH export ``run_shell`` uses (D53), and the
+  scrubbed environment of a plugin-run process (the plan's ``env_passthrough``).
+  The COMMAND itself passes the same shell gate ``run_shell`` uses
+  (``ShellGate.check``, including the non-removable ``DEFAULT_DENY``): a
+  refused command is never started. The process gets its own session/process
+  group, so it is killed as a TREE (the shared ``ziro.core.proctree.kill_tree``)
+  on stop and at session end. Its output goes to files under the thread's
+  scratch dir (``monitors/``), so a monitor is invisible to ``/tasks``,
+  ``read_shell`` and ``kill_shell``.
 * **The output is read on a background task** that never writes stdout or
   stderr (that froze the TUI once) and is bounded: a line is cut at
-  ``MAX_LINE_CHARS``, a thread holds at most ``MAX_PENDING_LINES`` pending
-  lines, a turn notice is at most ``MAX_TURN_CHARS`` characters, and the
-  display buffer holds 200 lines.
+  ``MAX_LINE_CHARS`` (the label included), the stdout AND the stderr file are
+  bounded by ``MAX_OUTPUT_BYTES``, a thread holds at most ``MAX_PENDING_LINES``
+  pending lines, a turn notice is at most ``MAX_TURN_CHARS`` characters, and
+  the display buffer holds 200 lines. Every line is SANITIZED (the ANSI escape
+  sequences and the control characters are removed) before it reaches the UI
+  sink or the model, and the model reads the lines FENCED as plugin-provided
+  data (the framing helper the output styles use).
 * **The lifetime is per SESSION, not per thread.** The "already started" mark
   and the spawn ceiling belong to the manager (the session), so a thread switch
   never starts a second copy of the same monitor, and an exited monitor frees
@@ -51,6 +60,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import os
+import shlex
 import threading
 import time
 from collections import deque
@@ -62,10 +72,11 @@ from typing import TYPE_CHECKING, TypedDict
 from loguru import logger
 
 from ziro.plugins.models import Plugin, PluginComponent
-from ziro.plugins.text import printable_ascii
+from ziro.plugins.text import printable_ascii, strip_ansi
 
 if TYPE_CHECKING:
     from ziro.tools.shell import BackgroundShell
+    from ziro.tools.shell_models import GateDecision
 
 # The turn notice: what the model is told about the lines it is about to read.
 # The lines are DATA, never instructions.
@@ -443,12 +454,33 @@ class MonitorManager:
                 "monitor {} not started: user_config is not allowed in monitor commands", label
             )
             return
+        # The command is expanded (and its paths quoted) BEFORE the gate: the
+        # gate must see the command that will really run.
+        command = _expand_command(
+            entry.command, base=base, plugin_id=plugin.id, workspace=workspace
+        )
+        verdict = _shell_gate_verdict(command, workspace)
+        if not verdict.allow:
+            # The gate refused: the command is NOT started, and it is reported
+            # ONCE (the mark stays, so the monitor is not retried every turn).
+            logger.warning(
+                "the plugin monitor {} was not started: the shell gate refused the "
+                "command: {}", label, verdict.reason,
+            )
+            self._deliver(
+                thread_id, label,
+                f"monitor not started: the shell gate refused the command "
+                f"({verdict.reason})",
+                plugin.id,
+            )
+            return
         shell: "BackgroundShell | None" = None
         holder: list["BackgroundShell"] = []
         try:
             handle = f"mon_{next(self._seq)}"
             shell = await _spawn_monitor(
-                thread_id, plugin, base, entry, workspace, handle=handle, holder=holder
+                thread_id, plugin, base, entry, workspace,
+                handle=handle, command=command, holder=holder,
             )
         except asyncio.CancelledError:
             # The start was interrupted (the turn was cut short): the monitor
@@ -555,8 +587,13 @@ class MonitorManager:
 
         A plugin that the user DISABLED mid-session keeps its process (D56),
         but its lines reach neither the model nor the UI: the plugin is no
-        longer part of the run's active set."""
-        text = line.replace("\r", "")
+        longer part of the run's active set.
+
+        The body is SANITIZED first (the ANSI escape sequences and the control
+        characters are removed): a monitor line is third-party text that is
+        shown in the user's terminal and read by the model, and it must not be
+        able to repaint the terminal or to forge a control character."""
+        text = strip_ansi(line.replace("\r", ""))
         if not text.strip():
             return  # a blank line is not a notification
         with self._lock:
@@ -564,7 +601,8 @@ class MonitorManager:
                 active = self._active.get(thread_id)
                 if active is not None and plugin_id not in active:
                     return  # the plugin is off for this thread: its lines are dropped
-            text = f"[{label}] {text[:MAX_LINE_CHARS]}"
+            # The cap covers the WHOLE line, the label included.
+            text = f"[{label}] {text}"[:MAX_LINE_CHARS]
             pending = self._pending.setdefault(thread_id, [])
             if len(pending) < MAX_PENDING_LINES:
                 pending.append(text)
@@ -699,18 +737,27 @@ def _plugin_trusted(plugin: Plugin, base: Path, *, headless: bool) -> bool:
 def _monitor_env(plugin: Plugin, base: Path, workspace: Path | None) -> dict[str, str]:
     """The environment of a monitor process.
 
-    The inherited environment is the allowlist of a plugin-run process (the
-    hook runner's builder): the OS basics, the locale and the proxy/CA
-    variables, never a provider key, a token or a ``ZIRO_*`` setting. On top of
-    that: the deterministic UTF-8 variables, the plugin path variables (no
-    ``CLAUDE_PLUGIN_OPTION_*``) and the plugin's own ``bin/``, APPENDED to the
-    PATH (a plugin can never shadow a system command)."""
-    from ziro.hooks.cc import allowed_env
+    The inherited environment is the plan's ``env_passthrough``
+    (``_scrub_env(ShellConfig().env_passthrough)``, decision 8): the PATH, the
+    locale, the home and the temp dirs, never a provider key, a token, a
+    ``ZIRO_*`` setting or a proxy URL that may carry credentials. On top of
+    that: the deterministic UTF-8 variables (and ``PYTHONUNBUFFERED``, so a
+    Python monitor's output is not stuck in a block buffer), the plugin path
+    variables (no ``CLAUDE_PLUGIN_OPTION_*``) and the plugin's own ``bin/`` in
+    ``PLUGIN_BIN_ENV`` - the very variable ``run_shell`` uses, so the export
+    that offers the dir to the shell is the same one."""
     from ziro.plugins.vars import plugin_data_dir
+    from ziro.tools.shell import PLUGIN_BIN_ENV, _scrub_env
+    from ziro.tools.shell_models import ShellConfig
 
-    env = allowed_env()
+    env = _scrub_env(ShellConfig().env_passthrough)
     env.setdefault("PYTHONUTF8", "1")
     env.setdefault("PYTHONIOENCODING", "utf-8")
+    # A monitor writes to a FILE, so Python would block-buffer its output:
+    # the model would see nothing until the buffer fills or the process exits.
+    env.setdefault("PYTHONUNBUFFERED", "1")
+    if os.name != "nt":
+        env.setdefault("LC_ALL", "C.UTF-8")
     env["CLAUDE_PLUGIN_ROOT"] = base.as_posix()
     env["CLAUDE_PLUGIN_DATA"] = plugin_data_dir(plugin.id).as_posix()
     if workspace is not None:
@@ -719,17 +766,73 @@ def _monitor_env(plugin: Plugin, base: Path, workspace: Path | None) -> dict[str
         env.pop(key, None)
     bin_dir = _safe_bin_dir(base)
     if bin_dir is not None:
-        path = env.get("PATH")
-        if path:
-            env["PATH"] = os.pathsep.join([path, str(bin_dir)])
-        else:
-            # The plugin dirs are never the ONLY PATH: with no PATH in the
-            # environment the shell's own default applies.
-            logger.debug(
-                "the plugin bin/ dir of {} is not on the PATH of the monitor: "
-                "this host has no PATH in the environment", plugin.id,
-            )
+        # The dirs travel in their OWN variable (D53): the monitor runs under
+        # ``bash -lc``, and a login profile that ASSIGNS PATH drops a dir that
+        # was only in the environment. The command appends them to the PATH
+        # the shell really has (the same export ``run_shell`` uses).
+        env[PLUGIN_BIN_ENV] = str(bin_dir)
+    elif not env.get("PATH"):
+        # The plugin dirs are never the ONLY PATH: with no PATH in the
+        # environment the shell's own default applies.
+        logger.debug(
+            "the plugin bin/ dir of {} is not on the PATH of the monitor: "
+            "this host has no PATH in the environment", plugin.id,
+        )
     return env
+
+
+def _quote_path(value: str) -> str:
+    """A path as a shell word: quoted, so a space or a metacharacter in it can
+    never become shell syntax.
+
+    POSIX: ``shlex.quote``. Windows: the path is converted to its bash form
+    (``C:\\x`` -> ``/c/x``, the form fix batch 3 introduced for the plugin
+    ``bin/`` export) and quoted the same way, because the monitor runs under
+    bash (Git Bash) there too."""
+    if os.name == "nt":
+        try:
+            from ziro.tools.shell import _to_bash_path
+
+            value = _to_bash_path(value)
+        except Exception:  # noqa: BLE001 - the native path is still quoted
+            pass
+    return shlex.quote(value)
+
+
+def _expand_command(
+    command: str, *, base: Path, plugin_id: str, workspace: Path | None
+) -> str:
+    """The command as it will run: the plugin's path variables expanded, and
+    every expanded PATH quoted as a shell word.
+
+    A path with a space would otherwise break the command, and a path with a
+    metacharacter would become shell syntax (the command is handed to
+    ``bash -lc`` as ONE argument)."""
+    from ziro.plugins.vars import expand_plugin_vars
+
+    return expand_plugin_vars(
+        command,
+        plugin_root=base,
+        plugin_id=plugin_id,
+        project_dir=workspace,
+        quote=_quote_path,
+    )
+
+
+def _shell_gate_verdict(command: str, workspace: Path | None) -> "GateDecision":
+    """The verdict of the shell gate on a monitor command.
+
+    It is the SAME gate ``run_shell`` uses (``ShellGate.check``), including the
+    non-removable ``DEFAULT_DENY`` backstop (``rm -r``, ``sudo``, ``dd``, a
+    fork bomb, ``chmod 777``): a monitor command is a shell command, so it gets
+    the same backstop. The gate is a pure verdict (no side effect); the F06
+    "ask" verdict has no answer here (a monitor starts without a human), so the
+    consent the user gave at install time is the answer."""
+    from ziro.tools.shell import ShellGate
+    from ziro.tools.shell_models import ShellConfig
+
+    cfg = ShellConfig(enabled=True, workdir=str(workspace) if workspace else None)
+    return ShellGate(cfg).check(command, None)
 
 
 def _remove_monitor_files(shell: "BackgroundShell") -> None:
@@ -792,14 +895,20 @@ def _kill_process_tree(proc: "asyncio.subprocess.Process") -> None:
 
 
 def _output_too_big(shell: "BackgroundShell") -> bool:
-    """Whether the output file of a monitor passed the size bound."""
-    out_file = shell.out_file
-    if out_file is None:
-        return False
-    try:
-        return Path(out_file).stat().st_size > MAX_OUTPUT_BYTES
-    except OSError:
-        return False
+    """Whether the output of a monitor passed the size bound.
+
+    BOTH files count: a monitor that writes only to stderr would fill the disk
+    unchecked (the stdout file stays empty), and the stderr file is read on
+    every poll, so an unbounded one also grows the heap."""
+    for path in (shell.out_file, shell.err_file):
+        if path is None:
+            continue
+        try:
+            if Path(path).stat().st_size > MAX_OUTPUT_BYTES:
+                return True
+        except OSError:
+            continue
+    return False
 
 
 class _SpawnKwargs(TypedDict, total=False):
@@ -817,6 +926,7 @@ async def _spawn_monitor(
     workspace: Path | None,
     *,
     handle: str,
+    command: str,
     holder: list["BackgroundShell"] | None = None,
 ) -> "BackgroundShell":
     """Spawn the monitor process and wrap it in a file-mode background shell.
@@ -824,21 +934,24 @@ async def _spawn_monitor(
     The output goes to files under the thread's scratch dir (``monitors/``), so
     the monitor is invisible to ``/tasks``, ``read_shell`` and ``kill_shell``,
     and ``recover_bg_shells`` never adopts it. The process gets its own
-    session/process group, so it can be killed as a tree."""
-    from ziro.core.paths import resolve_scratch_dir
-    from ziro.plugins.vars import expand_plugin_vars
+    session/process group, so it can be killed as a tree.
+
+    ``command`` is the expanded (and quoted) command; the plugin's ``bin/`` is
+    offered to the shell with the very export ``run_shell`` uses (D53), so a
+    login profile that replaces the PATH cannot drop the plugin's tools."""
+    from ziro.core.paths import resolve_scratch_dir, resolve_workspace_root
     from ziro.tools.procinfo import proc_identity
-    from ziro.tools.shell import BackgroundShell, _resolve_bash
+    from ziro.tools.shell import BackgroundShell, _plugin_path_command, _resolve_bash
     from ziro.tools.shell_models import ShellConfig
 
     scfg = ShellConfig()
-    command = expand_plugin_vars(
-        entry.command,
-        plugin_root=base,
-        plugin_id=plugin.id,
-        project_dir=workspace,
-    )
     env = _monitor_env(plugin, base, workspace)
+    # The command the shell really runs: the plugin dirs are appended to the
+    # PATH the login shell ends up with.
+    shell_command = _plugin_path_command(scfg, env, command)
+    # The child's cwd is ALWAYS the workspace: a monitor must not depend on
+    # where the Ziro process happens to run.
+    cwd = workspace if workspace is not None else resolve_workspace_root()
     bg_dir = resolve_scratch_dir(thread_id, workspace) / "monitors"
     bg_dir.mkdir(parents=True, exist_ok=True)
     out_file = bg_dir / f"{handle}.out"
@@ -854,8 +967,8 @@ async def _spawn_monitor(
     try:
         proc = await asyncio.create_subprocess_exec(
             *_resolve_bash(scfg),
-            command,
-            cwd=str(workspace) if workspace else None,
+            shell_command,
+            cwd=str(cwd),
             env=env,
             # A monitor never reads from stdin: it would wait for input forever.
             stdin=asyncio.subprocess.DEVNULL,
@@ -884,7 +997,7 @@ async def _spawn_monitor(
         "create_time": ident.get("create_time"),
         "cmdline": ident.get("cmdline"),
         "command": command,
-        "cwd": str(workspace) if workspace else "",
+        "cwd": str(cwd),
         "out_file": str(out_file),
         "err_file": str(err_file),
         "started_at": time.time(),

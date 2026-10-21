@@ -11,10 +11,34 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 # style'), so a plugin-controlled line may not.
 _HEADING = re.compile(r"(?m)^(\s*)#")
 
+# The ANSI escape sequences: the CSI ones (colours, cursor moves, the screen
+# clear), the OSC ones (the window title) and the other two-byte escapes. A
+# monitor line that keeps them could repaint or retitle the user's terminal.
+_ANSI = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"          # CSI: ESC [ params final
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"  # OSC: ESC ] ... BEL (or ST)
+    r"|\x1b[@-Z\\-_]"                   # the other two-byte escapes
+    r"|\x9b[0-?]*[ -/]*[@-~]"           # the 8-bit CSI
+)
+
+# The control characters that are left after the ANSI sequences are gone: the
+# C0 ones (TAB excepted: it is ordinary text in a log line), DEL and the C1
+# ones. The printable text, including the non-ASCII letters, survives.
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
 
 def printable_ascii(text: str) -> str:
     """Drop control characters, then escape non-ASCII (``\\xe9``, ``\\u202e``)."""
     return _CONTROL.sub("", text).encode("ascii", "backslashreplace").decode("ascii")
+
+
+def strip_ansi(text: str) -> str:
+    """The text without its ANSI escape sequences and its control characters.
+
+    Unlike :func:`printable_ascii` the non-ASCII letters survive, so a
+    legitimate log line keeps its accents; only the sequences that could
+    repaint (or retitle) the terminal are removed."""
+    return _CONTROL_CHARS.sub("", _ANSI.sub("", text))
 
 
 def escape_headings(text: str) -> str:
@@ -22,10 +46,22 @@ def escape_headings(text: str) -> str:
     return _HEADING.sub(r"\1\\#", text)
 
 
+def _fence(body: str) -> str:
+    """A backtick fence longer than any backtick run inside ``body``.
+
+    The body cannot close the fence, so it stays inside the block."""
+    runs = [len(run) for run in re.findall(r"`+", body)]
+    return "`" * max(3, max(runs, default=0) + 1)
+
+
 def prompt_block(label: str, body: str) -> str:
     """Frame plugin-provided text for the model.
 
     The label says where the text comes from and what it is for; the body is
-    escaped so it cannot forge a prompt section (the same rule the hook text
-    follows in ``ziro.context.providers``)."""
-    return f"{label}\n{escape_headings(body)}"
+    FENCED (a fence longer than any backtick run inside it, so the body can
+    neither close the fence nor break out of the block) and its headings are
+    escaped, so it can neither forge a prompt section nor read as an
+    instruction of its own. The same rule the hook text follows in
+    ``ziro.context.providers``."""
+    fence = _fence(body)
+    return f"{label}\n{fence}\n{escape_headings(body)}\n{fence}"

@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from ziro.core.paths import resolve_user_root
@@ -58,23 +58,30 @@ def expand_plugin_vars(
     user_config: Mapping[str, str] | None = None,
     allow_sensitive: bool = False,
     extra: Mapping[str, str] | None = None,
+    quote: "Callable[[str], str] | None" = None,
 ) -> str:
     """``allow_sensitive`` is part of the contract: callers pass only values they may expand.
 
     A mapping that HOLDS SECRETS (the code view of a plugin's options) is refused
     unless ``allow_sensitive`` is set: the flag is the gate, not a comment. The
-    message never carries a value."""
+    message never carries a value.
+
+    ``quote`` transforms the expanded PATH values (the plugin root, the plugin
+    data dir and the project dir) before they are substituted: a caller that
+    puts the result into a shell command passes a quoting function, so a path
+    with a space or a metacharacter can never become shell syntax. The other
+    values are not paths and are never quoted."""
     if "${" not in text:
         return text
 
     def sub(m: re.Match[str]) -> str:
         name = m.group(1)
         if name == "CLAUDE_PLUGIN_ROOT":
-            return plugin_root.as_posix()
+            return _quoted(plugin_root.as_posix(), quote)
         if name == "CLAUDE_PLUGIN_DATA":
-            return plugin_data_dir(plugin_id).as_posix()
+            return _quoted(plugin_data_dir(plugin_id).as_posix(), quote)
         if name == "CLAUDE_PROJECT_DIR" and project_dir is not None:
-            return project_dir.as_posix()
+            return _quoted(project_dir.as_posix(), quote)
         if user_config and name.startswith("user_config.") and name[12:] in user_config:
             if not allow_sensitive and getattr(user_config, "holds_secrets", False):
                 raise ValueError("a sensitive plugin option cannot be expanded into this text")
@@ -84,3 +91,10 @@ def expand_plugin_vars(
         return m.group(0)
 
     return _VAR.sub(sub, text)
+
+
+def _quoted(value: str, quote: "Callable[[str], str] | None") -> str:
+    """The value as the caller wants it (quoted, or as it is)."""
+    if quote is None:
+        return value
+    return quote(value)

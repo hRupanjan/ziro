@@ -2675,3 +2675,59 @@ gh pr create \
   That is decision 4 (and the plan's own test pins it), so the review's minor is a plan
   contradiction, not a bug: it is left as it is.
 
+- **Fix batch 4 deviation 1 (the monitor gate fails closed).** Decision 6 makes the `monitors`
+  run-config key the interactivity gate, and D66 says a missing `plugins_headless` key means
+  inert. The implementation read the key as "headless only when it is explicitly True", so a
+  config with the `monitors` key and no `plugins_headless` key was treated as INTERACTIVE and
+  the trust call ran with `headless=False`. The gate now reads it the way the plugin `bin/`
+  path reads it (`extras.plugin_bin_dirs`): a missing key means headless, so only a run that
+  carries the explicit interactive marker (`plugins_headless: False`) ever starts a monitor.
+  The TUI launcher and the REPL both set that marker (D66), so the shipped paths are
+  unchanged; a third producer of the `monitors` key (the SDK, a queue job, a future host) is
+  protected by default.
+- **Fix batch 4 deviation 2 (the monitor lifetime is per SESSION).** Decision 11 says a thread
+  switch does not stop a monitor, but the "already started" mark and the spawn ceiling were
+  keyed by the thread, so a thread switch started a SECOND copy of the same monitor and the
+  per-thread ceiling never bounded the session. Both are now keyed by the session (the
+  manager): the mark is `(plugin id, monitor name)` and the ceiling counts the LIVE monitors
+  of the whole session, so an exited monitor frees its slot. A plugin that LEFT the registry
+  (an uninstall, a removal, a rename) has its monitors stopped; a plugin that is merely
+  DISABLED keeps its process (D56, and the plan's own pinned test) but its lines reach
+  neither the model nor the UI any more.
+- **Fix batch 4 deviation 3 (the session end stops the monitors FIRST).** The teardown of the
+  turn runner and of the REPL stopped the monitors after two long awaits (the extraction
+  drain and the session-end hook), so a slow teardown could leave a monitor process alive
+  after Ziro exited; a monitor leads its own session, so such an orphan is never reaped. The
+  monitors now stop FIRST, before any long await, and the teardown waits (bounded) for the
+  killed trees.
+- **Fix batch 4 deviation 4 (the monitor command passes the shell gate).** The command went
+  straight from the manifest into `bash -lc`: the `ShellGate` backstop (the non-removable
+  `DEFAULT_DENY`) and the F06 verdict were never consulted. The command now passes the SAME
+  gate `run_shell` uses (`ShellGate.check`, `DEFAULT_DENY` included); a refused command is
+  never started and the refusal is reported once (to the model and to the log). The F06 "ask"
+  verdict has no answer here (a monitor starts without a human), so the consent the user gave
+  at install time is the answer.
+- **Fix batch 4 deviation 5 (the expanded paths are quoted).** The path variables were
+  expanded into the raw command text, so a path with a space broke the monitor and a path with
+  a metacharacter became shell syntax. The expansion now quotes every path value as a shell
+  word (`shlex.quote`; on Windows the path is converted to its bash form first, the form fix
+  batch 3 introduced for the plugin `bin/` export). `expand_plugin_vars` takes the quoting
+  function as an argument, so the one expansion helper serves every caller.
+- **Fix batch 4 deviation 6 (the plugin `bin/` reaches the monitor).** The dirs were only
+  appended to the inherited PATH, but the monitor runs under `bash -lc` and a login profile
+  that ASSIGNS the PATH drops them (the exact bug D53 introduced `PLUGIN_BIN_ENV` for). The
+  dirs now travel in `PLUGIN_BIN_ENV` and the command appends them to the PATH the shell
+  really has, with the very export `run_shell` uses (`_plugin_path_command`).
+- **Fix batch 4 deviation 7 (the monitor environment).** The plan's decision 8 says
+  `_scrub_env(ShellConfig().env_passthrough)`; the implementation used the hook runner's
+  allowlist, which also carries the proxy variables (a proxy URL may hold credentials). The
+  environment is the plan's `env_passthrough` now, plus `PYTHONUNBUFFERED` (the output is a
+  FILE, so Python would block-buffer it and the model would see nothing).
+- **Fix batch 4 deviation 8 (the output is sanitized and fenced).** Only the label was
+  sanitized, so a monitor line kept its ANSI escape sequences and its control characters all
+  the way to the UI sink and to the model (a monitor that tails a CI log carries third-party
+  text). Every line body is now sanitized (the ANSI sequences and the control characters are
+  removed, the printable text and the non-ASCII letters survive), the per-line cap covers the
+  WHOLE line (the label included), the stderr file is bounded like the stdout file, and the
+  lines reach the model FENCED as plugin-provided data (the framing helper the output styles
+  use, `ziro.plugins.text.prompt_block`).
