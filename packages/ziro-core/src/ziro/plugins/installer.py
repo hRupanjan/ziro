@@ -80,6 +80,10 @@ ORPHAN_MAX_AGE_DAYS = 14
 # The marketplace entry written into the installed tree (so the trust hash
 # covers it and a changed entry re-requires consent).
 ENTRY_FILE = ".ziro-entry.json"
+# The download folder of the bundle cache survives a re-consent: it is plugin
+# CONTENT (the trust hash covers it, PR 6 decision 14), so the archive the
+# consent covers must not be removed with the cache around it.
+_KEPT_DOWNLOADS = frozenset({".mcpb-cache/downloads"})
 # A version string is plugin-controlled: it becomes ONE directory name.
 MAX_VERSION_CHARS = 64
 _UNSAFE_VERSION = re.compile(r"[^A-Za-z0-9._-]")
@@ -605,6 +609,23 @@ def _stage_spec(
             _rmtree(staging, root=pdir)
             return InstallResult("error", "", None, f"the marketplace entry was not stored: {exc}", None)
 
+    # D14: a bundle whose reference is an https url is DOWNLOADED here, at
+    # stage time, so the consent manifest is built from the bytes that are on
+    # disk: the archive lands in the tree (under the download folder of the
+    # bundle cache, which the trust hash covers), so the consent covers the
+    # bytes the server runs from. It happens after the strip of a shipped
+    # .mcpb-cache (that strip would remove the download) and before the
+    # import (the import extracts the archive and builds the consent). A
+    # failed download is a note, never a failed install: the bundle is simply
+    # not there, and the server never starts.
+    download_notes: list[str] = []
+    try:
+        from ziro.plugins.bundles import download_url_bundles
+
+        download_notes = download_url_bundles(staging)
+    except Exception as exc:  # noqa: BLE001 - a failed download is a note, not a crash
+        logger.debug("the bundle download failed: {}", exc)
+
     kind: Literal["git", "local", "marketplace"]
     if market:
         kind = "marketplace"
@@ -628,6 +649,14 @@ def _stage_spec(
     except Exception as exc:  # noqa: BLE001
         _rmtree(staging, root=pdir)
         return InstallResult("error", "", None, f"import failed: {exc}", None)
+
+    # the notes of a download that failed (the reason, with the url redacted):
+    # they belong to the consent, so the user sees why the bundle is missing.
+    if download_notes:
+        from ziro.plugins.models import add_note
+
+        for message in download_notes:
+            add_note(plugin, f"a bundle was not downloaded: {message}")
 
     if plugin_id:
         pid = plugin_id
@@ -1521,12 +1550,14 @@ def retrust(plugin_id: str, *, consent: ConsentFn) -> InstallResult:
     # without its packages and a tree that cannot be walked is never consented
     # to. The .mcpb-cache is stripped here too (the update path strips it at
     # staging): the trust hash excludes it, so a tree that still holds one
-    # would be consented to with unhashed content in it.
+    # would be consented to with unhashed content in it. The download folder of
+    # the bundle cache is the exception: it is plugin CONTENT (the trust hash
+    # covers it, PR 6 decision 14), so the archive the consent covers stays.
     try:
         from ziro.plugins import node_deps
 
         had_cache = node_deps.holds_shipped_cache(path)
-        node_deps.strip_node_modules(path, node_deps.SHIPPED_UNHASHED)
+        node_deps.strip_node_modules(path, node_deps.SHIPPED_UNHASHED, keep=_KEPT_DOWNLOADS)
     except OSError as exc:
         return InstallResult("error", pid, str(path),
                              f"the shipped node_modules could not be removed: {exc}", manifest)

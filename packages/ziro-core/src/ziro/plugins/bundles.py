@@ -35,6 +35,11 @@ ships an MCP server, so this module treats every byte of it as hostile:
   the plugin variables from PR 1's ``expand_plugin_vars``. An unknown name (a
   ``${user_config.KEY}`` one, for example) stays exactly as written, so no
   environment variable and no shell syntax can enter a command.
+* A bundle that is an https url is DOWNLOADED at stage time, through PR 5's
+  guarded downloader only, and the url is checked for a credential and
+  against the marketplace policy before it is fetched, stored or printed.
+  The archive lands in the tree (under the download folder of the bundle
+  cache), so the consent covers the bytes the server runs from.
 
 Every function here returns an error STRING (or ``None``) instead of raising,
 so an import never raises. The only exception is a corrupt archive inside the
@@ -68,19 +73,32 @@ if TYPE_CHECKING:  # pragma: no cover - the models are only needed for the types
 __all__ = [
     "BUNDLE_SUFFIXES",
     "CACHE_DIR",
+    "archive_digest",
     "archive_path",
     "bundle_cache_dir",
     "bundle_ref",
     "bundle_server_config",
     "default_values",
+    "display_ref",
+    "download_bundle",
+    "download_url_bundles",
     "ensure_extracted",
     "extracted_dir",
+    "is_bundle_url",
     "is_url",
     "read_bundle_manifest",
     "required_keys",
     "safe_extract",
     "substitute",
+    "url_bundle_refs",
+    "url_refusal",
 ]
+
+# The number of url bundles one plugin may download. A plugin declares its own
+# servers, so it could name an unbounded number of urls: the downloads happen
+# BEFORE the user consents, and each one may be as big as PR 5's archive cap,
+# so the count is bounded (the rest is not downloaded, and the user is told).
+MAX_URL_BUNDLES = 8
 
 # The bundle suffixes Claude Code accepts (case-insensitive on the wire).
 BUNDLE_SUFFIXES = (".mcpb", ".dxt")
@@ -224,6 +242,204 @@ def extracted_dir(cache: Path, archive: Path) -> tuple[Path | None, str | None]:
     except Exception as exc:  # noqa: BLE001 - an unreadable archive is an error text
         return None, str(exc)
     return cache / f"{archive.stem}-{digest[:12]}", None
+
+
+def archive_digest(archive: Path) -> str | None:
+    """The sha256 of an archive's bytes (None when it cannot be read).
+
+    The digest is what binds an extraction to the archive it came from, and it
+    is shown in the consent, so the user sees WHICH bytes the server runs
+    from.
+    """
+    try:
+        return _archive_sha256(archive)
+    except Exception:  # noqa: BLE001 - an unreadable archive has no digest
+        return None
+
+
+# --- the URL bundles (decision 14) --------------------------------------------
+#
+# A bundle whose reference is an https url is DOWNLOADED at STAGE time (the
+# installer), never at run time: the consent manifest is then built from the
+# bytes that are on disk, so the consent covers the archive the server runs
+# from, and the archive is plugin content (it lives in the tree, under the
+# download folder of the bundle cache, which the trust hash covers).
+#
+# The download goes ONLY through PR 5's guarded downloader: the https-only
+# rule, the SSRF guard, the redirect cap, the size cap and the timeout are
+# PR 5's, and PR 5's tests cover them. There is no second https client here
+# and ``ziro.webfetch`` is not touched.
+#
+# The url is checked BEFORE it is fetched, stored or printed: a url that
+# carries a credential is refused (the credential would end up in a note, a
+# log line and the consent), and the host is checked against the marketplace
+# policy, the same check PR 5 applies to a source.
+
+
+def is_bundle_url(ref: str) -> bool:
+    """Whether a url names a bundle archive (its path ends in a bundle suffix)."""
+    if not is_url(ref):
+        return False
+    try:
+        path = urlsplit(ref).path
+    except ValueError:  # a malformed authority
+        return False
+    return path.lower().endswith(BUNDLE_SUFFIXES)
+
+
+def display_ref(ref: str) -> str:
+    """A bundle reference as it may be SHOWN (a url never shows a credential).
+
+    The reference of a url bundle is plugin-controlled and may carry a
+    credential, so it is redacted wherever Ziro prints it (a note, a log line
+    or the consent).
+    """
+    if not is_url(ref):
+        return ref
+    from ziro.plugins.fetchers import redact
+
+    try:
+        return redact(ref)
+    except Exception:  # noqa: BLE001 - a reference is never worth an exception
+        return "a bundle url"
+
+
+def url_refusal(url: str) -> str:
+    """The refusal for a bundle url ("" when it may be fetched).
+
+    Two checks, both before the url is fetched, stored or printed:
+
+    * a url that carries a credential is refused: the credential would end up
+      in a note, a log line and the consent manifest;
+    * the host is checked against the marketplace policy (the blocklist), the
+      same check PR 5 applies to a source: a host the enterprise policy
+      blocks is never fetched. The strict allowlist names MARKETPLACES, not
+      the assets of a plugin, so it does not apply to a bundle url.
+    """
+    from ziro.plugins import fetchers
+
+    if not url.lower().startswith("https://"):
+        # https only (the same rule PR 5's downloader applies)
+        return "only https downloads are allowed"
+    refusal = fetchers.credential_refusal(url)
+    if refusal:
+        return refusal
+    try:
+        from ziro.plugins import marketplace
+
+        return marketplace.check_source({"source": "url", "url": url}, allowlist=False) or ""
+    except Exception:  # noqa: BLE001 - a policy check must never raise
+        logger.debug("the marketplace policy check failed")
+        return "the bundle url is not allowed by the marketplace policy"
+
+
+def download_bundle(url: str, dest: Path) -> str | None:
+    """Download a bundle archive to ``dest``; the error text or ``None``.
+
+    The download goes only through PR 5's guarded downloader (its caps are
+    PR 5's: the archive size cap and the archive timeout), and the url is
+    checked for a credential and against the marketplace policy first, so a
+    forbidden url is never fetched.
+
+    The bytes are written to a temporary file that is renamed into place: a
+    failed or a partial download leaves nothing behind (there is no archive
+    for the import to extract, and no half archive for the trust hash to
+    cover).
+    """
+    refusal = url_refusal(url)
+    if refusal:
+        return refusal
+    from ziro.plugins import fetchers
+
+    try:
+        data = fetchers.download(
+            url,
+            max_bytes=fetchers.ARCHIVE_MAX_BYTES,
+            timeout=fetchers.ARCHIVE_TIMEOUT_S,
+        )
+    except fetchers.FetchError as exc:
+        return str(exc)
+    part = dest.with_name(dest.name + ".part")
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        part.write_bytes(data)
+        part.replace(dest)
+    except OSError as exc:
+        _remove_path(part)
+        return f"the bundle archive could not be written: {exc}"
+    return None
+
+
+def url_bundle_refs(plugin_dir: Path) -> list[str]:
+    """The url bundles a plugin tree declares (the https refs of its manifests).
+
+    Only the ``.mcpb``/``.dxt`` urls are bundles to download: a url with
+    another suffix is not one (PR 1 surfaces it as a bundle marker, and it
+    gets the "not downloaded" note). A missing or a broken manifest gives no
+    reference at all.
+
+    Two files are read: the plugin's own manifest (``.claude-plugin/plugin.json``)
+    and the marketplace entry the installer wrote into the tree
+    (``.ziro-entry.json``), because either one can declare the servers of a
+    plugin.
+    """
+    refs: list[str] = []
+    for name in (".claude-plugin/plugin.json", ".ziro-entry.json"):
+        path = plugin_dir / name
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+        value = raw.get("mcpServers")
+        items: list[object] = []
+        if isinstance(value, str):
+            items = [value]
+        elif isinstance(value, list):
+            items = list(value)
+        for item in items:
+            if not isinstance(item, str) or not is_bundle_url(item):
+                continue
+            if item not in refs:
+                refs.append(item)
+    return refs
+
+
+def download_url_bundles(plugin_dir: Path) -> list[str]:
+    """Download the url bundles of a plugin tree; the errors (each one logged).
+
+    The download happens at STAGE time (decision 14), so the consent manifest
+    is built from the bytes that are on disk. An existing download is never
+    re-fetched: the staging tree is fresh, so an update fetches the bytes
+    again and a changed archive changes the content hash, which needs a new
+    consent (the update waits for it, it never auto-trusts).
+
+    The cache is the in-tree one (a staged tree is always a Ziro install, so
+    the cache lives in the tree and the trust hash covers the download).
+    """
+    errors: list[str] = []
+    refs = url_bundle_refs(plugin_dir)
+    if len(refs) > MAX_URL_BUNDLES:
+        # the downloads happen before the user consents, and a plugin declares
+        # its own urls: the count is bounded (the rest is not downloaded).
+        errors.append(
+            f"the plugin declares {len(refs)} url bundles; only the first "
+            f"{MAX_URL_BUNDLES} are downloaded"
+        )
+        refs = refs[:MAX_URL_BUNDLES]
+    for ref in refs:
+        dest = archive_path(plugin_dir, ref, plugin_dir / CACHE_DIR)
+        if dest is None:
+            errors.append(f"{display_ref(ref)}: the bundle url has no place to land")
+            continue
+        if dest.is_file():
+            continue  # an existing download is never re-fetched
+        error = download_bundle(ref, dest)
+        if error is not None:
+            logger.warning("the bundle download failed for {}: {}", display_ref(ref), error)
+            errors.append(f"{display_ref(ref)}: {error}")
+    return errors
 
 
 # --- the record of an extraction (OUTSIDE the plugin tree) --------------------

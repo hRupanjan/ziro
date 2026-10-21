@@ -228,13 +228,16 @@ def _plugin_dir(plugin: "Plugin") -> Path | None:
     return d if d.is_dir() else None
 
 
-def _grant_detail(name: str, cfg: Mapping[str, object]) -> str:
+def _grant_detail(name: str, cfg: Mapping[str, object], digest: str | None = None) -> str:
     """The consent detail of a bundled server: its name and what it runs.
 
     The command and the arguments are shown EXACTLY as the bundle wrote them
     (the ``${user_config.KEY}`` references are still references here: the
     consent is built at import time, before any value is filled in, so a
     sensitive value never reaches the manifest).
+
+    The digest of the archive the server runs from is shown too: the consent
+    covers these exact bytes, so the user can see WHICH archive it is.
     """
     command = str(cfg.get("command") or "")
     args = cfg.get("args")
@@ -242,7 +245,10 @@ def _grant_detail(name: str, cfg: Mapping[str, object]) -> str:
     if isinstance(args, list):
         parts += [str(a) for a in args]
     spawn = " ".join(part for part in parts if part)
-    return f"bundled MCP server {name}: {spawn}" if spawn else f"bundled MCP server {name}"
+    detail = f"bundled MCP server {name}: {spawn}" if spawn else f"bundled MCP server {name}"
+    if digest:
+        detail = f"{detail} (archive sha256 {digest})"
+    return detail
 
 
 def apply_extras(plugin_dir: Path, plugin: "Plugin") -> None:
@@ -286,11 +292,13 @@ def apply_bundle(plugin_dir: Path, plugin: "Plugin", comp: "PluginComponent") ->
     Never raises: every refusal is a note on the plugin.
     """
     from ziro.plugins.bundles import (
+        archive_digest,
         archive_path,
         bundle_cache_dir,
         bundle_ref,
         bundle_server_config,
         default_values,
+        display_ref,
         ensure_extracted,
         is_url,
         read_bundle_manifest,
@@ -305,26 +313,28 @@ def apply_bundle(plugin_dir: Path, plugin: "Plugin", comp: "PluginComponent") ->
     comp.grants = []
     cache = bundle_cache_dir(plugin_dir, plugin)
     archive = archive_path(plugin_dir, ref, cache)
+    shown = display_ref(ref)  # a url never shows a credential
     if archive is None or not archive.is_file():
         if is_url(ref):
             # only a Ziro install downloads a bundle (decision 14)
-            _note(plugin, f"Bundled MCP server {ref} is not downloaded; reinstall the plugin to fetch it")
+            _note(plugin, f"Bundled MCP server {shown} is not downloaded; reinstall the plugin to fetch it")
         else:
-            _note(plugin, f"Bundled MCP server {ref} not found")
+            _note(plugin, f"Bundled MCP server {shown} not found")
         return
     dest, error = ensure_extracted(cache, archive)
     if error is not None or dest is None:
-        _note(plugin, f"Bundled MCP server {ref} rejected: {error or 'the archive could not be extracted'}")
+        _note(plugin, f"Bundled MCP server {shown} rejected: {error or 'the archive could not be extracted'}")
         return
     manifest, error = read_bundle_manifest(dest)
     if error is not None or manifest is None:
-        _note(plugin, f"Bundled MCP server {ref} rejected: {error or 'the manifest could not be read'}")
+        _note(plugin, f"Bundled MCP server {shown} rejected: {error or 'the manifest could not be read'}")
         return
     cfg, error = bundle_server_config(manifest, dest, plugin=plugin, plugin_root=plugin_dir)
     if error is not None or cfg is None:
-        _note(plugin, f"Bundled MCP server {ref} has no server.mcp_config")
+        _note(plugin, f"Bundled MCP server {shown} has no server.mcp_config")
         return
     name = str(manifest.get("name") or comp.name)
+    digest = archive_digest(archive) or ""
     comp.name = name
     comp.payload["config"] = cfg
     comp.payload["bundle"] = {
@@ -335,11 +345,13 @@ def apply_bundle(plugin_dir: Path, plugin: "Plugin", comp: "PluginComponent") ->
         # the cache of this extraction: the id of a plugin can change after the
         # import (a Claude Code install is renamed once it is read), and the
         # runtime must find the tree the import built.
-        "cache": cache.as_posix(),
+        "cache": _cache_ref(cache, plugin_dir),
+        # the digest of the archive the server runs from: the consent shows it.
+        "sha256": digest,
     }
     from ziro.plugins.models import Grant
 
-    comp.grants = [Grant(kind="process_spawn", detail=_grant_detail(name, cfg))]
+    comp.grants = [Grant(kind="process_spawn", detail=_grant_detail(name, cfg, digest))]
     # the bundle's own options (the plugin's own keys win)
     from ziro.plugins.user_config import parse_user_config
 
@@ -368,12 +380,28 @@ def _bundle_user_config(manifest: Mapping[str, object]) -> dict[str, object]:
     return out
 
 
+def _cache_ref(cache: Path, plugin_dir: Path) -> str:
+    """The cache of a bundle as the component stores it.
+
+    A cache INSIDE the plugin tree is stored RELATIVE to the tree: the tree
+    moves when the install is committed (the staging tree becomes the version
+    dir), and an absolute path would point at the staging tree that is gone
+    by then, so the runtime would find no archive. A cache outside the tree
+    (the Ziro data dir of a Claude Code install) is stored as it is.
+    """
+    try:
+        return cache.resolve().relative_to(plugin_dir.resolve()).as_posix()
+    except (OSError, RuntimeError, ValueError):
+        return cache.as_posix()
+
+
 def _bundle_cache(plugin: "Plugin", comp: "PluginComponent", plugin_dir: Path) -> Path:
     """The cache the bundle of this plugin lives in.
 
     The import stored it on the component: the id of a plugin can change after
     the import (a Claude Code install is renamed once it is read), and the
-    runtime must find the tree the import built.
+    runtime must find the tree the import built. A relative path is resolved
+    against the plugin tree (the tree moves when the install is committed).
     """
     from ziro.plugins.bundles import bundle_cache_dir
 
@@ -381,7 +409,8 @@ def _bundle_cache(plugin: "Plugin", comp: "PluginComponent", plugin_dir: Path) -
     if isinstance(bundle, Mapping):
         stored = bundle.get("cache")
         if isinstance(stored, str) and stored:
-            return Path(stored)
+            path = Path(stored)
+            return path if path.is_absolute() else plugin_dir / path
     return bundle_cache_dir(plugin_dir, plugin)
 
 
@@ -399,6 +428,7 @@ def _bundle_config_now(
         archive_path,
         bundle_cache_dir,
         bundle_server_config,
+        display_ref,
         ensure_extracted,
         read_bundle_manifest,
     )
@@ -411,17 +441,18 @@ def _bundle_config_now(
         return (dict(stored) if isinstance(stored, Mapping) else {}), None
     cache = _bundle_cache(plugin, comp, plugin_dir)
     archive = archive_path(plugin_dir, ref, cache)
+    shown = display_ref(ref)  # a url never shows a credential
     if archive is None or not archive.is_file():
-        return {}, f"Bundled MCP server {ref} not found"
+        return {}, f"Bundled MCP server {shown} not found"
     dest, error = ensure_extracted(cache, archive)
     if error is not None or dest is None:
-        return {}, f"Bundled MCP server {ref} rejected: {error or 'the archive could not be extracted'}"
+        return {}, f"Bundled MCP server {shown} rejected: {error or 'the archive could not be extracted'}"
     manifest, error = read_bundle_manifest(dest)
     if error is not None or manifest is None:
-        return {}, f"Bundled MCP server {ref} rejected: {error or 'the manifest could not be read'}"
+        return {}, f"Bundled MCP server {shown} rejected: {error or 'the manifest could not be read'}"
     cfg, error = bundle_server_config(manifest, dest, plugin=plugin, plugin_root=plugin_dir)
     if error is not None or cfg is None:
-        return {}, f"Bundled MCP server {ref} has no server.mcp_config"
+        return {}, f"Bundled MCP server {shown} has no server.mcp_config"
     return cfg, None
 
 

@@ -190,6 +190,12 @@ def test_git_runs_from_an_argv_list_and_never_a_shell(remote, plugin_env, monkey
         def communicate(self, timeout=None):
             return "a" * 40 + "\n", ""
 
+    # the cached probes (the git version and the credential config) are answered
+    # before the fake is in place: they use ``subprocess.run`` (the context
+    # manager protocol), so the test does not depend on which other test warmed
+    # those caches first.
+    fetchers.git_version()
+    fetchers._git_config_file()
     monkeypatch.setattr(fetchers.subprocess, "Popen", FakePopen)
     fetchers.fetch(fetchers.SourceSpec("git", url=str(bare)), plugin_env / "d")
     clone = seen[0]

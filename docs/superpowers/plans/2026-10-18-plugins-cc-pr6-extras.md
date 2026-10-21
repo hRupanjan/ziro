@@ -1730,7 +1730,7 @@ def test_import_claude_code_runs_apply_extras(tmp_path):
 - Consumes: PR 5 `ziro.plugins.fetchers.download(url, *, headers=None, max_bytes, timeout) -> bytes`, `FetchError`, `ARCHIVE_MAX_BYTES`, `ARCHIVE_TIMEOUT_S` (https on every hop, redirect cap, SSRF guard and pinning are PR 5's and tested there); PR 5 `installer._stage_spec`; PR 5 `trust.HASH_EXCLUDED_DIRS`.
 - Produces: `bundles.download_bundle(url: str, dest: Path) -> str | None` (error text or `None`); `bundles.url_bundle_refs(plugin_dir: Path) -> list[str]`; `bundles.download_url_bundles(plugin_dir: Path) -> list[str]` (errors, each also logged).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_bundle_download.py
@@ -1794,15 +1794,15 @@ def test_trust_hash_covers_downloads_not_extraction(tmp_path):
     assert plugin_content_hash(d) != h1
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_bundle_download.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError: cannot import name 'download_bundle'`; the trust test fails because PR 5 excludes all of `.mcpb-cache/`).
-- [ ] **Step 3: Implement**
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_bundle_download.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError: cannot import name 'download_bundle'`; the trust test fails because PR 5 excludes all of `.mcpb-cache/`).
+- [x] **Step 3: Implement**
   - `bundles.download_bundle` per decision 14: `from ziro.plugins import fetchers` inside the function; `data = fetchers.download(url, max_bytes=fetchers.ARCHIVE_MAX_BYTES, timeout=fetchers.ARCHIVE_TIMEOUT_S)` in `try/except fetchers.FetchError as exc: return str(exc)`; `dest.parent.mkdir(parents=True, exist_ok=True)`; write `<dest>.part`, then `part.replace(dest)`; `None`. No second https client and no change to `ziro/webfetch/`.
   - `url_bundle_refs(plugin_dir)`: read `.claude-plugin/plugin.json` (missing or bad JSON gives `[]`); `mcpServers` str or the str items of a list; keep `is_url` refs whose URL path ends in a bundle suffix.
   - `download_url_bundles(plugin_dir)`: for each ref, `dest = archive_path(plugin_dir, ref, plugin_dir / CACHE_DIR)` (staging is always a Ziro install, so the in-tree cache, D81); skip when it exists; `err = download_bundle(ref, dest)` (looked up as a module attribute so tests can patch it); `logger.warning("bundle download failed for {}: {}", ref, err)` and collect.
   - `installer._stage_spec` (PR 5's one staging path, used by `stage` and `stage_listing`): right after the fetch succeeds and before `import_claude_code(staging, ...)` (so before the content hash is taken), call `from ziro.plugins.bundles import download_url_bundles` and `download_url_bundles(staging)` (errors are logged inside; the import adds the note).
   - `trust.plugin_content_hash`: in PR 5's `HASH_EXCLUDED_DIRS` skip condition for `.mcpb-cache/`, make an exception for paths whose relative parts start with `(".mcpb-cache", "downloads")`, which are hashed like any file; `.git/` and the rest of `.mcpb-cache/` stay skipped.
-- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_plugin_installer.py tests/test_plugin_installer_versions.py tests/test_plugin_trust_hash.py tests/test_plugin_fetchers_archive.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins-cc): download URL bundles at install, hash them into trust` (trailer).
+- [x] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_plugin_installer.py tests/test_plugin_installer_versions.py tests/test_plugin_trust_hash.py tests/test_plugin_fetchers_archive.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins-cc): download URL bundles at install, hash them into trust` (trailer).
 
 ### Task 12: Claude Code themes as read-only palettes
 
@@ -2915,3 +2915,57 @@ gh pr create \
   changed archive gets its own tree), the Claude Code install after the id is renamed, the values
   never reaching a note or the console, an import that never raises and the cache being the only
   thing a bundle writes in the plugin tree.
+- **Task 11 deviation 1 (the trust hash already covered the downloads).** The plan's Step 3 asks for
+  an exception in `trust.HASH_EXCLUDED_DIRS` for the files under `.mcpb-cache/downloads/`. PR 5
+  already had that exception (`trust.HASH_INCLUDED_PATHS = (".mcpb-cache", "downloads")`), so the
+  trust part of the task needed no change: the plan's own test passes on the code as it was. The
+  download lands in that folder, so the consent covers the bytes the server runs from.
+- **Task 11 deviation 2 (the url is checked before it is fetched, stored or printed).** The plan
+  only says the download goes through PR 5's `fetchers.download`. The url is checked BEFORE the
+  download: it must be https, it must not carry a credential, and its host must pass the
+  marketplace policy (the blocklist, the check PR 5 applies to a source; the strict allowlist names
+  MARKETPLACES, not the assets of a plugin, so it does not apply to a bundle url). A url that fails
+  a check is never fetched. Wherever a url bundle is PRINTED (a note on the plugin, a log line, the
+  consent), it goes through `bundles.display_ref`, which redacts a credential (`fetchers.redact`).
+- **Task 11 deviation 3 (the consent shows the digest of the archive).** The brief asks for the
+  archive sha256 in the consent prompt. The grant detail of a bundled server is now
+  `bundled MCP server <name>: <command> <args> (archive sha256 <digest>)`: the user sees WHICH
+  bytes the server runs from, and the digest is the one the extraction is bound to.
+- **Task 11 deviation 4 (the cache of a bundle is stored relative to the tree).** The staging tree
+  MOVES when the install is committed (it becomes the version dir), so the absolute cache path the
+  import stored pointed at a tree that is gone by the time the runtime looks for the archive: a url
+  bundle would never have started. A cache inside the plugin tree is now stored RELATIVE to it
+  (`.mcpb-cache`) and resolved against the tree at run time; a cache outside the tree (the Ziro
+  data dir of a Claude Code install, D81) is stored as it is.
+- **Task 11 deviation 5 (the marketplace entry counts as a source of the refs).** The plan reads
+  the refs from `.claude-plugin/plugin.json`. The marketplace entry the installer writes into the
+  tree (`.ziro-entry.json`) can declare the servers of a plugin too, so it is read as well. A
+  missing or a broken file gives no ref at all.
+- **Task 11 deviation 6 (a failed download is a note, never a failed install).** The plan says the
+  failure is logged and leaves the import note. It is also a NOTE on the plugin (the reason, with
+  the url redacted), so the consent says why the bundle is missing. The install itself goes on: the
+  bundle is simply not there, and its server never starts (there is no archive to extract).
+- **Task 11 test file.** The plan's four tests are written verbatim (the `plugin_env` fixture is
+  added to the two that read the marketplace policy, so they never read the real `~/.claude`); the
+  plan's trust test passes as it was. Fourteen more cover the SSRF guard, the https rule, the
+  credential refusal and the redaction, the blocked host, the partial download, the refs (and the
+  marketplace entry), the existing download that is never re-fetched, the failed download, the
+  hashed download folder, the digest in the consent, the installed tree (the bundle still starts
+  after the move) and the changed archive (the content hash changes, so a new consent is needed).
+- **Task 11 deviation 7 (the number of downloads is bounded).** The downloads happen BEFORE the
+  user consents, and each one may be as big as PR 5's archive cap, so a plugin that declares an
+  unbounded number of urls could fill the disk. `bundles.MAX_URL_BUNDLES` (8) bounds the count: the
+  rest is not downloaded, and the consent says how many were declared.
+- **Task 11 deviation 8 (the re-consent keeps the downloaded archive).** The re-consent
+  (`ziro plugin retrust`) strips the cache of the installed tree (D93: a shipped `.mcpb-cache` is
+  never kept), and that strip removed the DOWNLOAD too, so the archive the consent covers was
+  gone after every re-consent and the bundled server could never start again. The download folder
+  is plugin CONTENT (the trust hash covers it), so it now survives the strip
+  (`node_deps.strip_node_modules(..., keep=...)`, the one place the strip lives); the extracted
+  trees next to it are still removed, and they are built again on demand.
+- **Task 11 deviation 9 (a flaky PR 5 test, fixed here).** `tests/test_plugin_fetchers_git.py::
+  test_git_runs_from_an_argv_list_and_never_a_shell` replaced `subprocess.Popen` with a fake that
+  has no context manager protocol, so it only passed when another test of the file had already
+  warmed the cached probes (`git_version` and `_git_config_file`, which use `subprocess.run`). The
+  new test file shifts the xdist distribution, and the test failed in the full suite. The probes
+  are now answered before the fake is in place, so the test does not depend on the order any more.
