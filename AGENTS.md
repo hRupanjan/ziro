@@ -746,10 +746,12 @@ explicitly trusted** — the security spine.
   the dependency later brings the plugin back on its own, with no reinstall.
 - **Trust hash** (`core/trust.py`) skips `.git/`, `.mcpb-cache/` (except top-level `.mcpb-cache/downloads/`,
   which is hashed; a staged tree has every `.mcpb-cache` stripped, so a plugin cannot ship unhashed code there) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
-  or repairing packages never untrusts). A tree holding a directory the walk cannot enter is never
-  consented to and its hash folds that path in. The trust store is written under a file lock, atomically (`state/fileio.file_lock`; the lock file holds one byte, so the Windows `msvcrt` lock really engages). A legacy-algorithm record migrates silently (also when the legacy and current hashes agree) only when the
+  or repairing packages never untrusts). The skip applies to the ROOT of the plugin tree ONLY: a nested
+  `.git/`, `.mcpb-cache/` or `node_modules/` is content and stays hashed, because a plugin's `bin/` can put
+  an executable of a nested directory on the PATH and the consent has to cover it (D53). A tree holding a directory the walk cannot enter is never
+  consented to and its hash folds that path in. The trust store is written under a file lock, atomically (`state/fileio.file_lock`; the lock file holds one byte, so the Windows `msvcrt` lock really engages). An algorithm-1 record (no marker: every file of the tree was hashed) migrates silently (also when the legacy and current hashes agree) only when the
   tree holds no symlink resolving outside the plugin root; otherwise the legacy comparison keeps
-  applying. A future-algorithm record is never rewritten. The marketplace entry is written into the tree
+  applying. An algorithm-2 record (the excluded names were skipped at any depth) migrates only when the tree holds nothing under a nested excluded directory: otherwise that content was never covered by the consent, so the hash changed and the plugin needs a new consent (the record is left in place). A future-algorithm record is never rewritten. The marketplace entry is written into the tree
   as `.ziro-entry.json`, so the hash covers it, and the entry `source` is rewritten to the canonical `./`
   when it resolves to the marketplace root (`plugins/entry_source.py::source_resolves_to_root`, the one
   place that decides "is root"). K10: a root entry that lists `skills` loads only those, never the default

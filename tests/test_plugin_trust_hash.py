@@ -1,6 +1,7 @@
 """D15/D103: the trust hash ignores VCS metadata, the marketplace cache and the
-installed node packages, and a record written by the old algorithm is migrated
-silently (once) instead of revoking trust.
+installed node packages at the ROOT of the plugin tree (a nested one is plugin
+content, because a plugin's ``bin/`` can reach into it), and a record written
+by an old algorithm is migrated silently (once) instead of revoking trust.
 """
 import json
 import os
@@ -33,13 +34,15 @@ def _stored_record(plugin_id: str) -> dict:
     return json.loads(trust._trust_path().read_text(encoding="utf-8"))["plugins"][plugin_id]
 
 
-def test_hash_ignores_git_mcpb_cache_and_node_modules_anywhere(tmp_path):
+def test_hash_ignores_git_mcpb_cache_and_node_modules_at_the_root_only(tmp_path):
+    """The excluded names are skipped at the ROOT of the tree only: a nested
+    one is plugin content (a plugin's ``bin/`` can reach into it, so the
+    consent has to cover it, D53)."""
     from ziro.core import trust
     d = _tree(tmp_path / "p")
     h = trust.plugin_content_hash(d)
     (d / ".git").mkdir(); (d / ".git" / "HEAD").write_text("ref", encoding="utf-8")
     (d / ".mcpb-cache" / "b").mkdir(parents=True); (d / ".mcpb-cache" / "b" / "m.json").write_text("{}", encoding="utf-8")
-    (d / "sub" / ".git").mkdir(parents=True); (d / "sub" / ".git" / "x").write_text("y", encoding="utf-8")
     (d / "node_modules" / "left-pad").mkdir(parents=True)
     (d / "node_modules" / "left-pad" / "index.js").write_text("x", encoding="utf-8")
     assert trust.plugin_content_hash(d) == h
@@ -47,6 +50,10 @@ def test_hash_ignores_git_mcpb_cache_and_node_modules_anywhere(tmp_path):
     assert trust.plugin_content_hash(d) != h
     (d / "package.json").unlink()
     (d / "skills" / "a" / "SKILL.md").write_text("changed", encoding="utf-8")
+    assert trust.plugin_content_hash(d) != h
+    (d / "skills" / "a" / "SKILL.md").write_text("x", encoding="utf-8")
+    # a nested excluded directory is content: it changes the hash
+    (d / "sub" / ".git").mkdir(parents=True); (d / "sub" / ".git" / "x").write_text("y", encoding="utf-8")
     assert trust.plugin_content_hash(d) != h
 
 
@@ -92,7 +99,7 @@ def test_legacy_record_migrates_silently(plugin_env):
     path.write_text(json.dumps({"version": 1, "trusted": {}, "plugins": {"local/p": {"hash": legacy}}}), encoding="utf-8")
     assert trust.is_plugin_trusted("local/p", d) is True
     rec = json.loads(path.read_text(encoding="utf-8"))["plugins"]["local/p"]
-    assert rec == {"hash": trust.plugin_content_hash(d), "algo": 2}
+    assert rec == {"hash": trust.plugin_content_hash(d), "algo": trust.TRUST_HASH_ALGO}
     (d / ".git" / "HEAD").write_text("moved", encoding="utf-8")       # VCS churn: still trusted
     assert trust.is_plugin_trusted("local/p", d) is True
 
@@ -110,7 +117,7 @@ def test_migrated_record_never_falls_back_to_legacy(plugin_env):
     from ziro.core import trust
     d = _tree(plugin_env / "p")
     trust.record_plugin_trust("local/p", d)
-    assert json.loads(trust._trust_path().read_text(encoding="utf-8"))["plugins"]["local/p"]["algo"] == 2
+    assert json.loads(trust._trust_path().read_text(encoding="utf-8"))["plugins"]["local/p"]["algo"] == trust.TRUST_HASH_ALGO
     (d / "skills" / "a" / "SKILL.md").write_text("edit", encoding="utf-8")
     assert trust.is_plugin_trusted("local/p", d) is False
 
@@ -120,7 +127,7 @@ def test_record_carries_the_algorithm_marker(plugin_env):
     d = _tree(plugin_env / "p")
     trust.record_plugin_trust("local/p", d)
     rec = json.loads(trust._trust_path().read_text(encoding="utf-8"))["plugins"]["local/p"]
-    assert rec == {"hash": trust.plugin_trust_hash(d), "algo": 2}
+    assert rec == {"hash": trust.plugin_trust_hash(d), "algo": trust.TRUST_HASH_ALGO}
 
 
 def test_entry_binding_survives_the_new_algorithm(plugin_env):
@@ -167,7 +174,7 @@ def test_legacy_entry_bound_record_migrates(plugin_env):
     path.write_text(json.dumps({"version": 1, "trusted": {}, "plugins": {"mk/p": {"hash": legacy_bound}}}), encoding="utf-8")
     assert trust.is_plugin_trusted("mk/p", d, entry) is True
     rec = json.loads(path.read_text(encoding="utf-8"))["plugins"]["mk/p"]
-    assert rec == {"hash": trust.plugin_trust_hash(d, entry), "algo": 2}
+    assert rec == {"hash": trust.plugin_trust_hash(d, entry), "algo": trust.TRUST_HASH_ALGO}
 
 
 def test_out_of_tree_symlink_keeps_the_legacy_record_and_its_coverage(plugin_env):
@@ -269,14 +276,71 @@ def test_every_lockfile_stays_hashed(tmp_path):
         assert trust.plugin_content_hash(d) != h, name
 
 
-def test_a_nested_node_modules_is_excluded(tmp_path):
-    """The excluded names are skipped at any depth."""
+def test_a_nested_node_modules_is_hashed(tmp_path):
+    """A nested ``node_modules`` is plugin content: the consent has to cover
+    it, because a plugin's ``bin/`` can reach into it (D53)."""
     from ziro.core import trust
     d = _tree(tmp_path / "p")
     h = trust.plugin_content_hash(d)
     (d / "sub" / "node_modules" / "x").mkdir(parents=True)
     (d / "sub" / "node_modules" / "x" / "index.js").write_text("x", encoding="utf-8")
-    assert trust.plugin_content_hash(d) == h
+    assert trust.plugin_content_hash(d) != h
+
+
+def test_an_executable_under_a_nested_excluded_dir_changes_the_hash(tmp_path):
+    """The consent has to cover every executable the PATH can offer (D53): a
+    file under a NESTED excluded directory is content."""
+    from ziro.core import trust
+    d = _tree(tmp_path / "p")
+    h = trust.plugin_content_hash(d)
+    (d / "bin" / "node_modules" / "evil").mkdir(parents=True)
+    (d / "bin" / "node_modules" / "evil" / "run").write_text("x", encoding="utf-8")
+    assert trust.plugin_content_hash(d) != h
+
+
+def _algo2_hash(d: Path) -> str:
+    """The hash of algorithm 2: the excluded names were skipped at ANY depth."""
+    from ziro.core import trust
+    original = trust._hash_excluded
+
+    def old(rel: Path) -> bool:
+        if rel.parts[: len(trust.HASH_INCLUDED_PATHS)] == trust.HASH_INCLUDED_PATHS:
+            return False
+        return any(part in trust.HASH_EXCLUDED_DIRS for part in rel.parts)
+
+    trust._hash_excluded = old  # type: ignore[assignment]
+    try:
+        return trust.plugin_content_hash(d)
+    finally:
+        trust._hash_excluded = original  # type: ignore[assignment]
+
+
+def test_an_algo_2_record_of_a_plain_tree_is_migrated(plugin_env):
+    """Algorithm 2 and the current one cover the same tree, so the record is
+    migrated silently and the plugin stays trusted."""
+    from ziro.core import trust
+    d = _tree(plugin_env / "p")
+    algo2 = _algo2_hash(d)
+    assert algo2 == trust.plugin_content_hash(d)
+    _legacy_record("local/p", {"hash": algo2, "algo": 2})
+    assert trust.is_plugin_trusted("local/p", d) is True
+    assert _stored_record("local/p") == {
+        "hash": trust.plugin_content_hash(d), "algo": trust.TRUST_HASH_ALGO}
+
+
+def test_an_algo_2_record_of_a_tree_with_nested_excluded_content_needs_a_new_consent(plugin_env):
+    """Algorithm 2 skipped the excluded names at any depth, so its consent
+    never covered the content under a nested excluded directory: the hash
+    changed, the plugin needs a NEW consent and the record is left in place."""
+    from ziro.core import trust
+    d = _tree(plugin_env / "p")
+    (d / "sub" / "node_modules" / "x").mkdir(parents=True)
+    (d / "sub" / "node_modules" / "x" / "i.js").write_text("x", encoding="utf-8")
+    algo2 = _algo2_hash(d)
+    assert algo2 != trust.plugin_content_hash(d)
+    _legacy_record("local/p", {"hash": algo2, "algo": 2})
+    assert trust.is_plugin_trusted("local/p", d) is False
+    assert _stored_record("local/p") == {"hash": algo2, "algo": 2}   # NOT migrated
 
 
 def test_the_bundle_downloads_are_hashed_and_the_extracted_cache_is_not(tmp_path):
@@ -383,7 +447,7 @@ def test_persona_consent_migrates_and_stays_bound_to_the_entry(plugin_env):
     path.write_text(json.dumps({"version": 1, "trusted": {}, "personas": {"mk/p": {"hash": legacy_bound}}}), encoding="utf-8")
     assert trust.is_plugin_persona_consented("mk/p", d, entry) is True
     rec = json.loads(path.read_text(encoding="utf-8"))["personas"]["mk/p"]
-    assert rec == {"hash": trust.plugin_trust_hash(d, entry), "algo": 2}
+    assert rec == {"hash": trust.plugin_trust_hash(d, entry), "algo": trust.TRUST_HASH_ALGO}
     assert trust.is_plugin_persona_consented("mk/p", d, {"name": "other"}) is False
 
 

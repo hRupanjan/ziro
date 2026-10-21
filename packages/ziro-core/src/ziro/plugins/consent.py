@@ -86,7 +86,12 @@ class ConsentManifest:
 
 
 def plugin_has_dangerous_grants(plugin: Plugin) -> bool:
-    """True if any component carries a trust-gated grant."""
+    """True if any component carries a trust-gated grant.
+
+    The runtime decision is :attr:`ConsentManifest.has_dangerous` (the
+    manifest the installer and the auto-update read); this helper answers the
+    same question for a plugin alone and stays in step with it.
+    """
     if plugin.has_bin:
         # D53: the plugin's bin/ goes on the shell PATH, so it is a shell grant.
         return True

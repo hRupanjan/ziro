@@ -174,14 +174,23 @@ def revoke_trust(project_dir: Path) -> None:
 # downloaded archive IS plugin content (the extracted MCP server derives from
 # it), the extracted trees are cache.
 #
-# A record written by the previous algorithm is migrated silently (once)
-# instead of revoking trust: the old hash still has to match. The migration
-# is fail-closed: a tree that holds something resolving OUTSIDE the plugin
-# root keeps its legacy record, because the current hash does not cover that
-# file while the legacy one does. Migrating it would weaken the coverage
-# without a new consent, so the legacy comparison keeps applying instead.
+# The exclusion applies to the ROOT of the plugin tree only: a nested
+# ``.git``, ``.mcpb-cache`` or ``node_modules`` is plugin content and stays
+# hashed, because a plugin's ``bin/`` can put an executable of a nested
+# directory on the PATH and the consent has to cover it (D53).
+#
+# A record written by an older algorithm is migrated silently (once) instead
+# of revoking trust: the old hash still has to match. The migration is
+# fail-closed: a tree that holds something resolving OUTSIDE the plugin root
+# keeps its legacy record, because the current hash does not cover that file
+# while the legacy one does. Migrating it would weaken the coverage without a
+# new consent, so the legacy comparison keeps applying instead. A record of
+# algorithm 2 whose tree holds content under a NESTED excluded directory is
+# NOT migrated: that content was never covered by the consent, so the hash
+# changed and the plugin needs a new consent.
 
 # Path components that never contribute to the plugin trust hash (D15, D103).
+# They are skipped at the top level of the plugin tree (see ``_hash_excluded``).
 HASH_EXCLUDED_DIRS: frozenset[str] = frozenset({".git", ".mcpb-cache", "node_modules"})
 
 # The one exception to the exclusion above: the bundle cache's download folder
@@ -189,10 +198,12 @@ HASH_EXCLUDED_DIRS: frozenset[str] = frozenset({".git", ".mcpb-cache", "node_mod
 # file, the extracted trees next to it stay excluded (PR 6 decision 14).
 HASH_INCLUDED_PATHS: tuple[str, ...] = (".mcpb-cache", "downloads")
 
-# The trust-hash algorithm of a record. 2 = the current one (excluded dirs).
-# A record without the marker (or with the one before) was written by the
-# previous algorithm and may be migrated (D15).
-TRUST_HASH_ALGO = 2
+# The trust-hash algorithm of a record. 3 = the current one (the excluded
+# directories are skipped at the ROOT of the tree only). A record without the
+# marker was written by algorithm 1 (every file of the tree was hashed), a
+# record with 2 by algorithm 2 (the excluded names were skipped at ANY depth);
+# both may be migrated (D15).
+TRUST_HASH_ALGO = 3
 
 
 def _strict_security() -> bool:
@@ -224,11 +235,16 @@ def _inside(base: Path, path: Path) -> bool:
 def _hash_excluded(rel: Path) -> bool:
     """True when the current algorithm skips this file.
 
-    The excluded directory names are skipped at ANY depth, except the bundle
-    cache's download folder at the top level: the archive is plugin content."""
+    The excluded directory names are skipped at the ROOT of the plugin tree
+    only, except the bundle cache's download folder: the archive is plugin
+    content. A nested ``.git``, ``.mcpb-cache`` or ``node_modules`` is plugin
+    content too: a plugin's ``bin/`` can reach into it, and the consent has to
+    cover every executable the PATH can offer (D53)."""
+    if not rel.parts:
+        return False
     if rel.parts[: len(HASH_INCLUDED_PATHS)] == HASH_INCLUDED_PATHS:
         return False
-    return any(part in HASH_EXCLUDED_DIRS for part in rel.parts)
+    return rel.parts[0] in HASH_EXCLUDED_DIRS
 
 
 def _read_bytes(path: Path) -> bytes | None:
@@ -311,9 +327,9 @@ def _plugin_hashes(plugin_dir: Path, *, read_all: bool) -> tuple[str, str, bool]
     an entry that resolves OUTSIDE the plugin root.
 
     One walk of the tree, one read per file: the current algorithm hashes the
-    plugin content only (the excluded directories and the files that resolve
-    outside the root are skipped), the legacy algorithm covers every file of
-    the tree.
+    plugin content only (the excluded directories at the root of the tree and
+    the files that resolve outside the root are skipped), the legacy algorithm
+    covers every file of the tree.
 
     ``read_all`` decides what is read: the current algorithm reads only the
     files it hashes, the legacy one reads every file (the targets of the
@@ -358,8 +374,9 @@ def plugin_content_hash(plugin_dir: Path) -> str:
 
     Editing/adding/removing any file changes the hash, which revokes trust until
     the new content is re-consented. The excluded directories (``.git``,
-    ``.mcpb-cache`` except its download folder, ``node_modules``) and any file
-    that resolves outside the plugin tree are skipped (D15, D103)."""
+    ``.mcpb-cache`` except its download folder, ``node_modules``) are skipped at
+    the ROOT of the tree only, and any file that resolves outside the plugin
+    tree is skipped (D15, D103)."""
     return _plugin_hashes(plugin_dir, read_all=False)[0]
 
 
@@ -412,11 +429,14 @@ def is_plugin_trusted(plugin_id: str, plugin_dir: Path, entry: Mapping[str, obje
     """True only if ``plugin_id`` was explicitly trusted **and** its trust hash
     still matches what was trusted (any edit since → untrusted until re-consented).
 
-    A record written by the previous algorithm is migrated silently (D15): when
+    A record written by an older algorithm is migrated silently (D15): when
     the old-algorithm hash still matches, the record is rewritten with the new
     hash and the algorithm marker, and the plugin stays trusted. A migrated
     record never falls back to the old algorithm again, and a record of a
-    future algorithm is never downgraded to this one."""
+    future algorithm is never downgraded to this one. A record of algorithm 2
+    whose tree holds content under a NESTED excluded directory is not migrated:
+    that content was never covered by the consent, so the plugin needs a new
+    consent (the record is left in place)."""
     rec = _load().get("plugins", {}).get(plugin_id)
     if not isinstance(rec, dict):
         return False
@@ -426,40 +446,63 @@ def is_plugin_trusted(plugin_id: str, plugin_dir: Path, entry: Mapping[str, obje
 
 
 def _is_legacy_record(rec: Mapping[str, object]) -> bool:
-    """True for a record written by the previous algorithm: no marker at all, or
-    the one before the current one. A record of a FUTURE algorithm is never
-    legacy: it must not be rewritten with the current one (a silent downgrade)."""
+    """True for a record written by an older algorithm: no marker at all (that
+    is algorithm 1, every file hashed), or a marker below the current one. A
+    record of a FUTURE algorithm is never legacy: it must not be rewritten with
+    the current one (a silent downgrade)."""
     algo = rec.get("algo")
-    return algo is None or algo == TRUST_HASH_ALGO - 1
+    if algo is None:
+        return True
+    return isinstance(algo, int) and algo < TRUST_HASH_ALGO
 
 
 def _legacy_record_state(plugin_id: str, rec: Mapping[str, object], plugin_dir: Path,
                          entry: Mapping[str, object] | None, *, persona: bool = False) -> bool:
-    """Whether a record written by the previous algorithm still matches the tree.
+    """Whether a record written by an older algorithm still matches the tree.
 
-    It matches when the legacy hash of the tree equals the record. The record is
+    Algorithm 1 (no marker) hashed EVERY file of the tree: the record matches
+    when the legacy hash of the tree equals the record. The record is
     then migrated to the current algorithm (D15), but ONLY when the tree holds
     nothing that resolves outside the plugin root: the current hash does not
     cover such a file while the legacy one does, so migrating would weaken the
     coverage without a new consent. Such a tree keeps its legacy record and the
     legacy comparison, so the stronger legacy coverage keeps applying.
 
+    Algorithm 2 skipped the excluded names at ANY depth. A tree that holds
+    nothing under a nested excluded directory hashes the same under both
+    algorithms, so the record matches the current hash and is migrated. A tree
+    that DOES hold such content hashes differently: the old consent never
+    covered it, so the hash changed and the plugin needs a NEW consent (the
+    record is left in place).
+
     The tree is walked once and every file is read once: the check computes
     both digests in that single walk."""
     current, legacy, out_of_tree = _plugin_hashes(plugin_dir, read_all=True)
-    if rec.get("hash") == _bind_entry(current, entry):
-        # The legacy and the current hash agree (a tree with nothing excluded):
-        # the record still has to move to the current algorithm, or a later
-        # excluded directory would change the legacy digest and revoke it.
-        if not out_of_tree:
-            _migrate_record(plugin_id, plugin_dir, entry, persona=persona)
+    algo = rec.get("algo")
+    if algo is None or algo == 1:
+        if rec.get("hash") == _bind_entry(current, entry):
+            # The legacy and the current hash agree (a tree with nothing excluded):
+            # the record still has to move to the current algorithm, or a later
+            # excluded directory would change the legacy digest and revoke it.
+            if not out_of_tree:
+                _migrate_record(plugin_id, plugin_dir, entry, persona=persona)
+            return True
+        if rec.get("hash") != _bind_entry(legacy, entry):
+            return False  # the tree changed since the consent
+        if out_of_tree:
+            return True  # keep the legacy record, keep comparing with the legacy algorithm
+        _migrate_record(plugin_id, plugin_dir, entry, persona=persona)  # D15 silent one-time migration
         return True
-    if rec.get("hash") != _bind_entry(legacy, entry):
-        return False  # the tree changed since the consent
-    if out_of_tree:
-        return True  # keep the legacy record, keep comparing with the legacy algorithm
-    _migrate_record(plugin_id, plugin_dir, entry, persona=persona)  # D15 silent one-time migration
-    return True
+    # algorithm 2: the excluded names were skipped at any depth
+    if rec.get("hash") == _bind_entry(current, entry):
+        # The tree holds nothing under a nested excluded directory, so the
+        # current algorithm covers exactly what the old one did.
+        _migrate_record(plugin_id, plugin_dir, entry, persona=persona)
+        return True
+    # Either the tree changed since the consent, or it holds content under a
+    # nested excluded directory that the consent never covered: a changed hash
+    # means a new consent, and the record is left in place.
+    return False
 
 
 def is_plugin_recorded(plugin_id: str) -> bool:

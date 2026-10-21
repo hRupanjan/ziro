@@ -94,7 +94,7 @@ assert 'plugins_headless' in inspect.getsource(ChatSession._make_config)
 print('ok')"
 ```
 Expected: `ok`. Any `ImportError` or `AssertionError`: stop the run and log "PR 6 precondition: <name> missing" (runbook stop rule).
-- [x] **Step 3:** Baselines: the runbook's `.nightly/baseline-failures.txt` is the failure baseline; the scan before is `.nightly/scan-pr5.json` (PR 5's gate; outside pytest, `test -f .nightly/scan-pr5.json || python scripts/plugins_cc_scan.py --json > .nightly/scan-pr5.json`). `uv run mypy .` (expected `Success`). Record the PR 6 start commit (`git rev-parse HEAD`) in the run log.
+- [x] **Step 3:** Baselines: the runbook's `.nightly/baseline-failures.txt` is the failure baseline; the scan before is `.nightly/scan-pr5.json` (PR 5's gate; outside pytest, `test -f .nightly/scan-pr5.json || python scripts/plugins_cc_scan.py --json > .nightly/scan-pr5.json`). `uv run mypy .` (expected `Success`). Record the PR 6 start commit (`git rev-parse HEAD`) in the run log (`.nightly/pr6-task0-1.md` for Task 0 and Task 1, `.nightly/pr6-fixbatch1.md` for the Task 0/1 review fixes).
 
 ### Task 1: `plugin_bin_dirs` and the consent grant for `bin/`
 
@@ -2378,3 +2378,48 @@ gh pr create \
   trust), the atomic and locked prefs write, a corrupt and a missing prefs file, the fallback
   of a removed and of a disabled plugin, and the sanitizing of the plugin-controlled name and
   description.
+- **Fix batch 1 (the trust hash skips the excluded names at the ROOT of the tree only).** PR 5
+  decision 33 skipped `.git`, `.mcpb-cache` and `node_modules` at ANY depth, so a file dropped
+  into `bin/node_modules` or `bin/.git` after the consent changed nothing in the tree hash:
+  the plugin stayed trusted and the new executable was on the PATH (the consent did not cover
+  every executable the PATH can offer, D53). The excluded names are now skipped at the ROOT of
+  the plugin tree only; a nested one is plugin content and stays hashed. The trust-hash
+  algorithm marker moves from 2 to 3. The migration stays fail-closed: an algorithm-2 record
+  (the excluded names were skipped at any depth) is migrated only when the tree holds nothing
+  under a nested excluded directory, because that content was never covered by the old consent
+  (so the hash changed and the plugin needs a NEW consent); a tree without such content keeps
+  its trust. PR 5's own node packages are unaffected: Ziro installs them at the plugin ROOT
+  (still excluded) and the staging strip removes a shipped `node_modules` at any depth before
+  the tree is hashed.
+- **Fix batch 1 (the containment walk follows a symlinked directory).** `Path.rglob` does not
+  descend into a symlinked directory, so a `bin/sub -> <plugin>/tools` whose target holds an
+  out-of-tree symlink was accepted. The walk is now an explicit stack that follows symlinked
+  directories, with a visited set of the resolved paths (a symlink loop cannot spin forever) and
+  every visited file and directory resolved against the plugin root.
+- **Fix batch 1 (a `bin/` that IS a symlink must be a direct child of the plugin root).** A
+  `bin -> .` resolved to the plugin root itself and put the whole tree on the PATH, which is
+  wider than the consent ("`bin/` appended to PATH"). The resolved `bin/` must now be a direct
+  child of the resolved plugin root.
+- **Fix batch 1 (a cold process resolves the plugins).** `plugin_bin_dirs` built its candidate
+  list from `discovery._surface_plugins()`, which is empty while the registry is not built, so
+  the first `run_shell` of a fresh process missed the plugin `bin/` dirs. The registry is now
+  built on first use (`discovery.get_registry()`, like `merge_plugin_mcp_servers` does) and the
+  active set is resolved before the candidate loop.
+- **Fix batch 1 (the ledger's `pending_trust` holds the `bin/` back).** PR 5's MCP path holds a
+  plugin whose update waits for a new consent back through `discovery._pending_trust_ids()`;
+  the `bin/` path now reads the same marker, so the two surfaces agree.
+- **Fix batch 1 (the cheap filters come first, and the function never raises).** The active set
+  and the trust gate are checked before the containment walk (the second full walk of the
+  plugin tree), and the whole body is wrapped: a raise must never turn a `run_shell` call into
+  a failed shell call.
+- **Fix batch 1 (the consent grant count).** The plan's Step 3 sketch writes
+  `first_detail.setdefault("shell_exec", ...)`, which would hide the `bin/` detail behind a
+  hook's detail. The implementation appends the `bin/` detail to the detail list instead, so a
+  plugin with a hook AND a `bin/` shows both. The count is a GRANT count (a hook plus a `bin/`
+  reads `shell_exec x2`), which is what the plan's `grouped["shell_exec"] += 1` does; it is
+  pinned by a test.
+- **Fix batch 1 (the update of a `bin/`-shipping plugin waits for a new consent).** Making
+  `has_bin` a dangerous grant means `autoupdate.needs_consent` is true for every update of such
+  a plugin, so the new tree is committed with `pending_trust` and stays inert until
+  `ziro plugin retrust`. That is the intended D53 semantics and it matches how a plugin with a
+  hook behaves today; it is a user visible change to the update flow, so it is pinned by a test.

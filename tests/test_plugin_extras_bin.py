@@ -88,6 +88,25 @@ def test_consent_counts_bin_as_shell_exec():
     assert not plugin_has_dangerous_grants(Plugin(id="local/y", name="y"))
 
 
+def test_the_bin_grant_shows_next_to_a_hook_grant():
+    """A plugin with a shell hook AND a bin/ asks for two shell grants, and the
+    manifest shows BOTH details (the plan's ``setdefault`` sketch would have
+    hidden the bin behind the hook's detail)."""
+    from ziro.plugins.consent import BIN_GRANT_DETAIL, build_consent_manifest, render_consent_manifest
+    from ziro.plugins.models import Grant, Plugin, PluginComponent
+    p = Plugin(
+        id="local/x", name="x", has_bin=True,
+        components=[PluginComponent(kind="hook", name="pre", path="hooks/pre.json",
+                                    grants=[Grant(kind="shell_exec", detail="runs the pre hook")])],
+    )
+    m = build_consent_manifest(p)
+    [grant] = [g for g in m.dangerous_grants if g.kind == "shell_exec"]
+    assert grant.count == 2                      # the count is a GRANT count
+    assert grant.details == ("runs the pre hook", BIN_GRANT_DETAIL)
+    rendered = render_consent_manifest(m)
+    assert "runs the pre hook" in rendered and BIN_GRANT_DETAIL in rendered
+
+
 # --- the bin/ dir stays inside the plugin tree -------------------------------
 # The trust hash skips every file that resolves outside the plugin tree, so a
 # symlink in bin/ pointing out of the tree would run unhashed code. Such a bin/
@@ -164,3 +183,179 @@ def test_out_of_tree_symlink_target_is_not_hashed(tmp_path, monkeypatch):
     before = trust_mod.plugin_content_hash(d)
     outside.write_text("#!/bin/sh\necho changed\n", encoding="utf-8")
     assert trust_mod.plugin_content_hash(d) == before
+
+
+# --- the consent covers every executable the PATH can offer ------------------
+# The excluded directory names are skipped at the ROOT of the plugin tree only,
+# so a file dropped into a NESTED excluded directory (bin/node_modules,
+# bin/.git) is content: the hash changes, the trust is revoked and the bin/
+# leaves the PATH.
+
+def test_an_executable_under_a_nested_node_modules_revokes_the_trust(plugins):
+    from ziro.plugins.extras import plugin_bin_dirs
+    _trust(plugins, "alpha")
+    assert plugin_bin_dirs(_cfg()) == [str(plugins["alpha"][1] / "bin")]
+    evil = plugins["alpha"][1] / "bin" / "node_modules" / "evil"
+    evil.parent.mkdir(parents=True)
+    evil.write_text("#!/bin/sh\necho owned\n", encoding="utf-8")
+    assert plugin_bin_dirs(_cfg()) == []
+
+
+def test_an_executable_under_a_nested_git_dir_revokes_the_trust(plugins):
+    from ziro.plugins.extras import plugin_bin_dirs
+    _trust(plugins, "alpha")
+    nested = plugins["alpha"][1] / "bin" / ".git"
+    nested.mkdir()
+    (nested / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    assert plugin_bin_dirs(_cfg()) == []
+
+
+# --- the bin/ reaches nothing outside the plugin tree ------------------------
+
+def test_a_bin_that_reaches_out_of_the_tree_through_a_symlinked_dir_is_refused(tmp_path, monkeypatch):
+    """``bin/sub -> <plugin>/tools`` and ``tools/evil -> /outside/evil``: the
+    out-of-tree file is reachable FROM the bin/, so the bin/ is refused."""
+    from ziro.plugins.extras import plugin_bin_dirs
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    root = tmp_path / "plugins"
+    d = root / "reach"
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "reach"}), encoding="utf-8")
+    (d / "bin").mkdir()
+    (d / "tools").mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "evil").write_text("#!/bin/sh\necho owned\n", encoding="utf-8")
+    (d / "tools" / "evil").symlink_to(outside / "evil")
+    (d / "bin" / "sub").symlink_to(d / "tools", target_is_directory=True)
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    discovery.reload_registry(native_roots=[root], claude_code_dir=tmp_path / "no-cc", enabled_state={})
+    [plugin] = discovery.get_registry().plugins()
+    trust.record_plugin_trust(plugin.id, d)
+    assert plugin_bin_dirs(_cfg()) == []
+
+
+def test_a_bin_with_a_symlink_loop_terminates(tmp_path, monkeypatch):
+    """A symlink loop inside the bin/ must not spin forever: the walk keeps a
+    visited set of the resolved paths."""
+    from ziro.plugins.extras import plugin_bin_dirs
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    root = tmp_path / "plugins"
+    d = root / "loop"
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "loop"}), encoding="utf-8")
+    (d / "bin").mkdir()
+    (d / "bin" / "tool").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    (d / "bin" / "again").symlink_to(d / "bin", target_is_directory=True)
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    discovery.reload_registry(native_roots=[root], claude_code_dir=tmp_path / "no-cc", enabled_state={})
+    [plugin] = discovery.get_registry().plugins()
+    trust.record_plugin_trust(plugin.id, d)
+    assert plugin_bin_dirs(_cfg()) == [str(d / "bin")]
+
+
+def test_a_bin_symlinked_to_the_plugin_root_is_refused(tmp_path, monkeypatch):
+    """``bin -> .`` would put the WHOLE plugin tree on the PATH, which is wider
+    than the consent (``bin/`` appended to PATH)."""
+    from ziro.plugins.extras import plugin_bin_dirs
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    root = tmp_path / "plugins"
+    d = root / "rooted"
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "rooted"}), encoding="utf-8")
+    (d / "tool").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    (d / "bin").symlink_to(d, target_is_directory=True)
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    discovery.reload_registry(native_roots=[root], claude_code_dir=tmp_path / "no-cc", enabled_state={})
+    [plugin] = discovery.get_registry().plugins()
+    trust.record_plugin_trust(plugin.id, d)
+    assert plugin_bin_dirs(_cfg()) == []
+
+
+def test_a_bin_that_is_a_file_offers_no_bin_dir(tmp_path, monkeypatch):
+    from ziro.plugins.extras import plugin_bin_dirs
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    root = tmp_path / "plugins"
+    d = root / "filed"
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "filed"}), encoding="utf-8")
+    (d / "bin").write_text("not a directory\n", encoding="utf-8")
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    discovery.reload_registry(native_roots=[root], claude_code_dir=tmp_path / "no-cc", enabled_state={})
+    [plugin] = discovery.get_registry().plugins()
+    trust.record_plugin_trust(plugin.id, d)
+    assert plugin_bin_dirs(_cfg()) == []
+
+
+# --- the runtime surfaces the other plugin paths use -------------------------
+
+def test_the_bin_dirs_resolve_the_plugins_on_a_cold_process(tmp_path, monkeypatch):
+    """A fresh process has no registry yet: the bin/ dirs still resolve, like
+    the MCP servers do."""
+    from ziro.plugins.extras import plugin_bin_dirs
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    root = tmp_path / "plugins"
+    d = _plugin(root, "cold")
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    monkeypatch.setattr(discovery, "_native_plugin_roots", lambda: [root])
+    trust.record_plugin_trust("local/cold", d)
+    assert plugin_bin_dirs(_cfg()) == [str(d / "bin")]
+
+
+def test_a_plugin_that_waits_for_a_new_consent_offers_no_bin_dir(plugins):
+    """The install ledger's ``pending_trust`` holds the bin/ back, exactly like
+    PR 5's MCP path."""
+    from ziro.plugins import installer
+    from ziro.plugins.extras import plugin_bin_dirs
+    _trust(plugins, "alpha")
+    pid, base = plugins["alpha"]
+    installer._update_ledger(
+        lambda d: installer._set_entry(d, pid, {"path": str(base), "trusted": True}))
+    assert plugin_bin_dirs(_cfg()) == [str(base / "bin")]
+    installer._update_ledger(lambda d: installer._set_flag(d, pid, "pending_trust", True))
+    assert plugin_bin_dirs(_cfg()) == []
+
+
+def test_a_claude_code_plugin_with_a_marketplace_entry_gets_its_bin_dir(plugins):
+    """PR 5 binds the marketplace entry into the trust record, so the bin/ path
+    has to check the trust with the same entry."""
+    from ziro.plugins.extras import plugin_bin_dirs
+    pid, base = plugins["alpha"]
+    entry = {"name": "alpha", "source": "./"}
+    [plugin] = [p for p in discovery.get_registry().plugins() if p.id == pid]
+    plugin.trust_entry = entry
+    trust.record_plugin_trust(pid, base, entry)
+    assert plugin_bin_dirs(_cfg()) == [str(base / "bin")]
+
+
+def test_plugin_bin_dirs_never_raises(plugins, monkeypatch):
+    """The PATH of a shell call must never depend on this: a raise is a failed
+    shell call."""
+    from ziro.plugins import extras
+
+    def boom(_cfg):
+        raise RuntimeError("the ledger is unreadable")
+
+    monkeypatch.setattr(discovery, "active_ids_from_configurable", boom)
+    assert extras.plugin_bin_dirs(_cfg()) == []
+
+
+def test_the_containment_walk_only_runs_for_the_plugins_that_survive_the_cheap_filters(plugins, monkeypatch):
+    """The containment walk is a second full walk of the plugin tree: it must
+    not be paid for a plugin that is untrusted or not active for the run."""
+    from ziro.plugins import extras
+    walked: list[str] = []
+    original = extras._bin_is_contained
+
+    def spy(base, bin_dir):
+        walked.append(str(bin_dir))
+        return original(base, bin_dir)
+
+    monkeypatch.setattr(extras, "_bin_is_contained", spy)
+    assert extras.plugin_bin_dirs(_cfg()) == []          # nothing trusted yet
+    assert walked == []
+    _trust(plugins, "alpha")
+    assert extras.plugin_bin_dirs(_cfg(plugin_active_ids=[plugins["beta"][0]])) == []
+    assert walked == []                                   # alpha is not active for this run
+    assert extras.plugin_bin_dirs(_cfg()) == [str(plugins["alpha"][1] / "bin")]
+    assert walked == [str(plugins["alpha"][1] / "bin")]

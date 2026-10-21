@@ -4,6 +4,11 @@ A thin caller over ``ziro.plugins.manifest``, which owns every parsing rule: thi
 module only maps the manifest, the marketplace entry and the components onto
 ``Plugin``. Pure (filesystem read + parse only), never raises; every rejected
 piece is a string in ``Plugin.import_errors``.
+
+``Plugin.has_bin`` is read from the literal ``bin/`` directory name. On a
+case-insensitive filesystem (Windows, macOS) a plugin shipping ``Bin`` gets the
+grant and the runtime resolves the same directory, while on Linux the name is
+invisible to both; the consent text always says ``bin/``.
 """
 
 from __future__ import annotations
