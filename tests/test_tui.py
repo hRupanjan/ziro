@@ -851,9 +851,10 @@ async def test_a_raising_queue_item_keeps_the_items_behind_it():
 
     The drain runs the lines the user typed, then the re-invokes, then the
     wakes: a slash command that raises must not drop the lines queued behind
-    it. The remainder goes back into the queue and runs in the next drain."""
-    import pytest
-
+    it. The remainder goes back into the queue and runs in the next drain.
+    The failure never leaves the worker: a worker that raises ends the
+    Textual application, and the requeued items would be dropped with it.
+    """
     runner = _FakeRunner(reply="ok")
     app = ZiroTUI(runner)
     ran: list[str] = []
@@ -866,13 +867,43 @@ async def test_a_raising_queue_item_keeps_the_items_behind_it():
     async with app.run_test() as pilot:
         await pilot.pause()
         app._dispatch_line = _dispatch  # type: ignore[method-assign]
-        with pytest.raises(RuntimeError):
-            await app._drain_seq(["boom", "behind"])
+        await app._drain_seq(["boom", "behind"])  # the failure never leaves the worker
         # the item behind the failing one is queued again, not lost
         assert "behind" in app._pending_input
         for _ in range(10):
             await pilot.pause()
             await asyncio.sleep(0.05)
+        assert ran == ["behind"], "the line behind the failing one was lost"
+        assert app.is_running, "the app died with the failing queue item"
+
+
+async def test_a_raising_queue_item_does_not_end_the_real_tui():
+    """The requeue survives an exception in the REAL TUI.
+
+    The drain runs in a Textual worker, and a worker that raises ends the
+    application (``exit_on_error`` is the default), so the items the requeue
+    put back would be dropped with it. The failure is caught inside the
+    worker: the app lives and the items behind the failing one still run.
+    """
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    ran: list[str] = []
+
+    async def _dispatch(text: str, *, await_turn: bool = False) -> None:
+        if text == "boom":
+            raise RuntimeError("the slash command failed")
+        ran.append(text)
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._dispatch_line = _dispatch  # type: ignore[method-assign]
+        app._pending_input.append("boom")
+        app._pending_input.append("behind")
+        app._drain_pending()
+        for _ in range(20):
+            await pilot.pause()
+            await asyncio.sleep(0.05)
+        assert app.is_running, "the app died with the failing queue item"
         assert ran == ["behind"], "the line behind the failing one was lost"
 
 

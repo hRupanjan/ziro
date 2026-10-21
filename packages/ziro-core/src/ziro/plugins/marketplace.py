@@ -498,6 +498,36 @@ def check_source(source: Mapping[str, object], *, allowlist: bool = True) -> str
         return not_allowed_message(name)
 
 
+def check_source_host(source: Mapping[str, object]) -> str | None:
+    """The refusal when the HOST of a source is blocked by the policy, or
+    ``None`` when the host is allowed.
+
+    A blocked url entry names ONE url, but the assets of a plugin are served
+    from the same host by other paths, so the block covers the host too (the
+    blocklist is a host list in effect). Never raises: a failure fails
+    closed."""
+    from ziro.plugins import cc_settings
+
+    try:
+        policy = _market_policy()
+        if not cc_settings.source_host_blocked(source, policy):
+            return None
+        name = ""
+        try:
+            name = str(source.get("url") or source.get("name") or "")[:200]
+        except Exception:  # noqa: BLE001
+            pass
+        return f'Marketplace "{printable_ascii(fetchers.redact(name))}" is blocked by enterprise policy'
+    except Exception:  # noqa: BLE001 - a policy check never raises
+        logger.debug("the marketplace host policy check failed closed")
+        name = ""
+        try:
+            name = str(source.get("url") or "")[:200]
+        except Exception:  # noqa: BLE001
+            pass
+        return not_allowed_message(name)
+
+
 def source_dict_for_spec(spec: SourceSpec, name: str = "") -> dict[str, object]:
     """The CC source dict of a fetched spec (decision 19: a raw install is
     checked as the git url or the local directory it fetches).

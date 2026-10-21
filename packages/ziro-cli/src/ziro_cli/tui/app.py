@@ -1922,32 +1922,58 @@ class ZiroTUI(App):
         A queued item that raises never loses the items behind it: the
         remainder goes back into the queue (in front of the items that
         arrived meanwhile), so the next drain runs it.
+
+        The failure is CAUGHT here, inside the worker: a worker that raises
+        ends the Textual application (``exit_on_error`` is the default), so
+        the requeued items would be dropped with it. The error is reported to
+        the user and the drain returns normally, so the app lives and the
+        next drain runs what is left.
         """
         try:
             for index, text in enumerate(pending):
                 try:
                     await self._dispatch_line(text, await_turn=True)
-                except Exception:
+                except Exception as exc:  # noqa: BLE001 - the drain never dies
+                    self._report_drain_failure(text, exc)
                     self._requeue(pending[index + 1:], list(reinvokes or []), list(wakes or []))
-                    raise
+                    return
             for index, human in enumerate(reinvokes or []):
                 try:
                     await self._run_reinvoke_turn(human)
-                except Exception:
+                except Exception as exc:  # noqa: BLE001 - the drain never dies
+                    self._report_drain_failure("", exc)
                     self._requeue([], list((reinvokes or [])[index + 1:]), list(wakes or []))
-                    raise
+                    return
             for index, wake in enumerate(wakes or []):
                 try:
                     await self._run_wake_turn(wake)
-                except Exception:
+                except Exception as exc:  # noqa: BLE001 - the drain never dies
+                    self._report_drain_failure("", exc)
                     self._requeue([], [], list((wakes or [])[index + 1:]))
-                    raise
+                    return
         finally:
             self._turn_scheduled = False
             # Something was queued while this drain ran (a typed line, a wake,
             # a re-invoke): it is drained now, in the same worker.
             if self._pending_input or self._pending_wakes or self._pending_reinvokes:
                 self.call_after_refresh(self._drain_pending)
+
+    def _report_drain_failure(self, text: str, exc: BaseException) -> None:
+        """Tell the user that a queued item failed (the drain keeps going)."""
+        from loguru import logger
+
+        from ziro.plugins.text import printable_ascii
+
+        logger.warning("a queued item failed: {}", exc)
+        try:
+            log = self.query_one(TranscriptLog)
+            shown = f": {markup_escape(text)}" if text else ""
+            log.write(
+                f"[bold red]queued item failed{shown}:[/bold red] "
+                f"{markup_escape(printable_ascii(str(exc)))}"
+            )
+        except Exception:  # noqa: BLE001 - a report never breaks the drain
+            logger.debug("the drain failure could not be reported", exc_info=True)
 
     def _requeue(
         self,

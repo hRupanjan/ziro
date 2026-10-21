@@ -54,10 +54,20 @@ if TYPE_CHECKING:  # pragma: no cover - the models are only needed for the types
 # The environment variables that can make a process load other code (the
 # loader variables of every runtime). A bundle that sets one of them is shown
 # in the consent with a marker, so the user sees it.
+#
+# The names are compared case INSENSITIVELY (see ``_env_is_dangerous``), so
+# they are written in upper case here. The list holds the loader and startup
+# variables of every runtime, not only the ones with an ``LD_``/``DYLD_``
+# prefix: ``RUBYLIB``, ``CLASSPATH``, ``JAVA_TOOL_OPTIONS``, ``GEM_PATH`` and
+# the others load code just as well.
 _DANGEROUS_ENV_NAMES = frozenset({
-    "PATH", "NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONHOME",
-    "PYTHONSTARTUP", "PYTHONEXECUTABLE", "PERL5LIB", "RUBYOPT", "BASH_ENV",
-    "ENV", "GIT_SSH", "GIT_SSH_COMMAND",
+    "PATH", "NODE_OPTIONS", "NODE_PATH",
+    "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONEXECUTABLE",
+    "PERL5LIB", "PERL5OPT", "RUBYOPT", "RUBYLIB",
+    "CLASSPATH", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS",
+    "GEM_PATH", "GEM_HOME",
+    "BASH_ENV", "ENV", "IFS",
+    "GIT_SSH", "GIT_SSH_COMMAND",
 })
 _DANGEROUS_ENV_PREFIXES = ("LD_", "DYLD_")
 
@@ -67,8 +77,19 @@ _OPTION_REF_RE = re.compile(r"\$\{user_config\.([A-Za-z0-9_.-]+)\}")
 
 
 def _env_is_dangerous(name: str) -> bool:
-    """Whether an environment variable can make the server load other code."""
-    return name in _DANGEROUS_ENV_NAMES or name.startswith(_DANGEROUS_ENV_PREFIXES)
+    """Whether an environment variable can make the server load other code.
+
+    The name is compared case INSENSITIVELY, on every platform: a Windows
+    environment block is case insensitive (``Path`` and ``PATH`` are the same
+    variable there, and the bundle's env is merged over the inherited one),
+    and a loader variable must never be able to hide behind another spelling
+    (on Linux, where the environment IS case sensitive, such a spelling is
+    at least a misleading one).
+    """
+    upper = name.upper()
+    if upper in _DANGEROUS_ENV_NAMES:
+        return True
+    return any(upper.startswith(prefix) for prefix in _DANGEROUS_ENV_PREFIXES)
 
 
 def _shown_env_value(value: str, sensitive: frozenset[str]) -> str:
@@ -262,19 +283,44 @@ def _plugin_dir(plugin: "Plugin") -> Path | None:
     return d if d.is_dir() else None
 
 
+def _stable_path(value: str, plugin_dir: Path | None) -> str:
+    """A path of the plugin tree shown under a stable root.
+
+    The tree MOVES when the install is committed (the staging tree becomes the
+    version dir), so a path under it is shown as ``${plugin}/...``: the user
+    checks where the server runs from without a path that is gone by the time
+    the server starts.
+    """
+    if plugin_dir is None or not value:
+        return value
+    roots: list[str] = [plugin_dir.as_posix()]
+    try:
+        roots.append(plugin_dir.resolve().as_posix())
+    except (OSError, RuntimeError, ValueError):
+        pass
+    for root in roots:
+        if value.startswith(root + "/"):
+            return "${plugin}" + value[len(root):]
+    return value
+
+
 def _grant_detail(
     name: str,
     cfg: Mapping[str, object],
     digest: str | None = None,
     *,
     sensitive: frozenset[str] = frozenset(),
+    plugin_dir: Path | None = None,
 ) -> str:
     """The consent detail of a bundled server: its name and what it runs.
 
     The command and the arguments are shown EXACTLY as the bundle wrote them
     (the ``${user_config.KEY}`` references are still references here: the
     consent is built at import time, before any value is filled in, so a
-    sensitive value never reaches the manifest).
+    sensitive value never reaches the manifest). A path of the plugin tree is
+    shown under the stable ``${plugin}`` root (the tree moves when the install
+    is committed, so the staging path would name a place that is gone by the
+    time the server runs).
 
     The ENVIRONMENT of the server is shown too: the names and the values (a
     value that references a sensitive option is redacted), and a variable
@@ -289,7 +335,7 @@ def _grant_detail(
     parts = [command]
     if isinstance(args, list):
         parts += [str(a) for a in args]
-    spawn = " ".join(part for part in parts if part)
+    spawn = " ".join(_stable_path(part, plugin_dir) for part in parts if part)
     detail = f"bundled MCP server {name}: {spawn}" if spawn else f"bundled MCP server {name}"
     if digest:
         detail = f"{detail} (archive sha256 {digest})"
@@ -300,7 +346,7 @@ def _grant_detail(
         for key, value in items:
             redacted = _shown_env_value(value, sensitive)
             marker = " [dangerous]" if _env_is_dangerous(key) else ""
-            shown.append(f"{key}={redacted}{marker}")
+            shown.append(f"{key}={_stable_path(redacted, plugin_dir)}{marker}")
         detail = f"{detail} env: {', '.join(shown)}"
     return detail
 
@@ -401,10 +447,17 @@ def apply_bundle(plugin_dir: Path, plugin: "Plugin", comp: "PluginComponent") ->
         _note(plugin, f"Bundled MCP server {shown} rejected: {reason}")
         comp.grants = [Grant(kind="process_spawn", detail=_refused_detail(shown, f"rejected: {reason}"))]
         return
-    cfg, error = bundle_server_config(manifest, dest, plugin=plugin, plugin_root=plugin_dir)
+    cfg, error = bundle_server_config(
+        manifest, dest, plugin=plugin, plugin_root=plugin_dir, archive=archive,
+    )
     if error is not None or cfg is None:
-        _note(plugin, f"Bundled MCP server {shown} has no server.mcp_config")
-        comp.grants = [Grant(kind="process_spawn", detail=_refused_detail(shown, "has no server.mcp_config"))]
+        reason = error or "the server configuration is not usable"
+        if reason == "has no server.mcp_config":
+            _note(plugin, f"Bundled MCP server {shown} has no server.mcp_config")
+            comp.grants = [Grant(kind="process_spawn", detail=_refused_detail(shown, "has no server.mcp_config"))]
+            return
+        _note(plugin, f"Bundled MCP server {shown} rejected: {reason}")
+        comp.grants = [Grant(kind="process_spawn", detail=_refused_detail(shown, f"rejected: {reason}"))]
         return
     name = str(manifest.get("name") or comp.name)
     digest = archive_digest(archive) or ""
@@ -440,7 +493,9 @@ def apply_bundle(plugin_dir: Path, plugin: "Plugin", comp: "PluginComponent") ->
     comp.grants = [
         Grant(
             kind="process_spawn",
-            detail=_grant_detail(name, cfg, digest, sensitive=sensitive),
+            detail=_grant_detail(
+                name, cfg, digest, sensitive=sensitive, plugin_dir=plugin_dir,
+            ),
         )
     ]
 
@@ -453,10 +508,14 @@ def _refused_detail(shown: str, reason: str) -> str:
 def _bundle_refusal(plugin_dir: Path, ref: str, archive: Path | None) -> str:
     """Why a bundle reference may not be served ("" when it may).
 
-    Two rules, both before anything is extracted or run:
+    Three rules, all before anything is extracted or run:
 
     * a url that carries a credential is refused: the credential would end up
       in a note, a log line and the consent manifest;
+    * the marketplace policy applies to the url AND to its HOST (the bundle of
+      a plugin is served from the host of the marketplace that offers it, so a
+      host the policy blocks stops the bundle, even one that was downloaded
+      before the policy changed);
     * a url bundle is only served from the HASHED tree (the download folder of
       the plugin's own cache). The cache of a Claude Code install lives in the
       Ziro data dir, outside the plugin tree, so the consent of that plugin
@@ -464,14 +523,12 @@ def _bundle_refusal(plugin_dir: Path, ref: str, archive: Path | None) -> str:
       (decision 14), and a Claude Code install's url bundle gets the "not
       downloaded" note.
     """
-    from ziro.plugins.bundles import is_url
+    from ziro.plugins.bundles import is_url, url_refusal
 
     if not is_url(ref):
         return ""
-    from ziro.plugins import fetchers
-
     try:
-        refusal = fetchers.credential_refusal(ref)
+        refusal = url_refusal(ref)
     except Exception:  # noqa: BLE001 - a refusal check never raises
         refusal = "the bundle url could not be checked"
     if refusal:
@@ -486,6 +543,26 @@ def _bundle_refusal(plugin_dir: Path, ref: str, archive: Path | None) -> str:
     if not inside:
         return "is not downloaded; reinstall the plugin to fetch it"
     return ""
+
+
+def _url_policy_refusal(ref: str) -> str:
+    """The marketplace policy refusal for a bundle url ("" when it may run).
+
+    The exact url AND its host are checked: a blocked url entry names one
+    url, but the assets of a plugin are served from the same host by other
+    paths, so the block covers the host too.
+    """
+    try:
+        from ziro.plugins import marketplace
+
+        source = {"source": "url", "url": ref}
+        refusal = marketplace.check_source(source, allowlist=False)
+        if refusal:
+            return refusal
+        return marketplace.check_source_host(source) or ""
+    except Exception:  # noqa: BLE001 - a policy check never raises
+        logger.debug("the bundle url policy check failed")
+        return "the bundle url is not allowed by the marketplace policy"
 
 
 def _bundle_user_config(manifest: Mapping[str, object]) -> dict[str, object]:
@@ -590,9 +667,14 @@ def _bundle_config_now(
     manifest, error = read_bundle_manifest(dest)
     if error is not None or manifest is None:
         return {}, f"Bundled MCP server {shown} rejected: {error or 'the manifest could not be read'}"
-    cfg, error = bundle_server_config(manifest, dest, plugin=plugin, plugin_root=plugin_dir)
+    cfg, error = bundle_server_config(
+        manifest, dest, plugin=plugin, plugin_root=plugin_dir, archive=archive,
+    )
     if error is not None or cfg is None:
-        return {}, f"Bundled MCP server {shown} has no server.mcp_config"
+        reason = error or "the server configuration is not usable"
+        if reason == "has no server.mcp_config":
+            return {}, f"Bundled MCP server {shown} has no server.mcp_config"
+        return {}, f"Bundled MCP server {shown} rejected: {reason}"
     cfg = dict(cfg)
     cfg["__bundle__"] = {
         "archive": str(archive),

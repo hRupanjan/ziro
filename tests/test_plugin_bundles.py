@@ -697,3 +697,34 @@ def test_the_server_is_anchored_to_its_extraction(tmp_path):
     manifest = {"name": "x", "server": {"mcp_config": {"command": "node"}}}
     cfg, note = bundle_server_config(manifest, root)
     assert cfg is not None and note is None
+
+
+def test_the_format_variables_are_whole_tokens(tmp_path):
+    """The exception of the bundle FORMAT matches a WHOLE variable token.
+
+    A value that merely starts with the letters of a variable (``HOMEdir/x``,
+    ``DOCUMENTSX``, ``CLAUDE_PLUGIN_ROOTevil``) names nothing the format
+    defines, so it gets no exception: it is held against the extraction like
+    any other path. A real token (``${HOME}``, ``%HOME%``) is the bundle's
+    own choice, and it may not walk out of the directory it names.
+    """
+    from ziro.plugins.bundles import bundle_server_config
+
+    root = tmp_path / "extracted"
+    root.mkdir()
+    for value in ("HOMEdir/../../x", "DOCUMENTSX/../../x",
+                   "CLAUDE_PLUGIN_ROOTevil/../../x", "HOME/../../x",
+                   "DOCUMENTS/../../x"):
+        manifest = {"name": "x", "server": {"mcp_config": {"command": value}}}
+        cfg, note = bundle_server_config(manifest, root)
+        assert cfg is None, value
+        assert note is not None and "outside the bundle" in note, value
+    # a real token is the bundle's own choice
+    for value in ("${HOME}/server/run.sh", "%HOME%/server/run.sh"):
+        manifest = {"name": "x", "server": {"mcp_config": {"command": value}}}
+        cfg, note = bundle_server_config(manifest, root)
+        assert cfg is not None and note is None, value
+    # a real token may not walk out of the directory it names
+    manifest = {"name": "x", "server": {"mcp_config": {"command": "${HOME}/../../x"}}}
+    cfg, note = bundle_server_config(manifest, root)
+    assert cfg is None and note is not None and "outside the bundle" in note

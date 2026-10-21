@@ -23,7 +23,10 @@ from tests.test_plugin_fetchers_archive import public_dns  # noqa: F401
 def _bundle_bytes(tmp_path: Path, manifest: dict | None = None) -> bytes:
     """The bytes of a bundle archive (a zip with a manifest and a server)."""
     payload = {**MANIFEST, "user_config": {}} if manifest is None else manifest
-    return _zip(tmp_path / "w.mcpb", {"manifest.json": json.dumps(payload)}).read_bytes()
+    return _zip(
+        tmp_path / "w.mcpb",
+        {"manifest.json": json.dumps(payload), "server/index.js": "//"},
+    ).read_bytes()
 
 
 def _url_plugin(tmp_path: Path, url: str = "https://h.example/w.mcpb") -> Path:
@@ -80,7 +83,7 @@ def test_stage_downloads_before_import_and_consent_shows_it(tmp_path, monkeypatc
     from ziro.plugins import installer
     src = _url_plugin(tmp_path)
     payload = _bundle_bytes(tmp_path)
-    monkeypatch.setattr(B, "download_bundle", lambda url, dest: (dest.parent.mkdir(parents=True, exist_ok=True), dest.write_bytes(payload), None)[2])
+    monkeypatch.setattr(B, "download_bundle", lambda url, dest, **kw: (dest.parent.mkdir(parents=True, exist_ok=True), dest.write_bytes(payload), None)[2])
     staged = installer.stage(str(src), plugins_dir=tmp_path / "plugins")
     assert not isinstance(staged, installer.InstallResult)
     assert any(g.kind == "process_spawn" for g in staged.manifest.dangerous_grants)
@@ -232,7 +235,7 @@ def test_an_existing_download_is_never_refetched(tmp_path, monkeypatch):
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(b"already there")
 
-    def refuse(url, dest):  # pragma: no cover - the download must not happen
+    def refuse(url, dest, **kw):  # pragma: no cover - the download must not happen
         raise AssertionError("the archive must not be downloaded again")
 
     monkeypatch.setattr(B, "download_bundle", refuse)
@@ -246,7 +249,7 @@ def test_a_failed_download_is_reported_and_leaves_nothing(tmp_path, monkeypatch)
 
     src = _url_plugin(tmp_path, "https://h.example/w.mcpb")
 
-    def fail(url, dest):
+    def fail(url, dest, **kw):
         return "the host could not be reached"
 
     monkeypatch.setattr(B, "download_bundle", fail)
@@ -269,7 +272,7 @@ def test_the_number_of_downloads_is_bounded(tmp_path, monkeypatch):
     }), encoding="utf-8")
     seen: list[str] = []
 
-    def fake(url, dest):
+    def fake(url, dest, **kw):
         seen.append(url)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(b"PK")
@@ -391,3 +394,118 @@ def test_a_reconsent_keeps_the_downloaded_archive(tmp_path, monkeypatch):
     assert downloads[0].read_bytes() == payload
     # the extracted tree is cache: it is removed and built again on demand
     assert not [p for p in (dest / ".mcpb-cache").iterdir() if p.is_dir() and p.name != "downloads"]
+
+
+# --- fix batch 9: the review of PR 6 Task 11 and fix batch 8 -----------------
+
+
+def test_a_blocked_url_covers_the_host_of_the_bundle(tmp_path, monkeypatch, plugin_env):
+    """The blocklist covers the HOST of a bundle url.
+
+    A blocked url entry names ONE url, but the assets of a plugin are served
+    from the same host by other paths, so the block covers the host too.
+    """
+    from ziro.plugins import fetchers
+    from ziro.plugins.bundles import download_bundle
+
+    settings = plugin_env / "userhome" / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({
+        "blockedMarketplaces": [{"source": "url", "url": "https://exact.example/marketplace"}],
+    }), encoding="utf-8")
+    seen = _stub_download(monkeypatch, b"PK")
+    dest = tmp_path / "x.mcpb"
+    error = download_bundle("https://exact.example/other.mcpb", dest)
+    assert error is not None and "blocked" in error
+    assert seen == []
+    assert not dest.exists()
+    # another host is not blocked
+    other = tmp_path / "y.mcpb"
+    assert download_bundle("https://other.example/y.mcpb", other) is None
+    assert seen == ["https://other.example/y.mcpb"]
+
+
+def test_an_installed_bundle_of_a_blocked_host_is_not_served(tmp_path, monkeypatch, plugin_env):
+    """A host the policy blocks stops an INSTALLED bundle too.
+
+    The policy can change after the install, so the runtime re-checks it: a
+    bundle that was downloaded from a host the policy now blocks is not
+    served any more.
+    """
+    from ziro.plugins import installer
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+    from ziro.plugins.extras import bundle_runtime_config
+    from ziro.plugins.models import PluginSource
+
+    src = _url_plugin(tmp_path)
+    payload = _bundle_bytes(tmp_path)
+    _stub_download(monkeypatch, payload)
+    staged = installer.stage(str(src), plugins_dir=tmp_path / "plugins")
+    assert not isinstance(staged, installer.InstallResult)
+    res = installer.commit(staged, "install")
+    assert res.status == "installed"
+    dest = Path(res.path)
+    plugin = import_claude_code(dest, source=PluginSource(kind="marketplace", locator=str(dest)))
+    [comp] = [c for c in plugin.components if c.kind == "mcp_server"]
+    cfg, note = bundle_runtime_config(plugin, comp)
+    assert note is None and cfg["command"] == "node"
+
+    # the policy now blocks the host of the bundle
+    settings = plugin_env / "userhome" / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({
+        "blockedMarketplaces": [{"source": "url", "url": "https://h.example/marketplace"}],
+    }), encoding="utf-8")
+    cfg, note = bundle_runtime_config(plugin, comp)
+    assert cfg == {} and note is not None and "blocked" in note
+
+
+def test_the_total_download_volume_is_capped(tmp_path, monkeypatch):
+    """The downloads happen before the user consents, so the TOTAL volume is
+    bounded: a plugin cannot move gigabytes before anybody is asked."""
+    import ziro.plugins.bundles as B
+    from ziro.plugins.bundles import download_url_bundles
+
+    src = tmp_path / "src"
+    (src / ".claude-plugin").mkdir(parents=True)
+    (src / ".claude-plugin" / "plugin.json").write_text(json.dumps({
+        "name": "ub",
+        "mcpServers": ["https://h.example/a.mcpb", "https://h.example/b.mcpb"],
+    }), encoding="utf-8")
+    monkeypatch.setattr(B, "MAX_URL_BUNDLE_BYTES", 10)
+    seen: list[str] = []
+
+    def fake(url, dest, **kw):
+        seen.append(url)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"x" * 8)
+        return None
+
+    monkeypatch.setattr(B, "download_bundle", fake)
+    errors = download_url_bundles(src)
+    # the second download is bounded by what is left of the budget
+    assert seen == ["https://h.example/a.mcpb", "https://h.example/b.mcpb"]
+    assert errors and "capped" in errors[0]
+    # the bundle that did not fit is not left behind
+    assert not list((src / B.CACHE_DIR / "downloads").glob("b.mcpb"))
+
+
+def test_a_swapped_archive_after_the_stage_is_refused(tmp_path, monkeypatch):
+    """The stage/commit window holds for a url bundle.
+
+    The download is part of the content hash, so an archive that is swapped
+    after the stage makes the commit refuse the tree: nothing is installed.
+    """
+    from ziro.plugins import installer
+
+    src = _url_plugin(tmp_path)
+    payload = _bundle_bytes(tmp_path)
+    _stub_download(monkeypatch, payload)
+    staged = installer.stage(str(src), plugins_dir=tmp_path / "plugins")
+    assert not isinstance(staged, installer.InstallResult)
+    download = next((Path(staged.staging) / ".mcpb-cache" / "downloads").glob("*.mcpb"))
+    download.write_bytes(payload + b"swapped")
+    res = installer.commit(staged, "install")
+    assert res.status == "error"
+    assert "does not match the staged one" in res.message
+    assert not Path(staged.dest).exists()

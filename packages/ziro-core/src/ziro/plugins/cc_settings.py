@@ -244,6 +244,49 @@ def _search(pattern: object, text: str | None) -> bool | None:
         return None
 
 
+def _host_of(url: object) -> str:
+    """The host of a url ("" when it has none). The ``www.`` prefix is dropped,
+    the way the canonicaliser drops it, so the two forms are one host."""
+    if not isinstance(url, str) or not url.strip():
+        return ""
+    try:
+        host = urlsplit(url.strip().lower()).hostname
+    except ValueError:
+        return ""
+    return (host or "").removeprefix("www.")
+
+
+def source_host_blocked(source: Mapping[str, object], settings: CCSettings) -> bool:
+    """Whether a blocked entry names the HOST of this source.
+
+    A blocked ``url`` entry names ONE url, but the assets of a plugin are
+    served from the same host by other paths (``/x.mcpb`` next to
+    ``/marketplace``), so the block covers the HOST: a url of a blocked host
+    is refused. A ``hostPattern`` entry matches the host of any url of that
+    host. Fails closed: an entry that cannot be evaluated blocks."""
+    try:
+        host = _host_of(source.get("url"))
+        if not host:
+            return False
+        for entry in settings.blocked_marketplaces:
+            if not isinstance(entry, Mapping):
+                continue
+            kind = entry.get("source")
+            if kind == "hostPattern":
+                hit = _search(entry.get("hostPattern"), host)
+                if hit is None or hit:
+                    return True
+                continue
+            if kind != "url":
+                continue
+            if _host_of(entry.get("url")) == host:
+                return True
+        return False
+    except Exception:  # noqa: BLE001 - a policy check never raises
+        logger.debug("the host policy check failed closed")
+        return True
+
+
 def _valid_source(source: Mapping[str, object]) -> bool:
     kind = source.get("source")
     field_ = {"github": "repo", "git": "url", "url": "url", "file": "path", "directory": "path"}.get(str(kind))

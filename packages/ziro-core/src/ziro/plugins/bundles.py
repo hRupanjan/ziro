@@ -113,6 +113,14 @@ __all__ = [
 # so the count is bounded (the rest is not downloaded, and the user is told).
 MAX_URL_BUNDLES = 8
 
+# The TOTAL volume the url bundles of one plugin may download before the user
+# consents. The downloads happen before anybody is asked anything, so a plugin
+# that names eight urls could move eight archives (PR 5's cap is 256 MiB
+# each) without a single question. The TOTAL is capped instead, so the
+# pre-consent volume is bounded whatever the plugin declares (the rest is not
+# downloaded and the user is told).
+MAX_URL_BUNDLE_BYTES = 256 * 1024 * 1024
+
 # The bundle suffixes Claude Code accepts (case-insensitive on the wire).
 BUNDLE_SUFFIXES = (".mcpb", ".dxt")
 # The cache dir inside a plugin tree (D81: a Claude Code install never writes
@@ -143,6 +151,9 @@ RECORD_FILE = "bundle-records.json"
 # The one variable pattern: ``${name}``. The name is looked up in a closed
 # table, never in the environment.
 _VAR_RE = re.compile(r"\$\{([^}]+)\}")
+# The second form of the same thing: ``%name%``. The name is looked up in the
+# same closed table, so no environment variable enters a command either way.
+_PCT_VAR_RE = re.compile(r"%([A-Za-z_][A-Za-z0-9_]*)%")
 # Any C0 control character (and DEL): a value that holds one can never reach
 # an argv list or an environment.
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -320,14 +331,17 @@ def display_ref(ref: str) -> str:
 def url_refusal(url: str) -> str:
     """The refusal for a bundle url ("" when it may be fetched).
 
-    Two checks, both before the url is fetched, stored or printed:
+    Three checks, all before the url is fetched, stored or printed:
 
     * a url that carries a credential is refused: the credential would end up
       in a note, a log line and the consent manifest;
-    * the host is checked against the marketplace policy (the blocklist), the
+    * the url is checked against the marketplace policy (the blocklist), the
       same check PR 5 applies to a source: a host the enterprise policy
       blocks is never fetched. The strict allowlist names MARKETPLACES, not
-      the assets of a plugin, so it does not apply to a bundle url.
+      the assets of a plugin, so it does not apply to a bundle url;
+    * the HOST of the url is checked too: a blocked url entry names one url,
+      but the assets of a plugin are served from the same host by other
+      paths, so the block covers the host.
     """
     from ziro.plugins import fetchers
 
@@ -340,13 +354,17 @@ def url_refusal(url: str) -> str:
     try:
         from ziro.plugins import marketplace
 
-        return marketplace.check_source({"source": "url", "url": url}, allowlist=False) or ""
+        source = {"source": "url", "url": url}
+        blocked = marketplace.check_source(source, allowlist=False)
+        if blocked:
+            return blocked
+        return marketplace.check_source_host(source) or ""
     except Exception:  # noqa: BLE001 - a policy check must never raise
         logger.debug("the marketplace policy check failed")
         return "the bundle url is not allowed by the marketplace policy"
 
 
-def download_bundle(url: str, dest: Path) -> str | None:
+def download_bundle(url: str, dest: Path, *, max_bytes: int | None = None) -> str | None:
     """Download a bundle archive to ``dest``; the error text or ``None``.
 
     The download goes only through PR 5's guarded downloader (its caps are
@@ -358,16 +376,22 @@ def download_bundle(url: str, dest: Path) -> str | None:
     failed or a partial download leaves nothing behind (there is no archive
     for the import to extract, and no half archive for the trust hash to
     cover).
+
+    ``max_bytes`` lowers PR 5's per-download cap (the caller bounds the
+    TOTAL volume of the downloads of one plugin); it never raises it.
     """
     refusal = url_refusal(url)
     if refusal:
         return refusal
     from ziro.plugins import fetchers
 
+    limit = fetchers.ARCHIVE_MAX_BYTES
+    if max_bytes is not None:
+        limit = max(1, min(limit, int(max_bytes)))
     try:
         data = fetchers.download(
             url,
-            max_bytes=fetchers.ARCHIVE_MAX_BYTES,
+            max_bytes=limit,
             timeout=fetchers.ARCHIVE_TIMEOUT_S,
         )
     except fetchers.FetchError as exc:
@@ -430,8 +454,14 @@ def download_url_bundles(plugin_dir: Path) -> list[str]:
 
     The cache is the in-tree one (a staged tree is always a Ziro install, so
     the cache lives in the tree and the trust hash covers the download).
+
+    The TOTAL volume of the downloads is bounded (the downloads happen before
+    the user consents, so the volume is capped at ``MAX_URL_BUNDLE_BYTES``):
+    the bundle that does not fit is not downloaded and the user is told.
     """
     errors: list[str] = []
+    from ziro.plugins import fetchers
+
     refs = url_bundle_refs(plugin_dir)
     if len(refs) > MAX_URL_BUNDLES:
         # the downloads happen before the user consents, and a plugin declares
@@ -441,6 +471,8 @@ def download_url_bundles(plugin_dir: Path) -> list[str]:
             f"{MAX_URL_BUNDLES} are downloaded"
         )
         refs = refs[:MAX_URL_BUNDLES]
+    total = 0
+    per_download = fetchers.ARCHIVE_MAX_BYTES
     for ref in refs:
         dest = archive_path(plugin_dir, ref, plugin_dir / CACHE_DIR)
         if dest is None:
@@ -448,11 +480,47 @@ def download_url_bundles(plugin_dir: Path) -> list[str]:
             continue
         if dest.is_file():
             continue  # an existing download is never re-fetched
-        error = download_bundle(ref, dest)
+        remaining = MAX_URL_BUNDLE_BYTES - total
+        if remaining <= 0:
+            errors.append(
+                f"{display_ref(ref)}: the total download size of the plugin's "
+                f"bundles is capped at {_mib(MAX_URL_BUNDLE_BYTES)} MiB; it was "
+                "not downloaded"
+            )
+            continue
+        limit = min(per_download, remaining)
+        error = download_bundle(ref, dest, max_bytes=limit)
         if error is not None:
             logger.warning("the bundle download failed for {}: {}", display_ref(ref), error)
-            errors.append(f"{display_ref(ref)}: {error}")
+            note = f"{display_ref(ref)}: {error}"
+            if limit < per_download:
+                note += (
+                    f" (the total download size of the plugin's bundles is "
+                    f"capped at {_mib(MAX_URL_BUNDLE_BYTES)} MiB)"
+                )
+            errors.append(note)
+            continue
+        try:
+            size = dest.stat().st_size
+        except OSError:  # pragma: no cover - the archive was just written
+            size = 0
+        if total + size > MAX_URL_BUNDLE_BYTES:
+            # the download went over the budget: the archive is removed again
+            # and the plugin does not carry it.
+            _remove_path(dest)
+            errors.append(
+                f"{display_ref(ref)}: the total download size of the plugin's "
+                f"bundles is capped at {_mib(MAX_URL_BUNDLE_BYTES)} MiB; it was "
+                "not downloaded"
+            )
+            continue
+        total += size
     return errors
+
+
+def _mib(size: int) -> int:
+    """A size in MiB (the cap is shown to the user)."""
+    return max(1, round(size / (1024 * 1024)))
 
 
 # --- the record of an extraction (OUTSIDE the plugin tree) --------------------
@@ -1062,6 +1130,7 @@ def _expand_text(
     working directory is never the plugin's tree, so it is never used as one.
     """
     out = _VAR_RE.sub(lambda m: table.get(m.group(1), m.group(0)), text)
+    out = _PCT_VAR_RE.sub(lambda m: table.get(m.group(1), m.group(0)), out)
     if plugin is None or "${" not in out:
         return out
     if plugin_root is None:
@@ -1187,9 +1256,21 @@ def _as_arg(value: object) -> str | None:
 # The paths the bundle FORMAT itself defines: they are the bundle's own
 # choice (the home directory, the plugin tree, the plugin data dir), so they
 # are not held against the extraction dir.
+#
+# The variable has to be a WHOLE token (``${HOME}`` or ``%HOME%``): a value
+# that merely starts with the letters of a variable (``HOMEdir/x``,
+# ``DOCUMENTSX``) names nothing the format defines, so it gets no exception.
 _FORMAT_PATH_VARS = (
-    "${HOME}", "${DESKTOP}", "${DOCUMENTS}", "${DOWNLOADS}",
-    "${CLAUDE_PLUGIN_ROOT}", "${CLAUDE_PLUGIN_DATA}",
+    "HOME", "DESKTOP", "DOCUMENTS", "DOWNLOADS",
+    "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA",
+)
+# The variables of the bundle table alone: the plugin variables keep their
+# ``${...}`` form (PR 1's own expansion), so the ``%name%`` form of one of
+# them is not a variable of the format at all.
+_PCT_FORMAT_VARS = ("HOME", "DESKTOP", "DOCUMENTS", "DOWNLOADS")
+# A variable reference of the bundle format: ``${NAME}`` or ``%NAME%``.
+_FORMAT_VAR_RE = re.compile(
+    r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|%([A-Za-z_][A-Za-z0-9_]*)%"
 )
 
 
@@ -1217,7 +1298,49 @@ def _inside(root: Path, candidate: Path) -> bool:
         return False
 
 
-def _anchored(root: Path, value: str, raw: str = "") -> tuple[bool, str]:
+def _candidate(root: Path, value: str) -> Path | None:
+    """The path a value names (relative to the extraction), or None."""
+    try:
+        candidate = Path(value).expanduser() if value.startswith("~") else Path(value)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    return candidate
+
+
+def _format_root(raw: str, format_roots: Mapping[str, str]) -> str | None:
+    """The directory a path of the bundle FORMAT names, or ``None``.
+
+    The variable has to be a WHOLE token: the text names one of the format
+    variables (``${HOME}`` or ``%HOME%``) as a complete token. A value that
+    merely starts with the letters of a variable (``HOMEdir/x``,
+    ``DOCUMENTSX``, ``CLAUDE_PLUGIN_ROOTevil``) names nothing the format
+    defines, so it gets no exception at all.
+    """
+    for match in _FORMAT_VAR_RE.finditer(raw):
+        braced, percent = match.group(1), match.group(2)
+        if braced is not None:
+            name = braced
+        else:
+            name = percent or ""
+            if name not in _PCT_FORMAT_VARS:
+                continue
+        if name not in _FORMAT_PATH_VARS:
+            continue
+        root = format_roots.get(name)
+        if root:
+            return str(root)
+    return None
+
+
+def _anchored(
+    root: Path,
+    value: str,
+    raw: str = "",
+    *,
+    format_roots: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
     """Whether a command or an argument stays inside the extraction dir.
 
     A relative path resolves against the extraction dir (never against the
@@ -1228,22 +1351,123 @@ def _anchored(root: Path, value: str, raw: str = "") -> tuple[bool, str]:
     The paths of the bundle FORMAT are the exception: ``${HOME}``,
     ``${DESKTOP}``, ``${DOCUMENTS}``, ``${DOWNLOADS}``,
     ``${CLAUDE_PLUGIN_ROOT}`` and ``${CLAUDE_PLUGIN_DATA}`` name the places
-    the format itself defines, so they are the bundle's own choice.
+    the format itself defines, so they are the bundle's own choice. The
+    variable has to be a WHOLE token (never a prefix of a plain value), and
+    the path has to stay INSIDE the directory the variable names (so
+    ``${HOME}/../..`` is not the format's choice).
     """
     if not _is_path_like(value):
         return True, ""
-    for prefix in _FORMAT_PATH_VARS:
-        if raw.startswith(prefix) or value.startswith(prefix.lstrip("${").rstrip("}")):
-            return True, ""
-    try:
-        candidate = Path(value).expanduser() if value.startswith("~") else Path(value)
-    except (OSError, RuntimeError, ValueError):
+    candidate = _candidate(root, value)
+    if candidate is None:
         return False, value
-    if not candidate.is_absolute():
-        candidate = root / candidate
+    fmt = _format_root(raw, format_roots or {})
+    if fmt is not None:
+        if _inside(Path(fmt), candidate):
+            return True, ""
+        return False, value
     if not _inside(root, candidate):
         return False, value
     return True, ""
+
+
+def _format_roots(
+    root: Path,
+    table: Mapping[str, str],
+    plugin: "Plugin | None",
+    plugin_root: Path | None,
+) -> dict[str, str]:
+    """The directories the bundle FORMAT variables point at (expanded).
+
+    A name that is not expanded (the plugin variables without a plugin
+    context) has no directory, so it gets no exception.
+    """
+    out: dict[str, str] = {}
+    for name in _FORMAT_PATH_VARS:
+        value = substitute(
+            "${%s}" % name, table, plugin=plugin, plugin_root=plugin_root,
+        )
+        if not isinstance(value, str) or not value:
+            continue
+        try:
+            if not Path(value).is_absolute():
+                continue
+        except (OSError, RuntimeError, ValueError):
+            continue
+        out[name] = value
+    return out
+
+
+def _archive_file_set(archive: Path) -> frozenset[str] | None:
+    """The relative paths the archive holds (from its own bytes), or None.
+
+    The ARCHIVE is the authority of an extraction: the files it holds are
+    derived from its own bytes (the bytes the consent covers), so a file that
+    was ADDED to the tree is not one of them.
+    """
+    try:
+        digest = _archive_sha256(archive)
+    except Exception:  # noqa: BLE001 - an unreadable archive has no file set
+        return None
+    entries = _archive_manifest(archive, digest)
+    if entries is None:
+        return None
+    return frozenset(entry.path for entry in entries)
+
+
+def _relative_to_root(root: Path, value: str) -> str | None:
+    """The path of a value relative to the extraction, or None.
+
+    None when the value does not live inside the extraction (a path of the
+    bundle FORMAT, for instance: the anchoring rule already decided on it).
+    """
+    candidate = _candidate(root, value)
+    if candidate is None:
+        return None
+    try:
+        return candidate.resolve().relative_to(root.resolve()).as_posix()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _named_outside_archive(
+    manifest: Mapping[str, object],
+    root: Path,
+    files: frozenset[str],
+    values: list[str],
+    table: Mapping[str, str],
+    plugin: "Plugin | None",
+    plugin_root: Path | None,
+) -> str | None:
+    """The file the manifest names that the archive does not hold, or None.
+
+    Three things are checked: the entry point of the server (the code it
+    runs), the command and the arguments. A path that names a DIRECTORY the
+    archive holds (a data dir, say) is fine: the archive holds the files
+    under it.
+    """
+    server = manifest.get("server")
+    entry = server.get("entry_point") if isinstance(server, Mapping) else None
+    if isinstance(entry, str) and entry.strip():
+        value = substitute(
+            entry, table, plugin=plugin, plugin_root=plugin_root,
+        )
+        text = value if isinstance(value, str) else entry
+        relative = _relative_to_root(root, text)
+        if relative is None or relative not in files:
+            return text
+    for value in values:
+        if not _is_path_like(value):
+            continue
+        relative = _relative_to_root(root, value)
+        if relative is None or relative == ".":
+            continue  # outside the extraction (the format's own choice)
+        if relative in files:
+            continue
+        if any(name.startswith(relative + "/") for name in files):
+            continue  # a directory the archive holds
+        return value
+    return None
 
 
 def bundle_server_config(
@@ -1252,6 +1476,7 @@ def bundle_server_config(
     *,
     plugin: "Plugin | None" = None,
     plugin_root: Path | None = None,
+    archive: Path | None = None,
 ) -> tuple[dict[str, object] | None, str | None]:
     """The Claude Code shaped server config of a bundle manifest.
 
@@ -1262,23 +1487,27 @@ def bundle_server_config(
     command or an argument that names a path outside the extraction is
     refused. The error text (or ``None``) is returned when the manifest has
     no usable server.
+
+    The ARCHIVE is the authority of the extraction, so it is passed here by
+    every caller that serves a config: the files the manifest names (the
+    entry point, the command and the arguments) have to be files the ARCHIVE
+    holds. A file that was ADDED to the tree (a server may write its own
+    state next to its code) is not one of them, so it can never be the code
+    that runs. Without the archive the check is skipped (the callers that
+    serve a config always pass it).
     """
-    label = ""
-    name = manifest.get("name") if isinstance(manifest, Mapping) else None
-    if isinstance(name, str):
-        label = name
     if plugin is not None and plugin_root is None:
         # The plugin variables would have no root: the working directory is
         # never the plugin's tree, so the server is refused instead.
-        return None, f"Bundled MCP server {label} has no plugin root"
+        return None, "has no plugin root"
     mc = _mcp_config(manifest)
     if mc is None:
-        return None, f"Bundled MCP server {label} has no server.mcp_config"
+        return None, "has no server.mcp_config"
     cfg: dict[str, object] = {str(key): value for key, value in mc.items()}
     cfg = _merge_platform(cfg)
     command = cfg.get("command")
     if not isinstance(command, str) or not command.strip() or _has_control_chars(command):
-        return None, f"Bundled MCP server {label} has no server.mcp_config"
+        return None, "has no server.mcp_config"
     raw_args = cfg.get("args")
     args: list[str] = []
     if isinstance(raw_args, list):
@@ -1300,9 +1529,10 @@ def bundle_server_config(
     out: dict[str, object] = {"command": command, "args": args}
     if env:
         out["env"] = env
-    substituted = substitute(out, _path_vars(root), plugin=plugin, plugin_root=plugin_root)
+    table = _path_vars(root)
+    substituted = substitute(out, table, plugin=plugin, plugin_root=plugin_root)
     if not isinstance(substituted, dict):  # pragma: no cover - substitute keeps the dict
-        return None, f"Bundled MCP server {label} has no server.mcp_config"
+        return None, "has no server.mcp_config"
     # The server is ANCHORED to the extraction: its working directory is the
     # extraction dir, and every path it names stays inside it.
     final_command = str(substituted.get("command") or "")
@@ -1311,13 +1541,25 @@ def bundle_server_config(
     raw_arg_list = out.get("args")
     final_args = [str(a) for a in sub_args] if isinstance(sub_args, list) else []
     raw_args = [str(a) for a in raw_arg_list] if isinstance(raw_arg_list, list) else []
+    format_roots = _format_roots(root, table, plugin, plugin_root)
     for index, value in enumerate([final_command, *final_args]):
         raw = raw_command if index == 0 else (raw_args[index - 1] if index - 1 < len(raw_args) else "")
-        ok, offender = _anchored(root, value, raw)
+        ok, offender = _anchored(root, value, raw, format_roots=format_roots)
         if not ok:
-            return None, (
-                f"Bundled MCP server {label} names a path outside the bundle: {offender}"
-            )
+            return None, f"names a path outside the bundle: {offender}"
+    if archive is not None:
+        # The ARCHIVE is the authority: the file the server runs has to be one
+        # of the files the archive holds. A file that was ADDED to the tree (a
+        # server may write its own state next to its code) is not one of them,
+        # so it can never be the code that runs.
+        files = _archive_file_set(archive)
+        if files is None:
+            return None, "the archive could not be read"
+        missing = _named_outside_archive(
+            manifest, root, files, [final_command, *final_args], table, plugin, plugin_root,
+        )
+        if missing is not None:
+            return None, f"names a file the archive does not hold: {missing}"
     out = dict(substituted)
     out["cwd"] = root.as_posix()
     return out, None
