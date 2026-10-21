@@ -4,6 +4,7 @@ The matching rules themselves are PR 4's (``cc_settings.marketplace_allowed``);
 these tests pin the WIRING: add, install, update and the session start.
 """
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -263,7 +264,9 @@ def test_the_repl_install_refuses_a_blocked_marketplace(plugin_env):
     marketplace.add_marketplace("acme", str(d))
     _settings(plugin_env / "userhome", blockedMarketplaces=[{"source": "directory", "path": str(d.resolve())}])
     buf = StringIO()
-    builtins._plugins_install(SimpleNamespace(), "tools@acme", Console(file=buf, width=200))  # type: ignore[arg-type]
+    session = SimpleNamespace(pending_coro=None)
+    builtins._plugins_install(session, "tools@acme", Console(file=buf, width=200))  # type: ignore[arg-type]
+    asyncio.run(session.pending_coro)
     assert "is blocked by enterprise policy" in buf.getvalue()
 
 
@@ -445,8 +448,9 @@ def test_the_cli_and_repl_installs_link_the_plugin_to_its_marketplace(plugin_env
     # the REPL stages through the same marketplace-aware entry point
     _settings(plugin_env / "userhome")
     staged: list[object] = []
-    session = type("S", (), {"pending_plugin_install": None})()
+    session = type("S", (), {"pending_plugin_install": None, "pending_coro": None})()
     builtins._plugins_install(session, "tools@acme", Console(file=StringIO(), width=200))  # type: ignore[arg-type]
+    asyncio.run(session.pending_coro)
     staged.append(session.pending_plugin_install)
     assert staged[0] is not None and staged[0].marketplace == "acme"  # type: ignore[attr-defined]
 

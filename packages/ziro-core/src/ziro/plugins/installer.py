@@ -264,15 +264,23 @@ def list_installed() -> dict[str, dict]:
 
 def normalize_plugin_id(s: str) -> str:
     """Map an install id to the ledger id: ``plugin@market`` / ``market:plugin`` →
-    ``market/plugin`` (D14). Anything else (a raw source, an unknown marketplace) is
-    returned unchanged. Never raises."""
-    from ziro.plugins.marketplace import parse_install_spec
+    ``market/plugin`` (D14). A ledger id is returned as is, and the two forms still
+    resolve once the marketplace is unregistered, as long as the ledger holds the
+    plugin (the ledger owns the ids). Anything else (a raw source, an unknown
+    marketplace) is returned unchanged. Never raises."""
+    from ziro.plugins.marketplace import _install_spec_parts, parse_install_spec
 
     try:
+        if s in _load_ledger():
+            return s
         parsed = parse_install_spec(s)
+        if parsed is None:
+            parsed = _install_spec_parts(s.strip())
+            if parsed is None or f"{parsed[0]}/{parsed[1]}" not in _load_ledger():
+                return s
     except Exception:  # noqa: BLE001 - a bad id is never a crash
         return s
-    return f"{parsed[0]}/{parsed[1]}" if parsed else s
+    return f"{parsed[0]}/{parsed[1]}"
 
 
 def _install_spec_error(source: str) -> str:
@@ -733,8 +741,8 @@ def stage_from_arg(
             # the policy is checked BEFORE the marketplace is fetched: a
             # marketplace the policy forbids is never downloaded (D58).
             refusal = marketplace.check_marketplace(market) or ""
-        except Exception:  # noqa: BLE001 - a broken policy is a status
-            refusal = ""
+        except Exception:  # noqa: BLE001 - a policy that cannot be checked refuses
+            refusal = marketplace.not_allowed_message(market)
         if refusal:
             return InstallResult("refused", f"{market}/{name}", None, refusal, None)
         try:
@@ -1095,10 +1103,29 @@ def _note_unsatisfied(notes: list[str], name: str, have: dict, version: str | No
 
 
 def _id_of_entry(ledger: dict[str, dict], market: str, entry_name: str) -> str | None:
-    """The ledger id a marketplace entry is installed under (None when it is not)."""
-    for pid, entry in ledger.items():
-        if (isinstance(entry, dict) and entry.get("marketplace") == market
-                and entry.get("entry_name") == entry_name):
+    """The ledger id a marketplace entry is installed under (None when it is not).
+
+    An entry installed under the name it had before a rename is the same entry:
+    its recorded name is followed through the marketplace's ``renames`` (one id,
+    one tree, one consent)."""
+    mine = [(pid, entry) for pid, entry in ledger.items()
+            if isinstance(entry, dict) and entry.get("marketplace") == market]
+    for pid, entry in mine:
+        if entry.get("entry_name") == entry_name:
+            return pid
+    if not mine:
+        return None
+    from ziro.plugins import marketplace
+
+    try:
+        mkt = marketplace.parse_marketplace(market)
+    except Exception:  # noqa: BLE001 - an unreadable marketplace has no renames
+        return None
+    if mkt is None:
+        return None
+    for pid, entry in mine:
+        old = entry.get("entry_name")
+        if isinstance(old, str) and marketplace.resolve_rename(mkt, old) == entry_name:
             return pid
     return None
 
@@ -1156,7 +1183,7 @@ def next_dependency_stage(
         try:
             refusal = marketplace.check_marketplace(target) or ""
         except Exception:  # noqa: BLE001 - a broken policy fails closed
-            refusal = ""
+            refusal = marketplace.not_allowed_message(target)
         if refusal:
             # the same policy check a direct install of that plugin gets
             notes.append(refusal)
@@ -1468,7 +1495,7 @@ def retrust(plugin_id: str, *, consent: ConsentFn) -> InstallResult:
             trust.revoke_plugin_persona_consent(pid)
         except OSError:
             logger.debug("the plugin trust record could not be written")
-        _update_ledger(lambda data_: _set_flag(data_, pid, "pending_trust", True))
+        _update_ledger(lambda data_: _set_flags(data_, pid, pending_trust=True, trusted=False))
         return InstallResult("safe_only", pid, str(path), "", manifest)
     # A node_modules the plugin SHIPS is never kept (D93): the tree is stripped
     # BEFORE the re-consent, so the consent covers the tree without its
@@ -1487,7 +1514,7 @@ def retrust(plugin_id: str, *, consent: ConsentFn) -> InstallResult:
     except OSError:
         logger.debug("the plugin trust record could not be written")
         return InstallResult("error", pid, str(path), "the trust record could not be written", manifest)
-    _update_ledger(lambda data_: _set_flag(data_, pid, "pending_trust", False))
+    _update_ledger(lambda data_: _set_flags(data_, pid, pending_trust=False, trusted=True))
     # The Node packages of the plugin (D93): the same install the commit does,
     # now that the tree is trusted. A skip or a failure never fails the
     # re-consent: the note says why the packages are missing.
@@ -1516,6 +1543,15 @@ def _set_flag(data: dict[str, dict], plugin_id: str, key: str, value: object) ->
     if not isinstance(entry, dict):
         return False
     entry[key] = value
+    return True
+
+
+def _set_flags(data: dict[str, dict], plugin_id: str, **flags: object) -> bool:
+    """Set several flags of a ledger entry at once (a missing entry is left alone)."""
+    entry = data.get(plugin_id)
+    if not isinstance(entry, dict):
+        return False
+    entry.update(flags)
     return True
 
 
@@ -1620,8 +1656,10 @@ def cleanup_orphans(
 
 def remove(plugin_id: str, *, keep_data: bool = False) -> bool:
     """Delete the plugin tree, its ledger entry, and its trust record. Returns
-    False when the plugin is not in the ledger or the ledger cannot be written
-    (then nothing is deleted). Never raises."""
+    False when the plugin is not in the ledger, the ledger cannot be written
+    (then nothing is deleted) or the tree cannot be deleted (then the ledger entry
+    stays, so the tree keeps its slot and a retry can finish). Never raises."""
+    plugin_id = normalize_plugin_id(plugin_id)
     found: list[dict] = []
 
     def drop(data: dict[str, dict]) -> bool:
@@ -1641,6 +1679,10 @@ def remove(plugin_id: str, *, keep_data: bool = False) -> bool:
             root = _plugins_dir("project" if entry.get("scope") == "project" else "user")
             if _install_path_allowed(Path(path), root):
                 _rmtree_install(Path(path), root=root)
+                if os.path.lexists(path):
+                    # a tree that survives must not become invisible: put its entry back
+                    _update_ledger(lambda data: _set_entry(data, plugin_id, entry))
+                    return False
                 # the orphan marker of that tree goes with it
                 Path(path + ORPHAN_SUFFIX).unlink(missing_ok=True)
         except (OSError, RuntimeError):  # project layer gone: nothing safe to delete
@@ -1666,6 +1708,7 @@ def remove(plugin_id: str, *, keep_data: bool = False) -> bool:
 
 def enable(plugin_id: str) -> bool:
     """Enable an installed plugin (persists to plugins_state.json)."""
+    plugin_id = normalize_plugin_id(plugin_id)
     if plugin_id not in _load_ledger():
         return False
     discovery.set_enabled(plugin_id, True)
@@ -1675,6 +1718,7 @@ def enable(plugin_id: str) -> bool:
 
 def disable(plugin_id: str) -> bool:
     """Disable an installed plugin (unsurfaces its components)."""
+    plugin_id = normalize_plugin_id(plugin_id)
     if plugin_id not in _load_ledger():
         return False
     discovery.set_enabled(plugin_id, False)

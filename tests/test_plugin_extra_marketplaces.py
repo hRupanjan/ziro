@@ -446,7 +446,7 @@ def test_the_state_files_are_written_atomically(settings, plugin_env, monkeypatc
 
     monkeypatch.setattr("ziro.state.fileio.atomic_write_text", boom)
     with pytest.raises(OSError):
-        marketplace._save_marketplaces({"broken": {}})
+        marketplace._update_marketplaces(lambda data: data.update({"broken": {}}) or True)
     assert path.read_text(encoding="utf-8") == before
 
 

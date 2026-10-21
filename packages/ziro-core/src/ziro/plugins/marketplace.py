@@ -49,7 +49,7 @@ import posixpath
 import re
 import threading
 import warnings
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -181,19 +181,25 @@ def load_marketplaces() -> dict[str, dict]:
     return data if isinstance(data, dict) else {}
 
 
-def _save_marketplaces(data: dict[str, dict]) -> None:
-    """Write the registry atomically, under the lock.
+def _update_marketplaces(change: Callable[[dict[str, dict]], bool]) -> bool:
+    """Re-read the registry under the lock, apply ``change`` (True = modified),
+    write it atomically. The one write path of the registry: the read is inside
+    the lock, so two terminals cannot lose each other's record.
 
-    Raises ``OSError`` when the registry could not be written: the caller turns it
-    into a message (a marketplace that cannot be recorded is not registered).
+    Returns False when ``change`` modified nothing. Raises ``OSError`` when the
+    registry could not be written: the caller turns it into a message (a
+    marketplace that cannot be recorded is not registered).
     """
     from ziro.state.fileio import atomic_write_text
 
     path = _markets_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(data, indent=2, sort_keys=True)
     with _state_guard(path):
-        atomic_write_text(path, text)
+        data = load_marketplaces()
+        if not change(data):
+            return False
+        atomic_write_text(path, json.dumps(data, indent=2, sort_keys=True))
+    return True
 
 
 def add_marketplace(name: str, source: str, ref: str | None = None) -> None:
@@ -238,15 +244,18 @@ def _register_marketplace(name: str, source: str, spec: Mapping[str, object]) ->
     refusal = check_marketplace(name, spec)
     if refusal:
         raise MarketplaceRefused(refusal)
-    data = load_marketplaces()
-    if name in data and _market_spec(name) != dict(spec):
-        # another source under the same name: the old checkout must never be served for it.
-        _rmtree(_market_cache(name), root=_cache_root())
-        _rmtree(_market_staging(name), root=_cache_root())
     ref = spec.get("ref")
-    data[name] = {"source": source, "ref": ref if isinstance(ref, str) else None,
-                  "spec": dict(spec)}
-    _save_marketplaces(data)
+
+    def register(data: dict[str, dict]) -> bool:
+        if name in data and _market_spec(name) != dict(spec):
+            # another source under the same name: the old checkout must never be served for it.
+            _rmtree(_market_cache(name), root=_cache_root())
+            _rmtree(_market_staging(name), root=_cache_root())
+        data[name] = {"source": source, "ref": ref if isinstance(ref, str) else None,
+                      "spec": dict(spec)}
+        return True
+
+    _update_marketplaces(register)
 
 
 # --- the CC source kinds (decision 16) ---------------------------------------
@@ -573,8 +582,9 @@ def _prompt_records() -> dict[str, dict]:
     return {"declined": declined, "refused": refused}
 
 
-def _save_prompt_records(declined: dict[str, str], refused: dict[str, dict]) -> None:
-    """Write the consent records atomically, under the lock.
+def _update_prompt_records(change: Callable[[dict[str, str], dict[str, dict]], None]) -> None:
+    """Re-read the consent records under the lock, let ``change`` edit the
+    ``declined`` and ``refused`` maps in place, write them atomically.
 
     Raises ``OSError`` when the file could not be written: the caller turns it
     into a message (a decision that cannot be recorded is not a decision).
@@ -583,13 +593,15 @@ def _save_prompt_records(declined: dict[str, str], refused: dict[str, dict]) -> 
 
     path = _prompts_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "declined": dict(sorted(declined.items())[:MAX_PROMPT_RECORDS]),
-        "refused": dict(sorted(refused.items())[:MAX_PROMPT_RECORDS]),
-    }
-    text = json.dumps(payload, indent=2, sort_keys=True)
     with _state_guard(path):
-        atomic_write_text(path, text)
+        records = _prompt_records()
+        declined, refused = records.get("declined", {}), records.get("refused", {})
+        change(declined, refused)
+        payload = {
+            "declined": dict(sorted(declined.items())[:MAX_PROMPT_RECORDS]),
+            "refused": dict(sorted(refused.items())[:MAX_PROMPT_RECORDS]),
+        }
+        atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True))
 
 
 def _record_key(name: str) -> str:
@@ -758,22 +770,28 @@ def set_auto_update(name: str, enabled: bool) -> bool:
     refuses it (the flag is the switch for an unattended re-fetch, so a refused
     marketplace is never armed) or when the registry could not be written.
     """
-    data = load_marketplaces()
-    entry = data.get(name)
-    if not isinstance(entry, dict):
+    if not isinstance(load_marketplaces().get(name), dict):
         return False
     refusal = check_marketplace(name)
     if refusal:
         logger.debug("the auto-update of a refused marketplace is not armed")
         return False
-    entry["auto_update"] = bool(enabled)
-    data[name] = entry
+    found: list[bool] = []
+
+    def arm(data: dict[str, dict]) -> bool:
+        entry = data.get(name)
+        if not isinstance(entry, dict):
+            return False
+        entry["auto_update"] = bool(enabled)
+        found.append(True)
+        return True
+
     try:
-        _save_marketplaces(data)
+        _update_marketplaces(arm)
     except OSError:
         logger.debug("the marketplace registry could not be written")
         return False
-    return True
+    return bool(found)
 
 
 def auto_update_enabled(name: str, settings: "CCSettings | None" = None) -> bool:
@@ -820,14 +838,8 @@ def _record_refusal(name: str, entry: Mapping[str, object], reason: str) -> None
     """Remember a refusal, so the entry is not offered again (a refusal that
     cannot be recorded is logged, never raised)."""
     try:
-        records = _prompt_records()
-        declined = records.get("declined", {})
-        refused = records.get("refused", {})
-        refused[_record_key(name)] = {
-            "source": _entry_consent_key(name, entry),
-            "reason": reason[:MAX_REASON_CHARS],
-        }
-        _save_prompt_records(declined, refused)
+        record = {"source": _entry_consent_key(name, entry), "reason": reason[:MAX_REASON_CHARS]}
+        _update_prompt_records(lambda declined, refused: refused.__setitem__(_record_key(name), record))
     except OSError:
         logger.debug("the marketplace refusal could not be recorded")
 
@@ -877,13 +889,9 @@ def decline_extra_marketplaces(project_dir: Path | None) -> list[str]:
     names = sorted(pending)
     if not names:
         return []
+    keys = {_record_key(name): _entry_consent_key(name, pending[name]) for name in names}
     try:
-        records = _prompt_records()
-        declined = records.get("declined", {})
-        refused = records.get("refused", {})
-        for name in names:
-            declined[_record_key(name)] = _entry_consent_key(name, pending[name])
-        _save_prompt_records(declined, refused)
+        _update_prompt_records(lambda declined, refused: declined.update(keys))
     except OSError as exc:
         logger.debug("the declined marketplaces could not be recorded")
         return [f'Marketplace "{_display_text(name)}" could not be declined: {exc}'
@@ -928,7 +936,7 @@ def _source_display(spec: Mapping[str, object]) -> str:
     return kind
 
 
-def _pending_label(name: str, entry: Mapping[str, object]) -> str:
+def pending_label(name: str, entry: Mapping[str, object]) -> str:
     """One pending marketplace as the prompt shows it: the name, its source and
     whether it asks for auto-updates (the consent must be informed)."""
     spec = _extra_spec(entry)
@@ -945,7 +953,7 @@ def _consent_prompt(project_dir: Path | None) -> str:
     if not pending:
         return ""
     names = sorted(pending)
-    shown = [_pending_label(name, pending[name]) for name in names[:MAX_NOTICE_NAMES]]
+    shown = [pending_label(name, pending[name]) for name in names[:MAX_NOTICE_NAMES]]
     rest = len(names) - len(shown)
     if rest > 0:
         shown.append(f"and {rest} more")
@@ -993,10 +1001,8 @@ def _strict_security() -> bool:
 
 def remove_marketplace(name: str) -> bool:
     """Unregister a marketplace + drop its cache. False when it wasn't registered."""
-    data = load_marketplaces()
-    if data.pop(name, None) is None:
+    if not _update_marketplaces(lambda data: data.pop(name, None) is not None):
         return False
-    _save_marketplaces(data)
     _rmtree(_market_cache(name), root=_cache_root())
     _rmtree(_market_staging(name), root=_cache_root())
     return True
@@ -1083,14 +1089,6 @@ def _is_a_url_or_drive(text: str) -> bool:
     return False
 
 
-def _exists_as_path(text: str) -> bool:
-    """Does this text name an existing path? (guarded: never raises)"""
-    try:
-        return Path(text).exists()
-    except (OSError, ValueError):
-        return False
-
-
 def _install_spec_parts(text: str) -> tuple[str, str] | None:
     """The two parts of an install id, unvalidated: ``(marketplace, plugin)``."""
     plugin, at, market = text.rpartition("@")
@@ -1149,7 +1147,7 @@ def install_spec_error(spec: str) -> str:
     """
     try:
         text = spec.strip()
-        if not text or _is_a_url_or_drive(text) or _exists_as_path(text):
+        if not text or _is_a_url_or_drive(text) or _is_existing_path(text):
             return ""
         parts = _install_spec_parts(text)
         if parts is None:
@@ -1280,7 +1278,11 @@ def _ensure_fetched_status(name: str, *, force: bool = False) -> tuple[Path | No
         # a hand-edited registry cannot point the cache outside the marketplace root
         logger.debug("marketplace name is not a safe install segment: skipped")
         return None, False
-    if check_marketplace(name):
+    try:
+        refused = check_marketplace(name)
+    except Exception:  # noqa: BLE001 - a policy that cannot be checked refuses
+        refused = "the marketplace policy could not be checked"
+    if refused:
         # D58: a marketplace the policy refuses is never fetched, read or listed
         # (search, refresh and install all come through here).
         return None, False
@@ -1317,16 +1319,6 @@ def _ensure_fetched_status(name: str, *, force: bool = False) -> tuple[Path | No
         return (dest if dest.is_dir() else None), False
     _rmtree(old, root=_cache_root())
     return dest, True
-
-
-def _ensure_fetched(name: str, *, force: bool = False) -> Path | None:
-    """Fetch the marketplace into its cache dir if absent (or ``force``).
-
-    Returns the cache dir, or None on a fetch/registration failure. A failed
-    fetch keeps the old checkout and returns it when there is one.
-    """
-    dest, _ok = _ensure_fetched_status(name, force=force)
-    return dest
 
 
 def _read_marketplace_json(path: Path) -> dict | None:
@@ -1797,6 +1789,24 @@ def search(query: str) -> list[PluginListing]:
     ]
 
 
+def resolve_rename(mkt: Marketplace, name: str) -> str | None:
+    """The name a plugin has after the marketplace's ``renames`` (itself when it
+    was never renamed); None when the chain ends in a removal. At most ten hops,
+    a cycle stops it, so a hostile marketplace can never loop (D60)."""
+    seen = {name}
+    for _hop in range(MAX_RENAME_HOPS):
+        if name not in mkt.renames:
+            break
+        target = mkt.renames[name]
+        if target is None:
+            return None
+        if target in seen:
+            break
+        seen.add(target)
+        name = target
+    return name
+
+
 def find_listing(market: str, plugin: str) -> tuple[PluginListing | None, list[str]]:
     """The listing of a plugin in a marketplace, following the ``renames``.
 
@@ -1808,26 +1818,15 @@ def find_listing(market: str, plugin: str) -> tuple[PluginListing | None, list[s
     mkt, listings = _market_listings(market)
     if mkt is None:
         return None, []
-    by_name = {l.name: l for l in listings}
-    first = plugin
-    name = plugin
-    seen = {plugin}
-    for _hop in range(MAX_RENAME_HOPS):
-        if name not in mkt.renames:
-            break
-        target = mkt.renames[name]
-        if target is None:
-            return None, [f'Plugin "{printable_ascii(first)}" was removed from '
-                          f'marketplace "{printable_ascii(market)}"']
-        if target in seen:
-            break
-        seen.add(target)
-        name = target
-    listing = by_name.get(name)
+    name = resolve_rename(mkt, plugin)
+    if name is None:
+        return None, [f'Plugin "{printable_ascii(plugin)}" was removed from '
+                      f'marketplace "{printable_ascii(market)}"']
+    listing = {l.name: l for l in listings}.get(name)
     if listing is None:
         return None, []
-    if name != first:
-        return listing, [f'Plugin "{printable_ascii(first)}" was renamed to '
+    if name != plugin:
+        return listing, [f'Plugin "{printable_ascii(plugin)}" was renamed to '
                          f'"{printable_ascii(name)}" in marketplace "{printable_ascii(market)}"']
     return listing, []
 

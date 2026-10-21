@@ -60,6 +60,9 @@ def _load() -> dict:
         return {"version": _TRUST_VERSION, "trusted": {}}
     if not isinstance(data, dict) or "trusted" not in data:
         return {"version": _TRUST_VERSION, "trusted": {}}
+    for section in ("trusted", "plugins", "personas"):  # a corrupt section is an empty one
+        if section in data and not isinstance(data[section], dict):
+            data[section] = {}
     return data
 
 

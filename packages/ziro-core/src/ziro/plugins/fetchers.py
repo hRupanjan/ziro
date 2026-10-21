@@ -55,6 +55,7 @@ import tempfile
 import threading
 import time
 import zipfile
+import zlib
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Callable, Literal, Mapping, NamedTuple, Sequence, cast
@@ -64,6 +65,12 @@ from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree
 from ziro.core.safepath import UnsafePathError, check_rel_path
 from ziro.plugins.text import printable_ascii
 from ziro.webfetch.ssrf import classify_address
+
+# What a corrupt or truncated archive raises besides OSError: only FetchError leaves this module.
+_ARCHIVE_ERRORS = (
+    OSError, RuntimeError, ValueError, EOFError, NotImplementedError, struct.error, zlib.error,
+    zipfile.BadZipFile, zipfile.LargeZipFile, tarfile.TarError,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - the import is only for the types
     import httpx
@@ -982,7 +989,7 @@ def fetch(
             raise FetchError(f"unsupported source kind: {spec.kind}")
     except FetchError as exc:
         error = str(exc)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError, RuntimeError) as exc:
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, *_ARCHIVE_ERRORS) as exc:
         error = _describe(exc)
     if error is not None:
         rmtree(dest)
@@ -1310,7 +1317,7 @@ def _zip_members(archive: Path) -> list[_Member]:
                 )
     except FetchError:
         raise
-    except (OSError, zipfile.BadZipFile, RuntimeError, ValueError) as exc:
+    except _ARCHIVE_ERRORS as exc:
         raise FetchError(f"could not read the archive: {_safe(str(exc))}") from None
     return members
 
@@ -1344,7 +1351,7 @@ def _tar_members(archive: Path) -> list[_Member]:
                 )
     except FetchError:
         raise
-    except (OSError, tarfile.TarError, RuntimeError, ValueError) as exc:
+    except _ARCHIVE_ERRORS as exc:
         raise FetchError(f"could not read the archive: {_safe(str(exc))}") from None
     return members
 
@@ -1484,7 +1491,7 @@ def safe_extract(archive: Path, dest: Path, *, strip_top: bool = True) -> None:
         if created:
             shutil.rmtree(dest, ignore_errors=True)
         raise
-    except (OSError, RuntimeError, ValueError, zipfile.BadZipFile, tarfile.TarError) as exc:
+    except _ARCHIVE_ERRORS as exc:
         if created:
             shutil.rmtree(dest, ignore_errors=True)
         raise FetchError(f"could not extract the archive: {_safe(str(exc))}") from None

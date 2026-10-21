@@ -45,10 +45,13 @@ def test_command_source_two_phase_confirm(acme):
     from ziro_cli.commands import builtins as b
     s, c = _session(), _Console()
     b._plugins(s, "install cmd@acme", c)
+    _drain(s)
     assert s.pending_plugin_command is not None and "runs a command on this machine" in c.text()
     b._plugins(s, "confirm", c)                       # runs the approved command, stages, shows manifest
+    _drain(s)
     assert s.pending_plugin_command is None and s.pending_plugin_install is not None
     b._plugins(s, "confirm", c)
+    _drain(s)
     from ziro.plugins import installer
     assert "acme/cmd" in installer.list_installed()
 
@@ -58,6 +61,7 @@ def test_command_source_refused_when_not_interactive(acme):
     s, c = _session(), _Console()
     s.interactive = False
     b._plugins(s, "install cmd@acme", c)
+    _drain(s)
     assert s.pending_plugin_command is None and "refused in non-interactive runs" in c.text()
 
 
@@ -65,6 +69,7 @@ def test_cancel_clears_pending_command(acme):
     from ziro_cli.commands import builtins as b
     s, c = _session(), _Console()
     b._plugins(s, "install cmd@acme", c)
+    _drain(s)
     b._plugins(s, "cancel", c)
     assert s.pending_plugin_command is None
 
@@ -102,7 +107,9 @@ def test_install_is_ledger_linked(acme):
     from ziro_cli.commands import builtins as b
     s, c = _session(), _Console()
     b._plugins(s, "install tools@acme", c)
+    _drain(s)
     b._plugins(s, "confirm", c)
+    _drain(s)
     assert installer.list_installed()["acme/tools"]["marketplace"] == "acme"
 
 
@@ -168,6 +175,7 @@ def test_pending_trust_shown_and_answered_by_retrust(acme):
     assert s.pending_plugin_retrust == "acme/tools"
     assert installer.list_installed()["acme/tools"]["pending_trust"] is True   # nothing recorded yet
     b._plugins(s, "confirm", c)
+    _drain(s)
     assert s.pending_plugin_retrust is None
     assert installer.list_installed()["acme/tools"]["pending_trust"] is False
     assert trust is not None
@@ -315,9 +323,11 @@ def test_a_second_staging_cancels_the_first_and_says_so(acme):
     from ziro_cli.commands import builtins as b
     s, c = _session(), _Console()
     b._plugins(s, "install tools@acme", c)
+    _drain(s)
     first = s.pending_plugin_install
     assert first is not None and Path(first.staging).is_dir()
     b._plugins(s, "install tools@acme", c)
+    _drain(s)
     assert "discarded the staged install of acme/tools" in c.text()
     assert s.pending_plugin_install is not None and s.pending_plugin_install is not first
 

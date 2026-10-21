@@ -17,6 +17,6 @@ def test_removing_a_marketplace_drops_its_cache(plugin_env):
     cache = marketplace._market_cache("acme")
     (cache / ".claude-plugin").mkdir(parents=True)
     (cache / ".claude-plugin" / "marketplace.json").write_text("{}")
-    marketplace._save_marketplaces({"acme": {"source": "x"}})
+    marketplace._update_marketplaces(lambda data: data.update({"acme": {"source": "x"}}) or True)
     assert marketplace.remove_marketplace("acme")
     assert not cache.exists()

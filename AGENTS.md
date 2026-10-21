@@ -645,7 +645,8 @@ explicitly trusted** — the security spine.
   never native ones; data dir `<USER_ROOT>/plugins/data/<id>`. Discovery also reads `<name>@skills-dir`
   plugins (`skills-dir/<name>`) from `.claude/skills` and `.ziro/skills`. Plugin http/sse `headersHelper`
   runs only when trusted (`mcp_client._run_headers_helper`, fails closed); `ws` with headers is refused.
-  `registry.py` `PluginRegistry`. Marketplace registry `<USER_ROOT>/marketplaces.json` (`marketplace.py`).
+  `registry.py` `PluginRegistry`. Marketplace registry `<USER_ROOT>/marketplaces.json` (`marketplace.py`); the registry and the consent records are
+  written only through `_update_marketplaces` / `_update_prompt_records` (read, change and atomic write inside one lock).
 - **One frontmatter splitter** (D86): `ziro/skills/frontmatter.py::split_frontmatter` / `read_frontmatter`
   serve native skills, plugin skills, commands and agents (`core/agent_md.py::parse_agent_md_text`
   delegates to it); `tool_list` parses `allowed-tools`/`tools` in both the Agent Skills space form and the
@@ -695,11 +696,16 @@ explicitly trusted** — the security spine.
 - **Installer** `installer.py` `stage()`→`commit(decision)` (`install`/`safe_only`/`cancel`); ledger
   `<USER_ROOT>/plugins/installed.json` (owns ids and paths: `<market>/<plugin>` for marketplace installs,
   and records `market_source`). Never raises. Ids are `plugin@market` or `market:plugin` (CLI, REPL and
-  `config`/`trust`/`untrust` take both; a discovered Claude Code id wins a clash). `install_from_arg` /
+  `config`/`trust`/`untrust` take both; a discovered Claude Code id wins a clash). The engine normalizes the id itself in
+  `update`/`remove`/`enable`/`disable`/`retrust` (`normalize_plugin_id`, which falls back to the ledger, so both forms
+  still resolve after the marketplace is unregistered). A plugin the marketplace renamed and installed again keeps its
+  ledger id (`_id_of_entry` follows the marketplace's `renames`): one id, one tree, one consent. `remove` puts the
+  ledger entry back when the tree could not be deleted. `install_from_arg` /
   `stage_from_arg` are the one entry for CLI and REPL, so every marketplace install is ledger-linked.
   `/plugins install <src> [ref]` is staged→confirm (`/plugins confirm [safe]`/`cancel`; a second staging
   cancels the first; every staging has its own `.staging-<pid>-<id>` dir, stale ones swept by `cleanup_orphans`), then live hot-load (skills reindex + `McpManager.sync_servers()` + macro re-register,
-  no restart). `/plugins update` fetches in a worker thread (`pending_coro`); `_LogConsole.print` posts
+  no restart). `/plugins install`, the command-source `confirm`, `update` and `marketplace search` run their fetch in a worker
+  thread behind `pending_coro` (`builtins._stage_in_thread`), never on the UI thread; `_LogConsole.print` posts
   non-UI-thread writes to the UI thread. `update` never pre-revokes trust and never re-enables a disabled
   plugin; `retrust` re-consents an installed tree. A cancelled install, update or retrust exits 2 in the CLI.
   TUI `PluginPanel`.
@@ -712,7 +718,7 @@ explicitly trusted** — the security spine.
   `ssh://u:pw@`) is refused everywhere a source is stored (marketplace add, install, download) so it
   never reaches the registry, the ledger or a log, and any stored one is shown through `fetchers.redact`; downloads are https-only, DNS-pinned, max 5 redirects, never
   loopback/link-local/metadata (`classify_address`), archives bounded (entries, bytes, zip directory) and
-  extracted through `safe_extract`; `git-subdir` and `local` copy links as links and refuse one that
+  extracted through `safe_extract` (a corrupt archive of any kind leaves as `FetchError`); `git-subdir` and `local` copy links as links and refuse one that
   resolves outside the tree (`_refuse_escaping_links`); npm runs in an empty tmp cwd with empty user/global config and the
   registry forced, and refuses tarball-looking names. Every child runs in its own process group and a
   timeout kills the tree (`core/proctree.py::kill_tree`, the one helper, shared with shell and CC hooks; it
@@ -721,7 +727,7 @@ explicitly trusted** — the security spine.
   it is refused. Installs live in `<plugins>/.versions/<slot>/<version>-<hash8>/` (slot = last id segment,
   so same-named plugins of two marketplaces collide); old trees get a sibling `.orphaned_at` and are
   removed after 14 days. Local installs record the resolved source path and refuse symlinks that escape
-  the tree. A dependency in `plugin.json` installs one level only (the named plugin's own `dependencies`,
+  the tree. A dependency in `plugin.json` (the marketplace entry's `dependencies` when the manifest declares none) installs one level only (the named plugin's own `dependencies`,
   `semver.py` ranges, an entry `sha` pin kept and checked against the range); nested ones get a note.
 - **Trust hash** (`core/trust.py`) skips `.git/`, `.mcpb-cache/` (except top-level `.mcpb-cache/downloads/`,
   which is hashed; a staged tree has every `.mcpb-cache` stripped, so a plugin cannot ship unhashed code there) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
@@ -744,7 +750,8 @@ explicitly trusted** — the security spine.
   recorded and not re-offered) and registered with the structured CC source (kind, `ref`, `sha` kept) only
   with a human consent (`register_extra_marketplaces(consent=True)`, refused under `ZIRO_STRICT_SECURITY`
   and headless). `ziro plugin marketplace accept` needs a TTY or `--yes` and fails closed otherwise;
-  `/plugins marketplace accept|decline` is the REPL form; the prompt names each source and any auto-update.
+  `/plugins marketplace accept|decline` is the REPL form (accept prints each name and source before it records);
+  the prompt names each source and any auto-update.
   `plugins/autoupdate.py` runs one pass per interactive session after the first turn (random delay up to
   10 min, daemon thread `THREAD_NAME`, `stop_auto_update()` at teardown; never headless, never
   `ZIRO_STRICT_SECURITY`); auto-update default is off except the official marketplaces

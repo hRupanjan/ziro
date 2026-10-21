@@ -564,7 +564,7 @@ def _extra_marketplaces(*, accept: bool, yes: bool = False) -> int:
             print("(non-interactive: pass --yes to add these marketplaces)")
             return 1
         for name, entry in sorted(pending.items()):
-            print(printable_ascii(f"  {marketplace._pending_label(name, entry)}"))
+            print(printable_ascii(f"  {marketplace.pending_label(name, entry)}"))
         try:
             answer = input("Add these marketplaces? [y/N] ").strip().lower()
         except (EOFError, KeyboardInterrupt):

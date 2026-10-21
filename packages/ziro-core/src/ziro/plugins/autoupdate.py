@@ -71,6 +71,10 @@ def drain_notices() -> list[str]:
             return out
 
 
+# How long a new session waits for the stopped session's thread to wind down.
+_STOP_JOIN_S = 0.5
+
+
 def _reset_for_tests() -> None:
     global _SCHEDULED, _THREAD
     _STOP.set()
@@ -288,13 +292,21 @@ def stop_auto_update() -> None:
 
 
 def schedule_auto_update(*, interactive: bool) -> None:
-    """Start the background pass: interactive sessions only, once per process."""
+    """Start the background pass: interactive sessions only, once per session (a session
+    ended by ``stop_auto_update`` lets the next one schedule again)."""
     global _SCHEDULED, _THREAD
     if not interactive:
         return
     with _LOCK:
         if _SCHEDULED:
-            return
+            old = _THREAD
+            if not _STOP.is_set():
+                return
+            if old is not None and old.is_alive():
+                old.join(timeout=_STOP_JOIN_S)
+                if old.is_alive():  # still mid-fetch: never run two passes at once
+                    return
+            _STOP.clear()
         _SCHEDULED = True
         thread = threading.Thread(target=_worker, name=THREAD_NAME, daemon=True)
         try:

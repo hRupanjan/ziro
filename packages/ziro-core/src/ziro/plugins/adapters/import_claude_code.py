@@ -142,11 +142,18 @@ class _ManifestExtras(TypedDict):
 
 def _manifest_extras(
     plugin_dir: Path, manifest: RawManifest | None, components: list[PluginComponent], plugin_name: str,
+    entry: Mapping[str, object] | None = None,
 ) -> tuple[_ManifestExtras, list[PluginComponent], list[str]]:
-    """The PR 4 pass over a resolved plugin: userConfig, dependencies, refusals, refs, settings, channels."""
+    """The PR 4 pass over a resolved plugin: userConfig, dependencies, refusals, refs, settings, channels.
+
+    ``dependencies`` come from the manifest; a manifest that declares none falls back to the
+    marketplace entry's (the way Claude Code declares them there), like every other entry field."""
     schema, errors = parse_user_config(_raw_field(manifest, "userConfig", "user_config"))
     uc_failed = any(e != OPTIONS_TRUNCATED_NOTE for e in errors)
-    dependencies, dep_errors = parse_dependencies(_raw_field(manifest, "dependencies"))
+    raw_deps = _raw_field(manifest, "dependencies")
+    if raw_deps is None and entry:
+        raw_deps = entry.get("dependencies")
+    dependencies, dep_errors = parse_dependencies(raw_deps)
     errors += dep_errors
     enabled = _raw_field(manifest, "defaultEnabled", "default_enabled")
     if enabled is not None and not isinstance(enabled, bool):
@@ -258,7 +265,7 @@ def import_claude_code(
             plugin_dir, manifest, plugin_name=name, entry=entry, root_skills_only=root_skills_only)
         errors += comp_errors
     extras: _ManifestExtras
-    extras, components, extra_errors = _manifest_extras(plugin_dir, manifest, components, name)
+    extras, components, extra_errors = _manifest_extras(plugin_dir, manifest, components, name, entry)
     errors += extra_errors
     entry_display, entry_enabled = e.get("displayName"), e.get("defaultEnabled")
     plugin = Plugin(
