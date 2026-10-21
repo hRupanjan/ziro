@@ -523,7 +523,7 @@ def test_no_plugins_costs_nothing(monkeypatch):
 - Consumes: Task 3 `output_style_section`.
 - Produces: none new.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_output_style_prompt.py
@@ -561,8 +561,8 @@ def test_no_plugins_prompt_has_no_style(tmp_path):
     assert "## Output style" not in _system(node, llm, {"user_id": "u"})
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_output_style_prompt.py -q -p no:cacheprovider`. Expected: FAIL on the first test (no style section).
-- [ ] **Step 3: Implement** in `agent_node`, immediately after the `if custom:` block that appends `## Additional Instructions`:
+- [x] **Step 2: Run** `uv run pytest tests/test_output_style_prompt.py -q -p no:cacheprovider`. Expected: FAIL on the first test (no style section).
+- [x] **Step 3: Implement** in `agent_node`, immediately after the `if custom:` block that appends `## Additional Instructions`:
 ```python
         # D54: the selected (or plugin-forced) output style. output_style_section
         # returns "" for subagents, with no plugin styles, and on any error.
@@ -570,8 +570,8 @@ def test_no_plugins_prompt_has_no_style(tmp_path):
 
         prompt = prompt + output_style_section(cfg)
 ```
-- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_nodes.py tests/test_embeddable_sources_golden.py tests/test_flavour_persona.py tests/test_modes.py -q -p no:cacheprovider`. Expected: PASS (golden unchanged).
-- [ ] **Step 5: Commit** `feat(plugins-cc): append the output style to the main agent prompt only` (trailer).
+- [x] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_nodes.py tests/test_embeddable_sources_golden.py tests/test_flavour_persona.py tests/test_modes.py -q -p no:cacheprovider`. Expected: PASS (golden unchanged).
+- [x] **Step 5: Commit** `feat(plugins-cc): append the output style to the main agent prompt only` (trailer).
 
 ### Task 5: `/output-style` and `-p --output-style`
 
@@ -2487,3 +2487,18 @@ gh pr create \
   memory has a deliberate inheritance rule for that case; the output style does not). The
   behaviour is stated here and in the `/output-style` help (Task 5) instead of being changed:
   a style is a per-workspace choice, and a worktree is a different workspace.
+- **Task 4 (the style section lands in the main agent's prompt only).** The section is appended
+  right after the persona's `## Additional Instructions` block, exactly as decision 4 says, and it
+  comes from `output_style_section(cfg)`, which is already the one gate: a child
+  (`subagent_depth`) gets nothing, an untrusted or pending-consent plugin contributes nothing, and
+  a failure returns `""` (the prompt stays byte-identical). The plan's three tests are written
+  verbatim; two more cover the real seam end to end (a consented plugin style reaches the main
+  prompt and never a child's; an unconsented one never reaches the prompt). The prompt path calls
+  the resolver on every model call, so the resolved style is served from the per-session cache
+  (fix batch 2) and the plugin tree is re-hashed at most once per cache key.
+- **Task 4 (the import is inside the node).** `from ziro.plugins.output_styles import
+  output_style_section` sits inside `agent_node`, so the import happens on the graph thread and
+  the module stays out of the graph's import path; the module itself is import-light (the
+  plugin registry is read inside its functions). The plan's tests patch
+  `ziro.plugins.output_styles.output_style_section`, which the in-function import picks up (the
+  attribute is read at call time).
