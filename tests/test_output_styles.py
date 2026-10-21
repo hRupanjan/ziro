@@ -233,6 +233,36 @@ def test_the_style_is_resolved_once_per_turn(tmp_path, monkeypatch):
     assert len(calls) == before  # the second call is served from the cache
 
 
+def test_the_style_path_never_rehashes_the_tree_per_model_call(tmp_path, monkeypatch):
+    """The prompt path runs on EVERY model call: the plugin tree must be hashed
+    once (when it changed), not once per call, and a plugin that ships no style
+    must never be hashed at all."""
+    from ziro.plugins import output_styles
+    from ziro.plugins.output_styles import output_style_section
+    d = tmp_path / "teach"
+    _style(d, "explain", "name: explain", "BODY")
+    plain = tmp_path / "plain"
+    (plain / "skills").mkdir(parents=True)
+    (plain / "skills" / "s.md").write_text("x", encoding="utf-8")
+    _registry(monkeypatch, _consent(_plugin(d, "local/teach"), d),
+              _consent(_plugin(plain, "local/plain"), plain))
+    calls: list[str] = []
+    real = trust.plugin_content_hash
+
+    def _counted(plugin_dir):
+        calls.append(str(plugin_dir))
+        return real(plugin_dir)
+
+    monkeypatch.setattr(trust, "plugin_content_hash", _counted)
+    # the style cache never helps here: every call re-resolves
+    monkeypatch.setattr(output_styles, "_STYLE_TTL", 0.0)
+    cfg = {"thread_id": "t-perf", "output_style": "teach:explain", **_ATTENDED}
+    for _ in range(5):
+        assert "BODY" in output_style_section(cfg)
+    assert len(calls) == 1, calls       # hashed once, not once per model call
+    assert not any("plain" in c for c in calls)   # a plugin with no style is never hashed
+
+
 # --- beyond the plan: the trust rule, the atomic prefs write and the fallbacks --
 
 

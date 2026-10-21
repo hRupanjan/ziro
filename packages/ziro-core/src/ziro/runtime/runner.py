@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import uuid
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Literal, Optional, cast
@@ -1429,20 +1430,46 @@ def _resolve_headless_mode(agent: str | None, requested: str | None) -> str | No
     return mcfg.default_name() if mcfg.enabled else None
 
 
-def _resolve_headless_output_style(name: str | None) -> str | None:
-    """D54 ``-p --output-style``: keep a known style id or ``default``; an unknown
-    name warns on stderr (main thread, before the engine runs) and is dropped.
+class OutputStyleUnavailable(Exception):
+    """D54: the requested output style cannot be applied by this run.
 
-    "Known" means the style is AVAILABLE: its plugin is installed, active for
-    this run and holds the user's consent (a style is prompt text, so it is a
-    consent-gated grant). An untrusted or pending-consent style is not
-    available, so it is refused exactly like an unknown name."""
+    Raised by :func:`print_once` before the turn runs, so the front-end can
+    exit with a non-zero code instead of running with no style at all."""
+
+
+def _requested_output_style(name: str | None) -> str | None:
+    """The style this run asks for.
+
+    An EMPTY value is an explicit "no style" (``default``), not a "no request":
+    it clears the workspace selection instead of silently falling back to it.
+    ``None`` stays "no request" (the workspace selection applies)."""
+    if name == "":
+        from ziro.plugins.output_styles import DEFAULT_STYLE
+
+        return DEFAULT_STYLE
+    return name
+
+
+def _resolve_headless_output_style(
+    name: str | None, configurable: Mapping[str, object]
+) -> str | None:
+    """D54 ``-p --output-style``: keep a style id this run can actually apply.
+
+    "Available" means the RUNTIME would apply it: its plugin is installed,
+    active for this run, holds the user's consent and an unbroken trust record
+    (a style is prompt text, so it is a consent-gated grant), and it is the
+    style the run selects. The check reads the SAME resolution the prompt path
+    reads (:func:`ziro.plugins.output_styles.resolve_output_style`), so the CLI
+    can never say yes to a style the run would drop. An unavailable name warns
+    on stderr (main thread, before the engine runs) and is dropped."""
     if not name:
         return None
-    from ziro.plugins.output_styles import DEFAULT_STYLE, list_output_styles
+    from ziro.plugins.output_styles import DEFAULT_STYLE, output_style_available
     from ziro.plugins.text import printable_ascii
 
-    if name == DEFAULT_STYLE or name in {s.id for s in list_output_styles()}:
+    if name == DEFAULT_STYLE:
+        return name
+    if output_style_available(name, configurable):
         return name
     print(
         f"[ziro] output style '{printable_ascii(name)}' is not available, using none.",
@@ -1472,19 +1499,29 @@ async def print_once(
     it reaches ``TurnRunner``. ``flavour`` (flavour-core) is resolved by the caller
     (main.py / chat_once.py) — ``--flavour`` > the user's last_flavour > the sole
     configured flavour. ``output_style`` (D54) is this run's explicit output style
-    (``-p --output-style``): an unknown name warns on stderr and is dropped."""
+    (``-p --output-style``): a name this run cannot apply warns on stderr and
+    raises :class:`OutputStyleUnavailable`, so the front-end exits with a
+    non-zero code instead of running with no style."""
     # Outside-project @ media only for a message typed on the command line;
     # piped stdin can carry text from anywhere (curl ... | ziro -p).
     typed = message is not None
     if message is None:
         message = sys.stdin.read().strip()
     resolved_mode = _resolve_headless_mode(agent, mode)
-    resolved_style = _resolve_headless_output_style(output_style)
+    requested_style = _requested_output_style(output_style)
     runner = TurnRunner(
         user_id, agent=agent, thread_id=thread_id, interactive=False, model=model,
         reasoning_effort=reasoning_effort, mode=resolved_mode, flavour=flavour,
-        tui_parity=True, output_style=resolved_style,
+        tui_parity=True, output_style=requested_style,
     )
+    # D54: ONE availability answer, shared with the runtime resolution: the
+    # style must be one this run can actually apply (its plugin installed,
+    # active for the run, trusted and consented). The check runs against the
+    # run's OWN config, so the CLI can never say yes to a style the run drops.
+    configurable = dict((getattr(runner, "_config", None) or {}).get("configurable") or {})
+    resolved_style = _resolve_headless_output_style(requested_style, configurable)
+    if requested_style and resolved_style is None:
+        raise OutputStyleUnavailable(requested_style)
     async with runner.session():
         done: list[tuple[str, str, str]] = []
         runner._subagent_done_sink = lambda rid, aid, st: done.append((rid, aid, st))

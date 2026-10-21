@@ -116,14 +116,20 @@ def _path_export(cfg: ShellConfig) -> bool:
     model then gets "command not found" for every plugin tool). The dirs are
     therefore appended inside the command, after the profile ran.
 
-    cmd.exe cannot ``export`` and a direct exec has no shell at all: those paths
-    carry the dirs in the environment instead (see ``_prep``)."""
-    if os.name == "nt":
-        return False
+    That holds on WINDOWS too: the default interpreter there is still bash (Git
+    Bash / MSYS, resolved by ``_resolve_bash``), and it is a login shell with
+    exactly the same profile problem. The export is POSIX (``export PATH=...``
+    with ``:`` as the separator), so the Windows paths are converted to their
+    bash form (``C:\\x`` -> ``/c/x``) on the way in.
+
+    cmd.exe and PowerShell cannot ``export`` and a direct exec has no shell at
+    all: those paths carry the dirs in the environment instead (see ``_prep``)."""
     if cfg.mode == "sandbox":
         return False
     if cfg.interpreter == "bash":
         return True
+    if os.name == "nt":
+        return False
     return cfg.use_shell  # host mode with a real shell (/bin/sh)
 
 
@@ -153,9 +159,18 @@ def _quoted_plugin_bins(env: dict) -> str:
 
 
 def _quote_bin_dirs(raw: str) -> str:
-    """The dirs of a joined ``PLUGIN_BIN_ENV`` value, quoted as PATH words."""
+    """The dirs of a joined ``PLUGIN_BIN_ENV`` value, quoted as PATH words.
+
+    The env var holds NATIVE paths joined with the native separator, but the
+    export is POSIX: on Windows the dirs are converted to their bash form
+    (``C:\\x`` -> ``/c/x``) and separated by ``:`` (the PATH separator bash
+    reads). A plugin directory name is plugin-controlled, so it is quoted like
+    any other shell word."""
+    parts = [part for part in raw.split(os.pathsep) if part]
+    if os.name == "nt":
+        parts = [_to_bash_path(part) for part in parts]
     return "".join(
-        f":{shlex.quote(part)}" for part in raw.split(os.pathsep) if part
+        f":{shlex.quote(part)}" for part in parts
     )
 
 
@@ -230,11 +245,11 @@ class PersistentBashSession:
         self._proc: asyncio.subprocess.Process | None = None
         self._lock = asyncio.Lock()
         # What the session was spawned with: the inherited PATH and the plugin
-        # bin/ dirs (D53). A login profile may REPLACE the inherited PATH, so the
-        # session's REAL path is captured after the spawn (see `_ensure`).
+        # bin/ dirs (D53). A login profile may REPLACE the inherited PATH, so
+        # the plugin bin/ dirs are appended inside the session (after the
+        # profile ran), not in the environment.
         self._base_path = env.get("PATH")
         self._plugin_bins = env.get(PLUGIN_BIN_ENV)
-        self._effective_path: str | None = None
 
     async def _ensure(self) -> asyncio.subprocess.Process:
         if self._proc is not None and self._proc.returncode is None:
@@ -259,22 +274,21 @@ class PersistentBashSession:
         # first real command by running a no-op through the same protocol.
         await self._run_locked(":")
         # The login profile has run by now, and it may have REPLACED the PATH: the
-        # plugin bin/ dirs are appended here (after the profile), and the PATH the
-        # session really runs with is remembered.
-        out, _ = await self._run_locked(self._path_command())
-        self._effective_path = out.strip() or None
+        # plugin bin/ dirs are appended here (after the profile), so they are on
+        # the PATH of every later command of this session.
+        await self._run_locked(self._path_command())
         return self._proc
 
     def _path_command(self) -> str:
-        """The one command that fixes the session's PATH (and reports it).
+        """The one command that fixes the session's PATH.
 
         The plugin dirs are appended to whatever PATH the login profile left, so
         they are on the PATH of every later command of this session."""
         bins = self._plugin_bins
         quoted = _quote_bin_dirs(bins) if isinstance(bins, str) else ""
         if quoted:
-            return f'export PATH="$PATH"{quoted}; printf %s "$PATH"'
-        return 'printf %s "$PATH"'
+            return f'export PATH="$PATH"{quoted}'
+        return ":"
 
     async def _run_locked(self, command: str) -> tuple[str, int]:
         proc = self._proc
@@ -330,12 +344,6 @@ class PersistentBashSession:
                 # on the next call; re-raise so the cancel/timeout still aborts the turn.
                 self.close()
                 raise
-
-    @property
-    def env_path(self) -> str | None:
-        """The PATH the session REALLY runs with: the login profile's PATH plus the
-        plugin bin/ dirs (captured once, after the spawn)."""
-        return self._effective_path
 
     def matches(self, env: dict) -> bool:
         """Whether this session still runs with the environment this call wants.

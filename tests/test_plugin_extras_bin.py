@@ -43,6 +43,29 @@ def test_untrusted_bin_is_never_on_path(plugins):
     assert plugin_bin_dirs(_cfg()) == []
 
 
+def test_the_bin_set_is_not_rehashed_on_every_shell_call(plugins, monkeypatch):
+    """Every shell call asks for the bin/ set: the plugin tree must be hashed
+    once (when it changed), not once per call. The trust module owns that
+    cache, so the output-style path and this one share it."""
+    from ziro.plugins.extras import plugin_bin_dirs
+    _trust(plugins, "alpha")
+    calls: list[str] = []
+    real = trust.plugin_content_hash
+
+    def _counted(plugin_dir):
+        calls.append(str(plugin_dir))
+        return real(plugin_dir)
+
+    monkeypatch.setattr(trust, "plugin_content_hash", _counted)
+    for _ in range(5):
+        assert plugin_bin_dirs(_cfg()) == [str(plugins["alpha"][1] / "bin")]
+    assert len(calls) == 1, calls
+    # an edit is still caught: the tree changed, so the hash is computed again
+    (plugins["alpha"][1] / "bin" / "tool").write_text("changed", encoding="utf-8")
+    assert plugin_bin_dirs(_cfg()) == []
+    assert len(calls) == 2, calls
+
+
 def test_trusted_active_in_registry_order(plugins):
     from ziro.plugins.extras import plugin_bin_dirs
     _trust(plugins, "alpha", "beta")

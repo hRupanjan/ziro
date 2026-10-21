@@ -948,7 +948,11 @@ def main() -> None:
 
     # 1) HEADLESS — the -p path (back-compat with chat_once's JSON contract).
     if args.print_msg is not None:
-        from ziro.runtime.runner import EXIT_STEP_LIMIT, _resolve_headless_output_style, print_once
+        from ziro.runtime.runner import (
+            EXIT_STEP_LIMIT,
+            OutputStyleUnavailable,
+            print_once,
+        )
         from ziro.state.env_store import load_env_layers
         from ziro.state.users import last_user
 
@@ -970,13 +974,12 @@ def main() -> None:
 
         msg = args.print_msg or None  # "" (bare -p) → print_once reads stdin
         flavour = _resolve_headless_flavour(getattr(args, "flavour", None), user_id)
-        # D54: the run's explicit output style. An unknown (or not-yet-consented)
-        # style is refused with a non-zero exit: the run must not silently
-        # continue without the style the caller asked for.
+        # D54: the run's explicit output style. The availability is decided ONCE,
+        # inside print_once, against the run's own config (the same answer the
+        # runtime resolution gives): a style this run cannot apply is refused
+        # with a non-zero exit, so the run never silently continues without the
+        # style the caller asked for.
         style_arg = getattr(args, "output_style", None)
-        output_style = _resolve_headless_output_style(style_arg)
-        if style_arg and output_style is None:
-            sys.exit(1)
         try:
             out = asyncio.run(print_once(
                 user_id=user_id, message=msg, thread_id=args.thread,
@@ -984,8 +987,11 @@ def main() -> None:
                 reasoning_effort=getattr(args, "think", None),
                 mode=getattr(args, "mode", "") or None,
                 flavour=flavour,
-                output_style=output_style,
+                output_style=style_arg,
             ))
+        except OutputStyleUnavailable:
+            # The stderr warning was already printed by the engine.
+            sys.exit(1)
         except Exception as exc:  # noqa: BLE001 — match chat_once's error contract
             print(json.dumps({"error": str(exc)}), file=sys.stderr)
             sys.exit(1)

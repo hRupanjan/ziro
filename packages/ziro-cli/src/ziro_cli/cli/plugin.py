@@ -136,6 +136,10 @@ def _list() -> int:
         label = f"{p.id} ({p.display_name})" if p.display_name and p.display_name != p.name else p.id
         ver = f" v{p.version}" if p.version else ""
         pending = "  update pending trust" if (ledger.get(p.id) or {}).get("pending_trust") else ""
+        if discovery.plugin_needs_consent(p.id):
+            # the plugin's tree holds content its consent never covered: it needs
+            # a new consent (like PR 5's pending trust)
+            pending += "  pending consent"
         print(printable_ascii(f"  {state} {label}{ver}  {comp}{pending}"))
         # a plugin whose dependency is missing stays off: say why, and how to fix it
         for line in discovery.dependency_status_lines(p, known):
@@ -432,6 +436,15 @@ def _info(args: argparse.Namespace) -> int:
 
     if (installer.list_installed().get(plugin.id) or {}).get("pending_trust"):
         print(printable_ascii(f"update pending trust: run `ziro plugin retrust {plugin.id}`"))
+    if discovery.plugin_needs_consent(plugin.id):
+        # the tree holds content the consent never covered: the plugin needs a
+        # new consent, and the user is told how to give it
+        if plugin.id in installer.list_installed():
+            print(printable_ascii(f"pending consent: run `ziro plugin retrust {plugin.id}`"))
+        else:
+            print(printable_ascii(
+                "pending consent: this plugin's tree holds content its consent "
+                "never covered, so it stays untrusted until you consent again"))
     from ziro.plugins.user_config import blocked_components
 
     options = describe_options_lines(plugin)

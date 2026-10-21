@@ -60,8 +60,11 @@ MAX_DESCRIPTION = 200
 MAX_BODY = 20_000
 
 # The resolved style is cached per session: the prompt path is walked on every
-# model call, and resolving a style re-reads and re-hashes the tree of every
-# trusted plugin (the same cost the persona cache avoids).
+# model call, and resolving a style reads the tree of every trusted plugin (the
+# same cost the persona cache avoids). The cache key holds everything that can
+# change the answer - the active set, the trust revision, the plugin registry,
+# the prefs file, the install ledger and the SIGNATURE of the trees the styles
+# come from - so a cached answer is never stale.
 _STYLE_TTL = 2.0  # seconds a thread's resolved style is reused
 _STYLE_CACHE_MAX = 64
 _style_cache: dict[tuple[object, ...], tuple[float, object, "OutputStyle | None"]] = {}
@@ -89,6 +92,14 @@ def _truthy(value: object) -> bool:
     return False
 
 
+def _ships_style(plugin: Plugin) -> bool:
+    """Whether this plugin ships an output style at all.
+
+    A plugin that ships none is never worth a trust check: the check hashes the
+    plugin tree, and a plugin without a style has nothing to gate."""
+    return any(comp.kind == "output_style" for comp in plugin.components)
+
+
 def _style_allowed(plugin: Plugin, *, headless: bool = False) -> bool:
     """Whether this plugin's styles may reach the model.
 
@@ -97,7 +108,10 @@ def _style_allowed(plugin: Plugin, *, headless: bool = False) -> bool:
     it is force-inert under ``ZIRO_STRICT_SECURITY`` and in a headless run (no
     human can answer there). A plugin whose update waits for a new consent
     (the install ledger's ``pending_trust``) is held back too, exactly like
-    PR 5's MCP path."""
+    PR 5's MCP path.
+
+    The verdict is CACHED by the trust module (the tree is hashed again only
+    when it changed), so this never re-hashes an unchanged tree."""
     from ziro.core import trust
     from ziro.plugins import discovery
 
@@ -126,19 +140,23 @@ def plugin_styles(plugin: Plugin, *, headless: bool = False) -> list[OutputStyle
     The bodies come from the import (PR 1's payload); no file is read again.
     ``${CLAUDE_PLUGIN_ROOT}`` and friends are expanded, a name that already
     carries the plugin segment is not prefixed twice, and a name that repeats
-    one of the plugin's own styles is dropped (the first wins)."""
+    one of the plugin's own styles is dropped (the first wins).
+
+    A plugin that ships no style costs nothing: the trust check (which hashes
+    the plugin tree) runs only for a plugin that has a style to gate."""
     from ziro.plugins import discovery
     from ziro.plugins.vars import expand_plugin_vars
 
+    comps = [comp for comp in plugin.components if comp.kind == "output_style"]
+    if not comps:
+        return []
     base = discovery._plugin_dir(plugin)
     if base is None or not _style_allowed(plugin, headless=headless):
         return []
     seg = _plugin_segment(plugin)
     out: list[OutputStyle] = []
     seen: set[str] = set()
-    for comp in plugin.components:
-        if comp.kind != "output_style":
-            continue
+    for comp in comps:
         payload = comp.payload if isinstance(comp.payload, dict) else {}
         fm = payload.get("frontmatter")
         fm = fm if isinstance(fm, dict) else {}
@@ -189,6 +207,43 @@ def list_output_styles(
     return out
 
 
+def available_styles(configurable: Mapping[str, object]) -> list[OutputStyle]:
+    """The styles THIS RUN may actually apply.
+
+    A style is available when its plugin is active for the run (the thread's
+    active set, filtered by the run's plugin-config gate), holds the user's
+    consent and an unbroken trust record, and is not waiting for a new consent.
+
+    This is the ONE availability answer: the runtime resolution
+    (:func:`resolve_output_style`) and the CLI's ``-p --output-style`` check
+    both read it, so the two can never disagree about a style."""
+    from ziro.plugins import discovery
+
+    discovery.get_registry()
+    surface = discovery._surface_plugins()
+    if not any(_ships_style(p) for p in surface):
+        # No plugin ships a style: nothing to resolve, and the active set is
+        # not even looked up (the cost-free path).
+        return []
+    headless = _is_headless(configurable)
+    active = discovery.active_ids_from_configurable(dict(configurable))
+    if not active:
+        return []
+    return list_output_styles(active, headless=headless)
+
+
+def output_style_available(name: str, configurable: Mapping[str, object]) -> bool:
+    """Whether this run would apply the named style.
+
+    ONE answer for the CLI check and the runtime: the style must be installed,
+    active for the run, trusted and consented, and it must be the style the run
+    selects (``default`` means "no style", which is always available)."""
+    if name == DEFAULT_STYLE:
+        return True
+    style = resolve_output_style(configurable)
+    return style is not None and style.id == name
+
+
 def _selected_name(configurable: Mapping[str, object]) -> str | None:
     """The style id this run asks for, or None.
 
@@ -231,17 +286,64 @@ def _is_headless(configurable: Mapping[str, object]) -> bool:
     return configurable.get("plugins_headless", True) is not False
 
 
+def _active_set_key(configurable: Mapping[str, object]) -> tuple[str, ...]:
+    """The RESOLVED active set of this run, as a stable key.
+
+    The resolved set (not the explicit one) is what decides the answer: a
+    plugin the thread or the plugin-config gate turned off is not active, and
+    the cache must notice that at once (not after the TTL)."""
+    from ziro.plugins import discovery
+
+    try:
+        return tuple(sorted(discovery.active_ids_from_configurable(dict(configurable))))
+    except Exception:  # noqa: BLE001 - a broken registry must never break a turn
+        return ()
+
+
+def _ledger_stamp() -> object:
+    """The install ledger's stamp: a plugin whose update waits for a new
+    consent (``pending_trust``) is held back, and the ledger says so."""
+    try:
+        from ziro.plugins import installer
+
+        return installer._ledger_path().stat().st_mtime_ns
+    except Exception:  # noqa: BLE001 - an unreadable ledger holds nothing back
+        return None
+
+
+def _style_tree_stamp() -> tuple[tuple[str, str], ...]:
+    """The signature of every tree a style comes from.
+
+    A plugin tree that changed must drop the style it used to offer (the trust
+    record no longer matches), so the cached answer cannot outlive the tree. The
+    signature is the paths, the sizes and the timestamps of the tree's entries
+    (never their content): the tree is hashed again only when it changed."""
+    from ziro.core import trust
+    from ziro.plugins import discovery
+
+    out: list[tuple[str, str]] = []
+    for p in discovery._surface_plugins():
+        if not _ships_style(p):
+            continue
+        base = discovery._plugin_dir(p)
+        if base is None:
+            continue
+        out.append((p.id, trust.tree_signature(base)))
+    return tuple(sorted(out))
+
+
 def _cache_key(configurable: Mapping[str, object]) -> tuple[object, ...]:
     """The key of the resolved-style cache.
 
     It holds everything that can change the answer: the thread, the run's
-    explicit selection, the active set, the headless flag, the trust revision
-    (a grant or a revoke), the strict-security flag, the plugin registry (a
-    reload builds a new one) and the prefs file (the workspace selection)."""
+    explicit selection, the RESOLVED active set, the headless flag, the trust
+    revision (a grant or a revoke), the strict-security flag, the plugin
+    registry (a reload builds a new one), the prefs file (the workspace
+    selection), the install ledger (a plugin waiting for a consent) and the
+    signature of the trees the styles come from."""
     from ziro.core import trust
     from ziro.plugins import discovery
 
-    active = configurable.get("plugin_active_ids")
     try:
         from ziro.core import ui_prefs
 
@@ -253,12 +355,14 @@ def _cache_key(configurable: Mapping[str, object]) -> tuple[object, ...]:
         configurable.get("output_style"),
         configurable.get("workspace"),
         configurable.get("plugins_headless"),
-        repr(active),
+        _active_set_key(configurable),
         repr(configurable.get("plugin_gate")),
         trust.trust_revision(),
         trust.strict_security(),
         prefs_stamp,
         id(discovery._REGISTRY),
+        _ledger_stamp(),
+        _style_tree_stamp(),
     )
 
 
@@ -268,50 +372,43 @@ def resolve_output_style(configurable: Mapping[str, object]) -> OutputStyle | No
     A child (``subagent_depth``) never gets a style, and a selection whose
     plugin is gone, disabled or not trusted resolves to no style. The result is
     cached per session (the prompt path runs on every model call), and the cache
-    is dropped when the trust or the plugin registry changes."""
+    is dropped when the trust, the active set, the plugin registry, the install
+    ledger or a plugin tree changes."""
     from ziro.plugins import discovery
 
     if configurable.get("subagent_depth"):
         return None
-    headless = _is_headless(configurable)
+    discovery.get_registry()
+    if not any(_ships_style(p) for p in discovery._surface_plugins()):
+        # No plugin ships a style: there is nothing to resolve (and the active
+        # set is not even looked up).
+        return None
     key = _cache_key(configurable)
     now = time.monotonic()
     hit = _style_cache.get(key)
     if hit is not None and hit[1] is discovery._REGISTRY and now - hit[0] < _STYLE_TTL:
         return hit[2]
-    style = _resolve_output_style(configurable, headless=headless)
+    style = _resolve_output_style(configurable)
     if len(_style_cache) > _STYLE_CACHE_MAX:
         _style_cache.clear()
     _style_cache[key] = (now, discovery._REGISTRY, style)
     return style
 
 
-def _resolve_output_style(
-    configurable: Mapping[str, object], *, headless: bool
-) -> OutputStyle | None:
+def _resolve_output_style(configurable: Mapping[str, object]) -> OutputStyle | None:
     """The style of this run, without the cache."""
-    from ziro.plugins import discovery
-
-    styles = list_output_styles(None, headless=headless)
+    styles = available_styles(configurable)
     if not styles:
-        # No plugin ships a style: a selection that names one cannot be
-        # honoured (the note says so once).
-        name = _selected_name(configurable)
-        if name and name != DEFAULT_STYLE:
-            _note_unavailable(name, str(configurable.get("thread_id") or ""))
         return None
-    active = discovery.active_ids_from_configurable(dict(configurable))
-    active_styles = [s for s in styles if s.plugin_id in active]
-    for style in active_styles:
+    for style in styles:
         if style.force_for_plugin:
             return style
     name = _selected_name(configurable)
     if not name or name == DEFAULT_STYLE:
         return None
-    for style in active_styles:
+    for style in styles:
         if style.id == name:
             return style
-    _note_unavailable(name, str(configurable.get("thread_id") or ""))
     return None
 
 
@@ -328,6 +425,11 @@ def output_style_section(configurable: Mapping[str, object]) -> str:
         logger.warning("output style resolution failed: {}", exc)
         return ""
     if style is None:
+        # A selection that cannot be applied (its plugin was removed, is
+        # disabled, or is not trusted) falls back to no style, with one note.
+        name = _selected_name(configurable)
+        if name and name != DEFAULT_STYLE:
+            _note_unavailable(name, str(configurable.get("thread_id") or ""))
         return ""
     body = style.body.strip()
     if not body:

@@ -247,6 +247,20 @@ def _hash_excluded(rel: Path) -> bool:
     return rel.parts[0] in HASH_EXCLUDED_DIRS
 
 
+def _algo2_excluded(rel: Path) -> bool:
+    """True when ALGORITHM 2 skipped this file: the excluded names were skipped
+    at ANY depth back then.
+
+    The gap between the two rules is what makes an algorithm 2 record stale: a
+    file under a nested excluded directory was never covered by that consent,
+    so the current algorithm hashes it and the old hash does not match."""
+    if not rel.parts:
+        return False
+    if rel.parts[: len(HASH_INCLUDED_PATHS)] == HASH_INCLUDED_PATHS:
+        return False
+    return any(part in HASH_EXCLUDED_DIRS for part in rel.parts)
+
+
 def _read_bytes(path: Path) -> bytes | None:
     """The file's bytes, or None when it cannot be read (unreadable, symlink loop)."""
     try:
@@ -322,9 +336,10 @@ def _unreadable_dirs(base: Path) -> list[str]:
     return sorted(found)
 
 
-def _plugin_hashes(plugin_dir: Path, *, read_all: bool) -> tuple[str, str, bool]:
-    """The current tree hash, the legacy tree hash, and whether the tree holds
-    an entry that resolves OUTSIDE the plugin root.
+def _plugin_hashes(plugin_dir: Path, *, read_all: bool) -> tuple[str, str, bool, bool]:
+    """The current tree hash, the legacy tree hash, whether the tree holds
+    an entry that resolves OUTSIDE the plugin root, and whether the tree holds
+    content that ALGORITHM 2 skipped but the current algorithm hashes.
 
     One walk of the tree, one read per file: the current algorithm hashes the
     plugin content only (the excluded directories at the root of the tree and
@@ -340,11 +355,18 @@ def _plugin_hashes(plugin_dir: Path, *, read_all: bool) -> tuple[str, str, bool]
     The current digest also covers the directories the walk cannot enter: the
     content behind them is not hashed, so the tree that holds one never matches
     the hash of the same tree without it.
+
+    The last flag is the ALGORITHM 2 gap: a file that algorithm 2 skipped (an
+    excluded name at any depth) and the current algorithm hashes. Such content
+    was never covered by an algorithm 2 consent, so that record needs a NEW
+    consent. It is computed without reading anything, so the cheap
+    (``read_all=False``) walk reports it too.
     """
     base = Path(plugin_dir).resolve()
     current = hashlib.sha256()
     legacy = hashlib.sha256()
     out_of_tree = False
+    algo2_gap = False
     for f, rel in _iter_plugin_entries(base):
         if f.is_symlink():
             resolved = _resolve(f)
@@ -354,6 +376,8 @@ def _plugin_hashes(plugin_dir: Path, *, read_all: bool) -> tuple[str, str, bool]
             continue
         outside = not _inside(base, f)
         excluded = _hash_excluded(rel)
+        if not excluded and _algo2_excluded(rel):
+            algo2_gap = True
         if read_all:
             data = _read_bytes(f)
             _update_hash(legacy, rel.as_posix(), data)
@@ -366,7 +390,7 @@ def _plugin_hashes(plugin_dir: Path, *, read_all: bool) -> tuple[str, str, bool]
         _update_hash(current, rel.as_posix(), data)
     for hidden in _unreadable_dirs(base):
         _update_hash(current, f"!unreadable:{hidden}", None)
-    return current.hexdigest(), legacy.hexdigest(), out_of_tree
+    return current.hexdigest(), legacy.hexdigest(), out_of_tree, algo2_gap
 
 
 def plugin_content_hash(plugin_dir: Path) -> str:
@@ -378,6 +402,130 @@ def plugin_content_hash(plugin_dir: Path) -> str:
     the ROOT of the tree only, and any file that resolves outside the plugin
     tree is skipped (D15, D103)."""
     return _plugin_hashes(plugin_dir, read_all=False)[0]
+
+
+# --- the trust verdict cache --------------------------------------------------
+#
+# A trust check hashes the WHOLE plugin tree, which is far too expensive for a
+# hot path: the output style is resolved on every model call and the plugin
+# ``bin/`` set on every shell call. The verdict is therefore cached, keyed by
+# what it was decided from (the recorded hash and the algorithm, the bound
+# marketplace entry) and by a cheap SIGNATURE of the tree: the paths, the sizes
+# and the timestamps of its entries, never their content.
+#
+# The tree is hashed again only when its signature changes (an edit, an added or
+# removed file), when the trust record changes (a grant, a revoke, a migration)
+# or when the marketplace entry changes. The cache is shared by every caller
+# (the output styles, the ``bin/`` set, the hooks, the MCP servers), so one walk
+# serves them all.
+#
+# The signature is a change detector, not a hash: an edit that restores both the
+# mtime AND the size of every file it touches would not be noticed. On POSIX the
+# ctime of a file changes with any write and cannot be forged by ``utimes``, so
+# an edit is caught even when the mtime is put back.
+
+_VERDICT_CACHE_MAX = 512
+_verdict_cache: dict[tuple[object, ...], bool] = {}
+
+
+def tree_signature(plugin_dir: Path) -> str:
+    """A cheap signature of the plugin tree: the paths, the sizes and the
+    timestamps of its entries, never their content.
+
+    It changes whenever the tree changes in a way a content hash would see, so
+    it can key the trust verdict cache (see the note above). Never raises."""
+    base = Path(plugin_dir).resolve()
+    h = hashlib.sha256()
+    stack: list[Path] = [base]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                entries = sorted(it, key=lambda entry: entry.name)
+        except OSError:
+            h.update(f"!unreadable:{_relative_posix(current, base)}\0".encode("utf-8"))
+            continue
+        for entry in entries:
+            path = Path(entry.path)
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            h.update(_relative_posix(path, base).encode("utf-8"))
+            h.update(b"\0")
+            h.update(str(st.st_mtime_ns).encode())
+            h.update(b"\0")
+            h.update(str(st.st_size).encode())
+            h.update(b"\0")
+            h.update(str(getattr(st, "st_ctime_ns", 0)).encode())
+            h.update(b"\0")
+            try:
+                is_link = entry.is_symlink()
+            except OSError:
+                is_link = False
+            if is_link:
+                # A symlink is hashed by its TARGET's content, so the target's
+                # own stamp belongs in the signature: editing the target must
+                # change the signature even though the link itself did not.
+                target = _resolve(path)
+                if target is not None:
+                    try:
+                        tst = target.stat()
+                    except OSError:
+                        tst = None
+                    if tst is not None:
+                        h.update(str(tst.st_mtime_ns).encode())
+                        h.update(b"\0")
+                        h.update(str(tst.st_size).encode())
+                        h.update(b"\0")
+                        h.update(str(getattr(tst, "st_ctime_ns", 0)).encode())
+                        h.update(b"\0")
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                is_dir = False
+            if is_dir:
+                # a symlinked directory is not descended into (the hash walk does
+                # not descend into one either)
+                stack.append(path)
+    return h.hexdigest()
+
+
+def _entry_key(entry: Mapping[str, object] | None) -> str:
+    """The canonical JSON of a bound marketplace entry ("" when there is none)."""
+    if not entry:
+        return ""
+    return json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
+
+
+def _verdict_key(
+    plugin_id: str,
+    plugin_dir: Path,
+    entry: Mapping[str, object] | None,
+    rec: Mapping[str, object],
+    *,
+    persona: bool,
+) -> tuple[object, ...]:
+    """The key of the cached trust verdict.
+
+    It holds what the verdict was decided from: the plugin, its tree, the
+    recorded hash and algorithm (a grant, a revoke or a migration changes one of
+    them) and the bound marketplace entry."""
+    return (
+        plugin_id,
+        str(plugin_dir),
+        persona,
+        rec.get("hash"),
+        rec.get("algo"),
+        _entry_key(entry),
+        tree_signature(Path(plugin_dir)),
+    )
+
+
+def _remember_verdict(key: tuple[object, ...], verdict: bool) -> None:
+    if len(_verdict_cache) > _VERDICT_CACHE_MAX:
+        _verdict_cache.clear()
+    _verdict_cache[key] = verdict
 
 
 def _legacy_plugin_content_hash(plugin_dir: Path) -> str:
@@ -436,13 +584,24 @@ def is_plugin_trusted(plugin_id: str, plugin_dir: Path, entry: Mapping[str, obje
     future algorithm is never downgraded to this one. A record of algorithm 2
     whose tree holds content under a NESTED excluded directory is not migrated:
     that content was never covered by the consent, so the plugin needs a new
-    consent (the record is left in place)."""
+    consent (the record is marked, never silently re-trusted).
+
+    The verdict is CACHED (see the note above): the tree is hashed again only
+    when it changed, so a hot path (the output style on every model call, the
+    ``bin/`` set on every shell call) never re-hashes an unchanged tree."""
     rec = _load().get("plugins", {}).get(plugin_id)
     if not isinstance(rec, dict):
         return False
+    key = _verdict_key(plugin_id, plugin_dir, entry, rec, persona=False)
+    cached = _verdict_cache.get(key)
+    if cached is not None:
+        return cached
     if _is_legacy_record(rec):
-        return _legacy_record_state(plugin_id, rec, plugin_dir, entry)
-    return rec.get("hash") == plugin_trust_hash(plugin_dir, entry)
+        verdict = _legacy_record_state(plugin_id, rec, plugin_dir, entry)
+    else:
+        verdict = rec.get("hash") == plugin_trust_hash(plugin_dir, entry)
+    _remember_verdict(key, verdict)
+    return verdict
 
 
 def _is_legacy_record(rec: Mapping[str, object]) -> bool:
@@ -473,13 +632,14 @@ def _legacy_record_state(plugin_id: str, rec: Mapping[str, object], plugin_dir: 
     algorithms, so the record matches the current hash and is migrated. A tree
     that DOES hold such content hashes differently: the old consent never
     covered it, so the hash changed and the plugin needs a NEW consent (the
-    record is left in place).
+    record is marked, so the user is told, and it is NEVER silently re-trusted).
 
-    The tree is walked once and every file is read once: the check computes
-    both digests in that single walk."""
-    current, legacy, out_of_tree = _plugin_hashes(plugin_dir, read_all=True)
+    The algorithm 2 branch does not read the excluded files at all: the cheap
+    walk (``read_all=False``) yields the current digest and the gap flag, so a
+    check never re-reads a tree the old consent never covered."""
     algo = rec.get("algo")
     if algo is None or algo == 1:
+        current, legacy, out_of_tree, _gap = _plugin_hashes(plugin_dir, read_all=True)
         if rec.get("hash") == _bind_entry(current, entry):
             # The legacy and the current hash agree (a tree with nothing excluded):
             # the record still has to move to the current algorithm, or a later
@@ -494,6 +654,7 @@ def _legacy_record_state(plugin_id: str, rec: Mapping[str, object], plugin_dir: 
         _migrate_record(plugin_id, plugin_dir, entry, persona=persona)  # D15 silent one-time migration
         return True
     # algorithm 2: the excluded names were skipped at any depth
+    current, _legacy, _out, algo2_gap = _plugin_hashes(plugin_dir, read_all=False)
     if rec.get("hash") == _bind_entry(current, entry):
         # The tree holds nothing under a nested excluded directory, so the
         # current algorithm covers exactly what the old one did.
@@ -502,6 +663,53 @@ def _legacy_record_state(plugin_id: str, rec: Mapping[str, object], plugin_dir: 
     # Either the tree changed since the consent, or it holds content under a
     # nested excluded directory that the consent never covered: a changed hash
     # means a new consent, and the record is left in place.
+    if algo2_gap:
+        _mark_needs_consent(plugin_id, persona=persona)
+        logger.warning(
+            "the plugin {} needs a new consent: its tree holds content the old "
+            "consent never covered (a directory the hash algorithm now includes)",
+            plugin_id,
+        )
+    return False
+
+
+def _mark_needs_consent(plugin_id: str, *, persona: bool = False) -> None:
+    """Mark the plugin's trust record as needing a NEW consent.
+
+    The plugin stays untrusted (the record is never rewritten into a trusted
+    one), but the marker is what the plugin list reads, so the user learns that
+    the plugin went inert and how to fix it. Idempotent: the marker is written
+    once, so a check never writes twice."""
+    section = "personas" if persona else "plugins"
+
+    def change(data: dict) -> bool:
+        rec = data.get(section, {}).get(plugin_id)
+        if not isinstance(rec, dict) or rec.get("needs_consent"):
+            return False  # nothing to write
+        rec["needs_consent"] = True
+        rec["needs_consent_reason"] = (
+            "the plugin tree holds content this consent never covered"
+        )
+        return True
+
+    try:
+        _update(change)
+    except OSError:  # read-only or full trust store
+        logger.debug("the plugin trust record could not be marked as needing a consent")
+
+
+def plugin_needs_consent(plugin_id: str) -> bool:
+    """True when the plugin's trust record asks for a NEW consent: its tree
+    holds content the old consent never covered (an algorithm 2 record of a
+    tree with a nested excluded directory).
+
+    The plugin is untrusted until the user consents again; the marker is what
+    the plugin list and the plugin info read, so the user is told."""
+    data = _load()
+    for section in ("plugins", "personas"):
+        rec = data.get(section, {}).get(plugin_id)
+        if isinstance(rec, dict) and rec.get("needs_consent"):
+            return True
     return False
 
 
@@ -591,13 +799,20 @@ def is_plugin_persona_consented(
     unchanged since (any edit re-revokes the consent).
 
     A record written by the previous hash algorithm is migrated silently, like
-    the dangerous trust record (D15)."""
+    the dangerous trust record (D15). The verdict is cached like that one."""
     rec = _load().get("personas", {}).get(plugin_id)
     if not isinstance(rec, dict):
         return False
+    key = _verdict_key(plugin_id, plugin_dir, entry, rec, persona=True)
+    cached = _verdict_cache.get(key)
+    if cached is not None:
+        return cached
     if _is_legacy_record(rec):
-        return _legacy_record_state(plugin_id, rec, plugin_dir, entry, persona=True)
-    return rec.get("hash") == plugin_trust_hash(plugin_dir, entry)
+        verdict = _legacy_record_state(plugin_id, rec, plugin_dir, entry, persona=True)
+    else:
+        verdict = rec.get("hash") == plugin_trust_hash(plugin_dir, entry)
+    _remember_verdict(key, verdict)
+    return verdict
 
 
 def revoke_plugin_persona_consent(plugin_id: str) -> None:
@@ -618,7 +833,12 @@ def plugin_dangerous_allowed(
     """Whether a plugin's DANGEROUS components (shell_exec / process_spawn /
     permission_widen grants) may activate. Requires an unbroken trust record, and
     is force-inert under ``ZIRO_STRICT_SECURITY`` or a headless run (fail-closed —
-    a non-interactive context can never consent). Safe components ignore this."""
+    a non-interactive context can never consent). Safe components ignore this.
+
+    The verdict is CACHED (see the note above): the tree is hashed again only
+    when it changed, so a hot path (the output style on every model call, the
+    ``bin/`` set on every shell call) never re-hashes an unchanged tree. One
+    helper serves every caller."""
     if headless or _strict_security():
         return False
     return is_plugin_trusted(plugin_id, plugin_dir, entry)

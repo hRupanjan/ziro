@@ -1220,6 +1220,10 @@ def _render_plugin_list(console: Console) -> None:
             line += f"  [yellow]! {', '.join(sorted(grants))}[/yellow]"
         if (ledger.get(p.id) or {}).get("pending_trust"):
             line += "  [yellow]update pending trust[/yellow]"
+        if discovery.plugin_needs_consent(p.id):
+            # the tree holds content its consent never covered: the plugin needs
+            # a new consent (like PR 5's pending trust)
+            line += "  [yellow]pending consent[/yellow]"
         console.print(line)
         # a plugin whose dependency is missing stays off: say why, and how to fix it
         for note in discovery.dependency_status_lines(p, known):

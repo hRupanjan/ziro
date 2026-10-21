@@ -107,24 +107,29 @@ def test_parser_and_runner_config(monkeypatch):
 
 def test_headless_unknown_style_warns_and_drops(styled, capsys):
     from ziro.runtime.runner import _resolve_headless_output_style
-    assert _resolve_headless_output_style("teach:explain") == "teach:explain"
-    assert _resolve_headless_output_style("default") == "default"
-    assert _resolve_headless_output_style(None) is None
-    assert _resolve_headless_output_style("nope") is None
+    cfg = {"thread_id": "t", "plugins_headless": False, "plugin_active_ids": ["local/teach"],
+           "output_style": "teach:explain"}
+    assert _resolve_headless_output_style("teach:explain", cfg) == "teach:explain"
+    assert _resolve_headless_output_style("default", cfg) == "default"
+    assert _resolve_headless_output_style(None, cfg) is None
+    assert _resolve_headless_output_style("nope", cfg) is None
     assert "output style 'nope' is not available, using none." in capsys.readouterr().err
 
 
 # --- beyond the plan: the CLI fails, the listing is escaped, the write is atomic --
 
 
-def _cli(monkeypatch, capsys, name: str) -> int:
+def _cli(monkeypatch, capsys, name: str, thread: str | None = None) -> int:
     """Run the CLI's ``-p`` branch with ``--output-style <name>``; return the exit code."""
     import sys
 
     import ziro.state.users as users
     monkeypatch.setattr(users, "last_user", lambda: "u")
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
-    monkeypatch.setattr(sys, "argv", ["ziro", "-p", "hi", "--output-style", name])
+    argv = ["ziro", "-p", "hi", "--output-style", name]
+    if thread:
+        argv += ["--thread", thread]
+    monkeypatch.setattr(sys, "argv", argv)
     from ziro_cli.main import main
     with pytest.raises(SystemExit) as exc:
         main()
@@ -142,6 +147,46 @@ def test_the_cli_fails_on_an_unconsented_style(styled, monkeypatch, capsys):
     trust.revoke_plugin_trust("local/teach")
     assert _cli(monkeypatch, capsys, "teach:explain") != 0
     assert "output style 'teach:explain' is not available, using none." in capsys.readouterr().err
+
+
+def test_the_cli_refuses_a_style_the_run_would_not_apply(styled, monkeypatch, capsys):
+    """An INSTALLED and CONSENTED style whose plugin is not active for the run
+    is not available either: the CLI answer and the runtime answer are the same.
+
+    The plugin is switched off for the thread, so the run's active set does not
+    hold it. The CLI must fail (a run must not silently continue without the
+    style the caller asked for) and the runtime must apply no style."""
+    from ziro.plugins.output_styles import resolve_output_style
+    from ziro.state.threads_index import set_thread_plugin
+
+    set_thread_plugin("t-off", "local/teach", False)
+    cfg = {"thread_id": "t-off", "plugins_headless": False, "output_style": "teach:explain"}
+    # the runtime answer: no style applies to this run
+    assert resolve_output_style(cfg) is None
+    # the CLI answer: the same one (it refuses, so the run never starts)
+    assert _cli(monkeypatch, capsys, "teach:explain", thread="t-off") != 0
+    assert "output style 'teach:explain' is not available, using none." in capsys.readouterr().err
+
+
+def test_an_empty_output_style_means_no_style(styled, monkeypatch, capsys):
+    """``--output-style ""`` is an explicit "no style", not a "no request": it
+    never silently falls back to the workspace selection, and it is not an
+    error either."""
+    from ziro.plugins.output_styles import resolve_output_style
+    from ziro.runtime.runner import _requested_output_style
+
+    assert _requested_output_style("") == "default"
+    assert _requested_output_style(None) is None
+    assert _requested_output_style("teach:explain") == "teach:explain"
+
+    ui_prefs.set_output_style_pref(styled[1], "teach:explain")
+    # the explicit "no style" wins over the workspace selection
+    cfg = {"thread_id": "t", "plugins_headless": False,
+           "output_style": _requested_output_style("")}
+    assert resolve_output_style(cfg) is None
+    # without it the workspace selection would apply
+    assert resolve_output_style({"thread_id": "t", "plugins_headless": False,
+                                 "workspace": str(styled[1])}) is not None
 
 
 def test_the_listing_escapes_plugin_markup(tmp_path, monkeypatch):

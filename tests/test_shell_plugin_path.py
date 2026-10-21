@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import sys
@@ -212,6 +213,59 @@ def test_a_bin_dir_with_the_path_separator_is_skipped(tmp_path, monkeypatch):
     printed = out.split("stdout:\n", 1)[1].strip().splitlines()[0]
     assert str(d / "bin") not in printed
     assert "x/bin" not in printed  # never split into a relative entry
+
+
+# --- the Windows path: the default interpreter is still bash -------------------
+
+
+@contextlib.contextmanager
+def _windows_host():
+    """Pretend the host is Windows.
+
+    The patch is undone BEFORE the assertions run: with ``os.name`` patched, a
+    failing assert would make the test tooling build a ``WindowsPath`` (and
+    crash the run) instead of reporting the failure."""
+    old_name, old_sep = os.name, os.pathsep
+    os.name = "nt"  # type: ignore[misc]
+    os.pathsep = ";"  # type: ignore[misc]
+    try:
+        yield
+    finally:
+        os.name = old_name  # type: ignore[misc]
+        os.pathsep = old_sep  # type: ignore[misc]
+
+
+def test_the_path_export_is_built_on_windows_too():
+    """On Windows the default interpreter is still bash (Git Bash / MSYS), and
+    it is a LOGIN shell: a profile that ASSIGNS PATH drops the plugin dirs, so
+    the export has to be built there too (the bug this pins).
+
+    The export is POSIX: the Windows paths are converted to their bash form
+    (``C:\\x`` -> ``/c/x``) and separated by ``:`` (the separator bash reads).
+    cmd.exe / PowerShell keep the native env PATH instead."""
+    bash = ShellConfig(enabled=True, interpreter="bash")
+    host = ShellConfig(enabled=True, interpreter="host")
+    env = {shell.PLUGIN_BIN_ENV: r"C:\plugins\one;C:\plugins\two"}
+    with _windows_host():
+        assert shell._path_export(bash) is True
+        cmd = shell._plugin_path_command(bash, env, "echo hi")
+        # the host shell on Windows (cmd.exe / PowerShell) has no export: the
+        # dirs travel in the environment, on the native PATH
+        assert shell._path_export(host) is False
+        assert shell._plugin_path_command(host, env, "echo hi") == "echo hi"
+    assert cmd.startswith('export PATH="$PATH"')
+    assert ":/c/plugins/one:/c/plugins/two" in cmd
+
+
+def test_the_path_export_converts_a_windows_path():
+    """A single Windows dir is converted (``C:\\x`` -> ``/c/x``) and quoted, so
+    a hostile name can never become syntax."""
+    bash = ShellConfig(enabled=True, interpreter="bash")
+    env = {shell.PLUGIN_BIN_ENV: r"C:\my plugin\bin"}
+    with _windows_host():
+        cmd = shell._plugin_path_command(bash, env, "echo hi")
+    assert "'/c/my plugin/bin'" in cmd
+    assert ";" not in cmd.split("export PATH=", 1)[1].split("; echo hi", 1)[0]
 
 
 def test_the_plugin_dirs_are_never_the_only_path(trusted_bin, tmp_path):

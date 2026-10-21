@@ -751,11 +751,15 @@ explicitly trusted** — the security spine.
   an executable of a nested directory on the PATH and the consent has to cover it (D53). A tree holding a directory the walk cannot enter is never
   consented to and its hash folds that path in. The trust store is written under a file lock, atomically (`state/fileio.file_lock`; the lock file holds one byte, so the Windows `msvcrt` lock really engages). An algorithm-1 record (no marker: every file of the tree was hashed) migrates silently (also when the legacy and current hashes agree) only when the
   tree holds no symlink resolving outside the plugin root; otherwise the legacy comparison keeps
-  applying. An algorithm-2 record (the excluded names were skipped at any depth) migrates only when the tree holds nothing under a nested excluded directory: otherwise that content was never covered by the consent, so the hash changed and the plugin needs a new consent (the record is left in place). A future-algorithm record is never rewritten. The marketplace entry is written into the tree
+  applying. An algorithm-2 record (the excluded names were skipped at any depth) migrates only when the tree holds nothing under a nested excluded directory: otherwise that content was never covered by the consent, so the hash changed and the plugin needs a new consent (the record is left in place, MARKED `needs_consent`, so `ziro plugin list` / `/plugins` show "pending consent" and the retrust hint; it is never silently re-trusted). A future-algorithm record is never rewritten. The marketplace entry is written into the tree
   as `.ziro-entry.json`, so the hash covers it, and the entry `source` is rewritten to the canonical `./`
   when it resolves to the marketplace root (`plugins/entry_source.py::source_resolves_to_root`, the one
   place that decides "is root"). K10: a root entry that lists `skills` loads only those, never the default
-  `skills/` folder.
+  `skills/` folder. **The trust verdict is CACHED** (`core/trust.py::tree_signature` + `_verdict_cache`): a
+  check hashes the tree only when its cheap signature (paths, sizes, mtime, ctime) or the record changed,
+  so a hot path (the output style on every model call, the `bin/` set on every shell call) never re-hashes
+  an unchanged tree. The signature is a change detector, not a hash: an edit that restores both the mtime
+  and the size of every file it touches is caught by the ctime on POSIX, not on Windows.
 - **Policy and auto-update**: CC `strictKnownMarketplaces`/`blockedMarketplaces` enforced on add, install,
   update, auto-update, search/refresh (a refused marketplace is never fetched) and session start
   (`cc_settings.marketplace_allowed`; `discovery.policy_blocked_pairs()` is the one set the activation and

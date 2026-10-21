@@ -331,7 +331,10 @@ def test_an_algo_2_record_of_a_plain_tree_is_migrated(plugin_env):
 def test_an_algo_2_record_of_a_tree_with_nested_excluded_content_needs_a_new_consent(plugin_env):
     """Algorithm 2 skipped the excluded names at any depth, so its consent
     never covered the content under a nested excluded directory: the hash
-    changed, the plugin needs a NEW consent and the record is left in place."""
+    changed, the plugin needs a NEW consent and the record is not migrated.
+
+    The record is MARKED, so the user learns that the plugin went inert (the
+    plugin list reads the marker) - but it is never silently re-trusted."""
     from ziro.core import trust
     d = _tree(plugin_env / "p")
     (d / "sub" / "node_modules" / "x").mkdir(parents=True)
@@ -340,7 +343,39 @@ def test_an_algo_2_record_of_a_tree_with_nested_excluded_content_needs_a_new_con
     assert algo2 != trust.plugin_content_hash(d)
     _legacy_record("local/p", {"hash": algo2, "algo": 2})
     assert trust.is_plugin_trusted("local/p", d) is False
-    assert _stored_record("local/p") == {"hash": algo2, "algo": 2}   # NOT migrated
+    rec = _stored_record("local/p")
+    assert rec["hash"] == algo2 and rec["algo"] == 2      # NOT migrated
+    assert rec["needs_consent"] is True                   # the user is told
+    assert trust.plugin_needs_consent("local/p") is True
+
+
+def test_the_algo_2_check_stays_cheap_and_never_rereads_the_excluded_files(plugin_env, monkeypatch):
+    """The check must not re-read the whole tree on every call: the files the
+    current algorithm excludes (the root-level packages) are never read, and
+    the verdict is cached, so the second check costs nothing."""
+    from ziro.core import trust
+    d = _tree(plugin_env / "p")
+    (d / "sub" / "node_modules" / "x").mkdir(parents=True)
+    (d / "sub" / "node_modules" / "x" / "i.js").write_text("x", encoding="utf-8")
+    (d / "node_modules" / "left-pad").mkdir(parents=True)
+    (d / "node_modules" / "left-pad" / "i.js").write_text("x", encoding="utf-8")
+    algo2 = _algo2_hash(d)
+    _legacy_record("local/p", {"hash": algo2, "algo": 2})
+    reads: list[Path] = []
+    real = trust._read_bytes
+
+    def counting(path: Path):
+        reads.append(path)
+        return real(path)
+
+    monkeypatch.setattr(trust, "_read_bytes", counting)
+    assert trust.is_plugin_trusted("local/p", d) is False
+    first = len(reads)
+    assert trust.is_plugin_trusted("local/p", d) is False
+    assert len(reads) == first, "the second check is served from the cache"
+    # the packages at the ROOT of the tree are excluded from the hash, so they
+    # are never read (the old consent never covered them either)
+    assert not any(str(p).endswith("left-pad/i.js") for p in reads)
 
 
 def test_the_bundle_downloads_are_hashed_and_the_extracted_cache_is_not(tmp_path):
@@ -372,10 +407,11 @@ def test_unreadable_files_and_symlink_loops_never_raise(tmp_path):
     try:
         assert trust.plugin_content_hash(d)                          # never raises
         assert trust._legacy_plugin_content_hash(d)
-        current, legacy, out_of_tree = trust._plugin_hashes(d, read_all=True)
+        current, legacy, out_of_tree, gap = trust._plugin_hashes(d, read_all=True)
         assert current == trust.plugin_content_hash(d)
         assert legacy == trust._legacy_plugin_content_hash(d)
         assert out_of_tree is False
+        assert gap is False
     finally:
         os.chmod(unreadable, 0o644)
 
@@ -398,10 +434,11 @@ def test_the_one_walk_hashes_match_the_two_single_algorithm_hashes(tmp_path):
         (d / "link.txt").symlink_to(outside)
     except (OSError, NotImplementedError):
         return  # no symlink support on this platform
-    current, legacy, out_of_tree = trust._plugin_hashes(d, read_all=True)
+    current, legacy, out_of_tree, gap = trust._plugin_hashes(d, read_all=True)
     assert current == trust.plugin_content_hash(d)
     assert legacy == trust._legacy_plugin_content_hash(d)
     assert out_of_tree is True
+    assert gap is False
 
 
 def test_the_legacy_check_reads_every_file_once(plugin_env, monkeypatch):

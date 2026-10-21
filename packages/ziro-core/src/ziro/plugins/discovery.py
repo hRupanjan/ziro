@@ -953,6 +953,22 @@ def _pending_trust_ids() -> frozenset[str]:
         return frozenset()
 
 
+def plugin_needs_consent(plugin_id: str) -> bool:
+    """Whether the plugin's trust record asks for a NEW consent.
+
+    A record written by an older hash algorithm whose tree holds content the
+    consent never covered (an algorithm 2 record of a tree with a nested
+    excluded directory) is marked, so the plugin goes inert visibly: the
+    plugin list and the plugin info read this and tell the user how to fix it.
+    The plugin stays untrusted until the user consents again."""
+    try:
+        from ziro.core import trust
+
+        return trust.plugin_needs_consent(plugin_id)
+    except Exception:  # noqa: BLE001 - an unreadable store holds nothing back
+        return False
+
+
 def merge_plugin_mcp_servers(
     mcp_config: dict, *, headless: bool = False, active_ids: set[str] | None = None,
 ) -> dict:
