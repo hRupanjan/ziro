@@ -1446,7 +1446,7 @@ def test_repl_clear_conversation_keeps_monitors(mgr):
   - `bundle_server_config(manifest: Mapping[str, object], root: Path) -> tuple[dict[str, object] | None, str | None]`.
   - `required_keys(manifest) -> list[str]`; `default_values(manifest, root: Path) -> dict[str, str]`; `substitute(value: object, table: Mapping[str, str]) -> object` (recursive over str, list, dict; unknown `${...}` left as is).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_bundles.py
@@ -1559,8 +1559,8 @@ def test_bundle_cache_dir_by_origin(tmp_path):
     assert bundle_cache_dir(tmp_path, Plugin(id="mk/p", name="p")) == tmp_path / ".mcpb-cache"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_bundles.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.bundles'`.
-- [ ] **Step 3: Implement** `bundles.py` (docstring: decisions 12 to 14; the caps live in PR 5's `fetchers`, one copy):
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_bundles.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.bundles'`.
+- [x] **Step 3: Implement** `bundles.py` (docstring: decisions 12 to 14; the caps live in PR 5's `fetchers`, one copy):
   - `bundle_ref`: `src = comp.payload.get("source")`; return `src` when `comp.kind == "mcp_server"`, `"config" not in comp.payload` or `comp.payload["config"] == {}`, and `src` is a non-empty str (PR 1's marker, decision 1); else `None`.
   - `is_url(ref)`: `ref.startswith("https://")`.
   - `bundle_cache_dir`: `plugin_data_dir(plugin.id) / "mcpb-cache"` when `plugin.origin == "claude-code"` (PR 1's helper, imported inside the function), else `plugin_dir / CACHE_DIR`.
@@ -1572,8 +1572,8 @@ def test_bundle_cache_dir_by_origin(tmp_path):
   - `substitute`: `re.sub(r"\$\{([^}]+)\}", lambda m: table.get(m.group(1), m.group(0)), s)` applied recursively.
   - `bundle_server_config`: `server = manifest.get("server")`; `mc = server.get("mcp_config")` must be a dict, else `(None, f"Bundled MCP server {name} has no server.mcp_config")` (the caller rewrites `name` to the ref for the note of decision 13); copy `mc`, pop `platform_overrides`, merge `platform_overrides[sys.platform]` (dict values, `env` merged key-wise); `command` must be a non-empty str (else the same note); `args` = str items (numbers converted with `str`); `env` = str-to-str; return `({"command": ..., "args": ..., "env"?: ...}, None)` after `substitute(..., _path_vars(root))`.
   - `required_keys`: keys whose option dict has `required is True` and a `default` of `None` or `""`, in manifest order. `default_values`: keys with a non-None default, value `v if isinstance(v, str) else json.dumps(v)`, then `substitute(..., _path_vars(root))`.
-- [ ] **Step 4: Run** the Step 2 command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins-cc): safe .mcpb/.dxt extraction and manifest translation` (trailer).
+- [x] **Step 4: Run** the Step 2 command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins-cc): safe .mcpb/.dxt extraction and manifest translation` (trailer).
 
 ### Task 10: Bundles in import, consent and MCP surfacing
 
@@ -2826,3 +2826,43 @@ gh pr create \
   lose a section). The lock FILE lives outside the tree it protects (`settings_io.settings_lock_path` ->
   `<user root>/locks/`): a `settings.yaml.lock` inside a project's hashed `.ziro` tree changed that tree's
   trust hash and silently revoked the project's trust (its dangerous config layers with it).
+- **Task 9 deviation 1 (the extraction is bound to the archive bytes).** The plan extracts into
+  `<cache>/<archive-stem>-<sha256(archive bytes)[:12]>/` and reuses the tree "once (reused when its
+  `manifest.json` exists)". The extracted tree is CACHE: the trust hash skips `.mcpb-cache/` at the root
+  of the plugin tree, so nothing in the tree is covered by the consent. The plan leaves that open, so the
+  binding is made explicit: the extraction directory is named after the archive's sha256 (as the plan says)
+  AND carries a marker file (`.ziro-bundle-sha256`) with the full digest of the archive it was built from.
+  `ensure_extracted(cache, archive)` reuses a tree only when it holds a `manifest.json` AND its marker
+  matches the digest of the archive; a tree that does not come from these bytes is removed and built again.
+  The archive itself IS plugin content (a file in the plugin tree) or, for a URL bundle, a download under
+  `.mcpb-cache/downloads/`, which the trust hash covers (PR 5's `HASH_INCLUDED_PATHS`), so the consent
+  covers the bytes the extraction derives from. Nothing is ever run from an extraction whose source the
+  user did not consent to.
+- **Task 9 deviation 2 (the manifest is translated through a CLOSED variable table).** The plan's
+  `substitute` replaces a `${name}` only when the name is in the bundle table (`__dirname`, `HOME`,
+  `DESKTOP`, `DOCUMENTS`, `DOWNLOADS`, `pathSeparator`, `/`); every other name stays literal, so the
+  process environment is never read and no shell syntax can enter a command. The brief asks for the
+  expansion to go through `expand_plugin_vars`, so the plugin variables (`${CLAUDE_PLUGIN_ROOT}`,
+  `${CLAUDE_PLUGIN_DATA}`, `${CLAUDE_PROJECT_DIR}`) are expanded by PR 1's `expand_plugin_vars` when the
+  caller passes a plugin context (`bundle_server_config(..., plugin=..., plugin_root=...)`,
+  `default_values(..., plugin=...)`; both are optional, so the plan's call shape is unchanged). A
+  `${user_config.KEY}` stays literal in both paths (it is filled in later from the user's own stored
+  values, decision 13), and `${PATH}` and friends stay literal too.
+- **Task 9 deviation 3 (a command with a control character is refused).** The plan refuses an empty or
+  non-string `command` with the note `Bundled MCP server <name> has no server.mcp_config`. A command (or
+  an argument, or an env value) that holds a C0 control character or a DEL is refused the same way, and
+  an argument that holds one is dropped instead of being passed on: a value that can rewrite a terminal or
+  break an exec never reaches the server.
+- **Task 9 (the extraction is atomic).** `safe_extract(archive, dest)` builds the tree in `<dest>.tmp` and
+  moves it into place with one rename, so a refused or a half-finished extraction never leaves a usable
+  tree behind (the plan's wording, with the `finally` read as the success path: the rename must NOT happen
+  after a failure, or `dest` would exist with no tree in it).
+- **Task 9 test file.** The plan's eight tests are written verbatim (twelve cases: the zip-slip one is
+  parametrized); sixteen more cover the atomicity
+  (a refused archive leaves no tree and no `.tmp`), the hash binding (the marker, a changed archive gets
+  its own tree, the trust hash of the plugin tree does not change because of the extraction while the
+  archive itself does), the untrusted manifest (a hostile manifest is a note, never an exception), the
+  closed variable table, the plugin variables through `expand_plugin_vars`, the control characters, the
+  command and its arguments staying separate, the local reference that leaves the plugin tree (a symlink
+  out of the tree included), the Claude Code install caching outside its tree (D81) and the marker
+  component rules.
