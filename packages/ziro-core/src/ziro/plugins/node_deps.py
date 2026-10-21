@@ -51,7 +51,7 @@ import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Literal
 from urllib.parse import urlparse
 
 from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree
@@ -88,9 +88,19 @@ DEFAULT_REGISTRY: str = NPM_DEFAULT_REGISTRY
 # The hosts a ``resolved`` url may point at (the default registry).
 REGISTRY_HOSTS: tuple[str, ...] = ("registry.npmjs.org",)
 
-# The marker Ziro writes in the node_modules it installed: the lockfile that
-# produced it. A node_modules without it arrived some other way.
+# The name of the marker file a plugin could SHIP. The record of the packages
+# Ziro installed lives OUTSIDE the tree (see :func:`_records_path`), so a shipped
+# marker is never honoured; the shared strip removes it anyway, so no tree keeps
+# a file that looks like Ziro's own bookkeeping.
 MARKER_SUFFIX: str = ".node-deps.json"
+
+# The legacy in-tree marker (the first shape this record had).
+LEGACY_MARKER_NAME: str = ".ziro-node-deps"
+
+# The state file that holds the record of every installed tree: it is keyed by
+# the install id and lives in the Ziro-owned plugins root, never in (or next to)
+# a plugin tree, so a tree can never vouch for its own packages.
+RECORD_FILE: str = "node-deps.json"
 
 # The prefix of the folder the install runs in (inside the plugin's slot).
 INSTALL_DIR_PREFIX: str = ".node-install-"
@@ -356,6 +366,42 @@ def check_node_install(plugin_dir: Path) -> tuple[NodePlan | None, str]:
 SHIPPED_UNHASHED: frozenset[str] = frozenset({"node_modules", ".mcpb-cache"})
 
 
+def _is_marker_file(name: str) -> bool:
+    """Whether a file name is one of the marker shapes Ziro used to write.
+
+    The record of the packages Ziro installed lives outside the tree now, so a
+    marker file in a tree is never honoured. It is still removed: a tree that
+    keeps a file that looks like Ziro's own bookkeeping is a tree that can
+    confuse a later reader (and the tree hash would cover it)."""
+    lowered = name.casefold()
+    return lowered == LEGACY_MARKER_NAME.casefold() or lowered.endswith(MARKER_SUFFIX.casefold())
+
+
+def holds_shipped_cache(tree: Path) -> bool:
+    """Whether the tree holds a ``.mcpb-cache`` (the trust hash excludes it).
+
+    A tree that holds one is consented to with unhashed content in it, so the
+    caller strips it and tells the user."""
+    root = Path(tree)
+    stack: list[Path] = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.name.casefold() == ".mcpb-cache":
+                return True
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(Path(entry.path))
+            except OSError:
+                continue
+    return False
+
+
 def strip_node_modules(tree: Path, names: frozenset[str] = frozenset({"node_modules"})) -> int:
     """Remove every ``node_modules`` directory (and symlink) from a tree.
 
@@ -367,6 +413,10 @@ def strip_node_modules(tree: Path, names: frozenset[str] = frozenset({"node_modu
     hash excludes ``node_modules`` (D103), so a hashed ``hooks.json`` or MCP
     server could point at code the user never consented to. The packages Ziro
     installs are rebuilt from the hashed lockfile instead.
+
+    A marker FILE (the shape the node-deps record used to have) is removed as
+    well: the record lives outside the tree now, so a shipped marker is only
+    noise that would look like Ziro's own bookkeeping.
 
     Symlinks are never followed: a ``node_modules`` symlink is removed as a
     link and its target is left alone. The name is matched case-insensitively:
@@ -390,9 +440,12 @@ def strip_node_modules(tree: Path, names: frozenset[str] = frozenset({"node_modu
         except OSError as exc:
             raise OSError(f"could not read {current}") from exc
         for entry in entries:
-            if entry.name.casefold() not in names:
-                continue
             path = Path(entry.path)
+            named = entry.name.casefold() in names
+            if not named and not entry.is_dir(follow_symlinks=False) and _is_marker_file(entry.name):
+                named = True
+            if not named:
+                continue
             try:
                 if entry.is_symlink():
                     path.unlink()
@@ -426,54 +479,142 @@ def _lockfile_digest(lockfile: Path) -> str:
         return ""
 
 
-def marker_path(root: Path) -> Path:
-    """The marker Ziro writes for the node_modules it installed.
+def _file_digest(path: Path) -> str:
+    """The digest of a file ("" when it cannot be read)."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return ""
 
-    It lives NEXT TO the install tree, never inside it: the tree (and its
-    node_modules) is what a plugin ships, so a marker in there could be shipped
-    too and would make a planted node_modules pass for Ziro's own."""
-    return root.with_name(root.name + MARKER_SUFFIX)
+
+# --- the record (OUTSIDE the plugin tree) ------------------------------------
+
+def _records_path() -> Path:
+    """The Ziro-owned state file that records what Ziro installed.
+
+    It lives in the user root, never in (or next to) a plugin tree: the tree is
+    what a plugin ships, so a record in there could be shipped too and would
+    make a planted node_modules pass for Ziro's own."""
+    from ziro.core.paths import resolve_user_root
+
+    return resolve_user_root() / RECORD_FILE
 
 
-def _installed_by_ziro(root: Path) -> bool:
+def _read_records() -> dict[str, dict]:
+    """Every recorded install ({} when the file is absent or unreadable)."""
+    try:
+        data = json.loads(_records_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _update_records(change: Callable[[dict[str, dict]], None]) -> None:
+    """Re-read the records under their lock, apply ``change``, write them back.
+
+    The file is only written when the change really changed something, so a
+    read-only pass never touches it, and the records of trees that are GONE are
+    dropped, so the file does not grow without bound. Never raises: a record
+    that cannot be written only costs a rebuild."""
+    from ziro.state.fileio import atomic_write_json, file_lock
+
+    path = _records_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with file_lock(path):
+            records = _read_records()
+            before = json.dumps(records, sort_keys=True, default=str)
+            change(records)
+            _prune_records(records)
+            if json.dumps(records, sort_keys=True, default=str) == before:
+                return
+            atomic_write_json(path, records)
+    except OSError:
+        logger.debug("the plugin node-deps record could not be written")
+
+
+def _prune_records(records: dict[str, dict]) -> None:
+    """Drop the records of the trees that are gone (an update orphans them)."""
+    for plugin_id, record in list(records.items()):
+        if not isinstance(record, Mapping):
+            records.pop(plugin_id, None)
+            continue
+        tree = record.get("path")
+        if not isinstance(tree, str) or not tree:
+            records.pop(plugin_id, None)
+            continue
+        try:
+            if not Path(tree).is_dir():
+                records.pop(plugin_id, None)
+        except OSError:
+            records.pop(plugin_id, None)
+
+
+def _same_tree(recorded: object, root: Path) -> bool:
+    """Whether a recorded tree path is the tree at hand."""
+    if not isinstance(recorded, str) or not recorded:
+        return False
+    try:
+        return Path(recorded).resolve() == root.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _installed_by_ziro(plugin_id: str, root: Path) -> bool:
     """Whether the node_modules of the tree is the one Ziro installed.
 
-    The marker holds the digest of the lockfile that produced it: a
-    node_modules without it (or built from another lockfile) arrived some
-    other way, so it is never taken for "the packages are installed"."""
+    The record lives OUTSIDE the tree and is bound to the install id, the tree
+    path and the digests of the lockfile and of package.json: a tree (or a
+    file next to it) can never vouch for its own packages."""
     modules = root / "node_modules"
     if modules.is_symlink() or not modules.is_dir():
         return False
-    try:
-        data = json.loads(marker_path(root).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    record = _read_records().get(plugin_id)
+    if not isinstance(record, Mapping):
         return False
-    if not isinstance(data, Mapping):
+    if not _same_tree(record.get("path"), root):
         return False
-    name = data.get("lockfile")
-    digest = data.get("sha256")
+    name = record.get("lockfile")
+    digest = record.get("lockfile_sha256")
+    package = record.get("package_sha256")
     if not isinstance(name, str) or not isinstance(digest, str):
         return False
     lockfile = root / name
-    if not lockfile.is_file():
+    if not lockfile.is_file() or _lockfile_digest(lockfile) != digest:
         return False
-    return _lockfile_digest(lockfile) == digest
+    if isinstance(package, str) and package != _file_digest(root / "package.json"):
+        return False
+    return True
 
 
-def _write_marker(root: Path, plan: NodePlan) -> None:
-    """Mark the installed tree as the one Ziro installed."""
+def _write_record(plugin_id: str, root: Path, plan: NodePlan) -> None:
+    """Record the node_modules Ziro installed for this install id."""
     payload = {
+        "path": str(root),
         "lockfile": plan.lockfile.name,
-        "sha256": _lockfile_digest(plan.lockfile),
+        "lockfile_sha256": _lockfile_digest(plan.lockfile),
+        "package_sha256": _file_digest(root / "package.json"),
         "manager": plan.manager,
     }
-    marker_path(root).write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+
+    def change(records: dict[str, dict]) -> None:
+        records[plugin_id] = payload
+
+    _update_records(change)
 
 
-def _remove_node_modules(root: Path) -> None:
+def forget_record(plugin_id: str) -> None:
+    """Drop the record of an install (its tree is gone)."""
+    def change(records: dict[str, dict]) -> None:
+        records.pop(plugin_id, None)
+
+    _update_records(change)
+
+
+def _remove_node_modules(plugin_id: str, root: Path) -> None:
     """Remove the node_modules of the tree (the one Ziro did not install)."""
     path = root / "node_modules"
-    marker_path(root).unlink(missing_ok=True)
+    forget_record(plugin_id)
     if path.is_symlink() or (path.exists() and not path.is_dir()):
         path.unlink()
         return
@@ -501,8 +642,6 @@ def _sweep_install_dirs(slot: Path) -> None:
         for entry in slot.iterdir():
             if entry.name.startswith(INSTALL_DIR_PREFIX) and entry.is_dir():
                 shutil.rmtree(entry, ignore_errors=True)
-            elif entry.name.endswith(MARKER_SUFFIX) and not (slot / entry.name.removesuffix(MARKER_SUFFIX)).exists():
-                entry.unlink(missing_ok=True)  # the marker of a tree that is gone
     except OSError:
         pass
 
@@ -588,11 +727,11 @@ def install_node_deps(plugin_id: str, plugin_dir: Path) -> NodeDepsResult:
             return _skip("plugin is not trusted")
         if plan is None:
             return _skip(reason)
-        if _installed_by_ziro(root):
+        if _installed_by_ziro(plugin_id, root):
             return NodeDepsResult("present")
         # A node_modules Ziro did not install is removed: the packages are
         # rebuilt from the hashed lockfile.
-        _remove_node_modules(root)
+        _remove_node_modules(plugin_id, root)
         exe = shutil.which(plan.manager)
         if exe:
             # absolute: a relative PATH entry would be resolved against the
@@ -636,7 +775,7 @@ def install_node_deps(plugin_id: str, plugin_dir: Path) -> NodeDepsResult:
             # node_modules is outside the trust hash (D103): moving it in never
             # touches the trust record.
             shutil.move(str(produced), str(destination))
-            _write_marker(root, plan)
+            _write_record(plugin_id, root, plan)
         return NodeDepsResult("installed")
     except Exception as exc:  # noqa: BLE001 - the packages are never worth an exception
         return _failed(str(exc))

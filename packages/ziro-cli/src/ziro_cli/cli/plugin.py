@@ -493,7 +493,7 @@ def _marketplace(args: argparse.Namespace) -> int:
         except marketplace.MarketplaceRefused as exc:
             print(printable_ascii(str(exc)))
             return 1
-        print(printable_ascii(f"added marketplace {args.name} -> {args.source}"))
+        print(printable_ascii(f"added marketplace {args.name} -> {_redact(args.source)}"))
         return 0
     if op == "remove":
         ok = marketplace.remove_marketplace(args.name)

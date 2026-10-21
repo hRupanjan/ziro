@@ -112,3 +112,16 @@ def fake_bin(bindir: Path, name: str, script: str) -> Path:
         sh.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{py}" "$@"\n', encoding="utf-8")
         sh.chmod(sh.stat().st_mode | stat.S_IEXEC)
     return bindir
+
+
+def git_url_rewrite(monkeypatch: pytest.MonkeyPatch, base: Path, prefix: str = "https://") -> None:
+    """Make git rewrite every ``prefix`` url to ``base`` (an offline remote).
+
+    The rule travels as Ziro's own ``-c`` option, never as an environment
+    variable: the git environment is scrubbed of the command-line scope config
+    (GIT_CONFIG_COUNT and friends), so a test cannot smuggle git config in
+    through it."""
+    from ziro.plugins import fetchers
+
+    entry = f"url.{base.as_posix()}/.insteadOf={prefix}"
+    monkeypatch.setattr(fetchers, "GIT_CONFIG_EXTRA", (entry,))

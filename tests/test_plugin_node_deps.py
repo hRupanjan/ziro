@@ -222,13 +222,14 @@ def test_a_node_modules_ziro_did_not_install_is_removed_and_rebuilt(pm, plugin_e
     assert _log(pm)["argv"] == ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]
 
 
-def test_the_marker_is_the_lockfile_that_produced_the_tree(pm, plugin_env):
+def test_the_record_is_the_lockfile_that_produced_the_tree(pm, plugin_env):
     from ziro.plugins import node_deps
     d = _npm_plugin(plugin_env / "mk")
     _trusted(d)
     assert node_deps.install_node_deps("local/n", d).status == "installed"
-    marker = json.loads(node_deps.marker_path(d).read_text(encoding="utf-8"))
-    assert marker["lockfile"] == "package-lock.json"
+    record = node_deps._read_records()["local/n"]
+    assert record["lockfile"] == "package-lock.json"
+    assert record["path"] == str(d)
     # a different lockfile: the tree is not the one Ziro installed any more
     (d / "package-lock.json").write_text(json.dumps(
         {"name": "other", "lockfileVersion": 3,
@@ -236,8 +237,8 @@ def test_the_marker_is_the_lockfile_that_produced_the_tree(pm, plugin_env):
                       "node_modules/left-pad": {"version": "1.3.0", "resolved": _REG}}}))
     _trusted(d)                       # the new lockfile is consented to
     assert node_deps.install_node_deps("local/n", d).status == "installed"
-    marker = json.loads(node_deps.marker_path(d).read_text(encoding="utf-8"))
-    assert marker["lockfile"] == "package-lock.json"
+    record = node_deps._read_records()["local/n"]
+    assert record["lockfile"] == "package-lock.json"
 
 
 def test_package_manager_comes_from_path(plugin_env, monkeypatch):
@@ -580,7 +581,7 @@ def test_retrust_strips_the_shipped_packages_and_installs_them(pm, plugin_env):
     assert out.status == "installed"
     assert not (path / "node_modules" / "evil.js").exists()
     assert (path / "node_modules" / "left-pad").is_dir()
-    assert node_deps.marker_path(path).is_file()
+    assert node_deps._read_records()[res.plugin_id or ""]["path"] == str(path)
 
 
 def test_the_package_manager_runs_with_a_scrubbed_environment(pm, plugin_env, monkeypatch):
@@ -695,7 +696,7 @@ def test_the_package_manager_stderr_is_logged(pm, plugin_env, caplog):
 
 
 def test_a_forged_marker_inside_node_modules_is_not_trusted_and_the_tree_is_rebuilt(pm, plugin_env):
-    """The marker lives next to the tree, so a planted node_modules cannot vouch for itself."""
+    """The record lives outside the tree, so a planted node_modules cannot vouch for itself."""
     from ziro.plugins import node_deps
     d = _npm_plugin(plugin_env / "forge")
     _trusted(d)
@@ -707,4 +708,4 @@ def test_a_forged_marker_inside_node_modules_is_not_trusted_and_the_tree_is_rebu
     assert node_deps.install_node_deps("local/n", d).status == "installed"
     assert not (d / "node_modules" / "evil.js").exists()
     assert (d / "node_modules" / "left-pad").is_dir()
-    assert node_deps.marker_path(d).parent == d.parent          # next to the tree, not in it
+    assert not (d / "node_modules" / ".ziro-node-deps").exists()

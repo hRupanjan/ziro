@@ -703,7 +703,7 @@ explicitly trusted** — the security spine.
   ledger entry back when the tree could not be deleted. `install_from_arg` /
   `stage_from_arg` are the one entry for CLI and REPL, so every marketplace install is ledger-linked.
   `/plugins install <src> [ref]` is staged→confirm (`/plugins confirm [safe]`/`cancel`; a second staging
-  cancels the first; every staging has its own `.staging-<pid>-<id>` dir, stale ones swept by `cleanup_orphans`), then live hot-load (skills reindex + `McpManager.sync_servers()` + macro re-register,
+  cancels the first; every staging has its own `.staging-<pid>-<id>` dir, stale ones swept by `cleanup_orphans` (only the dirs of a process that is GONE: a staging of a live owner is never swept, so an install that waits for a consent overnight survives)), then live hot-load (skills reindex + `McpManager.sync_servers()` + macro re-register,
   no restart). `/plugins install`, the command-source `confirm`, `update` and `marketplace search` run their fetch in a worker
   thread behind `pending_coro` (`builtins._stage_in_thread`), never on the UI thread; `_LogConsole.print` posts
   non-UI-thread writes to the UI thread. `update` never pre-revokes trust and never re-enables a disabled
@@ -714,9 +714,15 @@ explicitly trusted** — the security spine.
   non-interactive with `core.fsmonitor=false` and WITHOUT the user's global and system config
   (`git_env`: `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL` = a temp file holding only the user's
   `credential.*` entries, so a fetched repo's `.gitattributes` can never reach a filter the user's config
-  defines; `HOME` stays for ssh); a url that carries a credential (`https://user:pw@`, `https://token@`,
-  `ssh://u:pw@`) is refused everywhere a source is stored (marketplace add, install, download) so it
-  never reaches the registry, the ledger or a log, and any stored one is shown through `fetchers.redact`; downloads are https-only, DNS-pinned, max 5 redirects, never
+  defines; the command-line scope variables `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_*`/`GIT_CONFIG_VALUE_*`/
+  `GIT_CONFIG_PARAMETERS` are dropped from the child env, because they outrank the global file;
+  `HOME` stays for ssh, unless the git is older than 2.32 (which ignores `GIT_CONFIG_GLOBAL`): such a
+  git gets a scratch `HOME` and `XDG_CONFIG_HOME` holding only the credential section, so the user's
+  config stays out of it too — the git version is read once and cached (`fetchers.git_version`)); a source
+  that carries a credential ANYWHERE (the userinfo of a url, a `token=`/`access_token=`/`key=` query or
+  option, a `ghp_`/`glpat-`-shaped value, a `Bearer`/`Basic` value, or a header value) is refused
+  everywhere a source is stored (marketplace add, install, download) so it never reaches the registry, the
+  ledger or a log, and any stored one is shown through `fetchers.redact`; downloads are https-only, DNS-pinned, max 5 redirects, never
   loopback/link-local/metadata (`classify_address`), archives bounded (entries, bytes, zip directory) and
   extracted through `safe_extract` (a corrupt archive of any kind leaves as `FetchError`); `git-subdir` and `local` copy links as links and refuse one that
   resolves outside the tree (`_refuse_escaping_links`); npm runs in an empty tmp cwd with empty user/global config and the
@@ -732,7 +738,7 @@ explicitly trusted** — the security spine.
 - **Trust hash** (`core/trust.py`) skips `.git/`, `.mcpb-cache/` (except top-level `.mcpb-cache/downloads/`,
   which is hashed; a staged tree has every `.mcpb-cache` stripped, so a plugin cannot ship unhashed code there) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
   or repairing packages never untrusts). A tree holding a directory the walk cannot enter is never
-  consented to and its hash folds that path in. The trust store is written under a file lock, atomically (`state/fileio.file_lock`). A legacy-algorithm record migrates silently (also when the legacy and current hashes agree) only when the
+  consented to and its hash folds that path in. The trust store is written under a file lock, atomically (`state/fileio.file_lock`; the lock file holds one byte, so the Windows `msvcrt` lock really engages). A legacy-algorithm record migrates silently (also when the legacy and current hashes agree) only when the
   tree holds no symlink resolving outside the plugin root; otherwise the legacy comparison keeps
   applying. A future-algorithm record is never rewritten. The marketplace entry is written into the tree
   as `.ziro-entry.json`, so the hash covers it, and the entry `source` is rewritten to the canonical `./`
@@ -764,8 +770,12 @@ explicitly trusted** — the security spine.
 - **Node packages (D93)**: `plugins/node_deps.py` installs a Ziro-installed, trusted plugin's packages the
   way Claude Code does, under strict rules. A `node_modules` (and `.mcpb-cache`) a plugin SHIPS is never kept: every staged
   tree is stripped before hashing (fail-closed on an unreadable dir) and the packages are rebuilt from the
-  hashed lockfile; only a tree with Ziro's marker `<tree>.node-deps.json` NEXT TO the install dir (never inside it; the
-  lockfile sha256) and a real `node_modules` counts as `present`. Inputs: `package.json` plus `bun.lock`, `npm-shrinkwrap.json` or `package-lock.json`
+  hashed lockfile; the record of what Ziro installed lives in a Ziro-owned state file keyed by the install id
+  (`<USER_ROOT>/node-deps.json`: the tree path plus the lockfile and `package.json` digests), NEVER in the
+  tree or next to it, so a tree (or a shipped marker file) can never vouch for its own packages: only a
+  tree whose record matches counts as `present`, every other one is removed and rebuilt. The shared strip
+  also removes a shipped marker file (any `*.node-deps.json` or `.ziro-node-deps` in the tree). Inputs:
+  `package.json` plus `bun.lock`, `npm-shrinkwrap.json` or `package-lock.json`
   (in that order, next manager if one is missing); exact pins from the default registry host over https (a backslash, userinfo or whitespace in the url means no host),
   no git/file/tarball deps, no `overrides`/`resolutions`/`pnpm.overrides`. Runs in a separate
   `.node-install-*` folder holding only those two files, scrubbed env, empty npm/bun config, 60 s,

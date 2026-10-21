@@ -91,9 +91,15 @@ def file_lock(path: Path) -> Iterator[None]:
             try:
                 lock.parent.mkdir(parents=True, exist_ok=True)
                 fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+                # msvcrt locks a byte of the file, and a zero-length file has
+                # none: the lock would fail and the write would run unlocked.
+                # One byte makes the lock real (and is harmless elsewhere).
+                if os.fstat(fd).st_size == 0:
+                    os.write(fd, b"\0")
                 if sys.platform == "win32":
                     import msvcrt
 
+                    os.lseek(fd, 0, os.SEEK_SET)
                     msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
                 else:
                     import fcntl

@@ -412,23 +412,6 @@ def validate_sha(sha: str) -> str:
     return s
 
 
-def credential_refusal(url: str) -> str:
-    """A refusal message when a url carries a credential ("" when it is clean).
-
-    A secret in a url would be written to the registry, the ledger and the
-    logs, so such a source is refused: a git credential helper or an ssh key
-    is the way to reach a private repository. A bare ssh user (``ssh://git@host``)
-    is not a credential.
-    """
-    m = _CRED_RE.match(url.strip())
-    if m is None:
-        return ""
-    userinfo = m.group(0)[len(m.group("pre")):-1]
-    if ":" not in userinfo and m.group("pre").lower().split(":")[0] in ("ssh", "git+ssh", "git"):
-        return ""
-    return "the url carries a credential; use a git credential helper or an ssh key instead"
-
-
 def validate_git_url(url: str) -> str:
     """A git url that can never be an option, a transport helper or a config
     injection."""
@@ -473,6 +456,65 @@ _GIT_DROPPED_ENV = (
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 )
 
+# The git variables that carry CONFIG SCOPE in the COMMAND LINE: they outrank
+# the global file, so a ``GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=filter.x.smudge``
+# in the environment would re-introduce exactly the config the isolation
+# removes (a fetched repo selects that filter through its .gitattributes).
+_GIT_SCOPED_CONFIG_ENV = ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
+
+# The git version that understands ``GIT_CONFIG_GLOBAL`` and
+# ``GIT_CONFIG_NOSYSTEM`` (2.32, 2021). An older git ignores both, so the
+# user's global config would be read again.
+_GIT_CONFIG_ENV_MIN = (2, 32)
+
+# The extra git configuration Ziro adds to every git process. It is a Ziro-owned
+# value, NEVER read from the environment: an environment variable that carries
+# git config would re-introduce exactly the config the isolation removes. The
+# offline tests use it to redirect a remote to a local repository.
+GIT_CONFIG_EXTRA: tuple[str, ...] = ()
+
+
+def _is_scoped_config_env(key: str) -> bool:
+    """Whether an environment variable carries command-line scope git config."""
+    return (
+        key in _GIT_SCOPED_CONFIG_ENV
+        or key.startswith("GIT_CONFIG_KEY_")
+        or key.startswith("GIT_CONFIG_VALUE_")
+    )
+
+
+@functools.lru_cache(maxsize=1)
+def git_version() -> tuple[int, int] | None:
+    """The (major, minor) version of the git on PATH (None when unknown).
+
+    Read once per process: the answer cannot change under us, and every fetch
+    would otherwise pay for a ``git version`` call."""
+    try:
+        proc = subprocess.run(
+            ["git", "version"], stdin=subprocess.DEVNULL, capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"(\d+)\.(\d+)", proc.stdout or "")
+    if match is None:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def _git_config_env_supported() -> bool:
+    """Whether this git understands ``GIT_CONFIG_GLOBAL``/``GIT_CONFIG_NOSYSTEM``."""
+    version = git_version()
+    return version is None or version >= _GIT_CONFIG_ENV_MIN
+
+
+def _git_read_env() -> dict[str, str]:
+    """The environment the ``git config`` reads run in.
+
+    The command-line scope variables are dropped: they would add a credential
+    helper (or anything else) the user's own config does not have."""
+    return {k: v for k, v in os.environ.items() if not _is_scoped_config_env(k)}
+
 
 @functools.lru_cache(maxsize=1)
 def _git_config_file() -> str:
@@ -491,6 +533,7 @@ def _git_config_file() -> str:
             ["git", "config", "-z", "--get-regexp", r"^credential\."],
             cwd=tempfile.gettempdir(), stdin=subprocess.DEVNULL, capture_output=True,
             text=True, encoding="utf-8", errors="replace", timeout=10,
+            env=_git_read_env(),
         ).stdout
         folder = tempfile.mkdtemp(prefix="ziro-gitcfg-")
     except (OSError, subprocess.SubprocessError):
@@ -504,10 +547,56 @@ def _git_config_file() -> str:
             subprocess.run(
                 ["git", "config", "--file", str(path), "--add", key, value],
                 stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=True,
+                env=_git_read_env(),
             )
         except (OSError, subprocess.SubprocessError):
             continue
     return str(path)
+
+
+@functools.lru_cache(maxsize=1)
+def _legacy_git_home() -> tuple[str, str]:
+    """(HOME, XDG_CONFIG_HOME) for a git older than 2.32.
+
+    Such a git ignores ``GIT_CONFIG_GLOBAL``, so the user's global config (where
+    a filter smudge lives) would be read again. The scratch home hides it:
+    ``HOME`` points at an empty folder and the credential section Ziro carries
+    over is written as the XDG config, so a private repository still
+    authenticates.
+
+    SSH keys and known_hosts keep working: OpenSSH expands ``~`` through the
+    passwd entry, not through ``$HOME``, and the user's ``.ssh`` and
+    ``.git-credentials`` are linked into the scratch home for the tools that do
+    read ``$HOME``."""
+    import atexit
+
+    folder = Path(tempfile.mkdtemp(prefix="ziro-git-home-"))
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    home = folder / "home"
+    xdg = home / ".config"
+    (xdg / "git").mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(folder, 0o700)
+    except OSError:
+        pass
+    config = _git_config_file()
+    if config:
+        try:
+            shutil.copyfile(config, xdg / "git" / "config")
+        except OSError:
+            pass
+    # The user's ssh keys and a stored credential stay reachable for the tools
+    # that read them from $HOME (a symlink, never a copy of a secret).
+    real_home = Path.home()
+    for name in (".ssh", ".git-credentials"):
+        source = real_home / name
+        if not source.exists():
+            continue
+        try:
+            (home / name).symlink_to(source)
+        except OSError:
+            pass
+    return str(home), str(xdg)
 
 
 def git_env() -> dict[str, str]:
@@ -516,9 +605,16 @@ def git_env() -> dict[str, str]:
     system git config beyond the credential helpers (a fetched repository must
     never reach a filter or any other command that config defines).
 
-    ``HOME`` stays (ssh keys and known_hosts live there); ``ZIRO_PLUGIN_PREFER_HTTPS``
-    only picks the clone url and does not touch git."""
+    ``HOME`` stays for ssh (and for the credential helpers) unless this git is
+    too old for ``GIT_CONFIG_GLOBAL``: such a git is given a scratch ``HOME``
+    and ``XDG_CONFIG_HOME`` instead, so the user's global config stays out of
+    it. ``ZIRO_PLUGIN_PREFER_HTTPS`` only picks the clone url and does not touch
+    git."""
     env = {k: v for k, v in os.environ.items() if k not in _GIT_DROPPED_ENV}
+    # The command-line scope config is dropped: it outranks the global file the
+    # isolation points at, so it would bring the filtered config back.
+    for key in [k for k in env if _is_scoped_config_env(k)]:
+        del env[key]
     # An empty askpass program outranks core.askPass and SSH_ASKPASS, and git
     # then falls back to the terminal, which GIT_TERMINAL_PROMPT=0 disables.
     env["GIT_ASKPASS"] = ""
@@ -526,7 +622,12 @@ def git_env() -> dict[str, str]:
     env["GCM_INTERACTIVE"] = "never"
     env["GIT_SSH_COMMAND"] = (os.environ.get("GIT_SSH_COMMAND") or "ssh") + " -o BatchMode=yes"
     env["GIT_CONFIG_NOSYSTEM"] = "1"
-    env["GIT_CONFIG_GLOBAL"] = _git_config_file() or os.devnull
+    if _git_config_env_supported():
+        env["GIT_CONFIG_GLOBAL"] = _git_config_file() or os.devnull
+    else:
+        home, xdg = _legacy_git_home()
+        env["HOME"] = home
+        env["XDG_CONFIG_HOME"] = xdg
     return env
 
 
@@ -541,7 +642,10 @@ def run_git(
     git runs in its own process group: a timeout kills the whole tree (``ssh``,
     ``git-remote-https``, a credential helper), not just ``git`` itself.
     """
-    cmd = ["git", "-c", "core.fsmonitor=false", *args]
+    cmd = ["git", "-c", "core.fsmonitor=false"]
+    for entry in GIT_CONFIG_EXTRA:
+        cmd += ["-c", entry]
+    cmd += list(args)
     proc = subprocess.Popen(
         cmd,
         cwd=cwd,
@@ -655,12 +759,160 @@ def _fetch_git_subdir(spec: SourceSpec, dest: Path) -> str:
     return sha
 
 
-_CRED_RE = re.compile(r"(?P<pre>[A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]*@")
+# --- credentials --------------------------------------------------------------
+
+# A url that carries a secret in its userinfo (``https://user:pw@host``). The
+# userinfo of an ssh url is a bare user (``ssh://git@host``) and carries no
+# secret, so the scheme is checked before the match counts.
+_CRED_USERINFO_RE = re.compile(r"(?P<pre>[A-Za-z][A-Za-z0-9+.-]*://)(?P<userinfo>[^/\s@]*)@")
+
+# The names that say the value next to them is a credential: a query parameter
+# (``?token=``), an option (``--api-key=``) or a header.
+_CRED_NAMES = (
+    "access[_-]?token", "auth[_-]?token", "api[_-]?key", "apikey", "key",
+    "password", "passwd", "secret", "signature", "sig", "credential",
+    "credentials", "auth", "bearer", "session[_-]?token", "refresh[_-]?token",
+    "private[_-]?token", "token",
+)
+
+# A credential-named assignment anywhere in the text: ``?token=``, ``--api-key=``
+# or ``token=``. The name must start a word, so ``monkey=`` is not a match.
+_CRED_PARAM_RE = re.compile(
+    r"(?i)(?:^|[\s\"'`?&;,(\[])(?P<name>(?:" + "|".join(_CRED_NAMES) + r")=)(?P<value>[^\s&]*)"
+)
+
+# A token-shaped value: a GitHub, GitLab or Slack personal access token.
+_CRED_TOKEN_RE = re.compile(
+    r"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}"
+    r"|glpat-[A-Za-z0-9_-]{8,}|glptt-[A-Za-z0-9_-]{8,}|xox[baprs]-[A-Za-z0-9-]{8,})\b"
+)
+
+# An authorization value: a bearer or a basic credential. The value must look
+# like a real token (eight characters or more), so a placeholder never trips it.
+_CRED_AUTH_RE = re.compile(r"(?i)\b(?:bearer|basic)\s+(?P<value>[A-Za-z0-9._~+/=-]{8,})")
+
+# The header names that carry a credential whatever the value looks like.
+_CRED_HEADER_NAMES: frozenset[str] = frozenset({
+    "authorization", "proxy-authorization", "x-api-key", "api-key",
+    "x-auth-token", "x-access-token", "private-token", "x-amz-security-token",
+})
+
+# A credential value must be at least this long to count: a placeholder
+# ("Bearer x") is not a secret.
+_CRED_MIN_VALUE = 8
+
+# The scheme a credential value may carry ("Bearer <token>").
+_CRED_SCHEME_RE = re.compile(r"(?i)^\s*(?:bearer|basic|token)\s+")
+
+# The refusals (each one names a credential, never the value).
+_CRED_REFUSAL_URL = "the url carries a credential; use a git credential helper or an ssh key instead"
+_CRED_REFUSAL_PARAM = (
+    "the source carries a credential; use a git credential helper or an ssh key instead"
+)
+_CRED_REFUSAL_TOKEN = (
+    "the source carries a credential; use a git credential helper or an ssh key instead"
+)
+_CRED_REFUSAL_AUTH = (
+    "the source carries a credential; use a git credential helper or an ssh key instead"
+)
+
+
+def _carries_a_value(value: object) -> bool:
+    """Whether a value is a real credential (long enough to be one).
+
+    The scheme is not part of the secret: "Bearer x" is a placeholder, while
+    "Bearer <a real token>" is a credential.
+    """
+    if isinstance(value, str):
+        secret = _CRED_SCHEME_RE.sub("", value).strip()
+        return len(secret) >= _CRED_MIN_VALUE
+    if isinstance(value, (list, tuple)):
+        return any(_carries_a_value(item) for item in value)
+    return value is not None
+
+
+def _header_refusal(name: object, value: object) -> str:
+    """The refusal for a header whose NAME says it carries a credential."""
+    if not isinstance(name, str):
+        return ""
+    if name.strip().lower() not in _CRED_HEADER_NAMES:
+        return ""
+    if not _carries_a_value(value):
+        return ""
+    return _CRED_REFUSAL_AUTH
+
+
+def credential_refusal(text: str) -> str:
+    """A refusal message when the text carries a credential ("" when it is clean).
+
+    A secret in a source would be written to the registry, the ledger and the
+    logs, so such a source is refused: a git credential helper or an ssh key
+    is the way to reach a private repository. A bare ssh user
+    (``ssh://git@host``) is not a credential.
+
+    The WHOLE text is scanned, not only its start: a credential hides in the
+    middle of a command, in a header value, in a query parameter or behind a
+    path segment, so a source that carries one anywhere is refused.
+    """
+    for m in _CRED_USERINFO_RE.finditer(text):
+        userinfo = m.group("userinfo")
+        scheme = m.group("pre").lower().split(":")[0]
+        if ":" not in userinfo and scheme in ("ssh", "git+ssh", "git"):
+            continue  # a bare ssh user is a key, not a secret
+        return _CRED_REFUSAL_URL
+    if _CRED_PARAM_RE.search(text):
+        return _CRED_REFUSAL_PARAM
+    if _CRED_TOKEN_RE.search(text):
+        return _CRED_REFUSAL_TOKEN
+    if _CRED_AUTH_RE.search(text):
+        return _CRED_REFUSAL_AUTH
+    return ""
+
+
+def source_credential_refusal(source: object) -> str:
+    """A refusal message when any string inside a source carries a credential.
+
+    A source is a nested structure (a spec dict, a header map, a command argv),
+    so every string in it is checked: a token in a header value or in a command
+    argument is as much of a secret as one in the url. A header whose NAME says
+    it carries a credential is refused whatever its value looks like.
+    """
+    if isinstance(source, str):
+        return credential_refusal(source)
+    if isinstance(source, Mapping):
+        for name, value in source.items():
+            refusal = _header_refusal(name, value)
+            if refusal:
+                return refusal
+            refusal = source_credential_refusal(name)
+            if refusal:
+                return refusal
+            refusal = source_credential_refusal(value)
+            if refusal:
+                return refusal
+        return ""
+    if isinstance(source, (list, tuple)):
+        if len(source) == 2 and all(isinstance(item, str) for item in source):
+            # a header pair: ("Authorization", "Bearer ...")
+            refusal = _header_refusal(source[0], source[1])
+            if refusal:
+                return refusal
+        for value in source:
+            refusal = source_credential_refusal(value)
+            if refusal:
+                return refusal
+    return ""
 
 
 def redact(text: str) -> str:
-    """Hide the whole userinfo of a url (``user:pw@``, ``token@``, ``:token@``)."""
-    return _CRED_RE.sub(lambda m: f"{m.group('pre')}***@", text)
+    """Hide every credential a text carries: the userinfo of a url, the value of
+    a credential-named assignment, a token-shaped value and an authorization
+    value."""
+    out = _CRED_USERINFO_RE.sub(lambda m: f"{m.group('pre')}***@", text)
+    out = _CRED_PARAM_RE.sub(lambda m: f"{m.group('name')}***", out)
+    out = _CRED_TOKEN_RE.sub("***", out)
+    out = _CRED_AUTH_RE.sub(lambda m: re.sub(r"\s+\S+", " ***", m.group(0)), out)
+    return out
 
 
 def _describe(exc: BaseException) -> str:

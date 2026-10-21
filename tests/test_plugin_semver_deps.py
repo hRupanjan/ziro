@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.plugin_fx import (bare_repo, commit_all, git, marketplace_dir,  # noqa: F401
-                             plugin_env, plugin_tree)
+from tests.plugin_fx import (bare_repo, commit_all, git, git_url_rewrite,  # noqa: F401
+                             marketplace_dir, plugin_env, plugin_tree)
 
 
 # --- the semver grammar (decision 27) ---------------------------------------
@@ -88,9 +88,7 @@ def deps(plugin_env, monkeypatch):
     git("tag", "dep--v2.0.0", cwd=work)
     bare_repo(work, plugin_env / "dep.git")
     # the fake remote: git's insteadOf maps https://git.example/ to the tmp dir
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
-    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{plugin_env}/.insteadOf")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://git.example/")
+    git_url_rewrite(monkeypatch, plugin_env, "https://git.example/")
     d = marketplace_dir(plugin_env / "mk", "acme", [
         {"name": "app", "source": "./plugins/app"},
         {"name": "dep", "source": {"source": "git", "url": "https://git.example/dep.git"}}])
@@ -242,9 +240,7 @@ def test_a_dependency_cycle_ends(plugin_env, monkeypatch):
     commit_all(work, "v1")
     git("tag", "dep--v1.0.0", cwd=work)
     bare_repo(work, plugin_env / "dep.git")
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
-    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{plugin_env}/.insteadOf")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://git.example/")
+    git_url_rewrite(monkeypatch, plugin_env, "https://git.example/")
     d = marketplace_dir(plugin_env / "mk", "acme", [
         {"name": "app", "source": "./plugins/app"},
         {"name": "dep", "source": {"source": "git", "url": "https://git.example/dep.git"}}])

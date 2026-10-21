@@ -533,9 +533,13 @@ def _stage_spec(
     tree a first one waits to confirm); the background auto-update names its
     own.
     """
-    # A url that carries a credential is never stored (ledger, registry, logs):
-    # refused before anything is fetched or checked.
-    refusal = fetchers.credential_refusal(spec.url) or fetchers.credential_refusal(display_source)
+    # A source that carries a credential is never stored (ledger, registry,
+    # logs): refused before anything is fetched or checked. The WHOLE spec is
+    # scanned (the url, the command, the argv, the headers), not only its url:
+    # a token in a header or in a command argument is as much of a secret.
+    refusal = fetchers.source_credential_refusal(spec.to_json())
+    if not refusal:
+        refusal = fetchers.credential_refusal(display_source)
     if not refusal:
         refusal = _policy_refusal(spec, market=market, display_source=display_source)
     if refusal:
@@ -1497,13 +1501,17 @@ def retrust(plugin_id: str, *, consent: ConsentFn) -> InstallResult:
             logger.debug("the plugin trust record could not be written")
         _update_ledger(lambda data_: _set_flags(data_, pid, pending_trust=True, trusted=False))
         return InstallResult("safe_only", pid, str(path), "", manifest)
-    # A node_modules the plugin SHIPS is never kept (D93): the tree is stripped
-    # BEFORE the re-consent, so the consent covers the tree without its
-    # packages and a tree that cannot be walked is never consented to.
+    # A node_modules or .mcpb-cache the plugin SHIPS is never kept (D93): the
+    # tree is stripped BEFORE the re-consent, so the consent covers the tree
+    # without its packages and a tree that cannot be walked is never consented
+    # to. The .mcpb-cache is stripped here too (the update path strips it at
+    # staging): the trust hash excludes it, so a tree that still holds one
+    # would be consented to with unhashed content in it.
     try:
         from ziro.plugins import node_deps
 
-        node_deps.strip_node_modules(path)
+        had_cache = node_deps.holds_shipped_cache(path)
+        node_deps.strip_node_modules(path, node_deps.SHIPPED_UNHASHED)
     except OSError as exc:
         return InstallResult("error", pid, str(path),
                              f"the shipped node_modules could not be removed: {exc}", manifest)
@@ -1519,6 +1527,8 @@ def retrust(plugin_id: str, *, consent: ConsentFn) -> InstallResult:
     # now that the tree is trusted. A skip or a failure never fails the
     # re-consent: the note says why the packages are missing.
     notes: list[str] = []
+    if had_cache:
+        notes.append("a shipped .mcpb-cache was removed from the tree")
     try:
         from ziro.plugins import node_deps
 
@@ -1602,13 +1612,34 @@ def _marker_stamp(marker: Path) -> datetime | None:
     return stamp
 
 
+def _staging_owner_pid(name: str) -> int | None:
+    """The pid that owns a staging dir (the name carries it), else None."""
+    parts = name.split("-")
+    if len(parts) < 3 or parts[0] != ".staging":
+        return None
+    try:
+        return int(parts[1])
+    except ValueError:
+        return None
+
+
 def _sweep_stale_staging(root: Path, cutoff: datetime) -> None:
-    """Remove the staging dirs a killed run left behind (each stage has its own)."""
+    """Remove the staging dirs a killed run left behind (each stage has its own).
+
+    A staging dir whose owner is STILL ALIVE is never swept: a user who left an
+    install waiting for a consent overnight must still be able to confirm it.
+    Only the dirs of a process that is gone (and that are older than the
+    cutoff) are removed."""
+    from ziro.tools.procinfo import is_alive
+
     try:
         entries = [e for e in root.iterdir() if e.name.startswith(".staging-")]
     except OSError:
         return
     for entry in entries:
+        owner = _staging_owner_pid(entry.name)
+        if owner is not None and is_alive(owner):
+            continue  # the owner is alive: the install is still pending
         try:
             stale = datetime.fromtimestamp(entry.stat().st_mtime, timezone.utc) < cutoff
         except OSError:
@@ -1694,6 +1725,12 @@ def remove(plugin_id: str, *, keep_data: bool = False) -> bool:
                 _rmtree(data_dir, root=vars.data_root())
         except (OSError, RuntimeError, ValueError):
             logger.debug("the plugin data dir could not be removed")
+    try:
+        from ziro.plugins import node_deps
+
+        node_deps.forget_record(plugin_id)
+    except Exception:  # noqa: BLE001 - a stale record only costs a rebuild
+        logger.debug("the plugin node-deps record could not be removed")
     try:
         trust.revoke_plugin_trust(plugin_id)
         trust.revoke_plugin_persona_consent(plugin_id)

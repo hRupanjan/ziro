@@ -234,10 +234,14 @@ def add_marketplace_spec(name: str, spec: Mapping[str, object]) -> None:
 def _register_marketplace(name: str, source: str, spec: Mapping[str, object]) -> None:
     """The shared write path of ``add_marketplace`` and ``add_marketplace_spec``."""
     _check_reserved(name, source)
-    for text in (source, *(v for v in spec.values() if isinstance(v, str))):
-        credential = fetchers.credential_refusal(text)
-        if credential:
-            raise MarketplaceRefused(credential)
+    # The WHOLE spec is scanned (the url, the command, the argv, the headers),
+    # not only its url: a token in a header or in a command argument is as much
+    # of a secret as one in the url, and the spec is stored in the registry.
+    credential = fetchers.source_credential_refusal(spec)
+    if not credential:
+        credential = fetchers.credential_refusal(source)
+    if credential:
+        raise MarketplaceRefused(credential)
     problem = segment_error(name)
     if problem:
         raise MarketplaceRefused(f'Marketplace name "{printable_ascii(name)}" {problem}')

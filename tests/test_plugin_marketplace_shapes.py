@@ -14,9 +14,9 @@ from tests.plugin_fx import (  # noqa: F401
 def remote(plugin_env, monkeypatch):
     """git's insteadOf maps every https:// url to ``<tmp>/remote/``: a bare repo at
     ``remote/<host>/<path>`` IS that remote, so no network is ever touched."""
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
-    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{plugin_env}/remote/.insteadOf")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://")
+    from tests.plugin_fx import git_url_rewrite
+
+    git_url_rewrite(monkeypatch, plugin_env / "remote")
     return plugin_env / "remote"
 
 
