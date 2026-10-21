@@ -107,7 +107,7 @@ Expected: `ok`. Any `ImportError` or `AssertionError`: stop the run and log "PR 
 - Consumes: `discovery._surface_plugins`, `discovery._plugin_dir`, `discovery.active_ids_from_configurable`, `trust.plugin_dangerous_allowed`; `Plugin.has_bin` (PR 1).
 - Produces: `ziro.plugins.extras.plugin_bin_dirs(configurable: Mapping[str, object]) -> list[str]` (decision 2).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_extras_bin.py
@@ -200,8 +200,8 @@ def test_consent_counts_bin_as_shell_exec():
     assert not plugin_has_dangerous_grants(Plugin(id="local/y", name="y"))
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_extras_bin.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.extras'` (and the consent test fails on `has_dangerous` False).
-- [ ] **Step 3: Implement**
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_extras_bin.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.extras'` (and the consent test fails on `has_dangerous` False).
+- [x] **Step 3: Implement**
 
 `extras.py` (module docstring states decision 2 and the function-local import rule):
 
@@ -244,8 +244,8 @@ def plugin_bin_dirs(configurable: Mapping[str, object]) -> list[str]:
         first_detail.setdefault("shell_exec", "bin/ appended to PATH for shell commands")
 ```
 
-- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_plugin_installer.py tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins-cc): plugin bin/ dirs for trusted active plugins` (trailer).
+- [x] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_plugin_installer.py tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins-cc): plugin bin/ dirs for trusted active plugins` (trailer).
 
 
 ### Task 2: `bin/` on the `run_shell` PATH per call
@@ -2300,3 +2300,31 @@ gh pr create \
 ```
   `.nightly/pr6-body.md` holds: a Summary (one line per X1, X2, X4, X5, X6, D21, D90, D91; decisions implemented by D-number: D15, D21, D53, D54, D55, D56, D60, D66, D81, D90, D91, D101 (`monitor_wake`, Task 8b)), the "Decisions made where the spec is open" list (numbered as above), the scan before/after counts and the real-install listing with its manual checks (Step 6), the gate results (Steps 1 to 4), review findings fixed and "Known follow-ups" (Step 7), manual follow-ups (none run: no paid evals), and ends with the line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Never merge, never push to `feat/plugins-cc-parity`, never force-push. `gh` acts as the account the operator configured (runbook); the run never reads or prints a token.
 - [ ] **Step 10:** Add the PR URL to the PR 6 log entry, commit `docs(nightly): PR 6 URL` (trailer) and push it to the same branch.
+
+## Run notes (PR 6)
+
+- **Task 0 Step 1 (branch).** `git fetch origin` was NOT run: this run has no network. The
+  branch was cut from the local PR 5 tip, which is the pushed tip
+  (`feat/plugins-cc-5-marketplace` == `origin/feat/plugins-cc-5-marketplace` == `c357845`).
+  `git switch -c feat/plugins-cc-6-extras feat/plugins-cc-5-marketplace` ran on the clean tree.
+- **Task 0 Step 2 (preconditions).** Every consumed name resolved; the check printed `ok`.
+  No name had to be adapted to a PR 5 rename, so there is no "precondition missing" entry.
+- **Task 0 Step 3 (baselines).** `.nightly/baseline-failures.txt` was rewritten from the
+  PR 6 start run (6268 passed, 3 skipped, 0 failed) and is empty. `.nightly/scan-pr5.json`
+  exists (PR 5's gate wrote it), so no scan was re-run. `uv run mypy .`: Success.
+- **Task 1 deviation 1 (the trust call binds the marketplace entry).** The Step 3 sketch calls
+  `trust.plugin_dangerous_allowed(p.id, base, headless=False)`. That call omits the entry
+  binding, but PR 5's trust record for a Claude Code install binds the marketplace entry
+  (`plugin_trust_hash(dir, entry)`), so the record would never match and a CC-installed
+  plugin's `bin/` would never reach `PATH`. The implementation passes `entry=p.trust_entry`,
+  exactly like `discovery.py` does at its two other trust call sites. For a plugin without
+  an entry the call is unchanged.
+- **Task 1 deviation 2 (the `bin/` stays inside the plugin tree).** Decision 2 only asks for
+  "a `bin/` directory on disk", but the trust hash skips every file that resolves outside the
+  plugin root (D15), so a symlink in `bin/` pointing out of the tree would put unhashed code
+  on `PATH`. `plugin_bin_dirs` therefore refuses a `bin/` that is a symlink out of the tree or
+  that holds one, and it honours a symlink that stays inside the tree (that target is hashed).
+  Fail-closed, and the PR 5 security context asks for it explicitly.
+- **Task 1 test file.** The plan's seven tests are written verbatim; four more cover the
+  containment rule above (an out-of-tree symlink in `bin/`, a `bin/` that IS an out-of-tree
+  symlink, an in-tree symlink that is honoured, and the hash that skips the escaping target).

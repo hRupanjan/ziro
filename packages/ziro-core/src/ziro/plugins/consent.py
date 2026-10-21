@@ -32,6 +32,9 @@ _GRANT_BLURB: dict[str, str] = {
     "network": "sends hook data to a URL",
 }
 
+# The grant a plugin shipping a bin/ directory asks for (D53).
+BIN_GRANT_DETAIL = "bin/ appended to PATH for shell commands"
+
 # Component-kind → plural label for the counts line.
 _KIND_LABEL: dict[str, str] = {
     "skill": "Skills",
@@ -84,6 +87,9 @@ class ConsentManifest:
 
 def plugin_has_dangerous_grants(plugin: Plugin) -> bool:
     """True if any component carries a trust-gated grant."""
+    if plugin.has_bin:
+        # D53: the plugin's bin/ goes on the shell PATH, so it is a shell grant.
+        return True
     return any(
         g.kind in DANGEROUS_GRANT_KINDS
         for comp in plugin.components
@@ -104,6 +110,13 @@ def build_consent_manifest(plugin: Plugin) -> ConsentManifest:
             seen = distinct.setdefault(g.kind, [])
             if g.detail and g.detail not in seen:
                 seen.append(g.detail)
+    if plugin.has_bin:
+        # D53: a plugin that ships bin/ puts it on the shell PATH, so it asks for
+        # the same shell_exec grant a hook would.
+        grouped["shell_exec"] += 1
+        seen = distinct.setdefault("shell_exec", [])
+        if BIN_GRANT_DETAIL not in seen:
+            seen.append(BIN_GRANT_DETAIL)
     dangerous = [
         GrantSummary(kind=k, count=grouped[k], detail=distinct[k][0] if distinct[k] else "", details=tuple(distinct[k]))
         # stable order: by kind name so the manifest is deterministic
