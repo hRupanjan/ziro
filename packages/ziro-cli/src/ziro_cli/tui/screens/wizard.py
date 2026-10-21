@@ -256,12 +256,15 @@ class WizardScreen(ModalScreen[bool | str]):
             self._refresh_model_options(current)
             self.query_one("#wizard-model-input", Input).focus()
         elif sec == "theme":
-            from ziro_cli.tui.theme import active, discover_palettes
+            from ziro_cli.tui.theme import active, theme_choices
 
             # Captured BEFORE any highlight fires, so Esc can honor "Esc reverts".
             self._theme_before = active().name
-            names = sorted(discover_palettes().keys())
-            ol = OptionList(*[Option(n, id=n) for n in names], id="wizard-theme-list")
+            # D91: the ONE theme list (the same one /theme prints).
+            names = [name for name, _ in theme_choices()]
+            # markup=False: a theme name is external data (a plugin theme's
+            # name), not markup.
+            ol = OptionList(*[Option(n, id=n) for n in names], id="wizard-theme-list", markup=False)
             body.mount(Static("Highlight previews live; Enter keeps it, Esc reverts:"))
             body.mount(ol)
             ol.focus()

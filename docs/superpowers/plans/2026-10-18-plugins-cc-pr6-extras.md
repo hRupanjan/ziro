@@ -1930,7 +1930,7 @@ LIGHT_BASE = Palette(
   - `ZiroTUI._run_registry_command`: right after the existing `if cmd.name == "mode":` block, `if cmd.name == "theme" and apply_theme(self): self.post_message(ThemeChanged(theme=active().name))` (imports function-local from `ziro_cli.tui.theme`). `apply_theme(self)` with no name re-registers the palette the handler made active; an unknown name leaves the active palette unchanged, so the repaint is a no-op.
   - `wizard.py` theme section: `names = [name for name, _ in theme_choices()]` with `from ziro_cli.tui.theme import active, theme_choices` (function-local, as today), replacing `sorted(discover_palettes().keys())`. Same ids, same order, same rendering, so the wizard snapshot does not change.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_theme_command.py
@@ -2049,10 +2049,10 @@ Rewrites (the runbook allows them because this task names them; record each in t
 - `tests/test_commands.py::test_both_entry_points_use_register_builtins`: add `"theme"` to the expected name set; in the comment, drop `theme` from the retired list.
 - `tests/test_onboarding_commands.py::test_help_grouped`: `assert "/thread" in out and "/theme" not in out` becomes `assert "/thread" in out and "/theme" in out`.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_theme_command.py tests/test_onboarding_screens.py::test_settings_theme_section_lists_theme_choices tests/test_tui.py::test_tui_theme_command_applies_and_repaints tests/test_tui.py::test_tui_thread_new_and_retired_hints tests/test_commands.py tests/test_onboarding_commands.py::test_help_grouped -q -p no:cacheprovider`. Expected: FAIL (`AttributeError: 'NoneType' object has no attribute 'handler'` for `theme`, `AttributeError: module 'ziro_cli.tui.theme' has no attribute 'theme_choices'`, the TUI test still sees the retired hint, the name-set and help assertions).
-- [ ] **Step 3: Implement** the interfaces above. In `app.py`, the `/settings` dismiss callback's `section == "theme"` comment says `/theme` and the settings theme section both post `ThemeChanged` (drop "the retired /theme branch was the only ThemeChanged poster"); its code is unchanged. `_theme` imports `active`, `set_active`, `theme_choices`, `to_rich_theme` from `ziro_cli.tui.theme` and `set_theme_pref` from `ziro.core.ui_prefs` function-locally (as `_settings` does).
-- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_themes.py tests/test_tui_theme.py tests/test_cc_theme.py tests/test_onboarding_screens.py tests/test_tui_chrome.py -q -p no:cacheprovider`. Expected: PASS. On Linux only: `uv run pytest tests/test_onboarding_snapshots.py tests/test_tui_snapshots.py -q -p no:cacheprovider` passes without regeneration (no widget changed; the wizard theme list renders the same ids). If a node fails anyway, regenerate only that node id per Global Constraints, inspect the SVG diff is only the intended change, commit it with this task. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins-cc): restore /theme with built-in and plugin themes (D91)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_theme_command.py tests/test_onboarding_screens.py::test_settings_theme_section_lists_theme_choices tests/test_tui.py::test_tui_theme_command_applies_and_repaints tests/test_tui.py::test_tui_thread_new_and_retired_hints tests/test_commands.py tests/test_onboarding_commands.py::test_help_grouped -q -p no:cacheprovider`. Expected: FAIL (`AttributeError: 'NoneType' object has no attribute 'handler'` for `theme`, `AttributeError: module 'ziro_cli.tui.theme' has no attribute 'theme_choices'`, the TUI test still sees the retired hint, the name-set and help assertions).
+- [x] **Step 3: Implement** the interfaces above. In `app.py`, the `/settings` dismiss callback's `section == "theme"` comment says `/theme` and the settings theme section both post `ThemeChanged` (drop "the retired /theme branch was the only ThemeChanged poster"); its code is unchanged. `_theme` imports `active`, `set_active`, `theme_choices`, `to_rich_theme` from `ziro_cli.tui.theme` and `set_theme_pref` from `ziro.core.ui_prefs` function-locally (as `_settings` does).
+- [x] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_themes.py tests/test_tui_theme.py tests/test_cc_theme.py tests/test_onboarding_screens.py tests/test_tui_chrome.py -q -p no:cacheprovider`. Expected: PASS. On Linux only: `uv run pytest tests/test_onboarding_snapshots.py tests/test_tui_snapshots.py -q -p no:cacheprovider` passes without regeneration (no widget changed; the wizard theme list renders the same ids). If a node fails anyway, regenerate only that node id per Global Constraints, inspect the SVG diff is only the intended change, commit it with this task. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins-cc): restore /theme with built-in and plugin themes (D91)` (trailer).
 
 ### Task 13: Extras block in `/plugins info` and `ziro plugin info`
 
@@ -3020,3 +3020,30 @@ gh pr create \
   error colour and the built-in palettes) and the gates (a disabled plugin, an untrusted plugin
   that ships code, a plugin waiting for a new consent, a trusted plugin that ships code, a
   data-only plugin, the id and the slug, and a label that is bounded and control-free).
+- **Task 12a deviation 1 (the plugin data is ESCAPED, not printed with markup=False).** The plan
+  says the names and the labels are printed with `markup=False`. The TUI's console
+  (`ziro_cli.tui.app._LogConsole`) IGNORES the `markup` keyword (it forwards the renderables to
+  the transcript's RichLog), so `markup=False` would leave a plugin theme name that holds a "["
+  to be interpreted as markup by the transcript (and a lone "[" crashes the Textual parser). The
+  implementation escapes the plugin-controlled parts with `rich.markup.escape` instead: the
+  rendered output is the same for a normal name and safe in BOTH front-ends. The TUI's wizard
+  theme list got `markup=False` on its OptionList (like the model list), which keeps the ids and
+  the rendering identical (the snapshot passes without regeneration).
+- **Task 12a deviation 2 (a vanished theme falls back with a note).** A saved theme whose plugin
+  is gone (or a typo) must not leave the UI in an unknown state. The TUI notifies
+  `Theme "<name>" is not available; using "<active>".` (a toast: `App.notify` is thread-safe, so
+  it is safe from the background build) and the REPL prints the same line. The selection is KEPT,
+  so the theme comes back when its plugin returns.
+- **Task 12a deviation 3 (one test rewrite the plan does not list).**
+  `tests/test_tui_theme.py::test_tui_theme_command_is_retired` pinned the RETIRED behavior (a
+  `/theme nord` printed the redirect hint and changed nothing), so it contradicts the restored
+  command. It is rewritten as `test_tui_theme_command_applies_the_palette` (the live switch, the
+  persisted selection and the absence of the redirect hint). Every other assertion of the plan's
+  five rewrites is kept.
+- **Task 12a deviation 4 (`/theme` is not safe while busy).** Like `/output-style`, the command is
+  `interactive_only=True` and is NOT in `SAFE_WHILE_BUSY_COMMANDS`: a theme switch is a pure UI
+  action, but the plan does not put it in the mid-turn set, so it is queued like the other config
+  commands.
+- **Task 12a test file.** The plan's four tests are written verbatim; two more cover the escaping
+  (a plugin theme NAME and a plugin theme LABEL that hold markup must never forge markup in the
+  listing or in the confirmation line).

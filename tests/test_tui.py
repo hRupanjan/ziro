@@ -1968,7 +1968,7 @@ async def test_stop_is_a_noop_when_idle():
 
 
 async def test_tui_thread_new_and_retired_hints():
-    """/thread new starts a fresh thread; /clear starts a fresh conversation (D96); /theme is consumed with a one-line redirect hint instead of falling through to "Unknown command"."""
+    """/thread new starts a fresh thread; /clear starts a fresh conversation (D96); /theme lists the themes (D91)."""
     runner = _FakeRunner()
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
@@ -1989,9 +1989,8 @@ async def test_tui_thread_new_and_retired_hints():
         assert runner.clear_conversation_calls == 1 and runner.new_thread_calls == 1
         assert "fresh conversation" in _transcript_text(app).lower()
 
-        handled = await app._handle_command("/theme")
-        assert handled is True
-        assert "moved into /settings" in _transcript_text(app)
+        assert await app._handle_command("/theme") is True
+        assert "Themes (-> = active):" in _transcript_text(app)
 
 
 async def test_tui_compact_writes_notices():
@@ -2058,6 +2057,29 @@ async def test_tui_compact_failure_resets_busy():
         assert await app._handle_command("/compact") is True
         await app.workers.wait_for_complete()
         assert app._busy is False and "compact failed" in _transcript_text(app)
+
+
+async def test_tui_theme_command_applies_and_repaints(monkeypatch, tmp_path):
+    """D91: /theme <name> in the TUI applies the palette live, persists it and
+    posts ThemeChanged so the store-bound widgets repaint."""
+    from ziro.core import ui_prefs
+    import ziro_cli.tui.theme as theme_mod
+
+    monkeypatch.setattr(ui_prefs, "PREFS_PATH", tmp_path / "ui_prefs.json")
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        try:
+            assert await app._handle_command("/theme carbon") is True
+            await pilot.pause()
+            await pilot.pause()
+            assert theme_mod.active().name == "carbon" and app.store.theme == "carbon"
+            assert ui_prefs.get_theme_pref() == "carbon"
+            assert await app._handle_command("/theme") is True
+            assert "-> carbon" in _transcript_text(app)
+        finally:
+            theme_mod.set_active("ziro")
 
 
 async def test_settings_theme_edit_posts_theme_changed():

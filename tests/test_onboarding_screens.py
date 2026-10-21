@@ -737,6 +737,21 @@ async def test_settings_menu_shows_all_rows(iso):
                 "fast_execution_model", "theme", "advanced"} <= ids
 
 
+async def test_settings_theme_section_lists_theme_choices(iso, monkeypatch):
+    """D91: the /settings theme picker shows exactly /theme's list."""
+    from textual.widgets import OptionList
+
+    from ziro_cli.tui import theme
+    from ziro_cli.tui.screens import wizard as wz
+
+    monkeypatch.setattr(theme, "theme_choices", lambda: [("carbon", "Carbon"), ("tp:ocean", "Ocean")])
+    app = _Host(lambda: wz.WizardScreen(sections=("theme",), settings_mode=True))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        ol = app.screen.query_one("#wizard-theme-list", OptionList)
+        assert [ol.get_option_at_index(i).id for i in range(ol.option_count)] == ["carbon", "tp:ocean"]
+
+
 async def test_thread_picker_handles_markup_like_titles(iso):
     """Regression: thread titles are user-authored first-message text; a title
     containing Rich-markup brackets must render literally, not raise

@@ -645,6 +645,44 @@ def _mode(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
+def _theme(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/theme [name]: list the UI themes or switch to one (D91).
+
+    Bare /theme lists every theme Ziro knows (built-in, bundled, project, home
+    and the plugin themes), marking the active one; a name applies the palette
+    live and persists it, so the next session starts with it. The names and
+    the labels are plugin data, so they are escaped: a theme name can never
+    forge markup in this listing. Duck-types over ChatSession (REPL) and
+    TurnRunner (TUI): both dispatch the same handler, and the TUI applies the
+    palette to the running app itself."""
+    from rich.console import Console as RichConsole
+    from rich.markup import escape
+
+    from ziro.core.ui_prefs import set_theme_pref
+    from ziro_cli.tui.theme import active, set_active, theme_choices, to_rich_theme
+
+    name = arg.strip()
+    if not name:
+        current = active().name
+        console.print("Themes (-> = active):")
+        for theme_name, label in theme_choices():
+            marker = "->" if theme_name == current else "  "
+            console.print(f"  {marker} {escape(theme_name)}  {escape(label)}")
+        return CommandResult()
+    choices = theme_choices()
+    if name not in {n for n, _ in choices}:
+        console.print(f"[yellow]Unknown theme: {escape(name)}. Type /theme to list.[/yellow]")
+        return CommandResult()
+    set_active(name)
+    set_theme_pref(name)
+    if isinstance(console, RichConsole):
+        # The REPL's live swap (the TUI's console is not a Rich Console: the
+        # TUI applies the palette to the running app instead).
+        console.push_theme(to_rich_theme(active()))
+    console.print(f"[green]Theme set to {escape(name)}.[/green]")
+    return CommandResult()
+
+
 def _output_style(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/output-style [name]: list or pick this workspace's output style (D54).
 
@@ -2084,6 +2122,10 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("settings", "Edit API key / model / langfuse / database.", _settings,
                 usage="/settings", category="config")
+    )
+    registry.register(
+        Command("theme", "List or switch the UI theme (built-in and plugin themes).", _theme,
+                usage="/theme [name]", interactive_only=True, category="config")
     )
     registry.register(
         Command("think", "Set reasoning effort (high|medium|low|off|xhigh|max).", _think,

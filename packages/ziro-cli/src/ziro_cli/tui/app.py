@@ -2383,9 +2383,9 @@ class ZiroTUI(App):
                     # The wizard theme section already applied the palette live
                     # (apply_theme) and persisted it (set_theme_pref) — but the
                     # store-bound widgets (HeaderBar/SidePane) re-bake their
-                    # literal hex colors off store.theme, and the retired /theme
-                    # branch was the only ThemeChanged poster. Post it here so a
-                    # settings theme change repaints them too. Pure UI repaint (no
+                    # literal hex colors off store.theme, and /theme is the
+                    # other ThemeChanged poster. Post it here so a settings
+                    # theme change repaints them too. Pure UI repaint (no
                     # runner/graph mutation) — safe to apply immediately even busy.
                     from ziro_cli.tui.theme import active
 
@@ -2487,6 +2487,15 @@ class ZiroTUI(App):
         # Post the same message action_cycle_mode posts so /mode and Shift+Tab agree.
         if cmd.name == "mode":
             self.post_message(ModeChanged(mode=self.runner.mode))
+        if cmd.name == "theme" and apply_theme(self):
+            # D91: /theme applies the palette live. The handler already made it
+            # the active palette, so apply_theme() (no name) registers it on the
+            # running app; an unknown name leaves the active palette alone, so
+            # the repaint is a no-op. ThemeChanged repaints the store-bound
+            # widgets (they re-bake their literal hex off store.theme).
+            from ziro_cli.tui.theme import active
+
+            self.post_message(ThemeChanged(theme=active().name))
         coro = self.runner.pending_coro
         if coro is not None:
             self.runner.pending_coro = None

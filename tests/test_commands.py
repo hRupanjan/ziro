@@ -891,20 +891,21 @@ def test_both_entry_points_use_register_builtins():
     r2 = CommandRegistry()
     register_builtins(r2)
     assert {c.name for c in r1.all()} == {c.name for c in r2.all()}
-    # the shipped set: /clear/theme retired, /threads collapsed into /thread as
-    # an alias. Flavour is chosen once at launch and is NOT switchable mid-chat,
-    # so there is deliberately no /flavour command. F40 adds /reload-skills; F42
+    # the shipped set: /threads collapsed into /thread as an alias. Flavour is
+    # chosen once at launch and is NOT switchable mid-chat, so there is
+    # deliberately no /flavour command. F40 adds /reload-skills; F42
     # adds /plugins + /reload-plugins; /new is the dedicated spelling of
     # /thread new (2026-07-15); /memory (D8) lists/forgets project-memory facts;
     # /scratch (2026-07-16) lists/clears the thread's tmp:// scratch dir (21);
     # /sidebar (Task 6) toggles the TUI's right pane (default off). /mode
-    # (Task 9, Spec B) shows/switches the agent's execution mode.
+    # (Task 9, Spec B) shows/switches the agent's execution mode. D91 restores
+    # /theme (the UI theme list) as a dedicated command.
     assert {c.name for c in r1.all()} == {
         "help", "agent", "thread", "model", "img", "save", "quit",
         "voice", "think", "mcp", "skills", "stop",
         "capability", "user", "settings", "reload-skills",
         "plugins", "reload-plugins", "new", "memory", "scratch", "sidebar",
-        "mode", "tasks", "clear", "compact", "output-style",
+        "mode", "tasks", "clear", "compact", "output-style", "theme",
     }
 
 
@@ -1235,7 +1236,7 @@ def test_retired_commands_hint_and_consume():
         res = registry.dispatch(f"/{name}", session=None, console=console)  # type: ignore[arg-type]
         assert res.handled and not res.quit
     out = console.export_text()
-    assert "moved into /settings" in out
+    assert "removed: a flavour is chosen once at launch" in out
 
 
 def test_unknown_command_still_falls_through():
