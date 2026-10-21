@@ -268,15 +268,29 @@ def normalize_plugin_id(s: str) -> str:
     resolve once the marketplace is unregistered, as long as the ledger holds the
     plugin (the ledger owns the ids). Anything else (a raw source, an unknown
     marketplace) is returned unchanged. Never raises."""
-    from ziro.plugins.marketplace import _install_spec_parts, parse_install_spec
+    from ziro.plugins.marketplace import (
+        _install_spec_parts,
+        _vendor_plugin_name_reserved,
+        parse_install_spec,
+    )
 
     try:
-        if s in _load_ledger():
+        ledger = _load_ledger()          # one read: the two branches must not disagree
+        if s in ledger:
             return s
         parsed = parse_install_spec(s)
         if parsed is None:
+            # the marketplace is unregistered (or the text is not an install id): the
+            # ledger still owns the ids, but the same segment and vendor rules apply.
             parsed = _install_spec_parts(s.strip())
-            if parsed is None or f"{parsed[0]}/{parsed[1]}" not in _load_ledger():
+            if parsed is None:
+                return s
+            market, plugin = parsed
+            if segment_error(market) or segment_error(plugin):
+                return s
+            if _vendor_plugin_name_reserved(plugin):
+                return s
+            if f"{market}/{plugin}" not in ledger:
                 return s
     except Exception:  # noqa: BLE001 - a bad id is never a crash
         return s
@@ -1026,9 +1040,10 @@ def _dep_fields(dep: PluginDependency) -> tuple[str, str | None, str | None]:
 def _installed_dependencies(plugin_id: str) -> list[PluginDependency]:
     """The dependencies an INSTALLED plugin declares.
 
-    The manifest of the installed tree is the source (the marketplace entry
-    does not carry them). An empty list when the plugin is not installed, its
-    tree is gone or it cannot be read. Never raises.
+    The manifest of the installed tree is the source; the marketplace entry fills the
+    gap when the manifest declares none (the way Claude Code declares them there).
+    An empty list when the plugin is not installed, its tree is gone or it cannot be
+    read. Never raises.
     """
     entry = _load_ledger().get(plugin_id)
     if not isinstance(entry, dict):

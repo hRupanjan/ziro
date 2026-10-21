@@ -293,6 +293,7 @@ def test_plugins_install_stage_then_confirm(tmp_path, monkeypatch):
 
     c2 = FakeConsole()
     s.commands.get("plugin").handler(s, "confirm", c2)  # /plugin alias resolves
+    _drain(s)  # the commit runs in a worker thread behind pending_coro
     assert s.pending_plugin_install is None
     assert "installed" in c2.text.lower()
     assert "local/mp" in installer.list_installed()

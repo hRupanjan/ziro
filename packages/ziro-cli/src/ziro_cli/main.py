@@ -316,6 +316,10 @@ async def chat(
                             await coro
                         except ValueError as exc:
                             console.print(f"[red]{exc}[/red]")
+                        except Exception as exc:  # noqa: BLE001 - a failed command keeps the session
+                            from rich.markup import escape
+
+                            console.print(f"[bold red]command failed:[/bold red] {escape(str(exc))}")
                         return False
                     # a prompt macro queued a turn to send; fall through to invoke it.
                     human = await _take_pending_turn(session, console)

@@ -110,6 +110,10 @@ class _LogConsole:
 
 _QUIT_DOUBLE_TAP_SECONDS = 1.0  # Ctrl+C must be pressed twice within this window to quit
 
+# The registry commands that queue work on the SAME session: they are utility ops, never a
+# session switch, so the transcript is not cleared and no "Switching ..." line is written.
+_UTILITY_COMMANDS = ("plugins", "reload-plugins", "reload-skills", "capability")
+
 # Task 8: a ModeSpec.badge_color names an abstract color, not a hex — map it to the
 # Palette SLOT (ziro_cli/tui/theme.py) so the badge follows a live theme switch.
 _MODE_BADGE_COLOR_SLOTS = {
@@ -2075,11 +2079,19 @@ class ZiroTUI(App):
             # …) are utility ops on the SAME session, never a session switch — so
             # they must NOT clear the transcript (unlike /agent /model /thread, which
             # have bespoke branches above and clear via their own _switch calls).
-            self._switch(
-                cast("Coroutine[Any, Any, None]", coro),
-                f"/{cmd.name} {arg}".strip(),
-                clear=False,
-            )
+            if cmd.name in _UTILITY_COMMANDS:
+                # A plugin install is NOT a session switch: it must not be announced
+                # as one ("Switching /plugins install ..."), and the transcript stays.
+                self._run_utility(
+                    cast("Coroutine[Any, Any, None]", coro),
+                    f"/{cmd.name} {arg}".strip(),
+                )
+            else:
+                self._switch(
+                    cast("Coroutine[Any, Any, None]", coro),
+                    f"/{cmd.name} {arg}".strip(),
+                    clear=False,
+                )
         # F36: a plugins mutation may add/remove prompt-macro commands — commit runs
         # synchronously in the handler, so re-surface them into the live registry now.
         if cmd.name in ("plugins", "plugin", "reload-plugins") and self.commands is not None:
@@ -2390,6 +2402,44 @@ class ZiroTUI(App):
             await self._drive(human)
 
         self.run_worker(run(), exclusive=True)
+
+    def _run_utility(self, coro: "Coroutine[Any, Any, None]", notice: str) -> None:
+        """Run a queued command coroutine that is a UTILITY op on the same session.
+
+        A plugin install (or a skills reindex) is not a session switch: the transcript
+        stays, and nothing is announced as a switch (the old path showed "Switching
+        /plugins install ..." and wrote the command into the transcript as one)."""
+        assert self.runner is not None  # only invoked from command handlers (build_ready)
+        if self._busy:
+            return
+        self._busy = True
+        self.query_one(WorkingIndicator).start(f"{notice}…")
+        self.run_worker(self._utility_worker(coro), exclusive=True)
+
+    async def _utility_worker(self, coro: "Coroutine[Any, Any, None]") -> None:
+        """The worker body ``_run_utility`` schedules: run the coroutine, refresh the
+        footer and the plugin sidebar, and open a config modal the command deferred."""
+        from ziro.plugins.text import printable_ascii
+
+        log = self.query_one(TranscriptLog)
+        try:
+            await self._submit(coro)
+            self._path_index = None
+            self._refresh_footer()
+            self._refresh_plugin_sidebar()
+            await self._refresh_usage()
+        except ValueError as exc:  # ModelSwitchRefused carries a plugin hook's reason
+            log.write(f"[red]{markup_escape(printable_ascii(str(exc)))}[/red]")
+        except Exception as exc:  # noqa: BLE001 — never wedge the UI
+            log.write(f"[bold red]command failed:[/bold red] {markup_escape(printable_ascii(str(exc)))}")
+        finally:
+            self._busy = False
+            self.query_one(WorkingIndicator).stop()
+            # a command that queued work (a plugin install) may have deferred a config
+            # prompt: the modal opens now that the work is done.
+            self._open_pending_plugin_config()
+            if self._deferred_actions:
+                await self._drain_deferred_actions()
 
     def _switch(
         self, coro: "Coroutine[Any, Any, None]", notice: str, *,

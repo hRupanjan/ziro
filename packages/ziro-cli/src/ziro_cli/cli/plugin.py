@@ -126,6 +126,7 @@ def _list() -> int:
         print("No plugins installed. `ziro plugin install <git-url|path>`.")
         return 0
     ledger = installer.list_installed()
+    known = {p.id: p for p in plugins}
     for p in plugins:
         counts: dict[str, int] = {}
         for c in p.components:
@@ -136,6 +137,9 @@ def _list() -> int:
         ver = f" v{p.version}" if p.version else ""
         pending = "  update pending trust" if (ledger.get(p.id) or {}).get("pending_trust") else ""
         print(printable_ascii(f"  {state} {label}{ver}  {comp}{pending}"))
+        # a plugin whose dependency is missing stays off: say why, and how to fix it
+        for line in discovery.dependency_status_lines(p, known):
+            print(printable_ascii(f"    ! {line}"))
     return 0
 
 
@@ -419,7 +423,10 @@ def _info(args: argparse.Namespace) -> int:
         print(printable_ascii(f"no such plugin: {args.id}"))
         return 1
     m = build_consent_manifest(plugin)
-    m = dataclasses.replace(m, notes=[*m.notes, *discovery.plugin_runtime_notes(plugin)])
+    notes = [*m.notes, *discovery.plugin_runtime_notes(plugin)]
+    # a missing dependency keeps the plugin off: say why, and how to fix it
+    notes.extend(discovery.dependency_status_lines(plugin))
+    m = dataclasses.replace(m, notes=notes)
     print(render_consent_manifest(m))
     from ziro.plugins import installer
 

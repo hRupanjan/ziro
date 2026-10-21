@@ -1231,6 +1231,61 @@ def _dep_ids(p: Plugin) -> list[str]:
     return [dependency_id(d, p.id) for d in getattr(p, "dependencies", None) or []]
 
 
+def dependency_status_lines(
+    plugin: Plugin, known: "Mapping[str, Plugin] | None" = None
+) -> list[str]:
+    """Why ``plugin`` is off because of a dependency, and how to fix it.
+
+    A dependency that is not installed keeps its dependent OFF: the active set is
+    closed over the dependencies and a plugin whose dependency did not survive the
+    gate is removed (the plan's rule). These lines say what is missing and what to
+    do about it, so a plugin that does nothing is never silent.
+
+    The fix is the install command for the dependency's marketplace; when the
+    marketplace does not offer it at all, the line says that instead (there is no
+    command that could satisfy it).
+    """
+    deps = list(getattr(plugin, "dependencies", None) or [])
+    if not deps:
+        return []
+    if known is None:
+        try:
+            known = {p.id: p for p in get_registry().plugins()}
+        except Exception:  # noqa: BLE001 - a broken registry never breaks a listing
+            known = {}
+    lines: list[str] = []
+    for dep in deps:
+        dep_id = dependency_id(dep, plugin.id)
+        if dep_id in known:
+            continue
+        name = printable_ascii(dep.name)
+        market, _, tail = dep_id.partition("/")
+        market = printable_ascii(market)
+        if not tail:
+            lines.append(f"dependency {dep_id} is not installed - "
+                         f"{plugin.id} stays off until it is")
+            continue
+        fix = f"ziro plugin install {name}@{market}"
+        if not _marketplace_offers(market, dep.name):
+            fix = f'marketplace "{market}" does not offer "{name}", so it cannot be installed'
+        lines.append(
+            f"dependency {dep_id} is not installed - {plugin.id} stays off until it is ({fix})")
+    return lines
+
+
+def _marketplace_offers(market: str, name: str) -> bool:
+    """Whether the marketplace offers the plugin (True when it cannot be read)."""
+    if not market:
+        return True
+    try:
+        from ziro.plugins import marketplace
+
+        listing, _notes = marketplace.find_listing(market, name)
+        return listing is not None
+    except Exception:  # noqa: BLE001 - an unreadable marketplace offers nothing
+        return True
+
+
 def _loaded(p: Plugin) -> bool:
     """False for a plugin that imported with errors and yielded no components.
 

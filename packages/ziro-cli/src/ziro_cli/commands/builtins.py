@@ -1160,6 +1160,7 @@ def _render_plugin_list(console: Console) -> None:
     n_enabled = sum(1 for p in plugins if p.enabled)
     console.print(f"[bold]Plugins ({len(plugins)}, {n_enabled} enabled):[/bold]")
     ledger = installer.list_installed()
+    known = {p.id: p for p in plugins}
     for p in plugins:
         counts: dict[str, int] = {}
         grants: set[str] = set()
@@ -1175,6 +1176,9 @@ def _render_plugin_list(console: Console) -> None:
         if (ledger.get(p.id) or {}).get("pending_trust"):
             line += "  [yellow]update pending trust[/yellow]"
         console.print(line)
+        # a plugin whose dependency is missing stays off: say why, and how to fix it
+        for note in discovery.dependency_status_lines(p, known):
+            console.print(f"    [yellow]! {_safe(note)}[/yellow]")
     console.print(
         "[dim]/plugins install <src> · info|enable|disable|config|update|retrust|remove <id> · reload[/dim]"
     )
@@ -1273,6 +1277,54 @@ def _plugins_install(session: ChatSession, rest: str, console: Console) -> Comma
     return CommandResult()
 
 
+def _commit_in_thread(
+    session: ChatSession, console: Console, work: "Callable[[], InstallResult]", *, verb: str,
+    restore: "Callable[[], None] | None" = None,
+) -> None:
+    """Run the commit (the tree copy, the Node install) in a worker thread behind
+    ``session.pending_coro``, so the TUI's UI thread is never blocked by it.
+
+    The commit is the heavy half of an install: it copies the tree and runs the package
+    manager (``npm ci`` can take 60 s). The result is printed back on the loop thread, and
+    the follow-up the commit queued (the hot-load, the config prompt) is awaited here
+    instead of on the next typed line. ``restore`` puts the staged install back when
+    the commit failed, so the user can retry."""
+    import asyncio
+
+    async def _do() -> None:
+        try:
+            res = await asyncio.to_thread(work)
+        except Exception as exc:  # noqa: BLE001 - a failed commit is a message, never a crash
+            console.print(f"[red]{verb} failed:[/red] {_safe(exc)}")
+            if restore is not None:
+                try:
+                    restore()
+                except Exception:  # noqa: BLE001 - the retry is a courtesy, never a crash
+                    pass
+            return
+        _print_install_result(session, res, console)
+        await _drain_queued(session, console)
+        if res.status in ("installed", "safe_only"):
+            await _stage_next_dependency(session, res.plugin_id, console)
+
+    _queue_coro(session, _do())
+
+
+async def _drain_queued(session: ChatSession, console: Console) -> None:
+    """Await the coroutine a step queued (the hot-load, the config prompt).
+
+    The caller is already inside the queued coroutine, so the follow-up would otherwise
+    wait for the next typed line (or never run at all in the TUI)."""
+    queued = getattr(session, "pending_coro", None)
+    if queued is None:
+        return
+    session.pending_coro = None
+    try:
+        await queued
+    except Exception as exc:  # noqa: BLE001 - a follow-up never fails the install
+        console.print(f"[dim]post-install step failed: {_safe(exc)}[/dim]")
+
+
 def _plugins_confirm(session: ChatSession, rest: str, console: Console) -> CommandResult:
     from ziro.plugins import installer
 
@@ -1297,16 +1349,20 @@ def _plugins_confirm(session: ChatSession, rest: str, console: Console) -> Comma
         retrust_id = getattr(session, "pending_plugin_retrust", None)
         if retrust_id is not None:
             session.pending_plugin_retrust = None
-            res = installer.retrust(retrust_id, consent=lambda m: decision)  # type: ignore[arg-type,return-value]
-            _print_install_result(session, res, console)
+            # the re-consent re-runs the Node install: it is a worker-thread job too
+            _commit_in_thread(
+                session, console,
+                lambda: installer.retrust(retrust_id, consent=lambda m: decision),  # type: ignore[arg-type,return-value]
+                verb="retrust",
+                restore=lambda: setattr(session, "pending_plugin_retrust", retrust_id))
             return CommandResult()
         console.print("[dim]Nothing staged. /plugins install <src> first.[/dim]")
         return CommandResult()
-    res = installer.commit(staged, decision)  # type: ignore[arg-type]
     session.pending_plugin_install = None
-    _print_install_result(session, res, console)
-    if res.status in ("installed", "safe_only"):
-        _stage_next_dependency(session, res.plugin_id, console)
+    _commit_in_thread(
+        session, console, lambda: installer.commit(staged, decision),  # type: ignore[arg-type]
+        verb="install",
+        restore=lambda: setattr(session, "pending_plugin_install", staged))
     return CommandResult()
 
 
@@ -1324,13 +1380,18 @@ def _print_install_result(session: ChatSession, res: "InstallResult", console: C
         console.print(f"[red]{res.status}:[/red] {_safe(res.message)}")
 
 
-def _stage_next_dependency(session: ChatSession, plugin_id: str, console: Console) -> None:
-    """Stage the next dependency of the plugin that was just installed (one consent each)."""
+async def _stage_next_dependency(session: ChatSession, plugin_id: str, console: Console) -> None:
+    """Stage the next dependency of the plugin that was just installed (one consent each).
+
+    The lookup can reach the network (``git ls-remote`` for a version range), so it runs
+    in a worker thread; the manifest is printed back on the loop thread."""
+    import asyncio
+
     from ziro.plugins import installer
     from ziro.plugins.consent import render_consent_manifest
 
     try:
-        nxt, notes = installer.next_dependency_stage(plugin_id)
+        nxt, notes = await asyncio.to_thread(installer.next_dependency_stage, plugin_id)
     except Exception as exc:  # noqa: BLE001 - a dependency lookup never breaks the install
         console.print(f"[dim]dependencies not checked: {_safe(exc)}[/dim]")
         return

@@ -76,7 +76,7 @@ _STOP_JOIN_S = 0.5
 
 
 def _reset_for_tests() -> None:
-    global _SCHEDULED, _THREAD
+    global _SCHEDULED, _THREAD, _STOP
     _STOP.set()
     thread = _THREAD
     if thread is not None and thread.is_alive():
@@ -85,18 +85,22 @@ def _reset_for_tests() -> None:
         _SCHEDULED = False
         _THREAD = None
     _NOTICES.clear()
-    _STOP.clear()
+    _STOP = threading.Event()
 
 
-def _expired(deadline: float) -> bool:
-    return _STOP.is_set() or time.monotonic() > deadline
+def _expired(deadline: float, stop: "threading.Event | None" = None) -> bool:
+    """Whether the pass must stop: the session asked it to, or the budget is gone.
+
+    ``stop`` is the event of the worker that runs the pass (each session has its own,
+    so a slow pass of a previous session cannot silence the next one)."""
+    return (stop if stop is not None else _STOP).is_set() or time.monotonic() > deadline
 
 
 def _name(plugin_id: str) -> str:
     return printable_ascii(plugin_id.rsplit("/", 1)[-1])
 
 
-def run_auto_update_once(*, headless: bool = False) -> list[str]:
+def run_auto_update_once(*, headless: bool = False, stop: "threading.Event | None" = None) -> list[str]:
     """One update pass; the notices it produced. Never raises.
 
     Nothing runs in a headless context (nobody can consent there), under
@@ -104,6 +108,7 @@ def run_auto_update_once(*, headless: bool = False) -> list[str]:
     Every marketplace is checked against the marketplace policy first (a
     refused one is never fetched), and one failing marketplace or plugin does
     not stop the others.
+    ``stop`` is the stop event of the session that owns the pass.
     """
     notices: list[str] = []
     try:
@@ -119,12 +124,12 @@ def run_auto_update_once(*, headless: bool = False) -> list[str]:
             if isinstance(market, str) and market:
                 installed.setdefault(market, []).append((plugin_id, entry))
         for market in sorted(marketplace.load_marketplaces()):
-            if _expired(deadline):
+            if _expired(deadline, stop):
                 break
             if market not in installed:
                 continue  # nothing installed from it: nothing to update, nothing to fetch
             try:
-                _update_marketplace(market, installed[market], notices, deadline)
+                _update_marketplace(market, installed[market], notices, deadline, stop)
             except Exception as exc:  # noqa: BLE001 - one marketplace never stops the others
                 logger.info("plugin auto-update of marketplace {} failed: {}",
                             printable_ascii(market), type(exc).__name__)
@@ -134,7 +139,8 @@ def run_auto_update_once(*, headless: bool = False) -> list[str]:
 
 
 def _update_marketplace(
-    market: str, plugins: list[tuple[str, dict]], notices: list[str], deadline: float
+    market: str, plugins: list[tuple[str, dict]], notices: list[str], deadline: float,
+    stop: "threading.Event | None" = None,
 ) -> None:
     from ziro.plugins import marketplace
 
@@ -156,7 +162,7 @@ def _update_marketplace(
         if mkt is None:
             return
     for plugin_id, entry in plugins:
-        if _expired(deadline):
+        if _expired(deadline, stop):
             return
         try:
             _update_plugin(market, plugin_id, entry, mkt, fresh is not None, notices)
@@ -265,8 +271,12 @@ def _headers_helper(listing: PluginListing) -> bool:
 def _worker() -> None:
     """The thread body. After a random wait (it spreads the start-up load, and the repairs
     below shell out to a package manager): the orphan cleanup, the Node repair, then the
-    update pass. Each step is on its own: one failing never skips the next."""
-    if _STOP.wait(random.uniform(0, _DELAY_MAX_S)):
+    update pass. Each step is on its own: one failing never skips the next.
+
+    The stop event is the one of THIS session, captured when the thread starts: a later
+    session replaces it with a fresh one, so a slow pass here cannot silence it."""
+    stop = _STOP
+    if stop.wait(random.uniform(0, _DELAY_MAX_S)):
         return
     try:
         from ziro.plugins import installer
@@ -282,7 +292,7 @@ def _worker() -> None:
         logger.info("plugin Node repair failed: {}", type(exc).__name__)
     if updates_disabled_by_env():
         return
-    _NOTICES.extend(run_auto_update_once())
+    _NOTICES.extend(run_auto_update_once(stop=stop))
 
 
 def stop_auto_update() -> None:
@@ -293,20 +303,23 @@ def stop_auto_update() -> None:
 
 def schedule_auto_update(*, interactive: bool) -> None:
     """Start the background pass: interactive sessions only, once per session (a session
-    ended by ``stop_auto_update`` lets the next one schedule again)."""
-    global _SCHEDULED, _THREAD
+    ended by ``stop_auto_update`` lets the next one schedule again).
+
+    The next session gets its OWN stop event: the previous session's event stays set, so a
+    slow pass of a previous session can never silence this one (and it still stops when its
+    own session ends)."""
+    global _SCHEDULED, _THREAD, _STOP
     if not interactive:
         return
     with _LOCK:
         if _SCHEDULED:
             old = _THREAD
             if not _STOP.is_set():
-                return
+                return                     # the same session: one pass
             if old is not None and old.is_alive():
-                old.join(timeout=_STOP_JOIN_S)
-                if old.is_alive():  # still mid-fetch: never run two passes at once
-                    return
-            _STOP.clear()
+                old.join(timeout=_STOP_JOIN_S)   # a short wait; the old pass keeps its event
+        # a fresh stop event for this session: the old worker still sees its own (set)
+        _STOP = threading.Event()
         _SCHEDULED = True
         thread = threading.Thread(target=_worker, name=THREAD_NAME, daemon=True)
         try:

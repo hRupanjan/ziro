@@ -705,9 +705,14 @@ explicitly trusted** — the security spine.
   `/plugins install <src> [ref]` is staged→confirm (`/plugins confirm [safe]`/`cancel`; a second staging
   cancels the first; every staging has its own `.staging-<pid>-<id>` dir, stale ones swept by `cleanup_orphans` (only the dirs of a process that is GONE: a staging of a live owner is never swept, so an install that waits for a consent overnight survives)), then live hot-load (skills reindex + `McpManager.sync_servers()` + macro re-register,
   no restart). `/plugins install`, the command-source `confirm`, `update` and `marketplace search` run their fetch in a worker
-  thread behind `pending_coro` (`builtins._stage_in_thread`), never on the UI thread; `_LogConsole.print` posts
+  thread behind `pending_coro` (`builtins._stage_in_thread`), never on the UI thread; the `confirm` COMMIT
+  (`installer.commit`: the tree copy + the Node install) and the retrust run the same way
+  (`builtins._commit_in_thread`), and the dependency staging after a commit is a worker job too;
+  `_LogConsole.print` posts
   non-UI-thread writes to the UI thread. `update` never pre-revokes trust and never re-enables a disabled
   plugin; `retrust` re-consents an installed tree. A cancelled install, update or retrust exits 2 in the CLI.
+  A plugin command is a UTILITY op, not a session switch: the TUI runs it through `_run_utility` (no
+  "Switching ..." notice, the transcript is not cleared).
   TUI `PluginPanel`.
 - **Sources and installs**: `plugins/fetchers.py` fetches every CC source kind (`github`/`url` as git,
   `git-subdir`, `archive`, `npm`, ask-first `command`); `sha` pins clone non-shallow; git runs
@@ -735,6 +740,10 @@ explicitly trusted** — the security spine.
   removed after 14 days. Local installs record the resolved source path and refuse symlinks that escape
   the tree. A dependency in `plugin.json` (the marketplace entry's `dependencies` when the manifest declares none) installs one level only (the named plugin's own `dependencies`,
   `semver.py` ranges, an entry `sha` pin kept and checked against the range); nested ones get a note.
+  A dependency that is NOT installed keeps its dependent OFF (the plan's rule: the active set is closed over
+  the dependencies), and `discovery.dependency_status_lines` says so, with the fix (the install command, or
+  "the marketplace does not offer it"), in `ziro plugin list`, `ziro plugin info` and `/plugins`; installing
+  the dependency later brings the plugin back on its own, with no reinstall.
 - **Trust hash** (`core/trust.py`) skips `.git/`, `.mcpb-cache/` (except top-level `.mcpb-cache/downloads/`,
   which is hashed; a staged tree has every `.mcpb-cache` stripped, so a plugin cannot ship unhashed code there) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
   or repairing packages never untrusts). A tree holding a directory the walk cannot enter is never
@@ -760,7 +769,8 @@ explicitly trusted** — the security spine.
   the prompt names each source and any auto-update.
   `plugins/autoupdate.py` runs one pass per interactive session after the first turn (random delay up to
   10 min, daemon thread `THREAD_NAME`, `stop_auto_update()` at teardown; never headless, never
-  `ZIRO_STRICT_SECURITY`); auto-update default is off except the official marketplaces
+  `ZIRO_STRICT_SECURITY`); each session gets its OWN stop event, so a slow pass of a previous session
+  cannot silence the next one; auto-update default is off except the official marketplaces
   (`vendor_policy.yaml`) and a CC `autoUpdate` only fills a missing user record (the user's opt-out wins). It
   never removes (a plugin the marketplace dropped is marked `unlisted` and kept) and a dangerous, persona
   or new/changed MCP-server update stays `pending_trust`: inert, with no MCP server surfaced, until

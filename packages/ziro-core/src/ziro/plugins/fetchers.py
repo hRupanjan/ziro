@@ -39,9 +39,11 @@ when a download actually runs.
 from __future__ import annotations
 
 import functools
+import gzip
 import hashlib
 import ipaddress
 import json
+import lzma
 import os
 import re
 import shlex
@@ -67,9 +69,11 @@ from ziro.plugins.text import printable_ascii
 from ziro.webfetch.ssrf import classify_address
 
 # What a corrupt or truncated archive raises besides OSError: only FetchError leaves this module.
+# ``gzip.BadGzipFile`` and the bz2 errors are OSError subclasses; ``lzma.LZMAError``,
+# ``tarfile.TarError``, ``zipfile.BadZipFile`` and ``zlib.error`` are not.
 _ARCHIVE_ERRORS = (
     OSError, RuntimeError, ValueError, EOFError, NotImplementedError, struct.error, zlib.error,
-    zipfile.BadZipFile, zipfile.LargeZipFile, tarfile.TarError,
+    zipfile.BadZipFile, zipfile.LargeZipFile, tarfile.TarError, lzma.LZMAError, gzip.BadGzipFile,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - the import is only for the types
@@ -1571,6 +1575,8 @@ def _zip_members(archive: Path) -> list[_Member]:
         raise
     except _ARCHIVE_ERRORS as exc:
         raise FetchError(f"could not read the archive: {_safe(str(exc))}") from None
+    except Exception as exc:  # noqa: BLE001 - a corrupt archive is a FetchError, never a crash
+        raise FetchError(f"could not read the archive: {_safe(str(exc))}") from None
     return members
 
 
@@ -1604,6 +1610,8 @@ def _tar_members(archive: Path) -> list[_Member]:
     except FetchError:
         raise
     except _ARCHIVE_ERRORS as exc:
+        raise FetchError(f"could not read the archive: {_safe(str(exc))}") from None
+    except Exception as exc:  # noqa: BLE001 - a corrupt archive is a FetchError, never a crash
         raise FetchError(f"could not read the archive: {_safe(str(exc))}") from None
     return members
 
@@ -1744,6 +1752,10 @@ def safe_extract(archive: Path, dest: Path, *, strip_top: bool = True) -> None:
             shutil.rmtree(dest, ignore_errors=True)
         raise
     except _ARCHIVE_ERRORS as exc:
+        if created:
+            shutil.rmtree(dest, ignore_errors=True)
+        raise FetchError(f"could not extract the archive: {_safe(str(exc))}") from None
+    except Exception as exc:  # noqa: BLE001 - a corrupt archive is a FetchError, never a crash
         if created:
             shutil.rmtree(dest, ignore_errors=True)
         raise FetchError(f"could not extract the archive: {_safe(str(exc))}") from None
