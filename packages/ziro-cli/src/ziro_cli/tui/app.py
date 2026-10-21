@@ -242,6 +242,16 @@ class ZiroTUI(App):
         # buffer is bounded, and the lines that did not fit are counted.
         self._pending_monitor_lines: list[str] = []
         self._monitor_lines_dropped: int = 0
+        # D101 (the opt-in monitor wake): the labels whose monitor output
+        # arrived and may start a turn, the last wake per label (the rate
+        # limit) and the timer that waits for the limit to pass.
+        self._monitor_wake_due: set[str] = set()
+        self._monitor_wake_last: dict[str, float] = {}
+        self._monitor_wake_timers: dict[str, Timer] = {}
+        # The wake turns of the current window (the cap that stops a wake loop:
+        # a monitor whose output the model's own turn keeps re-triggering must
+        # not wake the session forever).
+        self._monitor_wake_turns: list[float] = []
         self._build_ready: bool = runner is not None
         # Fires the one-time MCP settle summary on the mcp_done False→True edge.
         # Init True so the boot-phase tick (which posts mcp_done: True) isn't an edge.
@@ -585,6 +595,13 @@ class ZiroTUI(App):
             get_monitor_manager().set_display_sink(None)
         except Exception:  # noqa: BLE001 - a teardown never raises
             pass
+        # D101: the wake timers must not fire into a dead shell.
+        for timer in self._monitor_wake_timers.values():
+            try:
+                timer.stop()
+            except Exception:  # noqa: BLE001 - a teardown never raises
+                pass
+        self._monitor_wake_timers.clear()
 
     # ---- reactive store message handlers ----
 
@@ -732,7 +749,7 @@ class ZiroTUI(App):
         The line is third-party text (a plugin's monitor output), so it is
         escaped before it reaches the transcript: it can never inject markup.
         The buffer is bounded, exactly like the engine's display buffer."""
-        from ziro.plugins.monitors import MAX_DISPLAY_LINES
+        from ziro.plugins.monitors import MAX_DISPLAY_LINES, line_label
 
         if len(self._pending_monitor_lines) >= MAX_DISPLAY_LINES:
             # A monitor that floods must not grow the UI's memory: the line is
@@ -742,6 +759,14 @@ class ZiroTUI(App):
         self._pending_monitor_lines.append(msg.line)
         if not self._busy:
             self._flush_monitor_lines()
+        # D101: the opt-in wake. Only a line the engine DELIVERED reaches this
+        # handler, so a disabled (or untrusted, or pending-consent) plugin's
+        # lines never wake anything.
+        if self._monitor_wake_enabled():
+            label = line_label(msg.line)
+            if label:
+                self._monitor_wake_due.add(label)
+                self._drain_monitor_wake()
 
     def _flush_monitor_lines(self) -> None:
         """Write the queued monitor lines to the transcript (at most 50 at a time).
@@ -762,6 +787,96 @@ class ZiroTUI(App):
                 log.write(f"[dim]({rest + dropped} more monitor lines)[/dim]")
         except Exception:  # noqa: BLE001 - transcript not mounted
             pass
+
+    # ---- D101: the opt-in monitor wake -------------------------------------
+
+    def _monitor_wake_enabled(self) -> bool:
+        """Whether a monitor line may start a turn (D101).
+
+        The opt-in is the plugin policy's ``monitor_wake`` (``plugin_config.yaml``),
+        so it is OFF unless the session's plugin gate says so. Only the TUI has
+        a wake path at all: the REPL never starts a turn by itself."""
+        return getattr(getattr(self.runner, "plugin_gate", None), "monitor_wake", False) is True
+
+    def _monitor_wake_window_left(self, now: float, max_turns: int, window_s: float) -> float:
+        """How long the window cap still holds the wake back (0 = it may wake).
+
+        At most ``max_turns`` wake turns per ``window_s``: the cap that stops a
+        wake loop (a monitor whose output the model's own turn keeps
+        re-triggering)."""
+        turns = [t for t in self._monitor_wake_turns if now - t < window_s]
+        self._monitor_wake_turns = turns
+        if len(turns) < max_turns:
+            return 0.0
+        return max(0.0, window_s - (now - min(turns)))
+
+    def _monitor_wake_delay(self, label: str, now: float) -> float:
+        """How long until this label may wake (0 = it may wake now).
+
+        Two limits: the label's own interval (at most one wake per monitor per
+        ``WAKE_INTERVAL_S``) and the session's window cap."""
+        from ziro.plugins.monitors import WAKE_INTERVAL_S, WAKE_MAX_TURNS, WAKE_WINDOW_S
+
+        wait = 0.0
+        last = self._monitor_wake_last.get(label)
+        if last is not None:
+            wait = max(0.0, WAKE_INTERVAL_S - (now - last))
+        cap = self._monitor_wake_window_left(now, WAKE_MAX_TURNS, WAKE_WINDOW_S)
+        return max(wait, cap)
+
+    def _arm_monitor_wake_timer(self, label: str, delay: float) -> None:
+        """Wait for the limit to pass, then try again (one timer per label)."""
+        if label in self._monitor_wake_timers:
+            return
+        timer = self.set_timer(
+            max(0.05, delay), lambda label=label: self._monitor_wake_timer_fired(label)
+        )
+        self._monitor_wake_timers[label] = timer
+
+    def _monitor_wake_timer_fired(self, label: str) -> None:
+        """The limit passed: try to wake again."""
+        self._monitor_wake_timers.pop(label, None)
+        self._drain_monitor_wake()
+
+    def _drain_monitor_wake(self) -> None:
+        """Start ONE turn for the monitors whose output arrived (D101).
+
+        Mirrors ``_drain_subagent_events``: it returns while a turn runs (the
+        wake waits for the turn boundary) and it never wakes twice for the same
+        label inside the rate limit. Every ready label shares ONE turn, whose
+        message NAMES the monitors only: the lines themselves reach the model
+        through the ``monitors`` context channel (the fenced plugin data),
+        never as the user's message."""
+        from ziro.plugins.monitors import wake_notice
+
+        if self._busy or self.runner is None or not self._monitor_wake_due:
+            return
+        if self._pending_input:
+            # A typed line goes first: the wake waits for the turn boundary
+            # (the plan's rule) instead of preempting what the user typed.
+            return
+        now = time.monotonic()
+        ready: list[str] = []
+        for label in sorted(self._monitor_wake_due):
+            delay = self._monitor_wake_delay(label, now)
+            if delay <= 0:
+                ready.append(label)
+            else:
+                self._arm_monitor_wake_timer(label, delay)
+        if not ready:
+            return
+        try:
+            human, _paths = self.runner.make_human(wake_notice(ready), attach=None)
+        except Exception:  # noqa: BLE001 - a broken wake must never crash the UI
+            from loguru import logger
+
+            logger.warning("the plugin monitor wake could not be built", exc_info=True)
+            return
+        for label in ready:
+            self._monitor_wake_last[label] = now
+            self._monitor_wake_due.discard(label)
+        self._monitor_wake_turns.append(now)
+        self._start_turn(human)
 
     def _tick_startup(self) -> None:
         if self.runner is None:
@@ -2250,6 +2365,10 @@ class ZiroTUI(App):
             # written to the transcript now that it is over.
             if self._pending_monitor_lines:
                 self.call_after_refresh(self._flush_monitor_lines)
+            # D101: a monitor line that arrived during the turn may start the
+            # next one (the wake waits for the turn boundary).
+            if self._monitor_wake_due:
+                self.call_after_refresh(self._drain_monitor_wake)
 
     _VOICE_ON_MSG = (
         "[green]Voice ON.[/green] [dim]Ctrl+R to start/stop recording "
@@ -2821,6 +2940,10 @@ class ZiroTUI(App):
             # written to the transcript now that it is over.
             if self._pending_monitor_lines:
                 self.call_after_refresh(self._flush_monitor_lines)
+            # D101: a monitor line that arrived during the turn may start the
+            # next one (the wake waits for the turn boundary).
+            if self._monitor_wake_due:
+                self.call_after_refresh(self._drain_monitor_wake)
             # F28 N1: the AI thread title lands fire-and-forget ~1-2s after the
             # first turn (ziro.core.thread_titles, via run_turn) — refresh the
             # footer once more so the generated name appears without waiting for

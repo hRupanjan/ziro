@@ -55,6 +55,19 @@ def _empty_config() -> RunnableConfig:
     return {}
 
 
+def _move_monitors(old_thread_id: str, new_thread_id: str) -> None:
+    """D101: ``/clear`` does not stop the plugin monitors (they are
+    session-level); their per-thread state follows the new thread.
+
+    Never raises: a broken monitor state must not break the clear."""
+    try:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        get_monitor_manager().move_thread(old_thread_id, new_thread_id)
+    except Exception:  # noqa: BLE001 - a clear must never raise
+        pass
+
+
 def build_graph(*args: Any, **kwargs: Any) -> Any:
     """Thin, lazily-importing forwarder to ``ziro.graph.graph.build_graph``.
 
@@ -672,8 +685,10 @@ class ChatSession:
     async def clear_conversation(self) -> None:
         """/clear (D96): SessionEnd (reason ``clear``) for the old thread, then a fresh thread whose first
         SessionStart has source ``clear``. Old checkpoints stay resumable by id."""
+        old = self.thread_id
         await self.end_session("clear")
         self.clear_thread()
+        _move_monitors(old, self.thread_id)
         self.config["configurable"]["session_start_source"] = "clear"
 
     async def compact_now(self, instructions: str = "") -> list[str]:

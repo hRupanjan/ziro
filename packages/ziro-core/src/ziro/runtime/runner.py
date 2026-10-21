@@ -1130,9 +1130,23 @@ class TurnRunner:
     async def clear_conversation(self) -> None:
         """/clear (D96): SessionEnd (reason ``clear``) for the old thread, then a fresh thread whose first
         SessionStart has source ``clear``. The hooks run off the loop; the thread switch stays on it."""
+        old = self.thread_id
         await self._fire_session_end("clear")
         self.new_thread()
+        self._move_monitors(old, self.thread_id)
         self._config["configurable"]["session_start_source"] = "clear"
+
+    def _move_monitors(self, old_thread_id: str, new_thread_id: str) -> None:
+        """D101: ``/clear`` does not stop the plugin monitors (they are
+        session-level); their per-thread state follows the new thread.
+
+        Never raises: a broken monitor state must not break the clear."""
+        try:
+            from ziro.plugins.monitors import get_monitor_manager
+
+            get_monitor_manager().move_thread(old_thread_id, new_thread_id)
+        except Exception:  # noqa: BLE001 - a clear must never raise
+            pass
 
     async def compact_now(self, instructions: str = "") -> list[str]:
         """/compact [instructions] (D96): compact this thread now, no model call. Returns the notices."""

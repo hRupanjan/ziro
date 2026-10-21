@@ -14,6 +14,7 @@ from pathlib import Path
 import yaml
 
 from ziro.schemas.finalize import schema_url
+from ziro.state.fileio import atomic_write_text, file_lock
 
 # Legacy per-agent filename → settings.yaml section key (file stem minus the
 # ``_policy``/``_servers``/``_config`` suffixes). The inverse of the mapping the
@@ -106,12 +107,26 @@ def write_section(agent_dir: str | Path, section: str, data: dict) -> None:
     """Set one ``settings.yaml`` section in ``agent_dir`` and rewrite the file,
     leaving the other sections untouched. The single write-seam for config
     mutation. The file is rewritten through dump_config, so its schema modeline
-    is kept."""
+    is kept, and it is written ATOMICALLY under the file lock (the same
+    helpers the UI prefs use), so a config file (the ``plugins`` section's
+    ``monitor_wake`` opt-in among them) is never half-written and two writers
+    never lose a record."""
     doc = read_settings(agent_dir)
     doc[section] = data
     d = Path(agent_dir)
     d.mkdir(parents=True, exist_ok=True)
-    (d / _SETTINGS).write_text(dump_config(doc, "agent-settings"), encoding="utf-8")
+    _write_settings(d / _SETTINGS, doc)
+
+
+def _write_settings(path: Path, doc: dict) -> None:
+    """Write a settings.yaml atomically, under the file lock.
+
+    The write goes to a temp file in the same directory and is then renamed
+    (``os.replace``), so a crash mid-write can never leave a truncated config,
+    and the lock keeps two writers from losing each other's section."""
+    text = dump_config(doc, "agent-settings")
+    with file_lock(path):
+        atomic_write_text(path, text)
 
 
 def fold_agent_dir(
@@ -135,7 +150,7 @@ def fold_agent_dir(
         return sorted(folded)
     doc = read_settings(d)
     doc.update(folded)  # folded split files win over any existing section
-    (d / _SETTINGS).write_text(dump_config(doc, "agent-settings"), encoding="utf-8")
+    _write_settings(d / _SETTINGS, doc)
     for filename, section in SECTION_MAP.items():
         if section not in folded:
             continue

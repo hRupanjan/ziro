@@ -1284,7 +1284,7 @@ class MonitorOutput(Message):
 - Produces (decision 18): `PluginConfig.monitor_wake: bool = False`; `PluginsSection.monitor_wake: bool`; `ziro.plugins.monitors.WAKE_INTERVAL_S: float = 30.0`; `line_label(text: str) -> str` (`""` when the text does not start with `[` or has no `] `); `wake_notice(labels: Sequence[str]) -> str`; `MonitorManager.move_thread(old_thread_id: str, new_thread_id: str) -> None` (no-op when equal or `old` unknown); `ZiroTUI._monitor_wake_enabled() -> bool`, `ZiroTUI._drain_monitor_wake() -> None`, `ZiroTUI._monitor_wake_timer_fired(label: str) -> None`.
 - Consumes: Task 6 (`MonitorManager`, `_deliver`, `_started`, `_pending`, `_skill_runs`, `_Running.thread_id`), Task 8 (`MonitorOutput`, `on_monitor_output`, `_flush_monitor_lines`), PR 3 Task 19b (`TurnRunner.clear_conversation`, `ChatSession.clear_conversation`), today's `ZiroTUI._start_turn` and `runner.make_human` (the `_handle_subagent_done` `auto_reinvoke` path).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_monitor_wake.py
@@ -1425,10 +1425,10 @@ def test_repl_clear_conversation_keeps_monitors(mgr):
     assert ("t2", "local/mon", "tick") in mgr._started
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_monitor_wake.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: PluginConfig.__init__() got an unexpected keyword argument 'monitor_wake'` (collection-time in `_runner`) and `ImportError: cannot import name 'line_label' from 'ziro.plugins.monitors'`.
-- [ ] **Step 3: Implement** decision 18. `on_monitor_output` becomes: append and flush as in Task 8, then `if self._monitor_wake_enabled() and (label := line_label(msg.line)): self._monitor_wake_due.add(label); self._drain_monitor_wake()`. `_drain_monitor_wake` returns at once when `self._busy`, `self.runner is None` or nothing is due; it never calls `make_human` for a label that is not ready. `_monitor_wake_timer_fired(label)`: `self._monitor_wake_timers.pop(label, None)`, then `self._drain_monitor_wake()`. The REPL test needs no hook stub: PR 3's `ChatSession.clear_conversation` wraps `fire_session_end` in `try/except Exception`. Then `uv run ziro schema --write` and include the regenerated schema files in the commit.
-- [ ] **Step 4: Run** `uv run pytest tests/test_monitor_wake.py tests/test_tui_monitors.py tests/test_plugin_monitors.py tests/test_monitor_wiring.py tests/test_clear_compact.py tests/test_tui_background_subagents.py tests/test_plugin_config_gate.py tests/test_config_schemas.py -q -p no:cacheprovider` and `uv run ziro schema --check`. Expected: PASS, exit 0. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins-cc): opt-in monitor_wake starts a TUI turn on monitor output; /clear keeps monitors (D101)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_monitor_wake.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: PluginConfig.__init__() got an unexpected keyword argument 'monitor_wake'` (collection-time in `_runner`) and `ImportError: cannot import name 'line_label' from 'ziro.plugins.monitors'`.
+- [x] **Step 3: Implement** decision 18. `on_monitor_output` becomes: append and flush as in Task 8, then `if self._monitor_wake_enabled() and (label := line_label(msg.line)): self._monitor_wake_due.add(label); self._drain_monitor_wake()`. `_drain_monitor_wake` returns at once when `self._busy`, `self.runner is None` or nothing is due; it never calls `make_human` for a label that is not ready. `_monitor_wake_timer_fired(label)`: `self._monitor_wake_timers.pop(label, None)`, then `self._drain_monitor_wake()`. The REPL test needs no hook stub: PR 3's `ChatSession.clear_conversation` wraps `fire_session_end` in `try/except Exception`. Then `uv run ziro schema --write` and include the regenerated schema files in the commit.
+- [x] **Step 4: Run** `uv run pytest tests/test_monitor_wake.py tests/test_tui_monitors.py tests/test_plugin_monitors.py tests/test_monitor_wiring.py tests/test_clear_compact.py tests/test_tui_background_subagents.py tests/test_plugin_config_gate.py tests/test_config_schemas.py -q -p no:cacheprovider` and `uv run ziro schema --check`. Expected: PASS, exit 0. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins-cc): opt-in monitor_wake starts a TUI turn on monitor output; /clear keeps monitors (D101)` (trailer).
 
 ### Task 9: Bundle extraction and manifest translation
 
@@ -2761,3 +2761,41 @@ gh pr create \
   monitor; and the display buffer is drained in ONE place (the REPL's helper), so no other
   front-end can print a line. A source scan over both packages pins it.
 
+- **Task 8b deviation 1 (the wake is capped per window, not only per monitor).** The plan
+  (decision 18) rate limits the wake "at most once per 30 s per monitor", which bounds the
+  rate but not the TOTAL: a monitor whose output the model's own turn keeps re-triggering
+  would wake the session every 30 s, forever. The engine therefore holds two more bounds
+  (`ziro.plugins.monitors.WAKE_MAX_TURNS = 3`, `WAKE_WINDOW_S = 300.0`): at most three wake
+  turns per five minutes, whatever the monitors do. The cap is enforced in the TUI's
+  `_drain_monitor_wake` (the same place as the per-label interval), and the labels that the
+  cap holds back keep their timer, so the wake happens as soon as the window frees up.
+- **Task 8b deviation 2 (the old thread's pending lines are NOT carried over).** The
+  brief of this task requires that a `/clear` does not "carry the old thread's pending lines
+  into the new thread"; the plan's decision 18 re-keys `_pending` from the old thread to the
+  new one. The brief wins (it is the acceptance criterion of this run): `move_thread` DROPS
+  the old thread's pending lines, its dropped counter and its last batch (the new thread
+  starts with an empty context, so it must not repeat the old thread's batch either), and
+  the plan's own test was adapted to that. Everything else of decision 18 is as written: the
+  noted skill runs and the active set follow the monitor, the display bucket follows it
+  (Task 8's hand-off), the running monitors get the new thread id, and `_moved` records the
+  mapping so a reader that captured the old id delivers its lines to the new thread.
+- **Task 8b deviation 3 (the "already started" mark is per SESSION, so `move_thread` does
+  not re-key it).** Decision 18 re-keys `_started`, but fix batch 4 made that mark
+  session-scoped (`(plugin id, monitor name)`), because a thread switch must never start a
+  second copy of a monitor. There is no thread id left in the key, so `move_thread` leaves
+  it alone and the new thread's first `sync` starts no second copy (the invariant fix batch
+  4 installed). The plan's test was adapted to the new key shape.
+- **Task 8b deviation 4 (the config write path is atomic and locked).** The brief requires
+  the opt-in to be "stored through the existing atomic/locked prefs path". The opt-in is the
+  plan's config field (`plugin_config.yaml`'s `monitor_wake`, i.e. the `plugins` section of
+  `settings.yaml`), so the WRITE path is the one that had to be safe: `settings_io.write_section`
+  (the single seam for config mutation) and `settings_io.fold_agent_dir` now write through
+  `ziro.state.fileio.atomic_write_text` under `ziro.state.fileio.file_lock` - the very
+  helpers `ziro.core.ui_prefs` uses. A config file (the `plugins` section's opt-in among
+  them) is therefore never half-written, and two writers never lose a section.
+- **Task 8b deviation 5 (the wake waits for a typed line).** The plan schedules the wake
+  drain right after the `_drain_subagent_events` line ("a typed line still goes first").
+  The TUI's turn worker is EXCLUSIVE, so a wake started while a typed line was still queued
+  would cancel that line's turn. `_drain_monitor_wake` therefore also returns while
+  `self._pending_input` is not empty: the typed line runs first and the wake happens at the
+  next turn boundary.
