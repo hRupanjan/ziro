@@ -135,6 +135,37 @@ def _maybe_clear_scratch_on_resume(thread_id: str, workspace, clear: bool) -> No
         clear_thread_scratch(thread_id, workspace)
 
 
+def _rekey_monitors(old_thread_id: str, new_thread_id: str, *, drop_lines: bool = False) -> None:
+    """The plugin monitors follow the thread that is now active.
+
+    They are session level (a thread switch does not stop them), so their lines
+    are re-keyed to the new thread: the model of that thread reads them and the
+    REPL prints them there. ``drop_lines`` drops them instead (``/clear``: the
+    conversation was cleared).
+
+    Never raises: a broken monitor state must not break a thread switch."""
+    try:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        get_monitor_manager().switch_thread(
+            old_thread_id, new_thread_id, drop_pending=drop_lines
+        )
+    except Exception:  # noqa: BLE001 - a thread switch must never raise
+        pass
+
+
+def _drop_monitor_lines(thread_id: str) -> None:
+    """Drop the plugin monitor lines a cleared conversation had not read.
+
+    Never raises: a broken monitor state must not break a clear."""
+    try:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        get_monitor_manager().drop_thread_lines(thread_id)
+    except Exception:  # noqa: BLE001 - a clear must never raise
+        pass
+
+
 def _foreground_recursion_limit(profile: "AgentProfile | None" = None) -> int:
     """Super-step bound for one foreground turn: ``ZIRO_RECURSION_LIMIT``, else
     the agent's ``tools.recursion_limit``, else the default. A coding agent
@@ -1030,9 +1061,13 @@ class TurnRunner:
 
         prev = (self.active_provider, self.active_model)
         self._close_bash_session()  # must precede the reassign — it reads thread_id
+        old_thread = getattr(self, "thread_id", "")
         self.thread_id = thread_id
         self.pending_macro = None  # a queued macro belongs to the thread it was typed in
         self.pending_plugin_trust = None
+        # The plugin monitors are session level: their lines follow the thread
+        # that is now active (the model of that thread reads them).
+        self._move_monitors(old_thread, thread_id)
         # Scratchpad (Task 15): an in-chat /thread <id> is always resuming an
         # EXISTING thread (the "start fresh" case is /thread new → new_thread(),
         # a separate method that never calls this).
@@ -1132,21 +1167,29 @@ class TurnRunner:
         SessionStart has source ``clear``. The hooks run off the loop; the thread switch stays on it."""
         old = self.thread_id
         await self._fire_session_end("clear")
+        # D101: the monitors survive a /clear, but the lines the cleared
+        # conversation had not read belong to the thread that is gone: they are
+        # dropped BEFORE the new thread exists.
+        self._drop_monitor_lines(old)
         self.new_thread()
+        # The rest of the per-thread state follows the new thread (the lines
+        # that arrive from now on belong to it).
         self._move_monitors(old, self.thread_id)
         self._config["configurable"]["session_start_source"] = "clear"
 
-    def _move_monitors(self, old_thread_id: str, new_thread_id: str) -> None:
-        """D101: ``/clear`` does not stop the plugin monitors (they are
-        session-level); their per-thread state follows the new thread.
+    def _drop_monitor_lines(self, thread_id: str) -> None:
+        """Drop the monitor lines a cleared conversation had not read.
 
         Never raises: a broken monitor state must not break the clear."""
-        try:
-            from ziro.plugins.monitors import get_monitor_manager
+        _drop_monitor_lines(thread_id)
 
-            get_monitor_manager().move_thread(old_thread_id, new_thread_id)
-        except Exception:  # noqa: BLE001 - a clear must never raise
-            pass
+    def _move_monitors(
+        self, old_thread_id: str, new_thread_id: str, *, drop_lines: bool = False
+    ) -> None:
+        """The plugin monitors follow the thread that is now active.
+
+        Never raises: a broken monitor state must not break the switch."""
+        _rekey_monitors(old_thread_id, new_thread_id, drop_lines=drop_lines)
 
     async def compact_now(self, instructions: str = "") -> list[str]:
         """/compact [instructions] (D96): compact this thread now, no model call. Returns the notices."""
@@ -1159,11 +1202,15 @@ class TurnRunner:
     def new_thread(self) -> None:
         """New thread on the same agent/model (``/new``; ``/clear`` goes through ``clear_conversation``)."""
         self._close_bash_session()  # must precede the reassign — it reads thread_id
+        old_thread = getattr(self, "thread_id", "")
         self.thread_id = uuid.uuid4().hex
         self.pending_macro = None
         self.pending_plugin_trust = None
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self._config = self._build_config()
+        # The plugin monitors are session level: their lines follow the thread
+        # that is now active (``/clear`` drops them before the switch).
+        _rekey_monitors(old_thread, self.thread_id)
 
     async def delete_thread(self, thread_id: str) -> bool:
         """TUI /threads (Del key) · the launch picker's live equivalent:

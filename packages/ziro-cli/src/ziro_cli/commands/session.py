@@ -55,15 +55,35 @@ def _empty_config() -> RunnableConfig:
     return {}
 
 
-def _move_monitors(old_thread_id: str, new_thread_id: str) -> None:
-    """D101: ``/clear`` does not stop the plugin monitors (they are
-    session-level); their per-thread state follows the new thread.
+def _move_monitors(
+    old_thread_id: str, new_thread_id: str, *, drop_lines: bool = False
+) -> None:
+    """The plugin monitors follow the thread that is now active.
+
+    They are session level (a thread switch does not stop them), so their
+    lines are re-keyed to the new thread: the model of that thread reads them
+    and the REPL prints them there. ``drop_lines`` drops them instead
+    (``/clear``: the conversation was cleared).
+
+    Never raises: a broken monitor state must not break the switch."""
+    try:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        get_monitor_manager().switch_thread(
+            old_thread_id, new_thread_id, drop_pending=drop_lines
+        )
+    except Exception:  # noqa: BLE001 - a clear must never raise
+        pass
+
+
+def _drop_monitor_lines(thread_id: str) -> None:
+    """Drop the monitor lines a cleared conversation had not read.
 
     Never raises: a broken monitor state must not break the clear."""
     try:
         from ziro.plugins.monitors import get_monitor_manager
 
-        get_monitor_manager().move_thread(old_thread_id, new_thread_id)
+        get_monitor_manager().drop_thread_lines(thread_id)
     except Exception:  # noqa: BLE001 - a clear must never raise
         pass
 
@@ -611,9 +631,13 @@ class ChatSession:
 
         prev = (self.active_provider, self.active_model)
         self._close_bash_session()
+        old_thread = getattr(self, "thread_id", "")
         self.thread_id = thread_id
         self.pending_macro = None  # a queued macro belongs to the thread it was typed in
         self.pending_plugin_trust = None
+        # The plugin monitors are session level: their lines follow the thread
+        # that is now active (the model of that thread reads them).
+        _move_monitors(old_thread, thread_id)
         stored_provider, stored_model = thread_llm(thread_id)
         if stored_model:
             provider = (stored_provider or provider_of_model(stored_model)
@@ -670,11 +694,16 @@ class ChatSession:
         """/clear: start a fresh thread on the SAME agent/model (drops in-context
         history for the new turns; old checkpoints remain resumable by id)."""
         self._close_bash_session()
+        old_thread = getattr(self, "thread_id", "")
+        # D101: the monitors survive a /clear, but the lines the cleared
+        # conversation had not read belong to the thread that is gone.
+        _drop_monitor_lines(old_thread)
         self.thread_id = _new_thread_id()
         self.pending_macro = None
         self.pending_plugin_trust = None
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self.config = self._make_config()
+        _move_monitors(old_thread, self.thread_id)
 
     async def end_session(self, reason: str = "other") -> None:
         """SessionEnd for the current thread, off the loop and bounded (never raises)."""
@@ -687,7 +716,12 @@ class ChatSession:
         SessionStart has source ``clear``. Old checkpoints stay resumable by id."""
         old = self.thread_id
         await self.end_session("clear")
+        # D101: the monitors survive a /clear, but the lines the cleared
+        # conversation had not read belong to the thread that is gone.
+        _drop_monitor_lines(old)
         self.clear_thread()
+        # The rest of the per-thread state follows the new thread (the lines
+        # that arrive from now on belong to it).
         _move_monitors(old, self.thread_id)
         self.config["configurable"]["session_start_source"] = "clear"
 
@@ -725,12 +759,16 @@ class ChatSession:
 
         touch_user(user_id)  # validates + stamps + sets last_user
         self._close_bash_session()
+        old_thread = getattr(self, "thread_id", "")
         self.user_id = user_id
         self.thread_id = _new_thread_id()
         self.pending_macro = None
         self.pending_plugin_trust = None
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self.config = self._make_config()
+        # The plugin monitors are session level: their lines follow the thread
+        # that is now active.
+        _move_monitors(old_thread, self.thread_id)
 
     async def get_state_messages(self) -> list:
         """Read the live thread's checkpointed messages (empty list on any miss).

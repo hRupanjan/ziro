@@ -22,9 +22,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from loguru import logger
 
@@ -419,24 +420,66 @@ def plugin_content_hash(plugin_dir: Path) -> str:
 # (the output styles, the ``bin/`` set, the hooks, the MCP servers), so one walk
 # serves them all.
 #
-# The signature is a change detector, not a hash: an edit that restores both the
-# mtime AND the size of every file it touches would not be noticed. On POSIX the
-# ctime of a file changes with any write and cannot be forged by ``utimes``, so
-# an edit is caught even when the mtime is put back.
+# The signature is a change detector, not a hash. It carries the mtime, the
+# size, the ctime, the file id (inode) and the CHANGE STAMP of every entry, the
+# mtime of every directory and the number of the files, so it changes whenever
+# the tree changes in a way a content hash would see.
+#
+# The one hole a cheap signature cannot close is a WRITE that restores the size
+# AND the mtime of the file it touches: on POSIX the ctime (the change stamp)
+# moves with every write and ``utimes`` cannot put it back, so the edit is
+# caught anyway. On Windows ``os.stat``'s ctime is the CREATION time, so no
+# such stamp exists: the signature there is only a HINT (the directory mtimes
+# still catch an added, removed or renamed file), and the verdict cache never
+# serves a cached "trusted" verdict on such a platform - the tree is hashed
+# again, so a stale "trusted" can never outlive an edit.
 
 _VERDICT_CACHE_MAX = 512
-_verdict_cache: dict[tuple[object, ...], bool] = {}
+# How long a cached "untrusted" verdict may be served on a platform whose
+# signature is only a hint. It is fail-closed (it can only hold a plugin back,
+# never let an edited one through), so the bound is generous.
+_WEAK_VERDICT_TTL_S = 30.0
+_verdict_cache: dict[tuple[object, ...], tuple[bool, float]] = {}
 
 
-def tree_signature(plugin_dir: Path) -> str:
-    """A cheap signature of the plugin tree: the paths, the sizes and the
-    timestamps of its entries, never their content.
+class TreeSignature(NamedTuple):
+    """The cheap signature of a plugin tree and whether it is RELIABLE.
 
-    It changes whenever the tree changes in a way a content hash would see, so
-    it can key the trust verdict cache (see the note above). Never raises."""
+    ``digest`` is the change detector (the paths, the sizes, the timestamps and
+    the file ids of the tree's entries, never their content). ``reliable`` says
+    whether every entry carries a change stamp a writer cannot forge: on POSIX
+    the ctime is such a stamp, on Windows there is none."""
+
+    digest: str
+    reliable: bool
+
+
+def _change_stamp_ns(path: Path, st: os.stat_result) -> int | None:
+    """A change stamp a writer cannot forge, or ``None`` when the platform has none.
+
+    POSIX: the ctime. It moves with every write and ``os.utime`` cannot put it
+    back, so an in-place edit is always visible. Windows: ``os.stat``'s ctime is
+    the CREATION time, so no such stamp exists there (the signature is a hint
+    and the verdict cache never serves a cached "trusted" verdict)."""
+    if os.name == "nt":
+        return None
+    value = getattr(st, "st_ctime_ns", None)
+    return None if value is None else int(value)
+
+
+def tree_signature_state(plugin_dir: Path) -> TreeSignature:
+    """The cheap signature of the plugin tree and whether it is reliable.
+
+    It covers the paths, the sizes, the mtimes, the ctimes, the file ids and
+    the change stamps of the entries, the mtimes of the directories and the
+    number of the files - never their content. It changes whenever the tree
+    changes in a way a content hash would see, so it can key the trust verdict
+    cache (see the note above). Never raises."""
     base = Path(plugin_dir).resolve()
     h = hashlib.sha256()
     stack: list[Path] = [base]
+    count = 0
+    reliable = True
     while stack:
         current = stack.pop()
         try:
@@ -445,19 +488,55 @@ def tree_signature(plugin_dir: Path) -> str:
         except OSError:
             h.update(f"!unreadable:{_relative_posix(current, base)}\0".encode("utf-8"))
             continue
+        # The directory itself: its mtime moves when an entry is added, removed
+        # or renamed (the cheap detector of a change in the tree's shape).
+        try:
+            dst = current.stat()
+        except OSError:
+            dst = None
+        if dst is not None:
+            h.update(b"dir\0")
+            h.update(_relative_posix(current, base).encode("utf-8"))
+            h.update(b"\0")
+            h.update(str(dst.st_mtime_ns).encode())
+            h.update(b"\0")
+            dstamp = _change_stamp_ns(current, dst)
+            if dstamp is None:
+                reliable = False
+            else:
+                h.update(str(dstamp).encode())
+            h.update(b"\0")
+            h.update(str(getattr(dst, "st_ino", 0)).encode())
+            h.update(b"\0")
         for entry in entries:
             path = Path(entry.path)
             try:
                 st = entry.stat(follow_symlinks=False)
             except OSError:
                 continue
+            count += 1
             h.update(_relative_posix(path, base).encode("utf-8"))
             h.update(b"\0")
             h.update(str(st.st_mtime_ns).encode())
             h.update(b"\0")
             h.update(str(st.st_size).encode())
             h.update(b"\0")
-            h.update(str(getattr(st, "st_ctime_ns", 0)).encode())
+            # The change stamp (the ctime on POSIX): it moves with every write
+            # and cannot be forged. Where the platform has none (Windows, where
+            # the ctime is the CREATION time) the ctime is left out: it would
+            # be a constant, and a signature that pretends to be more than it
+            # is would serve a stale verdict.
+            stamp = _change_stamp_ns(path, st)
+            if stamp is None:
+                reliable = False
+            else:
+                h.update(str(stamp).encode())
+            h.update(b"\0")
+            # The file id: an atomic replace (a new inode with the same content
+            # length and the same mtime) is a change the timestamps alone miss.
+            h.update(str(getattr(st, "st_ino", 0)).encode())
+            h.update(b"\0")
+            h.update(str(getattr(st, "st_dev", 0)).encode())
             h.update(b"\0")
             try:
                 is_link = entry.is_symlink()
@@ -478,7 +557,11 @@ def tree_signature(plugin_dir: Path) -> str:
                         h.update(b"\0")
                         h.update(str(tst.st_size).encode())
                         h.update(b"\0")
-                        h.update(str(getattr(tst, "st_ctime_ns", 0)).encode())
+                        tstamp = _change_stamp_ns(target, tst)
+                        if tstamp is None:
+                            reliable = False
+                        else:
+                            h.update(str(tstamp).encode())
                         h.update(b"\0")
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
@@ -488,7 +571,19 @@ def tree_signature(plugin_dir: Path) -> str:
                 # a symlinked directory is not descended into (the hash walk does
                 # not descend into one either)
                 stack.append(path)
-    return h.hexdigest()
+    # The file count: a file that is added and removed between two walks
+    # leaves the tree with the same paths, so the count is part of the shape.
+    h.update(f"count:{count}\0".encode("utf-8"))
+    return TreeSignature(h.hexdigest(), reliable)
+
+
+def tree_signature(plugin_dir: Path) -> str:
+    """A cheap signature of the plugin tree: the paths, the sizes and the
+    timestamps of its entries, never their content.
+
+    It changes whenever the tree changes in a way a content hash would see, so
+    it can key the trust verdict cache (see the note above). Never raises."""
+    return tree_signature_state(plugin_dir).digest
 
 
 def _entry_key(entry: Mapping[str, object] | None) -> str:
@@ -505,12 +600,14 @@ def _verdict_key(
     rec: Mapping[str, object],
     *,
     persona: bool,
+    signature: TreeSignature,
 ) -> tuple[object, ...]:
     """The key of the cached trust verdict.
 
     It holds what the verdict was decided from: the plugin, its tree, the
     recorded hash and algorithm (a grant, a revoke or a migration changes one of
-    them) and the bound marketplace entry."""
+    them), the bound marketplace entry and the tree's signature (with whether
+    that signature is reliable)."""
     return (
         plugin_id,
         str(plugin_dir),
@@ -518,14 +615,33 @@ def _verdict_key(
         rec.get("hash"),
         rec.get("algo"),
         _entry_key(entry),
-        tree_signature(Path(plugin_dir)),
+        signature.digest,
+        signature.reliable,
     )
+
+
+def _cached_verdict(key: tuple[object, ...], *, reliable: bool) -> bool | None:
+    """The cached verdict of this key, or ``None`` when it must not be served.
+
+    A cached "trusted" verdict is served ONLY when the signature is RELIABLE: on
+    a platform without a forge-proof change stamp (Windows) a cached "trusted"
+    could outlive an edit, so the tree is hashed again instead. A cached
+    "untrusted" verdict is fail-closed and may be served for the TTL."""
+    entry = _verdict_cache.get(key)
+    if entry is None:
+        return None
+    verdict, stored_at = entry
+    if verdict:
+        return verdict if reliable else None
+    if reliable or (time.monotonic() - stored_at) <= _WEAK_VERDICT_TTL_S:
+        return verdict
+    return None
 
 
 def _remember_verdict(key: tuple[object, ...], verdict: bool) -> None:
     if len(_verdict_cache) > _VERDICT_CACHE_MAX:
         _verdict_cache.clear()
-    _verdict_cache[key] = verdict
+    _verdict_cache[key] = (verdict, time.monotonic())
 
 
 def _legacy_plugin_content_hash(plugin_dir: Path) -> str:
@@ -592,8 +708,9 @@ def is_plugin_trusted(plugin_id: str, plugin_dir: Path, entry: Mapping[str, obje
     rec = _load().get("plugins", {}).get(plugin_id)
     if not isinstance(rec, dict):
         return False
-    key = _verdict_key(plugin_id, plugin_dir, entry, rec, persona=False)
-    cached = _verdict_cache.get(key)
+    signature = tree_signature_state(Path(plugin_dir))
+    key = _verdict_key(plugin_id, plugin_dir, entry, rec, persona=False, signature=signature)
+    cached = _cached_verdict(key, reliable=signature.reliable)
     if cached is not None:
         return cached
     if _is_legacy_record(rec):
@@ -803,8 +920,9 @@ def is_plugin_persona_consented(
     rec = _load().get("personas", {}).get(plugin_id)
     if not isinstance(rec, dict):
         return False
-    key = _verdict_key(plugin_id, plugin_dir, entry, rec, persona=True)
-    cached = _verdict_cache.get(key)
+    signature = tree_signature_state(Path(plugin_dir))
+    key = _verdict_key(plugin_id, plugin_dir, entry, rec, persona=True, signature=signature)
+    cached = _cached_verdict(key, reliable=signature.reliable)
     if cached is not None:
         return cached
     if _is_legacy_record(rec):

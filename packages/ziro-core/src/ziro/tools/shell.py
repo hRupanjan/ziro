@@ -22,7 +22,7 @@ import shlex
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
@@ -32,6 +32,10 @@ from ziro.core.background import resolve_background
 from ziro.core.paths import WORKSPACE_ROOT, resolve_scratch_dir
 from ziro.core.proctree import kill_tree as _kill_tree
 from ziro.tools.shell_models import GateDecision, ShellConfig
+
+if TYPE_CHECKING:
+    from ziro.modes.models import ModeSpec
+    from ziro.permissions.models import PermissionPolicy
 
 # F27: Git Bash install locations probed on Windows when interpreter=="bash" and no
 # explicit bash_path is set. First hit wins; WSL is the final fallback.
@@ -200,19 +204,34 @@ def _npm_global_root() -> str | None:
     return root if out.returncode == 0 and root else None
 
 
-def _tail_file(path: "Path | None", offset: int) -> tuple[str, int]:
+def _tail_file(path: "Path | None", offset: int, max_bytes: int | None = None) -> tuple[str, int]:
     """Read ``path`` from ``offset`` to EOF; return (decoded_text, new_offset).
     Used by both a live file-mode BackgroundShell and a reattached one to read the
-    output a redirected child writes. Missing/unreadable file → ("", offset)."""
+    output a redirected child writes. Missing/unreadable file → ("", offset).
+
+    ``max_bytes`` bounds the READ at the source: at most that many bytes are
+    read and the offset advances by what was actually read, so the rest of the
+    delta is left for the next read. A flooding producer therefore never moves
+    its whole output into the heap at once."""
     if path is None or not Path(path).exists():
         return "", offset
     try:
         with open(path, "rb") as f:
             f.seek(offset)
-            data = f.read()
+            data = f.read() if max_bytes is None else f.read(max_bytes)
     except Exception:  # noqa: BLE001
         return "", offset
     return data.decode("utf-8", "replace").replace("\r\n", "\n"), offset + len(data)
+
+
+def _has_more_bytes(path: "Path | None", offset: int) -> bool:
+    """Whether the file holds more bytes after ``offset``."""
+    if path is None:
+        return False
+    try:
+        return Path(path).stat().st_size > offset
+    except OSError:
+        return False
 
 
 # F27 Phase 4: unique end-of-command marker. bash echoes it with the exit code so
@@ -503,10 +522,19 @@ class BackgroundShell:
         return out_s, err_s
 
     async def read_new(self, max_bytes: int) -> tuple[str, str, bool, int | None]:
-        """Return (new_stdout, new_stderr, running, exit_code) since the last read."""
+        """Return (new_stdout, new_stderr, running, exit_code) since the last read.
+
+        The READ is bounded at the source: at most ``max_bytes`` bytes are read
+        from the offset and the offset advances by what was actually read, so a
+        flooding producer never moves its whole output into the heap. The rest
+        is left for the next read (the caller is told that more is pending)."""
+        more = False
         if self._file_mode:
-            out_txt, self._out_read = _tail_file(self.out_file, self._out_read)
-            err_txt, self._err_read = _tail_file(self.err_file, self._err_read)
+            out_txt, self._out_read = _tail_file(self.out_file, self._out_read, max_bytes)
+            err_txt, self._err_read = _tail_file(self.err_file, self._err_read, max_bytes)
+            more = _has_more_bytes(self.out_file, self._out_read) or _has_more_bytes(
+                self.err_file, self._err_read
+            )
         else:
             async with self._lock:
                 out = bytes(self._out[self._out_read :])
@@ -517,6 +545,10 @@ class BackgroundShell:
             err_txt = err.decode("utf-8", "replace").replace("\r\n", "\n")
         out_s, _ = _cap_shell_output(out_txt, max_bytes)
         err_s, _ = _cap_shell_output(err_txt, max_bytes)
+        if more:
+            out_s += (
+                f"\n[...more output pending: the delta is read in {max_bytes}-byte chunks]"
+            )
         code = None if self.running else self._proc.returncode
         return out_s, err_s, self.running, code
 
@@ -598,10 +630,18 @@ class ReattachedBackgroundShell:
         return self.pid is not None and is_alive(self.pid, self._identity)
 
     async def read_new(self, max_bytes: int) -> tuple[str, str, bool, int | None]:
-        out_txt, self._out_read = _tail_file(self._out_file, self._out_read)
-        err_txt, self._err_read = _tail_file(self._err_file, self._err_read)
+        more = False
+        out_txt, self._out_read = _tail_file(self._out_file, self._out_read, max_bytes)
+        err_txt, self._err_read = _tail_file(self._err_file, self._err_read, max_bytes)
+        more = _has_more_bytes(self._out_file, self._out_read) or _has_more_bytes(
+            self._err_file, self._err_read
+        )
         out_s, _ = _cap_shell_output(out_txt, max_bytes)
         err_s, _ = _cap_shell_output(err_txt, max_bytes)
+        if more:
+            out_s += (
+                f"\n[...more output pending: the delta is read in {max_bytes}-byte chunks]"
+            )
         running = self.running
         code = None if running else self._exit_code
         return out_s, err_s, running, code
@@ -809,6 +849,61 @@ class ShellGate:
         return GateDecision(allow=True, resolved_cwd=str(target), argv=argv)
 
 
+# The qualified name of the shell tool: the F06 permission globs are written
+# against it (``shell:run_shell``).
+SHELL_QNAME = "shell:run_shell"
+
+
+def evaluate_shell_command(
+    command: str,
+    cfg: ShellConfig,
+    *,
+    cwd: str | None = None,
+    scratch_root: Path | str | None = None,
+    gate: ShellGate | None = None,
+    permission_policy: "PermissionPolicy | None" = None,
+    mode_spec: "ModeSpec | None" = None,
+    mutating_globs: tuple[str, ...] = ("fs_write:*", "shell:*"),
+) -> tuple[GateDecision, str]:
+    """The verdict of the shell chain, exactly as ``run_shell`` sees it.
+
+    The chain is the F06 permission verdict (deny / ask / allow) and then the
+    ``ShellGate`` backstop (the non-removable ``DEFAULT_DENY``, the per-agent
+    denylist, the optional allowlist and the cwd confinement). ``run_shell``
+    itself is gated by F06 in the tool node (the ``pre_tool`` hook), so the
+    permission part is optional here: a caller that has no policy (the tool
+    node gates the call before it reaches the tool) passes none.
+
+    Returns ``(decision, permission_action)``: the action is ``"allow"``,
+    ``"ask"``, ``"deny"`` or ``"none"`` (no policy was consulted). A ``deny``
+    verdict stops the chain: the command never reaches the gate.
+    """
+    action = "none"
+    if permission_policy is not None:
+        if mode_spec is not None:
+            from ziro.permissions.mode import apply_mode
+
+            pd = apply_mode(
+                permission_policy, mode_spec, SHELL_QNAME, "local", set(), set(),
+                tuple(mutating_globs),
+            )
+        else:
+            from ziro.permissions.policy import evaluate
+
+            pd = evaluate(permission_policy, SHELL_QNAME, "local", set(), set())
+        action = pd.action
+        if pd.action == "deny":
+            return (
+                GateDecision(
+                    allow=False,
+                    reason=f"the agent's permission policy denies it: {pd.reason}",
+                ),
+                action,
+            )
+    verdict = (gate or ShellGate(cfg)).check(command, cwd, scratch_root=scratch_root)
+    return verdict, action
+
+
 def make_shell_tool(cfg: ShellConfig):
     """Build the async ``run_shell`` deferred tool bound to ``cfg``."""
     gate = ShellGate(cfg)
@@ -882,7 +977,9 @@ def make_shell_tool(cfg: ShellConfig):
             scratch_dir = resolve_scratch_dir(tid, Path(ws) if ws else None)
             scratch_dir.mkdir(parents=True, exist_ok=True)
 
-        decision = gate.check(command, cwd, scratch_root=scratch_dir)
+        decision, _action = evaluate_shell_command(
+            command, cfg, cwd=cwd, scratch_root=scratch_dir, gate=gate
+        )
         if not decision.allow:
             logger.warning(
                 "run_shell blocked: {} | command={!r}", decision.reason, command

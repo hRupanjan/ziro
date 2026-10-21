@@ -507,3 +507,125 @@ def test_a_directory_the_walk_cannot_enter_is_hashed_and_never_consented_to(tmp_
         assert not trust.is_plugin_recorded("local/p")
     finally:
         hidden.chmod(0o755)
+
+
+# --- the verdict cache: a stale "trusted" must never be served ----------------
+#
+# The verdict cache exists because a trust check hashes the WHOLE plugin tree
+# and the hot paths (the output style on every model call, the ``bin/`` set on
+# every shell call) cannot pay that. The cache is keyed by a cheap SIGNATURE of
+# the tree, so the signature has to see every edit - on EVERY platform.
+
+# The creation time a Windows ``stat`` reports: it never moves.
+_FIXED_CTIME = 1_000_000.0
+
+
+class _CreationTimeEntry:
+    """A ``DirEntry`` proxy whose ctime is the CREATION time (Windows).
+
+    On Windows ``os.stat``'s ctime is the creation time, so an in-place edit
+    that keeps the size and restores the mtime leaves no trace in the cheap
+    metadata. The proxy reproduces exactly that."""
+
+    def __init__(self, entry: "os.DirEntry") -> None:
+        self._entry = entry
+
+    @property
+    def name(self) -> str:
+        return self._entry.name
+
+    @property
+    def path(self) -> str:
+        return self._entry.path
+
+    def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+        st = self._entry.stat(follow_symlinks=follow_symlinks)
+        return os.stat_result(
+            (st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid,
+             st.st_gid, st.st_size, st.st_atime, st.st_mtime, _FIXED_CTIME)
+        )
+
+    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+        return self._entry.is_dir(follow_symlinks=follow_symlinks)
+
+    def is_file(self, *, follow_symlinks: bool = True) -> bool:
+        return self._entry.is_file(follow_symlinks=follow_symlinks)
+
+    def is_symlink(self) -> bool:
+        return self._entry.is_symlink()
+
+    def inode(self) -> int:
+        return self._entry.inode()
+
+
+def _simulate_a_creation_time_only_platform(monkeypatch, trust) -> None:
+    """Make the tree look like Windows: the ctime is the creation time.
+
+    The platform then has no change stamp a writer cannot forge, so the cheap
+    signature is only a hint there."""
+    import contextlib
+
+    real_scandir = os.scandir
+
+    @contextlib.contextmanager
+    def scandir(path="."):
+        with real_scandir(path) as it:
+            entries = [_CreationTimeEntry(entry) for entry in it]
+        yield entries
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(trust, "_change_stamp_ns", lambda path, st: None, raising=False)
+
+
+def test_the_verdict_cache_never_serves_a_stale_trusted_verdict(plugin_env, monkeypatch):
+    """An edit that keeps the size and the mtime must invalidate the verdict.
+
+    On POSIX the ctime (the change stamp) catches the edit. Where the platform
+    has no such stamp (Windows, where the ctime is the creation time) the
+    signature is only a hint, so the cache must not serve a cached "trusted"
+    verdict: the tree is hashed again."""
+    from ziro.core import trust
+    d = _tree(plugin_env / "p")
+    _simulate_a_creation_time_only_platform(monkeypatch, trust)
+    trust.record_plugin_trust("local/p", d)
+    assert trust.is_plugin_trusted("local/p", d) is True      # the cache is warm
+    f = d / "skills" / "a" / "SKILL.md"
+    st = f.stat()
+    f.write_text("y", encoding="utf-8")                       # the same length
+    os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))          # and the same mtime
+    assert trust.is_plugin_trusted("local/p", d) is False
+
+
+def test_the_signature_sees_a_replaced_file_with_the_same_size_and_mtime(plugin_env, monkeypatch):
+    """An atomic replace (a new file id, the same length, the same mtime) is a
+    change the timestamps alone miss: the file id is part of the signature."""
+    from ziro.core import trust
+    d = _tree(plugin_env / "p")
+    _simulate_a_creation_time_only_platform(monkeypatch, trust)
+    f = d / "skills" / "a" / "SKILL.md"
+    st = f.stat()
+    before = trust.tree_signature(d)
+    fresh = f.with_name("SKILL.md.new")
+    fresh.write_text("y", encoding="utf-8")
+    os.utime(fresh, ns=(st.st_atime_ns, st.st_mtime_ns))
+    os.replace(fresh, f)
+    assert trust.tree_signature(d) != before
+
+
+def test_the_cache_stays_warm_for_an_unchanged_tree(plugin_env, monkeypatch):
+    """The fast path is kept: an unchanged tree is not hashed again."""
+    from ziro.core import trust
+    d = _tree(plugin_env / "p")
+    trust.record_plugin_trust("local/p", d)
+    assert trust.is_plugin_trusted("local/p", d) is True
+    calls: list[Path] = []
+    real = trust._read_bytes
+
+    def counting(path: Path):
+        calls.append(path)
+        return real(path)
+
+    monkeypatch.setattr(trust, "_read_bytes", counting)
+    assert trust.is_plugin_trusted("local/p", d) is True
+    assert calls == [], "the tree was hashed again for an unchanged tree"
+

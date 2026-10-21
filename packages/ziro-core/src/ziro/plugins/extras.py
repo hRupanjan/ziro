@@ -117,6 +117,17 @@ def _bin_is_contained(base: Path, bin_dir: Path) -> bool:
     return _tree_is_contained(target, root)
 
 
+def bin_path_is_safe(path: str) -> bool:
+    """Whether a plugin ``bin/`` dir may be offered to the shell as a PATH entry.
+
+    A PATH entry that holds the path separator is SPLIT by the shell into two
+    entries, and the second one is relative (resolved against the command's cwd
+    instead of the plugin tree). Such a dir is skipped, never split. The same
+    guard covers every surface that puts a plugin dir on a PATH (the ``bin/``
+    export of ``run_shell`` and the monitor's own environment)."""
+    return os.pathsep not in path
+
+
 def plugin_bin_dirs(configurable: Mapping[str, object]) -> list[str]:
     """D53: bin/ of every plugin active for this run AND trusted, registry order.
     Inert unless ``plugins_headless`` is explicitly False (fail-closed).
@@ -153,7 +164,7 @@ def plugin_bin_dirs(configurable: Mapping[str, object]) -> list[str]:
             if not _bin_is_contained(base, bin_dir):
                 continue
             path = str(bin_dir)
-            if os.pathsep in path:
+            if not bin_path_is_safe(path):
                 # A PATH entry that holds the separator is SPLIT by the shell into
                 # two entries, and the second one is relative (resolved against the
                 # command's cwd instead of the plugin tree). The dir is skipped,

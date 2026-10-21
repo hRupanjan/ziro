@@ -596,6 +596,61 @@ async def test_a_denied_command_never_spawns(tmp_path, monkeypatch):
         mgr.stop_all()
 
 
+async def test_the_agent_shell_denylist_refuses_a_monitor_command(tmp_path, monkeypatch):
+    """The monitor's command is vetted with the RUNNING agent's shell policy.
+
+    The ``coder`` agent refuses the exfil shapes (``nc``, ``git push``, ...) in
+    its own ``shell_policy``: a monitor of that agent may not run them either,
+    or the plugin would be a way around the agent's policy."""
+    from ziro.plugins.monitors import MonitorManager
+    _bash_or_skip()
+    _setup(tmp_path, monkeypatch, command="git push origin main")
+    mgr = MonitorManager()
+    try:
+        await mgr.sync(_cfg(tmp_path, agent_id="coder"))
+        assert mgr._running == [], "the monitor ran a command the agent denies"
+        text = mgr.drain_for_model("t1")
+        assert "shell gate" in text
+        assert "deny pattern" in text
+    finally:
+        mgr.stop_all()
+
+
+async def test_the_agent_permission_policy_refuses_a_monitor_command(tmp_path, monkeypatch):
+    """The F06 verdict of the running agent is part of the chain.
+
+    The ``writer`` agent denies ``shell:*`` outright (it may not run a shell
+    command at all), so a monitor may not run one on its behalf either."""
+    from ziro.plugins.monitors import MonitorManager
+    _bash_or_skip()
+    _setup(tmp_path, monkeypatch, command="echo hello")
+    mgr = MonitorManager()
+    try:
+        await mgr.sync(_cfg(tmp_path, agent_id="writer"))
+        assert mgr._running == [], "the monitor ran a command the agent denies"
+        text = mgr.drain_for_model("t1")
+        assert "shell gate" in text
+        assert "permission policy" in text
+    finally:
+        mgr.stop_all()
+
+
+async def test_the_monitor_command_runs_under_an_agent_that_allows_shell(tmp_path, monkeypatch):
+    """The gate is the agent's policy, not a blanket refusal: an agent that
+    allows the shell still gets its monitors."""
+    from ziro.plugins.monitors import MonitorManager
+    _bash_or_skip()
+    _setup(tmp_path, monkeypatch, command=_py("print('ran')"))
+    mgr = MonitorManager()
+    try:
+        await mgr.sync(_cfg(tmp_path, agent_id="researcher"))
+        assert len(mgr._running) == 1
+        text = await _wait(mgr, "monitor exited")
+        assert "[mon:tick] ran" in text, text
+    finally:
+        mgr.stop_all()
+
+
 async def test_the_expanded_paths_are_quoted(tmp_path, monkeypatch):
     """A path with a space (or a metacharacter) cannot break the command and
     cannot become shell syntax: the expanded paths are quoted."""
@@ -716,6 +771,33 @@ def test_the_line_cap_covers_the_label():
     line = mgr.drain_for_model("t")
     assert len(line) <= MAX_LINE_CHARS
     assert line.startswith("[p:m] ")
+
+
+def test_the_monitor_bin_dir_with_a_path_separator_is_skipped(tmp_path):
+    """A plugin dir whose name holds the path separator is skipped, never split.
+
+    A PATH entry that holds the separator is SPLIT by the shell into two
+    entries, and the second one is relative (resolved against the command's cwd
+    instead of the plugin tree). The very guard the ``bin/`` path uses applies
+    to the monitor's own environment."""
+    from ziro.plugins import monitors
+    weird = tmp_path / f"weird{os.pathsep}name"
+    weird.mkdir()
+    (weird / "bin").mkdir()
+    assert monitors._safe_bin_dir(weird) is None
+
+
+async def test_the_incomplete_line_buffer_is_capped():
+    """A producer that never writes a newline must not grow the buffer.
+
+    The tail of a chunk (the line the producer has not finished) is cut at the
+    line cap and delivered, so the buffer never grows past it."""
+    from ziro.plugins.monitors import MAX_LINE_CHARS, MAX_PARTIAL_CHARS, MonitorManager
+    mgr = MonitorManager()
+    tail = await mgr._deliver_chunk("t", "p:m", "local/mon", "y" * (MAX_PARTIAL_CHARS * 3))
+    assert tail == ""
+    line = mgr.drain_for_model("t")
+    assert len(line) <= MAX_LINE_CHARS
 
 
 async def test_the_monitor_environment_is_the_env_passthrough(tmp_path, monkeypatch):

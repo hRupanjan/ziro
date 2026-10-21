@@ -671,6 +671,33 @@ explicitly trusted** — the security spine.
   `shell:run_shell` and F06 verdict (`plugins/shell_blocks.py`), `ask` shows `ApprovalModal` with the
   `plugin command` chip, output `@` escaped; untrusted blocks are stripped. `/plugins trust|untrust <id>` and
   `ziro plugin trust|untrust <id>` trust a discovered (CC-installed) plugin.
+- **Plugin monitors (D56, D101)** `plugins/monitors.py`: a trusted plugin's long-running watcher, one
+  process-wide `MonitorManager` per session. **Fail closed**: a monitor starts only when the run carries the
+  EXPLICIT interactive marker (`plugins_headless: False`, D66) AND the `monitors` key (only the TUI launcher
+  and the REPL set it, never `-p`, a queue job or the SDK) AND the plugin is trusted
+  (`trust.plugin_dangerous_allowed`, force-inert under `ZIRO_STRICT_SECURITY`) AND the ledger holds no
+  `pending_trust` for it; a child (`subagent_depth`) never starts one. The command is vetted with the SAME chain
+  `run_shell` uses for the RUNNING agent (`tools/shell.py::evaluate_shell_command`): the F06 verdict for
+  `shell:run_shell` (a `deny` refuses the command; the `ask` is answered by the install-time consent, whose
+  `shell_exec` grant covers the monitor), the agent's own `ShellConfig` (its denylist, its allowlist, its
+  confinement) and the `ShellGate` backstop (`DEFAULT_DENY`); a refused command is never started and the
+  refusal is reported ONCE. The process is a file-backed background shell under `<scratch>/monitors/`
+  (invisible to `/tasks`, `read_shell` and `kill_shell`), leads its own process group (killed as a tree), and
+  gets the scrubbed `env_passthrough` plus the plugin's `bin/` through `PLUGIN_BIN_ENV` (the path-separator
+  guard of `extras.bin_path_is_safe` applies). The output is read on a background task every 0.5 s (never
+  stdout/stderr), the delta READ is bounded at the source (`_tail_file`), the line at 1,000 chars, the output
+  file at 8 MiB, the pending lines at 1,000 per thread; every line is SANITIZED (no ANSI, no control
+  characters) and reaches the model FENCED as plugin data (never an instruction). **One per session**: the
+  "already started" mark and the spawn ceiling belong to the manager, so a thread switch never starts a second
+  copy and an exited monitor frees its slot. The lines follow the session's CURRENT thread
+  (`manager.switch_thread`, called by `TurnRunner.switch_thread`/`new_thread` and
+  `ChatSession.switch_thread`/`clear_thread`): the model of the active thread reads them and the REPL prints
+  them there; a `/clear` drops the lines the cleared conversation had not read but keeps the processes (D101).
+  A plugin that leaves the registry (an uninstall) or loses its trust has its monitor stopped; a plugin that is
+  merely DISABLED keeps its process but its lines reach neither the model nor the UI (D56). The teardown stops
+  the monitors FIRST (before any long await) and waits (bounded) for the killed trees. The opt-in wake (D101,
+  `plugin_config.yaml`'s `monitor_wake`) is TUI-only: a delivered line may start a turn (at most one per 30 s
+  per monitor, at most 3 turns per 5 min); the REPL never starts a turn by itself.
 - **Frontmatter (D86)**: one parser `ziro/skills/frontmatter.py` (re-exported as `ziro.plugins.frontmatter`)
   for Ziro's own skills, plugin skills and plugin commands: Agent Skills core (`name`, `description`,
   `license`, `compatibility`, `metadata`, `allowed-tools`), CC extensions, unknown keys ignored, both
@@ -755,11 +782,15 @@ explicitly trusted** — the security spine.
   as `.ziro-entry.json`, so the hash covers it, and the entry `source` is rewritten to the canonical `./`
   when it resolves to the marketplace root (`plugins/entry_source.py::source_resolves_to_root`, the one
   place that decides "is root"). K10: a root entry that lists `skills` loads only those, never the default
-  `skills/` folder. **The trust verdict is CACHED** (`core/trust.py::tree_signature` + `_verdict_cache`): a
-  check hashes the tree only when its cheap signature (paths, sizes, mtime, ctime) or the record changed,
-  so a hot path (the output style on every model call, the `bin/` set on every shell call) never re-hashes
-  an unchanged tree. The signature is a change detector, not a hash: an edit that restores both the mtime
-  and the size of every file it touches is caught by the ctime on POSIX, not on Windows.
+  `skills/` folder. **The trust verdict is CACHED** (`core/trust.py::tree_signature_state` + `_verdict_cache`): a
+  check hashes the tree only when its cheap signature (the paths, the sizes, the mtimes, the file ids, the
+  directory mtimes, the file count and the CHANGE STAMP of every entry) or the record changed, so a hot path (the
+  output style on every model call, the `bin/` set on every shell call) never re-hashes an unchanged tree. The
+  signature is a change detector, not a hash: the change stamp (the ctime on POSIX, which `utimes` cannot forge)
+  catches an edit that restores both the mtime and the size, and the file id catches an atomic replace. Where the
+  platform has NO such stamp (Windows, where the ctime is the CREATION time) the signature is only a hint, so a
+  cached "trusted" verdict is never served there (the tree is hashed again): a stale "trusted" can never outlive an
+  edit on any platform.
 - **Policy and auto-update**: CC `strictKnownMarketplaces`/`blockedMarketplaces` enforced on add, install,
   update, auto-update, search/refresh (a refused marketplace is never fetched) and session start
   (`cc_settings.marketplace_allowed`; `discovery.policy_blocked_pairs()` is the one set the activation and
