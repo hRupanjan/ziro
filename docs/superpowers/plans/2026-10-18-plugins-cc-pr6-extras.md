@@ -70,8 +70,8 @@
 **Interfaces:**
 - Consumes (all must import): PR 1 `ziro.plugins.vars.expand_plugin_vars`, `plugin_data_dir`; PR 1 `Plugin.has_bin`, `Plugin.import_errors`, `ComponentKind` values `output_style`, `monitor`, `theme`, `workflow`, `mcp_server` and the payloads of decision 1; PR 4 `Plugin.user_config_schema`, `ziro.plugins.user_config.parse_user_config`, `get_values`; PR 3 `ziro.context.providers.HooksContextProvider`, `TurnContext.messages`; PR 2 run-config key `plugins_headless` (D66) in `TurnRunner._build_config` and `ChatSession._make_config`; PR 5 `ziro.plugins.fetchers.safe_extract`, `download`, `FetchError`, `ARCHIVE_MAX_BYTES`, `ARCHIVE_TIMEOUT_S`, `trust.HASH_EXCLUDED_DIRS`, `installer._stage_spec`.
 
-- [ ] **Step 1:** `git fetch origin && git switch feat/plugins-cc-5-marketplace && git status --short` (expected: clean) then `git switch -c feat/plugins-cc-6-extras`.
-- [ ] **Step 2:** Run
+- [x] **Step 1:** `git fetch origin && git switch feat/plugins-cc-5-marketplace && git status --short` (expected: clean) then `git switch -c feat/plugins-cc-6-extras`.
+- [x] **Step 2:** Run
 ```bash
 uv run python -c "
 import inspect, typing
@@ -94,7 +94,7 @@ assert 'plugins_headless' in inspect.getsource(ChatSession._make_config)
 print('ok')"
 ```
 Expected: `ok`. Any `ImportError` or `AssertionError`: stop the run and log "PR 6 precondition: <name> missing" (runbook stop rule).
-- [ ] **Step 3:** Baselines: the runbook's `.nightly/baseline-failures.txt` is the failure baseline; the scan before is `.nightly/scan-pr5.json` (PR 5's gate; outside pytest, `test -f .nightly/scan-pr5.json || python scripts/plugins_cc_scan.py --json > .nightly/scan-pr5.json`). `uv run mypy .` (expected `Success`). Record the PR 6 start commit (`git rev-parse HEAD`) in the run log.
+- [x] **Step 3:** Baselines: the runbook's `.nightly/baseline-failures.txt` is the failure baseline; the scan before is `.nightly/scan-pr5.json` (PR 5's gate; outside pytest, `test -f .nightly/scan-pr5.json || python scripts/plugins_cc_scan.py --json > .nightly/scan-pr5.json`). `uv run mypy .` (expected `Success`). Record the PR 6 start commit (`git rev-parse HEAD`) in the run log.
 
 ### Task 1: `plugin_bin_dirs` and the consent grant for `bin/`
 
@@ -246,6 +246,7 @@ def plugin_bin_dirs(configurable: Mapping[str, object]) -> list[str]:
 
 - [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_plugin_installer.py tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
 - [ ] **Step 5: Commit** `feat(plugins-cc): plugin bin/ dirs for trusted active plugins` (trailer).
+
 
 ### Task 2: `bin/` on the `run_shell` PATH per call
 
