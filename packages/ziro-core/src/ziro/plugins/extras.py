@@ -1,10 +1,21 @@
-"""Plugin extras: the ``bin/`` directories of trusted, active plugins (D53).
+"""Plugin extras: the ``bin/`` directories of trusted, active plugins (D53) and
+the MCP bundles (X6).
 
 Decision 2 of the PR 6 plan: :func:`plugin_bin_dirs` returns, in registry order,
 ``<plugin>/bin`` for every plugin that has a ``bin/`` directory on disk, is
 active for this run and passes the trust gate. It is inert unless
 ``plugins_headless`` is explicitly ``False`` (D66: a missing key means
 headless, so the default is fail-closed).
+
+Decisions 12 and 13 of the same plan: :func:`apply_extras` is the import-time
+pass over the bundle components of a plugin (the extraction, the manifest
+translation and the ``user_config`` schema), and
+:func:`bundle_runtime_config` is the run-time half (the user's own values, and
+the config of the extraction that matches the consented archive). A bundle is
+an UNTRUSTED archive that ships a server, so it is bound to the consent like
+any other code: it carries a ``process_spawn`` grant, it only runs for a
+trusted plugin, and its values come from PR 4's store (never from the
+environment).
 
 The trust gate and the active set come first: the containment walk (the second
 full walk of the plugin tree) only runs for the plugins that survive them.
@@ -32,8 +43,12 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from loguru import logger
+
+if TYPE_CHECKING:  # pragma: no cover - the models are only needed for the types
+    from ziro.plugins.models import Plugin, PluginComponent
 
 
 def _resolved(path: Path) -> Path | None:
@@ -179,3 +194,279 @@ def plugin_bin_dirs(configurable: Mapping[str, object]) -> list[str]:
     except Exception:  # noqa: BLE001 - the PATH must never break a shell call
         logger.debug("plugin_bin_dirs failed", exc_info=True)
         return []
+
+
+# --- the MCP bundles (X6) -----------------------------------------------------
+
+
+def _note(plugin: "Plugin", text: str) -> None:
+    """Append a note to the plugin's import notes, once (never a duplicate)."""
+    if not text:
+        return
+    from ziro.plugins.models import add_note
+
+    add_note(plugin, text)
+
+
+def _drop_note(plugin: "Plugin", text: str) -> None:
+    """Remove a note from the plugin's import notes (PR 1's placeholder note)."""
+    try:
+        plugin.import_errors = [n for n in plugin.import_errors if n != text]
+    except Exception:  # noqa: BLE001 - a note is never worth an exception
+        logger.debug("a plugin note could not be removed", exc_info=True)
+
+
+def _plugin_dir(plugin: "Plugin") -> Path | None:
+    """The plugin's on-disk directory (its source locator), or ``None``."""
+    source = plugin.source
+    if source is None:
+        return None
+    try:
+        d = Path(source.locator)
+    except (TypeError, ValueError):
+        return None
+    return d if d.is_dir() else None
+
+
+def _grant_detail(name: str, cfg: Mapping[str, object]) -> str:
+    """The consent detail of a bundled server: its name and what it runs.
+
+    The command and the arguments are shown EXACTLY as the bundle wrote them
+    (the ``${user_config.KEY}`` references are still references here: the
+    consent is built at import time, before any value is filled in, so a
+    sensitive value never reaches the manifest).
+    """
+    command = str(cfg.get("command") or "")
+    args = cfg.get("args")
+    parts = [command]
+    if isinstance(args, list):
+        parts += [str(a) for a in args]
+    spawn = " ".join(part for part in parts if part)
+    return f"bundled MCP server {name}: {spawn}" if spawn else f"bundled MCP server {name}"
+
+
+def apply_extras(plugin_dir: Path, plugin: "Plugin") -> None:
+    """The import-time pass over the extras of a plugin (decision 12).
+
+    Every bundle component is translated into a real MCP server component: the
+    archive is extracted (through PR 5's extractor), the manifest is read and
+    the server config is stored on the component. PR 1's placeholder note
+    (``MCP bundles are not supported yet``) is replaced by the notes of this
+    pass.
+
+    Never raises: every refusal becomes a note on the plugin.
+    """
+    try:
+        from ziro.plugins.bundles import bundle_ref
+
+        for comp in list(plugin.components):
+            ref = bundle_ref(comp)
+            if ref is None:
+                continue
+            _drop_note(plugin, f"MCP bundles are not supported yet: {ref}")
+            try:
+                apply_bundle(plugin_dir, plugin, comp)
+            except Exception as exc:  # noqa: BLE001 - an import never raises
+                _note(plugin, f"Bundled MCP server {ref} could not be loaded: {exc}")
+    except Exception:  # noqa: BLE001 - an import never raises
+        logger.debug(
+            "the plugin extras of %s could not be applied", getattr(plugin, "id", "?"), exc_info=True,
+        )
+
+
+def apply_bundle(plugin_dir: Path, plugin: "Plugin", comp: "PluginComponent") -> None:
+    """Translate one bundle component into an MCP server component.
+
+    Decision 12: the archive is extracted into the bundle cache (the cache of a
+    Claude Code install lives in the Ziro data dir, D81), the manifest is read
+    and the ``server.mcp_config`` becomes the component's config. The component
+    carries a ``process_spawn`` grant, so the consent manifest asks for it and
+    the server only runs for a trusted plugin.
+
+    Never raises: every refusal is a note on the plugin.
+    """
+    from ziro.plugins.bundles import (
+        archive_path,
+        bundle_cache_dir,
+        bundle_ref,
+        bundle_server_config,
+        default_values,
+        ensure_extracted,
+        is_url,
+        read_bundle_manifest,
+        required_keys,
+    )
+
+    ref = bundle_ref(comp)
+    if ref is None:
+        return
+    # the component is a bundle marker until this pass says otherwise
+    comp.payload["config"] = {}
+    comp.grants = []
+    cache = bundle_cache_dir(plugin_dir, plugin)
+    archive = archive_path(plugin_dir, ref, cache)
+    if archive is None or not archive.is_file():
+        if is_url(ref):
+            # only a Ziro install downloads a bundle (decision 14)
+            _note(plugin, f"Bundled MCP server {ref} is not downloaded; reinstall the plugin to fetch it")
+        else:
+            _note(plugin, f"Bundled MCP server {ref} not found")
+        return
+    dest, error = ensure_extracted(cache, archive)
+    if error is not None or dest is None:
+        _note(plugin, f"Bundled MCP server {ref} rejected: {error or 'the archive could not be extracted'}")
+        return
+    manifest, error = read_bundle_manifest(dest)
+    if error is not None or manifest is None:
+        _note(plugin, f"Bundled MCP server {ref} rejected: {error or 'the manifest could not be read'}")
+        return
+    cfg, error = bundle_server_config(manifest, dest, plugin=plugin, plugin_root=plugin_dir)
+    if error is not None or cfg is None:
+        _note(plugin, f"Bundled MCP server {ref} has no server.mcp_config")
+        return
+    name = str(manifest.get("name") or comp.name)
+    comp.name = name
+    comp.payload["config"] = cfg
+    comp.payload["bundle"] = {
+        "ref": ref,
+        "name": name,
+        "required": required_keys(manifest),
+        "defaults": default_values(manifest, dest, plugin=plugin, plugin_root=plugin_dir),
+        # the cache of this extraction: the id of a plugin can change after the
+        # import (a Claude Code install is renamed once it is read), and the
+        # runtime must find the tree the import built.
+        "cache": cache.as_posix(),
+    }
+    from ziro.plugins.models import Grant
+
+    comp.grants = [Grant(kind="process_spawn", detail=_grant_detail(name, cfg))]
+    # the bundle's own options (the plugin's own keys win)
+    from ziro.plugins.user_config import parse_user_config
+
+    schema, errors = parse_user_config(_bundle_user_config(manifest))
+    for key, option in schema.items():
+        plugin.user_config_schema.setdefault(key, option)
+    for error in errors:
+        _note(plugin, f'Bundled MCP server "{name}": {error}')
+
+
+def _bundle_user_config(manifest: Mapping[str, object]) -> dict[str, object]:
+    """The ``user_config`` of a bundle manifest, ready for PR 4's parser.
+
+    A bundle option does not have to carry a description (the bundle format
+    does not ask for one), so an empty one is filled in: PR 4's model keeps
+    its rule for the plugin manifests.
+    """
+    raw = manifest.get("user_config")
+    if not isinstance(raw, Mapping):
+        return {}
+    out: dict[str, object] = {}
+    for key, value in raw.items():
+        if isinstance(value, Mapping) and "description" not in value:
+            value = {"description": "", **value}
+        out[str(key)] = value
+    return out
+
+
+def _bundle_cache(plugin: "Plugin", comp: "PluginComponent", plugin_dir: Path) -> Path:
+    """The cache the bundle of this plugin lives in.
+
+    The import stored it on the component: the id of a plugin can change after
+    the import (a Claude Code install is renamed once it is read), and the
+    runtime must find the tree the import built.
+    """
+    from ziro.plugins.bundles import bundle_cache_dir
+
+    bundle = comp.payload.get("bundle")
+    if isinstance(bundle, Mapping):
+        stored = bundle.get("cache")
+        if isinstance(stored, str) and stored:
+            return Path(stored)
+    return bundle_cache_dir(plugin_dir, plugin)
+
+
+def _bundle_config_now(
+    plugin: "Plugin", comp: "PluginComponent", ref: str,
+) -> tuple[dict[str, object], str | None]:
+    """The config of the bundle as it is NOW, or the note that stops it.
+
+    The extraction is bound to the archive the consent covers (the directory
+    name and the marker carry its sha256), so a tree that does not come from
+    these bytes is built again instead of being run. The config is read from
+    that tree, so a stale extraction is never served.
+    """
+    from ziro.plugins.bundles import (
+        archive_path,
+        bundle_cache_dir,
+        bundle_server_config,
+        ensure_extracted,
+        read_bundle_manifest,
+    )
+
+    plugin_dir = _plugin_dir(plugin)
+    if plugin_dir is None:
+        # the tree of the plugin is unknown: the config of the import is all
+        # there is
+        stored = comp.payload.get("config")
+        return (dict(stored) if isinstance(stored, Mapping) else {}), None
+    cache = _bundle_cache(plugin, comp, plugin_dir)
+    archive = archive_path(plugin_dir, ref, cache)
+    if archive is None or not archive.is_file():
+        return {}, f"Bundled MCP server {ref} not found"
+    dest, error = ensure_extracted(cache, archive)
+    if error is not None or dest is None:
+        return {}, f"Bundled MCP server {ref} rejected: {error or 'the archive could not be extracted'}"
+    manifest, error = read_bundle_manifest(dest)
+    if error is not None or manifest is None:
+        return {}, f"Bundled MCP server {ref} rejected: {error or 'the manifest could not be read'}"
+    cfg, error = bundle_server_config(manifest, dest, plugin=plugin, plugin_root=plugin_dir)
+    if error is not None or cfg is None:
+        return {}, f"Bundled MCP server {ref} has no server.mcp_config"
+    return cfg, None
+
+
+def bundle_runtime_config(
+    plugin: "Plugin", comp: "PluginComponent",
+) -> tuple[dict[str, object], str | None]:
+    """The run-time config of a bundled MCP server (decision 13).
+
+    The values are the manifest's defaults overlaid with the user's own values
+    (PR 4's store, the sensitive ones included): a required key without a
+    value means the server is not started. The ``${user_config.KEY}``
+    references of the config are then replaced by those values.
+
+    The config always comes from the CURRENT extraction (the one that matches
+    the consented archive), never from a stale one.
+
+    The note (or ``None``) is returned: it is a message for the user, never an
+    exception.
+    """
+    from ziro.plugins.bundles import substitute
+
+    bundle = comp.payload.get("bundle")
+    if not isinstance(bundle, Mapping):
+        return {}, "the bundle is not loaded"
+    ref = str(bundle.get("ref") or "")
+    name = str(bundle.get("name") or comp.name)
+    raw_required = bundle.get("required")
+    required = [str(k) for k in raw_required] if isinstance(raw_required, list) else []
+    raw_defaults = bundle.get("defaults")
+    defaults = {str(k): str(v) for k, v in raw_defaults.items()} if isinstance(raw_defaults, Mapping) else {}
+    try:
+        from ziro.plugins.user_config import get_values
+
+        stored = get_values(plugin.id, include_sensitive=True)
+    except Exception:  # noqa: BLE001 - a store that cannot be read means the defaults only
+        stored = {}
+    values = dict(defaults)
+    values.update({str(k): str(v) for k, v in stored.items()})
+    if any(not values.get(key, "").strip() for key in required):
+        return {}, f'Bundled MCP server "{name}" was not started: it needs configuration'
+    cfg, note = _bundle_config_now(plugin, comp, ref)
+    if note is not None:
+        return {}, note
+    out = substitute(cfg, {f"user_config.{k}": v for k, v in values.items()})
+    if not isinstance(out, dict):  # pragma: no cover - substitute keeps the dict
+        return {}, f'Bundled MCP server "{name}" was not started: its configuration is not usable'
+    return out, None
+

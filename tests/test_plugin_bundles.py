@@ -155,6 +155,39 @@ def test_the_extraction_is_bound_to_the_archive_bytes(tmp_path):
     assert err is None and again is not None and marker.is_file()
 
 
+def test_an_edited_file_forces_the_extraction_again(tmp_path):
+    """The marker holds the digest of every file of the tree: a tree that was
+    edited after the extraction is extracted again, never run."""
+    from ziro.plugins.bundles import ensure_extracted, extracted_dir, safe_extract
+    arc = _zip(tmp_path / "b.mcpb", {"manifest.json": json.dumps(MANIFEST), "server/index.js": "//"})
+    cache = tmp_path / ".mcpb-cache"
+    dest = extracted_dir(cache, arc)
+    assert safe_extract(arc, dest) is None
+    (dest / "server" / "index.js").write_text("// edited", encoding="utf-8")
+    again, err = ensure_extracted(cache, arc)
+    assert err is None and again is not None
+    assert (again / "server" / "index.js").read_text(encoding="utf-8") == "//"
+
+
+def test_a_marker_that_names_a_file_outside_the_tree_is_refused(tmp_path):
+    """A marker this module did not write is not a marker."""
+    import hashlib
+    from ziro.plugins.bundles import ensure_extracted, extracted_dir, safe_extract
+    arc = _zip(tmp_path / "b.mcpb", {"manifest.json": json.dumps(MANIFEST)})
+    cache = tmp_path / ".mcpb-cache"
+    dest = extracted_dir(cache, arc)
+    assert safe_extract(arc, dest) is None
+    outside = tmp_path / "outside.txt"
+    outside.write_text("x", encoding="utf-8")
+    marker = dest / ".ziro-bundle-sha256"
+    digest = marker.read_text(encoding="utf-8").splitlines()[0]
+    marker.write_text(
+        f"{digest}  {hashlib.sha256(b'x').hexdigest()}  ../outside.txt\n", encoding="utf-8")
+    again, err = ensure_extracted(cache, arc)
+    assert err is None and again is not None
+    assert "../outside.txt" not in marker.read_text(encoding="utf-8")
+
+
 def test_a_changed_archive_gets_its_own_tree(tmp_path):
     """Two archives with the same name never share a tree."""
     from ziro.plugins.bundles import extracted_dir

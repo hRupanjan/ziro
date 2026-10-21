@@ -304,6 +304,11 @@ def import_claude_code(
     from ziro.plugins.frontmatter import apply_frontmatter
 
     apply_frontmatter(plugin, plugin_dir)
+    # X6: the bundles of the plugin are extracted and translated here (the
+    # consent manifest and the MCP surfacing read the result).
+    from ziro.plugins.extras import apply_extras
+
+    apply_extras(plugin_dir, plugin)
     if origin != "claude-code":  # D93: a Claude Code install already has its packages
         # the data dir is keyed by the id the plugin is installed under (the
         # ledger id), which is the id the runtime hands to the plugin.

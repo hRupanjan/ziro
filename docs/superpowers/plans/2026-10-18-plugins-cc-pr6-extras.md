@@ -1585,7 +1585,7 @@ def test_bundle_cache_dir_by_origin(tmp_path):
 - Consumes: Task 9; `parse_user_config`, `get_values` (PR 4); `Plugin.user_config_schema` (PR 4), `Plugin.import_errors` (PR 1); PR 1's bundle marker component and its note `MCP bundles are not supported yet: <value>` (decision 1). PR 1 already gives `monitor` components their `shell_exec` grant.
 - Produces: `extras.apply_extras(plugin_dir: Path, plugin: Plugin) -> None` (never raises; runs `apply_bundle` on each component whose `bundle_ref(comp)` is not None); `extras.apply_bundle(plugin_dir: Path, plugin: Plugin, comp: PluginComponent) -> None`; `extras.bundle_runtime_config(plugin: Plugin, comp: PluginComponent) -> tuple[dict[str, object], str | None]`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_bundle_surfacing.py
@@ -1697,8 +1697,8 @@ def test_import_claude_code_runs_apply_extras(tmp_path):
     assert "MCP bundles are not supported yet: ./weather.mcpb" not in p.import_errors
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_bundle_surfacing.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'apply_extras'`.
-- [ ] **Step 3: Implement**
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_bundle_surfacing.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'apply_extras'`.
+- [x] **Step 3: Implement**
   - `extras.py`: `_note(plugin, text)` appends when absent. `apply_extras`: for each component in a list copy with `bundle_ref(comp)` not None: remove PR 1's `f"MCP bundles are not supported yet: {ref}"` from `plugin.import_errors`, then `try: apply_bundle(...)` `except Exception as exc`: `_note(plugin, f"Bundled MCP server {ref} could not be loaded: {exc}")`.
   - `apply_bundle` exactly per decision 12: `ref = bundle_ref(comp)`; `cache = bundle_cache_dir(plugin_dir, plugin)`; `archive = archive_path(plugin_dir, ref, cache)`; set `comp.payload["config"] = {}` and `comp.grants = []` first; missing archive gives the URL or local note and returns; `dest = extracted_dir(cache, archive)`; extract unless `dest / "manifest.json"` exists (error gives `rejected:` note); `read_bundle_manifest` error gives the `rejected:` note; `bundle_server_config` note gives `Bundled MCP server {ref} has no server.mcp_config`; then `comp.name = name`, `comp.payload["config"] = cfg`, `comp.payload["bundle"] = {"ref": ref, "name": name, "required": required_keys(m), "defaults": default_values(m, dest)}`, `comp.grants = [Grant(kind="process_spawn", detail=f"bundled MCP server {name}")]`; `schema, errs = parse_user_config(m.get("user_config") or {})`; `plugin.user_config_schema.setdefault(k, v)` per key; each error noted as `Bundled MCP server "{name}": {e}`.
   - `bundle_runtime_config` exactly per decision 13 (`get_values` imported from `ziro.plugins.user_config` inside the function, call wrapped in `try/except Exception` giving `{}`; `substitute(config, {f"user_config.{k}": v for k, v in values.items()})`).
@@ -1717,8 +1717,8 @@ def test_import_claude_code_runs_apply_extras(tmp_path):
             else:
                 server = ...  # the existing statement, unchanged
 ```
-- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_plugins_discovery.py tests/test_plugin_mcp_scope.py tests/test_plugin_installer.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins-cc): surface .mcpb/.dxt bundles as plugin MCP servers` (trailer).
+- [x] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_plugins_discovery.py tests/test_plugin_mcp_scope.py tests/test_plugin_installer.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins-cc): surface .mcpb/.dxt bundles as plugin MCP servers` (trailer).
 
 ### Task 11: URL bundles: download at stage, trust hash covers downloads
 
@@ -2866,3 +2866,52 @@ gh pr create \
   command and its arguments staying separate, the local reference that leaves the plugin tree (a symlink
   out of the tree included), the Claude Code install caching outside its tree (D81) and the marker
   component rules.
+- **Task 10 deviation 1 (the consent grant shows the command and the argv).** Decision 12 gives the
+  grant the detail `bundled MCP server <name>`; the brief for this task asks for the command and the
+  argv to be shown exactly, so the detail is `bundled MCP server <name>: <command> <args...>`, the
+  arguments exactly as the bundle wrote them (the same shape as the `process_spawn` grant of a
+  `.mcp.json` server). The detail is built at import time, BEFORE any value is filled in, so a
+  `${user_config.KEY}` is still a reference there and a sensitive value never reaches the consent
+  manifest, a note or a log line.
+- **Task 10 deviation 2 (the run-time config comes from the CURRENT extraction).** The plan's
+  `bundle_runtime_config` fills the stored config with the user's values. The brief for this task asks
+  for the server to always run from the extraction that matches the consented archive, so the run-time
+  half re-derives the config from the CURRENT tree (`ensure_extracted`, which rebuilds a tree that does
+  not match the archive) and only falls back to the stored config when the plugin's directory is
+  unknown. A stale extraction is therefore never served, and a tree that was edited after the
+  extraction is rebuilt from the archive instead of being run.
+- **Task 10 deviation 3 (the marker binds the FILES of the tree, not only the archive).** Task 9's
+  marker holds the sha256 of the archive, which ties a tree to the bytes it came from, but it cannot
+  see a file that was EDITED inside the tree (the cache is not part of the trust hash, so nothing else
+  covers it). The marker now holds the digest of the archive AND the digest of every file the
+  extraction produced (`<sha256>  <path>`, the `sha256sum` format), and `ensure_extracted` rebuilds a
+  tree whose files do not match. A file that was ADDED is ignored (a server may write its own state
+  next to its code). Cost: the tree is hashed on every import and on every run-time resolution (the
+  archive was already hashed for the directory name), so a big bundle pays for it; a cached
+  verification (by the archive's stamp) is the obvious follow-up.
+- **Task 10 deviation 4 (a bundle option does not need a description).** PR 4's `UserConfigOption`
+  requires a description, and the plan's `parse_user_config(m.get("user_config") or {})` would then
+  reject every option of a bundle (the bundle format does not ask for one) and the plan's own test
+  (`{"api_key", "units"} <= set(p.user_config_schema)`) would fail. An empty description is filled in
+  before the parse, so PR 4's model and its rule for the plugin manifests stay as they are.
+- **Task 10 deviation 5 (the cache dir is stored on the component).** `bundle_cache_dir` is keyed by
+  `plugin.id`, but a Claude Code install is RENAMED once the discovery has read it (`cc/name` instead
+  of `local/name`), so the id of the import and the id of the run time differ and the run time would
+  look for the tree in another directory. The import stores the cache it used on the component
+  (`payload["bundle"]["cache"]`) and the run time uses it. The bundle cache of a Ziro install lives
+  inside the plugin tree (the id does not matter there) and the one of a Claude Code install lives in
+  the Ziro data dir (D81).
+- **Task 10 deviation 6 (a sensitive value may reach the argv).** PR 4 refuses a sensitive option in a
+  command line (an argv entry shows in `ps`), and the bundle path would inherit that rule. The plan
+  pins the opposite (`"--key=K" in cfg["args"]`, with `api_key` marked sensitive), and the bundle
+  format asks for the value in the arguments, so the plan wins: the value is filled in from PR 4's
+  store (the keyring for a sensitive option) and it reaches the argv. It never reaches a note, a log
+  line, the consent manifest or the console; the consent shows the reference, not the value. The URL
+  and header rules of PR 4 still apply (the bundle config goes through `_cc_mcp_to_server`), and a
+  bundle that ships no `command` is refused (a bundle is a stdio server).
+- **Task 10 test file.** The plan's six tests are written verbatim; eleven more cover the consent
+  grant (the command and the argv, and no secret in it), the `pending_trust` gate, the strict
+  security gate, the headless gate, the freshness of the extraction (a tampered file is rebuilt, a
+  changed archive gets its own tree), the Claude Code install after the id is renamed, the values
+  never reaching a note or the console, an import that never raises and the cache being the only
+  thing a bundle writes in the plugin tree.

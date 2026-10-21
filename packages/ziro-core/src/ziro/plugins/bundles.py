@@ -13,11 +13,12 @@ ships an MCP server, so this module treats every byte of it as hostile:
   leaves a usable tree behind.
 * The extraction is BOUND to the bytes of the archive it came from. The
   extraction directory is named after the archive's sha256 and carries a
-  marker file with the full digest. A tree whose marker is missing or does not
-  match the archive is extracted again, so nothing is ever run from an
-  extraction that does not correspond to the archive the consent covers (the
-  archive itself is plugin content, or a download under
-  ``.mcpb-cache/downloads/``, so the consent covers its bytes).
+  marker file with the full digest AND the digest of every file the
+  extraction produced. A tree whose marker is missing, does not match the
+  archive, or whose files were edited after the extraction is extracted
+  again, so nothing is ever run from an extraction that does not correspond to
+  the archive the consent covers (the archive itself is plugin content, or a
+  download under ``.mcpb-cache/downloads/``, so the consent covers its bytes).
 * The manifest is untrusted too. Its values are plain strings, lists of
   strings and mappings of strings to strings. A command and its arguments stay
   SEPARATE (an argv list, never a shell string), and the ``${...}``
@@ -199,12 +200,80 @@ def _marker_path(dest: Path) -> Path:
     return dest / _MARKER_NAME
 
 
-def _marker_matches(dest: Path, digest: str) -> bool:
-    """Whether an extracted tree is the one of the archive with this digest."""
+def _file_digest(path: Path) -> str:
+    """The sha256 of a file (streamed, so a big file costs no memory)."""
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(_CHUNK_BYTES), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _tree_manifest(root: Path) -> list[str]:
+    """``<sha256>  <relative path>`` for every file of an extracted tree.
+
+    The marker holds this list, so a file that was EDITED after the extraction
+    is detected (a file that was ADDED is not: a server may write its own
+    state next to its code).
+    """
+    out: list[str] = []
     try:
-        return _marker_path(dest).read_text(encoding="utf-8").strip() == digest
+        files = sorted(p for p in root.rglob("*") if p.is_file() and p.name != _MARKER_NAME)
+    except OSError:  # pragma: no cover - an unreadable tree is not a tree
+        return out
+    for path in files:
+        try:
+            rel = path.relative_to(root).as_posix()
+            out.append(f"{_file_digest(path)}  {rel}")
+        except (OSError, ValueError):  # pragma: no cover - a file that cannot be read
+            continue
+    return out
+
+
+def _write_marker(dest: Path, digest: str) -> None:
+    """Write the marker of an extracted tree (the archive digest and the files)."""
+    try:
+        lines = [digest, *_tree_manifest(dest)]
+        _marker_path(dest).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError as exc:  # pragma: no cover - the tree stays, it is extracted again
+        logger.debug("the bundle marker could not be written: {}", exc)
+
+
+def _marker_matches(dest: Path, digest: str) -> bool:
+    """Whether an extracted tree is the one of the archive with this digest.
+
+    The marker holds the digest of the archive AND the digest of every file the
+    extraction produced, so a tree that was edited after the extraction is
+    refused (it is extracted again instead of being run).
+    """
+    try:
+        text = _marker_path(dest).read_text(encoding="utf-8")
     except OSError:
         return False
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != digest:
+        return False
+    recorded = lines[1:]
+    if not recorded:
+        # a marker without the file list is not enough: the tree could have
+        # been edited
+        return False
+    for line in recorded:
+        parts = line.split("  ", 1)
+        if len(parts) != 2:
+            return False
+        want, rel = parts
+        path = dest / rel
+        try:
+            # a recorded path stays inside the tree: a marker that names a file
+            # outside it is not a marker this module wrote
+            if not path.resolve().is_relative_to(dest.resolve()):
+                return False
+            if not path.is_file() or _file_digest(path) != want:
+                return False
+        except (OSError, RuntimeError, ValueError):
+            return False
+    return True
 
 
 def _remove_path(path: Path) -> None:
@@ -261,10 +330,7 @@ def safe_extract(archive: Path, dest: Path) -> str | None:
     except OSError as exc:
         shutil.rmtree(tmp, ignore_errors=True)
         return str(exc)
-    try:
-        _marker_path(dest).write_text(digest + "\n", encoding="utf-8")
-    except OSError as exc:  # pragma: no cover - the tree stays, it is extracted again
-        logger.debug("the bundle marker could not be written: {}", exc)
+    _write_marker(dest, digest)
     return None
 
 

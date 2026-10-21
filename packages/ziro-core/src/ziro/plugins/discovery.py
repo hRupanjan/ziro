@@ -923,17 +923,37 @@ def enabled_plugin_mcp_servers(
                     p.id, base, headless=headless, entry=p.trust_entry)
             if dangerous and not trusted:  # before translating: it mkdirs the plugin data dir
                 continue
-            try:
-                server = _cc_mcp_to_server(
-                    cfg, name=comp.name, plugin_root=base, plugin_id=p.id,
-                    allow_helper=bool(trusted) and _has_helper(cfg),
-                    user_config=user_config.code_values(p.id) if comp.payload.get("user_config_refs") else None,
-                )
-            except Exception as exc:  # noqa: BLE001 (one bad component must not block a session)
-                logger.debug("plugin %s mcp server %r skipped: %s", p.id, comp.name, exc)
-                if isinstance(exc, _SinkError):  # our own messages: option and header names, never a value
-                    add_note(p, f"mcp server {printable_ascii(comp.name)[:80]} is off: {printable_ascii(str(exc))[:200]}")
-                continue
+            bundle = comp.payload.get("bundle")
+            if isinstance(bundle, dict):
+                # X6: a bundled MCP server. Its values are the user's own (PR 4)
+                # and its config comes from the extraction that matches the
+                # consented archive. It needs the same trust as any other
+                # stdio server, and it is held back by the same pending_trust.
+                from ziro.plugins.extras import bundle_runtime_config
+
+                bundle_cfg, note = bundle_runtime_config(p, comp)
+                if note is not None:
+                    add_note(p, note)
+                    continue
+                try:
+                    server = _cc_mcp_to_server(
+                        bundle_cfg, name=comp.name, plugin_root=base, plugin_id=p.id,
+                    )
+                except Exception as exc:  # noqa: BLE001 (one bad component must not block a session)
+                    logger.debug("plugin %s bundled mcp server %r skipped: %s", p.id, comp.name, exc)
+                    continue
+            else:
+                try:
+                    server = _cc_mcp_to_server(
+                        cfg, name=comp.name, plugin_root=base, plugin_id=p.id,
+                        allow_helper=bool(trusted) and _has_helper(cfg),
+                        user_config=user_config.code_values(p.id) if comp.payload.get("user_config_refs") else None,
+                    )
+                except Exception as exc:  # noqa: BLE001 (one bad component must not block a session)
+                    logger.debug("plugin %s mcp server %r skipped: %s", p.id, comp.name, exc)
+                    if isinstance(exc, _SinkError):  # our own messages: option and header names, never a value
+                        add_note(p, f"mcp server {printable_ascii(comp.name)[:80]} is off: {printable_ascii(str(exc))[:200]}")
+                    continue
             if server is None:
                 continue
             out[f"{ns}:{comp.name}"] = server
