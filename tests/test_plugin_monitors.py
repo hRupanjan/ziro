@@ -744,6 +744,60 @@ async def test_the_chain_is_re_evaluated_when_the_mode_changes(tmp_path, monkeyp
         mgr.stop_all()
 
 
+async def test_a_monitor_refused_by_ask_starts_after_the_agent_changes(tmp_path, monkeypatch):
+    """An ``ask`` refusal does not kill the monitor for the whole session.
+
+    The user switches to an agent that allows the shell: the monitor starts
+    again (the refusal is reported once, but the monitor is re-armed)."""
+    from ziro.plugins.monitors import MonitorManager
+    _bash_or_skip()
+    _setup(tmp_path, monkeypatch, command=_py("import time; time.sleep(30)"))
+    mgr = MonitorManager()
+    shown: list[str] = []
+    mgr.set_display_sink(shown.append)
+    try:
+        # the shipped default agent asks on shell:run_shell
+        await mgr.sync(_cfg(tmp_path, agent_id="default"))
+        assert mgr._running == [], "the monitor ran a command the agent asks about"
+        assert shown and "approval" in shown[0]
+        # the user switches to an agent that allows the shell: the monitor runs
+        await mgr.sync(_cfg(tmp_path, agent_id="researcher"))
+        assert mgr.running_labels() == ["mon:tick"], "the monitor stayed dead after the agent changed"
+    finally:
+        mgr.stop_all()
+
+
+async def test_a_monitor_never_runs_when_the_permission_policy_cannot_be_loaded(tmp_path, monkeypatch):
+    """A policy that cannot be loaded is a refusal, not a blank cheque.
+
+    Without the F06 verdict the chain cannot say "allow", so no monitor runs
+    (a monitor starts without a human)."""
+    from ziro.core import agent_profiles
+    from ziro.plugins.monitors import MonitorManager
+    _bash_or_skip()
+    _setup(tmp_path, monkeypatch, command=_py("print('nope')"))
+    mgr = MonitorManager()
+    shown: list[str] = []
+    mgr.set_display_sink(shown.append)
+    real_profile = agent_profiles.get_agent_profile("researcher")
+
+    class _Broken:
+        def __getattr__(self, name: str):  # noqa: ANN401 - a test double
+            if name == "load_permissions":
+                def _boom() -> object:
+                    raise RuntimeError("the policy file is broken")
+                return _boom
+            return getattr(real_profile, name)
+
+    monkeypatch.setattr(agent_profiles, "get_agent_profile", lambda agent_id=None: _Broken())
+    try:
+        await mgr.sync(_cfg(tmp_path, agent_id="researcher"))
+        assert mgr._running == [], "the monitor ran without a permission policy"
+        assert shown and "policy could not be loaded" in shown[0]
+    finally:
+        mgr.stop_all()
+
+
 async def test_the_monitor_command_runs_under_an_agent_that_allows_shell(tmp_path, monkeypatch):
     """The gate is the agent's policy, not a blanket refusal: an agent that
     allows the shell still gets its monitors."""

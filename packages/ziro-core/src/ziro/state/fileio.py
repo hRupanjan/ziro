@@ -7,6 +7,7 @@ metadata, never the source of truth)."""
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import sys
@@ -88,6 +89,15 @@ def file_lock(path: Path, *, lock_path: Path | None = None) -> Iterator[None]:
 
     A lock file that cannot be created or locked is not fatal: the write
     itself is still atomic.
+
+    The ONE exception is a SYMLINK at the lock path on POSIX: the lock is
+    opened with ``O_NOFOLLOW``, so a symlink planted there is refused, and
+    the write is REFUSED too (an ``OSError``): a lock that acts on the file
+    somebody else pointed it at is not a lock, and running the write
+    unlocked is exactly what the lock is there to prevent. On Windows there
+    is no ``O_NOFOLLOW``: the lock path is opened as it is (a symlink or a
+    junction there is followed, so the lock protects the target rather than
+    the path), and the write stays atomic.
     """
     with _FILE_LOCK:
         fd: int | None = None
@@ -99,8 +109,7 @@ def file_lock(path: Path, *, lock_path: Path | None = None) -> Iterator[None]:
                 if os.name != "nt":
                     # POSIX: a SYMLINKED lock file is refused (O_NOFOLLOW):
                     # the lock must never act on a file somebody else pointed
-                    # it at. The lock is then simply not taken (the write
-                    # itself is still atomic).
+                    # it at.
                     flags |= getattr(os, "O_NOFOLLOW", 0)
                 fd = os.open(lock, flags, 0o600)
                 # msvcrt locks a byte of the file, and a zero-length file has
@@ -117,7 +126,13 @@ def file_lock(path: Path, *, lock_path: Path | None = None) -> Iterator[None]:
                     import fcntl
 
                     fcntl.flock(fd, fcntl.LOCK_EX)
-            except OSError:
+            except OSError as exc:
+                if os.name != "nt" and exc.errno == errno.ELOOP:
+                    # a symlink at the lock path: the write is refused
+                    raise OSError(
+                        errno.ELOOP,
+                        f"the lock path {lock} is a symlink: the write is refused",
+                    ) from None
                 pass
             yield
         finally:

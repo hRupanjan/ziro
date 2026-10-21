@@ -132,8 +132,9 @@ def test_a_symlinked_lock_path_is_never_followed(
     """The lock file is opened with ``O_NOFOLLOW``: a symlink planted in the
     lock dir never makes the lock act on the file it points at.
 
-    The lock only ever writes its one byte, so the impact is small, but a
-    lock that acts on an arbitrary file is a lock that does not lock."""
+    The write is REFUSED too: a lock that acts on an arbitrary file is a
+    lock that does not lock, and running the write unlocked is exactly what
+    the lock is there to prevent."""
     import os
 
     from ziro.core import settings_io
@@ -148,11 +149,12 @@ def test_a_symlinked_lock_path_is_never_followed(
     lock = settings_io.settings_lock_path(agent / "settings.yaml")
     lock.parent.mkdir(parents=True, exist_ok=True)
     lock.symlink_to(target)
-    write_section(agent, "plugins", {"enabled": True})
+    with pytest.raises(OSError):
+        write_section(agent, "plugins", {"enabled": True})
     # the symlink was not followed: the file it points at is untouched
     assert target.read_bytes() == b""
-    # the write itself happened anyway (the lock is a hardening measure)
-    assert (agent / "settings.yaml").is_file()
+    # the write was refused as well (it never ran unlocked)
+    assert not (agent / "settings.yaml").exists()
 
 
 def test_two_writers_never_lose_a_section(

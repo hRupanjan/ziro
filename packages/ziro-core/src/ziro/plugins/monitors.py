@@ -334,6 +334,12 @@ class MonitorManager:
         # per SESSION (the manager is the session), NOT per thread: a thread
         # switch must never start a second copy of the same monitor.
         self._started: set[tuple[str, str]] = set()
+        # (plugin_id, monitor name) of the monitors whose LAST attempt was
+        # REFUSED (a ``deny`` or an ``ask``). A refused monitor is re-armed
+        # when the chain allows it again (the user switched to an agent or a
+        # mode that permits the command), so the refusal never kills the
+        # monitor for the whole session.
+        self._refused: set[tuple[str, str]] = set()
         self._running: list[_Running] = []
         # The lines waiting for the model, per thread.
         self._pending: dict[str, list[str]] = {}
@@ -690,14 +696,17 @@ class MonitorManager:
                     continue
                 key = (plugin.id, entry.name)
                 with self._lock:
-                    if key in self._started:
+                    # A monitor that was refused is NOT skipped: it is re-armed
+                    # as soon as the chain allows it again (the user switched
+                    # to an agent or a mode that permits the command).
+                    if key in self._started and key not in self._refused:
                         continue
                 if not _due(entry.when, plugin, skills):
                     continue
                 if self._at_ceiling():
                     continue
                 with self._lock:
-                    if key in self._started:
+                    if key in self._started and key not in self._refused:
                         continue
                     self._started.add(key)
                 await self._start(thread_id, plugin, base, entry, workspace, chain=chain)
@@ -762,6 +771,19 @@ class MonitorManager:
         """Forget a monitor that never started, so a later turn may retry it."""
         with self._lock:
             self._started.discard((plugin_id, entry_name))
+            self._refused.discard((plugin_id, entry_name))
+
+    def _mark_refused(self, plugin_id: str, entry_name: str) -> bool:
+        """Mark a monitor as refused; True when the refusal is NEW.
+
+        The refusal is reported ONCE (the mark stays), but the monitor is
+        re-armed when the chain allows it again.
+        """
+        with self._lock:
+            key = (plugin_id, entry_name)
+            fresh = key not in self._refused
+            self._refused.add(key)
+            return fresh
 
     def _stop_running(self, running: _Running, *, forget: bool = False) -> None:
         """Stop one monitor: cancel its reader task and kill its process tree."""
@@ -770,6 +792,7 @@ class MonitorManager:
                 self._running.remove(running)
             if forget:
                 self._started.discard((running.plugin_id, running.entry_name))
+                self._refused.discard((running.plugin_id, running.entry_name))
         try:
             running.task.cancel()
         except Exception:  # noqa: BLE001
@@ -808,16 +831,21 @@ class MonitorManager:
             # ONCE (the mark stays, so the monitor is not retried every turn).
             # An "ask" is a refusal too: a monitor starts without a human, so
             # an unattended process can never be approved.
+            #
+            # The refusal does NOT kill the monitor for the whole session: it
+            # is re-armed as soon as the chain allows the command again (the
+            # user switched to an agent or a mode that permits it).
             reason = verdict.reason if not verdict.allow else ASK_REASON
             logger.warning(
                 "the plugin monitor {} was not started: the shell gate refused the "
                 "command: {}", label, reason,
             )
-            self._notify_refusal(
-                thread_id, label,
-                f"plugin monitor {label} was not started: the shell gate refused "
-                f"the command ({reason})",
-            )
+            if self._mark_refused(plugin.id, entry.name):
+                self._notify_refusal(
+                    thread_id, label,
+                    f"plugin monitor {label} was not started: the shell gate refused "
+                    f"the command ({reason})",
+                )
             return
         shell: "BackgroundShell | None" = None
         holder: list["BackgroundShell"] = []
@@ -846,6 +874,8 @@ class MonitorManager:
             return
         task = asyncio.ensure_future(self._pump(thread_id, label, plugin.id, shell))
         with self._lock:
+            # the monitor runs: it is not a refusal any more
+            self._refused.discard((plugin.id, entry.name))
             self._running.append(
                 _Running(
                     thread_id=thread_id,
@@ -1281,13 +1311,25 @@ def _shell_gate_verdict(
     The verdict and the permission action (``allow`` / ``ask`` / ``deny`` /
     ``none``) are returned. The gate is a pure verdict (no side effect)."""
     from ziro.tools.shell import evaluate_shell_command
-    from ziro.tools.shell_models import ShellConfig
+    from ziro.tools.shell_models import GateDecision, ShellConfig
 
     if chain is None:
         chain = _ShellChain(
             ShellConfig(enabled=True, workdir=str(workspace) if workspace else None),
             None,
             None,
+            False,
+        )
+    if not chain.policy_known:
+        # The agent's permission policy could not be loaded: the F06 verdict
+        # is missing, so the chain cannot say "allow". A monitor runs without
+        # a human, so a missing policy is a REFUSAL (fail closed).
+        return (
+            GateDecision(
+                allow=False,
+                reason="the agent's permission policy could not be loaded",
+            ),
+            "deny",
         )
     decision, action = evaluate_shell_command(
         command,
@@ -1304,11 +1346,15 @@ class _ShellChain(NamedTuple):
 
     ``shell_cfg`` is the agent's own ``ShellConfig`` (its denylist, its
     allowlist, its confinement), ``policy`` its F06 permission policy and
-    ``mode_spec`` the mode overlay that policy is read through."""
+    ``mode_spec`` the mode overlay that policy is read through.
+    ``policy_known`` says whether that policy could be loaded at all: a chain
+    without it refuses every command (a monitor may not run without the
+    agent's verdict)."""
 
     shell_cfg: "ShellConfig"
     policy: "PermissionPolicy | None"
     mode_spec: "ModeSpec | None"
+    policy_known: bool = True
 
 
 def _agent_shell_chain(
@@ -1319,8 +1365,12 @@ def _agent_shell_chain(
     The monitor's command is vetted with the policy of the agent that runs the
     session, exactly like ``run_shell``: the agent's ``ShellConfig`` (its
     denylist, its allowlist, its confinement) and its F06 permission policy
-    (with the mode overlay). An agent that cannot be resolved falls back to a
-    plain enabled ``ShellConfig`` and no permission policy."""
+    (with the mode overlay).
+
+    An agent that cannot be resolved, or a policy that cannot be loaded, is a
+    REFUSAL: the chain says so (``policy_known`` is False) and no monitor
+    runs, because a monitor starts without a human and the agent's verdict
+    is the only thing that says whether it may."""
     from ziro.core.agent_profiles import get_agent_profile
     from ziro.tools.shell_models import ShellConfig
 
@@ -1330,7 +1380,7 @@ def _agent_shell_chain(
         profile = get_agent_profile(agent_id)
     except Exception:  # noqa: BLE001 - an unknown agent falls back
         logger.debug("the agent of the monitor run could not be resolved", exc_info=True)
-        return _ShellChain(fallback, None, None)
+        return _ShellChain(fallback, None, None, False)
     try:
         shell_cfg = profile.load_shell_config()
     except Exception:  # noqa: BLE001
@@ -1341,10 +1391,13 @@ def _agent_shell_chain(
         # directory the monitor never runs in.
         shell_cfg = shell_cfg.model_copy(update={"workdir": str(workspace)})
     policy = None
+    policy_known = True
     try:
         policy = profile.load_permissions()
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - a policy that cannot be read is a refusal
+        logger.debug("the permission policy of the monitor run could not be read", exc_info=True)
         policy = None
+        policy_known = False
     mode_spec = None
     try:
         from ziro.permissions.mode import resolve_spec
@@ -1353,7 +1406,7 @@ def _agent_shell_chain(
         mode_spec = resolve_spec({"configurable": dict(configurable)}, modes_cfg)
     except Exception:  # noqa: BLE001
         mode_spec = None
-    return _ShellChain(shell_cfg, policy, mode_spec)
+    return _ShellChain(shell_cfg, policy, mode_spec, policy_known)
 
 
 def _remove_monitor_files(shell: "BackgroundShell") -> None:

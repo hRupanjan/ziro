@@ -1899,20 +1899,55 @@ class ZiroTUI(App):
         reinvokes: "list[HumanMessage] | None" = None,
     ) -> None:
         """Run the queued work in order: the lines the user typed, then the
-        subagent re-invokes, then the monitor wakes."""
+        subagent re-invokes, then the monitor wakes.
+
+        A queued item that raises never loses the items behind it: the
+        remainder goes back into the queue (in front of the items that
+        arrived meanwhile), so the next drain runs it.
+        """
         try:
-            for text in pending:
-                await self._dispatch_line(text, await_turn=True)
-            for human in reinvokes or []:
-                await self._run_reinvoke_turn(human)
-            for wake in wakes or []:
-                await self._run_wake_turn(wake)
+            for index, text in enumerate(pending):
+                try:
+                    await self._dispatch_line(text, await_turn=True)
+                except Exception:
+                    self._requeue(pending[index + 1:], list(reinvokes or []), list(wakes or []))
+                    raise
+            for index, human in enumerate(reinvokes or []):
+                try:
+                    await self._run_reinvoke_turn(human)
+                except Exception:
+                    self._requeue([], list((reinvokes or [])[index + 1:]), list(wakes or []))
+                    raise
+            for index, wake in enumerate(wakes or []):
+                try:
+                    await self._run_wake_turn(wake)
+                except Exception:
+                    self._requeue([], [], list((wakes or [])[index + 1:]))
+                    raise
         finally:
             self._turn_scheduled = False
             # Something was queued while this drain ran (a typed line, a wake,
             # a re-invoke): it is drained now, in the same worker.
             if self._pending_input or self._pending_wakes or self._pending_reinvokes:
                 self.call_after_refresh(self._drain_pending)
+
+    def _requeue(
+        self,
+        lines: list[str],
+        reinvokes: "list[HumanMessage]",
+        wakes: "list[HumanMessage]",
+    ) -> None:
+        """Put the items a failed drain did not run back into the queue.
+
+        They go in FRONT of the items that arrived while the drain ran (the
+        queue is a FIFO), so nothing is lost and the order is kept.
+        """
+        if lines:
+            self._pending_input = list(lines) + self._pending_input
+        if reinvokes:
+            self._pending_reinvokes = list(reinvokes) + self._pending_reinvokes
+        if wakes:
+            self._pending_wakes = list(wakes) + self._pending_wakes
 
     async def _run_reinvoke_turn(self, human: "HumanMessage") -> None:
         """Run the prepared subagent re-invoke inside the drain worker.

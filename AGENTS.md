@@ -687,7 +687,11 @@ explicitly trusted** — the security spine.
   an unattended process can never be approved; only an explicit `allow` starts one), the agent's own
   `ShellConfig` (its denylist, its allowlist, its confinement) and the `ShellGate` backstop (`DEFAULT_DENY`);
   a refused command is never started and the refusal is reported ONCE (to the USER only: a refusal is not a
-  monitor line, so it reaches neither the model nor the wake). The chain is RE-EVALUATED when the agent or the
+  monitor line, so it reaches neither the model nor the wake). A refusal is NOT final: the monitor is re-armed
+  as soon as the chain allows the command again (the user switched to an agent or a mode that permits it), so
+  the "ask" verdict of the shipped `default` agent does not kill a monitor for the whole session. A permission
+  policy that cannot be LOADED is a refusal too (fail closed): without the F06 verdict no monitor runs. The
+  chain is RE-EVALUATED when the agent or the
   mode changes (`monitors.revalidate`, called by `TurnRunner.switch_agent`/`set_mode` and by every sync): a
   monitor whose new verdict is a refusal is stopped. The process is a file-backed background shell under `<scratch>/monitors/`
   (invisible to `/tasks`, `read_shell` and `kill_shell`), leads its own process group (killed as a tree), and
@@ -801,7 +805,7 @@ explicitly trusted** — the security spine.
   is information only and is never honoured. The skip applies to the ROOT of the plugin tree ONLY: a nested
   `.git/`, `.mcpb-cache/` or `node_modules/` is content and stays hashed, because a plugin's `bin/` can put
   an executable of a nested directory on the PATH and the consent has to cover it (D53). A tree holding a directory the walk cannot enter is never
-  consented to and its hash folds that path in. The trust store is written under a file lock, atomically (`state/fileio.file_lock`; the lock file holds one byte, so the Windows `msvcrt` lock really engages). An algorithm-1 record (no marker: every file of the tree was hashed) migrates silently (also when the legacy and current hashes agree) only when the
+  consented to and its hash folds that path in. The trust store is written under a file lock, atomically (`state/fileio.file_lock`; the lock file holds one byte, so the Windows `msvcrt` lock really engages; on POSIX a SYMLINK at the lock path is refused (`O_NOFOLLOW`) and the write is refused too, because a lock that acts on another file is not a lock; on Windows there is no `O_NOFOLLOW`, so the lock path is opened as it is and the write stays atomic). An algorithm-1 record (no marker: every file of the tree was hashed) migrates silently (also when the legacy and current hashes agree) only when the
   tree holds no symlink resolving outside the plugin root; otherwise the legacy comparison keeps
   applying. An algorithm-2 record (the excluded names were skipped at any depth) migrates only when the tree holds nothing under a nested excluded directory: otherwise that content was never covered by the consent, so the hash changed and the plugin needs a new consent (the record is left in place, MARKED `needs_consent`, so `ziro plugin list` / `/plugins` show "pending consent" and the retrust hint; it is never silently re-trusted). A future-algorithm record is never rewritten. The marketplace entry is written into the tree
   as `.ziro-entry.json`, so the hash covers it, and the entry `source` is rewritten to the canonical `./`

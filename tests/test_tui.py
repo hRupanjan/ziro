@@ -846,6 +846,36 @@ async def test_queued_input_drains_after_turn():
         assert runner.runs[1].content == "queued msg"
 
 
+async def test_a_raising_queue_item_keeps_the_items_behind_it():
+    """A queued item that raises never loses the items behind it.
+
+    The drain runs the lines the user typed, then the re-invokes, then the
+    wakes: a slash command that raises must not drop the lines queued behind
+    it. The remainder goes back into the queue and runs in the next drain."""
+    import pytest
+
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    ran: list[str] = []
+
+    async def _dispatch(text: str, *, await_turn: bool = False) -> None:
+        if text == "boom":
+            raise RuntimeError("the slash command failed")
+        ran.append(text)
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._dispatch_line = _dispatch  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError):
+            await app._drain_seq(["boom", "behind"])
+        # the item behind the failing one is queued again, not lost
+        assert "behind" in app._pending_input
+        for _ in range(10):
+            await pilot.pause()
+            await asyncio.sleep(0.05)
+        assert ran == ["behind"], "the line behind the failing one was lost"
+
+
 async def test_scroll_binding_disabled_under_modal():
     """When a modal is on top, the transcript-scroll bindings step aside so PageUp/
     PageDown scroll the modal's own content."""
