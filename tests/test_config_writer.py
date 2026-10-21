@@ -126,6 +126,35 @@ def test_a_config_write_never_lands_a_lock_file_in_a_hashed_tree(
     assert locks, "the settings write is no longer locked"
 
 
+def test_a_symlinked_lock_path_is_never_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lock file is opened with ``O_NOFOLLOW``: a symlink planted in the
+    lock dir never makes the lock act on the file it points at.
+
+    The lock only ever writes its one byte, so the impact is small, but a
+    lock that acts on an arbitrary file is a lock that does not lock."""
+    import os
+
+    from ziro.core import settings_io
+
+    if os.name == "nt":
+        pytest.skip("the O_NOFOLLOW guard is POSIX-only")
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    agent = tmp_path / "agents" / "a"
+    agent.mkdir(parents=True)
+    target = tmp_path / "target.txt"
+    target.write_bytes(b"")
+    lock = settings_io.settings_lock_path(agent / "settings.yaml")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.symlink_to(target)
+    write_section(agent, "plugins", {"enabled": True})
+    # the symlink was not followed: the file it points at is untouched
+    assert target.read_bytes() == b""
+    # the write itself happened anyway (the lock is a hardening measure)
+    assert (agent / "settings.yaml").is_file()
+
+
 def test_two_writers_never_lose_a_section(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

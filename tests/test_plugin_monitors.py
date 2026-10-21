@@ -58,11 +58,14 @@ def _cfg(tmp_path, **kw: object) -> dict[str, object]:
     # An interactive session: the ``monitors`` key AND the explicit interactive
     # marker (``plugins_headless: False``, D66). The gate fails closed, so a
     # config without the marker starts nothing.
+    # The agent is one that ALLOWS the shell: these tests pin the mechanics of
+    # a monitor, not the policy (the policy has its own tests).
     return {
         "monitors": True,
         "plugins_headless": False,
         "thread_id": "t1",
         "workspace": str(tmp_path),
+        "agent_id": "researcher",
         **kw,
     }
 
@@ -575,23 +578,26 @@ async def test_a_denied_command_never_spawns(tmp_path, monkeypatch):
 
     The non-removable ``DEFAULT_DENY`` backstop refuses it (``rm -r``, ``sudo``,
     ``dd``, a fork bomb, ``chmod 777``), so the command is never started and
-    the refusal is reported ONCE."""
+    the refusal is reported ONCE (to the user, never to the model)."""
     from ziro.plugins.monitors import MonitorManager
     _bash_or_skip()
     sentinel = tmp_path / "keep.txt"
     sentinel.write_text("still here", encoding="utf-8")
     _setup(tmp_path, monkeypatch, command=f"rm -rf {shlex.quote(str(sentinel))}")
     mgr = MonitorManager()
+    shown: list[str] = []
+    mgr.set_display_sink(shown.append)
     try:
         await mgr.sync(_cfg(tmp_path))
         assert mgr._running == []
         assert sentinel.exists(), "the denied command ran"
-        # the refusal is reported to the model, once
-        text = mgr.drain_for_model("t1")
-        assert "shell gate" in text
-        # a later turn does not report it again (the monitor is not retried)
-        await mgr.sync(_cfg(tmp_path))
+        # the refusal is reported to the USER, once (it is not a monitor line)
+        assert shown and "shell gate" in shown[0]
         assert mgr.drain_for_model("t1") == ""
+        # a later turn does not report it again (the monitor is not retried)
+        shown.clear()
+        await mgr.sync(_cfg(tmp_path))
+        assert shown == []
     finally:
         mgr.stop_all()
 
@@ -606,12 +612,13 @@ async def test_the_agent_shell_denylist_refuses_a_monitor_command(tmp_path, monk
     _bash_or_skip()
     _setup(tmp_path, monkeypatch, command="git push origin main")
     mgr = MonitorManager()
+    shown: list[str] = []
+    mgr.set_display_sink(shown.append)
     try:
         await mgr.sync(_cfg(tmp_path, agent_id="coder"))
         assert mgr._running == [], "the monitor ran a command the agent denies"
-        text = mgr.drain_for_model("t1")
-        assert "shell gate" in text
-        assert "deny pattern" in text
+        assert shown and "shell gate" in shown[0]
+        assert "deny pattern" in shown[0]
     finally:
         mgr.stop_all()
 
@@ -625,12 +632,114 @@ async def test_the_agent_permission_policy_refuses_a_monitor_command(tmp_path, m
     _bash_or_skip()
     _setup(tmp_path, monkeypatch, command="echo hello")
     mgr = MonitorManager()
+    shown: list[str] = []
+    mgr.set_display_sink(shown.append)
     try:
         await mgr.sync(_cfg(tmp_path, agent_id="writer"))
         assert mgr._running == [], "the monitor ran a command the agent denies"
-        text = mgr.drain_for_model("t1")
-        assert "shell gate" in text
-        assert "permission policy" in text
+        assert shown and "shell gate" in shown[0]
+        assert "permission policy" in shown[0]
+    finally:
+        mgr.stop_all()
+
+
+async def test_an_ask_verdict_never_runs_a_monitor(tmp_path, monkeypatch):
+    """An ``ask`` verdict has no answer: a monitor starts without a human.
+
+    The shipped ``default`` agent asks on ``shell:run_shell``, so a plugin
+    monitor never runs under it: an unattended process can never be approved,
+    and the install-time consent (which covers the plugin's components) cannot
+    stand in for the agent's per-call decision."""
+    from ziro.plugins.monitors import MonitorManager
+    _bash_or_skip()
+    _setup(tmp_path, monkeypatch, command=_py("print('nope')"))
+    mgr = MonitorManager()
+    shown: list[str] = []
+    mgr.set_display_sink(shown.append)
+    try:
+        await mgr.sync(_cfg(tmp_path, agent_id="default"))
+        assert mgr._running == [], "the monitor ran a command the agent asks about"
+        # the refusal is reported ONCE, to the user
+        assert shown and "shell gate" in shown[0]
+        assert "approval" in shown[0]
+        # the model reads nothing (a refusal is not a monitor line)
+        assert mgr.drain_for_model("t1") == ""
+        # a later turn does not report it again (the monitor is not retried)
+        shown.clear()
+        await mgr.sync(_cfg(tmp_path, agent_id="default"))
+        assert shown == []
+    finally:
+        mgr.stop_all()
+
+
+async def test_the_ask_execution_mode_refuses_a_monitor(tmp_path, monkeypatch):
+    """The ``ask`` mode promises a per-call approval: a monitor never runs in
+    it, even when the agent's policy would allow the command."""
+    from ziro.plugins.monitors import MonitorManager
+    _bash_or_skip()
+    _setup(tmp_path, monkeypatch, command=_py("print('nope')"))
+    mgr = MonitorManager()
+    try:
+        await mgr.sync(_cfg(tmp_path, agent_id="coder", mode="ask"))
+        assert mgr._running == [], "the monitor ran under the ask mode"
+    finally:
+        mgr.stop_all()
+
+
+async def test_a_refused_monitor_notice_is_not_a_monitor_line(tmp_path, monkeypatch):
+    """The refusal reaches the USER only: it never reaches the model and it
+    never arms the wake (it carries no label)."""
+    from ziro.plugins.monitors import MonitorManager, line_label
+    _bash_or_skip()
+    _setup(tmp_path, monkeypatch, command="rm -rf /")
+    mgr = MonitorManager()
+    shown: list[str] = []
+    mgr.set_display_sink(shown.append)
+    try:
+        await mgr.sync(_cfg(tmp_path))
+        assert mgr._running == []
+        assert shown, "the refusal was not reported to the user"
+        # no model delivery
+        assert mgr.drain_for_model("t1") == ""
+        # no label: the TUI reads no label from it, so it arms no wake
+        assert line_label(shown[0]) == ""
+    finally:
+        mgr.stop_all()
+
+
+async def test_the_chain_is_re_evaluated_when_the_agent_changes(tmp_path, monkeypatch):
+    """The chain is the RUNNING agent's policy: a monitor that was vetted under
+    a more permissive agent is vetted again when the agent changes, and it is
+    stopped when the new agent refuses the command."""
+    from ziro.plugins.monitors import MonitorManager
+    _bash_or_skip()
+    _setup(tmp_path, monkeypatch, command=_py("import time; time.sleep(30)"))
+    mgr = MonitorManager()
+    try:
+        await mgr.sync(_cfg(tmp_path, agent_id="coder", mode="normal"))
+        assert mgr.running_labels() == ["mon:tick"]
+        # the user switches to an agent that may not run a shell command
+        mgr.revalidate(_cfg(tmp_path, agent_id="writer", mode="normal"))
+        assert mgr.running_labels() == []
+        assert mgr._running == []
+    finally:
+        mgr.stop_all()
+
+
+async def test_the_chain_is_re_evaluated_when_the_mode_changes(tmp_path, monkeypatch):
+    """The mode is part of the chain too: a monitor that runs in the normal
+    mode is stopped when the user switches to the plan mode (where the shell
+    is blocked)."""
+    from ziro.plugins.monitors import MonitorManager
+    _bash_or_skip()
+    _setup(tmp_path, monkeypatch, command=_py("import time; time.sleep(30)"))
+    mgr = MonitorManager()
+    try:
+        await mgr.sync(_cfg(tmp_path, agent_id="coder", mode="normal"))
+        assert mgr.running_labels() == ["mon:tick"]
+        mgr.revalidate(_cfg(tmp_path, agent_id="coder", mode="plan"))
+        assert mgr.running_labels() == []
+        assert mgr._running == []
     finally:
         mgr.stop_all()
 
@@ -858,7 +967,8 @@ async def test_the_monitor_runs_in_the_workspace(tmp_path, monkeypatch):
     mgr = MonitorManager()
     try:
         # no workspace in the config: the fallback is the workspace root
-        await mgr.sync({"monitors": True, "plugins_headless": False, "thread_id": "t1"})
+        await mgr.sync({"monitors": True, "plugins_headless": False, "thread_id": "t1",
+                        "agent_id": "researcher"})
         text = await _wait(mgr, "monitor exited")
     finally:
         mgr.stop_all()

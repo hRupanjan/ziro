@@ -555,6 +555,37 @@ class TurnRunner:
 
         set_thread_mode(self.thread_id, name)
         self.mode = name
+        # D56: the mode is part of the chain a plugin monitor is vetted with,
+        # so a monitor that runs under the new mode is vetted again (and one
+        # the new mode refuses is stopped).
+        self._revalidate_monitors()
+
+    def _monitor_config(self) -> dict[str, object]:
+        """The run config the plugin monitors are vetted with.
+
+        The agent, the thread and the workspace: what the shell chain of a
+        monitor is resolved from (the same keys the graph's run config
+        carries).
+        """
+        try:
+            from ziro.core.paths import resolve_workspace_root
+
+            return {
+                "agent_id": getattr(self.profile, "agent_id", None),
+                "thread_id": getattr(self, "thread_id", None),
+                "workspace": str(resolve_workspace_root()),
+            }
+        except Exception:  # noqa: BLE001 - a broken config holds nothing back
+            return {}
+
+    def _revalidate_monitors(self) -> None:
+        """Re-vet the running plugin monitors (an agent or a mode switch)."""
+        try:
+            from ziro.plugins.monitors import revalidate_monitors
+
+            revalidate_monitors(self._monitor_config())
+        except Exception:  # noqa: BLE001 - a broken chain holds nothing back
+            logger.debug("the plugin monitors could not be re-evaluated", exc_info=True)
 
     def sync_mode_from_thread(self) -> bool:
         """Re-read the thread's stored mode into ``self.mode`` and report whether
@@ -946,6 +977,10 @@ class TurnRunner:
         # doesn't define it (mirrors the plugin_gate re-resolve right above).
         self._refresh_mode()
         await self._rebuild()
+        # D56: the new agent has its own shell policy, so the plugin monitors
+        # that are running are vetted again (and one the new agent refuses is
+        # stopped).
+        self._revalidate_monitors()
 
     async def display_reply(self, res: TurnResult) -> str:
         """MessageDisplay (D78): the text front-ends print for ``res.reply``. The hook runs in a worker thread;

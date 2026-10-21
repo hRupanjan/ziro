@@ -683,10 +683,13 @@ explicitly trusted** — the security spine.
   (`trust.plugin_dangerous_allowed`, force-inert under `ZIRO_STRICT_SECURITY`) AND the ledger holds no
   `pending_trust` for it; a child (`subagent_depth`) never starts one. The command is vetted with the SAME chain
   `run_shell` uses for the RUNNING agent (`tools/shell.py::evaluate_shell_command`): the F06 verdict for
-  `shell:run_shell` (a `deny` refuses the command; the `ask` is answered by the install-time consent, whose
-  `shell_exec` grant covers the monitor), the agent's own `ShellConfig` (its denylist, its allowlist, its
-  confinement) and the `ShellGate` backstop (`DEFAULT_DENY`); a refused command is never started and the
-  refusal is reported ONCE. The process is a file-backed background shell under `<scratch>/monitors/`
+  `shell:run_shell` (a `deny` refuses the command, and so does an `ask`: a monitor starts without a human, so
+  an unattended process can never be approved; only an explicit `allow` starts one), the agent's own
+  `ShellConfig` (its denylist, its allowlist, its confinement) and the `ShellGate` backstop (`DEFAULT_DENY`);
+  a refused command is never started and the refusal is reported ONCE (to the USER only: a refusal is not a
+  monitor line, so it reaches neither the model nor the wake). The chain is RE-EVALUATED when the agent or the
+  mode changes (`monitors.revalidate`, called by `TurnRunner.switch_agent`/`set_mode` and by every sync): a
+  monitor whose new verdict is a refusal is stopped. The process is a file-backed background shell under `<scratch>/monitors/`
   (invisible to `/tasks`, `read_shell` and `kill_shell`), leads its own process group (killed as a tree), and
   gets the scrubbed `env_passthrough` plus the plugin's `bin/` through `PLUGIN_BIN_ENV` (the path-separator
   guard of `extras.bin_path_is_safe` applies). The output is read on a background task every 0.5 s (never
@@ -783,7 +786,13 @@ explicitly trusted** — the security spine.
   the dependency later brings the plugin back on its own, with no reinstall.
 - **Trust hash** (`core/trust.py`) skips `.git/`, `.mcpb-cache/` (except top-level `.mcpb-cache/downloads/`,
   which is hashed; a staged tree has every `.mcpb-cache` stripped, so a plugin cannot ship unhashed code there) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
-  or repairing packages never untrusts). The skip applies to the ROOT of the plugin tree ONLY: a nested
+  or repairing packages never untrusts). An extracted `.mcpb`/`.dxt` bundle lives in that excluded cache, so it
+  is bound to the consented ARCHIVE bytes by a record OUTSIDE the plugin tree (`plugins/bundles.py`:
+  `<USER_ROOT>/bundle-records.json`, keyed by the install's cache dir plus the archive's sha256, holding the
+  path, the size and the sha256 of every extracted file, and that the tree holds no symlink, hard link or
+  device file): before every use (the MCP launch included) the tree is compared with that record, and a
+  mismatch (a planted tree, an edited file) is removed and rebuilt from the archive. The marker inside the tree
+  is information only and is never honoured. The skip applies to the ROOT of the plugin tree ONLY: a nested
   `.git/`, `.mcpb-cache/` or `node_modules/` is content and stays hashed, because a plugin's `bin/` can put
   an executable of a nested directory on the PATH and the consent has to cover it (D53). A tree holding a directory the walk cannot enter is never
   consented to and its hash folds that path in. The trust store is written under a file lock, atomically (`state/fileio.file_lock`; the lock file holds one byte, so the Windows `msvcrt` lock really engages). An algorithm-1 record (no marker: every file of the tree was hashed) migrates silently (also when the legacy and current hashes agree) only when the

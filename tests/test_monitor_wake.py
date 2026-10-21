@@ -606,3 +606,72 @@ async def test_the_woken_turn_is_shown_as_a_monitor_turn(mgr):
         assert len(r.runs) == 1
         text = " ".join(str(line) for line in app.query_one(TranscriptLog).lines)
         assert "Plugin monitor output arrived" in text
+
+
+# --- the fix batch: the event-driven turns never cancel a typed line ----------
+
+
+async def test_a_typed_line_queued_before_a_subagent_finishes_still_runs(mgr):
+    """The subagent auto-re-invoke never cancels a queued typed line.
+
+    The turn worker is EXCLUSIVE: a re-invoke that started a worker of its own
+    would cancel the drain worker (and with it the lines the user typed). The
+    re-invoke is prepared into the queue instead and runs in the SAME drain
+    worker, behind the typed line."""
+    import asyncio
+    import types
+
+    from ziro_cli.tui.messages import SubagentDone
+
+    r = _runner(True)
+    r.profile.load_subagent_policy = lambda: types.SimpleNamespace(  # type: ignore[attr-defined]
+        notify_on_completion=True, auto_reinvoke=True,
+    )
+    app = ZiroTUI(r)
+    completed: list[str] = []
+
+    async def _fake_drive(human):
+        await asyncio.sleep(0.2)
+        completed.append(str(getattr(human, "content", "")))
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._drive = _fake_drive  # type: ignore[method-assign]
+        app._busy = True  # a turn runs
+        app._pending_input = ["hello"]
+        app.on_subagent_done(SubagentDone(run_id="r1", agent_id="scout", status="ok"))
+        await pilot.pause()
+        assert completed == []
+        # The turn ends: the boundary drains the queue, then the subagent event.
+        app._busy = False
+        app.call_after_refresh(app._drain_pending)
+        app.call_after_refresh(app._drain_subagent_events)
+        for _ in range(12):
+            await pilot.pause()
+            await asyncio.sleep(0.05)
+        assert completed, "the typed line never ran: the re-invoke cancelled it"
+        assert completed[0] == "hello"
+
+
+async def test_a_second_wake_does_not_drop_the_first_notice(mgr):
+    """A wake that is prepared while another one waits must not replace it: the
+    first wake's notice (and the monitor it names) is never lost."""
+    r = _runner(True)
+    app = ZiroTUI(r)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._busy = False
+        # a turn is SCHEDULED: the drain cannot run yet, so the wakes wait
+        app._turn_scheduled = True
+        _deliver(app, mgr, "p:m", "one")
+        await pilot.pause()
+        _deliver(app, mgr, "q:n", "two")
+        await pilot.pause()
+        # the turn ends: the boundary drains them: both notices reach the model
+        app._turn_scheduled = False
+        app.call_after_refresh(app._drain_pending)
+        for _ in range(12):
+            await pilot.pause()
+        texts = [str(getattr(x, "content", "")) for x in r.runs]
+        assert any("p:m" in text for text in texts), texts
+        assert any("q:n" in text for text in texts), texts

@@ -205,7 +205,8 @@ async def test_the_provider_is_the_start_seam(tmp_path, monkeypatch, mgr):
     _bash_or_skip()
     _plugin_with_monitor(tmp_path, monkeypatch, command=_py("print('from-monitor')"))
     snap = await MonitorsContextProvider().snapshot(
-        _turn(thread_id="t1", monitors=True, plugins_headless=False, workspace=str(tmp_path)))
+        _turn(thread_id="t1", monitors=True, plugins_headless=False,
+              agent_id="researcher", workspace=str(tmp_path)))
     assert len(mgr._running) == 1
     assert snap is None or "from-monitor" in snap.text
 
@@ -226,7 +227,7 @@ async def test_the_session_end_leaves_no_child_process(tmp_path, monkeypatch, mg
     _bash_or_skip()
     _plugin_with_monitor(tmp_path, monkeypatch, command=_py("import time; time.sleep(30)"))
     await mgr.sync({"monitors": True, "plugins_headless": False, "thread_id": "t1",
-                       "workspace": str(tmp_path)})
+                       "agent_id": "researcher", "workspace": str(tmp_path)})
     assert len(mgr._running) == 1
     shell = mgr._running[0].shell
     pid = shell.pid
@@ -249,7 +250,7 @@ async def test_the_repl_end_leaves_no_child_process(tmp_path, monkeypatch, mgr):
     _bash_or_skip()
     _plugin_with_monitor(tmp_path, monkeypatch, command=_py("import time; time.sleep(30)"))
     await mgr.sync({"monitors": True, "plugins_headless": False, "thread_id": "t1",
-                       "workspace": str(tmp_path)})
+                       "agent_id": "researcher", "workspace": str(tmp_path)})
     assert len(mgr._running) == 1
     pid = mgr._running[0].shell.pid
     cli_main._stop_monitors()
@@ -315,7 +316,7 @@ async def test_the_session_end_leaves_no_child_process_at_all(tmp_path, monkeypa
     _bash_or_skip()
     _plugin_with_monitor(tmp_path, monkeypatch, command=_py("import time; time.sleep(30)"))
     await mgr.sync({"monitors": True, "plugins_headless": False, "thread_id": "t1",
-                    "workspace": str(tmp_path)})
+                    "agent_id": "researcher", "workspace": str(tmp_path)})
     assert len(mgr._running) == 1
     shell = mgr._running[0].shell
     pid = shell.pid

@@ -61,9 +61,13 @@ This module is the engine half (PR 6, plan decisions 6 to 11):
   for ``shell:run_shell``, the agent's own ``ShellConfig`` (its denylist, its
   allowlist, its confinement) and the ``ShellGate`` backstop - the very chain
   ``run_shell`` uses (``tools/shell.py::evaluate_shell_command``). A ``deny``
-  refuses the command outright; the ``ask`` verdict has no answer without a
-  human, so the install-time consent (whose ``shell_exec`` grant covers the
-  monitor) answers it.
+  refuses the command outright, and so does an ``ask``: a monitor starts
+  without a human, so an unattended process can never be approved. Only an
+  explicit ``allow`` starts a monitor.
+* **The chain is re-evaluated** when the agent or the mode changes: a monitor
+  that was vetted under a more permissive agent or mode is vetted again, and
+  a monitor whose new verdict is a refusal is stopped
+  (:meth:`MonitorManager.revalidate`).
 * **A monitor line may WAKE the TUI** (D101, opt-in): the wake is the TUI's
   business (:func:`line_label` and :func:`wake_notice` are the two helpers it
   needs); this module holds the rate limits (``WAKE_INTERVAL_S``,
@@ -154,6 +158,13 @@ WAKE_WINDOW_S = 300.0
 # A plugin's options never reach a monitor (the plan: no ``CLAUDE_PLUGIN_OPTION_*``).
 _PLUGIN_OPTION_PREFIX = "CLAUDE_PLUGIN_OPTION_"
 
+# The reason an F06 ``ask`` verdict refuses a monitor: a monitor starts without
+# a human, so an unattended process can never be approved.
+ASK_REASON = (
+    "the agent's policy asks for a per-call approval and a monitor starts "
+    "without a human"
+)
+
 
 @dataclass(frozen=True)
 class MonitorEntry:
@@ -194,6 +205,9 @@ class _Running:
     base: Path
     shell: "BackgroundShell"
     task: "asyncio.Task[None]"
+    # The command as it was vetted (the expanded one): the chain is
+    # re-evaluated with it when the agent or the mode changes.
+    command: str = ""
 
 
 def _label_part(text: str, *, fallback: str) -> str:
@@ -655,6 +669,11 @@ class MonitorManager:
         # The policy the monitor's command is vetted with: the running agent's
         # own shell config, its F06 permission policy and its mode overlay.
         chain = _agent_shell_chain(cfg, workspace)
+        # The chain is the policy of the agent that runs the session: an agent
+        # switch or a mode switch changes it, so the monitors that are already
+        # running are vetted again (and one whose new verdict is a refusal is
+        # stopped).
+        self._revalidate_running(chain, workspace)
 
         for plugin, base in candidates:
             if plugin.id not in active:
@@ -783,19 +802,21 @@ class MonitorManager:
         command = _expand_command(
             entry.command, base=base, plugin_id=plugin.id, workspace=workspace
         )
-        verdict = _shell_gate_verdict(command, workspace, chain=chain)
-        if not verdict.allow:
+        verdict, action = _shell_gate_verdict(command, workspace, chain=chain)
+        if not verdict.allow or action == "ask":
             # The gate refused: the command is NOT started, and it is reported
             # ONCE (the mark stays, so the monitor is not retried every turn).
+            # An "ask" is a refusal too: a monitor starts without a human, so
+            # an unattended process can never be approved.
+            reason = verdict.reason if not verdict.allow else ASK_REASON
             logger.warning(
                 "the plugin monitor {} was not started: the shell gate refused the "
-                "command: {}", label, verdict.reason,
+                "command: {}", label, reason,
             )
-            self._deliver(
+            self._notify_refusal(
                 thread_id, label,
-                f"monitor not started: the shell gate refused the command "
-                f"({verdict.reason})",
-                plugin.id,
+                f"plugin monitor {label} was not started: the shell gate refused "
+                f"the command ({reason})",
             )
             return
         shell: "BackgroundShell | None" = None
@@ -834,6 +855,7 @@ class MonitorManager:
                     base=base,
                     shell=shell,
                     task=task,
+                    command=command,
                 )
             )
 
@@ -910,6 +932,51 @@ class MonitorManager:
             return ""
         return tail
 
+    def revalidate(self, configurable: Mapping[str, object]) -> None:
+        """Re-evaluate the shell chain of the RUNNING monitors.
+
+        The chain is the policy of the agent that runs the session: an agent
+        switch or a mode switch changes it, so a monitor that was vetted under
+        a more permissive agent or mode is vetted again. A monitor whose new
+        verdict is a refusal (a ``deny`` or an ``ask``) is stopped.
+
+        Called by the run config's owner (the runner) on an agent or a mode
+        switch, and by every sync (a turn start). Never raises.
+        """
+        try:
+            cfg = dict(configurable)
+            workspace = Path(str(cfg["workspace"])) if cfg.get("workspace") else None
+            chain = _agent_shell_chain(cfg, workspace)
+            self._revalidate_running(chain, workspace)
+        except Exception:  # noqa: BLE001 - a broken chain holds nothing back
+            logger.debug("the monitor chain could not be re-evaluated", exc_info=True)
+
+    def _revalidate_running(self, chain: "_ShellChain", workspace: Path | None) -> None:
+        """Vet every running monitor again and stop the ones that are refused.
+
+        A monitor that was started under a more permissive agent or mode must
+        not keep running: its new verdict decides. A stopped monitor is not
+        started again in this session (the mark stays), so the refusal is
+        reported once.
+        """
+        with self._lock:
+            running = list(self._running)
+        for r in running:
+            verdict, action = _shell_gate_verdict(r.command, workspace, chain=chain)
+            if verdict.allow and action != "ask":
+                continue
+            reason = verdict.reason if not verdict.allow else ASK_REASON
+            logger.info(
+                "the plugin monitor {} is stopped: the shell gate refuses its "
+                "command now: {}", r.label, reason,
+            )
+            self._stop_running(r, forget=False)
+            self._notify_refusal(
+                r.thread_id, r.label,
+                f"plugin monitor {r.label} was stopped: the shell gate refuses "
+                f"its command now ({reason})",
+            )
+
     # --- the output --------------------------------------------------------
 
     def _deliver(
@@ -958,6 +1025,30 @@ class MonitorManager:
         if sink is not None:
             try:
                 sink(text)
+            except Exception:  # noqa: BLE001 - a broken sink is never fatal
+                logger.debug("the monitor display sink failed", exc_info=True)
+
+    def _notify_refusal(self, thread_id: str, label: str, text: str) -> None:
+        """Report a refusal to the USER only (never to the model).
+
+        A refusal is NOT a monitor line: it never reaches the model's pending
+        lines (the model's channel) and it never arms the wake (the notice
+        carries no ``[label]`` prefix, so the TUI reads no label from it). A
+        turn must never be spent on a monitor that never ran.
+
+        The notice goes to the UI sink (the TUI) or to the display buffer (the
+        REPL), like every other line the user sees.
+        """
+        line = strip_ansi(text.replace("\r", ""))[:MAX_LINE_CHARS]
+        if not line.strip():
+            return
+        with self._lock:
+            sink = self._sink
+            if sink is None:
+                self._display.append((thread_id, line))
+        if sink is not None:
+            try:
+                sink(line)
             except Exception:  # noqa: BLE001 - a broken sink is never fatal
                 logger.debug("the monitor display sink failed", exc_info=True)
 
@@ -1167,7 +1258,7 @@ def _expand_command(
 
 def _shell_gate_verdict(
     command: str, workspace: Path | None, *, chain: "_ShellChain | None" = None
-) -> "GateDecision":
+) -> tuple["GateDecision", str]:
     """The verdict of the shell chain on a monitor command.
 
     It is the SAME chain ``run_shell`` uses for the running agent:
@@ -1180,12 +1271,15 @@ def _shell_gate_verdict(
     * the ``ShellGate`` backstop (the non-removable ``DEFAULT_DENY``: ``rm -r``,
       ``sudo``, ``dd``, a fork bomb, ``chmod 777``).
 
-    The F06 ``ask`` verdict has no answer here (a monitor starts without a
-    human), so the consent the user gave at install time answers it: the
-    monitor's ``shell_exec`` grant is part of the consent manifest, and the
-    command itself is the static one the plugin ships. The decision is logged.
+    The F06 ``ask`` verdict has NO answer here: a monitor starts without a
+    human, so an unattended process can never be approved. An ``ask`` is
+    therefore a REFUSAL (the same as a ``deny``): only an explicit ``allow``
+    starts a monitor. The install-time consent covers the plugin's declared
+    components, not the agent's later per-call decision, so it cannot stand in
+    for the gate the user switched to on purpose.
 
-    The gate is a pure verdict (no side effect)."""
+    The verdict and the permission action (``allow`` / ``ask`` / ``deny`` /
+    ``none``) are returned. The gate is a pure verdict (no side effect)."""
     from ziro.tools.shell import evaluate_shell_command
     from ziro.tools.shell_models import ShellConfig
 
@@ -1202,13 +1296,7 @@ def _shell_gate_verdict(
         permission_policy=chain.policy,
         mode_spec=chain.mode_spec,
     )
-    if decision.allow and action == "ask":
-        logger.info(
-            "the plugin monitor command runs under the install-time consent: the "
-            "agent's policy asks for a per-call approval and a monitor starts "
-            "without a human",
-        )
-    return decision
+    return decision, action
 
 
 class _ShellChain(NamedTuple):
@@ -1474,3 +1562,18 @@ def get_monitor_manager() -> MonitorManager:
                 mgr = MonitorManager()
                 _MANAGER = mgr
     return mgr
+
+
+def revalidate_monitors(configurable: Mapping[str, object]) -> None:
+    """Re-evaluate the running monitors against the CURRENT agent and mode.
+
+    The seam the run config's owner calls on an agent switch or a mode switch
+    (the TUI's ``/agent``, the mode cycle): the chain a monitor was vetted
+    with belongs to the agent and the mode of that moment, so a switch
+    re-vets the monitors that are running (and stops the ones that are now
+    refused). Never raises.
+    """
+    try:
+        get_monitor_manager().revalidate(configurable)
+    except Exception:  # noqa: BLE001 - a broken chain holds nothing back
+        logger.debug("the monitor chain could not be re-evaluated", exc_info=True)

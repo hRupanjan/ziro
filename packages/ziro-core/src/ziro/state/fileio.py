@@ -95,7 +95,14 @@ def file_lock(path: Path, *, lock_path: Path | None = None) -> Iterator[None]:
             lock = lock_path if lock_path is not None else path.with_name(path.name + ".lock")
             try:
                 lock.parent.mkdir(parents=True, exist_ok=True)
-                fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+                flags = os.O_RDWR | os.O_CREAT
+                if os.name != "nt":
+                    # POSIX: a SYMLINKED lock file is refused (O_NOFOLLOW):
+                    # the lock must never act on a file somebody else pointed
+                    # it at. The lock is then simply not taken (the write
+                    # itself is still atomic).
+                    flags |= getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(lock, flags, 0o600)
                 # msvcrt locks a byte of the file, and a zero-length file has
                 # none: the lock would fail and the write would run unlocked.
                 # One byte makes the lock real (and is harmless elsewhere).
