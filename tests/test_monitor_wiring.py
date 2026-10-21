@@ -205,7 +205,7 @@ async def test_the_provider_is_the_start_seam(tmp_path, monkeypatch, mgr):
     _bash_or_skip()
     _plugin_with_monitor(tmp_path, monkeypatch, command=_py("print('from-monitor')"))
     snap = await MonitorsContextProvider().snapshot(
-        _turn(thread_id="t1", monitors=True, workspace=str(tmp_path)))
+        _turn(thread_id="t1", monitors=True, plugins_headless=False, workspace=str(tmp_path)))
     assert len(mgr._running) == 1
     assert snap is None or "from-monitor" in snap.text
 
@@ -225,7 +225,8 @@ async def test_the_session_end_leaves_no_child_process(tmp_path, monkeypatch, mg
     import ziro.runtime.runner as R
     _bash_or_skip()
     _plugin_with_monitor(tmp_path, monkeypatch, command=_py("import time; time.sleep(30)"))
-    await mgr.sync({"monitors": True, "thread_id": "t1", "workspace": str(tmp_path)})
+    await mgr.sync({"monitors": True, "plugins_headless": False, "thread_id": "t1",
+                       "workspace": str(tmp_path)})
     assert len(mgr._running) == 1
     shell = mgr._running[0].shell
     pid = shell.pid
@@ -247,7 +248,8 @@ async def test_the_repl_end_leaves_no_child_process(tmp_path, monkeypatch, mgr):
     import ziro_cli.main as cli_main
     _bash_or_skip()
     _plugin_with_monitor(tmp_path, monkeypatch, command=_py("import time; time.sleep(30)"))
-    await mgr.sync({"monitors": True, "thread_id": "t1", "workspace": str(tmp_path)})
+    await mgr.sync({"monitors": True, "plugins_headless": False, "thread_id": "t1",
+                       "workspace": str(tmp_path)})
     assert len(mgr._running) == 1
     pid = mgr._running[0].shell.pid
     cli_main._stop_monitors()
@@ -287,3 +289,45 @@ def test_a_child_never_gets_the_key():
     import ziro.subagents.orchestrator as orch
 
     assert "monitors" not in inspect.getsource(orch)
+
+
+def test_the_monitors_stop_before_any_long_await():
+    """The session teardown stops the monitors FIRST.
+
+    A slow teardown (an extraction drain, the session-end hook) must never
+    leave a monitor process alive: a monitor leads its own session, so an
+    orphan would outlive Ziro itself."""
+    import ziro.runtime.runner as R
+    import ziro_cli.main as cli_main
+
+    runner_src = inspect.getsource(R.TurnRunner.session)
+    assert runner_src.index("_stop_monitors()") < runner_src.index("drain_extractions()")
+    assert runner_src.index("_stop_monitors()") < runner_src.index("_fire_session_end()")
+
+    repl_src = inspect.getsource(cli_main.chat)
+    assert repl_src.index("_stop_monitors()") < repl_src.index("drain_extractions()")
+    assert repl_src.index("_stop_monitors()") < repl_src.index("end_session()")
+
+
+async def test_the_session_end_leaves_no_child_process_at_all(tmp_path, monkeypatch, mgr):
+    """The whole manager is empty after the session end: no process, no state,
+    no file."""
+    _bash_or_skip()
+    _plugin_with_monitor(tmp_path, monkeypatch, command=_py("import time; time.sleep(30)"))
+    await mgr.sync({"monitors": True, "plugins_headless": False, "thread_id": "t1",
+                    "workspace": str(tmp_path)})
+    assert len(mgr._running) == 1
+    shell = mgr._running[0].shell
+    pid = shell.pid
+    out_file = Path(shell.out_file)
+    import ziro.runtime.runner as R
+
+    object.__new__(R.TurnRunner)._stop_monitors()
+    await mgr.wait_gone(5.0)
+    for _ in range(50):
+        if not _alive(pid):
+            break
+        await asyncio.sleep(0.1)
+    assert not _alive(pid), "the monitor process outlived the session"
+    assert mgr._running == []
+    assert not out_file.exists()

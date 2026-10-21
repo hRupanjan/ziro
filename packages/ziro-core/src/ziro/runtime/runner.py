@@ -821,13 +821,18 @@ class TurnRunner:
             try:
                 yield self
             finally:
+                # D56: the plugin monitors stop FIRST, before any long await: a
+                # slow teardown (an extraction drain, a session_end hook) must
+                # never leave a monitor process alive, and a monitor leads its
+                # own session, so an orphan would outlive Ziro itself.
+                self._stop_monitors()
+                await self._await_monitors_gone()
                 # C4: finish or cancel background memory extractions while the loop is
                 # alive, so none is left pending at loop close ("Task was destroyed").
                 from ziro.memory.extract import drain_extractions
 
                 await drain_extractions()
                 await self._fire_session_end()  # F30: teardown hook, before MCP cleanup
-                self._stop_monitors()  # D56: no plugin monitor outlives the session
                 # Kill persistent bash sessions while the loop is still alive, else
                 # their asyncio subprocess transports get GC'd after loop close and
                 # Windows' proactor __del__ spews "I/O operation on closed pipe".
@@ -860,6 +865,19 @@ class TurnRunner:
             from ziro.plugins.monitors import get_monitor_manager
 
             get_monitor_manager().stop_all()
+        except Exception:  # noqa: BLE001 - teardown must never raise
+            pass
+
+    async def _await_monitors_gone(self, timeout_s: float = 5.0) -> None:
+        """Wait (bounded) until the stopped monitor processes are really gone.
+
+        The kill is a SIGKILL and returns at once; the OS may need a moment to
+        reap the child. The wait is bounded, so a stuck process never hangs the
+        teardown. Never raises."""
+        try:
+            from ziro.plugins.monitors import get_monitor_manager
+
+            await get_monitor_manager().wait_gone(timeout_s)
         except Exception:  # noqa: BLE001 - teardown must never raise
             pass
 

@@ -17,7 +17,10 @@ This module is the engine half (PR 6, plan decisions 6 to 11):
   gates the plugin ``bin/`` path and the output-style path use. The run must be
   interactive: the ``monitors`` run-config key is set only by the TUI launcher
   and the REPL, never by ``-p``, a queue job or the SDK, and a child
-  (``subagent_depth``) never starts a monitor.
+  (``subagent_depth``) never starts a monitor. The gate FAILS CLOSED: a run
+  that does not carry an explicit interactive marker (``plugins_headless:
+  False``) never starts a monitor, so a third producer of the ``monitors`` key
+  cannot start one by accident (D66: a missing key means inert).
 * **The process** runs through the same bash resolution as ``run_shell``, with
   the plugin's path variables expanded, its own ``bin/`` appended to the PATH
   and the scrubbed environment of a plugin-run process (the hook runner's
@@ -30,6 +33,12 @@ This module is the engine half (PR 6, plan decisions 6 to 11):
   ``MAX_LINE_CHARS``, a thread holds at most ``MAX_PENDING_LINES`` pending
   lines, a turn notice is at most ``MAX_TURN_CHARS`` characters, and the
   display buffer holds 200 lines.
+* **The lifetime is per SESSION, not per thread.** The "already started" mark
+  and the spawn ceiling belong to the manager (the session), so a thread switch
+  never starts a second copy of the same monitor, and an exited monitor frees
+  its ceiling slot. A plugin that leaves the registry (an uninstall, a
+  rename) has its monitors stopped; a plugin that is merely DISABLED keeps its
+  process (D56) but its lines reach neither the model nor the UI.
 * **Nothing raises out of start or stop.** A broken plugin, an unreadable
   directory or a failed spawn is a log line, never an exception.
 
@@ -75,6 +84,10 @@ MAX_DISPLAY_LINES = 200
 # The output file of one monitor is bounded: a runaway producer must not fill
 # the disk. The monitor is stopped when its file passes this size.
 MAX_OUTPUT_BYTES = 8 * 1024 * 1024
+
+# How long the session teardown waits for the killed monitor processes to be
+# reaped (the kill itself returns at once: it is a SIGKILL).
+STOP_TIMEOUT_S = 5.0
 
 # A plugin-controlled label part is bounded (it reaches the prompt and the TUI).
 MAX_LABEL_PART = 80
@@ -189,8 +202,10 @@ class MonitorManager:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        # (thread_id, plugin_id, monitor name) of the monitors already started.
-        self._started: set[tuple[str, str, str]] = set()
+        # (plugin_id, monitor name) of the monitors already started. The mark is
+        # per SESSION (the manager is the session), NOT per thread: a thread
+        # switch must never start a second copy of the same monitor.
+        self._started: set[tuple[str, str]] = set()
         self._running: list[_Running] = []
         # The lines waiting for the model, per thread.
         self._pending: dict[str, list[str]] = {}
@@ -203,6 +218,12 @@ class MonitorManager:
         self._sink: Callable[[str], None] | None = None
         # The skill runs noted for a thread (a monitor may wait for one).
         self._skill_runs: dict[str, set[str]] = {}
+        # The plugins ACTIVE for a thread (the last sync's answer). A monitor of
+        # a plugin that is no longer active keeps its process (D56) but its
+        # lines are dropped: they reach neither the model nor the UI.
+        self._active: dict[str, set[str]] = {}
+        # The shells of the last stop (the bounded wait reaps them).
+        self._stopped: list["BackgroundShell"] = []
         self._seq = itertools.count(1)
 
     # --- the UI side -------------------------------------------------------
@@ -264,9 +285,16 @@ class MonitorManager:
         thread_id = str(cfg.get("thread_id") or "").strip()
         if not thread_id:
             return
-        # A run that is explicitly unattended keeps every dangerous plugin
-        # part inert, even if something set the monitors key.
-        headless = cfg.get("plugins_headless") is True
+        # D66, fail-closed: a run that does not carry an EXPLICIT interactive
+        # marker never starts a monitor. A missing ``plugins_headless`` means
+        # headless, exactly like the plugin ``bin/`` path reads it
+        # (``extras.plugin_bin_dirs``): a third producer of the ``monitors`` key
+        # (the SDK, a queue job, a future host) is protected by default.
+        if cfg.get("plugins_headless", True) is not False:
+            return
+        # An explicitly unattended run keeps every dangerous plugin part inert,
+        # even if something set the monitors key.
+        headless = False
         from ziro.plugins import discovery
 
         # A cold process resolves the plugins too (the registry is built on
@@ -280,15 +308,20 @@ class MonitorManager:
             if base is None:
                 continue
             candidates.append((p, base))
+        # A plugin that is no longer trusted must not keep a process running.
+        # This runs even when there is no candidate any more: a plugin that
+        # LEFT the registry (an uninstall) is not trusted either, so its
+        # monitor stops.
+        self._stop_untrusted(candidates, headless=headless)
         if not candidates:
             return
         active = discovery.active_ids_from_configurable(cfg)
         with self._lock:
             skills = set(self._skill_runs.get(thread_id, set()))
+            # The active set of this thread: a monitor of a plugin that is no
+            # longer active keeps its process (D56) but its lines are dropped.
+            self._active[thread_id] = set(active)
         workspace = Path(str(cfg["workspace"])) if cfg.get("workspace") else None
-
-        # A plugin that is no longer trusted must not keep a process running.
-        self._stop_untrusted(candidates, headless=headless)
 
         for plugin, base in candidates:
             if plugin.id not in active:
@@ -303,13 +336,13 @@ class MonitorManager:
                 entry = monitor_entry(comp)
                 if entry is None:
                     continue
-                key = (thread_id, plugin.id, entry.name)
+                key = (plugin.id, entry.name)
                 with self._lock:
                     if key in self._started:
                         continue
                 if not _due(entry.when, plugin, skills):
                     continue
-                if self._at_ceiling(thread_id):
+                if self._at_ceiling():
                     continue
                 with self._lock:
                     if key in self._started:
@@ -317,15 +350,18 @@ class MonitorManager:
                     self._started.add(key)
                 await self._start(thread_id, plugin, base, entry, workspace)
 
-    def _at_ceiling(self, thread_id: str) -> bool:
-        """Whether this thread already runs as many monitors as it may."""
+    def _at_ceiling(self) -> bool:
+        """Whether this session already runs as many monitors as it may.
+
+        The ceiling is per SESSION (the manager is the session), and only the
+        LIVE monitors count: a monitor that exited frees its slot."""
         ceiling = _monitor_ceiling()
         with self._lock:
-            running = sum(1 for r in self._running if r.thread_id == thread_id)
+            running = sum(1 for r in self._running if r.shell.running)
         if running < ceiling:
             return False
         logger.warning(
-            "no more plugin monitors for this thread: the ceiling of {} concurrent "
+            "no more plugin monitors for this session: the ceiling of {} concurrent "
             "monitors is reached", ceiling,
         )
         return True
@@ -335,8 +371,11 @@ class MonitorManager:
 
         A plugin whose tree was edited (the trust hash no longer matches), whose
         consent was revoked, or that is held back by ``pending_trust`` (or
-        strict security) must not keep a process running. A plugin that is
-        merely DISABLED keeps its monitor (D56, like Claude Code)."""
+        strict security) must not keep a process running. A plugin that LEFT
+        the registry (an uninstall, a removal, a rename) is not trusted any more
+        either, so its monitor stops too. A plugin that is merely DISABLED keeps
+        its monitor (D56, like Claude Code) - but its lines stop reaching the
+        model and the UI (see ``_deliver``)."""
         from ziro.plugins import discovery
 
         try:
@@ -349,6 +388,13 @@ class MonitorManager:
         for r in running:
             item = by_id.get(r.plugin_id)
             if item is None:
+                # The plugin is gone (uninstalled, removed, renamed): its
+                # monitor is no longer trusted, so it stops.
+                logger.info(
+                    "the plugin monitor {} is stopped: the plugin is no longer installed",
+                    r.label,
+                )
+                self._stop_running(r, forget=True)
                 continue
             plugin, base = item
             if r.plugin_id in pending:
@@ -360,10 +406,10 @@ class MonitorManager:
             logger.info("the plugin monitor {} is stopped: the plugin is no longer trusted", r.label)
             self._stop_running(r, forget=True)
 
-    def _forget(self, thread_id: str, plugin_id: str, entry_name: str) -> None:
+    def _forget(self, plugin_id: str, entry_name: str) -> None:
         """Forget a monitor that never started, so a later turn may retry it."""
         with self._lock:
-            self._started.discard((thread_id, plugin_id, entry_name))
+            self._started.discard((plugin_id, entry_name))
 
     def _stop_running(self, running: _Running, *, forget: bool = False) -> None:
         """Stop one monitor: cancel its reader task and kill its process tree."""
@@ -371,7 +417,7 @@ class MonitorManager:
             if running in self._running:
                 self._running.remove(running)
             if forget:
-                self._started.discard((running.thread_id, running.plugin_id, running.entry_name))
+                self._started.discard((running.plugin_id, running.entry_name))
         try:
             running.task.cancel()
         except Exception:  # noqa: BLE001
@@ -380,6 +426,7 @@ class MonitorManager:
             running.shell.close()  # kills the process TREE (proctree.kill_tree)
         except Exception:  # noqa: BLE001
             pass
+        _remove_monitor_files(running.shell)
 
     async def _start(
         self,
@@ -396,22 +443,31 @@ class MonitorManager:
                 "monitor {} not started: user_config is not allowed in monitor commands", label
             )
             return
+        shell: "BackgroundShell | None" = None
+        holder: list["BackgroundShell"] = []
         try:
             handle = f"mon_{next(self._seq)}"
             shell = await _spawn_monitor(
-                thread_id, plugin, base, entry, workspace, handle=handle
+                thread_id, plugin, base, entry, workspace, handle=handle, holder=holder
             )
         except asyncio.CancelledError:
-            # The start was interrupted (the turn was cut short): asyncio closes
-            # the transport, so the child is gone, but the monitor must not stay
-            # marked as started, or it would never run in this thread.
-            self._forget(thread_id, plugin.id, entry.name)
+            # The start was interrupted (the turn was cut short): the monitor
+            # must not stay marked as started, or it would never run in this
+            # session. A process that was already spawned is killed as a tree
+            # before the cancellation is re-raised (asyncio closes the
+            # transport, but that kills the direct child only).
+            self._forget(plugin.id, entry.name)
+            for spawned in holder:
+                try:
+                    spawned.close()
+                except Exception:  # noqa: BLE001
+                    pass
             raise
         except Exception as exc:  # noqa: BLE001 - a failed spawn is a log line
-            self._forget(thread_id, plugin.id, entry.name)
+            self._forget(plugin.id, entry.name)
             logger.warning("the plugin monitor {} was not started: {}", label, exc)
             return
-        task = asyncio.ensure_future(self._pump(thread_id, label, shell))
+        task = asyncio.ensure_future(self._pump(thread_id, label, plugin.id, shell))
         with self._lock:
             self._running.append(
                 _Running(
@@ -425,7 +481,9 @@ class MonitorManager:
                 )
             )
 
-    async def _pump(self, thread_id: str, label: str, shell: "BackgroundShell") -> None:
+    async def _pump(
+        self, thread_id: str, label: str, plugin_id: str, shell: "BackgroundShell"
+    ) -> None:
         """Read the monitor's output and deliver its lines.
 
         The reader never writes stdout or stderr: the lines go to the manager
@@ -434,15 +492,18 @@ class MonitorManager:
         try:
             while True:
                 out, _err, running, code = await shell.read_new(64_000)
-                partial = await self._deliver_chunk(thread_id, label, partial + out)
+                partial = await self._deliver_chunk(thread_id, label, plugin_id, partial + out)
                 if not running:
                     # The process is gone: read once more, the bytes it wrote
                     # just before it exited are still in the file.
                     out, _err, _running, code = await shell.read_new(64_000)
-                    partial = await self._deliver_chunk(thread_id, label, partial + out)
+                    partial = await self._deliver_chunk(thread_id, label, plugin_id, partial + out)
                     if partial:
-                        self._deliver(thread_id, label, partial)
-                    self._deliver(thread_id, label, f"monitor exited (code {code})")
+                        self._deliver(thread_id, label, partial, plugin_id)
+                    self._deliver(thread_id, label, f"monitor exited (code {code})", plugin_id)
+                    # The monitor is gone: it frees its ceiling slot (only the
+                    # LIVE monitors count against the ceiling).
+                    self._forget_running(shell)
                     return
                 if _output_too_big(shell):
                     # A runaway producer must not fill the disk: the monitor is
@@ -450,8 +511,10 @@ class MonitorManager:
                     self._deliver(
                         thread_id, label,
                         f"monitor stopped: its output passed {MAX_OUTPUT_BYTES} bytes",
+                        plugin_id,
                     )
                     shell.close()
+                    self._forget_running(shell)
                     return
                 await asyncio.sleep(POLL_S)
         except asyncio.CancelledError:
@@ -464,26 +527,44 @@ class MonitorManager:
         except Exception as exc:  # noqa: BLE001 - a broken reader is a log line
             logger.warning("the reader of the plugin monitor {} failed: {}", label, exc)
 
-    async def _deliver_chunk(self, thread_id: str, label: str, chunk: str) -> str:
+    def _forget_running(self, shell: "BackgroundShell") -> None:
+        """Drop a monitor that exited on its own (its ceiling slot is free)."""
+        with self._lock:
+            for r in list(self._running):
+                if r.shell is shell:
+                    self._running.remove(r)
+
+    async def _deliver_chunk(
+        self, thread_id: str, label: str, plugin_id: str, chunk: str
+    ) -> str:
         """Deliver the complete lines of a chunk; return the incomplete tail."""
         if not chunk:
             return ""
         parts = chunk.split("\n")
         tail = parts.pop()
         for line in parts:
-            self._deliver(thread_id, label, line)
+            self._deliver(thread_id, label, line, plugin_id)
         return tail
 
     # --- the output --------------------------------------------------------
 
-    def _deliver(self, thread_id: str, label: str, line: str) -> None:
-        """Deliver one output line: to the model's pending lines and to the UI."""
+    def _deliver(
+        self, thread_id: str, label: str, line: str, plugin_id: str | None = None
+    ) -> None:
+        """Deliver one output line: to the model's pending lines and to the UI.
+
+        A plugin that the user DISABLED mid-session keeps its process (D56),
+        but its lines reach neither the model nor the UI: the plugin is no
+        longer part of the run's active set."""
         text = line.replace("\r", "")
         if not text.strip():
             return  # a blank line is not a notification
-        text = f"[{label}] {text[:MAX_LINE_CHARS]}"
-        sink: Callable[[str], None] | None = None
         with self._lock:
+            if plugin_id is not None:
+                active = self._active.get(thread_id)
+                if active is not None and plugin_id not in active:
+                    return  # the plugin is off for this thread: its lines are dropped
+            text = f"[{label}] {text[:MAX_LINE_CHARS]}"
             pending = self._pending.setdefault(thread_id, [])
             if len(pending) < MAX_PENDING_LINES:
                 pending.append(text)
@@ -541,11 +622,27 @@ class MonitorManager:
         """Stop every monitor: the process trees are killed, the tasks cancelled.
 
         Called at session end (the turn runner's teardown and the REPL). Never
-        raises."""
+        raises. EVERY per-thread state is cleared: the next session on the same
+        thread id starts empty (the pending lines, the last batch, the dropped
+        counter, the noted skill runs, the active set and the display buffer),
+        so no plugin output of a finished session leaks into the next one. The
+        output files and the meta records the monitors created are removed
+        too, so nothing is left on the disk."""
+        self._stopped = self._stop_everything()
+
+    def _stop_everything(self) -> list["BackgroundShell"]:
+        """Kill every monitor and clear the state; return the stopped shells."""
         with self._lock:
             running = list(self._running)
             self._running = []
             self._started = set()
+            self._pending.clear()
+            self._dropped.clear()
+            self._last.clear()
+            self._skill_runs.clear()
+            self._active.clear()
+            self._display.clear()
+        shells: list["BackgroundShell"] = []
         for r in running:
             try:
                 r.task.cancel()
@@ -555,6 +652,28 @@ class MonitorManager:
                 r.shell.close()  # kills the process TREE (proctree.kill_tree)
             except Exception:  # noqa: BLE001
                 pass
+            _remove_monitor_files(r.shell)
+            shells.append(r.shell)
+        return shells
+
+    async def wait_gone(self, timeout_s: float = STOP_TIMEOUT_S) -> None:
+        """Wait (bounded) until the stopped monitor processes are really gone.
+
+        The kill itself is a SIGKILL, so it returns at once; the OS may need a
+        moment to reap the child. The wait is bounded, so a stuck process never
+        hangs the session teardown."""
+        shells = list(self._stopped)
+        if not shells:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:  # pragma: no cover - no loop, nothing to wait for
+            return
+        deadline = loop.time() + max(0.0, timeout_s)
+        while loop.time() < deadline:
+            if all(s.exit_code is not None for s in shells):
+                return
+            await asyncio.sleep(0.05)
 
 
 def _plugin_trusted(plugin: Plugin, base: Path, *, headless: bool) -> bool:
@@ -613,6 +732,31 @@ def _monitor_env(plugin: Plugin, base: Path, workspace: Path | None) -> dict[str
     return env
 
 
+def _remove_monitor_files(shell: "BackgroundShell") -> None:
+    """Remove the output files and the meta record of a stopped monitor.
+
+    A monitor writes up to ``MAX_OUTPUT_BYTES`` into its ``.out``/``.err``
+    files and a JSON record beside them; the scratch GC would sweep them
+    eventually, but the session teardown removes them at once (a monitor may
+    well be tailing something sensitive). Never raises."""
+    try:
+        from ziro.tools import bg_shell_store
+
+        for path in (shell.out_file, shell.err_file):
+            if path is None:
+                continue
+            try:
+                Path(path).unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001
+                pass
+        bg_dir = getattr(shell, "_bg_dir", None)
+        handle = (shell._meta or {}).get("handle") if getattr(shell, "_meta", None) else None
+        if bg_dir is not None and handle:
+            bg_shell_store.delete_record(bg_dir, str(handle))
+    except Exception:  # noqa: BLE001 - a leftover file is never fatal
+        pass
+
+
 def _safe_bin_dir(base: Path) -> Path | None:
     """The plugin's ``bin/`` dir, or ``None`` when it must not be used.
 
@@ -632,6 +776,19 @@ def _safe_bin_dir(base: Path) -> Path | None:
         return bin_dir
     except Exception:  # noqa: BLE001
         return None
+
+
+def _kill_process_tree(proc: "asyncio.subprocess.Process") -> None:
+    """Kill a monitor process AND its children (the shared tree killer).
+
+    Used when a spawn is cancelled: the transport's close kills the direct
+    child only, so a monitor's own children would survive as orphans."""
+    try:
+        from ziro.core.proctree import kill_tree
+
+        kill_tree(proc)
+    except Exception:  # noqa: BLE001 - a process that is already gone is fine
+        pass
 
 
 def _output_too_big(shell: "BackgroundShell") -> bool:
@@ -660,6 +817,7 @@ async def _spawn_monitor(
     workspace: Path | None,
     *,
     handle: str,
+    holder: list["BackgroundShell"] | None = None,
 ) -> "BackgroundShell":
     """Spawn the monitor process and wrap it in a file-mode background shell.
 
@@ -692,6 +850,7 @@ async def _spawn_monitor(
         kwargs["start_new_session"] = True  # own process group -> killpg
     else:
         kwargs["creationflags"] = 0x00000200  # CREATE_NEW_PROCESS_GROUP
+    proc: "asyncio.subprocess.Process | None" = None
     try:
         proc = await asyncio.create_subprocess_exec(
             *_resolve_bash(scfg),
@@ -704,6 +863,13 @@ async def _spawn_monitor(
             stderr=err_fh,
             **kwargs,
         )
+    except BaseException:
+        # A cancelled (or failed) spawn must not leave a process behind: the
+        # transport's close kills the direct child only, so the TREE is killed
+        # here (the child leads its own group).
+        if proc is not None:
+            _kill_process_tree(proc)
+        raise
     finally:
         # The child inherited its own fds; drop our copies so we do not pin them.
         for fh in (out_fh, err_fh):
@@ -729,6 +895,10 @@ async def _spawn_monitor(
         proc, command, cap=0, out_file=out_file, err_file=err_file, meta=meta, bg_dir=bg_dir
     )
     shell.detached = True
+    if holder is not None:
+        # The caller can kill the process if the start is cancelled between the
+        # spawn and the tracking (the window the review found).
+        holder.append(shell)
     return shell
 
 

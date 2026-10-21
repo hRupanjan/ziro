@@ -477,10 +477,14 @@ async def chat(
             finally:
                 stop.set()
                 producer.cancel()
+                # D56: the plugin monitors stop FIRST, before any long await: a
+                # slow teardown (an extraction drain, the session-end hook) must
+                # never leave a monitor process alive.
+                _stop_monitors()
+                await _await_monitors_gone()
                 from ziro.memory.extract import drain_extractions
 
                 await drain_extractions()  # C4: no extraction task outlives the loop
-                _stop_monitors()  # D56: no plugin monitor outlives the REPL
                 await session.end_session()  # D104: teardown SessionEnd (reason other), bounded
                 from ziro.plugins.autoupdate import stop_auto_update
 
@@ -497,6 +501,20 @@ def _stop_monitors() -> None:
         from ziro.plugins.monitors import get_monitor_manager
 
         get_monitor_manager().stop_all()
+    except Exception:  # noqa: BLE001 - teardown must never raise
+        pass
+
+
+async def _await_monitors_gone(timeout_s: float = 5.0) -> None:
+    """Wait (bounded) until the stopped monitor processes are really gone.
+
+    The kill is a SIGKILL and returns at once; the OS may need a moment to
+    reap the child. The wait is bounded, so a stuck process never hangs the
+    teardown. Never raises."""
+    try:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        await get_monitor_manager().wait_gone(timeout_s)
     except Exception:  # noqa: BLE001 - teardown must never raise
         pass
 
