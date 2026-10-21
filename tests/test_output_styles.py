@@ -1,0 +1,229 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from ziro.core import ui_prefs
+from ziro.plugins import discovery
+from ziro.plugins.models import Plugin, PluginComponent, PluginSource
+from ziro.plugins.registry import PluginRegistry
+
+
+def _style(d: Path, stem: str, fm: str, body: str) -> None:
+    (d / "output-styles").mkdir(parents=True, exist_ok=True)
+    (d / "output-styles" / f"{stem}.md").write_text(f"---\n{fm}\n---\n{body}\n", encoding="utf-8")
+
+
+def _plugin(d: Path, pid: str) -> Plugin:
+    """The real PR 1 import, so the components carry PR 1's exact payloads."""
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+    p = import_claude_code(d, source=PluginSource(kind="local", locator=str(d)))
+    p.id, p.name = pid, pid.rsplit("/", 1)[-1]
+    return p
+
+
+def _registry(monkeypatch, *plugins: Plugin) -> None:
+    reg = PluginRegistry()
+    for p in plugins:
+        reg.add(p)
+    monkeypatch.setattr(discovery, "_REGISTRY", reg)
+
+
+@pytest.fixture(autouse=True)
+def _prefs(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui_prefs, "PREFS_PATH", tmp_path / "ui_prefs.json")
+
+
+def test_style_is_namespaced_parsed_and_expanded(tmp_path, monkeypatch):
+    from ziro.plugins.output_styles import list_output_styles
+    d = tmp_path / "teach"
+    _style(d, "explain", "name: explain\ndescription: Explains choices\nkeep-coding-instructions: true",
+           "Explain each step. Root: ${CLAUDE_PLUGIN_ROOT}")
+    _registry(monkeypatch, _plugin(d, "local/teach"))
+    [s] = list_output_styles()
+    assert (s.id, s.description, s.keep_coding_instructions, s.force_for_plugin) == (
+        "teach:explain", "Explains choices", True, False)
+    assert "${CLAUDE_PLUGIN_ROOT}" not in s.body and d.as_posix() in s.body
+
+
+def test_same_id_across_plugins_first_wins(tmp_path, monkeypatch):
+    from ziro.plugins.output_styles import list_output_styles
+    a, b = tmp_path / "a" / "teach", tmp_path / "b" / "teach"
+    _style(a, "explain", "name: explain", "A")
+    _style(b, "explain", "name: explain", "B")
+    _registry(monkeypatch, _plugin(a, "local/teach"), _plugin(b, "other/teach"))
+    assert [(s.id, s.body.strip()) for s in list_output_styles()] == [("teach:explain", "A")]
+
+
+def test_selection_persists_per_workspace(tmp_path, monkeypatch):
+    from ziro.plugins.output_styles import output_style_section
+    d = tmp_path / "teach"
+    _style(d, "explain", "name: explain", "BODY-EXPLAIN")
+    _registry(monkeypatch, _plugin(d, "local/teach"))
+    ws_a, ws_b = tmp_path / "a", tmp_path / "b"
+    ws_a.mkdir(); ws_b.mkdir()
+    ui_prefs.set_output_style_pref(ws_a, "teach:explain")
+    assert ui_prefs.get_output_style_pref(ws_a) == "teach:explain"
+    assert "BODY-EXPLAIN" in output_style_section({"thread_id": "t", "workspace": str(ws_a)})
+    assert output_style_section({"thread_id": "t", "workspace": str(ws_b)}) == ""
+    ui_prefs.set_output_style_pref(ws_a, None)
+    assert output_style_section({"thread_id": "t", "workspace": str(ws_a)}) == ""
+
+
+def test_force_for_plugin_wins_first_loaded(tmp_path, monkeypatch):
+    from ziro.plugins.output_styles import output_style_section
+    a, b = tmp_path / "a", tmp_path / "b"
+    _style(a, "loud", "name: loud\nforce-for-plugin: true", "LOUD")
+    _style(b, "quiet", "name: quiet\nforce-for-plugin: true", "QUIET")
+    _registry(monkeypatch, _plugin(a, "local/a"),
+              _plugin(b, "local/b"))
+    text = output_style_section({"thread_id": "t", "output_style": "b:quiet"})
+    assert "LOUD" in text and "QUIET" not in text
+
+
+def test_explicit_override_default_and_inactive(tmp_path, monkeypatch):
+    from ziro.plugins.output_styles import output_style_section
+    d = tmp_path / "teach"
+    _style(d, "explain", "name: explain", "BODY")
+    _registry(monkeypatch, _plugin(d, "local/teach"))
+    ws = tmp_path / "w"; ws.mkdir()
+    ui_prefs.set_output_style_pref(ws, "teach:explain")
+    assert output_style_section({"thread_id": "t", "workspace": str(ws), "output_style": "default"}) == ""
+    assert "BODY" in output_style_section({"thread_id": "t", "output_style": "teach:explain"})
+    assert output_style_section({"thread_id": "t", "output_style": "teach:explain", "plugin_active_ids": []}) == ""
+
+
+def test_subagent_never_gets_a_style(tmp_path, monkeypatch):
+    from ziro.plugins.output_styles import output_style_section
+    d = tmp_path / "teach"
+    _style(d, "explain", "name: explain\nforce-for-plugin: true", "BODY")
+    _registry(monkeypatch, _plugin(d, "local/teach"))
+    assert output_style_section({"thread_id": "t", "subagent_depth": 1}) == ""
+
+
+def test_no_plugins_costs_nothing(monkeypatch):
+    from ziro.plugins import output_styles
+    monkeypatch.setattr(discovery, "active_ids_from_configurable",
+                        lambda c: (_ for _ in ()).throw(AssertionError("must not resolve")))
+    assert output_styles.output_style_section({"thread_id": "t"}) == ""
+
+
+# --- beyond the plan: the trust rule, the atomic prefs write and the fallbacks --
+
+
+def _dangerous_plugin(d: Path, pid: str) -> Plugin:
+    """A plugin that ships CODE (a ``bin/``) and an output style."""
+    (d / "bin").mkdir(parents=True, exist_ok=True)
+    (d / "bin" / "tool").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    _style(d, "explain", "name: explain", "BODY")
+    return _plugin(d, pid)
+
+
+def test_untrusted_plugin_with_code_contributes_no_style(tmp_path, monkeypatch):
+    from ziro.core import trust
+    from ziro.plugins.output_styles import list_output_styles, output_style_section
+    d = tmp_path / "mixed"
+    p = _dangerous_plugin(d, "local/mixed")
+    _registry(monkeypatch, p)
+    assert list_output_styles() == []
+    assert output_style_section({"thread_id": "t", "output_style": "mixed:explain"}) == ""
+    trust.record_plugin_trust(p.id, d)
+    assert [s.id for s in list_output_styles()] == ["mixed:explain"]
+    assert "BODY" in output_style_section({"thread_id": "t", "output_style": "mixed:explain"})
+
+
+def test_prompt_only_plugin_needs_no_trust(tmp_path, monkeypatch):
+    """A plugin that ships no code cannot run anything, so its text loads like
+    its skills do (the consent manifest calls it "safe to load")."""
+    from ziro.plugins.output_styles import list_output_styles
+    d = tmp_path / "teach"
+    _style(d, "explain", "name: explain", "BODY")
+    _registry(monkeypatch, _plugin(d, "local/teach"))
+    assert [s.id for s in list_output_styles()] == ["teach:explain"]
+
+
+def test_list_output_styles_filters_by_active_ids(tmp_path, monkeypatch):
+    from ziro.plugins.output_styles import list_output_styles
+    a, b = tmp_path / "a", tmp_path / "b"
+    _style(a, "one", "name: one", "A")
+    _style(b, "two", "name: two", "B")
+    _registry(monkeypatch, _plugin(a, "local/a"), _plugin(b, "local/b"))
+    assert [s.id for s in list_output_styles({"local/b"})] == ["b:two"]
+    assert [s.id for s in list_output_styles()] == ["a:one", "b:two"]
+
+
+def test_prefs_write_is_atomic_and_keeps_the_other_keys(tmp_path, monkeypatch):
+    ws = tmp_path / "w"; ws.mkdir()
+    ui_prefs.set_theme_pref("nord")
+    ui_prefs.set_output_style_pref(ws, "teach:explain")
+    data = ui_prefs.load_prefs()
+    assert data["theme"] == "nord"
+    assert data["output_styles"] == {ui_prefs.workspace_key(ws): "teach:explain"}
+    # the read-modify-write ran under the prefs file lock
+    assert (tmp_path / "ui_prefs.json.lock").exists()
+
+
+def test_corrupt_prefs_file_never_raises(tmp_path, monkeypatch):
+    p = tmp_path / "ui_prefs.json"
+    p.write_text("{not json", encoding="utf-8")
+    monkeypatch.setattr(ui_prefs, "PREFS_PATH", p)
+    ws = tmp_path / "w"; ws.mkdir()
+    assert ui_prefs.get_output_style_pref(ws) is None
+    ui_prefs.set_output_style_pref(ws, "teach:explain")
+    assert ui_prefs.get_output_style_pref(ws) == "teach:explain"
+
+
+def test_missing_prefs_file_never_raises(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui_prefs, "PREFS_PATH", tmp_path / "nope" / "ui_prefs.json")
+    ws = tmp_path / "w"; ws.mkdir()
+    assert ui_prefs.get_output_style_pref(ws) is None
+    ui_prefs.set_output_style_pref(ws, "teach:explain")
+    assert ui_prefs.get_output_style_pref(ws) == "teach:explain"
+
+
+def test_a_removed_plugin_falls_back_and_keeps_the_selection(tmp_path, monkeypatch):
+    from ziro.plugins.output_styles import output_style_section
+    d = tmp_path / "teach"
+    _style(d, "explain", "name: explain", "BODY")
+    _registry(monkeypatch, _plugin(d, "local/teach"))
+    ws = tmp_path / "w"; ws.mkdir()
+    ui_prefs.set_output_style_pref(ws, "teach:explain")
+    assert "BODY" in output_style_section({"thread_id": "t", "workspace": str(ws)})
+    # the plugin is gone: the selection resolves to no style, and it is kept
+    _registry(monkeypatch)
+    assert output_style_section({"thread_id": "t", "workspace": str(ws)}) == ""
+    assert ui_prefs.get_output_style_pref(ws) == "teach:explain"
+
+
+def test_a_disabled_plugin_falls_back(tmp_path, monkeypatch):
+    from ziro.plugins.output_styles import output_style_section
+    d = tmp_path / "teach"
+    _style(d, "explain", "name: explain", "BODY")
+    p = _plugin(d, "local/teach")
+    _registry(monkeypatch, p)
+    ws = tmp_path / "w"; ws.mkdir()
+    ui_prefs.set_output_style_pref(ws, "teach:explain")
+    assert output_style_section({"thread_id": "t", "workspace": str(ws), "plugin_active_ids": []}) == ""
+
+
+def test_plugin_controlled_names_are_sanitized(tmp_path, monkeypatch):
+    from ziro.plugins.output_styles import list_output_styles, output_style_section
+    d = tmp_path / "teach"
+    _style(d, "explain", "name: \"ev\\u001b[31mil\\u202e\"", "BODY")
+    _registry(monkeypatch, _plugin(d, "local/teach"))
+    [s] = list_output_styles()
+    assert "\x1b" not in s.id and "\u202e" not in s.id
+    assert s.id.isascii()
+    section = output_style_section({"thread_id": "t", "output_style": s.id})
+    assert "\x1b" not in section and "\u202e" not in section
+
+
+def test_description_is_sanitized(tmp_path, monkeypatch):
+    from ziro.plugins.output_styles import list_output_styles
+    d = tmp_path / "teach"
+    _style(d, "explain", "name: explain\ndescription: \"a\\u001b[31mb\\u202e\"", "BODY")
+    _registry(monkeypatch, _plugin(d, "local/teach"))
+    [s] = list_output_styles()
+    assert "\x1b" not in s.description and "\u202e" not in s.description
+    assert s.description.isascii()

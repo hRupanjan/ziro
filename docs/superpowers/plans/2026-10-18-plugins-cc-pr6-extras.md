@@ -387,7 +387,7 @@ def test_persistent_session_respawns_when_path_changes(trusted_bin, tmp_path):
   - `plugin_styles(plugin: Plugin) -> list[OutputStyle]`; `list_output_styles(active_ids: set[str] | None = None) -> list[OutputStyle]`; `resolve_output_style(configurable: Mapping[str, object]) -> OutputStyle | None`; `output_style_section(configurable: Mapping[str, object]) -> str` (`""` or `"\n\n## Output style: <id>\n<body>"`, never raises).
   - `ziro.core.ui_prefs.get_output_style_pref(workspace: Path) -> str | None`; `set_output_style_pref(workspace: Path, name: str | None) -> None`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_output_styles.py
@@ -502,16 +502,16 @@ def test_no_plugins_costs_nothing(monkeypatch):
     assert output_styles.output_style_section({"thread_id": "t"}) == ""
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_output_styles.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.output_styles'`.
-- [ ] **Step 3: Implement** `output_styles.py` (module docstring = decision 4):
+- [x] **Step 2: Run** `uv run pytest tests/test_output_styles.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.output_styles'`.
+- [x] **Step 3: Implement** `output_styles.py` (module docstring = decision 4):
   - `_truthy(value: object) -> bool`: `value is True` or a str in `{"true", "yes", "1"}` after `strip().lower()`.
   - `plugin_styles(plugin)`: `base = discovery._plugin_dir(plugin)` (None gives `[]`); `seg = plugin.id.rsplit("/", 1)[-1]`; for each `output_style` component: `fm = comp.payload.get("frontmatter")` (a dict, else `{}`), `body = str(comp.payload.get("body") or "")` (PR 1's payload, decision 1; no file is re-read), `name = str(comp.name).strip()` (PR 1 already took frontmatter `name` or the stem), `sid = name if name.startswith(f"{seg}:") else f"{seg}:{name}"`; `body = expand_plugin_vars(body, plugin_root=base, plugin_id=plugin.id, project_dir=None)`; description, `keep-coding-instructions` and `force-for-plugin` from `fm`; dedupe by `sid` keeping the first.
   - `list_output_styles(active_ids=None)`: registry order over `discovery._surface_plugins()`, skip ids not in `active_ids` when given, dedupe ids across plugins (first wins).
   - `resolve_output_style(configurable)`: `None` when `configurable.get("subagent_depth")`; `all_styles = list_output_styles(None)`; `None` when empty (no active-set lookup, the cost-free path the last test pins); `active = discovery.active_ids_from_configurable(dict(configurable))`; `styles = [s for s in all_styles if s.plugin_id in active]`; forced = first with `force_for_plugin`; else `name = configurable["output_style"]` when the key is present, else `get_output_style_pref(Path(str(ws)))` when `configurable.get("workspace")`, else `None`; `None` for a non-str, `""` or `DEFAULT_STYLE`; else the style with that id or `None`.
   - `output_style_section(configurable)`: `try` resolve, `except Exception` log `logger.warning("output style resolution failed: {}", exc)` and return `""`; `""` when no style or an empty body; else `f"\n\n## Output style: {style.id}\n{style.body.strip()}"`.
   - `ui_prefs.py`: import `workspace_key` from `ziro.core.paths` next to `resolve_user_data_dir`; `get_output_style_pref` reads `load_prefs().get("output_styles")` (a dict, else none) at `workspace_key(workspace)`, returning only a str; `set_output_style_pref` writes or pops that key (keeping other workspaces) and `save_prefs`.
-- [ ] **Step 4: Run** the Step 2 command and `uv run pytest tests/test_ui_prefs.py tests/test_tui_theme.py -q -p no:cacheprovider` (the existing prefs/theme tests). Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins-cc): plugin output styles and per-workspace selection` (trailer).
+- [x] **Step 4: Run** the Step 2 command and `uv run pytest tests/test_ui_prefs.py tests/test_tui_theme.py -q -p no:cacheprovider` (the existing prefs/theme tests). Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins-cc): plugin output styles and per-workspace selection` (trailer).
 
 ### Task 4: Style section in the main agent's system prompt
 
@@ -2349,3 +2349,32 @@ gh pr create \
   mode never consulting the bin dirs). The plan's `_invoke` helper leaves an asyncio
   "Event loop is closed" `ResourceWarning`; the same warning already appears in
   `tests/test_shell.py`, so it is a pre-existing harness artifact, not a regression.
+- **Task 3 deviation 1 (the trust rule for a style).** The plan's Global Constraints say
+  "Themes and output styles are data and need no trust", while the brief for this task asks
+  for the trust of other plugin prompt content. The implementation reconciles the two the way
+  the consent manifest already does: a plugin that ships NO trust-gated grant is safe to load
+  (its skills and commands load the same way, and the manifest calls it "safe to load"), so
+  its styles load; a plugin that ships CODE (a hook, a stdio MCP server, a `bin/`, a monitor)
+  needs an unbroken trust record (`trust.is_plugin_trusted`, the marketplace entry bound) before
+  its text may reach the model. So an untrusted third-party plugin can never inject prompt text
+  through a style unless it is prompt-only, and a prompt-only plugin cannot run anything.
+- **Task 3 deviation 2 (the prefs file is written atomically and under its lock).** The plan's
+  Step 3 describes `save_prefs` as it was (a plain `write_text`). The brief requires the
+  per-workspace selection to be written atomically with the existing lock helper, so
+  `ziro.core.ui_prefs` now writes through `ziro.state.fileio.atomic_write_text` and every
+  read-modify-write (`theme`, `show_thread_in_footer`, `output_styles`) runs under
+  `ziro.state.fileio.file_lock`. A missing or corrupt prefs file still reads as empty, and a
+  prefs file that cannot be written is a log line, not a crash.
+- **Task 3 deviation 3 (the bounds on plugin-controlled text).** The name (80 chars), the
+  description (200) and the body (20,000) are bounded, and the name, the description and the
+  style id are sanitized with `plugins.text.printable_ascii`, so a plugin cannot forge a
+  prompt section header or a terminal line. The body itself is prompt text and is not escaped.
+- **Task 3 deviation 4 (a stale selection falls back with one note).** A selection whose plugin
+  was removed, disabled or is not trusted resolves to no style, and the reason is logged once
+  per style id (`loguru`, so the graph thread never writes to stdout). The selection itself is
+  KEPT, so re-enabling the plugin restores the style.
+- **Task 3 test file.** The plan's seven tests are written verbatim; ten more cover the trust
+  rule (an untrusted plugin that ships code contributes no style, a prompt-only plugin needs no
+  trust), the atomic and locked prefs write, a corrupt and a missing prefs file, the fallback
+  of a removed and of a disabled plugin, and the sanitizing of the plugin-controlled name and
+  description.
