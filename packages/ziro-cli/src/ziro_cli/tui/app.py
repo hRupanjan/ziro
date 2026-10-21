@@ -364,6 +364,24 @@ class ZiroTUI(App):
         self._drain_pending()
         self.run_worker(self._replay_history(), group="history-replay")
         self._refresh_plugin_sidebar()
+        # D55/D91: a launch theme that could not resolve before the plugin
+        # registry existed (a <plugin>:<slug> theme) is applied now that the
+        # engine build has built the registry. A theme that is gone for good
+        # (its plugin was removed or its theme was refused) falls back to the
+        # default with a note, so the user is never left wondering.
+        name = self._initial_theme
+        if name:
+            from ziro_cli.tui.theme import active
+
+            if active().name != name:
+                if apply_theme(self, name):
+                    self.post_message(ThemeChanged(theme=name))
+                else:
+                    self.notify(
+                        f'Theme "{name}" is not available; using "{active().name}".',
+                        timeout=15,
+                        markup=False,
+                    )
         # Best-effort "newer version on PyPI" check — only on a real engine attach
         # (never bare-mount tests, snapshots, or the demo's constructor runner), off
         # the paint path, fail-silent.

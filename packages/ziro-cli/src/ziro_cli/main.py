@@ -151,15 +151,27 @@ async def chat(
     thread_id = thread_id or uuid.uuid4().hex
     langfuse_handler = get_langfuse_handler()
     # Resolve the startup theme (flag > saved pref > ziro) before building the console.
+    theme_name = _resolve_initial_theme(theme)
+    theme_missing = False
     try:
-        set_active(_resolve_initial_theme(theme))
+        set_active(theme_name)
     except Exception:  # noqa: BLE001 — unknown saved/flagged theme → ziro
         set_active("ziro")
+        theme_missing = True
     # Make console writes UTF-8/encoding-safe before the themed banner emits box-drawing
     # (the accent rule) — a legacy Windows cp1252 console would otherwise crash on it.
     _make_console_encoding_safe()
     _route_autoupdate_logging()
     console = Console(theme=to_rich_theme(active()))
+    if theme_missing:
+        # D91: a saved theme whose plugin is gone (or a typo) falls back to the
+        # default, and the user is told why.
+        import rich.markup
+
+        console.print(
+            f'[yellow]Theme "{rich.markup.escape(theme_name)}" is not available; '
+            'using "ziro".[/yellow]'
+        )
     # The REPL's ONE reader of the terminal (the producer task below). A slash
     # command that needs an answer (e.g. `/plugins config`) asks THIS reader, so
     # exactly one reader consumes each line - a second reader on the same stdin

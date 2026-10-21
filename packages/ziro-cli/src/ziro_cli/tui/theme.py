@@ -66,6 +66,9 @@ class Palette:
     secondary: str
     muted: str
     error: str
+    # D55: a light palette (a plugin theme with ``base: "light"``) is a dark
+    # palette for the renderers unless this says otherwise.
+    dark: bool = True
 
 
 BUILTIN_ZIRO = Palette(
@@ -154,7 +157,7 @@ def to_textual_theme(p: Palette) -> Theme:
         primary=p.primary, secondary=p.secondary, accent=p.primary,
         warning=p.primary, error=p.error, success=p.secondary,
         foreground=p.foreground, background=p.background,
-        surface=p.surface, panel=p.panel, dark=True,
+        surface=p.surface, panel=p.panel, dark=p.dark,
         variables={"text-muted": p.muted, "border": p.secondary,
                    "border-blurred": p.muted},
     )
@@ -196,12 +199,37 @@ def _scan(root: Path, out: dict[str, Palette]) -> None:
 
 def discover_palettes() -> dict[str, Palette]:
     """All themes by name, across the three roots (later overrides earlier).
-    Ziro and carbon are always present even if no file defines them."""
+    Ziro and carbon are always present even if no file defines them.
+
+    D55: the plugin themes join the list (they are data, and a plugin theme is
+    only offered when its plugin is active). A built-in, bundled, project or
+    home theme with the same name wins: a plugin never shadows a theme the
+    user owns."""
     out: dict[str, Palette] = {"ziro": BUILTIN_ZIRO, "carbon": BUILTIN_CARBON}
     _scan(BUNDLED_THEMES, out)
     _scan(PROJECT_ROOT / "themes", out)
     _scan(HOME_THEMES, out)
+    from ziro_cli.tui.cc_theme import plugin_palettes
+
+    for name, pal in plugin_palettes().items():
+        out.setdefault(name, pal)
     return out
+
+
+def theme_choices() -> list[tuple[str, str]]:
+    """The ONE list of themes: ``(name, label)`` per palette, sorted by name.
+
+    Both ``/theme`` (D91) and the ``/settings`` theme picker read it, so the
+    two can never drift apart."""
+    return sorted((name, pal.label) for name, pal in discover_palettes().items())
+
+
+def resolve_theme(name: str | None) -> Palette | None:
+    """The palette of ``name`` (None when it is not available: a plugin theme
+    whose plugin is gone, a typo, an empty name)."""
+    if not name:
+        return None
+    return discover_palettes().get(name)
 
 
 _ACTIVE: Palette = BUILTIN_ZIRO

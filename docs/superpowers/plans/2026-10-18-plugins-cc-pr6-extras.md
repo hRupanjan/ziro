@@ -1815,7 +1815,7 @@ def test_trust_hash_covers_downloads_not_extraction(tmp_path):
 - Consumes: `theme.Palette`, `theme.BUILTIN_ZIRO`, `theme._colour`; `discovery._REGISTRY`, `_surface_plugins`, `_plugin_dir`, `effective_active_ids`.
 - Produces: `Palette.dark: bool = True`; `cc_theme.CC_KEY_TO_SLOT: dict[str, str]` (D55 table, `subtle` before `secondaryText`); `cc_theme.LIGHT_BASE: Palette`; `cc_theme.theme_slug(stem: str) -> str`; `cc_theme.translate_cc_theme(data: object, *, theme_id: str, slug: str, label: str) -> tuple[Palette | None, list[str]]`; `cc_theme.plugin_palettes() -> dict[str, Palette]`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_cc_theme.py
@@ -1880,8 +1880,8 @@ def test_builtin_palettes_unchanged():
     assert BUILTIN_ZIRO.dark and BUILTIN_CARBON.dark and to_textual_theme(BUILTIN_ZIRO).dark
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_cc_theme.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro_cli.tui.cc_theme'`.
-- [ ] **Step 3: Implement**
+- [x] **Step 2: Run** `uv run pytest tests/test_cc_theme.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro_cli.tui.cc_theme'`.
+- [x] **Step 3: Implement**
   - `theme.py`: `Palette` gains a last field `dark: bool = True`; `to_textual_theme` passes `dark=p.dark`; at the end of `discover_palettes()` (after `_scan(HOME_THEMES, out)`): `from ziro_cli.tui.cc_theme import plugin_palettes` (function-local) and `for name, pal in plugin_palettes().items(): out.setdefault(name, pal)`.
   - `cc_theme.py` (docstring: D55 and decision 15; import-light: `discovery` imported in `plugin_palettes`):
 ```python
@@ -1908,8 +1908,8 @@ LIGHT_BASE = Palette(
             if active().name != name and apply_theme(self, name):
                 self.post_message(ThemeChanged(theme=name))
 ```
-- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_theme_model.py tests/test_themes.py tests/test_tui_theme.py tests/test_tui.py tests/test_config_schemas.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins-cc): Claude Code themes as read-only plugin palettes` (trailer).
+- [x] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_theme_model.py tests/test_themes.py tests/test_tui_theme.py tests/test_tui.py tests/test_config_schemas.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins-cc): Claude Code themes as read-only plugin palettes` (trailer).
 
 ### Task 12a: `/theme` as a dedicated command (D91)
 
@@ -2974,3 +2974,49 @@ gh pr create \
   warmed the cached probes (`git_version` and `_git_config_file`, which use `subprocess.run`). The
   new test file shifts the xdist distribution, and the test failed in the full suite. The probes
   are now answered before the fake is in place, so the test does not depend on the order any more.
+- **Task 12 deviation 1 (the trust rule for a theme).** The plan's Global Constraints say
+  "Themes are data and need no trust", while the brief for this task asks that the themes of an
+  untrusted, disabled or pending plugin are not offered. The implementation reconciles the two the
+  way the consent manifest already does: a plugin that ships NO trust-gated grant is safe to load
+  (its skills and commands load the same way, and the manifest calls it "safe to load"), so its
+  themes are offered; a plugin that ships CODE (a hook, a stdio MCP server, a `bin/`, a monitor) or
+  PROMPT TEXT (an output style) must hold an unbroken trust record
+  (`trust.plugin_dangerous_allowed(...)` plus the install ledger's `pending_trust`) before any of
+  its content is used, exactly like the `bin/` path and the output styles. A DISABLED plugin is
+  never in the active set (`effective_active_ids(None)`), so its themes are not offered either.
+- **Task 12 deviation 2 (the contrast guard, which the plan does not define).** The plan is silent
+  about a palette that hides the text, but the consent and the approval screens read their colours
+  from the active palette (`$surface`, `$foreground`, `$primary`, `$secondary`), so a plugin theme
+  could make a security prompt unreadable BY DESIGN. `cc_theme._guard_contrast` therefore enforces a
+  minimum WCAG contrast per text slot against the background, the surface AND the panel
+  (foreground 4.5, error 3.0, secondary 2.5, muted 2.0, and the accent 2.0: a saturated
+  accent on a light background is legitimately below 4.5 and it is a border and a highlight,
+  not body text). A slot that fails falls back
+  to the base palette's value (and to a readable ink when that fails too), and the note
+  `Theme "<slug>": "<slot>" is too low contrast on the background; using the default colour` says
+  so. The guard applies to the PLUGIN palettes (the untrusted-data path); the built-in, bundled,
+  project and home themes are the user's own.
+- **Task 12 deviation 3 (the strict parse).** A plugin theme is data, so the parse is strict: only
+  the known keys of the D55 table are applied, every other key (an override key AND an unknown
+  top-level key) becomes an import note, a colour must be a hex value or a colour NAME (a regex:
+  `^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$` or
+  `^[A-Za-z][A-Za-z0-9 _-]{0,31}$`) AND must parse in both renderers, the number of reported
+  unknown keys is capped (`MAX_OVERRIDE_KEYS`, 32) and the label is capped (80 chars, no control
+  characters). Nothing is ever evaluated, no file is read again (the parsed payload is the only
+  source) and no URL is ever fetched.
+- **Task 12 deviation 4 (the theme file size cap lives in the importer).** The cap is only
+  meaningful BEFORE the file is parsed, so `ziro.plugins.manifest.MAX_THEME_BYTES` (64 KiB) caps
+  the theme files at parse time (`themes file is too large: <path>`); `cc_theme` caps the size again
+  when it can locate the file. This is the one file outside the plan's Task 12 file list that the
+  brief's "size cap" must needs.
+- **Task 12 deviation 5 (a vanished theme falls back with a note).** A saved theme whose plugin is
+  gone (or a typo) must not leave the UI in an unknown state: the TUI notifies
+  `Theme "<name>" is not available; using "<active>".` (a toast, so it is thread-safe from the
+  background build) and the REPL prints the same line. The selection itself is KEPT, so the theme
+  comes back when the plugin returns.
+- **Task 12 test file.** The plan's four tests are written verbatim; fifteen more cover the
+  strictness (a colour that is neither hex nor a name, a named colour that IS accepted, the key
+  cap, the file size cap, and the "no file is read again" rule), the contrast guard (the text, the
+  error colour and the built-in palettes) and the gates (a disabled plugin, an untrusted plugin
+  that ships code, a plugin waiting for a new consent, a trusted plugin that ships code, a
+  data-only plugin, the id and the slug, and a label that is bounded and control-free).
