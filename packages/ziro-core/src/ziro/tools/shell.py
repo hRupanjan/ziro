@@ -242,6 +242,12 @@ class PersistentBashSession:
                 self.close()
                 raise
 
+    @property
+    def env_path(self) -> str | None:
+        """The PATH the session was spawned with (the env is fixed at spawn)."""
+        value = self._env.get("PATH")
+        return value if isinstance(value, str) else None
+
     def close(self) -> None:
         if self._proc is not None and self._proc.returncode is None:
             _kill_tree(self._proc)
@@ -792,6 +798,18 @@ def make_shell_tool(cfg: ShellConfig):
             env["NODE_PATH"] = os.pathsep.join(
                 p for p in (env.get("NODE_PATH"), npm_root) if p
             )
+        # D53: a trusted, active plugin's bin/ goes AFTER the user's entries, so a
+        # plugin cannot shadow a system command. Host paths do not exist inside a
+        # sandbox, so sandbox mode never gets them.
+        if cfg.mode != "sandbox":
+            from ziro.plugins.extras import plugin_bin_dirs
+
+            bins = plugin_bin_dirs(configurable)
+            if bins:
+                base_path = env.get("PATH")
+                env["PATH"] = os.pathsep.join(
+                    p for p in (base_path, *bins) if p
+                )
         return decision, env, scratch_dir, None
 
     async def _register(
@@ -940,6 +958,13 @@ def make_shell_tool(cfg: ShellConfig):
             and cfg.mode == "host"
         ):
             sess = _SESSIONS.get(thread_id)
+            if sess is not None and sess.env_path != env.get("PATH"):
+                # The plugin bin/ set changed; a live bash keeps the PATH it was
+                # spawned with. ponytail: the fresh session drops cd/exports; an
+                # in-session `export PATH=` would keep them but fights venvs.
+                sess.close()
+                _SESSIONS.pop(thread_id, None)
+                sess = None
             if sess is None:
                 try:
                     sess = PersistentBashSession(

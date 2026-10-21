@@ -258,7 +258,7 @@ def plugin_bin_dirs(configurable: Mapping[str, object]) -> list[str]:
 - Consumes: Task 1; PR 2's run-config key `plugins_headless` (D66; PR 2 owns its producers and their tests).
 - Produces: `PersistentBashSession.env_path -> str | None` (property).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_shell_plugin_path.py
@@ -343,8 +343,8 @@ def test_persistent_session_respawns_when_path_changes(trusted_bin, tmp_path):
     assert closed == [True] and "ok" in out
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_shell_plugin_path.py -q -p no:cacheprovider`. Expected: FAIL (`parts[-1]` is the last user entry; `closed == []`).
-- [ ] **Step 3: Implement**
+- [x] **Step 2: Run** `uv run pytest tests/test_shell_plugin_path.py -q -p no:cacheprovider`. Expected: FAIL (`parts[-1]` is the last user entry; `closed == []`).
+- [x] **Step 3: Implement**
   - `make_shell_tool._prep`: right after the `NODE_PATH` block, before `return decision, env, scratch_dir, None`:
 ```python
         # D53: a trusted, active plugin's bin/ goes AFTER the user's entries, so a
@@ -370,8 +370,8 @@ def test_persistent_session_respawns_when_path_changes(trusted_bin, tmp_path):
                 sess = None
 ```
   - No producer changes: PR 2 already sets `plugins_headless` in `TurnRunner._build_config`, `ChatSession._make_config` and the orchestrator's child config (D66).
-- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_shell.py tests/test_shell_scratch_env.py tests/test_tui_parity.py tests/test_runner.py tests/test_subagents.py tests/test_queue.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins-cc): append trusted plugin bin/ to run_shell PATH per call` (trailer).
+- [x] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_shell.py tests/test_shell_scratch_env.py tests/test_tui_parity.py tests/test_runner.py tests/test_subagents.py tests/test_queue.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins-cc): append trusted plugin bin/ to run_shell PATH per call` (trailer).
 
 ### Task 3: Output styles core and the per-workspace selection
 
@@ -2328,3 +2328,24 @@ gh pr create \
 - **Task 1 test file.** The plan's seven tests are written verbatim; four more cover the
   containment rule above (an out-of-tree symlink in `bin/`, a `bin/` that IS an out-of-tree
   symlink, an in-tree symlink that is honoured, and the hash that skips the escaping target).
+- **Task 2 Step 3 (the PATH is built per call, appended).** The Step 3 sketch is implemented as
+  written: `make_shell_tool._prep` appends the `bin/` dirs AFTER the user's entries
+  (`os.pathsep.join`), and `run_shell`'s persistent branch drops a live session whose `env_path`
+  no longer matches the per-call PATH. Two typing details: the joined PATH is built from a
+  `str` (the sketch's `env.get("PATH")` is `Any` on this bare `dict`), and
+  `PersistentBashSession.env_path` returns `str | None` by an `isinstance` check. The `bin/`
+  dirs are APPENDED, never prepended (decision 2), so a plugin can never shadow a system
+  command; the reverse (a system command shadowing a plugin's binary) is the accepted trade.
+- **Task 2 containment.** The per-call `env` dict is the only carrier: `os.environ` is never
+  mutated, so no other tool, hook or process inherits the plugin PATH, and the `PATH` of one
+  thread never reaches another. A subagent re-derives the set from its OWN configurable (its
+  own `plugins_headless` and its own `plugin_active_ids`, inherited from the parent thread by
+  the orchestrator), so a child never inherits a parent's PATH it is not entitled to; a headless
+  child (PR 2 never defaults the key to `False`) stays inert. Sandbox mode never even consults
+  the bin dirs (host paths do not exist in the container).
+- **Task 2 test file.** The plan's three tests are written verbatim; six more cover the
+  containment rules above (the process environment is never mutated, an untrusted plugin, strict
+  security, an inactive plugin, a child that does not inherit the parent's PATH, and sandbox
+  mode never consulting the bin dirs). The plan's `_invoke` helper leaves an asyncio
+  "Event loop is closed" `ResourceWarning`; the same warning already appears in
+  `tests/test_shell.py`, so it is a pre-existing harness artifact, not a regression.
