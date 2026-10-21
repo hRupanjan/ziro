@@ -480,11 +480,25 @@ async def chat(
                 from ziro.memory.extract import drain_extractions
 
                 await drain_extractions()  # C4: no extraction task outlives the loop
+                _stop_monitors()  # D56: no plugin monitor outlives the REPL
                 await session.end_session()  # D104: teardown SessionEnd (reason other), bounded
                 from ziro.plugins.autoupdate import stop_auto_update
 
                 stop_auto_update()
                 print("\nGoodbye.")
+
+
+def _stop_monitors() -> None:
+    """D56: the REPL's session end stops every plugin monitor.
+
+    Every monitor process is killed as a tree, so no child outlives the REPL
+    (a normal exit, a Ctrl-C or a crash). Never raises."""
+    try:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        get_monitor_manager().stop_all()
+    except Exception:  # noqa: BLE001 - teardown must never raise
+        pass
 
 
 def _silence_ml_output() -> None:
@@ -690,6 +704,7 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
                 runner = TurnRunner(
                     user_id, agent=agent_id, thread_id=thread_id, interactive=True,
                     reasoning_effort=getattr(args, "think", None), flavour=flavour_id,
+                    monitors=True,  # D56: the TUI is an interactive session: plugin monitors run here
                 )
                 async with runner.session():  # build graph; keep store/cp open
                     # Modes (Spec B): --mode seeds THIS thread's mode after the

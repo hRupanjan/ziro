@@ -256,6 +256,7 @@ class TurnRunner:
         callbacks: "list[BaseCallbackHandler] | None" = None,
         tui_parity: bool = False,
         output_style: str | None = None,
+        monitors: bool = False,
         events: "EventChannel | None" = None,
     ):
         self.user_id = user_id
@@ -271,6 +272,12 @@ class TurnRunner:
         # the run config (``configurable["output_style"]``) and wins over the
         # workspace selection; ``default`` means "no style".
         self.output_style = output_style
+        # D56: plugin monitors. Only an INTERACTIVE session sets this (the TUI
+        # launcher passes it; `-p`, a queue job and the SDK never do), and it
+        # rides the run config (``configurable["monitors"]``), so the
+        # ``monitors`` context provider is the single start seam. A child
+        # (``subagent_depth``) never starts a monitor.
+        self.monitors = monitors
         # Observability seam: extra LangChain callback handlers folded into every
         # RunnableConfig this runner builds (eval harnesses — e.g. DeepEval's
         # CallbackHandler — inject tracing here; langfuse rides the same slot).
@@ -441,6 +448,11 @@ class TurnRunner:
         # the run config, so the prompt path reads it like any other selection.
         if getattr(self, "output_style", None) is not None:
             cfg["configurable"]["output_style"] = self.output_style
+        # D56: plugin monitors. The key is set only for an interactive session
+        # (the TUI launcher); it is absent everywhere else, and the provider
+        # treats a missing key as "no monitors" (fail-closed).
+        if getattr(self, "monitors", False):
+            cfg["configurable"]["monitors"] = True
         # Modes (Spec B): the interactive path OMITS "mode" so the live gate
         # (``resolve_mode``) re-reads ``thread_mode()`` on every tool-eval — a
         # mid-turn Shift+Tab takes effect on the next call. A headless run has no
@@ -814,6 +826,7 @@ class TurnRunner:
 
                 await drain_extractions()
                 await self._fire_session_end()  # F30: teardown hook, before MCP cleanup
+                self._stop_monitors()  # D56: no plugin monitor outlives the session
                 # Kill persistent bash sessions while the loop is still alive, else
                 # their asyncio subprocess transports get GC'd after loop close and
                 # Windows' proactor __del__ spews "I/O operation on closed pipe".
@@ -836,6 +849,18 @@ class TurnRunner:
         Must never raise: a broken/misconfigured hook must not break cleanup."""
         await afire_session_end(self.profile, getattr(self, "thread_id", None), reason=reason,
                                 runner=getattr(self, "_hook_runner", None), channel=getattr(self, "events", None))
+
+    def _stop_monitors(self) -> None:
+        """D56: plugin monitors stop at session end. Never raises.
+
+        Every monitor process is killed as a tree, so no child outlives the
+        session (the TUI quit, the REPL exit, a crash)."""
+        try:
+            from ziro.plugins.monitors import get_monitor_manager
+
+            get_monitor_manager().stop_all()
+        except Exception:  # noqa: BLE001 - teardown must never raise
+            pass
 
     # ---- live session control (TUI /agent · /model · /thread) ----
 

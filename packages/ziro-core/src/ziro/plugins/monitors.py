@@ -228,7 +228,16 @@ class MonitorManager:
     # --- the start seam ----------------------------------------------------
 
     def note_skill_run(self, thread_id: str, skill_id: str) -> None:
-        """Note that a skill ran in this thread (a monitor may wait for it)."""
+        """Note that a skill ran in this thread (a monitor may wait for it).
+
+        The notes come from three seams: ``load_skill`` / ``load_skill_ref``
+        (the sync skill tools, which can only record), the ``#`` palette run
+        (the tagged human message the ``monitors`` context provider reads) and
+        a ``context: fork`` run (``ziro.subagents.fork``). A skill run inside a
+        subagent is never noted: a child thread never runs the provider.
+
+        ponytail: a fork's own output never reaches the model through the
+        monitors channel (only the next turn's batch does)."""
         if not thread_id or not skill_id:
             return
         with self._lock:
@@ -351,6 +360,11 @@ class MonitorManager:
             logger.info("the plugin monitor {} is stopped: the plugin is no longer trusted", r.label)
             self._stop_running(r, forget=True)
 
+    def _forget(self, thread_id: str, plugin_id: str, entry_name: str) -> None:
+        """Forget a monitor that never started, so a later turn may retry it."""
+        with self._lock:
+            self._started.discard((thread_id, plugin_id, entry_name))
+
     def _stop_running(self, running: _Running, *, forget: bool = False) -> None:
         """Stop one monitor: cancel its reader task and kill its process tree."""
         with self._lock:
@@ -387,7 +401,14 @@ class MonitorManager:
             shell = await _spawn_monitor(
                 thread_id, plugin, base, entry, workspace, handle=handle
             )
+        except asyncio.CancelledError:
+            # The start was interrupted (the turn was cut short): asyncio closes
+            # the transport, so the child is gone, but the monitor must not stay
+            # marked as started, or it would never run in this thread.
+            self._forget(thread_id, plugin.id, entry.name)
+            raise
         except Exception as exc:  # noqa: BLE001 - a failed spawn is a log line
+            self._forget(thread_id, plugin.id, entry.name)
             logger.warning("the plugin monitor {} was not started: {}", label, exc)
             return
         task = asyncio.ensure_future(self._pump(thread_id, label, shell))

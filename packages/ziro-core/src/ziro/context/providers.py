@@ -212,8 +212,55 @@ class HooksContextProvider:
             self.runner.pending_session[thread] = (source, session_text)
 
 
+class MonitorsContextProvider:
+    """D56: plugin monitor output as this turn's notice.
+
+    Two jobs, both on the main agent of an INTERACTIVE session only (the
+    ``monitors`` run-config key, which only the TUI launcher and the REPL set):
+
+    * it is the single START seam: ``sync()`` starts the monitors that are due
+      (a child never starts one, and neither does a headless run), and
+    * it hands the lines the monitors produced to the model, framed as
+      plugin-provided text (the same framing the output styles use, so a line
+      cannot forge a prompt section) and bounded by the manager.
+
+    The lines are DATA: the model is told so, and a quiet turn repeats the
+    previous batch with the same version, so the context channel shows no
+    change."""
+
+    key = "monitors"
+    order = 90
+
+    async def snapshot(self, turn: TurnContext) -> ContextSnapshot | None:
+        from ziro.plugins.monitors import HEADER, get_monitor_manager
+        from ziro.plugins.text import prompt_block
+
+        configurable = turn.config.get("configurable", {})
+        if not configurable.get("monitors") or configurable.get("subagent_depth"):
+            return None  # not an interactive session, or a child
+        manager = get_monitor_manager()
+        thread_id = str(configurable.get("thread_id") or "")
+        # A `#<plugin>:<skill>` run tags its human message (prompt_macros.make_prompt_command);
+        # PR 3's HooksContextProvider reads the same tag for skill hooks (D56).
+        for msg in reversed(turn.messages):
+            if getattr(msg, "type", "") == "human":
+                tag = (getattr(msg, "additional_kwargs", None) or {}).get("ziro_plugin_command")
+                if thread_id and isinstance(tag, str) and tag:
+                    manager.note_skill_run(thread_id, tag)
+                break
+        await manager.sync(configurable)
+        batch = manager.turn_batch(thread_id)
+        if batch is None:
+            return None
+        version, text = batch
+        # The header is the framing label: the body is the lines, escaped so a
+        # plugin line cannot forge a prompt section.
+        body = text[len(HEADER):] if text.startswith(HEADER) else text
+        return ContextSnapshot(self.key, version, prompt_block(HEADER.strip(), body))
+
+
 def builtin_providers(memory: MemoryProvider, modes_config: ModesConfig | None) -> list[ContextProvider]:
-    return [AgentsMdProvider(), ModeProvider(modes_config), SkillsContextProvider(), MemoryContextProvider(memory), TodosProvider()]
+    return [AgentsMdProvider(), ModeProvider(modes_config), SkillsContextProvider(), MemoryContextProvider(memory), TodosProvider(), MonitorsContextProvider()]
 
 
 def merge_providers(builtins: Sequence[ContextProvider], host: Sequence[ContextProvider]) -> list[ContextProvider]:

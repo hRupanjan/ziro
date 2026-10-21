@@ -955,7 +955,7 @@ def test_monitor_entry_reads_pr1_config():
 - Consumes: Task 6; PR 3's `TurnContext.messages` and the `ziro_plugin_command` tag on a `#` run's human message (set today by `ziro_cli/commands/prompt_macros.py::make_prompt_command`, read by PR 3's `HooksContextProvider` for skill hooks). `prompt_macros.py` is not modified.
 - Produces: `MonitorsContextProvider` (key `monitors`, order 90); `TurnRunner(..., monitors: bool = False)` emitting `configurable["monitors"] = True` only when set; `TurnRunner._stop_monitors() -> None`; `ziro.rag.retriever._note_skill_run(config: RunnableConfig | None, skill_id: str) -> None`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_monitor_wiring.py
@@ -1055,8 +1055,8 @@ async def test_hash_palette_skill_run_is_noted(mgr):
 
 In `tests/test_context_providers.py`, append `"monitors"` as the last element of the expected key list in the `merge_providers(builtin_providers(...), [H()])` assertion.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_monitor_wiring.py tests/test_context_providers.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError: cannot import name 'MonitorsContextProvider'`, missing `monitors` key, `_stop_monitors` missing, `_skill_runs == {}`).
-- [ ] **Step 3: Implement**
+- [x] **Step 2: Run** `uv run pytest tests/test_monitor_wiring.py tests/test_context_providers.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError: cannot import name 'MonitorsContextProvider'`, missing `monitors` key, `_stop_monitors` missing, `_skill_runs == {}`).
+- [x] **Step 3: Implement**
   - `providers.py`:
 ```python
 class MonitorsContextProvider:
@@ -1114,8 +1114,8 @@ def _note_skill_run(config: RunnableConfig | None, skill_id: str) -> None:
 ```
   In `load_skill`, right after `if meta is None: return _unknown()`, call `_note_skill_run(config, skill_id)`. In `load_skill_ref`, right after the `if meta is not None and meta.origin == "plugin":` block, call `_note_skill_run(config, skill_name)`.
   - A `context: fork` skill run from `#` (PR 2's `pending_macro` path) sends no tagged human message, so it does not start an `on-skill-invoke` monitor; marked `ponytail:` in `monitors.py` (add a `note_skill_run` call in `subagents/fork.py` when a plugin needs it).
-- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_context_node.py tests/test_skill_tools_late_binding.py tests/test_skill_tools_pinning.py tests/test_rag_tools.py tests/test_prompt_macros.py tests/test_runner.py tests/test_create_agent.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins-cc): start monitors from the context channel, stop at session end` (trailer).
+- [x] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_context_node.py tests/test_skill_tools_late_binding.py tests/test_skill_tools_pinning.py tests/test_rag_tools.py tests/test_prompt_macros.py tests/test_runner.py tests/test_create_agent.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins-cc): start monitors from the context channel, stop at session end` (trailer).
 
 ### Task 8: Monitor lines in the TUI and the REPL
 
@@ -2582,3 +2582,54 @@ gh pr create \
    leading its own process group, the monitor being invisible to the shell registry
    (`/tasks`, `read_shell`, `kill_shell`), the scrubbed environment of the child, and a failing
    command never raising out of start or stop.
+- **Task 7 deviation 1 (the notice is framed as plugin-provided text).** The plan's provider
+  returns the manager's batch as it is. The brief for this task asks for the framing the output
+  styles use after fix batch 2, so the provider hands the model
+  `prompt_block(HEADER.strip(), body)` (`ziro.plugins.text.prompt_block`, the same helper the
+  style body and the hook text follow): the label names the source and says the lines are data,
+  and the body has its headings escaped, so a plugin line cannot forge a prompt section. The
+  manager's own `HEADER` is the label (the body is the lines without it), so the text the model
+  reads is the plan's text, framed. The bound is the manager's (`MAX_TURN_CHARS`, 4000 chars
+  including the header), so the framed notice stays inside it.
+- **Task 7 deviation 2 (the REPL's teardown calls a helper).** The plan says the REPL's `chat()`
+  calls `get_monitor_manager().stop_all()` in its `finally`. The call sits in a module-level
+  `ziro_cli.main._stop_monitors()` helper (the same shape as `TurnRunner._stop_monitors`), so the
+  teardown path is testable: a test starts a real monitor, calls the helper and asserts the child
+  process is gone. The helper never raises.
+- **Task 7 deviation 3 (the hermetic registry in the test fixture).** The provider's `sync()`
+  resolves the plugin registry, which would scan the real `~/.claude` in a test. The test fixture
+  therefore sets an EMPTY `discovery._REGISTRY` (the plan's constraint: never the real
+  `~/.claude`), so no host plugin is ever a monitor candidate.
+- **Task 7 deviation 4 (a monitor that never started may be retried).** Task 6 marked a monitor
+  as started BEFORE the spawn, so a failed (or interrupted) start left it marked and it would
+  never run in that thread. The start now forgets the mark when the spawn fails or is cancelled
+  (asyncio closes the transport, so the child is gone), and a later turn retries it. A refused
+  command (a `${user_config.` one) stays refused.
+- **Task 7 deviation 5 (a `context: fork` run notes its skill).** The plan marks the fork path a
+  `ponytail:` (a forked `#` run sends no tagged human message, so it does not start an
+  `on-skill-invoke` monitor) and says to add the `note_skill_run` call in
+  `ziro/subagents/fork.py`. It is there: the fork notes the skill id, so the monitor starts at
+  the next turn start. The fork's own output still never reaches the model through the monitors
+  channel (only the next turn's batch does) — that stays a `ponytail:`, noted in
+  `ziro/plugins/monitors.py`.
+- **Task 7 (the session end).** `TurnRunner.session()`'s `finally` calls `self._stop_monitors()`
+  right after the `session_end` hook, and the REPL's `chat()` calls `_stop_monitors()` in its
+  `finally`. Every monitor is killed as a TREE (`proctree.kill_tree`), so no child process
+  outlives the session: a TUI quit, a REPL exit, a Ctrl-C and a crash all go through those two
+  paths, and two tests assert that the child's pid is gone (and its process group empty) after
+  the teardown. `/clear` does NOT stop the monitors (decision 11); the re-keying of a cleared
+  thread is Task 8b's `MonitorManager.move_thread`.
+- **Task 7 (the producers of the `monitors` key).** The key is set in exactly two places: the TUI
+  launcher (`ziro_cli/main.py::_launch_tui`, `TurnRunner(..., monitors=True)`) and the REPL
+  (`ChatSession._make_config`). It is absent for `-p` / `chat_once` (`print_once` never passes
+  it), for a queue job (the worker builds its own config), for the SDK (`create_agent`) and for
+  a child (the orchestrator's child config carries no such key; the provider also refuses a
+  `subagent_depth` run). A test pins each of those.
+- **Task 7 test file.** The plan's seven tests are written verbatim; ten more cover the framing
+  and the escaping of the notice, the bound, the silence of the provider (no stdout, no stderr),
+  the provider as the start seam, the headless refusal, the two session-end paths (no child
+  process left), the two producers of the key, and the child's config. The plan's
+  `tests/test_context_providers.py` assertion gained the `monitors` key, and
+  `tests/test_commands.py::test_make_config_shape` (the REPL config shape) gained
+  `"monitors": True`.
+

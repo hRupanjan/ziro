@@ -311,6 +311,10 @@ class ChatSession:
                 "plugin_gate": self.plugin_gate,
                 # The REPL is an interactive session: trusted plugin agents keep tools.
                 "plugins_headless": False,
+                # D56: the REPL is an interactive session, so plugin monitors run
+                # here (the key is the single start seam's gate). `-p`, a queue
+                # job and the SDK never set it.
+                "monitors": True,
             },
         }
         if self.langfuse_handler is not None:

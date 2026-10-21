@@ -427,6 +427,8 @@ def test_make_config_shape():
         "plugin_gate": None,
         # PR 2 Task 6 (D66): the REPL is interactive, so plugin shell/tools are not inert.
         "plugins_headless": False,
+        # D56: the REPL is an interactive session, so plugin monitors run here.
+        "monitors": True,
     }
     assert "callbacks" not in cfg  # no langfuse handler attached
 
