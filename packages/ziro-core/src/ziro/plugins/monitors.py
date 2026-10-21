@@ -38,7 +38,8 @@ This module is the engine half (PR 6, plan decisions 6 to 11):
   ``MAX_LINE_CHARS`` (the label included), the stdout AND the stderr file are
   bounded by ``MAX_OUTPUT_BYTES``, a thread holds at most ``MAX_PENDING_LINES``
   pending lines, a turn notice is at most ``MAX_TURN_CHARS`` characters, and
-  the display buffer holds 200 lines. Every line is SANITIZED (the ANSI escape
+  the display buffer holds 200 lines (keyed per thread, so a consumer drains
+  one thread's lines at a time). Every line is SANITIZED (the ANSI escape
   sequences and the control characters are removed) before it reaches the UI
   sink or the model, and the model reads the lines FENCED as plugin-provided
   data (the framing helper the output styles use).
@@ -224,8 +225,12 @@ class MonitorManager:
         self._dropped: dict[str, int] = {}
         # The last batch handed to the model, per thread (a quiet turn repeats it).
         self._last: dict[str, tuple[str, str]] = {}
-        # The lines waiting for the UI, when there is no sink.
-        self._display: deque[str] = deque(maxlen=MAX_DISPLAY_LINES)
+        # The lines waiting for the UI, when there is no sink. Each entry is
+        # ``(thread_id, line)``: the buffer is KEYED per thread, so a consumer
+        # can drain one thread's lines (the REPL drains the thread it is in)
+        # and never show one thread's plugin output under another one - the
+        # same isolation the model's pending lines have.
+        self._display: deque[tuple[str, str]] = deque(maxlen=MAX_DISPLAY_LINES)
         self._sink: Callable[[str], None] | None = None
         # The skill runs noted for a thread (a monitor may wait for one).
         self._skill_runs: dict[str, set[str]] = {}
@@ -245,12 +250,29 @@ class MonitorManager:
         with self._lock:
             self._sink = sink
 
-    def drain_display(self) -> list[str]:
-        """The lines waiting for the UI (and clears the buffer)."""
+    def drain_display(self, thread_id: str | None = None) -> list[str]:
+        """The lines waiting for the UI (and clears them).
+
+        ``thread_id`` drains ONE thread's lines: the lines of the other threads
+        stay in the buffer (bounded), so a consumer never shows one thread's
+        plugin output under another thread. Without a thread id every line is
+        drained. The buffer holds at most ``MAX_DISPLAY_LINES`` lines, so a
+        monitor that floods cannot grow it."""
         with self._lock:
-            out = list(self._display)
+            if thread_id is None:
+                every = [line for _tid, line in self._display]
+                self._display.clear()
+                return every
+            out: list[str] = []
+            keep: deque[tuple[str, str]] = deque()
+            for tid, line in self._display:
+                if tid == thread_id:
+                    out.append(line)
+                else:
+                    keep.append((tid, line))
             self._display.clear()
-        return out
+            self._display.extend(keep)
+            return out
 
     def running_labels(self) -> list[str]:
         """The labels of the monitors that are running right now."""
@@ -610,7 +632,10 @@ class MonitorManager:
                 self._dropped[thread_id] = self._dropped.get(thread_id, 0) + 1
             sink = self._sink
             if sink is None:
-                self._display.append(text)
+                # No sink: the line waits for the UI. It is filed under the
+                # thread that owns the monitor, so a consumer can drain one
+                # thread's lines at a time.
+                self._display.append((thread_id, text))
         if sink is not None:
             try:
                 sink(text)

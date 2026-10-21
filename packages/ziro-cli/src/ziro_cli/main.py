@@ -420,6 +420,12 @@ async def chat(
                 except Exception:  # noqa: BLE001 — titling must never break a turn
                     pass
 
+                # D56: the plugin monitors' lines, printed dim before the reply.
+                # The REPL has no sink: the lines wait in the manager's display
+                # buffer, and this is the ONE place that drains it - on the main
+                # loop, between the prompts (never from a background thread).
+                _print_monitor_lines(console, session.thread_id)
+
                 console.print("\n[agent]Agent:[/agent]")
                 for n in result.get("turn_notices") or []:
                     console.print(n, style="dim", markup=False)
@@ -516,6 +522,26 @@ async def _await_monitors_gone(timeout_s: float = 5.0) -> None:
 
         await get_monitor_manager().wait_gone(timeout_s)
     except Exception:  # noqa: BLE001 - teardown must never raise
+        pass
+
+
+def _print_monitor_lines(console: Console, thread_id: str) -> None:
+    """D56: the REPL's ONE place that shows the plugin monitors' lines.
+
+    The REPL has no sink (the TUI has one), so the lines wait in the engine's
+    display buffer and are printed here: on the main loop, between the prompts
+    (never from a background thread - a background stdout write froze the TUI
+    once). The lines are printed with the markup OFF (a monitor line is
+    third-party text) and dimmed like every other notice. The buffer is drained
+    PER THREAD, so one thread's plugin output is never shown under another.
+
+    Never raises: a monitor line must never break a reply."""
+    try:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        for line in get_monitor_manager().drain_display(thread_id):
+            console.print(line, style="dim", markup=False)
+    except Exception:  # noqa: BLE001 - a monitor line must never break a turn
         pass
 
 

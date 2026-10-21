@@ -50,6 +50,7 @@ from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResp
 from ziro_cli.tui.messages import (
     BusyChanged,
     ModeChanged,
+    MonitorOutput,
     PluginsChanged,
     SessionSwitched,
     StartupTicked,
@@ -236,6 +237,11 @@ class ZiroTUI(App):
         # Phase 2 (background subagents): completion events that arrived mid-turn,
         # drained at the turn boundary (sibling of _pending_input).
         self._pending_subagent_events: list = []
+        # D56 (plugin monitors): the lines that arrived while a turn runs, written
+        # to the transcript at the turn boundary (sibling of _pending_input). The
+        # buffer is bounded, and the lines that did not fit are counted.
+        self._pending_monitor_lines: list[str] = []
+        self._monitor_lines_dropped: int = 0
         self._build_ready: bool = runner is not None
         # Fires the one-time MCP settle summary on the mcp_done False→True edge.
         # Init True so the boot-phase tick (which posts mcp_done: True) isn't an edge.
@@ -318,6 +324,10 @@ class ZiroTUI(App):
             self.post_message(SubagentDone(run_id=rid, agent_id=aid, status=st))
 
         runner._subagent_done_sink = _subagent_done
+        # D56: the plugin monitors' lines come to the UI through the manager's
+        # display sink, which only POSTS a message (thread-safe): the reader
+        # task runs on the graph loop and never touches a widget.
+        self._wire_monitor_sink()
         if self.commands is None:
             self._register_commands()
         assert self.commands is not None  # _register_commands set it
@@ -564,6 +574,18 @@ class ZiroTUI(App):
         if self._flow_state is not None:
             self._advance_flow()
 
+    def on_unmount(self) -> None:
+        """The shell is gone: the monitor manager must not keep posting to it.
+
+        The lines of a monitor that outlives the UI fall back into the
+        engine's display buffer (they are dropped with the session)."""
+        try:
+            from ziro.plugins.monitors import get_monitor_manager
+
+            get_monitor_manager().set_display_sink(None)
+        except Exception:  # noqa: BLE001 - a teardown never raises
+            pass
+
     # ---- reactive store message handlers ----
 
     def on_session_switched(self, msg: SessionSwitched) -> None:
@@ -686,6 +708,60 @@ class ZiroTUI(App):
         if getattr(policy, "auto_reinvoke", False):
             human, _ = self.runner.make_human(notice, attach=None)
             self._start_turn(human)
+
+    # ---- D56: the plugin monitors' lines ----------------------------------
+
+    def _wire_monitor_sink(self) -> None:
+        """D56: route plugin monitor lines here. post_message is thread-safe, so
+        the graph-loop reader never touches widgets or stdio."""
+        from ziro.plugins.monitors import get_monitor_manager
+
+        get_monitor_manager().set_display_sink(self._post_monitor_line)
+
+    def _post_monitor_line(self, line: str) -> None:
+        """Post one monitor line to the UI thread (the sink the manager calls).
+
+        The manager's reader runs on the graph loop; posting a message is
+        thread-safe, so the line is handled by the UI thread like every other
+        message."""
+        self.post_message(MonitorOutput(line=line))
+
+    def on_monitor_output(self, msg: MonitorOutput) -> None:
+        """Queued while a turn runs (like SubagentDone); written at once when idle.
+
+        The line is third-party text (a plugin's monitor output), so it is
+        escaped before it reaches the transcript: it can never inject markup.
+        The buffer is bounded, exactly like the engine's display buffer."""
+        from ziro.plugins.monitors import MAX_DISPLAY_LINES
+
+        if len(self._pending_monitor_lines) >= MAX_DISPLAY_LINES:
+            # A monitor that floods must not grow the UI's memory: the line is
+            # dropped and counted (the count is shown with the next flush).
+            self._monitor_lines_dropped += 1
+            return
+        self._pending_monitor_lines.append(msg.line)
+        if not self._busy:
+            self._flush_monitor_lines()
+
+    def _flush_monitor_lines(self) -> None:
+        """Write the queued monitor lines to the transcript (at most 50 at a time).
+
+        Called at the turn boundary (and at once when the session is idle). The
+        lines are escaped and dimmed; the ones that did not fit are counted in
+        one trailing note."""
+        if self._busy or not self._pending_monitor_lines:
+            return
+        lines, self._pending_monitor_lines = self._pending_monitor_lines, []
+        dropped, self._monitor_lines_dropped = self._monitor_lines_dropped, 0
+        try:
+            log = self.query_one(TranscriptLog)
+            for line in lines[:50]:
+                log.write(f"[dim]{markup_escape(line)}[/dim]")
+            rest = len(lines) - 50
+            if rest > 0 or dropped:
+                log.write(f"[dim]({rest + dropped} more monitor lines)[/dim]")
+        except Exception:  # noqa: BLE001 - transcript not mounted
+            pass
 
     def _tick_startup(self) -> None:
         if self.runner is None:
@@ -2170,6 +2246,10 @@ class ZiroTUI(App):
                 self.call_after_refresh(self._drain_pending)
             if self._pending_subagent_events:
                 self.call_after_refresh(self._drain_subagent_events)
+            # D56: the plugin monitor lines that arrived during the turn are
+            # written to the transcript now that it is over.
+            if self._pending_monitor_lines:
+                self.call_after_refresh(self._flush_monitor_lines)
 
     _VOICE_ON_MSG = (
         "[green]Voice ON.[/green] [dim]Ctrl+R to start/stop recording "
@@ -2737,6 +2817,10 @@ class ZiroTUI(App):
             # should not jump an actually-typed line).
             if self._pending_subagent_events:
                 self.call_after_refresh(self._drain_subagent_events)
+            # D56: the plugin monitor lines that arrived during the turn are
+            # written to the transcript now that it is over.
+            if self._pending_monitor_lines:
+                self.call_after_refresh(self._flush_monitor_lines)
             # F28 N1: the AI thread title lands fire-and-forget ~1-2s after the
             # first turn (ziro.core.thread_titles, via run_turn) — refresh the
             # footer once more so the generated name appears without waiting for

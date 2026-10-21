@@ -1127,7 +1127,7 @@ def _note_skill_run(config: RunnableConfig | None, skill_id: str) -> None:
 - Consumes: Task 6 (`set_display_sink`, `drain_display`).
 - Produces: `class MonitorOutput(Message): line: str`; `ZiroTUI._pending_monitor_lines: list[str]`, `ZiroTUI._wire_monitor_sink() -> None`, `ZiroTUI._flush_monitor_lines() -> None`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_tui_monitors.py
@@ -1221,8 +1221,8 @@ async def test_monitor_run_writes_nothing_to_stdio(tmp_path, monkeypatch, capsys
     assert any("[mon:tick] q" in g for g in got) and out.out == "" and out.err == ""
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_tui_monitors.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'MonitorOutput'`.
-- [ ] **Step 3: Implement**
+- [x] **Step 2: Run** `uv run pytest tests/test_tui_monitors.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'MonitorOutput'`.
+- [x] **Step 3: Implement**
   - `messages.py`:
 ```python
 class MonitorOutput(Message):
@@ -1271,8 +1271,8 @@ class MonitorOutput(Message):
                 for line in get_monitor_manager().drain_display():
                     console.print(line, style="dim", markup=False)
 ```
-- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_tui.py tests/test_tui_background_subagents.py tests/test_tui_snapshots.py -q -p no:cacheprovider` (snapshots skip off Linux). Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins-cc): show plugin monitor lines in the TUI and REPL` (trailer).
+- [x] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_tui.py tests/test_tui_background_subagents.py tests/test_tui_snapshots.py -q -p no:cacheprovider` (snapshots skip off Linux). Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins-cc): show plugin monitor lines in the TUI and REPL` (trailer).
 
 ### Task 8b: Monitor wake, opt-in (D101), and monitors across `/clear`
 
@@ -2731,3 +2731,33 @@ gh pr create \
   WHOLE line (the label included), the stderr file is bounded like the stdout file, and the
   lines reach the model FENCED as plugin-provided data (the framing helper the output styles
   use, `ziro.plugins.text.prompt_block`).
+- **Task 8 deviation 1 (the display buffer is KEYED per thread).** Decision 10 says the REPL's
+  display buffer holds 200 lines; fix batch 4's minor j noted that the buffer was global and
+  left the sink to this task. The buffer now holds `(thread_id, line)` entries and
+  `drain_display(thread_id)` drains ONE thread's lines (the REPL drains the thread it is in),
+  so one thread's plugin output is never shown under another thread. The total stays bounded
+  at 200 lines (one deque, not one per thread). The model's pending lines were already per
+  thread, so the two channels now agree. Consequence: after a REPL thread switch the lines of
+  the monitor that keeps running stay with the thread that started it (exactly like the
+  model's pending lines), so **Task 8b's `move_thread` must move the display bucket too** (it
+  already moves the pending lines and the "already started" mark).
+- **Task 8 deviation 2 (the REPL's print is a module-level helper).** The plan's Step 3 puts
+  the drain inline in `chat._process`; the call sits in `ziro_cli.main._print_monitor_lines(
+  console, thread_id)` instead (the same shape as `_stop_monitors`), so the REPL's display path
+  is testable, it can never raise into a turn, and the "one place that prints a monitor line"
+  is greppable.
+- **Task 8 deviation 3 (the TUI's QUEUE is bounded and the dropped lines are counted).** The
+  plan's `_flush_monitor_lines` writes at most 50 lines and counts the rest in one note, but
+  the queue itself was unbounded: a monitor that floods during a long turn would grow it
+  without limit. The queue is now bounded by the engine's own bound (`MAX_DISPLAY_LINES`,
+  200): the lines that do not fit are dropped and counted, and the count is shown with the
+  next flush ("(N more monitor lines)").
+- **Task 8 deviation 4 (the sink is wired at `attach_runner` and released at unmount).** The
+  plan wires the sink there; the implementation also clears it in `on_unmount`, so a monitor
+  that outlives the shell does not post into a dead app (the lines fall back into the
+  display buffer and die with the session).
+- **Task 8 (the headless output never carries a monitor line).** The `monitors` key is set
+  only by the TUI launcher and the REPL, so `-p` / `--json` / a queue job never start a
+  monitor; and the display buffer is drained in ONE place (the REPL's helper), so no other
+  front-end can print a line. A source scan over both packages pins it.
+
