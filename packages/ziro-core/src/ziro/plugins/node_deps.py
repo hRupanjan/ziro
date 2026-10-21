@@ -35,7 +35,7 @@ committed, and the packages are rebuilt from the hashed lockfile instead. The
 strip FAILS CLOSED: a directory that cannot be read (and a tree that cannot be
 walked) is an error, never a skip, because a tree that hides its content
 cannot be verified. The ``present`` status therefore only ever applies to a
-``node_modules`` Ziro installed itself (the marker it writes in the tree).
+``node_modules`` Ziro installed itself (the marker it writes next to the tree).
 """
 
 from __future__ import annotations
@@ -90,7 +90,7 @@ REGISTRY_HOSTS: tuple[str, ...] = ("registry.npmjs.org",)
 
 # The marker Ziro writes in the node_modules it installed: the lockfile that
 # produced it. A node_modules without it arrived some other way.
-MARKER_NAME: str = ".ziro-node-deps"
+MARKER_SUFFIX: str = ".node-deps.json"
 
 # The prefix of the folder the install runs in (inside the plugin's slot).
 INSTALL_DIR_PREFIX: str = ".node-install-"
@@ -188,10 +188,20 @@ def _lock_root(data: Mapping[str, object], manager: str) -> Mapping[str, object]
 # --- the rules ---------------------------------------------------------------
 
 def _registry_host(url: str) -> str:
-    """The host of a resolved url ("" when it has none)."""
+    """The host of a resolved url ("" when it has none, or when parsers could
+    disagree about it).
+
+    A backslash is a slash to a WHATWG parser (npm) and userinfo to Python's, so
+    ``https://evil.com\\@registry.npmjs.org/x`` names two different hosts: such a
+    url, one with userinfo and one with whitespace or a control character has no
+    host here."""
+    if "\\" in url or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
+        return ""
     try:
         parsed = urlparse(url)
     except ValueError:
+        return ""
+    if "@" in parsed.netloc:
         return ""
     return (parsed.hostname or "").lower().rstrip(".")
 
@@ -339,8 +349,19 @@ def check_node_install(plugin_dir: Path) -> tuple[NodePlan | None, str]:
 
 # --- the shipped node_modules ------------------------------------------------
 
-def strip_node_modules(tree: Path) -> int:
+# What a freshly fetched tree must not keep: the directories the trust hash
+# skips (D103) that a plugin can ship (a nested ``.git`` is not trackable).
+# Anything the plugin runs from there would be code nobody hashed. The runtime
+# writes its own ``.mcpb-cache`` only AFTER the commit.
+SHIPPED_UNHASHED: frozenset[str] = frozenset({"node_modules", ".mcpb-cache"})
+
+
+def strip_node_modules(tree: Path, names: frozenset[str] = frozenset({"node_modules"})) -> int:
     """Remove every ``node_modules`` directory (and symlink) from a tree.
+
+    ``names`` widens the set of removed names: a freshly fetched tree also loses
+    a shipped ``.mcpb-cache`` (see :data:`SHIPPED_UNHASHED`), the other directory
+    the trust hash skips that a plugin can choose to ship.
 
     A plugin that SHIPS its packages is never trusted with them: the trust
     hash excludes ``node_modules`` (D103), so a hashed ``hooks.json`` or MCP
@@ -369,7 +390,7 @@ def strip_node_modules(tree: Path) -> int:
         except OSError as exc:
             raise OSError(f"could not read {current}") from exc
         for entry in entries:
-            if entry.name.casefold() != "node_modules":
+            if entry.name.casefold() not in names:
                 continue
             path = Path(entry.path)
             try:
@@ -385,7 +406,7 @@ def strip_node_modules(tree: Path) -> int:
                 raise OSError(f"could not remove {path}") from exc
             removed += 1
         for entry in entries:
-            if entry.name.casefold() == "node_modules":
+            if entry.name.casefold() in names:
                 continue
             try:
                 if entry.is_dir(follow_symlinks=False):
@@ -405,9 +426,13 @@ def _lockfile_digest(lockfile: Path) -> str:
         return ""
 
 
-def _marker_file(root: Path) -> Path:
-    """The marker Ziro writes in the node_modules it installed."""
-    return root / "node_modules" / MARKER_NAME
+def marker_path(root: Path) -> Path:
+    """The marker Ziro writes for the node_modules it installed.
+
+    It lives NEXT TO the install tree, never inside it: the tree (and its
+    node_modules) is what a plugin ships, so a marker in there could be shipped
+    too and would make a planted node_modules pass for Ziro's own."""
+    return root.with_name(root.name + MARKER_SUFFIX)
 
 
 def _installed_by_ziro(root: Path) -> bool:
@@ -416,8 +441,11 @@ def _installed_by_ziro(root: Path) -> bool:
     The marker holds the digest of the lockfile that produced it: a
     node_modules without it (or built from another lockfile) arrived some
     other way, so it is never taken for "the packages are installed"."""
+    modules = root / "node_modules"
+    if modules.is_symlink() or not modules.is_dir():
+        return False
     try:
-        data = json.loads(_marker_file(root).read_text(encoding="utf-8"))
+        data = json.loads(marker_path(root).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     if not isinstance(data, Mapping):
@@ -439,12 +467,13 @@ def _write_marker(root: Path, plan: NodePlan) -> None:
         "sha256": _lockfile_digest(plan.lockfile),
         "manager": plan.manager,
     }
-    _marker_file(root).write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+    marker_path(root).write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
 
 
 def _remove_node_modules(root: Path) -> None:
     """Remove the node_modules of the tree (the one Ziro did not install)."""
     path = root / "node_modules"
+    marker_path(root).unlink(missing_ok=True)
     if path.is_symlink() or (path.exists() and not path.is_dir()):
         path.unlink()
         return
@@ -472,6 +501,8 @@ def _sweep_install_dirs(slot: Path) -> None:
         for entry in slot.iterdir():
             if entry.name.startswith(INSTALL_DIR_PREFIX) and entry.is_dir():
                 shutil.rmtree(entry, ignore_errors=True)
+            elif entry.name.endswith(MARKER_SUFFIX) and not (slot / entry.name.removesuffix(MARKER_SUFFIX)).exists():
+                entry.unlink(missing_ok=True)  # the marker of a tree that is gone
     except OSError:
         pass
 

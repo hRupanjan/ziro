@@ -44,6 +44,7 @@ import re
 import shutil
 import sys
 import threading
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -504,7 +505,7 @@ def _stage_spec(
     display_source: str = "",
     ref: str | None = None,
     allow_commands: bool = True,
-    staging_name: str = ".staging",
+    staging_name: str | None = None,
 ) -> StagedInstall | InstallResult:
     """Fetch one source into the staging tree and build the consent manifest.
 
@@ -519,11 +520,16 @@ def _stage_spec(
     (a dependency install, D60): a command source is refused there instead of
     being asked about.
 
-    ``staging_name`` is the staging dir under the plugins root: the background
-    auto-update stages in its own dir, so it never clobbers an interactive
-    install that is waiting for a consent.
+    ``staging_name`` is the staging dir under the plugins root: by default
+    every staging gets its own unique dir (a second surface never wipes the
+    tree a first one waits to confirm); the background auto-update names its
+    own.
     """
-    refusal = _policy_refusal(spec, market=market, display_source=display_source)
+    # A url that carries a credential is never stored (ledger, registry, logs):
+    # refused before anything is fetched or checked.
+    refusal = fetchers.credential_refusal(spec.url) or fetchers.credential_refusal(display_source)
+    if not refusal:
+        refusal = _policy_refusal(spec, market=market, display_source=display_source)
     if refusal:
         pid = plugin_id or ""
         if not pid and market and entry:
@@ -536,7 +542,9 @@ def _stage_spec(
         pdir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         return InstallResult("error", "", None, f"install directory is not usable: {exc}", None)
-    staging = pdir / staging_name
+    # Every staging gets its own dir: a second surface (another terminal, the
+    # TUI) never wipes the tree a first one is waiting to confirm.
+    staging = pdir / (staging_name or f".staging-{os.getpid()}-{uuid.uuid4().hex[:8]}")
     _rmtree(staging, root=pdir)
 
     try:
@@ -549,15 +557,16 @@ def _stage_spec(
         _rmtree(staging, root=pdir)
         return InstallResult("error", "", None, f"fetch failed: {exc}", None)
 
-    # A node_modules the PLUGIN ships is never kept (D93): the trust hash
-    # excludes it, so a hashed hooks.json (or MCP server) could point at code
-    # the user never consented to. The packages Ziro installs are rebuilt from
-    # the hashed lockfile after the commit. The strip happens here, in the one
-    # place every staged tree goes through (install, update, every source).
+    # A node_modules or .mcpb-cache the PLUGIN ships is never kept (D93, D103):
+    # the trust hash excludes both, so a hashed hooks.json (or MCP server) could
+    # point at code the user never consented to. The packages Ziro installs are
+    # rebuilt from the hashed lockfile after the commit. The strip happens here,
+    # in the one place every staged tree goes through (install, update, every
+    # source).
     try:
         from ziro.plugins import node_deps
 
-        node_deps.strip_node_modules(staging)
+        node_deps.strip_node_modules(staging, node_deps.SHIPPED_UNHASHED)
     except OSError as exc:
         _rmtree(staging, root=pdir)
         return InstallResult("error", "", None, f"the shipped node_modules could not be removed: {exc}", None)
@@ -671,7 +680,7 @@ def stage_listing(
     approve_command: ApproveFn | None = None,
     plugin_id: str | None = None,
     allow_commands: bool = True,
-    staging_name: str = ".staging",
+    staging_name: str | None = None,
 ) -> StagedInstall | InstallResult:
     """Stage a marketplace listing (every CC source kind). Never raises."""
     from ziro.plugins.marketplace import PluginListing
@@ -937,7 +946,16 @@ def install(
                    approve_command=approve_command)
     if isinstance(staged, InstallResult):
         return staged  # fetch/import error
-    return commit(staged, consent(staged.manifest))
+    return commit(staged, _ask(consent, staged.manifest))
+
+
+def _ask(consent: ConsentFn, manifest: ConsentManifest) -> ConsentDecision:
+    """The consent answer; a prompt that fails is a refusal, never an exception
+    (the commit then discards the staged tree)."""
+    try:
+        return consent(manifest)
+    except Exception:  # noqa: BLE001
+        return "cancel"
 
 
 def install_from_arg(
@@ -961,7 +979,7 @@ def install_from_arg(
                              approve_command=approve_command)
     if isinstance(staged, InstallResult):
         return staged
-    result = commit(staged, consent(staged.manifest))
+    result = commit(staged, _ask(consent, staged.manifest))
     if result.status in ("installed", "safe_only"):
         result.notes.extend(_install_dependencies(
             result.plugin_id, consent=consent, approve_command=approve_command,
@@ -1291,7 +1309,7 @@ def update(
         return staged
     # A changed tree is inert until the user consents to it: ``commit`` records or
     # revokes the trust itself, so a cancelled update leaves the installed one alone.
-    return commit(staged, consent(staged.manifest))
+    return commit(staged, _ask(consent, staged.manifest))
 
 
 def stage_update(
@@ -1548,6 +1566,21 @@ def _marker_stamp(marker: Path) -> datetime | None:
     return stamp
 
 
+def _sweep_stale_staging(root: Path, cutoff: datetime) -> None:
+    """Remove the staging dirs a killed run left behind (each stage has its own)."""
+    try:
+        entries = [e for e in root.iterdir() if e.name.startswith(".staging-")]
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            stale = datetime.fromtimestamp(entry.stat().st_mtime, timezone.utc) < cutoff
+        except OSError:
+            continue
+        if stale and entry.is_dir() and not entry.is_symlink():
+            _rmtree(entry, root=root)
+
+
 def cleanup_orphans(
     now: datetime | None = None, *, max_age_days: int = ORPHAN_MAX_AGE_DAYS
 ) -> list[Path]:
@@ -1562,6 +1595,7 @@ def cleanup_orphans(
     active = {r for e in _load_ledger().values() if isinstance(e, dict)
               and isinstance(e.get("path"), str) and (r := _resolved(Path(e["path"]))) is not None}
     for root in discovery._native_plugin_roots():
+        _sweep_stale_staging(root, moment - timedelta(days=1))
         for marker in _orphan_markers(root):
             stamp = _marker_stamp(marker)
             if stamp is None or stamp >= cutoff:

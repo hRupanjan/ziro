@@ -298,7 +298,14 @@ async def chat(
                 nonlocal attach
 
                 # ---- F14: command dispatch BEFORE the graph ----
-                res = commands.dispatch(user_input, session, console)
+                try:
+                    res = commands.dispatch(user_input, session, console)
+                except Exception as exc:  # noqa: BLE001 - a bad command must not end the session
+                    from rich.markup import escape
+
+                    name = user_input[1:].split(" ", 1)[0]
+                    console.print(f"[bold red]/{escape(name)} failed:[/bold red] {escape(str(exc))}")
+                    return False
                 if res.handled:
                     if res.quit:
                         return True

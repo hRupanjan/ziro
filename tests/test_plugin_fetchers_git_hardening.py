@@ -58,7 +58,7 @@ def test_kill_tree_is_shared():
      "https://user:ghp_SECRET123@example.com/r.git", "ssh://deploy:ghp_SECRET123@host/r.git"],
 )
 def test_redact_hides_the_whole_userinfo(text):
-    from ziro.plugins.fetchers import _redact
+    from ziro.plugins.fetchers import redact as _redact
 
     assert "SECRET123" not in _redact(f"fatal: unable to access '{text}': denied")
 

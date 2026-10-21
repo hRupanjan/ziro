@@ -257,3 +257,23 @@ def test_the_repairs_wait_for_the_start_up_delay(monkeypatch):
     monkeypatch.setattr(autoupdate._STOP, "wait", lambda timeout=None: ran.append("wait") or True)
     autoupdate._worker()                       # stopped while waiting: nothing runs
     assert ran == ["wait"]
+
+
+async def test_the_repl_survives_a_command_that_raises(monkeypatch, spy, capsys):
+    """A plugin command that raises (a registry that cannot be written) prints an error and the
+    session goes on with the next line."""
+    from ziro_cli.commands.registry import CommandRegistry
+
+    real = CommandRegistry.dispatch
+
+    def dispatch(self, text, session, console):
+        if text.startswith("/boom"):
+            raise OSError("registry is a directory")
+        return real(self, text, session, console)
+
+    monkeypatch.setattr(CommandRegistry, "dispatch", dispatch)
+    cli_main = _repl_stack(monkeypatch, ["/boom now", "hello", "/quit"])
+    await cli_main.chat("u")
+    out = capsys.readouterr().out
+    assert "/boom failed" in out and "registry is a directory" in out
+    assert "hi there" in out                       # the next line still ran a turn

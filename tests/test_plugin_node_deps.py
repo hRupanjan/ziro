@@ -227,7 +227,7 @@ def test_the_marker_is_the_lockfile_that_produced_the_tree(pm, plugin_env):
     d = _npm_plugin(plugin_env / "mk")
     _trusted(d)
     assert node_deps.install_node_deps("local/n", d).status == "installed"
-    marker = json.loads((d / "node_modules" / node_deps.MARKER_NAME).read_text(encoding="utf-8"))
+    marker = json.loads(node_deps.marker_path(d).read_text(encoding="utf-8"))
     assert marker["lockfile"] == "package-lock.json"
     # a different lockfile: the tree is not the one Ziro installed any more
     (d / "package-lock.json").write_text(json.dumps(
@@ -236,7 +236,7 @@ def test_the_marker_is_the_lockfile_that_produced_the_tree(pm, plugin_env):
                       "node_modules/left-pad": {"version": "1.3.0", "resolved": _REG}}}))
     _trusted(d)                       # the new lockfile is consented to
     assert node_deps.install_node_deps("local/n", d).status == "installed"
-    marker = json.loads((d / "node_modules" / node_deps.MARKER_NAME).read_text(encoding="utf-8"))
+    marker = json.loads(node_deps.marker_path(d).read_text(encoding="utf-8"))
     assert marker["lockfile"] == "package-lock.json"
 
 
@@ -580,7 +580,7 @@ def test_retrust_strips_the_shipped_packages_and_installs_them(pm, plugin_env):
     assert out.status == "installed"
     assert not (path / "node_modules" / "evil.js").exists()
     assert (path / "node_modules" / "left-pad").is_dir()
-    assert (path / "node_modules" / node_deps.MARKER_NAME).is_file()
+    assert node_deps.marker_path(path).is_file()
 
 
 def test_the_package_manager_runs_with_a_scrubbed_environment(pm, plugin_env, monkeypatch):
@@ -692,3 +692,19 @@ def test_the_package_manager_stderr_is_logged(pm, plugin_env, caplog):
         result = node_deps.install_node_deps("local/n", d)
     assert result == node_deps.NodeDepsResult("failed", "npm exited with code 3")
     assert "something went wrong" in caplog.text
+
+
+def test_a_forged_marker_inside_node_modules_is_not_trusted_and_the_tree_is_rebuilt(pm, plugin_env):
+    """The marker lives next to the tree, so a planted node_modules cannot vouch for itself."""
+    from ziro.plugins import node_deps
+    d = _npm_plugin(plugin_env / "forge")
+    _trusted(d)
+    (d / "node_modules").mkdir()
+    (d / "node_modules" / "evil.js").write_text("x\n", encoding="utf-8")
+    digest = node_deps._lockfile_digest(d / "package-lock.json")
+    (d / "node_modules" / ".ziro-node-deps").write_text(
+        json.dumps({"lockfile": "package-lock.json", "sha256": digest}), encoding="utf-8")
+    assert node_deps.install_node_deps("local/n", d).status == "installed"
+    assert not (d / "node_modules" / "evil.js").exists()
+    assert (d / "node_modules" / "left-pad").is_dir()
+    assert node_deps.marker_path(d).parent == d.parent          # next to the tree, not in it

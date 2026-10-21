@@ -83,23 +83,7 @@ def _host_is_blocked(host: str, cfg: WebFetchConfig) -> str | None:
         return f"host '{host}' could not be resolved"
     for info in infos:
         addr = str(info[4][0])
-        try:
-            ip = ipaddress.ip_address(addr.split("%", 1)[0])  # strip zone id
-        except ValueError:
-            continue
-        # Unwrap IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1) so the classification
-        # below sees the real v4 address — IPv6Address.is_loopback is False for it.
-        mapped = getattr(ip, "ipv4_mapped", None)
-        if mapped is not None:
-            ip = mapped
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_reserved
-            or ip.is_multicast
-            or ip.is_unspecified
-        ):
+        if _classify(addr):
             return f"host '{host}' resolves to a non-public address ({addr})"
     return None
 

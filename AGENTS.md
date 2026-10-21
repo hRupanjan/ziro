@@ -698,18 +698,25 @@ explicitly trusted** — the security spine.
   `config`/`trust`/`untrust` take both; a discovered Claude Code id wins a clash). `install_from_arg` /
   `stage_from_arg` are the one entry for CLI and REPL, so every marketplace install is ledger-linked.
   `/plugins install <src> [ref]` is staged→confirm (`/plugins confirm [safe]`/`cancel`; a second staging
-  cancels the first), then live hot-load (skills reindex + `McpManager.sync_servers()` + macro re-register,
+  cancels the first; every staging has its own `.staging-<pid>-<id>` dir, stale ones swept by `cleanup_orphans`), then live hot-load (skills reindex + `McpManager.sync_servers()` + macro re-register,
   no restart). `/plugins update` fetches in a worker thread (`pending_coro`); `_LogConsole.print` posts
   non-UI-thread writes to the UI thread. `update` never pre-revokes trust and never re-enables a disabled
   plugin; `retrust` re-consents an installed tree. A cancelled install, update or retrust exits 2 in the CLI.
   TUI `PluginPanel`.
 - **Sources and installs**: `plugins/fetchers.py` fetches every CC source kind (`github`/`url` as git,
   `git-subdir`, `archive`, `npm`, ask-first `command`); `sha` pins clone non-shallow; git runs
-  non-interactive with `core.fsmonitor=false`; downloads are https-only, DNS-pinned, max 5 redirects, never
+  non-interactive with `core.fsmonitor=false` and WITHOUT the user's global and system config
+  (`git_env`: `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL` = a temp file holding only the user's
+  `credential.*` entries, so a fetched repo's `.gitattributes` can never reach a filter the user's config
+  defines; `HOME` stays for ssh); a url that carries a credential (`https://user:pw@`, `https://token@`,
+  `ssh://u:pw@`) is refused everywhere a source is stored (marketplace add, install, download) so it
+  never reaches the registry, the ledger or a log, and any stored one is shown through `fetchers.redact`; downloads are https-only, DNS-pinned, max 5 redirects, never
   loopback/link-local/metadata (`classify_address`), archives bounded (entries, bytes, zip directory) and
-  extracted through `safe_extract`; npm runs in an empty tmp cwd with empty user/global config and the
+  extracted through `safe_extract`; `git-subdir` and `local` copy links as links and refuse one that
+  resolves outside the tree (`_refuse_escaping_links`); npm runs in an empty tmp cwd with empty user/global config and the
   registry forced, and refuses tarball-looking names. Every child runs in its own process group and a
-  timeout kills the tree (`core/proctree.py::kill_tree`, shared with shell and CC hooks). A `command`
+  timeout kills the tree (`core/proctree.py::kill_tree`, the one helper, shared with shell and CC hooks; it
+  only signals a group the child leads and never our own). A `command`
   source refuses control characters and shows its argv with visible escapes before the prompt; off a TTY
   it is refused. Installs live in `<plugins>/.versions/<slot>/<version>-<hash8>/` (slot = last id segment,
   so same-named plugins of two marketplaces collide); old trees get a sibling `.orphaned_at` and are
@@ -717,9 +724,9 @@ explicitly trusted** — the security spine.
   the tree. A dependency in `plugin.json` installs one level only (the named plugin's own `dependencies`,
   `semver.py` ranges, an entry `sha` pin kept and checked against the range); nested ones get a note.
 - **Trust hash** (`core/trust.py`) skips `.git/`, `.mcpb-cache/` (except top-level `.mcpb-cache/downloads/`,
-  which is hashed) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
+  which is hashed; a staged tree has every `.mcpb-cache` stripped, so a plugin cannot ship unhashed code there) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
   or repairing packages never untrusts). A tree holding a directory the walk cannot enter is never
-  consented to and its hash folds that path in. A legacy-algorithm record migrates silently only when the
+  consented to and its hash folds that path in. The trust store is written under a file lock, atomically (`state/fileio.file_lock`). A legacy-algorithm record migrates silently (also when the legacy and current hashes agree) only when the
   tree holds no symlink resolving outside the plugin root; otherwise the legacy comparison keeps
   applying. A future-algorithm record is never rewritten. The marketplace entry is written into the tree
   as `.ziro-entry.json`, so the hash covers it, and the entry `source` is rewritten to the canonical `./`
@@ -748,11 +755,11 @@ explicitly trusted** — the security spine.
   loguru records go to `<workspace data>/logs/plugin-autoupdate.log`, never stderr
   (`main._route_autoupdate_logging`).
 - **Node packages (D93)**: `plugins/node_deps.py` installs a Ziro-installed, trusted plugin's packages the
-  way Claude Code does, under strict rules. A `node_modules` a plugin SHIPS is never kept: every staged
+  way Claude Code does, under strict rules. A `node_modules` (and `.mcpb-cache`) a plugin SHIPS is never kept: every staged
   tree is stripped before hashing (fail-closed on an unreadable dir) and the packages are rebuilt from the
-  hashed lockfile; only a tree carrying Ziro's marker `node_modules/.ziro-node-deps` (the lockfile sha256)
-  counts as `present`. Inputs: `package.json` plus `bun.lock`, `npm-shrinkwrap.json` or `package-lock.json`
-  (in that order, next manager if one is missing); exact pins from the default registry host over https,
+  hashed lockfile; only a tree with Ziro's marker `<tree>.node-deps.json` NEXT TO the install dir (never inside it; the
+  lockfile sha256) and a real `node_modules` counts as `present`. Inputs: `package.json` plus `bun.lock`, `npm-shrinkwrap.json` or `package-lock.json`
+  (in that order, next manager if one is missing); exact pins from the default registry host over https (a backslash, userinfo or whitespace in the url means no host),
   no git/file/tarball deps, no `overrides`/`resolutions`/`pnpm.overrides`. Runs in a separate
   `.node-install-*` folder holding only those two files, scrubbed env, empty npm/bun config, 60 s,
   `npm ci --ignore-scripts` or `bun install --frozen-lockfile --ignore-scripts`, then `node_modules` is

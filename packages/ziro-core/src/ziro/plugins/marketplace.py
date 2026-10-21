@@ -228,6 +228,10 @@ def add_marketplace_spec(name: str, spec: Mapping[str, object]) -> None:
 def _register_marketplace(name: str, source: str, spec: Mapping[str, object]) -> None:
     """The shared write path of ``add_marketplace`` and ``add_marketplace_spec``."""
     _check_reserved(name, source)
+    for text in (source, *(v for v in spec.values() if isinstance(v, str))):
+        credential = fetchers.credential_refusal(text)
+        if credential:
+            raise MarketplaceRefused(credential)
     problem = segment_error(name)
     if problem:
         raise MarketplaceRefused(f'Marketplace name "{printable_ascii(name)}" {problem}')
@@ -453,7 +457,7 @@ def check_marketplace(name: str, spec: Mapping[str, object] | None = None) -> st
 
 def not_allowed_message(name: str) -> str:
     """The fail-closed policy message (one text for every check that cannot decide)."""
-    return f'Marketplace "{printable_ascii(name)[:200]}" is not in the allowed marketplace list'
+    return f'Marketplace "{printable_ascii(fetchers.redact(name))[:200]}" is not in the allowed marketplace list'
 
 
 def check_source(source: Mapping[str, object], *, allowlist: bool = True) -> str | None:

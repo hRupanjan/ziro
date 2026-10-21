@@ -48,6 +48,13 @@ def _consent_for(args: argparse.Namespace, verb: str = "Install"):
     from ziro.plugins.installer import auto_deny_dangerous
 
     def consent(manifest):
+        try:
+            return _ask_consent(manifest)
+        except (EOFError, KeyboardInterrupt):  # Ctrl-D or Ctrl-C at the prompt is a cancel
+            print()
+            return "cancel"
+
+    def _ask_consent(manifest):
         print(render_consent_manifest(manifest))
         if getattr(args, "safe", False):
             return "safe_only"
@@ -146,7 +153,7 @@ def _install(args: argparse.Namespace) -> int:
 
     # a marketplace install id goes through the marketplace-aware installer, which
     # applies the policy before any fetch and records the marketplace in the ledger.
-    print(printable_ascii(f"fetching {args.source} ..."))
+    print(printable_ascii(f"fetching {fetchers.redact(args.source)} ..."))
     res = installer.install_from_arg(
         args.source, ref=args.ref, scope=args.scope, consent=_consent_for(args),
         approve_command=_approve_command(args))
@@ -512,8 +519,14 @@ def _marketplace(args: argparse.Namespace) -> int:
         return 0
     for name, entry in sorted(markets.items()):
         ref = f" @ {entry.get('ref')}" if entry.get("ref") else ""
-        print(printable_ascii(f"  {name}  {entry.get('source', '')}{ref}"))
+        print(printable_ascii(f"  {name}  {_redact(str(entry.get('source', '')))}{ref}"))
     return 0
+
+
+def _redact(text: str) -> str:
+    from ziro.plugins.fetchers import redact
+
+    return redact(text)
 
 
 def _auto_update(name: str, on: bool) -> int:

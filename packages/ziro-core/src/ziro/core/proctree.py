@@ -29,7 +29,14 @@ class _Process(Protocol):
 
 
 def kill_tree(proc: _Process) -> None:
-    """Kill the process AND its children. Never raises."""
+    """Kill the process AND its children. Never raises.
+
+    The group is only signalled when the child leads its own (``pgid == pid``)
+    and that group is not ours: a child started without its own session would
+    otherwise take the caller and its siblings down. A leader that was already
+    reaped has no group id to read; its pid is still the group id of the
+    children it left behind.
+    """
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
@@ -39,7 +46,14 @@ def kill_tree(proc: _Process) -> None:
             killpg = getattr(os, "killpg")
             getpgid = getattr(os, "getpgid")
             sigkill = getattr(signal, "SIGKILL")
-            killpg(getpgid(proc.pid), sigkill)
+            try:
+                pgid = getpgid(proc.pid)
+            except ProcessLookupError:
+                pgid = proc.pid
+            if pgid != proc.pid or pgid == getpgid(0):
+                proc.kill()
+            else:
+                killpg(pgid, sigkill)
     except Exception:  # noqa: BLE001 - a process that is already gone is fine
         try:
             proc.kill()

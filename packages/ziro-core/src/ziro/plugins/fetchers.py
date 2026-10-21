@@ -46,7 +46,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import socket
 import stat
 import struct
@@ -314,26 +313,6 @@ def _process_env() -> dict[str, str]:
     return allowed_env()
 
 
-def _kill_group(proc: subprocess.Popen[bytes]) -> None:
-    """Kill the process AND its children (a bare ``proc.kill`` orphans them)."""
-    try:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
-        else:
-            # POSIX only; resolved dynamically so mypy on Windows does not flag
-            # the platform specific attributes that are absent there.
-            killpg = getattr(os, "killpg")
-            sigkill = getattr(signal, "SIGKILL")
-            # The process leads its own session, so its group id is its pid;
-            # this still reaches the children after the leader was reaped.
-            killpg(proc.pid, sigkill)
-    except Exception:  # noqa: BLE001 - a process that is already gone is fine
-        try:
-            proc.kill()
-        except Exception:  # noqa: BLE001
-            pass
-
-
 def _drain(stream: IO[bytes], sink: bytearray) -> None:
     """Read a stream into a capped sink (the rest is dropped, never kept)."""
     try:
@@ -383,14 +362,14 @@ def _run_bounded(
         code = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
-        _kill_group(proc)
+        kill_tree(proc)
         try:
             code = proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             code = -1
     finally:
         # Also after a normal exit (and an interrupt): no child outlives the run.
-        _kill_group(proc)
+        kill_tree(proc)
         reader.join(timeout=5)
         if proc.stdout is not None:
             try:
@@ -426,6 +405,23 @@ def validate_sha(sha: str) -> str:
     return s
 
 
+def credential_refusal(url: str) -> str:
+    """A refusal message when a url carries a credential ("" when it is clean).
+
+    A secret in a url would be written to the registry, the ledger and the
+    logs, so such a source is refused: a git credential helper or an ssh key
+    is the way to reach a private repository. A bare ssh user (``ssh://git@host``)
+    is not a credential.
+    """
+    m = _CRED_RE.match(url.strip())
+    if m is None:
+        return ""
+    userinfo = m.group(0)[len(m.group("pre")):-1]
+    if ":" not in userinfo and m.group("pre").lower().split(":")[0] in ("ssh", "git+ssh", "git"):
+        return ""
+    return "the url carries a credential; use a git credential helper or an ssh key instead"
+
+
 def validate_git_url(url: str) -> str:
     """A git url that can never be an option, a transport helper or a config
     injection."""
@@ -438,6 +434,9 @@ def validate_git_url(url: str) -> str:
         raise FetchError("unsupported git transport")
     if "--upload-pack" in u:
         raise FetchError("invalid git url")
+    refusal = credential_refusal(u)
+    if refusal:
+        raise FetchError(refusal)
     if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in u):
         raise FetchError("invalid git url")
     return u
@@ -462,16 +461,65 @@ def _as_file_url(url: str) -> str:
 
 # --- git ---------------------------------------------------------------------
 
+_GIT_DROPPED_ENV = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
+
+
+@functools.lru_cache(maxsize=1)
+def _git_config_file() -> str:
+    """A git config that holds ONLY the user's ``credential.*`` entries.
+
+    A fetched repository selects filters through ``.gitattributes``, and the
+    user's own config defines what a filter runs (``filter.<x>.smudge``), so the
+    user's global and system config stay out of every git process. A private
+    repository still needs its credential helper, so the credential section is
+    the one thing carried over. ``""`` when the file cannot be made (no helper).
+    """
+    import atexit
+
+    try:
+        listed = subprocess.run(
+            ["git", "config", "-z", "--get-regexp", r"^credential\."],
+            cwd=tempfile.gettempdir(), stdin=subprocess.DEVNULL, capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=10,
+        ).stdout
+        folder = tempfile.mkdtemp(prefix="ziro-gitcfg-")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    path = Path(folder) / "gitconfig"
+    path.write_text("", encoding="utf-8")
+    for record in filter(None, listed.split("\0")):
+        key, _, value = record.partition("\n")
+        try:
+            subprocess.run(
+                ["git", "config", "--file", str(path), "--add", key, value],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=True,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return str(path)
+
+
 def git_env() -> dict[str, str]:
     """The environment every git process runs in (D59): no terminal prompt, no
-    interactive credential manager, an ssh that never asks."""
-    env = dict(os.environ)
+    interactive credential manager, an ssh that never asks, and no user or
+    system git config beyond the credential helpers (a fetched repository must
+    never reach a filter or any other command that config defines).
+
+    ``HOME`` stays (ssh keys and known_hosts live there); ``ZIRO_PLUGIN_PREFER_HTTPS``
+    only picks the clone url and does not touch git."""
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_DROPPED_ENV}
     # An empty askpass program outranks core.askPass and SSH_ASKPASS, and git
     # then falls back to the terminal, which GIT_TERMINAL_PROMPT=0 disables.
     env["GIT_ASKPASS"] = ""
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GCM_INTERACTIVE"] = "never"
     env["GIT_SSH_COMMAND"] = (os.environ.get("GIT_SSH_COMMAND") or "ssh") + " -o BatchMode=yes"
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = _git_config_file() or os.devnull
     return env
 
 
@@ -526,13 +574,12 @@ def rmtree(path: Path) -> None:
     shutil.rmtree(path, ignore_errors=True)
 
 
-def _fetch_local(spec: SourceSpec, dest: Path) -> str:
-    src = Path(spec.path)
-    if not src.is_dir():
-        raise FetchError(f"local source not found: {_safe(spec.path)}")
-    # Links are copied as links (never followed) and checked below: one that
-    # points out of the copied tree would smuggle outside data in as content.
-    shutil.copytree(src, dest, symlinks=True)
+def _refuse_escaping_links(dest: Path, what: str) -> None:
+    """Refuse a tree that holds a link resolving outside it (the tree is removed).
+
+    Links are copied as links (never followed): one that points out of the
+    copied tree would smuggle outside data in as plugin content.
+    """
     root = dest.resolve()
     for path in dest.rglob("*"):
         if path.is_symlink():
@@ -542,7 +589,15 @@ def _fetch_local(spec: SourceSpec, dest: Path) -> str:
                 inside = False
             if not inside:
                 rmtree(dest)
-                raise FetchError(f"local source holds a link out of the tree: {_safe(path.relative_to(dest).as_posix())}")
+                raise FetchError(f"{what} holds a link out of the tree: {_safe(path.relative_to(dest).as_posix())}")
+
+
+def _fetch_local(spec: SourceSpec, dest: Path) -> str:
+    src = Path(spec.path)
+    if not src.is_dir():
+        raise FetchError(f"local source not found: {_safe(spec.path)}")
+    shutil.copytree(src, dest, symlinks=True)
+    _refuse_escaping_links(dest, "local source")
     return ""
 
 
@@ -588,14 +643,15 @@ def _fetch_git_subdir(spec: SourceSpec, dest: Path) -> str:
         # of the tree resolves outside it and is refused.
         if not sub.is_dir() or not sub.is_relative_to(root):
             raise FetchError(f"git-subdir path not found: {_safe(spec.path)}")
-        shutil.copytree(sub, dest, ignore=shutil.ignore_patterns(".git"))
+        shutil.copytree(sub, dest, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+        _refuse_escaping_links(dest, "git-subdir source")
     return sha
 
 
 _CRED_RE = re.compile(r"(?P<pre>[A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]*@")
 
 
-def _redact(text: str) -> str:
+def redact(text: str) -> str:
     """Hide the whole userinfo of a url (``user:pw@``, ``token@``, ``:token@``)."""
     return _CRED_RE.sub(lambda m: f"{m.group('pre')}***@", text)
 
@@ -605,11 +661,11 @@ def _describe(exc: BaseException) -> str:
     if isinstance(exc, subprocess.CalledProcessError):
         detail = exc.stderr.strip() if isinstance(exc.stderr, str) else ""
         first = detail.splitlines()[0] if detail else ""
-        return _safe(_redact(first)) or f"git failed with exit code {exc.returncode}"
+        return _safe(redact(first)) or f"git failed with exit code {exc.returncode}"
     if isinstance(exc, subprocess.TimeoutExpired):
         limit = exc.timeout if isinstance(exc.timeout, (int, float)) else GIT_TIMEOUT_S
         return f"git timed out after {float(limit):g} s"
-    return _safe(_redact(str(exc))) or exc.__class__.__name__
+    return _safe(redact(str(exc))) or exc.__class__.__name__
 
 
 def _empty_dir(path: Path) -> bool:
@@ -1077,6 +1133,9 @@ def download(
     and body included: the work runs in a helper thread and the caller returns
     at the deadline whatever that thread is blocked on.
     """
+    refusal = credential_refusal(url)
+    if refusal:
+        raise FetchError(refusal)
     import httpx
 
     deadline = time.monotonic() + timeout

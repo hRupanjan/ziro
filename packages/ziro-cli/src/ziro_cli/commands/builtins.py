@@ -1242,7 +1242,9 @@ def _plugins_install(session: ChatSession, rest: str, console: Console) -> Comma
     # F35: a `<marketplace>:<plugin>` spec resolves through a registered marketplace
     # (the policy is checked before any fetch and the ledger links the install to
     # its marketplace); anything else (git url, path) is used as-is.
-    console.print(f"[dim]fetching {_safe(source)}...[/dim]")
+    from ziro.plugins.fetchers import redact
+
+    console.print(f"[dim]fetching {_safe(redact(source))}...[/dim]")
     session.pending_plugin_command = None
     _discard_pending_install(session, console)
     staged = installer.stage_from_arg(source, ref=ref, approve_command=None)
@@ -1750,10 +1752,12 @@ def _plugins_marketplace(session: ChatSession, rest: str, console: Console) -> C
         console.print(
             "[dim]No marketplaces. /plugins marketplace add <name> <git-url|path>.[/dim]")
         return CommandResult()
+    from ziro.plugins.fetchers import redact
+
     console.print(f"[bold]Marketplaces ({len(markets)}):[/bold]")
     for name, entry in sorted(markets.items()):
         ref = f" @ {_safe(entry.get('ref'))}" if entry.get("ref") else ""
-        console.print(f"  [cyan]{_safe(name)}[/cyan]  [dim]{_safe(entry.get('source', ''))}{ref}[/dim]")
+        console.print(f"  [cyan]{_safe(name)}[/cyan]  [dim]{_safe(redact(str(entry.get('source', ''))))}{ref}[/dim]")
     console.print("[dim]/plugins marketplace search <q> · add|remove <name> …[/dim]")
     return CommandResult()
 

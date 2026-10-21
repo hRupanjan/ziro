@@ -309,9 +309,10 @@ def marketplace_allowed(source: Mapping[str, object], settings: CCSettings) -> t
         name = str(source.get("name") or source.get("repo") or source.get("url") or source.get("path") or "")[:200]
     except Exception:  # noqa: BLE001
         pass
+    from ziro.plugins.fetchers import redact
     from ziro.plugins.text import printable_ascii
 
-    shown = printable_ascii(name)
+    shown = printable_ascii(redact(name))
     not_listed = (False, f'Marketplace "{shown}" is not in the allowed marketplace list')
     try:
         strict = settings.strict_known_marketplaces

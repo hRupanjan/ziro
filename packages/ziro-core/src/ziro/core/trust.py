@@ -22,7 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Protocol
 
@@ -64,9 +64,24 @@ def _load() -> dict:
 
 
 def _save(data: dict) -> None:
-    path = _trust_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    from ziro.state.fileio import atomic_write_text
+
+    atomic_write_text(_trust_path(), json.dumps(data, indent=2))
+
+
+def _update(change: Callable[[dict], bool | None]) -> bool:
+    """Read-modify-write the store under a lock, written atomically: two
+    writers (the UI thread and the auto-update thread, two terminals) neither
+    corrupt the file nor lose a record. ``change`` returns False for "nothing
+    to write"; the result says whether the store was written."""
+    from ziro.state.fileio import file_lock
+
+    with file_lock(_trust_path()):
+        data = _load()
+        if change(data) is False:
+            return False
+        _save(data)
+        return True
 
 
 def _key(project_dir: Path) -> str:
@@ -128,15 +143,12 @@ def is_recorded(project_dir: Path | None) -> bool:
 
 def record_trust(project_dir: Path) -> None:
     """Trust ``project_dir`` at its current config hash."""
-    data = _load()
-    data["trusted"][_key(project_dir)] = {"hash": config_hash(project_dir)}
-    _save(data)
+    h = config_hash(project_dir)
+    _update(lambda data: data["trusted"].__setitem__(_key(project_dir), {"hash": h}))
 
 
 def revoke_trust(project_dir: Path) -> None:
-    data = _load()
-    data["trusted"].pop(_key(project_dir), None)
-    _save(data)
+    _update(lambda data: data["trusted"].pop(_key(project_dir), None))
 
 
 # --- plugin trust (Track J F34) --------------------------------------------
@@ -433,7 +445,12 @@ def _legacy_record_state(plugin_id: str, rec: Mapping[str, object], plugin_dir: 
     both digests in that single walk."""
     current, legacy, out_of_tree = _plugin_hashes(plugin_dir, read_all=True)
     if rec.get("hash") == _bind_entry(current, entry):
-        return True  # the record already holds the current hash
+        # The legacy and the current hash agree (a tree with nothing excluded):
+        # the record still has to move to the current algorithm, or a later
+        # excluded directory would change the legacy digest and revoke it.
+        if not out_of_tree:
+            _migrate_record(plugin_id, plugin_dir, entry, persona=persona)
+        return True
     if rec.get("hash") != _bind_entry(legacy, entry):
         return False  # the tree changed since the consent
     if out_of_tree:
@@ -478,18 +495,15 @@ def record_plugin_trust(
     if expected_hash is not None and h != expected_hash:
         return False
     global _revision
-    data = _load()
-    data.setdefault("plugins", {})[plugin_id] = {"hash": h, "algo": TRUST_HASH_ALGO}
-    _save(data)
+    _update(lambda data: data.setdefault("plugins", {}).__setitem__(
+        plugin_id, {"hash": h, "algo": TRUST_HASH_ALGO}))
     _revision += 1
     return True
 
 
 def revoke_plugin_trust(plugin_id: str) -> None:
     global _revision
-    data = _load()
-    data.get("plugins", {}).pop(plugin_id, None)
-    _save(data)
+    _update(lambda data: data.get("plugins", {}).pop(plugin_id, None))
     _revision += 1
 
 
@@ -518,9 +532,8 @@ def record_plugin_persona_consent(
         return False
     h = plugin_trust_hash(plugin_dir, entry)
     global _revision
-    data = _load()
-    data.setdefault("personas", {})[plugin_id] = {"hash": h, "algo": TRUST_HASH_ALGO}
-    _save(data)
+    _update(lambda data: data.setdefault("personas", {}).__setitem__(
+        plugin_id, {"hash": h, "algo": TRUST_HASH_ALGO}))
     _revision += 1
     return True
 
@@ -544,10 +557,11 @@ def is_plugin_persona_consented(
 def revoke_plugin_persona_consent(plugin_id: str) -> None:
     """Forget a persona consent (an untrust, a removal, a re-install)."""
     global _revision
-    data = _load()
-    personas = data.get("personas")
-    if isinstance(personas, dict) and personas.pop(plugin_id, None) is not None:
-        _save(data)
+    def drop(data: dict) -> bool:
+        personas = data.get("personas")
+        return isinstance(personas, dict) and personas.pop(plugin_id, None) is not None
+
+    if _update(drop):
         _revision += 1
 
 
