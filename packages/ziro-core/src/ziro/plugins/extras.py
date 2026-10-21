@@ -41,6 +41,7 @@ in the plugin registry (or the graph) by itself.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -49,6 +50,39 @@ from loguru import logger
 
 if TYPE_CHECKING:  # pragma: no cover - the models are only needed for the types
     from ziro.plugins.models import Plugin, PluginComponent
+
+# The environment variables that can make a process load other code (the
+# loader variables of every runtime). A bundle that sets one of them is shown
+# in the consent with a marker, so the user sees it.
+_DANGEROUS_ENV_NAMES = frozenset({
+    "PATH", "NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONHOME",
+    "PYTHONSTARTUP", "PYTHONEXECUTABLE", "PERL5LIB", "RUBYOPT", "BASH_ENV",
+    "ENV", "GIT_SSH", "GIT_SSH_COMMAND",
+})
+_DANGEROUS_ENV_PREFIXES = ("LD_", "DYLD_")
+
+# A ``${user_config.KEY}`` reference in a value (the consent shows the
+# reference, never the value).
+_OPTION_REF_RE = re.compile(r"\$\{user_config\.([A-Za-z0-9_.-]+)\}")
+
+
+def _env_is_dangerous(name: str) -> bool:
+    """Whether an environment variable can make the server load other code."""
+    return name in _DANGEROUS_ENV_NAMES or name.startswith(_DANGEROUS_ENV_PREFIXES)
+
+
+def _shown_env_value(value: str, sensitive: frozenset[str]) -> str:
+    """An environment value as the consent may show it.
+
+    A value that references a SENSITIVE option is redacted (the consent shows
+    the name of the option, never its value); every other value is shown as
+    it is written (a ``${user_config.KEY}`` reference is still a reference at
+    import time, so no value ever reaches the consent).
+    """
+    for key in _OPTION_REF_RE.findall(value):
+        if key in sensitive:
+            return f"<sensitive:{key}>"
+    return value
 
 
 def _resolved(path: Path) -> Path | None:
@@ -228,13 +262,24 @@ def _plugin_dir(plugin: "Plugin") -> Path | None:
     return d if d.is_dir() else None
 
 
-def _grant_detail(name: str, cfg: Mapping[str, object], digest: str | None = None) -> str:
+def _grant_detail(
+    name: str,
+    cfg: Mapping[str, object],
+    digest: str | None = None,
+    *,
+    sensitive: frozenset[str] = frozenset(),
+) -> str:
     """The consent detail of a bundled server: its name and what it runs.
 
     The command and the arguments are shown EXACTLY as the bundle wrote them
     (the ``${user_config.KEY}`` references are still references here: the
     consent is built at import time, before any value is filled in, so a
     sensitive value never reaches the manifest).
+
+    The ENVIRONMENT of the server is shown too: the names and the values (a
+    value that references a sensitive option is redacted), and a variable
+    that can make the server load other code (``PATH``, ``LD_PRELOAD``,
+    ``NODE_OPTIONS``, ``PYTHONPATH`` and friends) is marked as dangerous.
 
     The digest of the archive the server runs from is shown too: the consent
     covers these exact bytes, so the user can see WHICH archive it is.
@@ -248,6 +293,15 @@ def _grant_detail(name: str, cfg: Mapping[str, object], digest: str | None = Non
     detail = f"bundled MCP server {name}: {spawn}" if spawn else f"bundled MCP server {name}"
     if digest:
         detail = f"{detail} (archive sha256 {digest})"
+    env = cfg.get("env")
+    if isinstance(env, Mapping) and env:
+        items = sorted(((str(k), str(v)) for k, v in env.items()))
+        shown = []
+        for key, value in items:
+            redacted = _shown_env_value(value, sensitive)
+            marker = " [dangerous]" if _env_is_dangerous(key) else ""
+            shown.append(f"{key}={redacted}{marker}")
+        detail = f"{detail} env: {', '.join(shown)}"
     return detail
 
 
@@ -289,6 +343,10 @@ def apply_bundle(plugin_dir: Path, plugin: "Plugin", comp: "PluginComponent") ->
     carries a ``process_spawn`` grant, so the consent manifest asks for it and
     the server only runs for a trusted plugin.
 
+    A bundle that cannot be prepared keeps its ``process_spawn`` grant: the
+    consent then says that the plugin spawns a process (and the plugin is
+    treated as dangerous), instead of under-reporting it as safe.
+
     Never raises: every refusal is a note on the plugin.
     """
     from ziro.plugins.bundles import (
@@ -301,9 +359,11 @@ def apply_bundle(plugin_dir: Path, plugin: "Plugin", comp: "PluginComponent") ->
         display_ref,
         ensure_extracted,
         is_url,
+        plugin_binding,
         read_bundle_manifest,
         required_keys,
     )
+    from ziro.plugins.models import Grant
 
     ref = bundle_ref(comp)
     if ref is None:
@@ -314,27 +374,52 @@ def apply_bundle(plugin_dir: Path, plugin: "Plugin", comp: "PluginComponent") ->
     cache = bundle_cache_dir(plugin_dir, plugin)
     archive = archive_path(plugin_dir, ref, cache)
     shown = display_ref(ref)  # a url never shows a credential
-    if archive is None or not archive.is_file():
-        if is_url(ref):
-            # only a Ziro install downloads a bundle (decision 14)
-            _note(plugin, f"Bundled MCP server {shown} is not downloaded; reinstall the plugin to fetch it")
-        else:
-            _note(plugin, f"Bundled MCP server {shown} not found")
+    if is_url(ref):
+        refusal = _bundle_refusal(plugin_dir, ref, archive)
+        if not refusal and (archive is None or not archive.is_file()):
+            refusal = "is not downloaded; reinstall the plugin to fetch it"
+        if refusal:
+            _note(plugin, f"Bundled MCP server {shown} {refusal}")
+            comp.grants = [Grant(kind="process_spawn", detail=_refused_detail(shown, refusal))]
+            return
+    elif archive is None or not archive.is_file():
+        _note(plugin, f"Bundled MCP server {shown} not found")
+        comp.grants = [Grant(kind="process_spawn", detail=_refused_detail(shown, "not found"))]
         return
-    dest, error = ensure_extracted(cache, archive)
+    if archive is None:  # pragma: no cover - the branch above returns
+        return
+    binding = plugin_binding(plugin_dir)
+    dest, error = ensure_extracted(cache, archive, binding=binding)
     if error is not None or dest is None:
-        _note(plugin, f"Bundled MCP server {shown} rejected: {error or 'the archive could not be extracted'}")
+        reason = error or "the archive could not be extracted"
+        _note(plugin, f"Bundled MCP server {shown} rejected: {reason}")
+        comp.grants = [Grant(kind="process_spawn", detail=_refused_detail(shown, f"rejected: {reason}"))]
         return
     manifest, error = read_bundle_manifest(dest)
     if error is not None or manifest is None:
-        _note(plugin, f"Bundled MCP server {shown} rejected: {error or 'the manifest could not be read'}")
+        reason = error or "the manifest could not be read"
+        _note(plugin, f"Bundled MCP server {shown} rejected: {reason}")
+        comp.grants = [Grant(kind="process_spawn", detail=_refused_detail(shown, f"rejected: {reason}"))]
         return
     cfg, error = bundle_server_config(manifest, dest, plugin=plugin, plugin_root=plugin_dir)
     if error is not None or cfg is None:
         _note(plugin, f"Bundled MCP server {shown} has no server.mcp_config")
+        comp.grants = [Grant(kind="process_spawn", detail=_refused_detail(shown, "has no server.mcp_config"))]
         return
     name = str(manifest.get("name") or comp.name)
     digest = archive_digest(archive) or ""
+    # the bundle's own options (the plugin's own keys win): the schema is read
+    # BEFORE the consent detail, so a sensitive option is known there.
+    from ziro.plugins.user_config import parse_user_config
+
+    schema, errors = parse_user_config(_bundle_user_config(manifest))
+    for key, option in schema.items():
+        plugin.user_config_schema.setdefault(key, option)
+    for error in errors:
+        _note(plugin, f'Bundled MCP server "{name}": {error}')
+    sensitive = frozenset(
+        key for key, option in plugin.user_config_schema.items() if option.sensitive
+    )
     comp.name = name
     comp.payload["config"] = cfg
     comp.payload["bundle"] = {
@@ -348,18 +433,59 @@ def apply_bundle(plugin_dir: Path, plugin: "Plugin", comp: "PluginComponent") ->
         "cache": _cache_ref(cache, plugin_dir),
         # the digest of the archive the server runs from: the consent shows it.
         "sha256": digest,
+        # the binding of the extraction to the plugin's hashed content: the
+        # record of an extraction is bound to it.
+        "binding": binding,
     }
-    from ziro.plugins.models import Grant
+    comp.grants = [
+        Grant(
+            kind="process_spawn",
+            detail=_grant_detail(name, cfg, digest, sensitive=sensitive),
+        )
+    ]
 
-    comp.grants = [Grant(kind="process_spawn", detail=_grant_detail(name, cfg, digest))]
-    # the bundle's own options (the plugin's own keys win)
-    from ziro.plugins.user_config import parse_user_config
 
-    schema, errors = parse_user_config(_bundle_user_config(manifest))
-    for key, option in schema.items():
-        plugin.user_config_schema.setdefault(key, option)
-    for error in errors:
-        _note(plugin, f'Bundled MCP server "{name}": {error}')
+def _refused_detail(shown: str, reason: str) -> str:
+    """The consent detail of a bundle that could not be prepared."""
+    return f"bundled MCP server {shown}: not started ({reason})"
+
+
+def _bundle_refusal(plugin_dir: Path, ref: str, archive: Path | None) -> str:
+    """Why a bundle reference may not be served ("" when it may).
+
+    Two rules, both before anything is extracted or run:
+
+    * a url that carries a credential is refused: the credential would end up
+      in a note, a log line and the consent manifest;
+    * a url bundle is only served from the HASHED tree (the download folder of
+      the plugin's own cache). The cache of a Claude Code install lives in the
+      Ziro data dir, outside the plugin tree, so the consent of that plugin
+      never covers the bytes there: only a Ziro install downloads a bundle
+      (decision 14), and a Claude Code install's url bundle gets the "not
+      downloaded" note.
+    """
+    from ziro.plugins.bundles import is_url
+
+    if not is_url(ref):
+        return ""
+    from ziro.plugins import fetchers
+
+    try:
+        refusal = fetchers.credential_refusal(ref)
+    except Exception:  # noqa: BLE001 - a refusal check never raises
+        refusal = "the bundle url could not be checked"
+    if refusal:
+        return f"rejected: {refusal}"
+    if archive is None:
+        return "is not downloaded; reinstall the plugin to fetch it"
+    try:
+        root = plugin_dir.resolve()
+        inside = archive.resolve().is_relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        inside = False
+    if not inside:
+        return "is not downloaded; reinstall the plugin to fetch it"
+    return ""
 
 
 def _bundle_user_config(manifest: Mapping[str, object]) -> dict[str, object]:
@@ -419,32 +545,46 @@ def _bundle_config_now(
 ) -> tuple[dict[str, object], str | None]:
     """The config of the bundle as it is NOW, or the note that stops it.
 
-    The extraction is bound to the archive the consent covers (the directory
-    name and the marker carry its sha256), so a tree that does not come from
-    these bytes is built again instead of being run. The config is read from
-    that tree, so a stale extraction is never served.
+    The extraction is bound to the archive the consent covers (the archive is
+    re-hashed and the tree is compared with the files the archive holds), so a
+    tree that does not come from these bytes is built again instead of being
+    run. The config is read from that tree, so a stale extraction is never
+    served.
+
+    The result carries the ``__bundle__`` block: the archive, the cache, the
+    plugin tree and the binding, so the launch can verify the extraction again
+    right before it spawns the server.
     """
     from ziro.plugins.bundles import (
         archive_path,
-        bundle_cache_dir,
         bundle_server_config,
         display_ref,
         ensure_extracted,
+        is_url,
+        plugin_binding,
         read_bundle_manifest,
     )
 
     plugin_dir = _plugin_dir(plugin)
+    shown = display_ref(ref)  # a url never shows a credential
     if plugin_dir is None:
-        # the tree of the plugin is unknown: the config of the import is all
-        # there is
-        stored = comp.payload.get("config")
-        return (dict(stored) if isinstance(stored, Mapping) else {}), None
+        # the tree of the plugin is unknown: the extraction cannot be verified,
+        # so the stored config is never served (it would be unverified).
+        return {}, f"Bundled MCP server {shown} not found"
     cache = _bundle_cache(plugin, comp, plugin_dir)
     archive = archive_path(plugin_dir, ref, cache)
-    shown = display_ref(ref)  # a url never shows a credential
-    if archive is None or not archive.is_file():
+    if is_url(ref):
+        refusal = _bundle_refusal(plugin_dir, ref, archive)
+        if not refusal and (archive is None or not archive.is_file()):
+            refusal = "is not downloaded; reinstall the plugin to fetch it"
+        if refusal:
+            return {}, f"Bundled MCP server {shown} {refusal}"
+    elif archive is None or not archive.is_file():
         return {}, f"Bundled MCP server {shown} not found"
-    dest, error = ensure_extracted(cache, archive)
+    if archive is None:  # pragma: no cover - the branch above returns
+        return {}, f"Bundled MCP server {shown} not found"
+    binding = plugin_binding(plugin_dir)
+    dest, error = ensure_extracted(cache, archive, binding=binding)
     if error is not None or dest is None:
         return {}, f"Bundled MCP server {shown} rejected: {error or 'the archive could not be extracted'}"
     manifest, error = read_bundle_manifest(dest)
@@ -453,6 +593,14 @@ def _bundle_config_now(
     cfg, error = bundle_server_config(manifest, dest, plugin=plugin, plugin_root=plugin_dir)
     if error is not None or cfg is None:
         return {}, f"Bundled MCP server {shown} has no server.mcp_config"
+    cfg = dict(cfg)
+    cfg["__bundle__"] = {
+        "archive": str(archive),
+        "cache": str(cache),
+        "plugin_dir": str(plugin_dir),
+        "binding": binding,
+        "tree": str(dest),
+    }
     return cfg, None
 
 
@@ -465,6 +613,12 @@ def bundle_runtime_config(
     (PR 4's store, the sensitive ones included): a required key without a
     value means the server is not started. The ``${user_config.KEY}``
     references of the config are then replaced by those values.
+
+    A SENSITIVE value never reaches a command line: an argv entry shows in
+    ``ps``, so a bundle that asks for a secret in its arguments is refused
+    (the same rule PR 4 applies to every other plugin server). The env is the
+    path for it: every option is offered as ``CLAUDE_PLUGIN_OPTION_<KEY>``
+    (PR 4's own name) and a sensitive value may fill an env entry.
 
     The config always comes from the CURRENT extraction (the one that matches
     the consented archive), never from a stale one.
@@ -496,8 +650,67 @@ def bundle_runtime_config(
     cfg, note = _bundle_config_now(plugin, comp, ref)
     if note is not None:
         return {}, note
+    sensitive = _sensitive_options(plugin)
+    # A secret never goes on a command line (PR 4's rule for every other
+    # plugin server): the bundle is refused instead.
+    for value in _command_line_values(cfg):
+        key = _sensitive_reference(value, sensitive)
+        if key is not None:
+            return {}, (
+                f'Bundled MCP server "{name}" was not started: option {key} is '
+                "sensitive and cannot be used in a command line"
+            )
     out = substitute(cfg, {f"user_config.{k}": v for k, v in values.items()})
     if not isinstance(out, dict):  # pragma: no cover - substitute keeps the dict
         return {}, f'Bundled MCP server "{name}" was not started: its configuration is not usable'
+    out = dict(out)
+    _add_option_env(out, values)
     return out, None
+
+
+def _sensitive_options(plugin: "Plugin") -> frozenset[str]:
+    """The plugin's options whose value is a secret."""
+    try:
+        schema = plugin.user_config_schema
+    except Exception:  # noqa: BLE001 - an unreadable schema has no option
+        return frozenset()
+    return frozenset(key for key, option in schema.items() if option.sensitive)
+
+
+def _command_line_values(cfg: Mapping[str, object]) -> list[str]:
+    """The values of a config that end up on a command line."""
+    out: list[str] = []
+    command = cfg.get("command")
+    if isinstance(command, str):
+        out.append(command)
+    args = cfg.get("args")
+    if isinstance(args, list):
+        out += [str(a) for a in args]
+    return out
+
+
+def _sensitive_reference(value: str, sensitive: frozenset[str]) -> str | None:
+    """The first sensitive option a command line value references."""
+    for key in _OPTION_REF_RE.findall(value):
+        if key in sensitive:
+            return key
+    return None
+
+
+def _add_option_env(cfg: dict[str, object], values: Mapping[str, str]) -> None:
+    """Offer every option as ``CLAUDE_PLUGIN_OPTION_<KEY>`` (PR 4's own name).
+
+    This is the env path a bundle uses for a secret: the value never reaches
+    the command line, so it never shows in ``ps``.
+    """
+    env = cfg.get("env")
+    if not isinstance(env, dict):
+        env = {}
+    else:
+        env = dict(env)
+    for key, value in values.items():
+        if "\x00" in value:
+            continue
+        env[f"CLAUDE_PLUGIN_OPTION_{key.upper()}"] = value
+    cfg["env"] = env
 

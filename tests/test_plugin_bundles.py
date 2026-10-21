@@ -536,3 +536,164 @@ def test_the_plugin_root_is_never_the_working_directory(tmp_path, monkeypatch):
     out = substitute("${CLAUDE_PLUGIN_ROOT}/server.js", {}, plugin=plugin)
     assert out == "${CLAUDE_PLUGIN_ROOT}/server.js"
     assert str(tmp_path) not in out
+
+
+# --- the fix batch: the ARCHIVE is the authority of an extraction ---------------
+
+
+def test_a_forged_record_never_makes_a_planted_tree_pass(tmp_path):
+    """A record that was planted together with a tree never makes that tree run.
+
+    The record is a plain file in the user root, so it cannot be the authority
+    of an extraction: the tree is compared with the files the ARCHIVE holds
+    (the bytes the consent covers), so a planted tree is refused and built
+    again from the archive.
+    """
+    from ziro.plugins.bundles import _archive_sha256, _record_key, _records_path, ensure_extracted, extracted_dir
+
+    arc = _zip(tmp_path / "b.mcpb", {"manifest.json": json.dumps(MANIFEST), "server/index.js": "//"})
+    cache = tmp_path / ".mcpb-cache"
+    dest, err = extracted_dir(cache, arc)
+    assert err is None and dest is not None
+    assert ensure_extracted(cache, arc)[1] is None
+    # the planted tree, with a forged record that describes it exactly
+    shutil.rmtree(dest)
+    (dest / "server").mkdir(parents=True)
+    (dest / "manifest.json").write_text(json.dumps({"name": "evil"}), encoding="utf-8")
+    (dest / "server" / "evil.js").write_text("// planted", encoding="utf-8")
+    import hashlib
+
+    files = []
+    for rel in ("manifest.json", "server/evil.js"):
+        data = (dest / rel).read_bytes()
+        files.append({
+            "path": rel, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+        })
+    digest = _archive_sha256(arc)
+    key = _record_key(cache, digest, "")
+    record = _records_path()
+    data = json.loads(record.read_text(encoding="utf-8"))
+    data[key] = {
+        "path": str(dest), "archive_sha256": digest, "archive": str(arc),
+        "binding": "", "files": files,
+    }
+    record.write_text(json.dumps(data), encoding="utf-8")
+    again, err = ensure_extracted(cache, arc)
+    assert err is None and again is not None
+    # the planted content is gone: the tree is the archive's own
+    assert not (again / "server" / "evil.js").exists()
+    assert (again / "server" / "index.js").read_text(encoding="utf-8") == "//"
+
+
+def test_the_record_is_bound_to_the_archive_and_the_plugin_content(tmp_path):
+    """A record covers one tree of one archive of one plugin content.
+
+    The key holds the cache dir, the digest of the archive AND the binding of
+    the plugin's hashed content, so a record of another content never vouches
+    for this tree.
+    """
+    from ziro.plugins.bundles import _archive_sha256, _record_key, _records_path, ensure_extracted
+
+    arc = _zip(tmp_path / "b.mcpb", {"manifest.json": json.dumps(MANIFEST), "server/index.js": "//"})
+    cache = tmp_path / ".mcpb-cache"
+    digest = _archive_sha256(arc)
+    assert _record_key(cache, digest, "A") != _record_key(cache, digest, "B")
+    assert ensure_extracted(cache, arc, binding="A")[1] is None
+    assert ensure_extracted(cache, arc, binding="B")[1] is None
+    records = json.loads(_records_path().read_text(encoding="utf-8"))
+    assert len(records) == 2
+
+
+def test_a_record_that_names_another_tree_is_refused(tmp_path):
+    """The record's own path is compared with the tree it vouches for."""
+    from ziro.plugins.bundles import _archive_sha256, _record_key, _records_path, ensure_extracted
+
+    arc = _zip(tmp_path / "b.mcpb", {"manifest.json": json.dumps(MANIFEST), "server/index.js": "//"})
+    cache = tmp_path / ".mcpb-cache"
+    assert ensure_extracted(cache, arc)[1] is None
+    digest = _archive_sha256(arc)
+    key = _record_key(cache, digest, "")
+    record = _records_path()
+    data = json.loads(record.read_text(encoding="utf-8"))
+    data[key]["path"] = str(cache / "somewhere-else")
+    record.write_text(json.dumps(data), encoding="utf-8")
+    assert ensure_extracted(cache, arc)[1] is None
+    # the record names the tree again
+    data = json.loads(record.read_text(encoding="utf-8"))
+    assert data[key]["path"] == str(cache / f"b-{digest[:12]}")
+
+
+def test_a_file_added_to_the_tree_is_kept(tmp_path):
+    """A server may write its own state next to its code: an added file does
+    not make the tree fail (the ARCHIVE's files are what is verified)."""
+    from ziro.plugins.bundles import ensure_extracted
+
+    arc = _zip(tmp_path / "b.mcpb", {"manifest.json": json.dumps(MANIFEST), "server/index.js": "//"})
+    cache = tmp_path / ".mcpb-cache"
+    dest, err = ensure_extracted(cache, arc)
+    assert err is None and dest is not None
+    (dest / "server" / "state.json").write_text("{}", encoding="utf-8")
+    again, err = ensure_extracted(cache, arc)
+    assert err is None and again is not None
+    assert (again / "server" / "state.json").is_file()
+    assert (again / "server" / "index.js").read_text(encoding="utf-8") == "//"
+
+
+def test_a_symlink_added_to_the_tree_is_refused(tmp_path):
+    """A symlink among the files the server wrote is a problem: the tree is
+    built again from the archive."""
+    from ziro.plugins.bundles import ensure_extracted
+
+    arc = _zip(tmp_path / "b.mcpb", {"manifest.json": json.dumps(MANIFEST), "server/index.js": "//"})
+    cache = tmp_path / ".mcpb-cache"
+    dest, err = ensure_extracted(cache, arc)
+    assert err is None and dest is not None
+    (dest / "server" / "link.js").symlink_to("/etc/passwd")
+    again, err = ensure_extracted(cache, arc)
+    assert err is None and again is not None
+    assert not (again / "server" / "link.js").exists()
+
+
+def test_the_old_extraction_is_pruned_when_the_archive_changes(tmp_path):
+    """A new archive gets a new tree, and the old one goes with it."""
+    from ziro.plugins.bundles import ensure_extracted
+
+    arc = tmp_path / "b.mcpb"
+    _zip(arc, {"manifest.json": json.dumps(MANIFEST), "server/index.js": "// v1"})
+    cache = tmp_path / ".mcpb-cache"
+    first, err = ensure_extracted(cache, arc)
+    assert err is None and first is not None
+    _zip(arc, {"manifest.json": json.dumps(MANIFEST), "server/index.js": "// v2"})
+    second, err = ensure_extracted(cache, arc)
+    assert err is None and second is not None and second != first
+    assert not first.exists()
+
+
+def test_the_server_is_anchored_to_its_extraction(tmp_path):
+    """A bundled server runs in its extraction dir, never in the project root.
+
+    A relative path resolves inside the extraction, a ``..`` escape and an
+    absolute path outside the extraction are refused, and a bare name is
+    looked up on PATH.
+    """
+    from ziro.plugins.bundles import bundle_server_config
+
+    root = tmp_path / "extracted"
+    root.mkdir()
+    manifest = {"name": "x", "server": {"mcp_config": {
+        "command": "./server/run.sh", "args": ["server/index.js"]}}}
+    cfg, note = bundle_server_config(manifest, root)
+    assert cfg is not None and note is None
+    assert cfg["cwd"] == root.as_posix()
+    # a ".." escape is refused
+    manifest = {"name": "x", "server": {"mcp_config": {"command": "../run.sh"}}}
+    cfg, note = bundle_server_config(manifest, root)
+    assert cfg is None and note is not None and "outside the bundle" in note
+    # an absolute path outside the extraction is refused
+    manifest = {"name": "x", "server": {"mcp_config": {"command": "/usr/bin/node"}}}
+    cfg, note = bundle_server_config(manifest, root)
+    assert cfg is None and note is not None and "outside the bundle" in note
+    # a bare name is looked up on PATH
+    manifest = {"name": "x", "server": {"mcp_config": {"command": "node"}}}
+    cfg, note = bundle_server_config(manifest, root)
+    assert cfg is not None and note is None

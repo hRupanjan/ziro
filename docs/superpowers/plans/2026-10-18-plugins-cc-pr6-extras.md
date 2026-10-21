@@ -2901,14 +2901,19 @@ gh pr create \
   (`payload["bundle"]["cache"]`) and the run time uses it. The bundle cache of a Ziro install lives
   inside the plugin tree (the id does not matter there) and the one of a Claude Code install lives in
   the Ziro data dir (D81).
-- **Task 10 deviation 6 (a sensitive value may reach the argv).** PR 4 refuses a sensitive option in a
-  command line (an argv entry shows in `ps`), and the bundle path would inherit that rule. The plan
-  pins the opposite (`"--key=K" in cfg["args"]`, with `api_key` marked sensitive), and the bundle
-  format asks for the value in the arguments, so the plan wins: the value is filled in from PR 4's
-  store (the keyring for a sensitive option) and it reaches the argv. It never reaches a note, a log
-  line, the consent manifest or the console; the consent shows the reference, not the value. The URL
-  and header rules of PR 4 still apply (the bundle config goes through `_cc_mcp_to_server`), and a
-  bundle that ships no `command` is refused (a bundle is a stdio server).
+- **Task 10 deviation 6 (a sensitive value may reach the argv). SUPERSEDED by fix batch 8.** PR 4 refuses a
+  sensitive option in a command line (an argv entry shows in `ps`), and the bundle path would inherit that
+  rule. The plan pinned the opposite (`"--key=K" in cfg["args"]`, with `api_key` marked sensitive), and the
+  bundle format asks for the value in the arguments, so the plan won: the value was filled in from PR 4's
+  store (the keyring for a sensitive option) and it reached the argv. Fix batch 8 (the review of the Task 10
+  batch) reversed that: a sensitive value NEVER reaches a command line for a bundle either. A bundle whose
+  command or argv references a sensitive option is refused (the same wording as PR 4's other servers:
+  "option <key> is sensitive and cannot be used in a command line"), and the env is the path for it: every
+  option is offered as `CLAUDE_PLUGIN_OPTION_<KEY>` (PR 4's own name) and a sensitive value may fill an env
+  entry. The value still never reaches a note, a log line, the consent manifest or the console; the consent
+  shows the reference, not the value. The URL and header rules of PR 4 still apply (the bundle config goes
+  through `_cc_mcp_to_server`), and a bundle that ships no `command` is refused (a bundle is a stdio server).
+  The plan's own test (`"--key=K" in cfg["args"]`) was changed with it.
 - **Task 10 test file.** The plan's six tests are written verbatim; eleven more cover the consent
   grant (the command and the argv, and no secret in it), the `pending_trust` gate, the strict
   security gate, the headless gate, the freshness of the extraction (a tampered file is rebuilt, a

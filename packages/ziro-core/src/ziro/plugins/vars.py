@@ -22,6 +22,10 @@ logger = logging.getLogger(__name__)
 
 _MAX_NAME = 100  # keeps the dir name far below NAME_MAX; a hash suffix keeps truncated ids distinct
 _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_.]*)\}")
+# The file that records which plugin id owns a data dir. Two different ids can
+# sanitize to the same name (``m/a/b`` and ``m/a-b``), so the name alone is
+# not an identity.
+_ID_MARKER = ".plugin-id"
 
 
 def sanitize_plugin_id(plugin_id: str) -> str:
@@ -40,8 +44,37 @@ def _data_dir_path(plugin_id: str) -> Path:
     return data_root() / sanitize_plugin_id(plugin_id)
 
 
+def _claim_data_dir(directory: Path, plugin_id: str) -> Path:
+    """The data dir of a plugin id, disambiguated when the name is taken.
+
+    Two different ids can sanitize to the same name (``m/a/b`` and
+    ``m/a-b``): they would share one data dir, one bundle cache and one
+    bundle record key. The dir that holds the marker of ANOTHER id is not
+    used: the name gets a short digest of the id instead, so every id keeps
+    its own dir.
+    """
+    digest = hashlib.sha256(plugin_id.encode()).hexdigest()[:8]
+    marker = directory / _ID_MARKER
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        with marker.open("x", encoding="utf-8") as fh:
+            fh.write(plugin_id)
+        return directory
+    except FileExistsError:
+        pass
+    except OSError:
+        return directory
+    try:
+        owner = marker.read_text(encoding="utf-8").strip()
+    except OSError:
+        return directory
+    if not owner or owner == plugin_id:
+        return directory
+    return directory.with_name(f"{directory.name}-{digest}")
+
+
 def plugin_data_dir(plugin_id: str) -> Path:
-    d = _data_dir_path(plugin_id)
+    d = _claim_data_dir(_data_dir_path(plugin_id), plugin_id)
     try:
         d.mkdir(parents=True, exist_ok=True)
     except OSError as exc:  # never let a data dir block discovery or a session start

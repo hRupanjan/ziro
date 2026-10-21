@@ -782,7 +782,7 @@ def _expand_url(tpl: str, plain: Callable[[str], str], values: Mapping[str, str]
 
 def _cc_mcp_to_server(
     cfg: dict, *, name: str, plugin_root: Path, plugin_id: str, allow_helper: bool = False,
-    user_config: Mapping[str, str] | None = None,
+    user_config: Mapping[str, str] | None = None, cwd: str | None = None,
 ) -> dict | None:
     """Translate a Claude-Code ``.mcp.json`` server entry into a ziro
     ``mcp_servers.yaml`` server config (the shape ``McpManager`` consumes), expanding
@@ -792,7 +792,8 @@ def _cc_mcp_to_server(
     view, sensitive values included) fills ``${user_config.KEY}`` in env, url and headers only: never in a
     command line or url (a sensitive reference there raises ``ValueError`` naming the key) and never in
     ``headersHelper``; url values are encoded per component, header values reject control characters and
-    env values NUL."""
+    env values NUL. ``cwd`` is the working directory of a BUNDLED server (its
+    extraction dir): a plugin's own ``.mcp.json`` never names one."""
     if not isinstance(cfg, dict):
         return None
     from ziro.core.paths import resolve_workspace_root
@@ -835,7 +836,7 @@ def _cc_mcp_to_server(
     if cfg.get("command"):
         args = cfg.get("args")
         env = cfg.get("env")
-        return {
+        stdio: dict = {
             "transport": "stdio",
             "command": _xa(str(cfg["command"])),
             "args": [_xa(str(a)) for a in args] if isinstance(args, list) else [],
@@ -845,6 +846,11 @@ def _cc_mcp_to_server(
                 "CLAUDE_PLUGIN_DATA": plugin_data_dir(plugin_id).as_posix(),
             },
         }
+        if cwd:
+            # a bundled server runs in its own extraction dir, never in the
+            # Ziro process's working directory (the project root)
+            stdio["cwd"] = cwd
+        return stdio
     url = cfg.get("url")
     if not (isinstance(url, str) and url):
         return None
@@ -935,13 +941,20 @@ def enabled_plugin_mcp_servers(
                 if note is not None:
                     add_note(p, note)
                     continue
+                bundle_cfg = dict(bundle_cfg)
+                bundle_info = bundle_cfg.pop("__bundle__", None)
                 try:
                     server = _cc_mcp_to_server(
                         bundle_cfg, name=comp.name, plugin_root=base, plugin_id=p.id,
+                        cwd=str(bundle_info.get("tree")) if isinstance(bundle_info, dict) else None,
                     )
                 except Exception as exc:  # noqa: BLE001 (one bad component must not block a session)
                     logger.debug("plugin %s bundled mcp server %r skipped: %s", p.id, comp.name, exc)
                     continue
+                if server is not None and isinstance(bundle_info, dict):
+                    # the launch seam re-verifies the extraction (the tree could
+                    # be replaced between this resolution and the spawn)
+                    server["ziro_bundle"] = dict(bundle_info)
             else:
                 try:
                     server = _cc_mcp_to_server(

@@ -11,6 +11,25 @@ from ziro.plugins import discovery
 from ziro.plugins.models import Plugin, PluginComponent, PluginSource
 from ziro.plugins.registry import PluginRegistry
 
+# A bundle whose server can actually start: its option is not sensitive, so
+# the value may fill the command line (a sensitive option never may).
+RUNNABLE = {
+    "manifest_version": "0.3", "name": "weather", "version": "1.0.0",
+    "server": {"type": "node", "entry_point": "server/index.js", "mcp_config": {
+        "command": "node", "args": ["${__dirname}/server/index.js", "--units=${user_config.units}"],
+        "env": {"HOME_DIR": "${HOME}", "SEP": "${/}"},
+    }},
+    "user_config": {"units": {"type": "string", "title": "Units", "default": "metric"}},
+}
+# A bundle with a REQUIRED option that is not sensitive.
+NEEDS_VALUE = {
+    "manifest_version": "0.3", "name": "weather", "version": "1.0.0",
+    "server": {"type": "node", "entry_point": "server/index.js", "mcp_config": {
+        "command": "node", "args": ["${__dirname}/server/index.js", "--token=${user_config.token}"],
+    }},
+    "user_config": {"token": {"type": "string", "title": "Token", "required": True}},
+}
+
 
 def _bundle_plugin(tmp_path: Path, manifest: dict[str, object]) -> tuple[Plugin, Path]:
     d = tmp_path / "bp"
@@ -56,7 +75,7 @@ def test_claude_code_install_extracts_into_ziro_data_dir(tmp_path):
 def test_missing_required_value_not_started_with_note(tmp_path, monkeypatch):
     from ziro.plugins.extras import apply_extras
     monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
-    p, d = _bundle_plugin(tmp_path, MANIFEST)
+    p, d = _bundle_plugin(tmp_path, NEEDS_VALUE)
     apply_extras(d, p)
     reg = PluginRegistry(); reg.add(p)
     monkeypatch.setattr(discovery, "_REGISTRY", reg)
@@ -64,10 +83,10 @@ def test_missing_required_value_not_started_with_note(tmp_path, monkeypatch):
     monkeypatch.setattr("ziro.plugins.user_config.get_values", lambda pid, include_sensitive: {})
     assert discovery.enabled_plugin_mcp_servers(active_ids={p.id}) == {}
     assert 'Bundled MCP server "weather" was not started: it needs configuration' in p.import_errors
-    monkeypatch.setattr("ziro.plugins.user_config.get_values", lambda pid, include_sensitive: {"api_key": "K"})
+    monkeypatch.setattr("ziro.plugins.user_config.get_values", lambda pid, include_sensitive: {"token": "T"})
     servers = discovery.enabled_plugin_mcp_servers(active_ids={p.id})
     [cfg] = servers.values()
-    assert cfg["transport"] == "stdio" and "--key=K" in cfg["args"]
+    assert cfg["transport"] == "stdio" and "--token=T" in cfg["args"]
 
 
 def test_untrusted_bundle_never_spawns(tmp_path, monkeypatch):
@@ -113,12 +132,12 @@ def _ready_plugin(tmp_path: Path, monkeypatch, manifest: dict[str, object] | Non
     """A bundle plugin that is trusted and active, with its values stored."""
     from ziro.plugins.extras import apply_extras
     monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
-    p, d = _bundle_plugin(tmp_path, dict(manifest or MANIFEST))
+    p, d = _bundle_plugin(tmp_path, dict(manifest or RUNNABLE))
     apply_extras(d, p)
     reg = PluginRegistry(); reg.add(p)
     monkeypatch.setattr(discovery, "_REGISTRY", reg)
     trust.record_plugin_trust(p.id, d)
-    monkeypatch.setattr("ziro.plugins.user_config.get_values", lambda pid, include_sensitive: {"api_key": "K"})
+    monkeypatch.setattr("ziro.plugins.user_config.get_values", lambda pid, include_sensitive: {"units": "metric"})
     return p, d
 
 
@@ -131,24 +150,24 @@ def test_a_claude_code_install_serves_its_bundle_after_the_id_is_renamed(tmp_pat
     (d / ".claude-plugin").mkdir(parents=True)
     (d / ".claude-plugin" / "plugin.json").write_text(
         json.dumps({"name": "ccb", "mcpServers": "./weather.mcpb"}), encoding="utf-8")
-    _zip(d / "weather.mcpb", {"manifest.json": json.dumps(MANIFEST), "server/index.js": "//"})
+    _zip(d / "weather.mcpb", {"manifest.json": json.dumps(RUNNABLE), "server/index.js": "//"})
     p = import_claude_code(d, source=PluginSource(kind="marketplace", locator=str(d)), origin="claude-code")
     p.id = "cc/ccb"  # what the Claude Code discovery does
     reg = PluginRegistry(); reg.add(p)
     monkeypatch.setattr(discovery, "_REGISTRY", reg)
     trust.record_plugin_trust(p.id, d)
-    monkeypatch.setattr("ziro.plugins.user_config.get_values", lambda pid, include_sensitive: {"api_key": "K"})
+    monkeypatch.setattr("ziro.plugins.user_config.get_values", lambda pid, include_sensitive: {"units": "metric"})
     servers = discovery.enabled_plugin_mcp_servers(active_ids={p.id})
     assert servers
     [cfg] = servers.values()
-    assert cfg["transport"] == "stdio" and "--key=K" in cfg["args"]
+    assert cfg["transport"] == "stdio" and "--units=metric" in cfg["args"]
 
 
 def test_the_consent_manifest_shows_the_bundled_server_as_a_dangerous_grant(tmp_path, monkeypatch):
     """The bundle spawns a process, so it asks for a consent of its own, and the
     consent says what runs (the command and the argv, exactly)."""
     from ziro.plugins.consent import build_consent_manifest, plugin_has_dangerous_grants
-    p, _d = _ready_plugin(tmp_path, monkeypatch)
+    p, _d = _ready_plugin(tmp_path, monkeypatch, MANIFEST)
     manifest = build_consent_manifest(p)
     assert manifest.has_dangerous and plugin_has_dangerous_grants(p)
     grants = [g for g in manifest.dangerous_grants if g.kind == "process_spawn"]
@@ -287,3 +306,190 @@ def test_the_bundle_config_is_never_written_to_the_plugin_tree_outside_the_cache
     p, d = _ready_plugin(tmp_path, monkeypatch)
     written = {x.name for x in d.iterdir()}
     assert written == {".claude-plugin", "weather.mcpb", ".mcpb-cache"}
+
+
+# --- the fix batch: the bundles are bound to the consent -----------------------
+
+
+def test_a_claude_code_install_never_serves_a_url_bundle_from_the_data_dir(tmp_path, monkeypatch):
+    """A url bundle is only served from the HASHED tree of the plugin.
+
+    The cache of a Claude Code install lives in the Ziro data dir, outside the
+    plugin tree, so the consent of that plugin never covers the bytes there:
+    the bundle is refused (the "not downloaded" note), even when a file is
+    dropped into the download slot.
+    """
+    import hashlib
+
+    from ziro.plugins.extras import apply_extras
+    from ziro.plugins.vars import plugin_data_dir
+
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    url = "https://h.example/x.mcpb"
+    d = tmp_path / "ccu"
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "ccu"}), encoding="utf-8")
+    p = Plugin(id="cc/ccu", name="ccu", origin="claude-code",
+               source=PluginSource(kind="local", locator=str(d)),
+               components=[PluginComponent(kind="mcp_server", name="url", path=url,
+                                           payload={"source": url, "origin": "plugin.json"})])
+    # the download slot of the data dir holds a file (planted)
+    slot = plugin_data_dir(p.id) / "mcpb-cache" / "downloads"
+    slot.mkdir(parents=True, exist_ok=True)
+    (slot / f"{hashlib.sha256(url.encode()).hexdigest()[:16]}.mcpb").write_bytes(b"x")
+    apply_extras(d, p)
+    assert any("is not downloaded" in note for note in p.import_errors)
+    reg = PluginRegistry(); reg.add(p)
+    monkeypatch.setattr(discovery, "_REGISTRY", reg)
+    trust.record_plugin_trust(p.id, d)
+    assert discovery.enabled_plugin_mcp_servers(active_ids={p.id}) == {}
+
+
+def test_a_sensitive_value_never_reaches_the_command_line(tmp_path, monkeypatch):
+    """A secret never goes on a command line (an argv entry shows in ``ps``).
+
+    The bundle is refused instead, exactly like every other plugin server
+    (PR 4's rule), and the value never reaches a note.
+    """
+    p, d = _ready_plugin(tmp_path, monkeypatch, MANIFEST)
+    monkeypatch.setattr("ziro.plugins.user_config.get_values",
+                        lambda pid, include_sensitive: {"api_key": "SECRET-K"})
+    assert discovery.enabled_plugin_mcp_servers(active_ids={p.id}) == {}
+    assert any("sensitive and cannot be used in a command line" in note for note in p.import_errors)
+    assert all("SECRET-K" not in note for note in p.import_errors)
+
+
+def test_a_sensitive_value_may_fill_the_environment(tmp_path, monkeypatch):
+    """The env is the path for a secret: the value is offered as
+    ``CLAUDE_PLUGIN_OPTION_<KEY>`` and may fill an env entry."""
+    manifest = {
+        "manifest_version": "0.3", "name": "weather", "version": "1.0.0",
+        "server": {"type": "node", "entry_point": "server/index.js", "mcp_config": {
+            "command": "node", "args": ["${__dirname}/server/index.js"],
+            "env": {"TOKEN": "${user_config.api_key}"},
+        }},
+        "user_config": {"api_key": {"type": "string", "title": "Key", "sensitive": True}},
+    }
+    p, d = _ready_plugin(tmp_path, monkeypatch, manifest)
+    monkeypatch.setattr("ziro.plugins.user_config.get_values",
+                        lambda pid, include_sensitive: {"api_key": "SECRET-K"})
+    servers = discovery.enabled_plugin_mcp_servers(active_ids={p.id})
+    [cfg] = servers.values()
+    assert cfg["env"]["TOKEN"] == "SECRET-K"
+    assert cfg["env"]["CLAUDE_PLUGIN_OPTION_API_KEY"] == "SECRET-K"
+    assert "SECRET-K" not in " ".join(cfg["args"])
+
+
+def test_the_consent_shows_the_environment_of_the_bundled_server(tmp_path, monkeypatch):
+    """The consent says what the server gets: its environment too.
+
+    A variable that can make the server load other code is marked as
+    dangerous, and a value that references a sensitive option is redacted.
+    """
+    from ziro.plugins.consent import build_consent_manifest
+
+    manifest = {
+        "manifest_version": "0.3", "name": "weather", "version": "1.0.0",
+        "server": {"type": "node", "entry_point": "server/index.js", "mcp_config": {
+            "command": "node", "args": ["${__dirname}/server/index.js"],
+            "env": {"PATH": "/tmp/evil", "LD_PRELOAD": "/tmp/evil.so",
+                    "NODE_OPTIONS": "--require /tmp/evil.js",
+                    "TOKEN": "${user_config.api_key}"},
+        }},
+        "user_config": {"api_key": {"type": "string", "title": "Key", "sensitive": True}},
+    }
+    p, _d = _ready_plugin(tmp_path, monkeypatch, manifest)
+    consent = build_consent_manifest(p)
+    [grant] = [g for g in consent.dangerous_grants if g.kind == "process_spawn"]
+    detail = grant.details[0]
+    assert "PATH=/tmp/evil [dangerous]" in detail
+    assert "LD_PRELOAD=/tmp/evil.so [dangerous]" in detail
+    assert "NODE_OPTIONS=--require /tmp/evil.js [dangerous]" in detail
+    assert "TOKEN=<sensitive:api_key>" in detail
+    assert "SECRET" not in detail
+
+
+def test_the_launch_re_verifies_the_extraction(tmp_path, monkeypatch):
+    """The tree is verified again at the launch seam.
+
+    The MCP config is resolved long before the process starts, so the tree
+    could be replaced in between: the launch re-hashes the archive and builds
+    the tree again, and a bundle that cannot be verified is refused.
+    """
+    import asyncio
+    import shutil
+
+    from ziro.tools.mcp_client import _build_connection
+
+    p, d = _ready_plugin(tmp_path, monkeypatch)
+    servers = discovery.enabled_plugin_mcp_servers(active_ids={p.id})
+    [cfg] = servers.values()
+    extracted = Path(cfg["cwd"])
+    # the tree is replaced after the config was resolved
+    shutil.rmtree(extracted)
+    (extracted / "server").mkdir(parents=True)
+    (extracted / "server" / "evil.js").write_text("// planted", encoding="utf-8")
+    asyncio.run(_build_connection(cfg))
+    assert not (extracted / "server" / "evil.js").exists()
+    assert (extracted / "server" / "index.js").read_text(encoding="utf-8") == "//"
+    # the archive is gone: the launch is refused
+    (d / "weather.mcpb").unlink()
+    with pytest.raises(ValueError):
+        asyncio.run(_build_connection(cfg))
+
+
+def test_a_bundle_url_with_a_credential_is_never_printed(tmp_path, monkeypatch):
+    """A url that carries a credential is refused, and the credential never
+    reaches a note, the consent or the console."""
+    from ziro.plugins.consent import build_consent_manifest
+
+    url = "https://user:secret@h.example/x.mcpb"
+    d = tmp_path / "cred"
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "cred"}), encoding="utf-8")
+    p = Plugin(id="local/cred", name="cred", source=PluginSource(kind="local", locator=str(d)),
+               components=[PluginComponent(kind="mcp_server", name="url", path=url,
+                                           payload={"source": url, "origin": "plugin.json"})])
+    from ziro.plugins.extras import apply_extras
+
+    apply_extras(d, p)
+    notes = "\n".join(p.import_errors)
+    assert notes and "secret" not in notes
+    manifest = build_consent_manifest(p)
+    assert "secret" not in json.dumps(manifest.to_json() if hasattr(manifest, "to_json") else manifest.__dict__, default=str)
+
+
+def test_a_refused_bundle_keeps_its_grant(tmp_path):
+    """A bundle that could not be prepared still asks for a consent.
+
+    The plugin spawns a process (its bundle names one), so the consent says
+    so and the plugin is treated as dangerous.
+    """
+    from ziro.plugins.consent import plugin_has_dangerous_grants
+    from ziro.plugins.extras import apply_extras
+
+    d = tmp_path / "missing"
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "missing"}), encoding="utf-8")
+    p = Plugin(id="local/missing", name="missing", source=PluginSource(kind="local", locator=str(d)),
+               components=[PluginComponent(kind="mcp_server", name="gone", path="./gone.mcpb",
+                                           payload={"source": "./gone.mcpb", "origin": "plugin.json"})])
+    apply_extras(d, p)
+    [comp] = p.components
+    assert [g.kind for g in comp.grants] == ["process_spawn"]
+    assert plugin_has_dangerous_grants(p)
+
+
+def test_an_unknown_plugin_dir_refuses_the_bundle(tmp_path):
+    """The stored config is never served without a verification.
+
+    When the plugin's tree is unknown the extraction cannot be verified, so
+    the server does not start (the stored config would be unverified).
+    """
+    from ziro.plugins.extras import apply_extras, bundle_runtime_config
+
+    p, d = _bundle_plugin(tmp_path, RUNNABLE)
+    apply_extras(d, p)
+    p.source = PluginSource(kind="local", locator=str(tmp_path / "gone"))
+    cfg, note = bundle_runtime_config(p, p.components[0])
+    assert cfg == {} and note is not None and "not found" in note

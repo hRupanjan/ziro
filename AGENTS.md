@@ -787,11 +787,17 @@ explicitly trusted** — the security spine.
 - **Trust hash** (`core/trust.py`) skips `.git/`, `.mcpb-cache/` (except top-level `.mcpb-cache/downloads/`,
   which is hashed; a staged tree has every `.mcpb-cache` stripped, so a plugin cannot ship unhashed code there) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
   or repairing packages never untrusts). An extracted `.mcpb`/`.dxt` bundle lives in that excluded cache, so it
-  is bound to the consented ARCHIVE bytes by a record OUTSIDE the plugin tree (`plugins/bundles.py`:
-  `<USER_ROOT>/bundle-records.json`, keyed by the install's cache dir plus the archive's sha256, holding the
-  path, the size and the sha256 of every extracted file, and that the tree holds no symlink, hard link or
-  device file): before every use (the MCP launch included) the tree is compared with that record, and a
-  mismatch (a planted tree, an edited file) is removed and rebuilt from the archive. The marker inside the tree
+  is bound to the consented ARCHIVE bytes: the ARCHIVE is the authority (`plugins/bundles.py`: the archive is
+  re-hashed and the tree is compared with the files the archive holds, derived from the archive's own bytes),
+  and the record OUTSIDE the plugin tree (`<USER_ROOT>/bundle-records.json`, keyed by the install's cache dir,
+  the archive's sha256 AND the plugin's content hash, holding the path of the tree it vouches for) is only a
+  CACHE: a record that was planted together with a tree never makes that tree pass, because the tree is
+  compared with the archive and never with the record. Before every use (the import, the run-time resolution
+  and the MCP launch alike) the tree is verified, and a mismatch (a planted tree, an edited file, an archive
+  that was touched after the extraction) is removed and rebuilt from the archive. A file that was ADDED to the
+  tree is ignored (a server may write its own state next to its code), but a symlink, a hard link or a device
+  file among the new ones is a rebuild, and a recorded file that was modified or removed is a rebuild too. The
+  marker inside the tree
   is information only and is never honoured. The skip applies to the ROOT of the plugin tree ONLY: a nested
   `.git/`, `.mcpb-cache/` or `node_modules/` is content and stays hashed, because a plugin's `bin/` can put
   an executable of a nested directory on the PATH and the consent has to cover it (D53). A tree holding a directory the walk cannot enter is never
@@ -810,6 +816,22 @@ explicitly trusted** — the security spine.
   platform has NO such stamp (Windows, where the ctime is the CREATION time) the signature is only a hint, so a
   cached "trusted" verdict is never served there (the tree is hashed again): a stale "trusted" can never outlive an
   edit on any platform.
+- **Bundle consent and its residual** (`plugins/bundles.py`, `plugins/extras.py`): a bundled MCP server carries a
+  `process_spawn` grant, so the consent asks for it and shows what runs: the command, the argv, the ENVIRONMENT
+  (the names and the values, a sensitive option redacted, a loader variable like `PATH`, `LD_PRELOAD`,
+  `NODE_OPTIONS` or `PYTHONPATH` marked as dangerous) and the sha256 of the archive the server runs from. A
+  sensitive value NEVER reaches a command line (PR 4's rule: an argv entry shows in `ps`): the bundle is refused
+  and the env carries `CLAUDE_PLUGIN_OPTION_<KEY>` instead. A url bundle is only served from the HASHED tree of
+  the plugin (a Claude Code install's url bundle gets the "not downloaded" note, because its cache lives in the
+  Ziro data dir, outside the trust hash), a url that carries a credential is refused before it is fetched, stored
+  or printed, and a bundled server is ANCHORED to its extraction (its working directory is the extraction dir, and
+  a path it names has to stay inside it). The extraction is verified again at the launch seam
+  (`tools/mcp_client.py::_build_connection`), because the config is resolved long before the process starts.
+  **RESIDUAL**: the binding between a tree and the consented archive is a digest, not an authenticated channel:
+  a writer to the USER ROOT can already edit `trusted.json` (and the plugin tree with it), so it can already make
+  Ziro run code it consented to. The bundle rules close the gap that existed BEFORE the consent (a planted tree
+  and a forged record next to it, a bundle served from outside the trust hash, a secret on the command line), not
+  the user root itself.
 - **Policy and auto-update**: CC `strictKnownMarketplaces`/`blockedMarketplaces` enforced on add, install,
   update, auto-update, search/refresh (a refused marketplace is never fetched) and session start
   (`cc_settings.marketplace_allowed`; `discovery.policy_blocked_pairs()` is the one set the activation and
