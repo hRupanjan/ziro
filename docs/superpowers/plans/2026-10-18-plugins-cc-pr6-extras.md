@@ -746,7 +746,7 @@ def _resolve_headless_output_style(name: str | None) -> str | None:
   - `class MonitorManager` with `set_display_sink(sink: Callable[[str], None] | None) -> None`, `note_skill_run(thread_id: str, skill_id: str) -> None` (thread-safe), `async sync(configurable: Mapping[str, object]) -> None`, `drain_for_model(thread_id: str, limit: int = MAX_TURN_CHARS) -> str`, `turn_batch(thread_id: str) -> tuple[str, str] | None` (version, text), `drain_display() -> list[str]`, `running_labels() -> list[str]`, `stop_all() -> None`; private `_deliver(thread_id, label, line)`.
   - `get_monitor_manager() -> MonitorManager` (process singleton `_MANAGER`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_monitors.py
@@ -928,8 +928,8 @@ def test_monitor_entry_reads_pr1_config():
     assert monitor_entry(c({"config": {}})) is None and monitor_entry(c({})) is None
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_monitors.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.monitors'`.
-- [ ] **Step 3: Implement** `monitors.py` (module docstring = decisions 6 to 11; all `ziro.tools`/`discovery`/`trust` imports function-local):
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_monitors.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.monitors'`.
+- [x] **Step 3: Implement** `monitors.py` (module docstring = decisions 6 to 11; all `ziro.tools`/`discovery`/`trust` imports function-local):
   - `monitor_entry`: `raw = comp.payload.get("config")` (PR 1's payload, decision 1); `None` unless `raw` is a dict and `raw["command"]` is a non-blank str; `name = str(raw.get("name") or comp.name)`; `when` = stripped str or `"always"`.
   - `@dataclass class _Running: thread_id: str; label: str; shell: BackgroundShell; task: asyncio.Task[None]` (types under `TYPE_CHECKING`).
   - `MonitorManager.__init__`: `self._lock = threading.Lock()`, `self._started: set[tuple[str, str, str]]`, `self._running: list[_Running]`, `self._pending: dict[str, list[str]]`, `self._dropped: dict[str, int]`, `self._last: dict[str, tuple[str, str]]`, `self._display: deque[str] = deque(maxlen=200)`, `self._sink`, `self._skill_runs: dict[str, set[str]]`, `self._seq = itertools.count(1)`.
@@ -942,8 +942,8 @@ def test_monitor_entry_reads_pr1_config():
   - `drain_for_model(thread_id, limit)`: pop pending and dropped under the lock; keep lines while `used + len(line) + 1 <= limit - 50`, count the rest as dropped; append `f"({dropped} more monitor lines not shown)"` when dropped; join with `"\n"`.
   - `turn_batch`: `text = self.drain_for_model(thread_id, MAX_TURN_CHARS - len(HEADER))`; non-empty gives `batch = (f"{thread_id}:{next(self._seq)}", HEADER + text)` stored in `_last` and returned; empty returns `_last.get(thread_id)`.
   - `drain_display`, `running_labels` (labels whose `shell.running`), `stop_all` (cancel each task, `shell.close()` in `try/except Exception`, clear `_running` and `_started`), `get_monitor_manager`.
-- [ ] **Step 4: Run** the Step 2 command. Expected: PASS (bash-dependent tests skip only on a host with no bash). `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins-cc): MonitorManager runs trusted plugin monitors as file-backed background shells` (trailer).
+- [x] **Step 4: Run** the Step 2 command. Expected: PASS (bash-dependent tests skip only on a host with no bash). `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins-cc): MonitorManager runs trusted plugin monitors as file-backed background shells` (trailer).
 
 ### Task 7: Monitor wiring: context provider, flags, skill runs, session end
 
@@ -2533,3 +2533,52 @@ gh pr create \
 - **Task 5 (the selection write).** `/output-style` writes through `ui_prefs.set_output_style_pref`,
   which is the atomic, locked write path Task 3 put in place (`atomic_write_text` under
   `file_lock`), so the per-workspace selection cannot be half-written.
+- **Task 6 deviation 1 (the trust call binds the marketplace entry).** The Step 3 sketch calls
+  `trust.plugin_dangerous_allowed(id, base, headless=False)`. That call omits the entry binding,
+  so a CC-installed plugin's record (which binds the marketplace entry) would never match and a
+  monitor would never start. The implementation passes `entry=plugin.trust_entry`, exactly like
+  Task 1's deviation 1 and `discovery.py`'s other trust call sites.
+- **Task 6 deviation 2 (the pending_trust gate).** The Step 3 sketch has only the trust call. The
+  brief for this task asks for PR 5's pending_trust helper as well, so a plugin whose update waits
+  for a new consent holds its monitors back, exactly like the `bin/` path and the output-style
+  path do (`discovery._pending_trust_ids()`). The consent manifest already lists a monitor as a
+  `shell_exec` grant (PR 1's manifest import gives every monitor component that grant), so the
+  consent is bound to the plugin's content hash like every other dangerous grant.
+- **Task 6 deviation 3 (the environment is the hook runner's allowlist).** Decision 8 says the env
+  is `_scrub_env(ShellConfig().env_passthrough)` plus the plugin variables. The brief for this
+  task asks for the scrubbed-env rule of the hooks, so the inherited environment is the plugin-run
+  allowlist (`ziro.hooks.cc.allowed_env`, the builder the hook runner and the plugin fetchers
+  use): the OS basics, the locale and the proxy/CA variables, never a provider key, a token or a
+  `ZIRO_*` setting. The plugin's own `bin/` is APPENDED to the PATH (never the only PATH, and
+  only when the containment rule of the `bin/` path accepts it), and `CLAUDE_PLUGIN_OPTION_*` is
+  dropped.
+- **Task 6 deviation 4 (the headless gate).** The `monitors` run-config key is the interactivity
+  gate (decision 6: only the TUI launcher and the REPL set it, never `-p`, a queue job or the
+  SDK). The trust call still runs with `headless=False` (the plan's sketch), but a run that says
+  `plugins_headless: true` explicitly is refused as well, so an unattended run can never start a
+  monitor even if something sets the key.
+- **Task 6 deviation 5 (a monitor of a plugin that loses its trust is stopped).** The brief asks
+  for the monitors of a plugin that is disabled OR untrusted mid-session to be stopped. D56 (and
+  the plan's own pinned test `test_disable_mid_session_keeps_it_and_stop_all_kills`) say the
+  opposite for the DISABLED case: "disabling a plugin mid-session does not stop a running
+  monitor (CC)". The plan wins there: a disabled plugin keeps its monitor. The UNTRUSTED half is
+  implemented as asked: at every sync a monitor whose plugin no longer passes the trust gate
+  (an edited tree, a revoked consent, a pending consent, strict security) is stopped and its
+  process tree is killed, and it may start again if the trust returns.
+- **Task 6 deviation 6 (the spawn ceiling).** A thread runs at most
+  `ShellConfig().max_background` monitors at the same time, the existing ceiling for concurrent
+  background processes. A plugin therefore cannot spawn an unbounded number of long-running
+  processes; the ceiling is logged when it is reached.
+- **Task 6 deviation 7 (the output file is bounded).** The plan bounds the line length, the
+  pending buffer and the turn notice. The output FILE of a monitor is bounded too
+  (`MAX_OUTPUT_BYTES`, 8 MiB): a runaway producer would fill the disk, so the reader stops the
+  monitor and tells the model why.
+- **Task 6 (the stdin of a monitor is /dev/null).** A monitor never reads from stdin (it would
+  wait for input forever), and the closed pipe also keeps the process object from complaining at
+  interpreter shutdown.
+- **Task 6 test file.** The plan's ten tests are written verbatim; seven more cover the consent
+   manifest listing a monitor as a dangerous grant (through the real import), a plugin that loses
+   its trust losing its monitor, the reader writing nothing to stdout or stderr, the monitor
+   leading its own process group, the monitor being invisible to the shell registry
+   (`/tasks`, `read_shell`, `kill_shell`), the scrubbed environment of the child, and a failing
+   command never raising out of start or stop.
