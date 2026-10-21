@@ -645,6 +645,51 @@ def _mode(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
+def _output_style(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/output-style [name]: list or pick this workspace's output style (D54).
+
+    Bare /output-style lists ``default`` (Ziro's normal replies) plus the plugin
+    styles that are available to this thread, marking the one selected for this
+    workspace; a name picks it (and ``default`` clears the selection). The
+    selection is per workspace (a linked worktree is its own workspace) and
+    persists through the prefs file, so it applies to the next model call of
+    this and every later session in the same workspace (nothing is rebuilt).
+    Duck-types over ChatSession (REPL) and TurnRunner (TUI): both expose
+    ``config``, and the run config carries the thread's workspace and its
+    active plugin set."""
+    from ziro.core.paths import resolve_workspace_root
+    from ziro.core.ui_prefs import get_output_style_pref, set_output_style_pref
+    from ziro.plugins.discovery import active_ids_from_configurable
+    from ziro.plugins.output_styles import DEFAULT_STYLE, list_output_styles
+
+    configurable = dict(session.config.get("configurable") or {})
+    ws = Path(str(configurable.get("workspace") or resolve_workspace_root()))
+    styles = list_output_styles(active_ids_from_configurable(configurable))
+    forced = next((s for s in styles if s.force_for_plugin), None)
+    if not arg.strip():
+        current = get_output_style_pref(ws) or DEFAULT_STYLE
+        lines = ["Output styles (* = selected for this workspace):",
+                 f"  {'*' if current == DEFAULT_STYLE else ' '} default  Ziro's normal replies"]
+        # The id and the description are plugin-controlled: escape them so a
+        # plugin can never forge markup in this listing.
+        lines += [f"  {'*' if s.id == current else ' '} {_safe(s.id)}  {_safe(s.description)}"
+                  for s in styles]
+        if forced is not None:
+            lines.append(f"In effect: {_safe(forced.id)} (forced by its plugin while it is active)")
+        console.print("\n".join(lines))
+        return CommandResult()
+    name = arg.strip()
+    if name != DEFAULT_STYLE and name not in {s.id for s in styles}:
+        valid = ", ".join(["default", *(_safe(s.id) for s in styles)])
+        console.print(f"[yellow]Unknown output style: {_safe(name)}. Choose one of: {valid}.[/yellow]")
+        return CommandResult()
+    set_output_style_pref(ws, None if name == DEFAULT_STYLE else name)
+    console.print(f"[green]Output style set to {_safe(name)}.[/green]")
+    if forced is not None and forced.id != name:
+        console.print(f"[yellow]{_safe(forced.id)} stays in effect while its plugin is active.[/yellow]")
+    return CommandResult()
+
+
 def _settings(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """REPL /settings: numbered sections over input(); persists via env_store,
     then queues the safe live rebinds (key/model → llm rebuild; langfuse →
@@ -2043,6 +2088,10 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("mode", "Show / switch the agent's execution mode.", _mode,
                 usage="/mode [name]", interactive_only=True, category="config")
+    )
+    registry.register(
+        Command("output-style", "Show / pick the output style for this workspace.", _output_style,
+                usage="/output-style [name]", interactive_only=True, category="config")
     )
     registry.register(
         Command("voice", "Toggle push-to-talk voice I/O.", _voice,

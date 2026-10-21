@@ -855,6 +855,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Execution mode to run in (agent-defined; Spec B). Empty = the "
              "agent's default / the thread's stored mode. /mode to change live.",
     )
+    parser.add_argument(
+        "--output-style", dest="output_style", default=None,
+        help="With -p: the output style for this run (a plugin style id, or "
+             "'default' for none).",
+    )
     return parser
 
 
@@ -928,7 +933,7 @@ def main() -> None:
 
     # 1) HEADLESS — the -p path (back-compat with chat_once's JSON contract).
     if args.print_msg is not None:
-        from ziro.runtime.runner import EXIT_STEP_LIMIT, print_once
+        from ziro.runtime.runner import EXIT_STEP_LIMIT, _resolve_headless_output_style, print_once
         from ziro.state.env_store import load_env_layers
         from ziro.state.users import last_user
 
@@ -950,6 +955,13 @@ def main() -> None:
 
         msg = args.print_msg or None  # "" (bare -p) → print_once reads stdin
         flavour = _resolve_headless_flavour(getattr(args, "flavour", None), user_id)
+        # D54: the run's explicit output style. An unknown (or not-yet-consented)
+        # style is refused with a non-zero exit: the run must not silently
+        # continue without the style the caller asked for.
+        style_arg = getattr(args, "output_style", None)
+        output_style = _resolve_headless_output_style(style_arg)
+        if style_arg and output_style is None:
+            sys.exit(1)
         try:
             out = asyncio.run(print_once(
                 user_id=user_id, message=msg, thread_id=args.thread,
@@ -957,6 +969,7 @@ def main() -> None:
                 reasoning_effort=getattr(args, "think", None),
                 mode=getattr(args, "mode", "") or None,
                 flavour=flavour,
+                output_style=output_style,
             ))
         except Exception as exc:  # noqa: BLE001 — match chat_once's error contract
             print(json.dumps({"error": str(exc)}), file=sys.stderr)

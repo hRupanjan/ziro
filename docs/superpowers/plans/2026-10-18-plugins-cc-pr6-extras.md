@@ -35,7 +35,7 @@
 2. **X1 `bin/`.** `plugin_bin_dirs(configurable)` returns, in registry order, `<plugin>/bin` for every plugin that has a `bin/` directory on disk, is in `active_ids_from_configurable(configurable)` and passes `plugin_dangerous_allowed(id, dir, headless=False)`. It returns `[]` unless `configurable["plugins_headless"] is False` (missing means inert, fail-closed). The key is D66's single run-config key, produced by PR 2 (`TurnRunner._build_config`, `ChatSession._make_config`, the orchestrator's child config); this PR only reads it. Sandbox mode never appends (host paths do not exist inside the sandbox). The consent manifest counts `Plugin.has_bin` as one `shell_exec` grant (`bin/ appended to PATH for shell commands`).
 3. **Persistent bash sessions.** `PersistentBashSession` keeps the env it was spawned with, so when the per-call `PATH` differs from the session's `env_path`, `run_shell` closes that session and spawns a fresh one (the session's `cd`/exports are lost on that one call; marked `ponytail:`).
 4. **X2 selection and precedence.** No bundled styles; `default` means no style. Precedence: a `force-for-plugin: true` style of an active plugin (first plugin in registry order, first style in that plugin) > `configurable["output_style"]` (`-p --output-style`, where `default` clears) > the workspace selection. Selection persists in `<USER_ROOT>/ui_prefs.json` as `output_styles: {workspace_key: style_id}` (`ziro/core/ui_prefs.py`). A selection whose plugin is not active for the thread resolves to no style. **A style only loads from a plugin that holds an unbroken trust record** (fix batch 2): the gate is `ziro.core.trust.plugin_dangerous_allowed(...)` plus the install ledger's `pending_trust`, exactly like the `bin/` path, so a style is inert when the plugin is untrusted, under `ZIRO_STRICT_SECURITY`, headless, or waiting for a new consent. The style is a consent-gated prompt grant: the consent manifest counts it (`prompt_grant`), so the user is asked for it at install time and the consent is bound to the plugin's content hash. The body (with `${CLAUDE_PLUGIN_ROOT}`-style variables expanded) is appended to the main agent's system prompt as `## Output style: <id>` after the persona's "Additional Instructions" block, on every model call of the turn; the body is framed as plugin-provided text (a label naming the plugin, and the headings escaped so the body cannot forge a prompt section); children (`subagent_depth` set) never get it. Style id: `<plugin-seg>:<name>`, `plugin-seg` = last segment of `Plugin.id` (a colon in it is replaced), `name` = frontmatter `name` else file stem (a colon in it is replaced); a name already prefixed with `<plugin-seg>:` is not prefixed again. `/output-style` is `interactive_only`, category `config`, not safe-while-busy.
-5. **`-p --output-style`.** An unknown name prints `[ziro] output style '<x>' is not available, using none.` to stderr (main thread, before the engine runs) and runs with no style.
+5. **`-p --output-style`.** An unknown name prints `[ziro] output style '<x>' is not available, using none.` to stderr (main thread, before the engine runs). The CLI then EXITS with a non-zero code instead of running with no style (Task 5 deviation 1: a run must not silently continue without the style the caller asked for). The same applies to a style whose plugin is not consented yet (Task 5 deviation 2).
 6. **X4 monitors.** One process-wide `MonitorManager` (`ziro.plugins.monitors.get_monitor_manager()`). The `monitors` context provider (key `monitors`, order 90, so it is last) is the single start seam for TUI and REPL: at each turn start it calls `manager.sync(configurable)`, which starts due monitors, then takes the turn batch. `configurable["monitors"] = True` is set only by `TurnRunner(..., monitors=True)` (passed by the TUI launcher `ziro_cli/main.py::_launch_tui`) and by `ChatSession._make_config` (REPL). `-p`, `chat_once`, queue jobs and `create_agent` never set it.
 7. **Monitor triggers.** `always` starts at the thread's first turn in this process; `on-skill-invoke:<skill>` starts at the first turn start after a run of that skill was noted. A run is noted by `load_skill` and `load_skill_ref` (sync tools, so they record only) and by a `#<plugin>:<skill>` palette run, read from the same seam PR 3 uses for skill hooks: the last human message in `TurnContext.messages` (PR 3's field) whose `additional_kwargs["ziro_plugin_command"]` holds the `<plugin-seg>:<name>` tag that `prompt_macros.make_prompt_command` sets. The monitors provider notes that tag before it syncs, so the monitor starts on that same turn. A noted id matches when its last `:` segment equals `<skill>` and it starts with `<plugin-seg>:` or `plugin_skill_owners()` maps it to the plugin. A monitor noted mid-turn therefore starts at the next turn start, which is also when its output can first reach the model (D56); marked `ponytail:`. Unknown `when` values never start. Skill runs inside a subagent are not noted (child threads never run the provider).
 8. **Monitor processes.** Spawned with the same bash resolution as `run_shell` (`_resolve_bash(ShellConfig())`), cwd = `configurable["workspace"]`, env = `_scrub_env(ShellConfig().env_passthrough)` plus `PYTHONUTF8`, `PYTHONIOENCODING`, `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA`, `CLAUDE_PROJECT_DIR`, and the plugin's own `bin/` appended to `PATH`; no `CLAUDE_PLUGIN_OPTION_*`. Command passed through `expand_plugin_vars` without `user_config`; a command containing `${user_config.` never starts (belt to PR 4's import refusal; logged). Output goes to files `<scratch>/monitors/mon_<n>.{out,err}` wrapped in a file-mode `BackgroundShell` with a meta record in that `monitors/` directory, which `recover_bg_shells` (globs `<scratch>/bg/`) never adopts, and which is NOT registered in `tools.shell._BG` (so `/tasks`, `read_shell`, `kill_shell`, `max_background` and `close_bash_session` never see it). A reader task on the graph loop polls every 0.5 s.
@@ -583,7 +583,7 @@ def test_no_plugins_prompt_has_no_style(tmp_path):
 - Consumes: Task 3.
 - Produces: `TurnRunner(..., output_style: str | None = None)` stored as `self.output_style` and emitted as `configurable["output_style"]` when not None; `print_once(..., output_style: str | None = None)`; `ziro.runtime.runner._resolve_headless_output_style(name: str | None) -> str | None`; CLI `--output-style` (`dest="output_style"`); builtin command `output-style`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_output_style_command.py
@@ -675,8 +675,8 @@ def test_headless_unknown_style_warns_and_drops(styled, capsys):
 
 In `tests/test_commands.py`, add `"output-style"` to the set literal of the assertion that lists every builtin command name (`assert {c.name for c in r1.all()} == {...}`).
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_output_style_command.py tests/test_commands.py -q -p no:cacheprovider`. Expected: FAIL (`AttributeError: 'NoneType' object has no attribute 'handler'`, set mismatch, unknown argument `--output-style`).
-- [ ] **Step 3: Implement**
+- [x] **Step 2: Run** `uv run pytest tests/test_output_style_command.py tests/test_commands.py -q -p no:cacheprovider`. Expected: FAIL (`AttributeError: 'NoneType' object has no attribute 'handler'`, set mismatch, unknown argument `--output-style`).
+- [x] **Step 3: Implement**
   - `builtins.py`:
 ```python
 def _output_style(session: ChatSession, arg: str, console: Console) -> CommandResult:
@@ -729,8 +729,8 @@ def _resolve_headless_output_style(name: str | None) -> str | None:
 ```
   `print_once` gains `output_style: str | None = None` and passes `output_style=_resolve_headless_output_style(output_style)` to `TurnRunner(...)`.
   - `main.py::_build_parser`: `parser.add_argument("--output-style", dest="output_style", default=None, help="With -p: the output style for this run (plugin style id, or default for none).")`; the `-p` branch passes `output_style=getattr(args, "output_style", None)` to `print_once`.
-- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_runner.py tests/test_tui_parity.py tests/test_cli_readme_sync.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins-cc): /output-style command and -p --output-style` (trailer).
+- [x] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_runner.py tests/test_tui_parity.py tests/test_cli_readme_sync.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins-cc): /output-style command and -p --output-style` (trailer).
 
 ### Task 6: `MonitorManager`
 
@@ -2502,3 +2502,34 @@ gh pr create \
   plugin registry is read inside its functions). The plan's tests patch
   `ziro.plugins.output_styles.output_style_section`, which the in-function import picks up (the
   attribute is read at call time).
+- **Task 5 deviation 1 (an unavailable `-p --output-style` FAILS instead of running with no
+  style).** Decision 5 said an unknown name warns on stderr and "runs with no style"; the brief
+  for this task requires a non-zero exit and forbids a silent run without the style. The plan's
+  message is kept verbatim (`[ziro] output style '<x>' is not available, using none.`, on
+  stderr, on the main thread before the engine runs) and the CLI now exits 1 right after it, so
+  a script sees the failure. `print_once` keeps the plan's behaviour (warn + drop) for a caller
+  that goes through the library, and the CLI is the surface that fails.
+- **Task 5 deviation 2 ("not available" covers the consent gate).** A style is a consent-gated
+  prompt grant (fix batch 2), so "known" means AVAILABLE: its plugin must be installed, hold
+  the user's consent and not be waiting for a new one. `list_output_styles()` already applies
+  exactly that gate, so an untrusted or pending-consent style is refused with the same message
+  and the same non-zero exit as an unknown name.
+- **Task 5 deviation 3 (the listing escapes the plugin text; markup stays on).** The plan
+  printed the listing with `markup=False`. That is wrong for the TUI: `_LogConsole` drops the
+  console kwargs and the transcript is a RichLog, so the text is Rich markup there whatever the
+  REPL does, and with `markup=False` the REPL would show the escape backslashes. The listing
+  is therefore printed with markup ON and every plugin-provided part (the style id, the
+  description, the forced id) goes through `_safe` (PR 5's helper: `printable_ascii` +
+  `rich.markup.escape`), which is the rule PR 5 fixed for every render site: a Rich console
+  uses `rich.markup.escape`. The colours are markup tags (`[green]`, `[yellow]`), not the
+  `style=` kwarg, because `_LogConsole` drops that kwarg too. The user-facing strings are the
+  plan's, unchanged.
+- **Task 5 deviation 4 (the test fixture consents to the plugin).** The plan's fixture built the
+  plugin by hand and expected its style to be listed. Since fix batch 2 a style only loads from
+  a plugin the user consented to, so the fixture records the trust and marks the plugin active
+  for the thread (`plugin_active_ids`), which is the real code path. The plan's five tests are
+  otherwise verbatim; four more cover the CLI failing (unknown and unconsented), the escaped
+  listing and the locked prefs write.
+- **Task 5 (the selection write).** `/output-style` writes through `ui_prefs.set_output_style_pref`,
+  which is the atomic, locked write path Task 3 put in place (`atomic_write_text` under
+  `file_lock`), so the per-workspace selection cannot be half-written.

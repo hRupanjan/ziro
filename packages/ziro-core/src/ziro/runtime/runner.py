@@ -255,6 +255,7 @@ class TurnRunner:
         checkpointer: "BaseCheckpointSaver | None" = None,
         callbacks: "list[BaseCallbackHandler] | None" = None,
         tui_parity: bool = False,
+        output_style: str | None = None,
         events: "EventChannel | None" = None,
     ):
         self.user_id = user_id
@@ -266,6 +267,10 @@ class TurnRunner:
         # and print_once drains finished subagents the TUI way). Only who
         # answers an `ask` differs: there is no human, so it is denied.
         self.tui_parity = tui_parity
+        # D54: this run's explicit output style (``-p --output-style``). It rides
+        # the run config (``configurable["output_style"]``) and wins over the
+        # workspace selection; ``default`` means "no style".
+        self.output_style = output_style
         # Observability seam: extra LangChain callback handlers folded into every
         # RunnableConfig this runner builds (eval harnesses — e.g. DeepEval's
         # CallbackHandler — inject tracing here; langfuse rides the same slot).
@@ -432,6 +437,10 @@ class TurnRunner:
                 "plugins_headless": self._plugins_headless(),
             },
         }
+        # D54: this run's explicit output style (``-p --output-style``). It rides
+        # the run config, so the prompt path reads it like any other selection.
+        if getattr(self, "output_style", None) is not None:
+            cfg["configurable"]["output_style"] = self.output_style
         # Modes (Spec B): the interactive path OMITS "mode" so the live gate
         # (``resolve_mode``) re-reads ``thread_mode()`` on every tool-eval — a
         # mid-turn Shift+Tab takes effect on the next call. A headless run has no
@@ -1395,6 +1404,28 @@ def _resolve_headless_mode(agent: str | None, requested: str | None) -> str | No
     return mcfg.default_name() if mcfg.enabled else None
 
 
+def _resolve_headless_output_style(name: str | None) -> str | None:
+    """D54 ``-p --output-style``: keep a known style id or ``default``; an unknown
+    name warns on stderr (main thread, before the engine runs) and is dropped.
+
+    "Known" means the style is AVAILABLE: its plugin is installed, active for
+    this run and holds the user's consent (a style is prompt text, so it is a
+    consent-gated grant). An untrusted or pending-consent style is not
+    available, so it is refused exactly like an unknown name."""
+    if not name:
+        return None
+    from ziro.plugins.output_styles import DEFAULT_STYLE, list_output_styles
+    from ziro.plugins.text import printable_ascii
+
+    if name == DEFAULT_STYLE or name in {s.id for s in list_output_styles()}:
+        return name
+    print(
+        f"[ziro] output style '{printable_ascii(name)}' is not available, using none.",
+        file=sys.stderr,
+    )
+    return None
+
+
 async def print_once(
     *,
     user_id: str,
@@ -1406,6 +1437,7 @@ async def print_once(
     reasoning_effort: str | None = None,
     mode: str | None = None,
     flavour: str | None = None,
+    output_style: str | None = None,
 ) -> dict:
     """Headless single turn → the chat_once JSON dict. ``message=None`` reads stdin
     (the bare ``-p`` + pipe path). ``reasoning_effort`` pins the F15 effort for this
@@ -1414,17 +1446,19 @@ async def print_once(
     against the resolved agent's modes here (see ``_resolve_headless_mode``) before
     it reaches ``TurnRunner``. ``flavour`` (flavour-core) is resolved by the caller
     (main.py / chat_once.py) — ``--flavour`` > the user's last_flavour > the sole
-    configured flavour."""
+    configured flavour. ``output_style`` (D54) is this run's explicit output style
+    (``-p --output-style``): an unknown name warns on stderr and is dropped."""
     # Outside-project @ media only for a message typed on the command line;
     # piped stdin can carry text from anywhere (curl ... | ziro -p).
     typed = message is not None
     if message is None:
         message = sys.stdin.read().strip()
     resolved_mode = _resolve_headless_mode(agent, mode)
+    resolved_style = _resolve_headless_output_style(output_style)
     runner = TurnRunner(
         user_id, agent=agent, thread_id=thread_id, interactive=False, model=model,
         reasoning_effort=reasoning_effort, mode=resolved_mode, flavour=flavour,
-        tui_parity=True,
+        tui_parity=True, output_style=resolved_style,
     )
     async with runner.session():
         done: list[tuple[str, str, str]] = []
