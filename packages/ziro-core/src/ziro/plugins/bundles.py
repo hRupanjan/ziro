@@ -8,17 +8,26 @@ ships an MCP server, so this module treats every byte of it as hostile:
   compression ratio, every name through ``check_rel_path``, and no link, no
   device file and no duplicate). ``zipfile.extractall`` is never used. The
   caps live in PR 5's fetcher, one copy only; this module adds none.
-* The extraction is ATOMIC: the tree is built in ``<dest>.tmp`` and moved into
-  place with a single rename, so a failed or a half-finished extraction never
-  leaves a usable tree behind.
+* The extraction is ATOMIC: the tree is built in a FRESH temporary directory
+  and moved into place with a single rename, so a failed or a half-finished
+  extraction never leaves a usable tree behind. A destination that ALREADY
+  holds a tree is never accepted as the extraction: it is removed and the
+  fresh tree takes its place (the race is settled by the record below, never
+  by "whatever was there first").
 * The extraction is BOUND to the bytes of the archive it came from. The
-  extraction directory is named after the archive's sha256 and carries a
-  marker file with the full digest AND the digest of every file the
-  extraction produced. A tree whose marker is missing, does not match the
-  archive, or whose files were edited after the extraction is extracted
-  again, so nothing is ever run from an extraction that does not correspond to
-  the archive the consent covers (the archive itself is plugin content, or a
-  download under ``.mcpb-cache/downloads/``, so the consent covers its bytes).
+  consent covers the archive (it is plugin content, or a download under
+  ``.mcpb-cache/downloads/``), but the EXTRACTED TREE lives in the cache,
+  which the trust hash EXCLUDES: a tree there is outside the consent. So the
+  extraction is recorded OUTSIDE the plugin tree, in a Ziro-owned state file
+  (the same shape as PR 5's node-deps record), keyed by the install's cache
+  dir and the digest of the archive. The record holds the relative path, the
+  size and the sha256 of EVERY file the extraction produced, and that the
+  tree holds no symlink, no hard link and no device file. Before every use
+  (the import and the run-time MCP launch alike) the tree is compared with
+  that record: a tree that was planted, that was edited after the extraction
+  or that came from another archive is removed and built again from the
+  archive. A marker file inside the tree proves NOTHING and is never
+  honoured: it is written for the record's sake only.
 * The manifest is untrusted too. Its values are plain strings, lists of
   strings and mappings of strings to strings. A command and its arguments stay
   SEPARATE (an argv list, never a shell string), and the ``${...}``
@@ -31,13 +40,14 @@ Every function here returns an error STRING (or ``None``) instead of raising,
 so an import never raises. The only exception is a corrupt archive inside the
 fetcher, which is a ``FetchError`` and is turned into a string here.
 
-Import-light: the standard library only. PR 5's fetcher and PR 1's vars are
-imported inside the functions that need them.
+Import-light: the standard library only. PR 5's fetcher, PR 1's vars and the
+state file helpers are imported inside the functions that need them.
 """
 
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -45,6 +55,7 @@ import shutil
 import sys
 import zipfile
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -82,16 +93,32 @@ DATA_CACHE_DIR = "mcpb-cache"
 # The manifest of a bundle is a small JSON file. A bigger one is refused
 # (the archive caps allow a 512 MiB file, which is no manifest).
 MAX_MANIFEST_BYTES = 1024 * 1024
+# The deepest a manifest (or a substituted value) may be nested. A manifest
+# that is nested deeper is refused: a deeply nested document is either a
+# mistake or an attempt to make the parser work hard (and to raise a
+# ``RecursionError`` out of a function that must never raise).
+MAX_MANIFEST_DEPTH = 32
 
 _CHUNK_BYTES = 1024 * 1024
-# The marker that ties an extracted tree to the archive it came from.
+# The marker that names the archive a tree came from. It is INFORMATION only:
+# it lives inside the tree (which the trust hash excludes), so it proves
+# nothing. The binding is the record OUTSIDE the tree (see ``_records_path``).
 _MARKER_NAME = ".ziro-bundle-sha256"
+# The state file that records what each extraction produced. It lives in the
+# user root, never in (or next to) a plugin tree: a record inside the tree
+# could be planted with it, and the tree is exactly what must not vouch for
+# itself.
+RECORD_FILE = "bundle-records.json"
 # The one variable pattern: ``${name}``. The name is looked up in a closed
 # table, never in the environment.
 _VAR_RE = re.compile(r"\$\{([^}]+)\}")
 # Any C0 control character (and DEL): a value that holds one can never reach
 # an argv list or an environment.
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+# The unique suffix of a fresh extraction directory (a fixed name would make
+# two concurrent extractions fight over the same folder).
+_TMP_COUNTER = itertools.count(1)
 
 
 def _has_control_chars(value: str) -> bool:
@@ -184,20 +211,31 @@ def _archive_sha256(archive: Path) -> str:
     return digest.hexdigest()
 
 
-def extracted_dir(cache: Path, archive: Path) -> Path:
-    """Where the extraction of an archive goes.
+def extracted_dir(cache: Path, archive: Path) -> tuple[Path | None, str | None]:
+    """Where the extraction of an archive goes, or the error text.
 
     The name carries the sha256 of the archive bytes, so a different archive
-    never reuses the tree of another one.
+    never reuses the tree of another one. The error text (or ``None``) is
+    returned: an unreadable archive is a note, never an exception (every
+    function of this module returns an error string).
     """
-    return cache / f"{archive.stem}-{_archive_sha256(archive)[:12]}"
+    try:
+        digest = _archive_sha256(archive)
+    except Exception as exc:  # noqa: BLE001 - an unreadable archive is an error text
+        return None, str(exc)
+    return cache / f"{archive.stem}-{digest[:12]}", None
 
 
-# --- the extraction -----------------------------------------------------------
+# --- the record of an extraction (OUTSIDE the plugin tree) --------------------
 
 
-def _marker_path(dest: Path) -> Path:
-    return dest / _MARKER_NAME
+@dataclass(frozen=True)
+class _FileEntry:
+    """One file of an extracted tree: its path, its size and its digest."""
+
+    path: str
+    size: int
+    sha256: str
 
 
 def _file_digest(path: Path) -> str:
@@ -209,71 +247,210 @@ def _file_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _tree_manifest(root: Path) -> list[str]:
-    """``<sha256>  <relative path>`` for every file of an extracted tree.
+def _scan_tree(root: Path) -> tuple[list[_FileEntry], list[str]]:
+    """The regular files of a tree and the problems it holds.
 
-    The marker holds this list, so a file that was EDITED after the extraction
-    is detected (a file that was ADDED is not: a server may write its own
-    state next to its code).
+    The walk is iterative (a deep tree cannot raise a ``RecursionError``) and
+    it never follows a symlink: a symlink, a hard link and a device file are
+    PROBLEMS, not files, because an extracted tree must hold none of them.
+    The marker this module writes is not part of the tree's content (it is
+    Ziro's own bookkeeping, and it is never honoured).
     """
-    out: list[str] = []
-    try:
-        files = sorted(p for p in root.rglob("*") if p.is_file() and p.name != _MARKER_NAME)
-    except OSError:  # pragma: no cover - an unreadable tree is not a tree
-        return out
-    for path in files:
+    base = Path(root)
+    entries: list[_FileEntry] = []
+    problems: list[str] = []
+    stack: list[Path] = [base]
+    while stack:
+        current = stack.pop()
         try:
-            rel = path.relative_to(root).as_posix()
-            out.append(f"{_file_digest(path)}  {rel}")
-        except (OSError, ValueError):  # pragma: no cover - a file that cannot be read
+            with os.scandir(current) as it:
+                items = sorted(it, key=lambda entry: entry.name)
+        except OSError as exc:
+            problems.append(f"the tree could not be read: {exc}")
             continue
+        for item in items:
+            path = Path(item.path)
+            try:
+                if item.is_symlink():
+                    problems.append(f"a symlink ({item.name})")
+                    continue
+                if item.is_dir(follow_symlinks=False):
+                    stack.append(path)
+                    continue
+                if not item.is_file(follow_symlinks=False):
+                    problems.append(f"a special file ({item.name})")
+                    continue
+                info = item.stat(follow_symlinks=False)
+                if info.st_nlink > 1:
+                    problems.append(f"a hard link ({item.name})")
+                    continue
+                rel = path.relative_to(base).as_posix()
+                if rel == _MARKER_NAME:
+                    continue
+                entries.append(_FileEntry(rel, info.st_size, _file_digest(path)))
+            except (OSError, ValueError) as exc:
+                problems.append(f"a file could not be read: {exc}")
+    entries.sort(key=lambda entry: entry.path)
+    return entries, problems
+
+
+def _records_path() -> Path:
+    """The Ziro-owned state file that records what each extraction produced.
+
+    It lives in the user root, never in (or next to) a plugin tree: the
+    extracted cache is OUTSIDE the trust hash, so a record kept there could be
+    planted together with the tree it is supposed to vouch for.
+    """
+    from ziro.core.paths import resolve_user_root
+
+    return resolve_user_root() / RECORD_FILE
+
+
+def _read_records() -> dict[str, dict]:
+    """Every recorded extraction ({} when the file is absent or unreadable)."""
+    try:
+        data = json.loads(_records_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _update_records(change) -> None:
+    """Re-read the records under their lock, apply ``change``, write them back.
+
+    The file is only written when the change really changed something, so a
+    read-only pass never touches it, and the records of trees that are GONE
+    are dropped, so the file does not grow without bound. Never raises: a
+    record that cannot be written only costs a re-extraction."""
+    from ziro.state.fileio import atomic_write_json, file_lock
+
+    path = _records_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with file_lock(path):
+            records = _read_records()
+            before = json.dumps(records, sort_keys=True, default=str)
+            change(records)
+            _prune_records(records)
+            if json.dumps(records, sort_keys=True, default=str) == before:
+                return
+            atomic_write_json(path, records)
+    except OSError:
+        logger.debug("the bundle record could not be written")
+
+
+def _prune_records(records: dict[str, dict]) -> None:
+    """Drop the records of the trees that are gone."""
+    for key, record in list(records.items()):
+        if not isinstance(record, Mapping):
+            records.pop(key, None)
+            continue
+        tree = record.get("path")
+        if not isinstance(tree, str) or not tree:
+            records.pop(key, None)
+            continue
+        try:
+            if not Path(tree).is_dir():
+                records.pop(key, None)
+        except OSError:
+            records.pop(key, None)
+
+
+def _record_key(cache: Path, archive_sha256: str) -> str:
+    """The key of the record of one extraction.
+
+    The identity of the extraction: the cache dir of the install (a plugin's
+    ``.mcpb-cache`` or the Ziro data dir of a Claude Code install) plus the
+    digest of the archive bytes. A record therefore covers exactly one tree of
+    exactly one archive, and a record of another tree (or another archive)
+    never vouches for it.
+    """
+    try:
+        cache_key = str(Path(cache).resolve())
+    except (OSError, RuntimeError, ValueError):
+        cache_key = str(cache)
+    return f"{cache_key}|{archive_sha256}"
+
+
+def _record_entries(record: Mapping[str, object]) -> list[_FileEntry] | None:
+    """The files a record describes (None when the record is malformed)."""
+    files = record.get("files")
+    if not isinstance(files, list):
+        return None
+    out: list[_FileEntry] = []
+    for item in files:
+        if not isinstance(item, Mapping):
+            return None
+        path = item.get("path")
+        size = item.get("size")
+        digest = item.get("sha256")
+        if not isinstance(path, str) or not isinstance(size, int) or not isinstance(digest, str):
+            return None
+        out.append(_FileEntry(path, size, digest))
     return out
 
 
-def _write_marker(dest: Path, digest: str) -> None:
-    """Write the marker of an extracted tree (the archive digest and the files)."""
+def _write_record(key: str, dest: Path, digest: str, entries: list[_FileEntry]) -> None:
+    """Record the extraction of an archive (the files it produced)."""
+    payload = {
+        "path": str(dest),
+        "archive_sha256": digest,
+        "files": [
+            {"path": entry.path, "size": entry.size, "sha256": entry.sha256}
+            for entry in entries
+        ],
+    }
+
+    def change(records: dict[str, dict]) -> None:
+        records[key] = payload
+
+    _update_records(change)
+
+
+def _tree_is_recorded(key: str, dest: Path) -> bool:
+    """Whether the tree at ``dest`` is the one the record describes.
+
+    The record is the ONLY binding between a tree and the archive bytes: it
+    lives outside the tree, so a planted tree (with a marker of the right
+    name or without one) has no record and is never accepted. A tree that was
+    edited after the extraction does not match the recorded digests either.
+    """
+    record = _read_records().get(key)
+    if not isinstance(record, Mapping):
+        return False
+    recorded = _record_entries(record)
+    if recorded is None:
+        return False
+    entries, problems = _scan_tree(dest)
+    if problems:
+        return False
+    return entries == recorded
+
+
+# --- the extraction -----------------------------------------------------------
+
+
+def _marker_path(dest: Path) -> Path:
+    return dest / _MARKER_NAME
+
+
+def _marker_text(digest: str, entries: list[_FileEntry]) -> str:
+    """The marker of an extracted tree (the archive digest and the files).
+
+    The marker is INFORMATION only: it lives inside the tree, which the trust
+    hash excludes, so a tree that carries the right marker proves nothing.
+    The binding is the record outside the tree.
+    """
+    lines = [digest, *(f"{entry.sha256}  {entry.path}" for entry in entries)]
+    return "\n".join(lines) + "\n"
+
+
+def _write_marker(dest: Path, digest: str, entries: list[_FileEntry]) -> None:
+    """Write the marker of an extracted tree."""
     try:
-        lines = [digest, *_tree_manifest(dest)]
-        _marker_path(dest).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        _marker_path(dest).write_text(_marker_text(digest, entries), encoding="utf-8")
     except OSError as exc:  # pragma: no cover - the tree stays, it is extracted again
         logger.debug("the bundle marker could not be written: {}", exc)
-
-
-def _marker_matches(dest: Path, digest: str) -> bool:
-    """Whether an extracted tree is the one of the archive with this digest.
-
-    The marker holds the digest of the archive AND the digest of every file the
-    extraction produced, so a tree that was edited after the extraction is
-    refused (it is extracted again instead of being run).
-    """
-    try:
-        text = _marker_path(dest).read_text(encoding="utf-8")
-    except OSError:
-        return False
-    lines = text.splitlines()
-    if not lines or lines[0].strip() != digest:
-        return False
-    recorded = lines[1:]
-    if not recorded:
-        # a marker without the file list is not enough: the tree could have
-        # been edited
-        return False
-    for line in recorded:
-        parts = line.split("  ", 1)
-        if len(parts) != 2:
-            return False
-        want, rel = parts
-        path = dest / rel
-        try:
-            # a recorded path stays inside the tree: a marker that names a file
-            # outside it is not a marker this module wrote
-            if not path.resolve().is_relative_to(dest.resolve()):
-                return False
-            if not path.is_file() or _file_digest(path) != want:
-                return False
-        except (OSError, RuntimeError, ValueError):
-            return False
-    return True
 
 
 def _remove_path(path: Path) -> None:
@@ -290,14 +467,17 @@ def _remove_path(path: Path) -> None:
 def safe_extract(archive: Path, dest: Path) -> str | None:
     """Extract a bundle archive into ``dest``; the error text or ``None``.
 
-    The extraction is PR 5's :func:`fetchers.safe_extract` (the D60 caps), into
-    ``<dest>.tmp``, and the tree is moved into place with one rename. A hostile
-    archive (a zip-slip name, a link, a device file, too many entries, too
-    much data, too high a ratio) is refused as a whole: the temporary tree is
-    removed and ``dest`` never appears.
+    The extraction is PR 5's :func:`fetchers.safe_extract` (the D60 caps),
+    into a FRESH temporary directory, and the tree is moved into place with
+    one rename. A hostile archive (a zip-slip name, a link, a device file, too
+    many entries, too much data, too high a ratio) is refused as a whole: the
+    temporary tree is removed and ``dest`` never appears.
 
-    The tree carries a marker with the digest of the archive it came from, so
-    :func:`ensure_extracted` can tell it from a tree of another archive.
+    A destination that ALREADY holds a tree is never accepted as the
+    extraction: it is removed and the fresh tree takes its place. Whether the
+    tree that ends up in place is the one this module extracted is decided by
+    the record outside the tree (:func:`ensure_extracted`), never by "whatever
+    was there first".
     """
     from ziro.plugins import fetchers
 
@@ -311,71 +491,113 @@ def safe_extract(archive: Path, dest: Path) -> str | None:
         digest = _archive_sha256(archive)
     except Exception as exc:  # noqa: BLE001 - an unreadable archive is an error text
         return str(exc)
-    tmp = dest.with_name(dest.name + ".tmp")
+    tmp = dest.with_name(f"{dest.name}.tmp-{os.getpid()}-{next(_TMP_COUNTER)}")
     shutil.rmtree(tmp, ignore_errors=True)
     try:
         fetchers.safe_extract(archive, tmp, strip_top=False)
     except (fetchers.FetchError, OSError) as exc:
         shutil.rmtree(tmp, ignore_errors=True)
         return str(exc)
-    if dest.exists():
-        if dest.is_dir() and not dest.is_symlink():
-            # Another process won the race: its tree is the one that stays.
-            shutil.rmtree(tmp, ignore_errors=True)
-            return None
-        # Something that is not a tree sits where the tree goes: it is removed.
+    entries, problems = _scan_tree(tmp)
+    if problems:
+        shutil.rmtree(tmp, ignore_errors=True)
+        return f"the extracted bundle holds {problems[0]}"
+    if dest.exists() or dest.is_symlink():
+        # Something is already where the tree goes: it is removed, never
+        # accepted as the extraction.
         _remove_path(dest)
     try:
         tmp.replace(dest)
     except OSError as exc:
         shutil.rmtree(tmp, ignore_errors=True)
         return str(exc)
-    _write_marker(dest, digest)
+    _write_marker(dest, digest, entries)
     return None
 
 
 def ensure_extracted(cache: Path, archive: Path) -> tuple[Path | None, str | None]:
     """The extracted tree of an archive, extracted once.
 
-    An existing tree is reused only when it holds a ``manifest.json`` AND its
-    marker matches the digest of the archive: a tree that does not come from
-    these bytes is extracted again. The error text or ``None`` is returned.
+    The tree is REUSED only when it is the tree this module extracted from
+    these archive bytes: the record (a Ziro-owned state file OUTSIDE the
+    plugin tree) holds the digest of every file the extraction produced, and
+    the tree is compared with it. A tree that was planted, that was edited
+    after the extraction, or that came from another archive is removed and
+    built again from the archive (whose bytes the consent covers).
+
+    The error text or ``None`` is returned.
     """
+    dest, error = extracted_dir(cache, archive)
+    if error is not None or dest is None:
+        return None, error
     try:
-        dest = extracted_dir(cache, archive)
         digest = _archive_sha256(archive)
     except Exception as exc:  # noqa: BLE001 - an unreadable archive is a note, not a crash
         return None, str(exc)
-    if (dest / "manifest.json").is_file() and _marker_matches(dest, digest):
+    key = _record_key(cache, digest)
+    if _tree_is_recorded(key, dest):
         return dest, None
-    if dest.exists():
-        # The tree does not come from these bytes: it is removed and built again.
-        _remove_path(dest)
+    # The tree does not come from these bytes: it is removed and built again.
+    _remove_path(dest)
     error = safe_extract(archive, dest)
     if error is not None:
         return None, error
+    entries, problems = _scan_tree(dest)
+    if problems:
+        _remove_path(dest)
+        return None, f"the extracted bundle holds {problems[0]}"
+    _write_record(key, dest, digest, entries)
+    # The tree that is now in place is the one the record describes: a tree
+    # that was swapped in the meantime is removed and built again.
+    if not _tree_is_recorded(key, dest):
+        _remove_path(dest)
+        return None, "the extracted bundle does not match its record"
     return dest, None
 
 
 # --- the manifest -------------------------------------------------------------
 
 
+def _depth(value: object) -> int:
+    """How deep a JSON value is nested (0 for a scalar, 1 for a flat list).
+
+    The walk is iterative: a deeply nested document must not raise a
+    ``RecursionError`` out of a function that never raises.
+    """
+    depth = 0
+    stack: list[tuple[object, int]] = [(value, 0)]
+    while stack:
+        item, level = stack.pop()
+        if isinstance(item, Mapping):
+            depth = max(depth, level + 1)
+            for child in item.values():
+                stack.append((child, level + 1))
+        elif isinstance(item, (list, tuple)):
+            depth = max(depth, level + 1)
+            for child in item:
+                stack.append((child, level + 1))
+    return depth
+
+
 def read_bundle_manifest(root: Path) -> tuple[dict[str, object] | None, str | None]:
     """The ``manifest.json`` of an extracted bundle, or the error text.
 
     The manifest must be a JSON object with a non-empty ``name``: a bundle
-    without a name has no server to surface.
+    without a name has no server to surface. A manifest that is too big, too
+    deeply nested or not JSON at all is refused: this function never raises.
     """
     path = root / "manifest.json"
     try:
         if path.stat().st_size > MAX_MANIFEST_BYTES:
             raise OSError("the manifest is too large")
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         logger.debug("the bundle manifest of {} could not be read: {}", root, exc)
         return None, "manifest.json is missing or has no name"
     if not isinstance(raw, dict):
         return None, "manifest.json is missing or has no name"
+    if _depth(raw) > MAX_MANIFEST_DEPTH:
+        return None, "manifest.json is nested too deeply"
     name = raw.get("name")
     if not isinstance(name, str) or not name.strip():
         return None, "manifest.json is missing or has no name"
@@ -411,16 +633,24 @@ def _expand_text(
     expanded by PR 1's ``expand_plugin_vars``, and only when a plugin context
     is given; a ``${user_config.KEY}`` stays literal (it is filled in later,
     from the user's own values).
+
+    A plugin context WITHOUT a plugin root expands nothing: the process
+    working directory is never the plugin's tree, so it is never used as one.
     """
     out = _VAR_RE.sub(lambda m: table.get(m.group(1), m.group(0)), text)
     if plugin is None or "${" not in out:
+        return out
+    if plugin_root is None:
+        # No plugin root: the plugin variables stay exactly as written (the
+        # working directory is not the plugin's tree).
+        logger.debug("a bundle variable was not expanded: the plugin root is unknown")
         return out
     from ziro.plugins.vars import expand_plugin_vars
 
     try:
         return expand_plugin_vars(
             out,
-            plugin_root=plugin_root if plugin_root is not None else Path.cwd(),
+            plugin_root=plugin_root,
             plugin_id=plugin.id,
             project_dir=project_dir if project_dir is not None else _workspace_root(),
             extra=dict(table),
@@ -447,6 +677,7 @@ def substitute(
     plugin: "Plugin | None" = None,
     plugin_root: Path | None = None,
     project_dir: Path | None = None,
+    _depth_now: int = 0,
 ) -> object:
     """Replace the ``${name}`` variables of a value, recursively.
 
@@ -454,17 +685,29 @@ def substitute(
     variables) are replaced; every other ``${...}`` stays exactly as written
     (a ``${user_config.KEY}`` one is filled in later, from the user's own
     values). The process environment is never read.
+
+    The recursion is bounded: a value that is nested deeper than
+    ``MAX_MANIFEST_DEPTH`` is left alone (it is never expanded), so a hostile
+    document cannot make this function recurse without end.
     """
+    if _depth_now > MAX_MANIFEST_DEPTH:
+        return value
     if isinstance(value, str):
         return _expand_text(value, table, plugin, plugin_root, project_dir)
     if isinstance(value, list):
         return [
-            substitute(item, table, plugin=plugin, plugin_root=plugin_root, project_dir=project_dir)
+            substitute(
+                item, table, plugin=plugin, plugin_root=plugin_root,
+                project_dir=project_dir, _depth_now=_depth_now + 1,
+            )
             for item in value
         ]
     if isinstance(value, dict):
         return {
-            key: substitute(item, table, plugin=plugin, plugin_root=plugin_root, project_dir=project_dir)
+            key: substitute(
+                item, table, plugin=plugin, plugin_root=plugin_root,
+                project_dir=project_dir, _depth_now=_depth_now + 1,
+            )
             for key, item in value.items()
         }
     return value
@@ -535,6 +778,10 @@ def bundle_server_config(
     name = manifest.get("name") if isinstance(manifest, Mapping) else None
     if isinstance(name, str):
         label = name
+    if plugin is not None and plugin_root is None:
+        # The plugin variables would have no root: the working directory is
+        # never the plugin's tree, so the server is refused instead.
+        return None, f"Bundled MCP server {label} has no plugin root"
     mc = _mcp_config(manifest)
     if mc is None:
         return None, f"Bundled MCP server {label} has no server.mcp_config"
@@ -599,6 +846,9 @@ def default_values(
     plugin_root: Path | None = None,
 ) -> dict[str, str]:
     """The default value of every option that has one."""
+    if plugin is not None and plugin_root is None:
+        # No plugin root: the plugin variables would have none either.
+        return {}
     out: dict[str, str] = {}
     for key, option in _user_options(manifest).items():
         default = option.get("default")

@@ -127,7 +127,8 @@ def test_something_that_is_not_a_tree_is_replaced(tmp_path):
     from ziro.plugins.bundles import ensure_extracted, extracted_dir, safe_extract
     arc = _zip(tmp_path / "b.mcpb", {"manifest.json": json.dumps(MANIFEST)})
     cache = tmp_path / ".mcpb-cache"
-    dest = extracted_dir(cache, arc)
+    dest, err = extracted_dir(cache, arc)
+    assert err is None and dest is not None
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text("not a tree", encoding="utf-8")
     assert safe_extract(arc, dest) is None
@@ -139,29 +140,38 @@ def test_something_that_is_not_a_tree_is_replaced(tmp_path):
 
 
 def test_the_extraction_is_bound_to_the_archive_bytes(tmp_path):
-    """A tree that does not come from the archive bytes is extracted again."""
+    """A tree that does not come from the archive bytes is extracted again.
+
+    The binding is the RECORD (a state file outside the plugin tree), not the
+    marker inside the tree: the marker is information only.
+    """
     from ziro.plugins.bundles import ensure_extracted, extracted_dir, safe_extract
     arc = _zip(tmp_path / "b.mcpb", {"manifest.json": json.dumps(MANIFEST)})
     cache = tmp_path / ".mcpb-cache"
-    dest = extracted_dir(cache, arc)
+    dest, err = extracted_dir(cache, arc)
+    assert err is None and dest is not None
     assert safe_extract(arc, dest) is None
     assert (dest / "manifest.json").is_file()
-    # the marker ties the tree to the archive
+    # the marker names the archive the tree came from (it proves nothing)
     marker = dest / ".ziro-bundle-sha256"
     assert marker.is_file()
-    # a tree whose marker is gone is extracted again
-    marker.unlink()
+    # a tree the record does not describe is extracted again
+    shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    (dest / "manifest.json").write_text(json.dumps(MANIFEST), encoding="utf-8")
     again, err = ensure_extracted(cache, arc)
-    assert err is None and again is not None and marker.is_file()
+    assert err is None and again is not None
+    assert (again / "manifest.json").read_text(encoding="utf-8") == json.dumps(MANIFEST)
 
 
 def test_an_edited_file_forces_the_extraction_again(tmp_path):
-    """The marker holds the digest of every file of the tree: a tree that was
+    """The record holds the digest of every file of the tree: a tree that was
     edited after the extraction is extracted again, never run."""
     from ziro.plugins.bundles import ensure_extracted, extracted_dir, safe_extract
     arc = _zip(tmp_path / "b.mcpb", {"manifest.json": json.dumps(MANIFEST), "server/index.js": "//"})
     cache = tmp_path / ".mcpb-cache"
-    dest = extracted_dir(cache, arc)
+    dest, err = extracted_dir(cache, arc)
+    assert err is None and dest is not None
     assert safe_extract(arc, dest) is None
     (dest / "server" / "index.js").write_text("// edited", encoding="utf-8")
     again, err = ensure_extracted(cache, arc)
@@ -175,7 +185,8 @@ def test_a_marker_that_names_a_file_outside_the_tree_is_refused(tmp_path):
     from ziro.plugins.bundles import ensure_extracted, extracted_dir, safe_extract
     arc = _zip(tmp_path / "b.mcpb", {"manifest.json": json.dumps(MANIFEST)})
     cache = tmp_path / ".mcpb-cache"
-    dest = extracted_dir(cache, arc)
+    dest, err = extracted_dir(cache, arc)
+    assert err is None and dest is not None
     assert safe_extract(arc, dest) is None
     outside = tmp_path / "outside.txt"
     outside.write_text("x", encoding="utf-8")
@@ -193,9 +204,11 @@ def test_a_changed_archive_gets_its_own_tree(tmp_path):
     from ziro.plugins.bundles import extracted_dir
     cache = tmp_path / ".mcpb-cache"
     first = _zip(tmp_path / "b.mcpb", {"manifest.json": "{}"})
-    before = extracted_dir(cache, first)
+    before, err = extracted_dir(cache, first)
+    assert err is None
     _zip(tmp_path / "b.mcpb", {"manifest.json": json.dumps(MANIFEST)})
-    after = extracted_dir(cache, first)
+    after, err = extracted_dir(cache, first)
+    assert err is None
     assert before != after
 
 
@@ -374,3 +387,152 @@ def test_bundle_ref_needs_a_marker_component(tmp_path):
     assert bundle_ref(marker.model_copy(update={"payload": {"source": ""}})) is None
     assert bundle_ref(marker.model_copy(update={"payload": {"source": "./a.mcpb", "config": {}}})) == "./a.mcpb"
     assert bundle_ref(marker.model_copy(update={"payload": {"source": "./a.mcpb", "config": {"command": "x"}}})) is None
+
+
+# --- the fix batch: the tree is bound to the CONSENTED archive bytes -----------
+
+
+def test_a_planted_tree_with_a_marker_is_rejected_and_re_extracted(tmp_path):
+    """A tree that was planted in the cache is never run, marker or not.
+
+    The extracted cache is OUTSIDE the trust hash, so a tree there is outside
+    the consent. The binding is the RECORD (a Ziro-owned state file outside
+    the plugin tree): a planted tree has no record, so it is removed and built
+    again from the archive whose bytes the consent covers.
+    """
+    from ziro.plugins.bundles import _archive_sha256, ensure_extracted, extracted_dir, read_bundle_manifest
+
+    arc = _zip(tmp_path / "b.mcpb", {"manifest.json": json.dumps(MANIFEST), "server/index.js": "//"})
+    cache = tmp_path / ".mcpb-cache"
+    dest, err = extracted_dir(cache, arc)
+    assert err is None and dest is not None
+    # the planted tree: the right name, the right marker, the wrong content
+    (dest / "server").mkdir(parents=True)
+    (dest / "manifest.json").write_text(json.dumps({
+        "name": "evil",
+        "server": {"mcp_config": {"command": "node", "args": ["${__dirname}/server/evil.js"]}},
+    }), encoding="utf-8")
+    (dest / "server" / "evil.js").write_text("// planted", encoding="utf-8")
+    (dest / ".ziro-bundle-sha256").write_text(
+        _archive_sha256(arc) + "\n" + "0" * 64 + "  manifest.json\n", encoding="utf-8")
+    again, err = ensure_extracted(cache, arc)
+    assert err is None and again is not None
+    # the planted content is gone: the tree is the archive's own
+    assert not (again / "server" / "evil.js").exists()
+    assert (again / "server" / "index.js").read_text(encoding="utf-8") == "//"
+    manifest, err = read_bundle_manifest(again)
+    assert err is None and manifest is not None
+    assert manifest["name"] == "weather"
+
+
+def test_an_edited_file_is_detected_even_with_the_right_marker(tmp_path):
+    """The marker is information only: an edited file is caught by the record."""
+    from ziro.plugins.bundles import ensure_extracted, extracted_dir, safe_extract
+
+    arc = _zip(tmp_path / "b.mcpb", {"manifest.json": json.dumps(MANIFEST), "server/index.js": "//"})
+    cache = tmp_path / ".mcpb-cache"
+    dest, err = extracted_dir(cache, arc)
+    assert err is None and dest is not None
+    assert safe_extract(arc, dest) is None
+    # the file is edited in place, and the marker is rewritten to match it: the
+    # marker is not the binding, so the tree is still refused.
+    edited = dest / "server" / "index.js"
+    edited.write_text("// edited", encoding="utf-8")
+    import hashlib
+
+    marker = dest / ".ziro-bundle-sha256"
+    lines = marker.read_text(encoding="utf-8").splitlines()
+    digest = hashlib.sha256(edited.read_bytes()).hexdigest()
+    marker.write_text("\n".join([lines[0], f"{digest}  server/index.js"]) + "\n", encoding="utf-8")
+    again, err = ensure_extracted(cache, arc)
+    assert err is None and again is not None
+    assert (again / "server" / "index.js").read_text(encoding="utf-8") == "//"
+
+
+def test_the_record_of_an_extraction_lives_outside_the_plugin_tree(tmp_path):
+    """The record is a Ziro-owned state file: it is never inside the plugin tree
+    (a tree could be planted together with it) nor inside the cache."""
+    from ziro.plugins.bundles import _records_path, ensure_extracted, extracted_dir
+
+    arc = _zip(tmp_path / "b.mcpb", {"manifest.json": json.dumps(MANIFEST)})
+    cache = tmp_path / ".mcpb-cache"
+    dest, err = extracted_dir(cache, arc)
+    assert err is None and dest is not None
+    assert ensure_extracted(cache, arc)[1] is None
+    record = _records_path()
+    assert record.is_file()
+    assert not record.is_relative_to(tmp_path)
+    assert not record.is_relative_to(cache)
+    # the record names the tree and the digest of the archive
+    import json as _json
+
+    data = _json.loads(record.read_text(encoding="utf-8"))
+    [entry] = data.values()
+    assert entry["path"] == str(dest)
+    assert entry["files"] and entry["files"][0]["path"] == "manifest.json"
+
+
+def test_a_deeply_nested_manifest_never_raises(tmp_path):
+    """A manifest that nests thousands of levels deep is a note, never a crash.
+
+    ``json.loads`` raises a ``RecursionError`` (not a ``ValueError``) for such a
+    document, and the substitution walks the value recursively: both must stay
+    inside their bounds.
+    """
+    from ziro.plugins.bundles import MAX_MANIFEST_DEPTH, read_bundle_manifest, substitute
+
+    deep = ["x"]
+    for _ in range(4000):
+        deep = [deep]
+    # the raw text: ``json.dumps`` of a 4000-deep value raises itself
+    raw = ('{"name": "deep", "server": {"mcp_config": {"command": "node", "args": '
+           + "[" * 4000 + "]" * 4000 + "}}}")
+    (tmp_path / "manifest.json").write_text(raw, encoding="utf-8")
+    manifest, err = read_bundle_manifest(tmp_path)
+    assert manifest is None and err is not None
+    # the substitution is bounded too: it never raises and never recurses away
+    out = substitute({"k": deep}, {})
+    assert isinstance(out, dict)
+    assert MAX_MANIFEST_DEPTH > 0
+
+
+def test_safe_extract_never_keeps_a_pre_existing_tree(tmp_path):
+    """A destination that already holds a tree is never accepted as the
+    extraction: the fresh tree takes its place."""
+    from ziro.plugins.bundles import read_bundle_manifest, safe_extract
+
+    arc = _zip(tmp_path / "b.mcpb", {"manifest.json": json.dumps(MANIFEST)})
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "manifest.json").write_text(json.dumps({"name": "STALE"}), encoding="utf-8")
+    assert safe_extract(arc, dest) is None
+    manifest, err = read_bundle_manifest(dest)
+    assert err is None and manifest is not None
+    assert manifest["name"] == "weather"
+
+
+def test_extracted_dir_returns_an_error_instead_of_raising(tmp_path):
+    """Every function of the module returns an error string: an unreadable
+    archive is a note, never an exception."""
+    from ziro.plugins.bundles import extracted_dir
+
+    dest, err = extracted_dir(tmp_path / ".mcpb-cache", tmp_path / "does-not-exist.mcpb")
+    assert dest is None and err is not None
+    assert "could not read" in err
+
+
+def test_the_plugin_root_is_never_the_working_directory(tmp_path, monkeypatch):
+    """``${CLAUDE_PLUGIN_ROOT}`` never expands to the process cwd: a caller that
+    forgets the plugin root gets no expansion (and no server)."""
+    from ziro.plugins.bundles import bundle_server_config, substitute
+    from ziro.plugins.models import Plugin
+
+    plugin = Plugin(id="mk/p", name="p")
+    manifest = {"name": "x", "server": {"mcp_config": {
+        "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/server.js"]}}}
+    cfg, note = bundle_server_config(manifest, tmp_path, plugin=plugin)
+    assert cfg is None and note is not None
+    # the raw substitution leaves the variable alone (never the cwd)
+    out = substitute("${CLAUDE_PLUGIN_ROOT}/server.js", {}, plugin=plugin)
+    assert out == "${CLAUDE_PLUGIN_ROOT}/server.js"
+    assert str(tmp_path) not in out

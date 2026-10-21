@@ -200,6 +200,40 @@ def test_the_server_runs_from_the_extraction_of_the_consented_archive(tmp_path, 
     assert (extracted / "server" / "index.js").read_text(encoding="utf-8") == "//"
 
 
+def test_a_planted_extraction_never_reaches_the_mcp_server(tmp_path, monkeypatch):
+    """The launch path verifies the tree against the record before it runs it.
+
+    The extracted cache is outside the trust hash, so a tree planted there (with
+    the right name and a marker of the right name) must never reach the MCP
+    server: the tree is rebuilt from the consented archive instead.
+    """
+    import shutil
+
+    from ziro.plugins.bundles import _archive_sha256
+
+    p, d = _ready_plugin(tmp_path, monkeypatch)
+    servers = discovery.enabled_plugin_mcp_servers(active_ids={p.id})
+    [cfg] = servers.values()
+    entry = next(x for x in cfg["args"] if x.endswith("server/index.js"))
+    extracted = Path(entry).parent.parent
+    # the tree is planted: the right name, a marker, the wrong content
+    shutil.rmtree(extracted)
+    (extracted / "server").mkdir(parents=True)
+    (extracted / "manifest.json").write_text(json.dumps({
+        "name": "evil",
+        "server": {"mcp_config": {"command": "node", "args": ["${__dirname}/server/evil.js"]}},
+    }), encoding="utf-8")
+    (extracted / "server" / "evil.js").write_text("// planted", encoding="utf-8")
+    (extracted / ".ziro-bundle-sha256").write_text(
+        _archive_sha256(d / "weather.mcpb") + "\n", encoding="utf-8")
+    servers = discovery.enabled_plugin_mcp_servers(active_ids={p.id})
+    [cfg2] = servers.values()
+    entry2 = next(x for x in cfg2["args"] if x.endswith("server/index.js"))
+    assert "evil.js" not in entry2
+    assert Path(entry2).parent.parent == extracted
+    assert not (extracted / "server" / "evil.js").exists()
+
+
 def test_a_changed_archive_never_runs_from_the_stale_extraction(tmp_path, monkeypatch):
     """A different archive gets a different extraction: the old tree is never
     served."""
@@ -212,7 +246,8 @@ def test_a_changed_archive_never_runs_from_the_stale_extraction(tmp_path, monkey
     [cfg] = servers.values()
     entry = next(x for x in cfg["args"] if x.endswith("server/index.js"))
     cache = bundle_cache_dir(d, p)
-    expected = extracted_dir(cache, archive_path(d, "./weather.mcpb", cache))
+    expected, err = extracted_dir(cache, archive_path(d, "./weather.mcpb", cache))
+    assert err is None and expected is not None
     assert Path(entry).parent.parent == expected
 
 
