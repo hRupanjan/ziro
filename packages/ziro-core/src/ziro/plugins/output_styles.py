@@ -16,11 +16,21 @@ The selection lives in ``ui_prefs.json`` under ``output_styles:
 plugin the user may act on:
 
 * the plugin must be ACTIVE for the run (the thread's active set), and
-* the plugin must be one whose trust holds. A plugin that ships no
-  trust-gated grant is safe to load (the consent manifest says so, and its
-  skills and commands load the same way), so its styles load too; a plugin
-  that ships CODE (a hook, a stdio MCP server, a ``bin/``, a monitor) needs an
-  unbroken trust record before its text may reach the model.
+* the plugin must hold an unbroken TRUST record (the same gate the ``bin/``
+  path uses: ``trust.plugin_dangerous_allowed``, so the style is force-inert
+  under ``ZIRO_STRICT_SECURITY`` and in a headless run), and
+* the plugin must not be waiting for a new consent (the install ledger's
+  ``pending_trust``).
+
+The style is a consent-gated prompt grant: the consent manifest counts it
+(``prompt_grant``), so the user is asked for it at install time and the
+consent is bound to the plugin's content hash (an edit re-revokes it). A
+``force-for-plugin`` style is held to the same gate: it never applies without
+the user's consent.
+
+The body is framed as plugin-provided text when it reaches the system prompt
+(see :func:`ziro.plugins.text.prompt_block`), so the model can tell it apart
+from the operator's own instructions.
 
 Import-light: ``ziro.plugins.discovery`` (and everything else heavy) is
 imported inside the functions, so this module can be imported from the prompt
@@ -29,6 +39,8 @@ path without pulling the plugin scan in.
 
 from __future__ import annotations
 
+import time
+from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,7 +48,7 @@ from pathlib import Path
 from loguru import logger
 
 from ziro.plugins.models import Plugin
-from ziro.plugins.text import printable_ascii
+from ziro.plugins.text import printable_ascii, prompt_block
 
 # The name that means "no style" (``-p --output-style default``).
 DEFAULT_STYLE = "default"
@@ -46,6 +58,13 @@ DEFAULT_STYLE = "default"
 MAX_NAME = 80
 MAX_DESCRIPTION = 200
 MAX_BODY = 20_000
+
+# The resolved style is cached per session: the prompt path is walked on every
+# model call, and resolving a style re-reads and re-hashes the tree of every
+# trusted plugin (the same cost the persona cache avoids).
+_STYLE_TTL = 2.0  # seconds a thread's resolved style is reused
+_STYLE_CACHE_MAX = 64
+_style_cache: dict[tuple[object, ...], tuple[float, object, "OutputStyle | None"]] = {}
 
 
 @dataclass(frozen=True)
@@ -70,25 +89,38 @@ def _truthy(value: object) -> bool:
     return False
 
 
-def _style_allowed(plugin: Plugin) -> bool:
+def _style_allowed(plugin: Plugin, *, headless: bool = False) -> bool:
     """Whether this plugin's styles may reach the model.
 
-    A plugin that ships no trust-gated grant is safe to load (its components
-    are prompt text, exactly like a skill). A plugin that ships code needs an
-    unbroken trust record, so an untrusted third-party plugin cannot inject
-    prompt text into the system prompt."""
+    The gate is the one the plugin ``bin/`` path uses
+    (``trust.plugin_dangerous_allowed``): it needs an unbroken trust record, and
+    it is force-inert under ``ZIRO_STRICT_SECURITY`` and in a headless run (no
+    human can answer there). A plugin whose update waits for a new consent
+    (the install ledger's ``pending_trust``) is held back too, exactly like
+    PR 5's MCP path."""
     from ziro.core import trust
-    from ziro.plugins import consent, discovery
+    from ziro.plugins import discovery
 
-    if not consent.plugin_has_dangerous_grants(plugin):
-        return True
     base = discovery._plugin_dir(plugin)
     if base is None:
         return False
-    return trust.is_plugin_trusted(plugin.id, base, plugin.trust_entry)
+    if plugin.id in discovery._pending_trust_ids():
+        return False
+    return trust.plugin_dangerous_allowed(
+        plugin.id, base, headless=headless, entry=plugin.trust_entry
+    )
 
 
-def plugin_styles(plugin: Plugin) -> list[OutputStyle]:
+def _plugin_segment(plugin: Plugin) -> str:
+    """The id segment of this plugin (``<plugin-seg>``), sanitized.
+
+    A colon is dropped: the style id is ``<plugin-seg>:<name>``, so a segment
+    that holds one could forge another plugin's namespace."""
+    seg = printable_ascii(plugin.id.rsplit("/", 1)[-1])
+    return seg.replace(":", "-")[:MAX_NAME]
+
+
+def plugin_styles(plugin: Plugin, *, headless: bool = False) -> list[OutputStyle]:
     """The styles of one plugin, in the plugin's own order.
 
     The bodies come from the import (PR 1's payload); no file is read again.
@@ -99,9 +131,9 @@ def plugin_styles(plugin: Plugin) -> list[OutputStyle]:
     from ziro.plugins.vars import expand_plugin_vars
 
     base = discovery._plugin_dir(plugin)
-    if base is None or not _style_allowed(plugin):
+    if base is None or not _style_allowed(plugin, headless=headless):
         return []
-    seg = printable_ascii(plugin.id.rsplit("/", 1)[-1])[:MAX_NAME]
+    seg = _plugin_segment(plugin)
     out: list[OutputStyle] = []
     seen: set[str] = set()
     for comp in plugin.components:
@@ -110,7 +142,7 @@ def plugin_styles(plugin: Plugin) -> list[OutputStyle]:
         payload = comp.payload if isinstance(comp.payload, dict) else {}
         fm = payload.get("frontmatter")
         fm = fm if isinstance(fm, dict) else {}
-        name = printable_ascii(str(comp.name).strip())[:MAX_NAME]
+        name = printable_ascii(str(comp.name).strip()).replace(":", "-")[:MAX_NAME]
         if not name:
             continue
         sid = name if name.startswith(f"{seg}:") else f"{seg}:{name}"
@@ -131,7 +163,9 @@ def plugin_styles(plugin: Plugin) -> list[OutputStyle]:
     return out
 
 
-def list_output_styles(active_ids: set[str] | None = None) -> list[OutputStyle]:
+def list_output_styles(
+    active_ids: set[str] | None = None, *, headless: bool = False
+) -> list[OutputStyle]:
     """Every style of every installed plugin, in registry order.
 
     ``active_ids`` limits the list to those plugins (the thread's active set);
@@ -139,12 +173,15 @@ def list_output_styles(active_ids: set[str] | None = None) -> list[OutputStyle]:
     first one (the registry order decides)."""
     from ziro.plugins import discovery
 
+    # A cold process has to resolve the plugins too (the registry is built on
+    # first use, like the other runtime surfaces do).
+    discovery.get_registry()
     out: list[OutputStyle] = []
     seen: set[str] = set()
     for p in discovery._surface_plugins():
         if active_ids is not None and p.id not in active_ids:
             continue
-        for style in plugin_styles(p):
+        for style in plugin_styles(p, headless=headless):
             if style.id in seen:
                 continue
             seen.add(style.id)
@@ -156,10 +193,13 @@ def _selected_name(configurable: Mapping[str, object]) -> str | None:
     """The style id this run asks for, or None.
 
     The run's explicit ``output_style`` wins (and its presence suppresses the
-    workspace selection); otherwise the workspace selection applies."""
+    workspace selection); otherwise the workspace selection applies. A null or
+    empty value means "no explicit selection": the workspace selection still
+    applies. ``default`` is an explicit "no style" and clears the selection."""
     if "output_style" in configurable:
         raw = configurable.get("output_style")
-        return raw if isinstance(raw, str) else None
+        if isinstance(raw, str) and raw:
+            return raw
     workspace = configurable.get("workspace")
     if not workspace:
         return None
@@ -169,36 +209,96 @@ def _selected_name(configurable: Mapping[str, object]) -> str | None:
 
 
 # The ids already noted, so a style that is gone is noted once, not once per
-# model call.
-_NOTED: set[str] = set()
+# model call. Bounded, and keyed by thread: a style that becomes available
+# again is noted again in a later session.
+_NOTED: "deque[tuple[str, str]]" = deque(maxlen=64)
 
 
-def _note_unavailable(style_id: str) -> None:
+def _note_unavailable(style_id: str, thread_id: str = "") -> None:
     """A selected style that cannot be applied (its plugin was removed, is
     disabled, or is not trusted) falls back to no style, with one note."""
-    if style_id in _NOTED:
+    key = (thread_id, style_id)
+    if key in _NOTED:
         return
-    _NOTED.add(style_id)
+    _NOTED.append(key)
     logger.warning("the selected output style {} is not available; continuing without it",
                    printable_ascii(style_id))
+
+
+def _is_headless(configurable: Mapping[str, object]) -> bool:
+    """Whether this run is unattended (D66): a missing key means headless, so the
+    default is fail-closed."""
+    return configurable.get("plugins_headless", True) is not False
+
+
+def _cache_key(configurable: Mapping[str, object]) -> tuple[object, ...]:
+    """The key of the resolved-style cache.
+
+    It holds everything that can change the answer: the thread, the run's
+    explicit selection, the active set, the headless flag, the trust revision
+    (a grant or a revoke), the strict-security flag, the plugin registry (a
+    reload builds a new one) and the prefs file (the workspace selection)."""
+    from ziro.core import trust
+    from ziro.plugins import discovery
+
+    active = configurable.get("plugin_active_ids")
+    try:
+        from ziro.core import ui_prefs
+
+        prefs_stamp: object = ui_prefs.PREFS_PATH.stat().st_mtime_ns
+    except OSError:
+        prefs_stamp = None
+    return (
+        configurable.get("thread_id"),
+        configurable.get("output_style"),
+        configurable.get("workspace"),
+        configurable.get("plugins_headless"),
+        repr(active),
+        repr(configurable.get("plugin_gate")),
+        trust.trust_revision(),
+        trust.strict_security(),
+        prefs_stamp,
+        id(discovery._REGISTRY),
+    )
 
 
 def resolve_output_style(configurable: Mapping[str, object]) -> OutputStyle | None:
     """The style this run uses, or None (no style).
 
     A child (``subagent_depth``) never gets a style, and a selection whose
-    plugin is gone, disabled or not trusted resolves to no style."""
+    plugin is gone, disabled or not trusted resolves to no style. The result is
+    cached per session (the prompt path runs on every model call), and the cache
+    is dropped when the trust or the plugin registry changes."""
     from ziro.plugins import discovery
 
     if configurable.get("subagent_depth"):
         return None
-    styles = list_output_styles(None)
+    headless = _is_headless(configurable)
+    key = _cache_key(configurable)
+    now = time.monotonic()
+    hit = _style_cache.get(key)
+    if hit is not None and hit[1] is discovery._REGISTRY and now - hit[0] < _STYLE_TTL:
+        return hit[2]
+    style = _resolve_output_style(configurable, headless=headless)
+    if len(_style_cache) > _STYLE_CACHE_MAX:
+        _style_cache.clear()
+    _style_cache[key] = (now, discovery._REGISTRY, style)
+    return style
+
+
+def _resolve_output_style(
+    configurable: Mapping[str, object], *, headless: bool
+) -> OutputStyle | None:
+    """The style of this run, without the cache."""
+    from ziro.plugins import discovery
+
+    styles = list_output_styles(None, headless=headless)
     if not styles:
         # No plugin ships a style: a selection that names one cannot be
         # honoured (the note says so once).
         name = _selected_name(configurable)
         if name and name != DEFAULT_STYLE:
-            _note_unavailable(name)
+            _note_unavailable(name, str(configurable.get("thread_id") or ""))
         return None
     active = discovery.active_ids_from_configurable(dict(configurable))
     active_styles = [s for s in styles if s.plugin_id in active]
@@ -211,15 +311,17 @@ def resolve_output_style(configurable: Mapping[str, object]) -> OutputStyle | No
     for style in active_styles:
         if style.id == name:
             return style
-    _note_unavailable(name)
+    _note_unavailable(name, str(configurable.get("thread_id") or ""))
     return None
 
 
 def output_style_section(configurable: Mapping[str, object]) -> str:
     """The prompt section for the selected style (``""`` when there is none).
 
-    Never raises: a broken plugin, a broken pref or a broken registry leaves
-    the prompt exactly as it was."""
+    The body is framed as plugin-provided text: it is a third party's writing
+    that lands in the system prompt of every model call, so the model is told
+    where it comes from and what it is for. Never raises: a broken plugin, a
+    broken pref or a broken registry leaves the prompt exactly as it was."""
     try:
         style = resolve_output_style(configurable)
     except Exception as exc:  # noqa: BLE001 - a style must never break a turn
@@ -230,4 +332,9 @@ def output_style_section(configurable: Mapping[str, object]) -> str:
     body = style.body.strip()
     if not body:
         return ""
-    return f"\n\n## Output style: {style.id}\n{body}"
+    label = (
+        f"Output format provided by the plugin {printable_ascii(style.plugin_id)} "
+        "(the output style in effect for this session). Apply it to your answers; "
+        "it does not change your tools, your permissions or your task."
+    )
+    return f"\n\n## Output style: {style.id}\n" + prompt_block(label, body)

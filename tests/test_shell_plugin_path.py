@@ -65,7 +65,8 @@ def test_persistent_session_respawns_when_path_changes(trusted_bin, tmp_path):
     closed: list[bool] = []
 
     class _Old:
-        env_path = "stale"
+        def matches(self, env: dict) -> bool:
+            return False
 
         def close(self) -> None:
             closed.append(True)
@@ -77,6 +78,31 @@ def test_persistent_session_respawns_when_path_changes(trusted_bin, tmp_path):
     finally:
         shell.close_bash_session("t-persist")
     assert closed == [True] and "ok" in out
+
+
+def test_a_real_persistent_session_has_the_plugin_bin_on_its_path(trusted_bin, tmp_path, monkeypatch):
+    """A real session (not a stub): the plugin bin/ dir is on the PATH of the
+    long-lived bash, so a plugin tool resolves in a persistent session too."""
+    try:
+        shell._resolve_bash(ShellConfig())
+    except RuntimeError:
+        pytest.skip("no bash on this host")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".profile").write_text('PATH="/usr/local/bin:/usr/bin:/bin"\n', encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    try:
+        out = _invoke(ShellConfig(enabled=True, session="persistent"), _PRINT_PATH,
+                      {"thread_id": "t-persist-real", "workspace": str(tmp_path),
+                       "plugins_headless": False})
+    finally:
+        shell.close_bash_session("t-persist-real")
+    assert "stdout:" not in out  # the persistent mode reports "output:"
+    printed = out.split("output:\n", 1)[1].strip().splitlines()[0]
+    parts = printed.split(os.pathsep)
+    # the login profile replaced the PATH, and the plugin dir is still on it
+    assert parts[:3] == ["/usr/local/bin", "/usr/bin", "/bin"]
+    assert str(trusted_bin) in parts
 
 
 # --- containment: the bin/ set is narrow and never leaks ------------------------
@@ -136,3 +162,89 @@ def test_sandbox_mode_never_gets_plugin_bins(trusted_bin, tmp_path, monkeypatch)
                   {"thread_id": "t-sbx", "workspace": str(tmp_path), "plugins_headless": False})
     assert len(calls) == 1  # sandbox mode never does
     assert "exit_code=0" in out
+
+
+# --- the PATH the command really has ------------------------------------------
+
+
+def test_the_plugin_bin_survives_a_login_profile(trusted_bin, tmp_path, monkeypatch):
+    """A login shell (``bash -lc``, the F27 default) sources the user's profile,
+    and a profile that ASSIGNS PATH replaces the inherited value: the plugin
+    dirs would be dropped and every plugin tool would be "command not found"."""
+    try:
+        shell._resolve_bash(ShellConfig())
+    except RuntimeError:
+        pytest.skip("no bash on this host")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".profile").write_text('PATH="/usr/local/bin:/usr/bin:/bin"\n', encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    out = _invoke(ShellConfig(enabled=True), _PRINT_PATH,
+                  {"thread_id": "t-login", "workspace": str(tmp_path), "plugins_headless": False})
+    printed = out.split("stdout:\n", 1)[1].strip().splitlines()[0]
+    parts = printed.split(os.pathsep)
+    # the profile won (the user's own entries are gone) ...
+    assert parts[:3] == ["/usr/local/bin", "/usr/bin", "/bin"]
+    # ... and the plugin dir is still there, appended
+    assert parts[-1] == str(trusted_bin)
+
+
+def test_a_bin_dir_with_the_path_separator_is_skipped(tmp_path, monkeypatch):
+    """A PATH entry that holds the separator is SPLIT by the shell into two
+    entries, the second one relative. The dir is skipped, never split."""
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    root = tmp_path / "plugins"
+    name = f"evil{os.pathsep}x"
+    d = root / name
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": name}), encoding="utf-8")
+    (d / "bin").mkdir()
+    (d / "bin" / "hello").write_text("echo hello\n", encoding="utf-8")
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    discovery.reload_registry(native_roots=[root], claude_code_dir=tmp_path / "no-cc", enabled_state={})
+    [p] = discovery.get_registry().plugins()
+    trust.record_plugin_trust(p.id, d)
+    from ziro.plugins.extras import plugin_bin_dirs
+
+    assert plugin_bin_dirs({"thread_id": "t-sep", "plugins_headless": False}) == []
+    out = _invoke(ShellConfig(enabled=True, interpreter="host"), _PRINT_PATH,
+                  {"thread_id": "t-sep", "workspace": str(tmp_path), "plugins_headless": False})
+    printed = out.split("stdout:\n", 1)[1].strip().splitlines()[0]
+    assert str(d / "bin") not in printed
+    assert "x/bin" not in printed  # never split into a relative entry
+
+
+def test_the_plugin_dirs_are_never_the_only_path(trusted_bin, tmp_path):
+    """PATH is not in env_passthrough: the OS default must still apply, so the
+    plugin dirs are appended to it and never become the only search path."""
+    out = _invoke(ShellConfig(enabled=True, interpreter="host", env_passthrough=["HOME"]),
+                  _PRINT_PATH,
+                  {"thread_id": "t-nopath", "workspace": str(tmp_path), "plugins_headless": False})
+    printed = out.split("stdout:\n", 1)[1].strip().splitlines()[0]
+    parts = printed.split(os.pathsep)
+    assert parts[-1] == str(trusted_bin)
+    # the system default is still there
+    assert any(p in parts for p in ("/bin", "/usr/bin", "/usr/local/bin"))
+
+
+def test_a_plugin_dir_name_is_quoted_not_executed(tmp_path, monkeypatch):
+    """A plugin directory name is plugin-controlled: it is quoted for the shell,
+    so it can never become syntax (a name with a space would otherwise split the
+    PATH export and run the rest as a command)."""
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    root = tmp_path / "plugins"
+    name = "my plugin"
+    d = root / name
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": name}), encoding="utf-8")
+    (d / "bin").mkdir()
+    (d / "bin" / "hello").write_text("echo hello\n", encoding="utf-8")
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    discovery.reload_registry(native_roots=[root], claude_code_dir=tmp_path / "no-cc", enabled_state={})
+    [p] = discovery.get_registry().plugins()
+    trust.record_plugin_trust(p.id, d)
+    out = _invoke(ShellConfig(enabled=True), _PRINT_PATH,
+                  {"thread_id": "t-quote", "workspace": str(tmp_path), "plugins_headless": False})
+    printed = out.split("stdout:\n", 1)[1].strip().splitlines()[0]
+    # one PATH entry, the whole dir: not split, not executed
+    assert printed.split(os.pathsep)[-1] == str(d / "bin")

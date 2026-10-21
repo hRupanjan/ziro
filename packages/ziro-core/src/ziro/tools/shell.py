@@ -100,6 +100,73 @@ def _scrub_env(passthrough: list[str]) -> dict:
     return {k: os.environ[k] for k in passthrough if k in os.environ}
 
 
+# D53: the env var that carries the plugin ``bin/`` dirs of one shell call. The
+# dirs travel in their OWN var (not in PATH) because the command extends the
+# PATH it really has: a login shell (``bash -lc``) sources the user's profile,
+# which may REPLACE the inherited PATH and drop the dirs.
+PLUGIN_BIN_ENV = "ZIRO_PLUGIN_BIN"
+
+
+def _path_export(cfg: ShellConfig) -> bool:
+    """Whether the command runs through a POSIX shell that can extend its own PATH.
+
+    ``bash -lc`` is a LOGIN shell: it sources ``/etc/profile`` and the user's
+    ``~/.profile``, and a profile that ASSIGNS PATH replaces the inherited value,
+    so a plugin ``bin/`` that was only in the environment would be dropped (the
+    model then gets "command not found" for every plugin tool). The dirs are
+    therefore appended inside the command, after the profile ran.
+
+    cmd.exe cannot ``export`` and a direct exec has no shell at all: those paths
+    carry the dirs in the environment instead (see ``_prep``)."""
+    if os.name == "nt":
+        return False
+    if cfg.mode == "sandbox":
+        return False
+    if cfg.interpreter == "bash":
+        return True
+    return cfg.use_shell  # host mode with a real shell (/bin/sh)
+
+
+def _with_plugin_path(env: dict, command: str) -> str:
+    """The command, prefixed with the PATH export that offers the plugin dirs.
+
+    The dirs are APPENDED, so a plugin binary can never shadow a system command.
+    The prefix is Ziro's own text: the gate, the denylist and the audit see the
+    raw command."""
+    quoted = _quoted_plugin_bins(env)
+    if not quoted:
+        return command
+    return f'export PATH="$PATH"{quoted}; {command}'
+
+
+def _quoted_plugin_bins(env: dict) -> str:
+    """The plugin dirs of this call, as quoted shell words for the PATH export.
+
+    A plugin directory name is plugin-controlled, so it is quoted like any other
+    shell word: a name with a space or a metacharacter must not become syntax.
+    Each dir is a separate word after the closing quote of ``"$PATH"``, so the
+    quotes are shell syntax and never part of the PATH value."""
+    raw = env.get(PLUGIN_BIN_ENV)
+    if not isinstance(raw, str) or not raw:
+        return ""
+    return _quote_bin_dirs(raw)
+
+
+def _quote_bin_dirs(raw: str) -> str:
+    """The dirs of a joined ``PLUGIN_BIN_ENV`` value, quoted as PATH words."""
+    return "".join(
+        f":{shlex.quote(part)}" for part in raw.split(os.pathsep) if part
+    )
+
+
+def _plugin_path_command(cfg: ShellConfig, env: dict, command: str) -> str:
+    """The command as it reaches the shell: the PATH export, when the shell can
+    run one (see ``_path_export``)."""
+    if not _path_export(cfg):
+        return command
+    return _with_plugin_path(env, command)
+
+
 @functools.lru_cache(maxsize=1)
 def _npm_global_root() -> str | None:
     """``npm root -g``, or None without npm. Node never searches the global
@@ -162,6 +229,12 @@ class PersistentBashSession:
         self._timeout = timeout_s
         self._proc: asyncio.subprocess.Process | None = None
         self._lock = asyncio.Lock()
+        # What the session was spawned with: the inherited PATH and the plugin
+        # bin/ dirs (D53). A login profile may REPLACE the inherited PATH, so the
+        # session's REAL path is captured after the spawn (see `_ensure`).
+        self._base_path = env.get("PATH")
+        self._plugin_bins = env.get(PLUGIN_BIN_ENV)
+        self._effective_path: str | None = None
 
     async def _ensure(self) -> asyncio.subprocess.Process:
         if self._proc is not None and self._proc.returncode is None:
@@ -185,7 +258,23 @@ class PersistentBashSession:
         # Drain any interactive/login banner + job-control warnings emitted before the
         # first real command by running a no-op through the same protocol.
         await self._run_locked(":")
+        # The login profile has run by now, and it may have REPLACED the PATH: the
+        # plugin bin/ dirs are appended here (after the profile), and the PATH the
+        # session really runs with is remembered.
+        out, _ = await self._run_locked(self._path_command())
+        self._effective_path = out.strip() or None
         return self._proc
+
+    def _path_command(self) -> str:
+        """The one command that fixes the session's PATH (and reports it).
+
+        The plugin dirs are appended to whatever PATH the login profile left, so
+        they are on the PATH of every later command of this session."""
+        bins = self._plugin_bins
+        quoted = _quote_bin_dirs(bins) if isinstance(bins, str) else ""
+        if quoted:
+            return f'export PATH="$PATH"{quoted}; printf %s "$PATH"'
+        return 'printf %s "$PATH"'
 
     async def _run_locked(self, command: str) -> tuple[str, int]:
         proc = self._proc
@@ -244,9 +333,19 @@ class PersistentBashSession:
 
     @property
     def env_path(self) -> str | None:
-        """The PATH the session was spawned with (the env is fixed at spawn)."""
-        value = self._env.get("PATH")
-        return value if isinstance(value, str) else None
+        """The PATH the session REALLY runs with: the login profile's PATH plus the
+        plugin bin/ dirs (captured once, after the spawn)."""
+        return self._effective_path
+
+    def matches(self, env: dict) -> bool:
+        """Whether this session still runs with the environment this call wants.
+
+        The login profile is a host constant, so the two things that can change
+        between calls are the inherited PATH and the plugin bin/ set (D53)."""
+        return (
+            self._base_path == env.get("PATH")
+            and self._plugin_bins == env.get(PLUGIN_BIN_ENV)
+        )
 
     def close(self) -> None:
         if self._proc is not None and self._proc.returncode is None:
@@ -747,12 +846,14 @@ def make_shell_tool(cfg: ShellConfig):
             # F27: hand the command verbatim to bash (Git Bash / WSL on Windows) so
             # quoting + heredocs behave identically on every OS.
             return await asyncio.create_subprocess_exec(
-                *_resolve_bash(cfg), command, **kwargs
+                *_resolve_bash(cfg), _plugin_path_command(cfg, env, command), **kwargs
             )
         # interpreter == "host": legacy host default shell (cmd.exe / /bin/sh).
         if cfg.use_shell:
             return await asyncio.create_subprocess_shell(
-                command, executable=cfg.shell_executable, **kwargs
+                _plugin_path_command(cfg, env, command),
+                executable=cfg.shell_executable,
+                **kwargs,
             )
         return await asyncio.create_subprocess_exec(*decision.argv, **kwargs)
 
@@ -799,17 +900,30 @@ def make_shell_tool(cfg: ShellConfig):
                 p for p in (env.get("NODE_PATH"), npm_root) if p
             )
         # D53: a trusted, active plugin's bin/ goes AFTER the user's entries, so a
-        # plugin cannot shadow a system command. Host paths do not exist inside a
-        # sandbox, so sandbox mode never gets them.
+        # plugin cannot shadow a system command. The dirs travel in their own env
+        # var and the COMMAND appends them to the PATH the shell really has (a
+        # login profile may replace the inherited PATH, which would drop them).
+        # Host paths do not exist inside a sandbox, so sandbox mode never gets them.
         if cfg.mode != "sandbox":
             from ziro.plugins.extras import plugin_bin_dirs
 
             bins = plugin_bin_dirs(configurable)
             if bins:
-                base_path = env.get("PATH")
-                env["PATH"] = os.pathsep.join(
-                    p for p in (base_path, *bins) if p
-                )
+                env[PLUGIN_BIN_ENV] = os.pathsep.join(bins)
+                if not _path_export(cfg):
+                    # No shell to run the PATH export (cmd.exe, or a direct exec):
+                    # the environment carries the dirs, appended to the user's PATH.
+                    base_path = env.get("PATH")
+                    if base_path:
+                        env["PATH"] = os.pathsep.join([base_path, *bins])
+                    else:
+                        # PATH is not in env_passthrough: leave PATH unset so the
+                        # OS default still applies. The plugin dirs must never
+                        # become the ONLY PATH the child has.
+                        logger.debug(
+                            "the plugin bin/ dirs are not on the PATH: this call "
+                            "runs no shell and PATH is not in env_passthrough"
+                        )
         return decision, env, scratch_dir, None
 
     async def _register(
@@ -958,10 +1072,11 @@ def make_shell_tool(cfg: ShellConfig):
             and cfg.mode == "host"
         ):
             sess = _SESSIONS.get(thread_id)
-            if sess is not None and sess.env_path != env.get("PATH"):
-                # The plugin bin/ set changed; a live bash keeps the PATH it was
-                # spawned with. ponytail: the fresh session drops cd/exports; an
-                # in-session `export PATH=` would keep them but fights venvs.
+            if sess is not None and not sess.matches(env):
+                # The plugin bin/ set (or the inherited PATH) changed; a live bash
+                # keeps the PATH it was spawned with. ponytail: the fresh session
+                # drops cd/exports; an in-session `export PATH=` would keep them but
+                # fights venvs.
                 sess.close()
                 _SESSIONS.pop(thread_id, None)
                 sess = None

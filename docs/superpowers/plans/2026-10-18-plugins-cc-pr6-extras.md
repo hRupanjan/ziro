@@ -19,7 +19,7 @@
 - `RunnableConfig` injects only when annotated exactly `RunnableConfig`. No tool signature changes here.
 - Provider and model resolve as one pair: nothing here touches model selection.
 - A subagent evaluates its own permission policy: nothing here widens a child. Output styles never reach a child; monitors never start from a child; a child inherits `plugins_headless` from its parent (never `False` by default).
-- Trust is unchanged: `bin/`, monitors and bundled stdio MCP servers run only when `ziro.core.trust.plugin_dangerous_allowed(...)` is true, so they are inert when untrusted, under `ZIRO_STRICT_SECURITY`, or headless. Themes and output styles are data and need no trust.
+- Trust is unchanged: `bin/`, monitors and bundled stdio MCP servers run only when `ziro.core.trust.plugin_dangerous_allowed(...)` is true, so they are inert when untrusted, under `ZIRO_STRICT_SECURITY`, or headless. Themes are data and need no trust. **Output styles are prompt text and DO need a consent** (fix batch 2, deviation from the first version of this line: a style body is injected into the system prompt of every model call, so it is a `prompt_grant` in the consent manifest, bound to the plugin's content hash, and it is gated by the same `plugin_dangerous_allowed(...)` call the `bin/` path uses). See the Run notes for the deviation and its consequences.
 - `ziro-core` never imports `ziro_cli`. `ziro/plugins/*` stays import-light: anything from `ziro.tools`, `ziro.graph`, `ziro.webfetch` or `ziro.plugins.discovery` is imported inside functions (`import_claude_code` imports `extras.py`, and `discovery` imports `import_claude_code`).
 - Keep `uv run mypy .` green; no new declared `Any`.
 - Import never raises: every refusal becomes a string in `Plugin.import_errors`, appended only if not already present.
@@ -34,7 +34,7 @@
 1. **Component payloads (PR 1, exact).** One component per file or entry: `output_style` has `path` = the `.md` file (plugin-relative posix), `name` = frontmatter `name` or stem, `payload = {"frontmatter": dict, "body": str, "origin": str}`; `theme` has `path` = the `.json` file, `name` = JSON `name` or stem, `payload = {"config": <parsed JSON>, "origin": str}` (bad JSON never becomes a component; PR 1 notes it); `monitor` has `payload = {"config": <entry dict with "command", optional "name", "description", "when">, "origin": str}` and already carries a `shell_exec` grant; `workflow` lists `path`. A bundle is PR 1's marker component (PR 1 decision 32): `kind="mcp_server"`, `name` = stem of the last path segment, `path` = the string as written, `payload = {"source": <the string>, "origin": <origin>}` (no `config`, no grants), plus PR 1's note `MCP bundles are not supported yet: <value>`. `bundle_ref(comp)` is `payload["source"]` when `comp.kind == "mcp_server"`, the payload has no `config` and `source` is a str. `apply_extras` removes PR 1's "not supported yet" note for every bundle it handles (its own notes of decision 13 replace it), sets `payload["config"]` and, on success, `payload["bundle"]` (a dict).
 2. **X1 `bin/`.** `plugin_bin_dirs(configurable)` returns, in registry order, `<plugin>/bin` for every plugin that has a `bin/` directory on disk, is in `active_ids_from_configurable(configurable)` and passes `plugin_dangerous_allowed(id, dir, headless=False)`. It returns `[]` unless `configurable["plugins_headless"] is False` (missing means inert, fail-closed). The key is D66's single run-config key, produced by PR 2 (`TurnRunner._build_config`, `ChatSession._make_config`, the orchestrator's child config); this PR only reads it. Sandbox mode never appends (host paths do not exist inside the sandbox). The consent manifest counts `Plugin.has_bin` as one `shell_exec` grant (`bin/ appended to PATH for shell commands`).
 3. **Persistent bash sessions.** `PersistentBashSession` keeps the env it was spawned with, so when the per-call `PATH` differs from the session's `env_path`, `run_shell` closes that session and spawns a fresh one (the session's `cd`/exports are lost on that one call; marked `ponytail:`).
-4. **X2 selection and precedence.** No bundled styles; `default` means no style. Precedence: a `force-for-plugin: true` style of an active plugin (first plugin in registry order, first style in that plugin) > `configurable["output_style"]` (`-p --output-style`, where `default` clears) > the workspace selection. Selection persists in `<USER_ROOT>/ui_prefs.json` as `output_styles: {workspace_key: style_id}` (`ziro/core/ui_prefs.py`). A selection whose plugin is not active for the thread resolves to no style. The body (with `${CLAUDE_PLUGIN_ROOT}`-style variables expanded) is appended to the main agent's system prompt as `## Output style: <id>` after the persona's "Additional Instructions" block, on every model call of the turn; children (`subagent_depth` set) never get it. Style id: `<plugin-seg>:<name>`, `plugin-seg` = last segment of `Plugin.id`, `name` = frontmatter `name` else file stem; a name already prefixed with `<plugin-seg>:` is not prefixed again. `/output-style` is `interactive_only`, category `config`, not safe-while-busy.
+4. **X2 selection and precedence.** No bundled styles; `default` means no style. Precedence: a `force-for-plugin: true` style of an active plugin (first plugin in registry order, first style in that plugin) > `configurable["output_style"]` (`-p --output-style`, where `default` clears) > the workspace selection. Selection persists in `<USER_ROOT>/ui_prefs.json` as `output_styles: {workspace_key: style_id}` (`ziro/core/ui_prefs.py`). A selection whose plugin is not active for the thread resolves to no style. **A style only loads from a plugin that holds an unbroken trust record** (fix batch 2): the gate is `ziro.core.trust.plugin_dangerous_allowed(...)` plus the install ledger's `pending_trust`, exactly like the `bin/` path, so a style is inert when the plugin is untrusted, under `ZIRO_STRICT_SECURITY`, headless, or waiting for a new consent. The style is a consent-gated prompt grant: the consent manifest counts it (`prompt_grant`), so the user is asked for it at install time and the consent is bound to the plugin's content hash. The body (with `${CLAUDE_PLUGIN_ROOT}`-style variables expanded) is appended to the main agent's system prompt as `## Output style: <id>` after the persona's "Additional Instructions" block, on every model call of the turn; the body is framed as plugin-provided text (a label naming the plugin, and the headings escaped so the body cannot forge a prompt section); children (`subagent_depth` set) never get it. Style id: `<plugin-seg>:<name>`, `plugin-seg` = last segment of `Plugin.id` (a colon in it is replaced), `name` = frontmatter `name` else file stem (a colon in it is replaced); a name already prefixed with `<plugin-seg>:` is not prefixed again. `/output-style` is `interactive_only`, category `config`, not safe-while-busy.
 5. **`-p --output-style`.** An unknown name prints `[ziro] output style '<x>' is not available, using none.` to stderr (main thread, before the engine runs) and runs with no style.
 6. **X4 monitors.** One process-wide `MonitorManager` (`ziro.plugins.monitors.get_monitor_manager()`). The `monitors` context provider (key `monitors`, order 90, so it is last) is the single start seam for TUI and REPL: at each turn start it calls `manager.sync(configurable)`, which starts due monitors, then takes the turn batch. `configurable["monitors"] = True` is set only by `TurnRunner(..., monitors=True)` (passed by the TUI launcher `ziro_cli/main.py::_launch_tui`) and by `ChatSession._make_config` (REPL). `-p`, `chat_once`, queue jobs and `create_agent` never set it.
 7. **Monitor triggers.** `always` starts at the thread's first turn in this process; `on-skill-invoke:<skill>` starts at the first turn start after a run of that skill was noted. A run is noted by `load_skill` and `load_skill_ref` (sync tools, so they record only) and by a `#<plugin>:<skill>` palette run, read from the same seam PR 3 uses for skill hooks: the last human message in `TurnContext.messages` (PR 3's field) whose `additional_kwargs["ziro_plugin_command"]` holds the `<plugin-seg>:<name>` tag that `prompt_macros.make_prompt_command` sets. The monitors provider notes that tag before it syncs, so the monitor starts on that same turn. A noted id matches when its last `:` segment equals `<skill>` and it starts with `<plugin-seg>:` or `plugin_skill_owners()` maps it to the plugin. A monitor noted mid-turn therefore starts at the next turn start, which is also when its output can first reach the model (D56); marked `ponytail:`. Unknown `when` values never start. Skill runs inside a subagent are not noted (child threads never run the provider).
@@ -384,7 +384,7 @@ def test_persistent_session_respawns_when_path_changes(trusted_bin, tmp_path):
 - Consumes: PR 1's `output_style` component (`payload["frontmatter"]`, `payload["body"]`, decision 1) and `import_claude_code` (tests build plugins through it); `expand_plugin_vars` (PR 1); `discovery._surface_plugins`, `discovery._plugin_dir`, `discovery.active_ids_from_configurable`; `ziro.core.paths.workspace_key`.
 - Produces:
   - `@dataclass(frozen=True) class OutputStyle: id: str; plugin_id: str; name: str; description: str; body: str; keep_coding_instructions: bool; force_for_plugin: bool`; `DEFAULT_STYLE = "default"`.
-  - `plugin_styles(plugin: Plugin) -> list[OutputStyle]`; `list_output_styles(active_ids: set[str] | None = None) -> list[OutputStyle]`; `resolve_output_style(configurable: Mapping[str, object]) -> OutputStyle | None`; `output_style_section(configurable: Mapping[str, object]) -> str` (`""` or `"\n\n## Output style: <id>\n<body>"`, never raises).
+  - `plugin_styles(plugin: Plugin, *, headless: bool = False) -> list[OutputStyle]`; `list_output_styles(active_ids: set[str] | None = None, *, headless: bool = False) -> list[OutputStyle]`; `resolve_output_style(configurable: Mapping[str, object]) -> OutputStyle | None`; `output_style_section(configurable: Mapping[str, object]) -> str` (`""` or `"\n\n## Output style: <id>\n" + the framed body`, never raises; the frame names the plugin and escapes the headings, see the Run notes for fix batch 2).
   - `ziro.core.ui_prefs.get_output_style_pref(workspace: Path) -> str | None`; `set_output_style_pref(workspace: Path, name: str | None) -> None`.
 
 - [x] **Step 1: Write the failing tests**
@@ -2423,3 +2423,67 @@ gh pr create \
   a plugin, so the new tree is committed with `pending_trust` and stays inert until
   `ziro plugin retrust`. That is the intended D53 semantics and it matches how a plugin with a
   hook behaves today; it is a user visible change to the update flow, so it is pinned by a test.
+- **Fix batch 2 (an output style is a consent-gated prompt grant).** The Global Constraints said
+  "Themes and output styles are data and need no trust", and the first version of the code
+  followed it: a plugin that ships no code holds no trust record, so its style body reached the
+  system prompt of every model call with no user action at all, and `force-for-plugin: true`
+  applied it the same way. That is wrong for a prompt grant: the body is a third party's writing
+  that is injected into every turn of every thread where the plugin is active, and it is
+  indistinguishable from the operator's own instructions. **A style is now a trust-gated grant**:
+  the consent manifest counts it (`prompt_grant`, "output style text added to the system
+  prompt"), so the installer asks for it and records the consent, bound to the plugin's content
+  hash (an edit re-revokes it, exactly like the `bin/`); the runtime gate is
+  `trust.plugin_dangerous_allowed(...)` plus the install ledger's `pending_trust`, the same two
+  gates the `bin/` path uses, so a style is inert when the plugin is untrusted, under
+  `ZIRO_STRICT_SECURITY`, in a headless run, or while an update waits for a new consent. A
+  `force-for-plugin` style is held to the same gate: it never applies without the consent.
+  Consequences, all deliberate: (a) a plugin that ships only styles now asks for a consent at
+  install time, and a non-interactive install demotes it to `safe_only` (the same rule the
+  `bin/` follows); (b) an update of such a plugin waits for a new consent (`pending_trust`) until
+  `ziro plugin retrust`; (c) a plugin installed outside the Ziro installer (a Claude Code
+  install) has no trust record until the user runs `/plugins trust <id>`, exactly like the plugin
+  persona (S1), whose consent the installer records separately; (d) because the style consent
+  is the dangerous trust record, a style-only plugin now also passes the gate that installs its
+  node packages (`plugins/node_deps.py`), which is the intended D53 semantics for a plugin the
+  user consented to.
+- **Fix batch 2 (the style body is framed as plugin-provided text).** The section is now
+  `"\n\n## Output style: <id>\n" + prompt_block(label, body)`: the label names the plugin and
+  says that the text is the output format in effect (and that it does not change the tools, the
+  permissions or the task), and the body has its headings escaped
+  (`ziro.plugins.text.prompt_block`, the same rule the hook text follows in
+  `ziro.context.providers`), so it cannot forge a prompt section. The style stays readable as
+  instructions (it is a format spec, not data), which is why the body is escaped and not fenced.
+- **Fix batch 2 (the style is resolved once per turn).** `resolve_output_style` walks every
+  installed plugin and re-hashes the tree of every trusted one, and the prompt path runs on every
+  model call (a 20 MB plugin tree cost 130 ms per step). The resolved style is now cached per
+  session (the same shape as `discovery._persona_cache`): the key holds the thread, the run's
+  explicit selection, the active set, the headless flag, the trust revision, the strict-security
+  flag, the prefs file and the plugin registry, and the entry holds the registry it was resolved
+  against, so a plugin reload, a trust change, a revoke or a new selection drops it. The only
+  window left is an edit of the plugin tree that does not reload the registry: the cached body is
+  the one the import read (the consented one), and the re-import that would read a new body
+  rebuilds the registry, which drops the cache.
+- **Fix batch 2 (the plugin `bin/` reaches the command through a login profile).** The default
+  interpreter runs the command through `bash -lc`, a LOGIN shell: a profile that ASSIGNS PATH
+  replaces the inherited value, so the plugin dirs were silently dropped on those hosts (the
+  model got "command not found" for every plugin tool). The dirs now travel in their own env var
+  (`ZIRO_PLUGIN_BIN`) and the COMMAND appends them to the PATH the shell really has
+  (`export PATH="$PATH:<dirs>"; <command>`), so they survive the profile. The prefix is Ziro's
+  own text: the F06 gate, the denylist and the shell audit still see the raw command. Each dir is a
+  quoted shell word (`export PATH="$PATH":'<dir>'`), because a plugin directory name is
+  plugin-controlled and must never become syntax. A shell that cannot run the export (cmd.exe) or
+  a direct exec (no shell at all) carries the dirs in the environment instead, appended to the
+  user's PATH. The persistent session runs the same export once, after its login profile, and
+  remembers the PATH it really has.
+- **Fix batch 2 (the plugin dirs are never the only PATH).** When `PATH` is not in
+  `env_passthrough`, the dirs are appended to the PATH the shell has (its own default), never
+  made the only search path: the system tools keep resolving exactly as they do without a
+  plugin. The path-separator check moved into `extras.plugin_bin_dirs`: a `bin/` whose path holds
+  `os.pathsep` is skipped with a debug log, never split (a split entry would be relative and
+  would resolve against the command's cwd).
+- **Fix batch 2 (the workspace selection is per worktree).** The selection is keyed by
+  `paths.workspace_key`, which hashes the resolved path, so a linked git worktree has its own key
+  and the selection made in the main repository does not apply in the worktree (the project
+  memory has a deliberate inheritance rule for that case; the output style does not). The
+  behaviour is stated here and in the `/output-style` help (Task 5) instead of being changed:
+  a style is a per-workspace choice, and a worktree is a different workspace.

@@ -9,6 +9,9 @@ The DANGEROUS grant kinds (``shell_exec`` (hooks / ``!bash`` commands run shell)
 ``process_spawn`` (stdio MCP launches a subprocess), ``permission_widen``
 (``permissions.yaml`` grants more authority), ``network`` (an http hook sends hook data, possibly env
 secrets, to a URL)) are what the F34 trust gate (``ziro.core.trust.plugin_dangerous_allowed``) governs.
+A plugin's ``bin/`` (D53) and its output styles (D54) ask for a grant of their
+own: the first puts code on the shell PATH, the second puts text into the
+system prompt of every model call, so both need the user's consent.
 """
 
 from __future__ import annotations
@@ -24,16 +27,24 @@ DANGEROUS_GRANT_KINDS: frozenset[str] = frozenset(
     {"shell_exec", "process_spawn", "permission_widen", "network"}
 )
 
+# The grant a plugin shipping a bin/ directory asks for (D53).
+BIN_GRANT_DETAIL = "bin/ appended to PATH for shell commands"
+
+# The grant a plugin shipping an OUTPUT STYLE asks for (D54). The style body is
+# prompt text: it is injected into the system prompt of every model call of every
+# turn, so the user has to consent to it like any other trust-gated grant (the
+# style is bound to the plugin's content hash, so an edit re-revokes it).
+STYLE_GRANT_KIND = "prompt_grant"
+STYLE_GRANT_DETAIL = "output style text added to the system prompt"
+
 # Human-readable one-liners for the manifest (kept ASCII for cp1252 consoles).
 _GRANT_BLURB: dict[str, str] = {
     "shell_exec": "runs shell commands",
     "process_spawn": "spawns a subprocess",
     "permission_widen": "widens tool permissions",
     "network": "sends hook data to a URL",
+    STYLE_GRANT_KIND: "adds text to the system prompt",
 }
-
-# The grant a plugin shipping a bin/ directory asks for (D53).
-BIN_GRANT_DETAIL = "bin/ appended to PATH for shell commands"
 
 # Component-kind → plural label for the counts line.
 _KIND_LABEL: dict[str, str] = {
@@ -95,6 +106,10 @@ def plugin_has_dangerous_grants(plugin: Plugin) -> bool:
     if plugin.has_bin:
         # D53: the plugin's bin/ goes on the shell PATH, so it is a shell grant.
         return True
+    if any(comp.kind == "output_style" for comp in plugin.components):
+        # D54: the style body is prompt text, injected into the system prompt of
+        # every model call: it needs the user's consent like any other grant.
+        return True
     return any(
         g.kind in DANGEROUS_GRANT_KINDS
         for comp in plugin.components
@@ -122,6 +137,12 @@ def build_consent_manifest(plugin: Plugin) -> ConsentManifest:
         seen = distinct.setdefault("shell_exec", [])
         if BIN_GRANT_DETAIL not in seen:
             seen.append(BIN_GRANT_DETAIL)
+    if any(comp.kind == "output_style" for comp in plugin.components):
+        # D54: the style body is prompt text, so it asks for a consent of its own.
+        grouped[STYLE_GRANT_KIND] += 1
+        seen = distinct.setdefault(STYLE_GRANT_KIND, [])
+        if STYLE_GRANT_DETAIL not in seen:
+            seen.append(STYLE_GRANT_DETAIL)
     dangerous = [
         GrantSummary(kind=k, count=grouped[k], detail=distinct[k][0] if distinct[k] else "", details=tuple(distinct[k]))
         # stable order: by kind name so the manifest is deterministic

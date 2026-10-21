@@ -50,7 +50,8 @@ def _update_prefs(change: Callable[[dict[str, Any]], bool | None]) -> bool:
                 return False
             save_prefs(data)
             return True
-    except OSError as exc:  # a read-only or full data dir must not break a session
+    except Exception as exc:  # noqa: BLE001 - a read-only data dir or a value
+        # that cannot be serialized must not break a session
         logger.warning("the UI preferences could not be written: {}", exc)
         return False
 

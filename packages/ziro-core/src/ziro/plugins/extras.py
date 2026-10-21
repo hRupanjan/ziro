@@ -16,6 +16,11 @@ resolve to a direct child of the plugin root (never the root itself). The trust
 hash skips every file that resolves outside the plugin root, so an
 out-of-tree target would be unhashed code on PATH.
 
+A ``bin/`` whose path holds the path separator is skipped (with a debug log):
+a PATH entry that holds the separator is split by the shell into two entries,
+and the second one is relative (resolved against the command's cwd instead of
+the plugin tree).
+
 Import-light: nothing from ``ziro.tools``, ``ziro.graph``, ``ziro.webfetch`` or
 ``ziro.plugins.discovery`` is imported at module level. Every import this
 module needs is done inside the function, so importing ``extras`` never pulls
@@ -147,7 +152,18 @@ def plugin_bin_dirs(configurable: Mapping[str, object]) -> list[str]:
                 continue
             if not _bin_is_contained(base, bin_dir):
                 continue
-            out.append(str(bin_dir))
+            path = str(bin_dir)
+            if os.pathsep in path:
+                # A PATH entry that holds the separator is SPLIT by the shell into
+                # two entries, and the second one is relative (resolved against the
+                # command's cwd instead of the plugin tree). The dir is skipped,
+                # never split.
+                logger.debug(
+                    "the plugin bin/ dir of {} is not on the PATH: its path holds "
+                    "the path separator", p.id,
+                )
+                continue
+            out.append(path)
         return out
     except Exception:  # noqa: BLE001 - the PATH must never break a shell call
         logger.debug("plugin_bin_dirs failed", exc_info=True)

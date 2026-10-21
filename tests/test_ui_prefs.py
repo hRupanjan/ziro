@@ -20,3 +20,11 @@ def test_corrupt_prefs_file_reads_as_empty(tmp_path, monkeypatch):
     assert ui_prefs.get_theme_pref() is None
     ui_prefs.set_theme_pref("gruvbox")
     assert ui_prefs.get_theme_pref() == "gruvbox"
+
+
+def test_a_value_that_cannot_be_serialized_never_raises(tmp_path, monkeypatch):
+    """The prefs write is tolerant: a value JSON cannot hold is a log line, not
+    a crash (the callers pass strings today, but the seam must hold)."""
+    monkeypatch.setattr(ui_prefs, "PREFS_PATH", tmp_path / "ui_prefs.json")
+    assert ui_prefs._update_prefs(lambda d: d.__setitem__("theme", object())) is False
+    assert ui_prefs.get_theme_pref() is None
