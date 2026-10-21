@@ -37,9 +37,11 @@ First, because this file is size-capped at ingestion and these are the expensive
 - **MCP**: per-call invocation timeout in `mcp_client.py` (slow remote once froze turns);
   `_PrintCapture.fileno()==-1` + mcp import-time errlog default once killed stdio spawns under Textual.
 - **Strong typing** — replace declared `Any` with the concrete inferred type; keep `mypy .` green.
-- **Synthetic user-role messages** (`reprompt_nudge`, `budget_nudge`, `ziro_media_followup`, `ziro_ref_inline`) are
+- **Synthetic user-role messages** (`reprompt_nudge`, `budget_nudge`, `ziro_media_followup`, `ziro_ref_inline`,
+  `ziro_monitor_wake`) are
   not the user. Any scan for the latest user message or a turn boundary must use `is_synthetic_human`
-  (`ziro/graph/state.py`).
+  (`ziro/graph/state.py`). A monitor wake (D101) is synthetic but IS a turn start
+  (`is_turn_start` returns True for it): the context must refresh so the model reads the monitor output.
 
 ## Commands
 
@@ -163,7 +165,10 @@ persona + running compaction summary into the system prompt each call.
   `v1` is additive-only. Schema strictness (`additionalProperties: false`) is schema-side; runtime stays
   `extra="ignore"`. Every config YAML writer goes through `settings_io.dump_config`, which writes the
   `yaml-language-server` modeline that `yaml.dump` would drop; `tests/test_config_writers.py`
-  fails on a writer that bypasses it.
+  fails on a writer that bypasses it. `settings_io.write_section`/`fold_agent_dir` write ATOMICALLY under
+  `state.fileio.file_lock` (the read, the merge and the write all under the lock), and the lock FILE lives
+  OUTSIDE the tree it protects (`settings_io.settings_lock_path` → `<user root>/locks/`): a lock file inside a
+  hashed project `.ziro` tree would change its trust hash and silently revoke the project's trust.
   `meta`, `persona`, `tools`, `mcp`, `plugins`, `registry.yaml` and the layer-root `security` / `skills` load through models (`ziro/core/agent_models.py`,
   `ziro/tools/mcp_models.py`) via `validate_lenient` (bad value = default + a `ziro.config` warning; an
   MCP server with invalid `auth` is dropped whole). The MCP runtime still takes plain dicts:
@@ -697,7 +702,12 @@ explicitly trusted** — the security spine.
   merely DISABLED keeps its process but its lines reach neither the model nor the UI (D56). The teardown stops
   the monitors FIRST (before any long await) and waits (bounded) for the killed trees. The opt-in wake (D101,
   `plugin_config.yaml`'s `monitor_wake`) is TUI-only: a delivered line may start a turn (at most one per 30 s
-  per monitor, at most 3 turns per 5 min); the REPL never starts a turn by itself.
+  per monitor, at most 3 turns per 5 min); the REPL never starts a turn by itself. **A wake never cancels a user
+  turn**: the turn worker is EXCLUSIVE, so the wake is queued BEHIND the lines the user typed (`_pending_wake` +
+  `_turn_scheduled`) and runs in the same drain worker, and the drain RE-READS the opt-in, the plugin's
+  trust/active state and the thread's unread content before it fires. The plugin-controlled label is reduced to a
+  safe charset (no `@`, no bracket, no whitespace: it is a name, not free text) and the wake's human message is
+  tagged synthetic (`ziro_monitor_wake`) and built with `parse_refs=False`, so it never becomes a file reference.
 - **Frontmatter (D86)**: one parser `ziro/skills/frontmatter.py` (re-exported as `ziro.plugins.frontmatter`)
   for Ziro's own skills, plugin skills and plugin commands: Agent Skills core (`name`, `description`,
   `license`, `compatibility`, `metadata`, `allowed-tools`), CC extensions, unknown keys ignored, both

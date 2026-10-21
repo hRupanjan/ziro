@@ -1312,12 +1312,31 @@ class TurnRunner:
         """ChatSession-duck-typed delegate (shared /user handler)."""
         self.switch_user(user_id)
 
-    def make_human(self, raw_text: str, attach: list[str] | None, *, outside_media: bool = False):
+    def make_human(
+        self,
+        raw_text: str,
+        attach: list[str] | None,
+        *,
+        outside_media: bool = False,
+        parse_refs: bool = True,
+        synthetic_tag: str | None = None,
+    ):
         """The turn's HumanMessage: ``@path`` refs plus ``--attach`` paths.
-        ``outside_media`` only where the local user typed ``raw_text``."""
+        ``outside_media`` only where the local user typed ``raw_text``.
+
+        ``parse_refs=False``: the text is NOT the user's (a plugin-controlled
+        message, e.g. the monitor wake), so no ``@path`` is read out of it and
+        it can never become a file attachment. ``synthetic_tag``: the tag
+        that marks the message as one the graph injected, so every "latest
+        REAL user message" scan skips it."""
         assert self.attach_cfg is not None  # set by rebuild_for_agent
-        return build_turn(raw_text, attach, self.attach_cfg, self.fs_cfg, self.thread_id,
-                          outside_media=outside_media)
+        human, paths = build_turn(raw_text, attach, self.attach_cfg, self.fs_cfg, self.thread_id,
+                                  outside_media=outside_media, parse_refs=parse_refs)
+        if synthetic_tag:
+            human = human.model_copy(update={
+                "additional_kwargs": {**(human.additional_kwargs or {}), synthetic_tag: True},
+            })
+        return human, paths
 
     async def run_turn(
         self,

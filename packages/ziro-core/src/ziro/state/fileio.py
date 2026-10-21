@@ -77,9 +77,14 @@ _FILE_LOCK = threading.RLock()
 
 
 @contextlib.contextmanager
-def file_lock(path: Path) -> Iterator[None]:
+def file_lock(path: Path, *, lock_path: Path | None = None) -> Iterator[None]:
     """Hold an exclusive lock for ``path``'s read-modify-write (a thread lock
     plus a ``<path>.lock`` file lock, so other processes wait too).
+
+    ``lock_path`` puts the lock FILE somewhere else: a file written into a
+    hashed tree (a project's ``.ziro``) would change that tree's hash and
+    silently revoke the project's trust, so the lock of such a write lives
+    outside it (keyed by the path it protects).
 
     A lock file that cannot be created or locked is not fatal: the write
     itself is still atomic.
@@ -87,7 +92,7 @@ def file_lock(path: Path) -> Iterator[None]:
     with _FILE_LOCK:
         fd: int | None = None
         try:
-            lock = path.with_name(path.name + ".lock")
+            lock = lock_path if lock_path is not None else path.with_name(path.name + ".lock")
             try:
                 lock.parent.mkdir(parents=True, exist_ok=True)
                 fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)

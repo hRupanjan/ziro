@@ -252,6 +252,13 @@ class ZiroTUI(App):
         # a monitor whose output the model's own turn keeps re-triggering must
         # not wake the session forever).
         self._monitor_wake_turns: list[float] = []
+        # A turn is SCHEDULED or running. The turn worker is exclusive, so a
+        # second one would cancel the first: every turn start goes through
+        # this flag, and the wake waits behind it (a typed line always wins).
+        self._turn_scheduled: bool = False
+        # The prepared monitor wake, waiting for its turn (behind the lines the
+        # user typed). It runs in the same drain worker as the typed lines.
+        self._pending_wake: "HumanMessage | None" = None
         self._build_ready: bool = runner is not None
         # Fires the one-time MCP settle summary on the mcp_done False→True edge.
         # Init True so the boot-phase tick (which posts mcp_done: True) isn't an edge.
@@ -798,6 +805,37 @@ class ZiroTUI(App):
         a wake path at all: the REPL never starts a turn by itself."""
         return getattr(getattr(self.runner, "plugin_gate", None), "monitor_wake", False) is True
 
+    def _monitor_wake_content(self) -> bool:
+        """Whether the CURRENT thread still holds monitor output the model has not read.
+
+        The wake notice names the "Plugin monitors" section, so it may only
+        fire when that section really holds something: after a ``/clear`` the
+        lines are dropped, and a line another turn already read is no reason
+        to spend a turn on."""
+        from ziro.plugins.monitors import get_monitor_manager
+
+        thread_id = getattr(self.runner, "thread_id", None)
+        if not thread_id:
+            return False
+        try:
+            return get_monitor_manager().has_pending(str(thread_id))
+        except Exception:  # noqa: BLE001 - a broken manager holds the wake back
+            return False
+
+    def _monitor_wake_allowed(self, label: str) -> bool:
+        """Whether the plugin behind this label may still wake the session.
+
+        Re-checked when the wake fires (not only when the line arrived): the
+        plugin may have been disabled, uninstalled or held back for a new
+        consent in between."""
+        from ziro.plugins.monitors import get_monitor_manager
+
+        thread_id = str(getattr(self.runner, "thread_id", "") or "")
+        try:
+            return get_monitor_manager().wake_allowed(thread_id, label)
+        except Exception:  # noqa: BLE001 - a broken manager holds the wake back
+            return False
+
     def _monitor_wake_window_left(self, now: float, max_turns: int, window_s: float) -> float:
         """How long the window cap still holds the wake back (0 = it may wake).
 
@@ -846,15 +884,26 @@ class ZiroTUI(App):
         label inside the rate limit. Every ready label shares ONE turn, whose
         message NAMES the monitors only: the lines themselves reach the model
         through the ``monitors`` context channel (the fenced plugin data),
-        never as the user's message."""
+        never as the user's message.
+
+        A wake NEVER cancels a user turn: the turn worker is exclusive, so a
+        wake that started its own worker would cancel the turn the session had
+        already scheduled (and with it the line the user typed). The wake
+        therefore waits: it is queued BEHIND the lines the user typed and runs
+        in the same drain worker, and it is skipped while a turn is scheduled
+        or running."""
+        from ziro.graph.state import MONITOR_WAKE
         from ziro.plugins.monitors import wake_notice
 
-        if self._busy or self.runner is None or not self._monitor_wake_due:
+        if self.runner is None or not self._monitor_wake_due:
             return
-        if self._pending_input:
-            # A typed line goes first: the wake waits for the turn boundary
-            # (the plan's rule) instead of preempting what the user typed.
+        if not self._monitor_wake_enabled():
+            # The opt-in was turned off after the line arrived: the due labels
+            # are dropped (the wake reads the opt-in when it would fire).
+            self._monitor_wake_due.clear()
             return
+        if self._busy:
+            return  # a turn runs: the wake waits for the turn boundary
         now = time.monotonic()
         ready: list[str] = []
         for label in sorted(self._monitor_wake_due):
@@ -865,18 +914,77 @@ class ZiroTUI(App):
                 self._arm_monitor_wake_timer(label, delay)
         if not ready:
             return
+        # The plugin behind a label must still be allowed to wake the session
+        # (trusted, active, no pending consent): the rate limit can hold a
+        # wake back for 30 s, and the plugin may have changed since.
+        allowed = [label for label in ready if self._monitor_wake_allowed(label)]
+        for label in ready:
+            if label not in allowed:
+                self._monitor_wake_due.discard(label)
+        if not allowed:
+            return
         try:
-            human, _paths = self.runner.make_human(wake_notice(ready), attach=None)
+            human, _paths = self.runner.make_human(
+                wake_notice(allowed), attach=None, parse_refs=False, synthetic_tag=MONITOR_WAKE,
+            )
         except Exception:  # noqa: BLE001 - a broken wake must never crash the UI
             from loguru import logger
 
             logger.warning("the plugin monitor wake could not be built", exc_info=True)
             return
-        for label in ready:
+        for label in allowed:
             self._monitor_wake_last[label] = now
             self._monitor_wake_due.discard(label)
         self._monitor_wake_turns.append(now)
+        if self._turn_scheduled or self._pending_input:
+            # A turn is scheduled or the user has a line queued: the wake waits
+            # BEHIND them (a typed line always wins). It runs in the same drain
+            # worker, after the queued lines.
+            self._pending_wake = human
+            self.call_after_refresh(self._drain_pending)
+            return
+        self._start_wake_turn(human)
+
+    def _start_wake_turn(self, human: "HumanMessage") -> None:
+        """Start the prepared wake turn (it may still have been overtaken)."""
+        if not self._wake_may_fire():
+            return
+        self._write_wake_notice(human)
         self._start_turn(human)
+
+    async def _run_wake_turn(self, human: "HumanMessage") -> None:
+        """Run the prepared wake turn inside the drain worker (behind the lines
+        the user typed)."""
+        if not self._wake_may_fire():
+            return
+        self._write_wake_notice(human)
+        await self._drive(human)
+
+    def _wake_may_fire(self) -> bool:
+        """Whether a prepared wake may still start.
+
+        Re-checked at the moment the turn would start: the opt-in may have
+        been turned off, and the monitor content the notice names may have
+        been read (or dropped) by another turn in the meantime."""
+        if self.runner is None:
+            return False
+        if not self._monitor_wake_enabled():
+            return False
+        return self._monitor_wake_content()
+
+    def _write_wake_notice(self, human: "HumanMessage") -> None:
+        """Show the woken turn in the transcript as a MONITOR-triggered turn.
+
+        The typed path writes the user's line; the wake has no user line, so
+        the notice is written dim (like the subagent notice) - otherwise the
+        transcript shows an agent reply with no visible trigger."""
+        from ziro.graph.state import extract_text
+
+        try:
+            log = self.query_one(TranscriptLog)
+            log.write(f"[dim]⤷ {markup_escape(extract_text(human.content))}[/dim]")
+        except Exception:  # noqa: BLE001 - transcript not mounted
+            pass
 
     def _tick_startup(self) -> None:
         if self.runner is None:
@@ -1256,7 +1364,7 @@ class ZiroTUI(App):
             self.query_one(WorkingIndicator).stop()
             if self._deferred_actions:
                 await self._drain_deferred_actions()
-            if self._build_ready and self._pending_input:
+            if self._build_ready and (self._pending_input or self._pending_wake):
                 self.call_after_refresh(self._drain_pending)
 
     def action_toggle_sidebar(self) -> None:
@@ -1695,7 +1803,9 @@ class ZiroTUI(App):
         # drop it) and replay it, in order, once the engine is ready / the turn ends.
         # This is what makes the chat typable mid-turn: typing + Enter is captured,
         # not silently discarded behind the busy guard.
-        if not self._build_ready or self._busy:
+        # A SCHEDULED turn (its worker has not had its first slice yet) queues the
+        # line too: the turn worker is exclusive, so a new one would cancel it.
+        if not self._build_ready or self._busy or self._turn_scheduled:
             self._pending_input.append(text)
             why = "starting…" if not self._build_ready else "after current turn"
             self.query_one(TranscriptLog).write(f"[dim]queued ({why}): {text}[/dim]")
@@ -1730,10 +1840,24 @@ class ZiroTUI(App):
             self._start_turn(human)
 
     def _drain_pending(self) -> None:
-        """F26: replay input queued while booting, in order, once the engine is ready."""
+        """F26: replay input queued while booting, in order, once the engine is ready.
+
+        The queue holds the lines the user typed AND the prepared monitor wake
+        (D101). The wake runs BEHIND the typed lines: a typed line always wins.
+
+        The worker is exclusive, so it may only start when no turn is scheduled
+        or running: it would cancel that turn (and with it the line the user
+        typed)."""
+        if self._turn_scheduled:
+            # A turn is scheduled or running: the queue waits for its boundary
+            # (the next turn end drains it again).
+            return
         pending, self._pending_input = self._pending_input, []
-        if pending:
-            self.run_worker(self._drain_seq(pending), exclusive=True)
+        wake, self._pending_wake = self._pending_wake, None
+        if not pending and wake is None:
+            return
+        self._turn_scheduled = True
+        self.run_worker(self._drain_seq(pending, wake), exclusive=True)
 
     def _drain_subagent_events(self) -> None:
         """Phase 2: deliver background-subagent completions queued during a turn,
@@ -1745,9 +1869,15 @@ class ZiroTUI(App):
         for msg in events:
             self._handle_subagent_done(msg)
 
-    async def _drain_seq(self, pending: list[str]) -> None:
-        for text in pending:
-            await self._dispatch_line(text, await_turn=True)
+    async def _drain_seq(self, pending: list[str], wake: "HumanMessage | None" = None) -> None:
+        """Run the queued work in order: the lines the user typed, then the wake."""
+        try:
+            for text in pending:
+                await self._dispatch_line(text, await_turn=True)
+            if wake is not None:
+                await self._run_wake_turn(wake)
+        finally:
+            self._turn_scheduled = False
 
     async def _handle_command(self, text: str, *, await_turn: bool = False) -> bool:
         """Execute a slash/hash command in the TUI. Returns True if handled (no
@@ -2357,7 +2487,11 @@ class ZiroTUI(App):
         if human is not None:
             await self._drive(human)
         else:  # no turn follows, so replay what arrived meanwhile here
-            if self._build_ready and self._pending_input:
+            # D101: the wake is prepared BEFORE the queue drain, so it can be
+            # queued BEHIND the lines the user typed (a typed line wins).
+            if self._monitor_wake_due:
+                self.call_after_refresh(self._drain_monitor_wake)
+            if self._build_ready and (self._pending_input or self._pending_wake):
                 self.call_after_refresh(self._drain_pending)
             if self._pending_subagent_events:
                 self.call_after_refresh(self._drain_subagent_events)
@@ -2365,10 +2499,6 @@ class ZiroTUI(App):
             # written to the transcript now that it is over.
             if self._pending_monitor_lines:
                 self.call_after_refresh(self._flush_monitor_lines)
-            # D101: a monitor line that arrived during the turn may start the
-            # next one (the wake waits for the turn boundary).
-            if self._monitor_wake_due:
-                self.call_after_refresh(self._drain_monitor_wake)
 
     _VOICE_ON_MSG = (
         "[green]Voice ON.[/green] [dim]Ctrl+R to start/stop recording "
@@ -2837,8 +2967,20 @@ class ZiroTUI(App):
 
     def _start_turn(self, human: "HumanMessage") -> None:
         """Live-input path: schedule the turn in the exclusive worker (non-blocking,
-        so typing stays responsive). The queue-drain path awaits ``_drive`` directly."""
-        self.run_worker(self._drive(human), exclusive=True)
+        so typing stays responsive). The queue-drain path awaits ``_drive`` directly.
+
+        The flag marks the turn as SCHEDULED: the worker is exclusive, so a
+        second turn worker would cancel this one. Every other turn start (the
+        wake, the queue drain) checks it and waits instead."""
+        self._turn_scheduled = True
+        self.run_worker(self._drive_turn(human), exclusive=True)
+
+    async def _drive_turn(self, human: "HumanMessage") -> None:
+        """Run one scheduled turn and clear the scheduled flag when it ends."""
+        try:
+            await self._drive(human)
+        finally:
+            self._turn_scheduled = False
 
     def _show_help(self) -> None:
         """/help: a scrollable popup listing commands grouped under
@@ -2928,8 +3070,16 @@ class ZiroTUI(App):
             # from here would cancel this one mid-finally.
             if self._deferred_actions:
                 await self._drain_deferred_actions()
+            # D101: a monitor line that arrived during the turn may start the
+            # next one (the wake waits for the turn boundary). It is scheduled
+            # BEFORE the queue drain: the wake is queued BEHIND the lines the
+            # user typed (a typed line always wins), so the drain must see it.
+            if self._monitor_wake_due:
+                self.call_after_refresh(self._drain_monitor_wake)
             # Replay anything typed while the turn ran, in order, once it's done.
-            if self._build_ready and self._pending_input:
+            # The drain also carries the prepared monitor wake, so it is
+            # scheduled whenever the queue holds anything.
+            if self._build_ready and (self._pending_input or self._pending_wake):
                 self.call_after_refresh(self._drain_pending)
             # Phase 2: deliver background-subagent completions that arrived during
             # the turn, now that it's over (after input replay — a re-invoke turn
@@ -2940,10 +3090,6 @@ class ZiroTUI(App):
             # written to the transcript now that it is over.
             if self._pending_monitor_lines:
                 self.call_after_refresh(self._flush_monitor_lines)
-            # D101: a monitor line that arrived during the turn may start the
-            # next one (the wake waits for the turn boundary).
-            if self._monitor_wake_due:
-                self.call_after_refresh(self._drain_monitor_wake)
             # F28 N1: the AI thread title lands fire-and-forget ~1-2s after the
             # first turn (ziro.core.thread_titles, via run_turn) — refresh the
             # footer once more so the generated name appears without waiting for

@@ -72,6 +72,7 @@ class _FakeProfile:
 class _FakeHuman:
     def __init__(self, text: str) -> None:
         self.content = text
+        self.additional_kwargs: dict = {}
 
 
 @dataclass
@@ -167,9 +168,21 @@ class _FakeRunner:
             return True
         return False
 
-    def make_human(self, text: str, attach: Any, *, outside_media: bool = False) -> tuple[_FakeHuman, list]:
+    def make_human(
+        self,
+        text: str,
+        attach: Any,
+        *,
+        outside_media: bool = False,
+        parse_refs: bool = True,
+        synthetic_tag: str | None = None,
+    ) -> tuple[_FakeHuman, list]:
         self.outside_media = outside_media
-        return _FakeHuman(text), []
+        self.parse_refs = parse_refs
+        human = _FakeHuman(text)
+        if synthetic_tag:
+            human.additional_kwargs[synthetic_tag] = True
+        return human, []
 
     async def run_turn(self, human, *, renderer, on_event=None) -> TurnResult:
         self.runs.append(human)

@@ -120,7 +120,8 @@ class PluginsSection(BaseModel):
     monitor_wake: bool = Field(
         default=False,
         description="In the TUI, a plugin monitor line that arrives while idle starts a turn "
-        "(at most once per 30 s per monitor); lines during a turn wait for its end. "
+        "(at most once per 30 s per monitor, and at most 3 wake turns per 5 minutes); "
+        "lines during a turn wait for its end. "
         "The REPL never starts a turn by itself.",
     )
 

@@ -93,3 +93,78 @@ def test_fold_writes_modeline(tmp_path: Path) -> None:
     assert fold_agent_dir(agent) == ["shell"]
     first = (agent / "settings.yaml").read_text(encoding="utf-8").splitlines()[0]
     assert first == MODELINE_PREFIX + schema_url("agent-settings")
+
+
+def test_a_config_write_never_lands_a_lock_file_in_a_hashed_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lock file of a settings write lives OUTSIDE the tree it protects.
+
+    A project's ``.ziro`` tree is hashed (the trust record): a lock file
+    written into it is not config, but it would change the hash and silently
+    revoke the project's trust - with it the dangerous config layers
+    (permissions, mcp, hooks, plugins)."""
+    from ziro.core import settings_io, trust
+
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    project = tmp_path / "project"
+    agent = project / ".ziro" / "agents" / "a"
+    agent.mkdir(parents=True)
+    write_section(agent, "plugins", {"enabled": True})
+    # A project the user trusted holds no lock file (a lock file is not config).
+    for lock in agent.glob("*.lock"):
+        lock.unlink()
+    trust.record_trust(project)
+    assert trust.is_trusted(project)
+
+    write_section(agent, "plugins", {"enabled": True})  # the same content
+
+    assert trust.is_trusted(project), "a config write revoked the project's trust"
+    assert sorted(p.name for p in agent.iterdir()) == ["settings.yaml"]
+    # The lock is still taken - it just does not live in the hashed tree.
+    locks = list((tmp_path / "home" / "locks").glob("*.lock"))
+    assert locks, "the settings write is no longer locked"
+
+
+def test_two_writers_never_lose_a_section(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read, the merge and the write happen UNDER the lock.
+
+    Two writers that both read the old document would lose one section: the
+    second write would carry only its own section."""
+    import threading
+
+    from ziro.core import settings_io
+
+    agent = tmp_path / "agents" / "a"
+    agent.mkdir(parents=True)
+    barrier = threading.Barrier(2, timeout=2.0)
+    real_read = settings_io.read_settings
+
+    def _slow_read(agent_dir: Path) -> dict:
+        doc = real_read(agent_dir)
+        try:
+            barrier.wait()  # both writers read the same document
+        except threading.BrokenBarrierError:
+            pass
+        return doc
+
+    monkeypatch.setattr(settings_io, "read_settings", _slow_read)
+
+    errors: list[BaseException] = []
+
+    def _write(section: str) -> None:
+        try:
+            settings_io.write_section(agent, section, {"ok": True})
+        except BaseException as exc:  # noqa: BLE001 - the test asserts on it
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_write, args=(s,)) for s in ("plugins", "meta")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert not errors
+    doc = settings_io.read_settings(agent)
+    assert set(doc) == {"plugins", "meta"}
