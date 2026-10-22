@@ -2241,11 +2241,11 @@ def test_strict_security_keeps_everything_inert(installed, monkeypatch):
 - Modify: `AGENTS.md` ("Plugins - Track J" section; the "Shell execution" bullet list)
 - Scratch (untracked): `.nightly/pr6-*.{log,txt,json,md}`
 
-- [ ] **Step 1:** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr6-final.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr6-final.log | sed 's/ - .*//' | sort > .nightly/pr6-final-failures.txt`; `comm -13 .nightly/baseline-failures.txt .nightly/pr6-final-failures.txt` must print nothing.
-- [ ] **Step 2:** `uv run mypy .`: `Success: no issues found`. `git diff feat/plugins-cc-5-marketplace -- packages | grep -n "^+.*\bAny\b"` shows no new declared `Any`.
-- [ ] **Step 3:** `uv run ziro schema --check` (exit 0). The only config model change is Task 8b's `PluginsSection.monitor_wake` (already regenerated and committed there; `ui_prefs.json` and `Palette` are not schema models); if `--check` fails anyway, run `uv run ziro schema --write`, confirm the diff is only from this PR's changes, and commit `chore(schemas): regenerate` (trailer).
-- [ ] **Step 4:** On Linux only, `uv run pytest tests/test_tui_snapshots.py tests/test_onboarding_snapshots.py tests/test_skills_snapshot.py -q -p no:cacheprovider`. Expected: PASS without regeneration. If one fails, regenerate only that node id (Global Constraints), inspect, commit `test(tui): regenerate <node id> snapshot` (trailer).
-- [ ] **Step 5: AGENTS.md.** In "Plugins - Track J", add one bullet (no em-dashes, keep it short; the file is size-capped):
+- [x] **Step 1:** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr6-final.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr6-final.log | sed 's/ - .*//' | sort > .nightly/pr6-final-failures.txt`; `comm -13 .nightly/baseline-failures.txt .nightly/pr6-final-failures.txt` must print nothing.
+- [x] **Step 2:** `uv run mypy .`: `Success: no issues found`. `git diff feat/plugins-cc-5-marketplace -- packages | grep -n "^+.*\bAny\b"` shows no new declared `Any`.
+- [x] **Step 3:** `uv run ziro schema --check` (exit 0). The only config model change is Task 8b's `PluginsSection.monitor_wake` (already regenerated and committed there; `ui_prefs.json` and `Palette` are not schema models); if `--check` fails anyway, run `uv run ziro schema --write`, confirm the diff is only from this PR's changes, and commit `chore(schemas): regenerate` (trailer).
+- [x] **Step 4:** On Linux only, `uv run pytest tests/test_tui_snapshots.py tests/test_onboarding_snapshots.py tests/test_skills_snapshot.py -q -p no:cacheprovider`. Expected: PASS without regeneration. If one fails, regenerate only that node id (Global Constraints), inspect, commit `test(tui): regenerate <node id> snapshot` (trailer).
+- [x] **Step 5: AGENTS.md.** In "Plugins - Track J", add one bullet (no em-dashes, keep it short; the file is size-capped):
 ```
 - **Extras (PR 6)** `ziro/plugins/{extras,output_styles,monitors,bundles}.py`, `ziro_cli/tui/cc_theme.py`:
   trusted+active plugin `bin/` is APPENDED to `run_shell` PATH per call (`plugin_bin_dirs`; needs
@@ -2264,7 +2264,7 @@ def test_strict_security_keeps_everything_inert(installed, monkeypatch):
   it and the `/settings` theme list read one `theme.theme_choices()`.
 ```
   In "Shell execution", extend the "Always-on safety" bullet's env sentence with: `trusted plugin bin/ dirs appended to PATH (see Plugins)`. Commit `docs(agents): PR 6 plugin extras` (trailer).
-- [ ] **Step 6: Real-install check (outside pytest, on the server, read-only).** `python scripts/plugins_cc_scan.py --json > .nightly/scan-pr6.json` and `diff .nightly/scan-pr5.json .nightly/scan-pr6.json` (expected: identical; the scan counts plugin source features, which this PR does not change). Then the read-only listing (it never imports plugins, so it writes no `.mcpb-cache`):
+- [x] **Step 6: Real-install check (outside pytest, on the server, read-only).** `python scripts/plugins_cc_scan.py --json > .nightly/scan-pr6.json` and `diff .nightly/scan-pr5.json .nightly/scan-pr6.json` (expected: identical; the scan counts plugin source features, which this PR does not change). Then the read-only listing (it never imports plugins, so it writes no `.mcpb-cache`):
 ```bash
 python - <<'EOF' > .nightly/pr6-real-extras.txt
 import json, os, pathlib

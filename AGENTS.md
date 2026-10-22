@@ -475,7 +475,7 @@ per-agent `deny`, optional allowlist, optional `confine` cwd. **Backstop, not a 
   running on teardown, `bg_shell_ttl_hours` GCs them, and the rich REPL is not wired for recovery.
   Docs: `docs/superpowers/{specs,plans}/2026-07-24-durable-background-shells*.md`.
 - **Always-on safety**: `timeout_s` + process-tree kill (`taskkill /T` / `killpg`); output capped twice;
-  env scrubbed to `env_passthrough` only. **Audit** `ziro/tools/shell_audit.py` (`log_intent`/`log_outcome`,
+  env scrubbed to `env_passthrough` only, plus trusted plugin `bin/` dirs appended to PATH (see Plugins). **Audit** `ziro/tools/shell_audit.py` (`log_intent`/`log_outcome`,
   wired in `hooks.yaml` matcher `*run_shell`) → `data/audit/shell-audit.jsonl` + `tool_audit` table.
   Shipped opt-in: `researcher` (host). Sandbox mode ships the image `ziro-pdf:latest`
   (`docker compose build pdf-sandbox`) for any agent that sets `mode: sandbox`.
@@ -676,6 +676,24 @@ explicitly trusted** — the security spine.
   `shell:run_shell` and F06 verdict (`plugins/shell_blocks.py`), `ask` shows `ApprovalModal` with the
   `plugin command` chip, output `@` escaped; untrusted blocks are stripped. `/plugins trust|untrust <id>` and
   `ziro plugin trust|untrust <id>` trust a discovered (CC-installed) plugin.
+- **Extras (PR 6)** `ziro/plugins/{extras,output_styles,bundles}.py`, `ziro_cli/tui/cc_theme.py`. Each is
+  inert until the plugin is ACTIVE and trusted (`plugin_dangerous_allowed`, no `pending_trust`). **`bin/`**:
+  `extras.plugin_bin_dirs` APPENDS (never prepends) the dirs to the `run_shell` PATH on EVERY call, through
+  `ZIRO_PLUGIN_BIN` (`tools/shell.py`) and an export that runs AFTER the login profile, so a `bash -l` profile
+  that assigns PATH cannot drop them; it needs `configurable["plugins_headless"] is False` (missing = inert), a
+  dir that stays inside the tree (no escaping symlink) and no path separator in it; a persistent bash respawns
+  when the set changes. **Output styles** `<plugin>:<name>`: a consent-gated prompt grant (`prompt_grant`, bound
+  to the content hash), main agent prompt only, the body FENCED as plugin text (`text.prompt_block`);
+  precedence `force-for-plugin` > `-p --output-style` > `/output-style` (per workspace, `ui_prefs.json`). **Themes**
+  `<plugin>:<slug>` are read-only data palettes (hex colours only, known keys only); a WCAG AA contrast guard
+  (4.5:1 text, 3:1 borders) falls back per slot until every approval, consent and error pair passes, and
+  `/theme` and the `/settings` list read one `theme_choices()` snapshot (the REPL re-applies it after `/plugins`).
+  **Bundles** `.mcpb`/`.dxt` extract (zip-slip and size caps) to `<plugin>/.mcpb-cache/` (Claude Code installs:
+  `<USER_ROOT>/plugins/data/<id>/mcpb-cache/`); the archive binding, env consent and url-bundle rules are under
+  "Trust hash" and "Bundle consent". **Info block**: `/plugins info` and `ziro plugin info` list each extra with its state as the RUNTIME sees it
+  (the same functions that launch: thread override, policy gate, headless flag, cached trust verdict, no
+  re-hash, no download) and the real reason when one would not start (missing archive, blocked, option unset,
+  needs consent).
 - **Plugin monitors (D56, D101)** `plugins/monitors.py`: a trusted plugin's long-running watcher, one
   process-wide `MonitorManager` per session. **Fail closed**: a monitor starts only when the run carries the
   EXPLICIT interactive marker (`plugins_headless: False`, D66) AND the `monitors` key (only the TUI launcher
@@ -788,7 +806,7 @@ explicitly trusted** — the security spine.
   the dependencies), and `discovery.dependency_status_lines` says so, with the fix (the install command, or
   "the marketplace does not offer it"), in `ziro plugin list`, `ziro plugin info` and `/plugins`; installing
   the dependency later brings the plugin back on its own, with no reinstall.
-- **Trust hash** (`core/trust.py`) skips `.git/`, `.mcpb-cache/` (except top-level `.mcpb-cache/downloads/`,
+- **Trust hash** (`core/trust.py`, `TRUST_HASH_ALGO = 3`) skips `.git/`, `.mcpb-cache/` (except top-level `.mcpb-cache/downloads/`,
   which is hashed; a staged tree has every `.mcpb-cache` stripped, so a plugin cannot ship unhashed code there) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
   or repairing packages never untrusts). An extracted `.mcpb`/`.dxt` bundle lives in that excluded cache, so it
   is bound to the consented ARCHIVE bytes: the ARCHIVE is the authority (`plugins/bundles.py`: the archive is
@@ -829,7 +847,7 @@ explicitly trusted** — the security spine.
   the plugin (a Claude Code install's url bundle gets the "not downloaded" note, because its cache lives in the
   Ziro data dir, outside the trust hash), a url that carries a credential is refused before it is fetched, stored
   or printed, and a bundled server is ANCHORED to its extraction (its working directory is the extraction dir, and
-  a path it names has to stay inside it). The extraction is verified again at the launch seam
+  a path it names has to stay inside it; the entry point, the command and the paths in argv must be files the ARCHIVE holds, so a file added to the tree can never be the code that runs). A url bundle's download is guarded (https, PR 5's `fetchers.download`, count and total-byte caps) and lands in `.mcpb-cache/downloads/`, which is hashed: changed bytes change the trust hash and need a new consent. The extraction is verified again at the launch seam
   (`tools/mcp_client.py::_build_connection`), because the config is resolved long before the process starts.
   **RESIDUAL**: the binding between a tree and the consented archive is a digest, not an authenticated channel:
   a writer to the USER ROOT can already edit `trusted.json` (and the plugin tree with it), so it can already make
