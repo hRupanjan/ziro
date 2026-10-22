@@ -6351,6 +6351,7 @@ name = "ziro-core"
 source = { editable = "packages/ziro-core" }
 dependencies = [
     { name = "aiosqlite" },
+    { name = "cattrs" },
     { name = "ddgs" },
     { name = "faiss-cpu" },
     { name = "httpx" },
@@ -6405,6 +6406,7 @@ voice-local = [
 [package.metadata]
 requires-dist = [
     { name = "aiosqlite", specifier = "~=0.22.1" },
+    { name = "cattrs", specifier = ">=23.2,<27" },
     { name = "ddgs", specifier = ">=9,<10" },
     { name = "faiss-cpu", specifier = "~=1.14.2" },
     { name = "faster-whisper", marker = "extra == 'all'", specifier = "~=1.2.1" },

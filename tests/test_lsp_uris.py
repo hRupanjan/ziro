@@ -98,7 +98,64 @@ def test_windows_forms_are_converted_on_any_platform():
     win = lambda u: _local_path_text(u, windows=True)  # noqa: E731
     assert win("file:///d%3A/Lab/x.py") == "d:\\Lab\\x.py"
     assert win("file:///D:/Lab/a%20b.py") == "D:\\Lab\\a b.py"
-    assert win("file://server/share/x.py") == "\\\\server\\share\\x.py"
+    assert win("file://server/share/x.py") is None  # a UNC share is never a local file
     assert win("file:///d%3A/a%5C..%5Cb") is None  # an encoded backslash is a separator
     assert win("file:///d%3A/../b") is None
     assert win("file:///x.py") is None  # no drive: not absolute on Windows
+
+
+@pytest.mark.parametrize("uri", [
+    "file://attacker.example/share/x.py",
+    "file:////attacker.example/share/x.py",
+    "file://./pipe/evil",
+    "file://attacker@SSL@443/dav/x.py",
+    "file://127.0.0.1/c$/x.py",
+])
+def test_unc_device_and_webdav_forms_are_refused_on_every_platform(uri):
+    from ziro.lsp.uris import _local_path_text
+
+    assert _local_path_text(uri, windows=True) is None
+    assert _local_path_text(uri, windows=False) is None
+    assert uri_to_path(uri) is None
+
+
+@pytest.mark.parametrize("uri", [
+    "file:///C:/ws/a.py:secret",  # alternate data stream
+    "file:///C:/ws/NUL",  # device names open the device
+    "file:///C:/ws/con.txt",
+    "file:///%5C%5C.%5Cpipe%5Cx",  # `\\.\pipe\x` smuggled as an encoded path
+    "file:///%5C%5C%3F%5CC:%5Cx",
+    "file:///%5C%5Chost%5Cshare%5Cx",
+])
+def test_windows_device_and_stream_forms_are_refused(uri):
+    from ziro.lsp.uris import _local_path_text
+
+    assert _local_path_text(uri, windows=True) is None
+
+
+@pytest.mark.parametrize("uri", [None, 123, ["file:///x"], {"a": 1}, b"file:///x"])
+def test_uri_to_path_never_raises_on_non_strings(uri):
+    assert uri_to_path(uri) is None  # type: ignore[arg-type]
+    assert uri_key(uri) is None  # type: ignore[arg-type]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX special files")
+def test_read_text_safe_reads_only_small_regular_files(tmp_path):
+    import os
+
+    from ziro.lsp.uris import read_text_safe
+
+    f = tmp_path / "a.py"
+    f.write_text("print('hi')\n", encoding="utf-8")
+    assert read_text_safe(f) == "print('hi')\n"
+    assert read_text_safe(f, max_bytes=3) is None  # over the size cap
+    assert read_text_safe(tmp_path / "missing.py") is None
+    assert read_text_safe(tmp_path) is None  # a directory
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    assert read_text_safe(fifo) is None  # returns at once: never blocks on a FIFO
+    link = tmp_path / "link.py"
+    link.symlink_to("/dev/zero")
+    assert read_text_safe(link) is None
+    for special in ("/dev/zero", "/dev/null", "/proc/self/environ", "/proc/self/fd/0", "/sys/kernel/uevent_seqnum"):
+        assert read_text_safe(Path(special)) is None, special

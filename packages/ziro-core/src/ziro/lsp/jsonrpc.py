@@ -21,7 +21,13 @@ from loguru import logger
 HEADER_CAP = 64 * 1024
 BODY_CAP = 32 * 1024 * 1024
 MAX_SERVER_REQUESTS = 128  # server-to-client requests being answered at once
-WRITE_TIMEOUT_S = 30.0  # a peer that stops reading stdin is disconnected
+WRITE_TIMEOUT_S = 30.0  # a peer that stops reading stdin is disconnected, whatever a request's own timeout
+WRITE_CEILING = 2 * BODY_CAP  # bytes queued for a peer that is not reading before it is disconnected
+FRAME_TIMEOUT_S = 30.0  # a frame must arrive in full within this once its first byte did
+REQUEST_HANDLER_TIMEOUT_S = 10.0  # a server-to-client request is answered within this
+MAX_CONTAINERS = 1_500_000  # `{` and `[` bytes per body: a 32 MiB body of `{}` would parse into ~840 MiB
+_MAX_ID_CHARS = 256  # a server request id is echoed back, so it is short
+_LOG_CAP = 100
 _NON_PROTOCOL = "non-protocol output on stdout"
 _LENGTH = re.compile(rb"[0-9]{1,12}")
 _ERROR_TEXT_CAP = 500
@@ -56,27 +62,55 @@ class StreamWriterLike(Protocol):
     def is_closing(self) -> bool: ...
 
 
+_ENCODER = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def _clip(value: object, limit: int = _LOG_CAP) -> str:
+    """A peer-controlled value as a short repr for a log record: the repr escapes control
+    characters, so a record can never carry a terminal escape sequence."""
+    return repr(str(value)[:limit])
+
+
 def encode_message(msg: Mapping[str, object]) -> bytes:
+    """The framed bytes of ``msg``. The size cap is enforced WHILE encoding (chunk by chunk),
+    so a small value that fans out into a huge body (one object referenced a million times)
+    is refused before it is built, not after."""
+    parts: list[bytes] = []
+    size = 0
     try:
-        body = json.dumps(msg, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
-    except (TypeError, ValueError) as exc:  # unserializable value, NaN, lone surrogate
+        for chunk in _ENCODER.iterencode(msg):
+            data = chunk.encode("utf-8")
+            size += len(data)
+            if size > BODY_CAP:
+                raise LspProtocolError("message body exceeds 32 MiB")
+            parts.append(data)
+    except (TypeError, ValueError, RecursionError) as exc:  # unserializable value, NaN, lone surrogate
         raise LspProtocolError(f"message is not JSON serializable: {exc}") from exc
-    if len(body) > BODY_CAP:
-        raise LspProtocolError("message body exceeds 32 MiB")
-    return b"Content-Length: %d\r\n\r\n" % len(body) + body
+    return b"Content-Length: %d\r\n\r\n" % size + b"".join(parts)
 
 
 async def read_message(reader: asyncio.StreamReader) -> JsonObject | None:
     """One framed message, or ``None`` on a clean EOF between messages. The
     reader's stream limit should be ``HEADER_CAP`` (it bounds ``readuntil``); the
-    header size is re-checked here so a larger limit cannot widen the cap."""
+    header size is re-checked here so a larger limit cannot widen the cap. Waiting
+    for a message to START has no deadline; once its first byte arrived the whole
+    frame must follow within ``FRAME_TIMEOUT_S``."""
+    first = await reader.read(1)
+    if not first:
+        return None
     try:
-        head = await reader.readuntil(b"\r\n\r\n")
+        async with asyncio.timeout(FRAME_TIMEOUT_S):
+            return await _read_frame(reader, first)
+    except TimeoutError as exc:
+        raise LspProtocolError("timed out reading a message") from exc
+
+
+async def _read_frame(reader: asyncio.StreamReader, first: bytes) -> JsonObject:
+    try:
+        head = first + await reader.readuntil(b"\r\n\r\n")
     except asyncio.LimitOverrunError as exc:
         raise LspProtocolError("message header exceeds 64 KiB") from exc
     except asyncio.IncompleteReadError as exc:
-        if not exc.partial:
-            return None
         raise LspProtocolError(_NON_PROTOCOL) from exc
     if len(head) > HEADER_CAP:
         raise LspProtocolError("message header exceeds 64 KiB")
@@ -99,6 +133,9 @@ async def read_message(reader: asyncio.StreamReader) -> JsonObject | None:
         body = await reader.readexactly(length)
     except asyncio.IncompleteReadError as exc:
         raise LspProtocolError("truncated message") from exc
+    # a cheap bound on how far the body expands when parsed (every dict and list is an allocation)
+    if body.count(b"{") + body.count(b"[") > MAX_CONTAINERS:
+        raise LspProtocolError("message structure is too large")
     try:
         msg = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:  # RecursionError: deeply nested JSON
@@ -106,6 +143,10 @@ async def read_message(reader: asyncio.StreamReader) -> JsonObject | None:
     if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
         raise LspProtocolError(_NON_PROTOCOL)
     return msg
+
+
+def _error_reply(rid: object, code: int, message: str) -> JsonObject:
+    return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}}
 
 
 def _is_id(value: object) -> bool:
@@ -134,6 +175,9 @@ class JsonRpcConnection:
         self._pending: dict[int, asyncio.Future[object]] = {}
         self._tasks: set[asyncio.Task[None]] = set()
         self._read_task: asyncio.Task[None] | None = None
+        self._flusher: asyncio.Task[bool] | None = None
+        self._written = 0  # writes so far (the flusher re-drains when it moved)
+        self._queued = 0  # bytes written since the peer last drained
         self.closed = asyncio.Event()
         self.closed_reason = ""
 
@@ -150,16 +194,20 @@ class JsonRpcConnection:
         if params is not None:
             msg["params"] = params
 
+        flushed = False
+
         async def _roundtrip() -> object:
-            self._write(msg)
-            await self._drain()
+            nonlocal flushed
+            await self._send(msg)
+            flushed = True
             return await fut
 
         try:
             # the timeout covers the write too: a peer that never reads stdin cannot hang the caller
             return await asyncio.wait_for(_roundtrip(), timeout_s)
         except (asyncio.TimeoutError, asyncio.CancelledError):
-            if self._pending.pop(rid, None) is not None and not self.closed.is_set():
+            # a cancel is only worth sending once the request itself reached the peer
+            if self._pending.pop(rid, None) is not None and flushed and not self.closed.is_set():
                 self._write_quietly(
                     {"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": rid}})
             raise
@@ -172,25 +220,55 @@ class JsonRpcConnection:
         msg: JsonObject = {"jsonrpc": "2.0", "method": method}
         if params is not None:
             msg["params"] = params
-        self._write(msg)
-        await self._drain()
+        await self._send(msg)
 
-    async def _drain(self) -> None:
-        """Flush, bounded: a peer that stopped reading stdin is disconnected."""
+    async def _send(self, msg: Mapping[str, object]) -> None:
+        self._write(msg)
+        assert self._flusher is not None
+        # shielded: a caller that times out or is cancelled leaves the flusher watching the peer
+        if not await asyncio.shield(self._flusher):
+            raise LspClosedError(self.closed_reason)
+
+    async def _flush(self) -> bool:
+        """Drain the writer for as long as writes keep arriving. A peer that has not drained within
+        ``WRITE_TIMEOUT_S`` is disconnected: this runs apart from every caller, so no request
+        timeout can hide a stalled peer. False when the link closed first."""
+        closing = asyncio.ensure_future(self.closed.wait())
+        drain: asyncio.Future[None] | None = None
         try:
-            await asyncio.wait_for(self._writer.drain(), WRITE_TIMEOUT_S)
-        except asyncio.TimeoutError as exc:
-            self._close("server stopped reading stdin")
-            raise LspClosedError(self.closed_reason) from exc
-        except (ConnectionError, OSError) as exc:
-            self._close("server exited")
-            raise LspClosedError(self.closed_reason) from exc
+            while not self.closed.is_set():
+                seen = self._written
+                drain = asyncio.ensure_future(self._writer.drain())
+                done, _ = await asyncio.wait({drain, closing}, timeout=WRITE_TIMEOUT_S,
+                                             return_when=asyncio.FIRST_COMPLETED)
+                if drain not in done:
+                    self._close("server stopped reading stdin")  # no-op when it was already closed
+                    return False
+                if drain.exception() is not None:  # a dead pipe
+                    self._close("server exited")
+                    return False
+                if seen == self._written:
+                    self._queued = 0
+                    return True
+            return False
+        finally:
+            closing.cancel()
+            if drain is not None:
+                drain.cancel()
 
     def _write(self, msg: Mapping[str, object]) -> None:
         # never write once closed: a dead pipe makes asyncio log to stderr
         if self.closed.is_set() or self._writer.is_closing():
             raise LspClosedError(self.closed_reason or "stdin closed")
-        self._writer.write(encode_message(msg))
+        data = encode_message(msg)
+        if self._queued + len(data) > WRITE_CEILING:  # the peer is not reading: stop feeding it
+            self._close("server stopped reading stdin")
+            raise LspClosedError(self.closed_reason)
+        self._queued += len(data)
+        self._written += 1
+        self._writer.write(data)
+        if self._flusher is None or self._flusher.done():
+            self._flusher = asyncio.create_task(self._flush(), name=f"lsp-flush-{self._name}")
 
     def _write_quietly(self, msg: Mapping[str, object]) -> None:
         try:
@@ -212,7 +290,7 @@ class JsonRpcConnection:
         except (ConnectionError, OSError):
             self._close("server exited")
         except Exception as exc:  # noqa: BLE001 - nothing the peer sends may leave the link half-open
-            logger.warning("LSP '{}' read loop failed: {!r}", self._name, exc)
+            logger.warning("LSP '{}' read loop failed: {}", self._name, _clip(repr(exc), 300))
             self._close("internal error reading from the server")
 
     def _dispatch(self, msg: JsonObject) -> None:
@@ -221,8 +299,8 @@ class JsonRpcConnection:
             self._close(_NON_PROTOCOL)
         elif isinstance(method, str) and "id" in msg:
             rid = msg["id"]
-            if not _is_id(rid):
-                logger.debug("LSP '{}' request {} with an invalid id ignored", self._name, method)
+            if not _is_id(rid) or (isinstance(rid, str) and len(rid) > _MAX_ID_CHARS):
+                logger.debug("LSP '{}' request {} with an invalid id ignored", self._name, _clip(method))
             elif len(self._tasks) >= MAX_SERVER_REQUESTS:
                 self._close("too many server requests in flight")
             else:
@@ -233,7 +311,7 @@ class JsonRpcConnection:
             try:
                 self._on_notification(method, msg.get("params"))
             except Exception as exc:  # noqa: BLE001 - a bad notification never kills the link
-                logger.warning("LSP '{}' notification {} failed: {}", self._name, method, exc)
+                logger.warning("LSP '{}' notification {} failed: {}", self._name, _clip(method), _clip(repr(exc), 300))
         elif "id" in msg:
             rid = msg.get("id")
             # unknown, late or non-integer ids are ignored (a bool is not an id)
@@ -241,7 +319,9 @@ class JsonRpcConnection:
             if fut is None or fut.done():
                 return
             err = msg.get("error")
-            if isinstance(err, dict):
+            if "error" in msg and not isinstance(err, dict):
+                fut.set_exception(LspResponseError(-32603, "malformed error response"))
+            elif isinstance(err, dict):
                 code = err.get("code")
                 text = str(err.get("message") or "error")[:_ERROR_TEXT_CAP]
                 fut.set_exception(LspResponseError(
@@ -254,14 +334,21 @@ class JsonRpcConnection:
     async def _answer(self, rid: object, method: str, params: object) -> None:
         reply: JsonObject
         try:
-            reply = {"jsonrpc": "2.0", "id": rid, "result": await self._on_request(method, params)}
+            result = await asyncio.wait_for(self._on_request(method, params), REQUEST_HANDLER_TIMEOUT_S)
+            reply = {"jsonrpc": "2.0", "id": rid, "result": result}
         except LspMethodNotFound:
-            reply = {"jsonrpc": "2.0", "id": rid,
-                     "error": {"code": -32601, "message": f"Method not found: {method}"}}
+            reply = _error_reply(rid, -32601, f"Method not found: {method[:200]}")
+        except asyncio.TimeoutError:
+            reply = _error_reply(rid, -32603, "request handler timed out")
         except Exception as exc:  # noqa: BLE001
-            reply = {"jsonrpc": "2.0", "id": rid,
-                     "error": {"code": -32603, "message": str(exc)[:_ERROR_TEXT_CAP]}}
-        self._write_quietly(reply)
+            reply = _error_reply(rid, -32603, str(exc)[:_ERROR_TEXT_CAP])
+        try:
+            try:
+                await self._send(reply)
+            except LspProtocolError:  # a result that is too large (or not JSON): the server still gets an answer
+                await self._send(_error_reply(rid, -32603, "reply could not be encoded"))
+        except (LspClosedError, LspProtocolError):
+            pass
 
     def _close(self, reason: str) -> None:
         if self.closed.is_set():
@@ -276,7 +363,7 @@ class JsonRpcConnection:
 
     async def aclose(self) -> None:
         self._close(self.closed_reason or "disconnected")
-        tasks = [t for t in (self._read_task, *self._tasks) if t is not None and not t.done()]
+        tasks = [t for t in (self._read_task, self._flusher, *self._tasks) if t is not None and not t.done()]
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

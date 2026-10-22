@@ -422,3 +422,203 @@ async def test_server_request_with_a_bad_id_is_ignored():
     await asyncio.sleep(0.05)
     assert pipe.sent() == [] and not conn.closed.is_set()
     await conn.aclose()
+
+
+# --- hardening after the Tasks 1 to 3 review ------------------------------------------------------
+
+class _Stalled(_Pipe):
+    """A peer that never reads stdin: the write buffer only grows and drain never returns."""
+
+    async def drain(self) -> None:
+        await asyncio.Event().wait()
+
+
+async def _stalled_conn(on_request=None):
+    reader = asyncio.StreamReader(limit=HEADER_CAP)
+    pipe = _Stalled()
+
+    async def _req(method, params):
+        if on_request is not None:
+            return await on_request(method, params)
+        raise LspMethodNotFound(method)
+
+    conn = JsonRpcConnection(reader, pipe, on_request=_req, on_notification=lambda m, p: None, name="t")
+    conn.start()
+    return conn, reader, pipe
+
+
+def _msg(obj: dict) -> bytes:
+    return encode_message({"jsonrpc": "2.0", **obj})
+
+
+async def _closed_within(conn, seconds: float = 3.0) -> None:
+    await asyncio.wait_for(conn.closed.wait(), seconds)
+
+
+async def test_replies_to_a_peer_that_never_reads_are_backpressured(monkeypatch):
+    from ziro.lsp import jsonrpc
+
+    monkeypatch.setattr(jsonrpc, "WRITE_TIMEOUT_S", 0.2)
+    conn, reader, pipe = await _stalled_conn()
+    for i in range(1, 51):
+        reader.feed_data(_msg({"id": i, "method": "m" * 100}))
+    await _closed_within(conn)
+    assert conn.closed_reason in ("server stopped reading stdin", "too many server requests in flight")
+    await conn.aclose()
+
+
+async def test_write_ceiling_bounds_what_is_queued_for_a_peer_that_never_reads(monkeypatch):
+    from ziro.lsp import jsonrpc
+
+    monkeypatch.setattr(jsonrpc, "WRITE_CEILING", 2000)
+    conn, reader, pipe = await _stalled_conn()
+    for i in range(1, 41):
+        reader.feed_data(_msg({"id": i, "method": "m" * 100}))
+    await _closed_within(conn)
+    assert conn.closed_reason == "server stopped reading stdin"
+    assert len(pipe.data) <= 2000  # nothing past the ceiling was ever queued
+    await conn.aclose()
+
+
+async def test_stalled_peer_is_disconnected_whatever_the_request_timeout(monkeypatch):
+    from ziro.lsp import jsonrpc
+
+    monkeypatch.setattr(jsonrpc, "WRITE_TIMEOUT_S", 0.3)
+    conn, _, pipe = await _stalled_conn()
+    with pytest.raises(asyncio.TimeoutError):
+        await conn.request("x", {"pad": "a" * 1000}, timeout_s=0.05)
+    await _closed_within(conn)
+    assert conn.closed_reason == "server stopped reading stdin"
+    assert len(pipe.sent()) == 1  # no $/cancelRequest piled onto the blocked buffer
+    await conn.aclose()
+
+
+def test_encode_bounds_allocation_before_the_body_is_built():
+    import tracemalloc
+
+    shared = {"k": "x" * 1024}
+    msg = {"jsonrpc": "2.0", "id": 1, "result": [shared] * 100_000}  # ~100 MiB once serialized
+    tracemalloc.start()
+    try:
+        with pytest.raises(LspProtocolError, match="exceeds 32 MiB"):
+            encode_message(msg)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 80 * 1024 * 1024
+
+
+async def test_an_oversize_reply_still_gets_an_error_answer(monkeypatch):
+    from ziro.lsp import jsonrpc
+
+    monkeypatch.setattr(jsonrpc, "BODY_CAP", 1000)
+
+    async def big(method, params):
+        return "x" * 5000
+
+    conn, reader, pipe, _ = await _conn(big)
+    reader.feed_data(_msg({"id": 7, "method": "workspace/configuration"}))
+    for _ in range(100):
+        if pipe.data:
+            break
+        await asyncio.sleep(0.01)
+    reply = pipe.sent()[0]
+    assert reply["id"] == 7 and reply["error"]["code"] == -32603
+    await conn.aclose()
+
+
+async def test_peer_strings_are_clipped_and_escaped_in_logs():
+    from loguru import logger
+
+    records: list[str] = []
+    sink = logger.add(lambda m: records.append(str(m)), level="DEBUG")
+    evil = "\x1b]0;pwned\x07\x1b[2J" + "A" * 5000
+    boom_calls = []
+
+    def boom(method, params):
+        boom_calls.append(method)
+        raise ValueError("\x1b]52;c;cm0gLXJmIH4=\x07" + "B" * 5000)
+
+    reader = asyncio.StreamReader(limit=HEADER_CAP)
+    conn = JsonRpcConnection(reader, _Pipe(), on_request=lambda m, p: None, on_notification=boom, name="t")
+    conn.start()
+    try:
+        reader.feed_data(_msg({"id": None, "method": evil}))
+        reader.feed_data(_msg({"method": evil}))
+        for _ in range(100):
+            if boom_calls and len(records) >= 2:
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        logger.remove(sink)
+        await conn.aclose()
+    assert len(records) >= 2
+    assert all("\x1b" not in r and "\x07" not in r and len(r) < 1000 for r in records), records
+
+
+async def test_a_non_object_error_is_an_error_result():
+    conn, reader, pipe, _ = await _conn()
+    task = asyncio.create_task(conn.request("shutdown", None, timeout_s=2))
+    await asyncio.sleep(0.01)
+    reader.feed_data(_msg({"id": 1, "error": "boom"}))
+    with pytest.raises(LspResponseError, match="malformed error response"):
+        await task
+    await conn.aclose()
+
+
+async def test_closing_wakes_a_writer_blocked_on_a_peer_that_stopped_reading():
+    conn, reader, _ = await _stalled_conn()
+    task = asyncio.create_task(conn.notify("x", {"a": 1}))
+    await asyncio.sleep(0.05)
+    reader.feed_data(b"garbage\r\n\r\n")  # a protocol error closes the link
+    with pytest.raises(LspClosedError):
+        await asyncio.wait_for(task, 2)  # not the 30 s write timeout
+    await conn.aclose()
+
+
+async def test_a_handler_that_never_returns_is_answered_with_an_error(monkeypatch):
+    from ziro.lsp import jsonrpc
+
+    monkeypatch.setattr(jsonrpc, "REQUEST_HANDLER_TIMEOUT_S", 0.1)
+
+    async def hang(method, params):
+        await asyncio.Event().wait()
+
+    conn, reader, pipe, _ = await _conn(hang)
+    reader.feed_data(_msg({"id": 3, "method": "m"}))
+    for _ in range(100):
+        if pipe.data:
+            break
+        await asyncio.sleep(0.02)
+    assert pipe.sent()[0]["error"]["code"] == -32603
+    await conn.aclose()
+
+
+async def test_an_overlong_server_request_id_is_ignored():
+    conn, reader, pipe, _ = await _conn()
+    reader.feed_data(_msg({"id": "i" * 1000, "method": "m"}))
+    await asyncio.sleep(0.1)
+    assert not pipe.data and not conn.closed.is_set()
+    await conn.aclose()
+
+
+async def test_a_stalled_body_and_lf_only_framing_time_out(monkeypatch):
+    from ziro.lsp import jsonrpc
+
+    monkeypatch.setattr(jsonrpc, "FRAME_TIMEOUT_S", 0.2)
+    with pytest.raises(LspProtocolError, match="timed out"):
+        await read_message(await _reader(b"Content-Length: 1000\r\n\r\n{}", eof=False))
+    with pytest.raises(LspProtocolError, match="timed out"):
+        await read_message(await _reader(b"Content-Length: 2\n\n{}", eof=False))
+    # waiting for a message to start has no deadline
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(read_message(await _reader(b"", eof=False)), 0.5)
+
+
+async def test_a_body_that_would_parse_into_too_many_containers_is_refused(monkeypatch):
+    from ziro.lsp import jsonrpc
+
+    monkeypatch.setattr(jsonrpc, "MAX_CONTAINERS", 100)
+    body = b'{"jsonrpc":"2.0","method":"x","params":[' + b",".join([b"{}"] * 200) + b"]}"
+    with pytest.raises(LspProtocolError, match="too large"):
+        await read_message(await _reader(b"Content-Length: %d\r\n\r\n" % len(body) + body))

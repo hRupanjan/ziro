@@ -227,6 +227,28 @@ def test_the_auto_update_thread_never_writes_stderr_in_the_repl(tmp_path):
     assert "from the update thread" in log.read_text(encoding="utf-8")
 
 
+def test_the_lsp_thread_never_writes_stderr_in_the_repl(tmp_path):
+    """The LSP loop thread logs through loguru too: its records go to lsp.log, never the console."""
+    code = (
+        "import threading\n"
+        "from loguru import logger\n"
+        "from ziro_cli.main import _route_autoupdate_logging\n"
+        "from ziro.lsp import LSP_THREAD_NAME\n"
+        "_route_autoupdate_logging()\n"
+        "t = threading.Thread(target=lambda: logger.warning('from the lsp thread'), name=LSP_THREAD_NAME)\n"
+        "t.start(); t.join()\n"
+        "logger.warning('from anywhere else')\n"
+    )
+    import os
+    env = {**os.environ, "ZIRO_WORKSPACE": str(tmp_path / "ws"), "ZIRO_HOME": str(tmp_path / "home")}
+    (tmp_path / "ws").mkdir()
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert "from the lsp thread" not in done.stderr and done.stdout == ""
+    assert "from anywhere else" in done.stderr
+    assert "from the lsp thread" in next((tmp_path / "ws").rglob("lsp.log")).read_text(encoding="utf-8")
+
+
 def test_stop_auto_update_ends_the_wait_without_blocking(monkeypatch):
     from ziro.plugins import autoupdate
     autoupdate._reset_for_tests()

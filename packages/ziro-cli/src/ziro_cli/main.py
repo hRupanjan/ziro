@@ -669,31 +669,33 @@ def _make_console_encoding_safe() -> None:
 
 
 def _route_autoupdate_logging() -> None:
-    """Keep the plugin auto-update thread's log lines off the REPL's console.
+    """Keep the plugin auto-update and LSP threads' log lines off the REPL's console.
 
-    The thread logs through loguru (it never writes stderr itself), and loguru's default
-    sink would print those INFO lines in the middle of a prompt. Only that thread's records
-    are filtered off the default sink and sent to a file; every other record still reaches
+    Those threads log through loguru (they never write stderr themselves), and loguru's default
+    sink would print their lines in the middle of a prompt. Only those threads' records are
+    filtered off the default sink and sent to a file each; every other record still reaches
     stderr. A no-op once the sinks were redirected already (the TUI removes them all)."""
     import sys
 
     from loguru import logger
 
     from ziro.core.paths import resolve_workspace_data_dir
+    from ziro.lsp import LSP_THREAD_NAME
     from ziro.plugins.autoupdate import THREAD_NAME
 
     try:
         logger.remove(0)  # loguru's default stderr sink
     except ValueError:
         return
-    logger.add(sys.stderr, filter=lambda r: r["thread"].name != THREAD_NAME)
+    logger.add(sys.stderr, filter=lambda r: r["thread"].name not in (THREAD_NAME, LSP_THREAD_NAME))
     log_dir = resolve_workspace_data_dir() / "logs"
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
         logger.add(str(log_dir / "plugin-autoupdate.log"), level="INFO",
                    filter=lambda r: r["thread"].name == THREAD_NAME)
+        logger.add(str(log_dir / "lsp.log"), level="INFO", filter=lambda r: r["thread"].name == LSP_THREAD_NAME)
     except OSError:
-        pass  # no log file: the thread's lines are dropped, never printed
+        pass  # no log file: the threads' lines are dropped, never printed
 
 
 def _silence_console_logging() -> None:

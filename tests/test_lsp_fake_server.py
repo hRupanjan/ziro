@@ -2,49 +2,37 @@ import asyncio
 import json
 import os
 import sys
-from pathlib import Path
 
 import pytest
 
 from ziro.lsp.jsonrpc import HEADER_CAP, JsonRpcConnection, LspMethodNotFound, LspResponseError
 
-FAKE = Path(__file__).parent / "fixtures" / "lsp" / "fake_lsp_server.py"
+from tests.lsp_support import FAKE
 
 
 async def test_fake_server_initializes_and_publishes_on_save(tmp_path):
-    log = tmp_path / "fake.log"
-    proc = await asyncio.create_subprocess_exec(
-        sys.executable, str(FAKE), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE, limit=HEADER_CAP, env={**os.environ, "FAKE_LSP_LOG": str(log)})
-    notes: list = []
-
-    async def on_request(method, params):
-        if method == "workspace/configuration":
-            return [None]
-        raise LspMethodNotFound(method)
-
-    conn = JsonRpcConnection(proc.stdout, proc.stdin, on_request=on_request,
-                             on_notification=lambda m, p: notes.append((m, p)), name="fake")
-    conn.start()
-    init = await conn.request("initialize", {"processId": None, "rootUri": tmp_path.as_uri(),
-                                             "capabilities": {}}, timeout_s=5)
-    assert init["capabilities"]["hoverProvider"] is True
-    await conn.notify("initialized", {})
-    uri = (tmp_path / "a.py").as_uri()
-    await conn.notify("textDocument/didOpen", {"textDocument": {
-        "uri": uri, "languageId": "python", "version": 1, "text": "ok\nx = FAKE_ERROR\n"}})
-    await conn.notify("textDocument/didSave", {"textDocument": {"uri": uri}})
-    for _ in range(100):
-        if any(m == "textDocument/publishDiagnostics" for m, _ in notes):
-            break
-        await asyncio.sleep(0.02)
-    pub = next(p for m, p in notes if m == "textDocument/publishDiagnostics")
-    assert pub["version"] == 1 and pub["diagnostics"][0]["range"]["start"]["line"] == 1
-    await conn.request("shutdown", None, timeout_s=5)
-    await conn.notify("exit")
-    assert await asyncio.wait_for(proc.wait(), 5) == 0
-    await conn.aclose()
-    events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    proc, conn, notes = await _start(tmp_path)
+    try:
+        init = await conn.request("initialize", {"processId": None, "rootUri": tmp_path.as_uri(),
+                                                 "capabilities": {}}, timeout_s=5)
+        assert init["capabilities"]["hoverProvider"] is True
+        await conn.notify("initialized", {})
+        uri = (tmp_path / "a.py").as_uri()
+        await conn.notify("textDocument/didOpen", {"textDocument": {
+            "uri": uri, "languageId": "python", "version": 1, "text": "ok\nx = FAKE_ERROR\n"}})
+        await conn.notify("textDocument/didSave", {"textDocument": {"uri": uri}})
+        for _ in range(100):
+            if any(m == "textDocument/publishDiagnostics" for m, _ in notes):
+                break
+            await asyncio.sleep(0.02)
+        pub = next(p for m, p in notes if m == "textDocument/publishDiagnostics")
+        assert pub["version"] == 1 and pub["diagnostics"][0]["range"]["start"]["line"] == 1
+        await conn.request("shutdown", None, timeout_s=5)
+        await conn.notify("exit")
+        assert await asyncio.wait_for(proc.wait(), 5) == 0
+    finally:
+        await _stop(proc, conn)
+    events = [json.loads(line) for line in (tmp_path / "fake.log").read_text(encoding="utf-8").splitlines()]
     assert events[0]["event"] == "spawn"
     assert any(e.get("id") == "srv-1" and e.get("result") == [None] for e in events)
 
