@@ -1641,8 +1641,14 @@ def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandR
             console.print(
                 f"[dim]trust: {'trusted' if trusted else 'UNTRUSTED (dangerous parts inert)'}[/dim]")
     from ziro.plugins.extras import extras_lines
+    from ziro_cli.commands.prompt_macros import _session_gate
 
-    for line in extras_lines(plugin):
+    # the session's own thread, policy gate and headless flag: the block says
+    # "active" only for what THIS session would run
+    for line in extras_lines(
+        plugin, headless=_unattended(session),
+        thread_id=getattr(session, "thread_id", None), gate=_session_gate(session),
+    ):
         console.print(_safe(line))
     _print_active_persona(session, plugin, console)
     return CommandResult()
@@ -2004,6 +2010,20 @@ def _plugins_extra_marketplaces(session: ChatSession, console: Console, *, accep
 
 
 def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/plugins and /plugin: run the command, then re-resolve the active theme.
+
+    An update, a removal or a reload of the plugin that owns the active theme
+    replaces its palette; the TUI re-applies the theme after every plugin
+    command, and so does the REPL (not only after ``/reload-plugins``)."""
+    result = _plugins_run(session, arg, console)
+    try:
+        _reapply_active_theme(console)
+    except Exception:  # noqa: BLE001 - a repaint must never fail a plugin command
+        pass
+    return result
+
+
+def _plugins_run(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/plugins — the single plugin command (alias /plugin).
 
     - ``/plugins`` (or ``list``) — installed plugins: id, version, component counts,

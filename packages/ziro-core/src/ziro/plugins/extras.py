@@ -50,6 +50,7 @@ from loguru import logger
 
 if TYPE_CHECKING:  # pragma: no cover - the models are only needed for the types
     from ziro.plugins.models import Plugin, PluginComponent
+    from ziro.spec import PluginConfig
 
 # The environment variables that can make a process load other code (the
 # loader variables of every runtime). A bundle that sets one of them is shown
@@ -553,26 +554,6 @@ def _bundle_refusal(plugin_dir: Path, ref: str, archive: Path | None) -> str:
     return ""
 
 
-def _url_policy_refusal(ref: str) -> str:
-    """The marketplace policy refusal for a bundle url ("" when it may run).
-
-    The exact url AND its host are checked: a blocked url entry names one
-    url, but the assets of a plugin are served from the same host by other
-    paths, so the block covers the host too.
-    """
-    try:
-        from ziro.plugins import marketplace
-
-        source = {"source": "url", "url": ref}
-        refusal = marketplace.check_source(source, allowlist=False)
-        if refusal:
-            return refusal
-        return marketplace.check_source_host(source) or ""
-    except Exception:  # noqa: BLE001 - a policy check never raises
-        logger.debug("the bundle url policy check failed")
-        return "the bundle url is not allowed by the marketplace policy"
-
-
 def _bundle_user_config(manifest: Mapping[str, object]) -> dict[str, object]:
     """The ``user_config`` of a bundle manifest, ready for PR 4's parser.
 
@@ -823,21 +804,27 @@ def _shown(text: object, limit: int = 120) -> str:
     return printable_ascii(str(text))[:limit]
 
 
-def _trust_state(plugin: "Plugin", *, gated: bool, headless: bool) -> str:
+def _trust_state(
+    plugin: "Plugin", *, gated: bool, headless: bool, active: "set[str] | None" = None,
+) -> str:
     """Why an extra of this plugin is on or off right now.
 
     The verdict IS the runtime helper's (``trust.plugin_dangerous_allowed``, the
     cached one, preceded by the same active-set and ``pending_trust`` gates the
     ``bin/``, style and monitor paths apply); only the REASON of a refusal is
     worked out here, so this can never say "active" where the runtime says no.
-    ``gated=False`` is a data-only extra of a plugin that ships no trust-gated
-    grant (its theme), which the runtime offers without a consent. Never raises.
+    ``active`` is the active set of the session's thread (the thread override and
+    the policy gate applied); ``None`` means no thread. ``gated=False`` is a
+    data-only extra of a plugin that ships no trust-gated grant (its theme),
+    which the runtime offers without a consent. Never raises.
     """
     try:
         from ziro.core import trust
         from ziro.plugins import discovery
 
-        if plugin.id not in discovery.effective_active_ids(None):
+        if active is None:
+            active = discovery.effective_active_ids(None)
+        if plugin.id not in active:
             return "off: plugin disabled"
         if not gated:
             return "active"
@@ -858,7 +845,10 @@ def _trust_state(plugin: "Plugin", *, gated: bool, headless: bool) -> str:
         return "state unknown"
 
 
-def extras_lines(plugin: "Plugin", *, headless: bool = False) -> list[str]:
+def extras_lines(
+    plugin: "Plugin", *, headless: bool = False, thread_id: str | None = None,
+    gate: "PluginConfig | None" = None,
+) -> list[str]:
     """The ``Extras:`` block of ``/plugins info`` and ``ziro plugin info``.
 
     One line per extra (``bin/``, output styles, monitors, bundled MCP servers,
@@ -867,30 +857,63 @@ def extras_lines(plugin: "Plugin", *, headless: bool = False) -> list[str]:
     is sanitized here (control characters gone, non-ASCII escaped, credentials
     of a bundle url redacted); the callers still escape it for their surface.
 
-    A listing, not a runtime: it reads the import's payloads and the cached trust
-    verdict, and never extracts, downloads, starts a process or re-hashes an
-    unchanged tree. Never raises.
+    ``thread_id``, ``gate`` and ``headless`` are the session's: the active set is
+    the one the runtime uses for that thread (override and policy gate applied),
+    and a bundled MCP server is ``[active]`` only when
+    ``discovery.enabled_plugin_mcp_servers`` (the function the launch uses) would
+    surface it, otherwise the line gives its reason. That asks the launch path, so
+    for a TRUSTED plugin with a bundle it may verify (and extract) the archive the
+    way a session start does. Never raises.
     """
     try:
-        return _extras_lines(plugin, headless)
+        return _extras_lines(plugin, headless, thread_id, gate)
     except Exception:  # noqa: BLE001 - a malformed plugin must not break the view
         logger.debug("the extras block could not be built", exc_info=True)
         return []
 
 
-def _extras_lines(plugin: "Plugin", headless: bool) -> list[str]:
-    from ziro.plugins import consent, monitors, output_styles
+def _bundle_states(plugin: "Plugin", headless: bool, active: set[str]) -> dict[str, str]:
+    """``{server key: "active" | reason}`` for the bundled servers of a plugin,
+    from the SAME function the launch uses (``enabled_plugin_mcp_servers``)."""
+    from ziro.plugins import discovery
 
-    seg = _shown(plugin.id.rsplit("/", 1)[-1] or plugin.id, 80)
+    reasons: dict[str, str] = {}
+    servers: Mapping[str, object] = {}
+    if plugin.id in active:
+        servers = discovery.enabled_plugin_mcp_servers(
+            headless=headless, active_ids=active, only=plugin.id, reasons=reasons)
+    ns = plugin.id.rsplit("/", 1)[-1]
+    out: dict[str, str] = {}
+    for comp in plugin.components:
+        key = f"{ns}:{comp.name}"
+        if key in servers:
+            out[key] = "active"
+        elif plugin.id not in active:
+            out[key] = "off: plugin disabled"
+        else:
+            out[key] = reasons.get(key) or "off: not loaded"
+    return out
+
+
+def _extras_lines(
+    plugin: "Plugin", headless: bool, thread_id: str | None = None, gate: "PluginConfig | None" = None,
+) -> list[str]:
+    from ziro.plugins import consent, discovery, monitors, output_styles
+
+    seg_raw = plugin.id.rsplit("/", 1)[-1]
+    seg = _shown(seg_raw or plugin.id, 80)
     base = _plugin_dir(plugin)
     comps = list(plugin.components)
-    gated = _trust_state(plugin, gated=True, headless=headless)
+    active = discovery.effective_active_ids(thread_id, gate=gate)
+    gated = _trust_state(plugin, gated=True, headless=headless, active=active)
     lines: list[str] = []
 
     bin_dir = base / "bin" if base is not None else None
     if plugin.has_bin or (bin_dir is not None and bin_dir.is_dir()):
         state = gated
-        if state == "active" and base is not None and bin_dir is not None and not (
+        if state == "active" and bin_dir is not None and not bin_dir.is_dir():
+            state = "off: bin/ missing"
+        elif state == "active" and base is not None and bin_dir is not None and not (
             _bin_is_contained(base, bin_dir) and bin_path_is_safe(str(bin_dir))
         ):
             state = "off: bin/ leaves the plugin tree"
@@ -912,6 +935,7 @@ def _extras_lines(plugin: "Plugin", headless: bool) -> list[str]:
             lines.append(f"Monitor {_shown(entry.name, 80)} ({_shown(entry.when, 80)}): "
                          f"interactive sessions only, when trusted [{gated}]")
 
+    bundle_states: dict[str, str] | None = None
     for comp in comps:
         payload = comp.payload if isinstance(comp.payload, dict) else {}
         bundle = payload.get("bundle")
@@ -919,9 +943,12 @@ def _extras_lines(plugin: "Plugin", headless: bool) -> list[str]:
             continue
         from ziro.plugins.bundles import display_ref
 
+        if bundle_states is None:  # the launch path decides, once per plugin
+            bundle_states = _bundle_states(plugin, headless, active)
+        state = _shown(bundle_states.get(f"{seg_raw}:{comp.name}", "off: not loaded"), 200)
         source = payload.get("source")
         ref = f" ({_shown(display_ref(source), 200)})" if isinstance(source, str) and source else ""
-        lines.append(f"Bundled MCP server {_shown(bundle.get('name') or comp.name, 80)}{ref} [{gated}]")
+        lines.append(f"Bundled MCP server {_shown(bundle.get('name') or comp.name, 80)}{ref} [{state}]")
 
     # a theme is data: it needs no consent unless the plugin ships code or prompt
     # text (the very rule cc_theme._plugin_may_contribute applies)

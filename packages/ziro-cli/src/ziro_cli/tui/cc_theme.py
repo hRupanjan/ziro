@@ -14,7 +14,8 @@ The rules that keep it DATA:
   nothing is ever evaluated;
 - only the known keys are applied (the D55 table). Every other key becomes an
   import note instead of a colour;
-- a colour must be a hex value or a colour NAME (a regex), and it must parse
+- a colour must be a hex value (a regex; a colour NAME is refused because Textual
+  and Rich read it differently, so its contrast cannot be measured), and it must parse
   in both renderers (Textual and Rich);
 - the file size, the key count and the label length are capped;
 - a palette can never make the text unreadable: every surface/foreground pair
@@ -68,7 +69,7 @@ MAX_THEME_BYTES = 64 * 1024
 MAX_OVERRIDE_KEYS = 32
 MAX_LABEL_CHARS = 80
 
-# The colour shapes we accept: a hex value or a colour NAME. Anything else is
+# The colour shapes we accept: a hex value. A NAME is only recognised to give a better note. Anything else is
 # refused before it reaches a renderer.
 _HEX_RE = re.compile(r"^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$")
 _NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9 _-]{0,31}$")
@@ -139,10 +140,14 @@ def _safe_text(value: object, limit: int = 120) -> str:
 
 
 def _parse_colour(value: object) -> str | None:
-    """The colour as a renderer-safe string, or None when it is not a colour."""
+    """The colour as a renderer-safe string, or None when it is not a HEX colour.
+
+    A colour NAME is refused: ``red`` is ``#FF0000`` to Textual and an ANSI
+    palette entry (whatever the terminal makes of it) to Rich, so its contrast
+    cannot be measured for both renderers. A hex value is the same in both."""
     if not isinstance(value, str):
         return None
-    if not (_HEX_RE.match(value) or _NAME_RE.match(value)):
+    if not _HEX_RE.match(value):
         return None
     try:
         checked = _colour(value)
@@ -172,7 +177,11 @@ def _luminance(rgb: tuple[float, float, float]) -> float:
 
 
 def contrast_ratio(fg: str, bg: str) -> float:
-    """The WCAG contrast ratio of two colours (1.0 means identical)."""
+    """The WCAG contrast ratio of two colours (1.0 means identical).
+
+    A plugin colour is a HEX value (see :func:`_parse_colour`), which Textual (the
+    TUI) and Rich (the plain REPL) paint identically, so one colour model measures
+    what both renderers show."""
     f, b = _rgb(fg), _rgb(bg)
     if f is None or b is None:
         return 0.0
@@ -230,16 +239,19 @@ def min_contrast_ratio(palette: Palette) -> float:
 
 
 def _floor(
-    base: Palette, fg: str, bg: str, need: float, changed: set[str]
+    slots: dict[str, str], base: Palette, fg: str, bg: str, need: float, value: str | None = None
 ) -> float:
-    """The ratio one pair has to reach, from the plugin's INTENT.
+    """The ratio one pair has to reach, judged on the palette AS IT WOULD BE.
 
-    A pair the PLUGIN touched (either of its slots) has to reach the WCAG
-    bar: the plugin chose that colour, so it owns the readability. A pair the
-    plugin left alone keeps the built-in palette's own level: the shipped
-    design is the reference there, so a plugin palette is never LESS readable
-    than Ziro itself (and the built-in's own dim meta text stays dim)."""
-    if fg in changed or bg in changed:
+    This is :func:`_palette_floor` on the slot values (``value`` is a candidate
+    for the foreground), so the repair and the public :func:`contrast_failures`
+    use one rule: a pair whose colours differ from the built-in ones (the plugin
+    chose them, or a repair did) has to reach the WCAG bar; a pair that still
+    holds the built-in colours keeps the built-in palette's own level (the
+    shipped design is the reference there, so a plugin palette is never LESS
+    readable than Ziro itself)."""
+    colour = slots[fg] if value is None else value
+    if colour != getattr(base, fg) or slots[bg] != getattr(base, bg):
         return need
     return min(need, contrast_ratio(getattr(base, fg), getattr(base, bg)))
 
@@ -253,17 +265,22 @@ def _slot_failures(
     slots: dict[str, str],
     base: Palette,
     slot: str,
-    changed: set[str],
     value: str | None = None,
 ) -> list[tuple[str, float]]:
     """The pairs of one slot that miss their floor (with an optional candidate
     value instead of the slot's own)."""
     colour = slots[slot] if value is None else value
     return [
-        (bg, _floor(base, slot, bg, need, changed))
+        (bg, _floor(slots, base, slot, bg, need, value))
         for bg, need in _slot_pairs(slot)
-        if contrast_ratio(colour, slots[bg]) < _floor(base, slot, bg, need, changed)
+        if contrast_ratio(colour, slots[bg]) < _floor(slots, base, slot, bg, need, value)
     ]
+
+
+def _palette_failures(slots: dict[str, str], base: Palette) -> list[str]:
+    """The text slots of the FINAL palette that still miss a floor (the same
+    rule as :func:`contrast_failures`, on the slot values)."""
+    return [slot for slot in _TEXT_SLOTS if _slot_failures(slots, base, slot)]
 
 
 def _repair_candidates(base: Palette, slot: str) -> tuple[tuple[str, str], ...]:
@@ -290,22 +307,24 @@ def _repair_slots(
     slots: dict[str, str],
     base: Palette,
     slug: str,
-    changed: set[str],
     notes: list[str],
 ) -> bool:
     """Make every pair of the palette readable, in place.
 
-    Returns False when a slot cannot be repaired against the CURRENT surfaces
-    (which happens when the surfaces disagree in polarity: no single
-    foreground reads on both a near-black and a near-white surface)."""
+    A candidate is judged on the palette it would produce (see :func:`_floor`),
+    so a slot repaired to a fallback is held to the same bar the finished
+    palette is checked against. Returns False when a slot cannot be repaired
+    against the CURRENT surfaces (which happens when the surfaces disagree in
+    polarity: no single foreground reads on both a near-black and a near-white
+    surface)."""
     ok = True
     for slot in _TEXT_SLOTS:
-        failing = _slot_failures(slots, base, slot, changed)
+        failing = _slot_failures(slots, base, slot)
         if not failing:
             continue
         surface = failing[0][0]
         for value, why in _repair_candidates(base, slot):
-            if _slot_failures(slots, base, slot, changed, value):
+            if _slot_failures(slots, base, slot, value):
                 continue
             slots[slot] = value
             notes.append(
@@ -319,7 +338,7 @@ def _repair_slots(
 
 
 def _guard_contrast(
-    slots: dict[str, str], base: Palette, slug: str, changed: set[str]
+    slots: dict[str, str], base: Palette, slug: str
 ) -> list[str]:
     """Keep every pair the TUI paints readable.
 
@@ -329,20 +348,17 @@ def _guard_contrast(
     its floor falls back to the built-in palette's colour, then to a more
     readable built-in colour, then to black or white.
 
-    The guard is CLOSED under its own rule: it re-checks every pair after a
-    fallback, and a palette that still misses one is not shipped. A background
-    of the opposite polarity (the one surface a plugin theme can move) is
-    refused, because no single foreground reads on both a flipped background
-    and the base's surface.
-
-    ``changed`` holds the slots the plugin overrode: it is what makes a pair
-    the plugin's responsibility (and it loses ``background`` again when a
-    flipped background is refused).
+    The guard is CLOSED under its own rule: after the repair it judges the FINAL
+    palette (:func:`_palette_failures`, the rule of :func:`contrast_failures`),
+    and a palette that still misses a floor is not shipped; it falls back to the
+    built-in colours. A background of the opposite polarity (the one surface a
+    plugin theme can move) is refused, because no single foreground reads on
+    both a flipped background and the base's surface.
     """
     notes: list[str] = []
     original = dict(slots)
     first: list[str] = []
-    if _repair_slots(slots, base, slug, changed, first):
+    if _repair_slots(slots, base, slug, first) and not _palette_failures(slots, base):
         notes.extend(first)
         return notes
     # The surfaces disagree: the background was flipped against the base's
@@ -353,20 +369,18 @@ def _guard_contrast(
         slots.clear()
         slots.update(original)
         slots["background"] = base.background
-        changed.discard("background")
         notes.append(
             f'Theme "{slug}": the background is unreadable with the text; '
             "using the default background"
         )
-        if _repair_slots(slots, base, slug, changed, notes):
+        if _repair_slots(slots, base, slug, notes) and not _palette_failures(slots, base):
             return notes
     # Last resort: the built-in palette, with every slot that still misses
     # its floor replaced by the built-in text colour (which reads everywhere).
     for slot in _SLOTS:
         slots[slot] = getattr(base, slot)
-    changed.clear()
     for slot in _TEXT_SLOTS:
-        if _slot_failures(slots, base, slot, changed):
+        if _slot_failures(slots, base, slot):
             slots[slot] = base.foreground
     notes.append(
         f'Theme "{slug}": the colours could not be made readable; '
@@ -410,21 +424,23 @@ def translate_cc_theme(
         notes.append(f'Theme "{slug}": "overrides" is not an object; it is ignored')
 
     slots = {slot: getattr(base, slot) for slot in _SLOTS}
-    # The slots the plugin actually changed: the contrast guard holds the
-    # pairs THEY take part in to the WCAG bar.
-    changed: set[str] = set()
     for key, slot in CC_KEY_TO_SLOT.items():
         if key not in overrides:
             continue
         raw = overrides[key]
         colour = _parse_colour(raw)
         if colour is None:
-            notes.append(
-                f'Theme "{slug}": "{_safe_text(key, 40)}" is not a colour ({_safe_text(raw, 40)})'
-            )
+            if isinstance(raw, str) and _NAME_RE.match(raw):
+                notes.append(
+                    f'Theme "{slug}": "{_safe_text(key, 40)}" is a colour name '
+                    f'({_safe_text(raw, 40)}); use a hex colour (#RRGGBB)'
+                )
+            else:
+                notes.append(
+                    f'Theme "{slug}": "{_safe_text(key, 40)}" is not a colour ({_safe_text(raw, 40)})'
+                )
             continue
         slots[slot] = colour
-        changed.add(slot)
 
     unknown = [key for key in overrides if key not in CC_KEY_TO_SLOT]
     if len(unknown) > MAX_OVERRIDE_KEYS:
@@ -441,7 +457,7 @@ def translate_cc_theme(
         if key not in ("name", "base", "overrides"):
             notes.append(f'Theme "{slug}": key "{_safe_text(key, 40)}" has no Ziro equivalent')
 
-    notes.extend(_guard_contrast(slots, base, slug, changed))
+    notes.extend(_guard_contrast(slots, base, slug))
     palette = replace(base, name=theme_id, label=label, **slots)
     return palette, notes
 

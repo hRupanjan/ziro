@@ -29,7 +29,7 @@ def test_translate_light_base_and_notes():
     assert (pal.primary, pal.foreground, pal.muted, pal.secondary) == ("#ff0000", "#111111", "#333333", "#444444")
     assert (pal.background, pal.surface, pal.error) == (LIGHT_BASE.background, LIGHT_BASE.surface, LIGHT_BASE.error)
     assert 'Theme "sunset": key "bogus" has no Ziro equivalent' in notes
-    assert 'Theme "sunset": "error" is not a colour (nope)' in notes
+    assert 'Theme "sunset": "error" is a colour name (nope); use a hex colour (#RRGGBB)' in notes
 
 
 def test_dark_and_unknown_base():
@@ -107,11 +107,12 @@ def test_a_colour_must_be_hex_or_a_name():
     assert 'Theme "x": "error" is not a colour (5)' in notes
 
 
-def test_a_named_colour_is_accepted():
+def test_a_named_colour_is_refused_with_a_hint():
+    # Textual reads "red" as #FF0000, Rich as an ANSI entry: the contrast cannot be measured for both
     from ziro_cli.tui.cc_theme import translate_cc_theme
     pal, notes = translate_cc_theme({"overrides": {"claude": "red"}}, theme_id="p:x", slug="x", label="x")
-    assert pal is not None and pal.primary == "red"
-    assert notes == []
+    assert pal is not None and pal.primary != "red"
+    assert notes == ['Theme "x": "claude" is a colour name (red); use a hex colour (#RRGGBB)']
 
 
 def test_too_many_colour_keys_are_capped():

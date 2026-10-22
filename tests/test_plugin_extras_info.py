@@ -7,7 +7,7 @@ import pytest
 from rich.console import Console
 
 from ziro.plugins import discovery
-from ziro.plugins.models import Plugin, PluginComponent, PluginSource
+from ziro.plugins.models import Grant, Plugin, PluginComponent, PluginSource
 from ziro.plugins.registry import PluginRegistry
 
 
@@ -28,7 +28,8 @@ def _full_plugin(tmp_path: Path) -> Plugin:
         PluginComponent(kind="monitor", name="logs", path="monitors/monitors.json",
                         payload={"config": {"name": "logs", "command": "tail -f x", "when": "on-skill-invoke:review"}}),
         PluginComponent(kind="mcp_server", name="weather", path="./w.mcpb",
-                        payload={"source": "./w.mcpb", "bundle": {"name": "weather"}, "config": {}}),
+                        payload={"source": "./w.mcpb", "bundle": {"name": "weather"}, "config": {}},
+                        grants=[Grant(kind="process_spawn", detail="bundled MCP server weather")]),
         PluginComponent(kind="theme", name="Sun Set", path="themes/Sun Set.json",
                         payload={"config": {"base": "dark", "overrides": {}}, "origin": "default"}),
         PluginComponent(kind="workflow", name="ship", path="workflows/ship.js"),
@@ -125,8 +126,11 @@ def test_a_consented_plugin_says_active(tmp_path, monkeypatch):
     _install(p, monkeypatch)
     assert trust.record_plugin_trust(p.id, Path(p.source.locator))  # type: ignore[union-attr]
     lines = _state_lines(p)
-    for key in ("bin/", "Output style", "Monitor", "Bundled MCP server", "Theme"):
+    for key in ("bin/", "Output style", "Monitor", "Theme"):
         assert lines[key].endswith("[active]"), lines[key]
+    # the bundled server is NOT active: its archive was never downloaded (the
+    # runtime would refuse it), whatever the plugin trust says
+    assert lines["Bundled MCP server"].endswith("[off: not found]"), lines["Bundled MCP server"]
 
 
 def test_an_edit_after_the_consent_needs_a_new_consent(tmp_path, monkeypatch):

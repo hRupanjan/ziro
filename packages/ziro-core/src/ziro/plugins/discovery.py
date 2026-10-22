@@ -894,12 +894,17 @@ def plugin_runtime_notes(plugin: Plugin, *, headless: bool = False) -> list[str]
 
 def enabled_plugin_mcp_servers(
     *, headless: bool = False, active_ids: set[str] | None = None,
+    only: str | None = None, reasons: dict[str, str] | None = None,
 ) -> dict[str, dict]:
     """``{<plugin>:<server>: server_config}`` for plugins' ``.mcp.json``. When
     ``active_ids`` is given, only those plugin ids surface (thread-scoped); None keeps
     the legacy global ``reg.enabled()`` behavior. http/sse need no trust; stdio and
     ``headersHelper`` inert unless trusted; a plugin whose update waits for a new
-    consent (``pending_trust``) surfaces none. ``_REGISTRY`` None → {}."""
+    consent (``pending_trust``) surfaces none. ``_REGISTRY`` None → {}.
+
+    ``only`` restricts the walk to one plugin id and ``reasons`` collects, per
+    server key, the reason a server is NOT surfaced: both exist so the info view
+    asks THIS function (the one the launch uses) instead of re-deriving it."""
     reg = _REGISTRY
     if reg is None:
         return {}
@@ -912,15 +917,30 @@ def enabled_plugin_mcp_servers(
     for p in pool:
         if active_ids is not None and p.id not in active_ids:
             continue
+        if only is not None and p.id != only:
+            continue
+        ns = p.id.rsplit("/", 1)[-1]
+
+        def why(comp_name: str, text: str, _ns: str = ns) -> None:
+            if reasons is not None:
+                reasons[f"{_ns}:{comp_name}"] = text
+
         if p.id in pending:
+            for comp in p.components:
+                why(comp.name, "pending re-consent")
             continue  # an update waits for a new consent (a remote server needs no trust, so it is held back here)
         base = _plugin_dir(p)
         if base is None:
+            for comp in p.components:
+                why(comp.name, "plugin directory missing")
             continue
-        ns = p.id.rsplit("/", 1)[-1]
         trusted: bool | None = None  # computed on first need, once per plugin
         for comp in p.components:
-            if comp.kind != "mcp_server" or user_config.component_blocked(p, comp):
+            if comp.kind != "mcp_server":
+                continue
+            blocked = user_config.component_blocked(p, comp)
+            if blocked:
+                why(comp.name, "needs configuration")
                 continue
             cfg = comp.payload.get("config", {})
             dangerous = any(g.kind == "process_spawn" for g in comp.grants)
@@ -928,6 +948,8 @@ def enabled_plugin_mcp_servers(
                 trusted = trust.plugin_dangerous_allowed(
                     p.id, base, headless=headless, entry=p.trust_entry)
             if dangerous and not trusted:  # before translating: it mkdirs the plugin data dir
+                why(comp.name, "off: headless run" if headless else
+                    "off: strict security" if trust.strict_security() else "needs consent")
                 continue
             bundle = comp.payload.get("bundle")
             if isinstance(bundle, dict):
@@ -940,6 +962,15 @@ def enabled_plugin_mcp_servers(
                 bundle_cfg, note = bundle_runtime_config(p, comp)
                 if note is not None:
                     add_note(p, note)
+                    from ziro.plugins.bundles import display_ref
+
+                    reason = note
+                    for prefix in (  # the info line already names the server
+                        f"Bundled MCP server {display_ref(str(bundle.get('ref') or ''))} ",
+                        f'Bundled MCP server "{bundle.get("name") or comp.name}" was not started: ',
+                    ):
+                        reason = reason.removeprefix(prefix)
+                    why(comp.name, f"off: {printable_ascii(reason)[:200]}")
                     continue
                 bundle_cfg = dict(bundle_cfg)
                 bundle_info = bundle_cfg.pop("__bundle__", None)
@@ -950,6 +981,7 @@ def enabled_plugin_mcp_servers(
                     )
                 except Exception as exc:  # noqa: BLE001 (one bad component must not block a session)
                     logger.debug("plugin %s bundled mcp server %r skipped: %s", p.id, comp.name, exc)
+                    why(comp.name, "off: its configuration is not usable")
                     continue
                 if server is not None and isinstance(bundle_info, dict):
                     # the launch seam re-verifies the extraction (the tree could
@@ -966,8 +998,10 @@ def enabled_plugin_mcp_servers(
                     logger.debug("plugin %s mcp server %r skipped: %s", p.id, comp.name, exc)
                     if isinstance(exc, _SinkError):  # our own messages: option and header names, never a value
                         add_note(p, f"mcp server {printable_ascii(comp.name)[:80]} is off: {printable_ascii(str(exc))[:200]}")
+                    why(comp.name, "off: its configuration is not usable")
                     continue
             if server is None:
+                why(comp.name, "off: its configuration is not usable")
                 continue
             out[f"{ns}:{comp.name}"] = server
     return out
