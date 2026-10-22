@@ -689,7 +689,7 @@ explicitly trusted** — the security spine.
   (4.5:1 text, 3:1 borders) falls back per slot until every approval, consent and error pair passes, and
   `/theme` and the `/settings` list build their names from one `discover_palettes()` snapshot (`theme_choices(palettes)`) (the REPL re-applies it after `/plugins`).
   **Bundles** `.mcpb`/`.dxt` extract (zip-slip and size caps) to `<plugin>/.mcpb-cache/` (Claude Code installs:
-  `<USER_ROOT>/plugins/data/<id>/mcpb-cache/`); the archive binding, env consent and url-bundle rules are under
+  `<USER_ROOT>/plugins/data/<id>/mcpb-cache/`) ONLY once the plugin is trusted (run-time `bundle_runtime_config`; the import reads `manifest.json` straight from the zip for the consent and extracts nothing; a cache dir that is a link is refused, and a local archive under a root `node_modules`/`.git`/`.mcpb-cache` or behind a symlink is "not found", because the trust hash would not cover its bytes); the archive binding, env consent and url-bundle rules are under
   "Trust hash" and "Bundle consent". **Info block**: `/plugins info` and `ziro plugin info` list each extra with its state as the RUNTIME sees it
   (the same functions that launch: thread override, policy gate, headless flag, cached trust verdict; the archive digest is
   memoized per path, size, mtime and inode, and a tree that has to be rebuilt IS rebuilt, under the bundle lock) and the real reason when one would not start (missing archive, blocked, option unset,
@@ -817,8 +817,8 @@ explicitly trusted** — the security spine.
   and the record OUTSIDE the plugin tree (`<USER_ROOT>/bundle-records.json`, keyed by the install's cache dir,
   the archive's sha256 AND the plugin's content hash, holding the path of the tree it vouches for) is only a
   CACHE: a record that was planted together with a tree never makes that tree pass, because the tree is
-  compared with the archive and never with the record. Before every use (the import, the run-time resolution
-  and the MCP launch alike) the tree is verified, and a mismatch (a planted tree, an edited file, an archive
+  compared with the archive and never with the record. Before every use (the run-time resolution
+  and the MCP launch alike; the import extracts nothing) the tree is verified, and a mismatch (a planted tree, an edited file, an archive
   that was touched after the extraction) is removed and rebuilt from the archive; the check, the delete and the extraction run under a cross-process
   lock keyed by the cache dir (`state/fileio.file_lock`), the archive digest is memoized per (path, size, mtime_ns, inode)
   except at the launch seam (`verify_at_spawn` hashes for real), and the record file never decides what is deleted (only

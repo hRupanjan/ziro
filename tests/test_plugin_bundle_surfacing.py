@@ -53,12 +53,11 @@ def test_apply_bundle_translates_names_grants_and_schema(tmp_path):
     assert [g.kind for g in c.grants] == ["process_spawn"]
     assert {"api_key", "units"} <= set(p.user_config_schema)
     assert not any(e.startswith("MCP bundles are not supported yet") for e in p.import_errors)
-    assert any(x.name.startswith("weather-") for x in (d / ".mcpb-cache").iterdir())
-    apply_extras(d, p)  # second import reuses the extraction
-    assert len([x for x in (d / ".mcpb-cache").iterdir() if x.is_dir()]) == 1
+    # nothing is extracted at import: the consent comes first (the audit's critical 1)
+    assert not (d / ".mcpb-cache").exists()
 
 
-def test_claude_code_install_extracts_into_ziro_data_dir(tmp_path):
+def test_claude_code_install_never_writes_inside_its_plugin_dir(tmp_path):
     """D81: a Claude Code install's bundle never writes inside its plugin dir."""
     from ziro.core.trust import plugin_content_hash
     from ziro.plugins.extras import apply_extras
@@ -68,7 +67,7 @@ def test_claude_code_install_extracts_into_ziro_data_dir(tmp_path):
     before = plugin_content_hash(d)
     apply_extras(d, p)
     assert not (d / ".mcpb-cache").exists() and plugin_content_hash(d) == before
-    assert any(x.name.startswith("weather-") for x in (plugin_data_dir(p.id) / "mcpb-cache").iterdir())
+    assert not (plugin_data_dir(p.id) / "mcpb-cache").exists()
     assert p.components[0].payload["config"]["command"] == "node"
 
 
@@ -302,10 +301,13 @@ def test_import_claude_code_never_raises_on_a_hostile_bundle(tmp_path):
 
 
 def test_the_bundle_config_is_never_written_to_the_plugin_tree_outside_the_cache(tmp_path, monkeypatch):
-    """The extraction is the only thing a bundle writes, and it lives in the cache."""
+    """The import writes nothing; the extraction (after the consent) lives in the cache."""
     p, d = _ready_plugin(tmp_path, monkeypatch)
-    written = {x.name for x in d.iterdir()}
-    assert written == {".claude-plugin", "weather.mcpb", ".mcpb-cache"}
+    assert {x.name for x in d.iterdir()} == {".claude-plugin", "weather.mcpb"}
+    reg = PluginRegistry(); reg.add(p)
+    monkeypatch.setattr(discovery, "_REGISTRY", reg)
+    assert discovery.enabled_plugin_mcp_servers(active_ids={p.id})
+    assert {x.name for x in d.iterdir()} == {".claude-plugin", "weather.mcpb", ".mcpb-cache"}
 
 
 # --- the fix batch: the bundles are bound to the consent -----------------------
