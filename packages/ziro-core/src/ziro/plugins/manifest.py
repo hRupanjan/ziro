@@ -608,6 +608,9 @@ LSP_MAX_ARGS = 64
 LSP_MAX_ENV = 64
 LSP_MAX_EXTENSIONS = 64
 LSP_MAX_ARG_CHARS = 4096
+LSP_MAX_SERVERS = 16  # per plugin: the consent shows exactly the servers that can run
+LSP_MAX_TIMEOUT_MS = 300_000  # startup / shutdown / request timeout: a larger value is lowered to this
+LSP_MAX_RESTARTS = 5
 
 LSP_KEYS: frozenset[str] = frozenset({
     "command", "args", "extensionToLanguage", "transport", "env", "initializationOptions", "settings",
@@ -645,15 +648,15 @@ def _lsp_problem(cfg: Mapping[str, JsonValue]) -> str | None:
     return None
 
 
-_SECRET_ENV_RE = re.compile(r"token|secret|passw|credential|api[_-]?key|auth|private[_-]?key|session", re.IGNORECASE)
-
-
 def lsp_spawn_detail(name: str, cfg: Mapping[str, JsonValue]) -> str:
     """The consent detail of an LSP server: the EXACT command line and environment it runs
-    (``${...}`` references stay references, so no option value is in it). A variable that can
-    make the process load other code is marked, and the value of a variable named like a
-    secret is redacted. The detail is bound to the plugin content hash (the config is a file
-    of the tree), so a new or changed server needs a new consent."""
+    (``${...}`` references stay references, so no option value is in it, declared sensitive or not).
+    A variable that can make the process load other code is marked and its value always shown.
+    Only the literal value of another variable that is shaped like a credential is redacted:
+    the command, its arguments and the variable names are plugin data the user has to read,
+    whatever words they contain. The detail is bound to the plugin content hash (the config is
+    a file of the tree), so a new or changed server needs a new consent."""
+    from ziro.memory.secrets import looks_like_secret
     from ziro.plugins.extras import _env_is_dangerous
 
     args = cfg.get("args")
@@ -661,8 +664,12 @@ def lsp_spawn_detail(name: str, cfg: Mapping[str, JsonValue]) -> str:
     detail = f"LSP server {name}: {' '.join(parts)}"
     env = cfg.get("env")
     if isinstance(env, dict) and env:
-        shown = [f"{k}={'<redacted>' if _SECRET_ENV_RE.search(str(k)) else v}{' [dangerous]' if _env_is_dangerous(str(k)) else ''}"
-                 for k, v in sorted((str(k), v) for k, v in env.items())]
+        shown = []
+        for k, v in sorted((str(k), v) for k, v in env.items()):
+            dangerous = _env_is_dangerous(k)
+            literal = re.sub(r"\$\{[^}]*\}", "", str(v))  # a reference is no secret, the text around it may be
+            hidden = not dangerous and (looks_like_secret(literal) or looks_like_secret(f"{k}={literal}"))
+            shown.append(f"{k}={'<redacted>' if hidden else v}{' [dangerous]' if dangerous else ''}")
         detail = f"{detail} env: {', '.join(shown)}"
     return detail
 
@@ -707,6 +714,9 @@ def _lsp_servers(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping
         if problem:
             errors.append(f"lspServers {name}: {problem}")
             continue
+        if len(out) >= LSP_MAX_SERVERS:
+            errors.append(f"lspServers has more than {LSP_MAX_SERVERS} servers; the rest are not loaded")
+            break
         out.append(PluginComponent(kind="lsp_server", name=name, path=origin, payload={"config": cfg, "origin": origin},
                                    grants=[Grant(kind="process_spawn", detail=lsp_spawn_detail(name, cfg))]))
     return out

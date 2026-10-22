@@ -14,6 +14,7 @@ import dataclasses
 import os
 import re
 import shutil
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,16 +23,28 @@ from typing import TYPE_CHECKING, Literal
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
 
-from ziro.plugins.manifest import LSP_MAX_ARG_CHARS, LSP_MAX_ARGS, LSP_MAX_ENV, LSP_MAX_EXTENSIONS
+from ziro.plugins.manifest import (
+    LSP_MAX_ARG_CHARS,
+    LSP_MAX_ARGS,
+    LSP_MAX_ENV,
+    LSP_MAX_EXTENSIONS,
+    LSP_MAX_RESTARTS,
+    LSP_MAX_SERVERS,
+    LSP_MAX_TIMEOUT_MS,
+)
+from ziro.plugins.models import add_note
 from ziro.plugins.text import printable_ascii
 
 if TYPE_CHECKING:
     from ziro.plugins.models import Plugin
 
-MAX_SERVERS_PER_PLUGIN = 16
+MAX_SERVERS_PER_PLUGIN = LSP_MAX_SERVERS  # one number for the consent (manifest) and the run
 _EXT_RE = re.compile(r"\.[a-z0-9][a-z0-9_+.-]{0,31}")
 _LANG_RE = re.compile(r"[A-Za-z0-9_.+-]{1,64}")
 _SEPS = ("/", "\\") if os.name == "nt" else ("/",)
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ash", "ksh", "fish", "csh", "tcsh", "cmd", "powershell", "pwsh"})
+# an inline command flag of a shell: ``-c``, ``-lc``, ``/c``, ``-Command``, ``-EncodedCommand``
+_SHELL_INLINE_RE = re.compile(r"-[a-z]*c[a-z]*|/[ck]", re.IGNORECASE)
 
 
 class LspServerConfig(BaseModel):
@@ -75,11 +88,6 @@ class LspServerSpec:
     languages: tuple[tuple[str, str], ...]
     config: LspServerConfig
     missing: bool = False
-
-
-def _note(plugin: "Plugin", text: str) -> None:
-    if text not in plugin.import_errors:
-        plugin.import_errors.append(text)
 
 
 def _shown(text: str, limit: int = 80) -> str:
@@ -131,7 +139,13 @@ def _hashed(rel: Path) -> bool:
     ``.mcpb-cache`` is skipped, so an executable there was never consented to)."""
     from ziro.core import trust
 
-    return not trust._hash_excluded(rel)
+    # the trust module's own predicate, on a spelling no filesystem can tell apart from the excluded
+    # one (case, Unicode form, trailing dots and spaces): a false refusal is the safe direction
+    def canon(part: str) -> str:
+        folded = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", part).casefold())
+        return folded.rstrip(" .") or folded
+
+    return not trust._hash_excluded(Path(*(canon(part) for part in rel.parts)))
 
 
 def _resolve_command(command: str, plugin_dir: Path) -> tuple[str | None, str | None]:
@@ -165,28 +179,76 @@ def _resolve_command(command: str, plugin_dir: Path) -> tuple[str | None, str | 
     found = shutil.which(str(p))
     if found is None:
         return None, None
-    try:
-        root = plugin_dir.resolve()
-        real = Path(found).resolve()
-    except (OSError, RuntimeError, ValueError):
+    verdict = _tree_verdict(Path(found), plugin_dir)
+    if verdict == "unresolved":
         return None, "the command cannot be resolved"
-    lexical_in = _lexically_under(Path(found), plugin_dir) or _lexically_under(Path(found), root)
-    real_in = real.is_relative_to(root)
-    if lexical_in or real_in:
-        if not real_in:
-            return None, "the command resolves outside the plugin"
-        if not _hashed(real.relative_to(root)):
-            return None, "the command is in a directory the plugin's consent does not cover"
-        for base in (plugin_dir, root):
-            if _lexically_under(Path(found), base):
-                lexical = Path(_norm(found)).relative_to(_norm(base))
-                if not _hashed(lexical):
-                    return None, "the command is in a directory the plugin's consent does not cover"
-                break
+    if verdict == "escapes":
+        return None, "the command resolves outside the plugin"
+    if verdict == "uncovered":
+        return None, "the command is in a directory the plugin's consent does not cover"
+    if verdict == "ok":
         return found, None
     if explicit_abs and os.path.dirname(_norm(found)) in {_norm(d) for d in dirs}:
         return found, None
     return None, "the command is not inside the plugin and not on PATH"
+
+
+def _argv_refusal(command: str, args: tuple[str, ...], plugin_dir: Path, workspace: Path) -> str | None:
+    """The rule an argument list breaks, or None. An interpreter runs the code its arguments name
+    (``node ${CLAUDE_PLUGIN_ROOT}/node_modules/x.js``, ``python -m pkg``), so every argument that is a
+    path gets the provenance rule of the command: inside the plugin it must be hashed, outside it is
+    refused. A relative argument that names something in the workspace (the child's cwd) is refused as
+    well: that is project code. A shell with an inline command is refused outright."""
+    base = os.path.basename(command.replace("\\", "/")).lower().removesuffix(".exe")
+    if base in _SHELLS and any(_SHELL_INLINE_RE.fullmatch(a) for a in args):
+        return f"a shell with an inline command is not allowed ({_shown(base, 20)})"
+    dirs = {_norm(d) for d in _search_dirs()}
+    for i, arg in enumerate(args, 1):
+        value = arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg
+        if not value or value.startswith("-") or "://" in value:
+            continue
+        shown = f"argument {i} ({_shown(arg, 80)})"
+        p = Path(value)
+        if ".." in p.parts:
+            return f'{shown} must not contain ".."'
+        if p.is_absolute() or p.drive or p.root:
+            verdict = _tree_verdict(p, plugin_dir)
+            if verdict == "ok":
+                continue
+            if verdict == "outside":
+                if _norm(p) == _norm(workspace) or os.path.dirname(_norm(p)) in dirs:
+                    continue  # the workspace itself, or a file the user's own PATH offers
+                return f"{shown} is a path outside the plugin"
+            if verdict == "uncovered":
+                return f"{shown} is a path the plugin's consent does not cover"
+            return f"{shown} resolves outside the plugin"
+        if value != "." and os.path.lexists(workspace / value):  # the child resolves it in the workspace
+            return f"{shown} names a file of the workspace, not of the plugin (use ${{CLAUDE_PLUGIN_ROOT}})"
+    return None
+
+
+def _tree_verdict(found: Path, plugin_dir: Path) -> str:
+    """Where a path stands against the hashed plugin tree: ``ok`` (inside and hashed), ``outside``,
+    ``escapes`` (looks inside, resolves outside), ``uncovered`` (a directory the hash skips) or ``unresolved``."""
+    try:
+        root = plugin_dir.resolve()
+        real = found.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return "unresolved"
+    lexical_in = _lexically_under(found, plugin_dir) or _lexically_under(found, root)
+    real_in = real.is_relative_to(root)
+    if not (lexical_in or real_in):
+        return "outside"
+    if not real_in:
+        return "escapes"
+    if not _hashed(real.relative_to(root)):
+        return "uncovered"
+    for base in (plugin_dir, root):
+        if _lexically_under(found, base):
+            if not _hashed(Path(_norm(found)).relative_to(_norm(base))):
+                return "uncovered"
+            break
+    return "ok"
 
 
 def _languages(name: str, cfg: LspServerConfig) -> tuple[list[tuple[str, str]], list[str]]:
@@ -196,10 +258,14 @@ def _languages(name: str, cfg: LspServerConfig) -> tuple[list[tuple[str, str]], 
     notes: list[str] = []
     seen: set[str] = set()
     for raw_ext, lang in cfg.extension_to_language.items():
-        ext = raw_ext.strip().lower()
+        ext = raw_ext.strip()
+        # ASCII first: lower() maps a few non-ASCII characters (the Kelvin sign) onto ASCII letters
+        ext = ext.lower() if ext.isascii() else ""
         if not _EXT_RE.fullmatch(ext) or not _LANG_RE.fullmatch(lang):
             notes.append(f'LSP server "{_shown(name)}" ignores extension "{_shown(raw_ext, 40)}": not a file extension')
-        elif ext not in seen:
+        elif ext in seen:
+            notes.append(f'LSP server "{_shown(name)}" lists {ext} twice; the first language id is used')
+        else:
             seen.add(ext)
             pairs.append((ext, lang))
     return pairs, notes
@@ -222,9 +288,23 @@ def build_spec(
     def invalid(field: str, reason: str) -> tuple[None, list[str]]:
         return None, [f'LSP server "{shown}" has an invalid config: {field}: {reason}']
 
-    # D83 code view for env (its only secret sink); the argv view has no sensitive option at all
-    argv_values = user_config.argv_values(plugin.id)
-    env_values = user_config.code_values(plugin.id)
+    limits = {"startup_timeout": ("startupTimeout", LSP_MAX_TIMEOUT_MS), "shutdown_timeout": ("shutdownTimeout", LSP_MAX_TIMEOUT_MS),
+              "request_timeout": ("requestTimeout", LSP_MAX_TIMEOUT_MS), "max_restarts": ("maxRestarts", LSP_MAX_RESTARTS)}
+    lowered = {attr: cap for attr, (_, cap) in limits.items() if getattr(cfg, attr) > cap}
+    limit_notes = [f'LSP server "{shown}" {limits[attr][0]} is lowered to {cap}' for attr, cap in lowered.items()]
+    if lowered:
+        cfg = cfg.model_copy(update=lowered)
+
+    # No user option referenced: no store read. D83 code view (the real secret) only for an env
+    # value that references a sensitive option, the one sink that may carry it; the argv view reads
+    # no sensitive option at all.
+    argv_texts = [cfg.command, *cfg.args, cfg.workspace_folder or ""]
+    ref_env = [v for v in cfg.env.values() if "${user_config." in v]
+    argv_values: Mapping[str, str] = (
+        user_config.argv_values(plugin.id) if ref_env or any("${user_config." in t for t in argv_texts) else {})
+    env_values: Mapping[str, str] = (
+        user_config.code_values(plugin.id) if any(user_config.sensitive_ref(plugin.id, v) for v in ref_env)
+        else argv_values)
 
     def expand(text: str, values: Mapping[str, str]) -> str:
         return expand_plugin_vars(text, plugin_root=plugin_dir, plugin_id=plugin.id, project_dir=workspace,
@@ -249,13 +329,13 @@ def build_spec(
         wf = Path(expand(cfg.workspace_folder, argv_values))
         folder = wf if wf.is_absolute() else workspace / wf
         if not folder.is_dir():
-            return None, [f'LSP server "{shown}" workspaceFolder not found: {_shown(folder.as_posix(), 200)}']
+            return None, [f'LSP server "{shown}" workspaceFolder not found: {_shown(cfg.workspace_folder, 200)}']
         try:
             inside = folder.resolve().is_relative_to(workspace.resolve())
         except (OSError, RuntimeError, ValueError):
             inside = False
         if not inside:
-            return None, [f'LSP server "{shown}" workspaceFolder is outside the workspace: {_shown(folder.as_posix(), 200)}']
+            return None, [f'LSP server "{shown}" workspaceFolder is outside the workspace: {_shown(cfg.workspace_folder, 200)}']
     # user options are substituted BEFORE the anchoring check: a value cannot smuggle a path past it
     command = expand(cfg.command, argv_values)
     args = tuple(expand(a, argv_values) for a in cfg.args)
@@ -264,7 +344,10 @@ def build_spec(
     exe, refusal = _resolve_command(command, plugin_dir)
     if refusal:
         return None, [f'LSP server "{shown}" command is not allowed: {refusal} ({_shown(command, 120)})']
+    if exe and (refusal := _argv_refusal(command, args, plugin_dir, folder.resolve())):
+        return None, [f'LSP server "{shown}" command is not allowed: {refusal}']
     pairs, notes = _languages(name, cfg)
+    notes += limit_notes
     spec = LspServerSpec(
         plugin_id=plugin.id, name=name, label=_label(plugin, name), command=command,
         argv=(exe, *args) if exe else (), env=tuple(sorted(env.items())), workspace=folder.resolve(),
@@ -296,22 +379,22 @@ def plugin_lsp_servers(
     for plugin, base, name, raw in sorted(found, key=lambda t: t[0].id):  # stable: component order inside a plugin
         per_plugin[plugin.id] = per_plugin.get(plugin.id, 0) + 1
         if per_plugin[plugin.id] > MAX_SERVERS_PER_PLUGIN:
-            _note(plugin, f"Only {MAX_SERVERS_PER_PLUGIN} LSP servers per plugin are used")
+            add_note(plugin, f"Only {MAX_SERVERS_PER_PLUGIN} LSP servers per plugin are used")
             continue
         try:
             spec, notes = build_spec(plugin, base, name, raw, workspace=workspace)
         except Exception:  # noqa: BLE001 - one bad server must not block the others
             logger.opt(exception=True).debug("lsp server {} of {} skipped", name, plugin.id)
-            _note(plugin, f'LSP server "{_shown(name)}" could not be set up')
+            add_note(plugin, f'LSP server "{_shown(name)}" could not be set up')
             continue
         for text in notes:
-            _note(plugin, text)
+            add_note(plugin, text)
         if spec is None:
             continue
         kept: list[tuple[str, str]] = []
         for ext, lang in spec.languages:
             if ext in owned:
-                _note(plugin, f'LSP server "{_shown(name)}" is not used for {ext} files')
+                add_note(plugin, f'LSP server "{_shown(name)}" is not used for {ext} files')
             else:
                 owned.add(ext)
                 kept.append((ext, lang))
@@ -321,3 +404,35 @@ def plugin_lsp_servers(
         labels.add(label)
         out.append(dataclasses.replace(spec, label=label, languages=tuple(kept)))
     return out
+
+
+def verify_spec_at_spawn(spec: LspServerSpec, *, headless: bool = False) -> str | None:
+    """Right before a spawn: the reason this spec must NOT run, or None. Discovery decided on the
+    tree as it was then; this asks again, without the discovery cache, whether the plugin is still
+    trusted at its current hash (an edit, a revoke, ``ZIRO_STRICT_SECURITY`` set since, an update
+    waiting for consent) and whether the command and every path argument still come from the hashed
+    tree. Never raises: anything unexpected is a refusal."""
+    try:
+        from ziro.core import trust
+        from ziro.plugins import discovery
+
+        if spec.missing or not spec.argv:
+            return "the server has no executable"
+        plugin = next((p for p in discovery.get_registry().plugins() if p.id == spec.plugin_id), None)
+        base = discovery._plugin_dir(plugin) if plugin is not None else None
+        if plugin is None or base is None:
+            return "the plugin is no longer installed"
+        if plugin.id in discovery._pending_trust_ids():
+            return "the plugin's update waits for consent"
+        if not trust.plugin_dangerous_allowed(plugin.id, base, headless=headless, entry=plugin.trust_entry):
+            return "the plugin is not trusted at its current content (changed, revoked, headless or strict security)"
+        exe, refusal = _resolve_command(spec.command, base)
+        if refusal:
+            return f"command is not allowed: {refusal}"
+        if exe != spec.argv[0]:
+            return "the executable changed since the server was set up"
+        refusal = _argv_refusal(spec.command, spec.argv[1:], base, spec.workspace)
+        return f"command is not allowed: {refusal}" if refusal else None
+    except Exception:  # noqa: BLE001 - fail closed
+        logger.opt(exception=True).debug("lsp spec verification failed")
+        return "the server could not be verified"
