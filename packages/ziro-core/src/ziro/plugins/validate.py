@@ -45,6 +45,12 @@ class Finding:
     message: str
 
 
+# A hostile tree can make one finding per entry with plugin-provided text in each: both the
+# length of a message and the number of findings per level are bounded.
+MAX_MESSAGE_CHARS = 400
+MAX_FINDINGS_PER_LEVEL = 1000
+
+
 @dataclass
 class ValidationReport:
     kind: Literal["plugin", "marketplace"]
@@ -54,8 +60,16 @@ class ValidationReport:
 
     def add(self, level: Level, message: str) -> None:
         """Record a finding; a message already present keeps its first level."""
-        if all(f.message != message for f in self.findings):
-            self.findings.append(Finding(level, message))
+        if len(message) > MAX_MESSAGE_CHARS:
+            message = message[:MAX_MESSAGE_CHARS - 3] + "..."
+        if any(f.message == message for f in self.findings):
+            return
+        if len(self._of(level)) >= MAX_FINDINGS_PER_LEVEL:  # keep the level so the result is unchanged
+            more = f"More than {MAX_FINDINGS_PER_LEVEL} {level}s were found; the rest are not shown"
+            if all(f.message != more for f in self.findings):
+                self.findings.append(Finding(level, more))
+            return
+        self.findings.append(Finding(level, message))
 
     def _of(self, level: Level) -> list[str]:
         return [f.message for f in self.findings if f.level == level]
@@ -396,3 +410,212 @@ def _check_skills(components: Sequence[PluginComponent], plugin_dir: Path, repor
         name = fm.get("name")
         if isinstance(name, str) and name and name != folder:
             report.add("warning", SKILL_NAME_FOLDER.format(folder=folder, name=name))
+
+
+# --- marketplace.json ------------------------------------------------------------------------
+
+MARKETPLACE_LOCATIONS: tuple[str, ...] = (
+    ".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json", "marketplace.json",
+)
+KNOWN_MARKETPLACE_KEYS = frozenset({
+    "$schema", "name", "owner", "plugins", "description", "metadata", "version", "renames",
+    "forceRemoveDeletedPlugins", "allowCrossMarketplaceDependenciesOn",
+})
+KNOWN_SOURCE_KINDS = frozenset({"github", "git", "url", "git-subdir", "npm", "archive", "command", "local"})
+
+
+def find_marketplace_file(directory: Path) -> Path | None:
+    """The marketplace file of a directory, in lookup order. A symlink counts as present so that
+    ``validate_marketplace`` can report one that leaves the tree instead of silently skipping it."""
+    for rel in MARKETPLACE_LOCATIONS:
+        candidate = directory / rel
+        try:
+            if candidate.is_file() or candidate.is_symlink():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _has_dotdot(path: str) -> bool:
+    return any(seg == ".." for seg in re.split(r"[\\/]", path))
+
+
+def _is_remote(src: str) -> bool:
+    return "://" in src or src.startswith("git@") or src.endswith(".git")
+
+
+def _rename_resolves(start: str, renames: Mapping[str, object], names: set[str],
+                     memo: dict[str, bool] | None = None) -> bool:
+    """Does the rename chain from ``start`` end at a removed plugin (``null``) or an entry name?
+    ``memo`` caches per-key answers so a long hostile chain is walked once, not once per key."""
+    memo = {} if memo is None else memo
+    seen: list[str] = []
+    cur = start
+    ok: bool
+    while True:
+        if cur in memo:
+            ok = memo[cur]
+            break
+        if cur not in renames:
+            ok = cur in names
+            break
+        if cur in seen:
+            ok = False
+            break
+        seen.append(cur)
+        nxt = renames[cur]
+        if nxt is None:
+            ok = True
+            break
+        if not isinstance(nxt, str):
+            ok = False
+            break
+        cur = nxt
+    for key in seen:
+        memo[key] = ok
+    return ok
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        return path.resolve().is_relative_to(root.resolve())
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _local_source_dir(label: str, index: int, src: object, market_dir: Path,
+                      report: ValidationReport) -> Path | None:
+    """Check one entry's ``source`` and return its directory when it is a local one inside the tree.
+    Sources are only checked syntactically: nothing is fetched."""
+    from ziro.plugins.manifest import resolve_path
+
+    rel: str | None = None
+    if isinstance(src, str):
+        if src in ("", ".", "./"):
+            return market_dir
+        if _has_dotdot(src):
+            report.add("error", f'{label}: source must not contain ".."')
+            return None
+        if _is_remote(src):
+            return None
+        rel = src
+    elif isinstance(src, dict):
+        kind = src.get("source")
+        if not isinstance(kind, str) or kind not in KNOWN_SOURCE_KINDS:
+            report.add("error", f'{label}: unknown source type "{kind if isinstance(kind, str) else ""}"')
+            return None
+        path = src.get("path")
+        if isinstance(path, str) and _has_dotdot(path):
+            report.add("error", f'{label}: source must not contain ".."')
+            return None
+        if kind == "local" and isinstance(path, str):
+            rel = path
+    else:
+        report.add("error", f'plugins[{index}]: "source" must be a string or an object')
+        return None
+    if rel is None:
+        return None
+    errs: list[str] = []
+    resolved = resolve_path(market_dir, rel, key=f"plugins[{index}].source", errors=errs)
+    for message in errs:
+        report.add("error" if "escapes" in message else "warning", message)
+    return resolved
+
+
+def _check_entry_version(entry: Mapping[str, object], src_dir: Path, market_dir: Path,
+                         report: ValidationReport) -> None:
+    version = entry.get("version")
+    manifest = src_dir / ".claude-plugin" / "plugin.json"
+    if not isinstance(version, str) or not _is_file(manifest) or not _inside(manifest, market_dir):
+        return  # a manifest symlinked out of the tree is never read
+    data, _reason = read_json_capped(manifest)
+    theirs = data.get("version") if isinstance(data, dict) else None
+    if not isinstance(theirs, str) or theirs == version:
+        return
+    try:
+        shown = (src_dir / ".claude-plugin").relative_to(market_dir).as_posix()
+    except ValueError:
+        shown = (src_dir / ".claude-plugin").as_posix()
+    report.add("warning", f'Entry declares version "{version}" but {shown}/plugin.json says "{theirs}"')
+
+
+def _check_entries(entries: list[object], market_dir: Path, report: ValidationReport) -> set[str]:
+    names: set[str] = set()
+    for i, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            report.add("error", f"plugins[{i}]: entry must be an object")
+            continue
+        missing = False
+        for key in ("name", "source"):
+            if key not in entry:
+                report.add("error", f'plugins[{i}]: missing required field "{key}"')
+                missing = True
+        if missing:
+            continue
+        name = entry["name"]
+        if not isinstance(name, str):
+            report.add("error", f'plugins[{i}]: "name" must be a string')
+            continue
+        label = f'plugins[{i}] "{name}"'
+        for finding in check_name(name):
+            report.add(finding.level, finding.message)
+        if name in names:
+            report.add("error", f'Duplicate plugin name "{name}" in marketplace.json')
+        names.add(name)
+        src_dir = _local_source_dir(label, i, entry["source"], market_dir, report)
+        if src_dir is not None:
+            _check_entry_version(entry, src_dir, market_dir, report)
+    return names
+
+
+def validate_marketplace(market_file: Path, *, market_dir: Path) -> ValidationReport:
+    """Validate one marketplace file. Pure and read-only: sources are checked syntactically and
+    never fetched, nothing outside ``market_dir`` is read, and a hostile file is a finding."""
+    report = ValidationReport(kind="marketplace", path=market_dir, name="")
+    try:
+        _validate_marketplace(market_file, market_dir, report)
+    except Exception as exc:  # noqa: BLE001 - hostile input must become a reported error
+        report.add("error", f"Import failed: {type(exc).__name__}: {exc}")
+    return report
+
+
+def _validate_marketplace(market_file: Path, market_dir: Path, report: ValidationReport) -> None:
+    if not _inside(market_file, market_dir):
+        report.add("error", "marketplace.json is a symlink that leaves the directory and is not read")
+        return
+    data, reason = read_json_capped(market_file)
+    if reason:
+        report.add("error", reason)
+        return
+    if not isinstance(data, dict):
+        report.add("error", "marketplace.json must hold a JSON object")
+        return
+    name = data.get("name")
+    if isinstance(name, str):
+        report.name = name
+    if "name" not in data:
+        report.add("error", 'marketplace.json: missing required field "name"')
+    elif not isinstance(name, str):
+        report.add("error", 'marketplace.json: "name" must be a string')
+    owner = data.get("owner")
+    if not (isinstance(owner, dict) and isinstance(owner.get("name"), str)):
+        report.add("error", 'marketplace.json: "owner" must be an object with a "name"')
+    plugins = data.get("plugins")
+    if not isinstance(plugins, list):
+        report.add("error", 'marketplace.json: "plugins" must be a list')
+    for key in sorted(k for k in data if k not in KNOWN_MARKETPLACE_KEYS):
+        report.add("warning", f'Unknown top-level field "{key}" in marketplace.json')
+    if isinstance(name, str):
+        for finding in check_name(name, what="Marketplace", reserved=False):
+            report.add(finding.level, finding.message)
+    names = _check_entries(plugins, market_dir, report) if isinstance(plugins, list) else set()
+    if "renames" in data:
+        renames = data["renames"]
+        if not isinstance(renames, dict):
+            report.add("error", "renames must be an object")
+            return
+        memo: dict[str, bool] = {}
+        for key in renames:
+            if not _rename_resolves(key, renames, names, memo):
+                report.add("error", f"renames.{key}: chain does not resolve")
