@@ -12,8 +12,10 @@ vendor name of its own.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
+import urllib.parse
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,7 +24,7 @@ from typing import Literal
 from ziro.plugins import cc_settings
 from ziro.plugins.adapters.import_claude_code import import_claude_code
 from ziro.plugins.manifest import load_manifest
-from ziro.plugins.models import PluginOrigin, PluginSource
+from ziro.plugins.models import PluginComponent, PluginOrigin, PluginSource
 from ziro.plugins.user_config import parse_user_config
 from ziro.plugins.vendor_policy import load_vendor_policy
 
@@ -244,8 +246,11 @@ def _validate_plugin_dir(plugin_dir: Path, report: ValidationReport) -> None:
         report.add("warning", PLUGIN_JSON_AT_ROOT)
     if _is_file(plugin_dir / "CLAUDE.md"):
         report.add("warning", CLAUDE_MD_AT_ROOT)
+    declared: set[str] = set()
     if raw is not None and "userConfig" in raw:
-        for message in parse_user_config(raw["userConfig"])[1]:
+        schema, uerrs = parse_user_config(raw["userConfig"])
+        declared = set(schema)
+        for message in uerrs:
             report.add("error", message)
     for message in merrs:
         report.add(classify_import_note(message, from_manifest=True), message)
@@ -259,3 +264,104 @@ def _validate_plugin_dir(plugin_dir: Path, report: ValidationReport) -> None:
         return
     for message in plugin.import_errors:
         report.add(classify_import_note(message, from_manifest=False), message)
+    _check_hooks(plugin.components, report)
+    _check_mcp(plugin.components, declared, report)
+
+
+_ROOT_VAR = "${CLAUDE_PLUGIN_ROOT}"
+
+
+def has_unquoted_plugin_root(command: str) -> bool:
+    """Does the shell command hold ``${CLAUDE_PLUGIN_ROOT}`` outside any quotes? A path with a
+    space breaks it. Single and double quote state is tracked left to right; a backslash outside
+    single quotes skips the next character."""
+    quote: str | None = None
+    i = 0
+    while i < len(command):
+        c = command[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote is None and command.startswith(_ROOT_VAR, i):
+            return True
+        if c in ("'", '"') and quote in (None, c):
+            quote = None if quote == c else c
+        i += 1
+    return False
+
+
+def _check_hooks(components: Sequence[PluginComponent], report: ValidationReport) -> None:
+    for comp in components:
+        if comp.kind != "hook":
+            continue
+        payload = comp.payload
+        args = payload.get("args")
+        if (isinstance(args, list) and args) or str(payload.get("shell", "")).lower() == "powershell":
+            continue  # exec form and PowerShell do not word-split the path
+        command = payload.get("command")
+        if isinstance(command, str) and has_unquoted_plugin_root(command):
+            report.add("warning", f'hooks.{payload.get("cc_event", "")}: {_ROOT_VAR} is unquoted in '
+                                  f'"{command[:60]}"; wrap it in double quotes')
+
+
+_USER_CONFIG_REF = re.compile(r"\$\{user_config\.([A-Za-z0-9_]+)\}")
+_CRED_SCHEME = re.compile(r"(?i)^(bearer|basic|token)\s+\S{8,}$")
+_CRED_NAME = re.compile(r"(?i)auth|token|key|secret|password")
+_CRED_VALUE = re.compile(r"[A-Za-z0-9._~+/=_\-]{16,}")
+_WEB_SCHEMES = ("http", "https", "ws", "wss")
+
+
+def _is_loopback(host: str) -> bool:
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _check_url(name: str, url: str, report: ValidationReport) -> None:
+    if "${" in url:  # a template such as ${SIA_MCP_URL:-https://...} is resolved at load time
+        return
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        parts, host = None, ""
+    if parts is None or parts.scheme.lower() not in _WEB_SCHEMES or not host:
+        report.add("error", f'mcpServers.{name}: url "{url}" is not an absolute URL')
+    elif parts.scheme.lower() in ("http", "ws") and not _is_loopback(host):
+        report.add("warning", f'mcpServers.{name}: url uses {parts.scheme.lower()}:// to non-loopback '
+                              f'host "{host}"; traffic is not encrypted')
+
+
+def _check_headers(name: str, headers: dict[object, object], report: ValidationReport) -> None:
+    for header, value in headers.items():
+        if not isinstance(header, str) or not isinstance(value, str) or "${" in value:
+            continue
+        if _CRED_SCHEME.match(value) or (_CRED_NAME.search(header) and _CRED_VALUE.fullmatch(value)):
+            report.add("warning", f'mcpServers.{name}: header "{header}" looks like a literal credential; '
+                                  "use ${user_config.KEY} or an environment variable")
+
+
+def _check_mcp(components: Sequence[PluginComponent], declared: set[str], report: ValidationReport) -> None:
+    for comp in components:
+        if comp.kind != "mcp_server":
+            continue
+        name = comp.name
+        cfg = comp.payload.get("config")
+        if not isinstance(cfg, dict) or ("command" not in cfg and "url" not in cfg):
+            report.add("error", f'mcpServers.{name}: entry has neither "command" nor "url" and is not loaded')
+            continue
+        try:
+            for key in dict.fromkeys(_USER_CONFIG_REF.findall(json.dumps(cfg, default=str))):
+                if key not in declared:
+                    report.add("error", f"mcpServers.{name}: ${{user_config.{key}}} names an undeclared userConfig option")
+        except (RecursionError, ValueError, TypeError):
+            continue  # a config nested beyond the encoder's reach: nothing more to check
+        url = cfg.get("url")
+        if isinstance(url, str) and "command" not in cfg:
+            _check_url(name, url, report)
+        headers = cfg.get("headers")
+        if isinstance(headers, dict):
+            _check_headers(name, headers, report)

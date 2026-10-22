@@ -373,7 +373,7 @@ def classify_import_note(message: str, *, from_manifest: bool) -> Level:
   - `def has_unquoted_plugin_root(command: str) -> bool` (Decision 7).
   - `def _check_hooks(components: Sequence[PluginComponent], report: ValidationReport) -> None` and `def _check_mcp(components: Sequence[PluginComponent], declared: set[str], report: ValidationReport) -> None` (Decision 8), called from `validate_plugin_dir` as step 9 with `declared` = the keys of `parse_user_config(raw["userConfig"])[0]` (empty set when absent).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_validate_components.py
@@ -472,8 +472,8 @@ def test_declared_user_config_is_accepted(tmp_path):
     assert r.errors == []
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_validate_components.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'has_unquoted_plugin_root'`.
-- [ ] **Step 3: Implement.** Scanner:
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_validate_components.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'has_unquoted_plugin_root'`.
+- [x] **Step 3: Implement.** Scanner:
 
 ```python
 _ROOT_VAR = "${CLAUDE_PLUGIN_ROOT}"
@@ -496,8 +496,8 @@ def has_unquoted_plugin_root(command: str) -> bool:
 ```
 
   `_check_hooks`: for each `kind == "hook"` component, skip when `payload.get("args")` is a non-empty list or `str(payload.get("shell", "")).lower() == "powershell"`; warn per Decision 3 with `event = str(payload.get("cc_event", ""))` and `cmd[:60]`. `_check_mcp`: for each `kind == "mcp_server"` component, `cfg = payload.get("config")`; not a dict or neither key: the dropped error and continue; user_config refs over `json.dumps(cfg)`; when `cfg.get("url")` is a string and `"command"` is absent: the absolute and plaintext checks with `urllib.parse.urlsplit` (`host = parts.hostname or ""`; loopback via `host == "localhost" or host.endswith(".localhost")` or `ipaddress.ip_address(host).is_loopback` inside `try/except ValueError`); headers: when `cfg.get("headers")` is a dict, each string value per Decision 8 (`_CRED_SCHEME = re.compile(r"(?i)^(bearer|basic|token)\s+\S{8,}$")`, `_CRED_NAME = re.compile(r"(?i)auth|token|key|secret|password")`, `_CRED_VALUE = re.compile(r"[A-Za-z0-9._~+/=_\-]{16,}")` with `fullmatch`).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_validate_components.py tests/test_plugin_validate_plugin.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): validator hook quoting and MCP entry checks` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_validate_components.py tests/test_plugin_validate_plugin.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): validator hook quoting and MCP entry checks` (trailer).
 
 ### Task 3a: Open-standard skill frontmatter warnings (D86)
 
