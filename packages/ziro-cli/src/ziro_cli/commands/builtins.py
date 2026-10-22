@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine
     from concurrent.futures import Future
 
+    from ziro.lsp.manager import LspManager
     from ziro.plugins.installer import InstallResult, StagedInstall
     from ziro.plugins.models import Plugin
 
@@ -126,7 +127,7 @@ def is_stop_command(line: str) -> bool:
 SAFE_WHILE_BUSY_COMMANDS = frozenset({
     "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
     "user", "voice", "agent", "model", "capability", "cap", "new", "sidebar",
-    "mode", "tasks",
+    "mode", "tasks", "lsp",
 })
 
 
@@ -854,6 +855,47 @@ def _mcp(session: ChatSession, arg: str, console: Console) -> CommandResult:
         "[dim]Connect/disconnect/reconnect live from the TUI panel "
         "(Ctrl+O or /mcp in the TUI).[/dim]"
     )
+    return CommandResult()
+
+
+def _lsp_command_text(manager: "LspManager | None", arg: str) -> str:
+    """Pure text for ``/lsp`` (unit-testable): the session's plugin LSP servers, or one server's
+    detail (plugin, command, files, pid, last error, stderr). It reads the manager's cached
+    status only (no spawn, no tree hash, no file system), and every string a server or plugin
+    controls goes through ``display_text`` (clean, redacted, clipped). The result is PLAIN text:
+    print it as a Rich ``Text``, never as markup."""
+    from ziro.lsp.format import display_text as show
+
+    statuses = manager.status() if manager is not None else ()
+    if not statuses:
+        return "No LSP servers. They come from trusted, active plugins that declare lspServers."
+    name = show(arg, 120)
+    if not name:
+        rows = ["LSP servers:"]
+        for s in statuses[:16]:
+            rows.append(f"  {show(s.label, 80)}  {show(s.state, 20)}  restarts {s.restarts}/{s.max_restarts}  "
+                        f"{show(' '.join(s.extensions[:8]), 120) or '(no files)'}")
+        return "\n".join(rows)
+    st = next((s for s in statuses if name in (show(s.label, 120), show(s.name, 120))), None)
+    if st is None:
+        return f"Unknown LSP server: {name}"
+    lines = [f"{show(st.label, 80)}  ({show(st.state, 20)}, restarts {st.restarts}/{st.max_restarts})",
+             f"  plugin: {show(st.plugin_id, 120)}", f"  command: {show(st.command, 200)}",
+             f"  files: {show(' '.join(st.extensions[:8]), 120) or '(none)'}"]
+    if st.pid:
+        lines.append(f"  pid: {int(st.pid)}")
+    if st.last_error:
+        lines.append(f"  last error: {show(st.last_error, 300)}")
+    if st.stderr_tail:
+        lines += ["  stderr (last lines):", *(f"    {show(line, 300)}" for line in st.stderr_tail[-10:])]
+    return "\n".join(lines)
+
+
+def _lsp(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/lsp [server]: list plugin LSP servers (state, restarts, files). Read-only, cached status only."""
+    from rich.text import Text
+
+    console.print(Text(_lsp_command_text(getattr(session, "lsp_manager", None), arg)))
     return CommandResult()
 
 
@@ -2238,6 +2280,11 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("mcp", "Show MCP servers (TUI: open the control panel).", _mcp,
                 usage="/mcp [server]", interactive_only=True, category="tools")
+    )
+    registry.register(
+        # interactive_only: chat_once (-p) refuses it, so nothing from a plugin's server reaches a headless run
+        Command("lsp", "Show plugin LSP servers (state, restarts).", _lsp,
+                usage="/lsp [server]", interactive_only=True, category="tools")
     )
     registry.register(
         Command("sidebar", "Toggle the side pane (todos / tools / plugins).",

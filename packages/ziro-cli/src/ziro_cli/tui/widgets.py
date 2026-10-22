@@ -476,16 +476,19 @@ class SidePane(Static):
         """Repaint from the store whenever todos, active_tools or active_plugins change."""
         def _repaint(_value: object = None) -> None:
             self.update_state(
-                list(store.todos), list(store.active_tools), list(store.active_plugins))
+                list(store.todos), list(store.active_tools), list(store.active_plugins),
+                list(store.lsp_servers))
         self.watch(store, "todos", _repaint, init=False)
         self.watch(store, "active_tools", _repaint, init=False)
         self.watch(store, "active_plugins", _repaint, init=False)
+        self.watch(store, "lsp_servers", _repaint, init=False)
         # Re-render with the new palette when the theme changes (active() colors
         # are baked into update_state markup, so repaint from current store values).
         self.watch(store, "theme", _repaint, init=False)
 
     def update_state(self, todos: list, active_tools: list[str],
-                     active_plugins: "Sequence[str]" = ()) -> None:
+                     active_plugins: "Sequence[str]" = (),
+                     lsp_servers: "Sequence[tuple[str, str]]" = ()) -> None:
         p = active()
 
         # Canonical status vocabulary (app/tasks/render.py / _VALID_STATUS):
@@ -519,6 +522,16 @@ class SidePane(Static):
             lines += [f"  [dim]-[/dim] {escape_markup(printable_ascii(n))}" for n in active_plugins]
         else:
             lines.append("  [dim](none)[/dim]")
+        if lsp_servers:
+            colors = {"running": p.secondary, "starting": p.primary, "crashed": p.error,
+                      "failed": p.error, "missing": p.error}
+            lines += ["", f"[b][{p.secondary}]LSP[/{p.secondary}][/b]"]
+            for label, state in lsp_servers:
+                clean_state = printable_ascii(str(state))
+                color = colors.get(clean_state)
+                shown = escape_markup(clean_state)
+                badge = f"[{color}]{shown}[/{color}]" if color else f"[dim]{shown}[/dim]"
+                lines.append(f"  [dim]-[/dim] {escape_markup(printable_ascii(str(label)))}  {badge}")
         text = "\n".join(lines)
         self.last_text = text
         self.update(text)

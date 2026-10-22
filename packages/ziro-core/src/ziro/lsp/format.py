@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ziro.lsp.uris import read_text_safe, uri_to_path
-from ziro.plugins.text import prompt_block, strip_ansi
+from ziro.plugins.text import printable_ascii, prompt_block, strip_ansi
 
 if TYPE_CHECKING:
     from lsprotocol import types
@@ -54,6 +54,23 @@ def clean_text(text: object, limit: int = MESSAGE_CHARS, *, keep_newlines: bool 
     else:
         kept = " ".join(kept.split())
     return kept[:limit]
+
+
+# A credential-named variable with a value (OPENAI_API_KEY=x, GITHUB_TOKEN: x): the name stays, the value goes.
+_SECRET_ASSIGN = re.compile(
+    r"(?i)\b(?P<name>[A-Za-z0-9_.-]*(?:key|token|secret|passw(?:or)?d|credential|auth)[A-Za-z0-9_.-]*)"
+    r"(?P<sep>\s*[=:]\s*)(?:(?:bearer|basic)\s+)?[^\s,;&\"']+")
+
+
+def display_text(value: object, limit: int = 200) -> str:
+    """One line of server or plugin text for a terminal (``/lsp``, the side pane): ANSI, control, bidi and
+    invisible characters gone, non-ASCII escaped, credential values hidden, cut at ``limit``. Meant for a Rich
+    ``Text`` or for ``escape_markup``, never for a markup string as it is."""
+    from ziro.plugins.fetchers import redact
+
+    text = redact(clean_text(value, limit))
+    text = _SECRET_ASSIGN.sub(lambda m: f"{m.group('name')}{m.group('sep')}***", text)
+    return printable_ascii(text)[:limit]
 
 
 def frame_untrusted(label: str, body: str) -> str:

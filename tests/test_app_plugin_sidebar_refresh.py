@@ -29,9 +29,10 @@ def test_refresh_posts_labels(monkeypatch):
     monkeypatch.setattr("ziro.plugins.discovery.active_plugin_labels",
                         lambda tid, gate=None: ["caveman", "ralph-loop"])
     tui._refresh_plugin_sidebar()
-    assert len(posted) == 1
-    assert isinstance(posted[0], PluginsChanged)
-    assert posted[0].active_plugins == ["caveman", "ralph-loop"]
+    changed = [m for m in posted if isinstance(m, PluginsChanged)]
+    assert len(changed) == 1
+    assert changed[0].active_plugins == ["caveman", "ralph-loop"]
+    assert [type(m).__name__ for m in posted] == ["PluginsChanged", "LspChanged"]   # the LSP badge follows
 
 
 def test_refresh_passes_the_runners_plugin_gate(monkeypatch):

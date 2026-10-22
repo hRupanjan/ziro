@@ -40,6 +40,7 @@ class UIStore(Static):
     todos: reactive[list] = reactive(list)
     active_tools: reactive[list] = reactive(list)
     active_plugins: reactive[list] = reactive(list)  # plugins active in this thread → SidePane
+    lsp_servers: reactive[list] = reactive(list)  # (label, state) of plugin LSP servers → SidePane
     used_tokens: reactive[int | None] = reactive(None)
     # chrome — theme drives HeaderBar/SidePane/StatusFooter repaint in new palette
     theme: reactive[str] = reactive("ziro")
