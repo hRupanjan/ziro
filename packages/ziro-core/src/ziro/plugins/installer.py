@@ -1782,6 +1782,10 @@ def remove(plugin_id: str, *, keep_data: bool = False) -> bool:
         trust.revoke_plugin_persona_consent(plugin_id)
     except OSError:
         logger.debug("the plugin trust record could not be removed")
+    if not keep_data:
+        from ziro.plugins import user_config
+
+        user_config.forget_plugin(plugin_id)  # stored secrets and options must not outlive the plugin
     try:
         discovery.reload_registry()
     except Exception:  # noqa: BLE001 - a scan failure never fails the removal

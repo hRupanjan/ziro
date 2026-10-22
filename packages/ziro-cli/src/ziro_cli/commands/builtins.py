@@ -1854,6 +1854,7 @@ def _plugins_trust(session: ChatSession, rest: str, console: Console, trust_it: 
         return CommandResult()
     if not trust_it:
         trust.revoke_plugin_trust(plugin.id)
+        trust.revoke_plugin_persona_consent(plugin.id)  # an untrusted plugin keeps no persona either
         console.print(f"[green]untrusted[/green] {pid}")
     else:
         headless = getattr(session, "_plugins_headless", None)

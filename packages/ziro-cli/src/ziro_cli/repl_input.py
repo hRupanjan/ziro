@@ -33,6 +33,8 @@ import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from rich.markup import escape
+
 if TYPE_CHECKING:
     from rich.console import Console
 
@@ -156,6 +158,12 @@ class ReplInput:
             return None
         try:
             line = self._read(CHAT_PROMPT, secret=False, armed=False)
+        except BaseException as exc:
+            # EOF or Ctrl-C on the chat read: a prompt that registered meanwhile would wait forever
+            pending = self._current()
+            if pending is not None:
+                self._fail(pending, exc)
+            raise
         finally:
             self._finish()
         request = self._current()
@@ -199,7 +207,8 @@ class ReplInput:
 
         Raises ``EOFError``/``KeyboardInterrupt`` when the terminal closes, and
         ``getpass.GetPassWarning`` when a secret cannot be read without echo."""
-        request = _Request(question=question, secret=secret)
+        # the question carries plugin text: Rich must show it literally (a stray "[/x]" raised MarkupError)
+        request = _Request(question=escape(question), secret=secret)
         # The echo goes off BEFORE the request is published: the user must not see
         # a secret while typing it, and the read that is already blocked on the
         # tty is covered by the device attribute.
@@ -208,18 +217,18 @@ class ReplInput:
             self._request = request
             request.armed = saved is not None
             reading = self._reading
-        if reading:
-            # A read is already in flight: it printed the chat prompt, so this
-            # question is printed here (on its own line).
-            self._console.print("\n" + question, end="")
         try:
+            if reading:
+                # A read is already in flight: it printed the chat prompt, so this
+                # question is printed here (on its own line).
+                self._console.print("\n" + request.question, end="")
             request.event.wait()
         finally:
             if saved is not None:
                 _echo_restore(saved)
-        with self._lock:
-            if self._request is request:
-                self._request = None
+            with self._lock:
+                if self._request is request:
+                    self._request = None
         if request.error is not None:
             raise request.error
         return request.value

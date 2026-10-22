@@ -928,8 +928,11 @@ explicitly trusted** — the security spine.
 - **SDK hermetic**: `create_agent` surfaces zero plugins by default; opt in
   `plugins=True|["cc/x"]|PluginConfig`. Docs: `docs/superpowers/specs/2026-07-1{0,4}-*.md`.
 - **User config (PR 4)** `plugins/user_config.py`: strict `userConfig` schema; non-sensitive values in
-  `<USER_ROOT>/plugins/config.json`, sensitive ONLY in the OS credential store via `keyring` (no backend =
-  refuse, never plaintext); CC `pluginConfigs` from `~/.claude/settings.json` (user file only,
+  `<USER_ROOT>/plugins/config.json`, sensitive ONLY in the OS credential store via `keyring` (no backend, or a plaintext/file one
+  such as `keyrings.alt` or priority < 1 = refuse, never plaintext). The `$sensitive_set` marker in `config.json` is
+  AUTHORITATIVE: a secret it does not list is never read; `unset` with the marker set and no store raises;
+  `installer.remove` (without `--keep-data`) deletes the secrets and the options (`forget_plugin`); a
+  `config.json` that is not JSON is kept as `config.json.bad`. `untrust` also revokes the persona consent. CC `pluginConfigs` from `~/.claude/settings.json` (user file only,
   `$CLAUDE_CONFIG_DIR` honored, as it is for the CC plugin and skills dirs) are defaults.
   `${user_config.KEY}` expands in MCP config and exec-form hook args (all values) and in Markdown
   (sensitive becomes `<sensitive:KEY>`); refused at import in shell-form hooks, monitors, `headersHelper`.
