@@ -70,6 +70,7 @@
 - **PR 8 start commit:** `2f5819674bcff133183a6241857b421fde56950b` (tip of `feat/plugins-cc-7-validator`). All six consumed-name checks passed unchanged. `.nightly/baseline-failures.txt` exists and is empty (0 known failures; the two known flakes, `test_the_session_end_leaves_no_child_process` and `test_long_chain_with_missing_tail_is_fast`, are re-run alone when they fail).
 - **Commit trailer:** the operator's instruction for this run is `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`; it replaces the Opus line in Global Constraints.
 - **Task 1, URI helpers hardened (audit lesson: the LSP server is hostile input).** `uri_to_path` and `uri_key` take an optional keyword `root`; with it, a path that resolves (realpath) outside `root` is `None`. Without `root` the result is still `None` for: non-`file:` schemes, relative paths, `..` segments (also percent-encoded), NUL bytes, URIs over 32 KiB, malformed netlocs (`urlparse` `ValueError`), and a remote host on POSIX. The plan's `unquote` followed by `url2pathname` decoded twice (`%2520` became a space); the helper now decodes once and converts the Windows drive and UNC forms itself (`_local_path_text(uri, windows=...)`, testable on Linux). Decision 14's UNC prefix is kept on Windows only.
+- **Task 2, JSON-RPC hardened beyond the plan's listing (same public interface).** `Content-Length` must be one plain decimal number of at most 12 digits (no sign, underscore, hex, non-ASCII digit, blank) and may appear once; the header size is re-checked after `readuntil` so a reader with a larger stream limit cannot widen the 64 KiB cap; `RecursionError` from deeply nested JSON is a protocol error; `drain()` is inside the request timeout (the plan awaited it outside, so a child that never reads stdin could hang a caller) and `notify` bounds its drain with `WRITE_TIMEOUT_S` (30 s, then the link is closed with `server stopped reading stdin`); `BrokenPipeError` on drain is `LspClosedError`; nothing is written once the link is closed (a dead pipe makes asyncio log to stderr); server-to-client requests in flight are capped at `MAX_SERVER_REQUESTS` (128, over it the link is closed); the read loop yields per message so a notification flood cannot starve the loop; a `method` that is not a string disconnects, a server request with a non-int/str id is ignored, a `bool` is never a response id; error text is cut at 500 chars; `encode_message` turns unserializable values, NaN and lone surrogates into `LspProtocolError`; any unexpected read-loop exception closes the link instead of leaving it half-open. `notify` gained an implicit bound only; its signature is unchanged.
 
 ## Review Focus
 
@@ -190,7 +191,7 @@ def uri_key(uri: str) -> str | None:
 - Produces (`ziro.lsp.jsonrpc`): `HEADER_CAP = 64 * 1024`, `BODY_CAP = 32 * 1024 * 1024`; exceptions `LspProtocolError`, `LspClosedError`, `LspMethodNotFound`, `LspResponseError(code: int, message: str)` (attributes `code`, `message`); `encode_message(msg: Mapping[str, object]) -> bytes`; `async read_message(reader: asyncio.StreamReader) -> dict[str, object] | None`; `class JsonRpcConnection(reader, writer, *, on_request, on_notification, name)` with `start()`, `async request(method, params, *, timeout_s) -> object`, `async notify(method, params=None)`, `async aclose()`, attributes `closed: asyncio.Event`, `closed_reason: str`.
 - Consumes: Task 1 package.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_lsp_jsonrpc.py
@@ -395,8 +396,8 @@ async def test_eof_closes_with_server_exited():
     await conn.aclose()
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_lsp_jsonrpc.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.lsp.jsonrpc'`.
-- [ ] **Step 3: Implement** `ziro/lsp/jsonrpc.py`:
+- [x] **Step 2: Run** `uv run pytest tests/test_lsp_jsonrpc.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.lsp.jsonrpc'`.
+- [x] **Step 3: Implement** `ziro/lsp/jsonrpc.py`:
 
 ```python
 """Content-Length framed JSON-RPC 2.0 over a child process's stdio (the LSP base
@@ -629,8 +630,8 @@ class JsonRpcConnection:
         await asyncio.gather(*tasks, return_exceptions=True)
 ```
 
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(lsp): content-length JSON-RPC client with size caps and cancellation` (trailer).
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(lsp): content-length JSON-RPC client with size caps and cancellation` (trailer).
 
 ### Task 3: Fake LSP server fixture and shared test support
 
