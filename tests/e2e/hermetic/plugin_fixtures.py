@@ -157,6 +157,9 @@ def config_plugin(root: Path, name: str = "cfg-plug") -> Path:
         "command": sys.executable,
         "args": ["${CLAUDE_PLUGIN_ROOT}/server.py", "${CLAUDE_PLUGIN_DATA}/mcp-record.json"],
         "env": {"CFG_API_TOKEN": "${user_config.api_token}", "CFG_REGION": "${user_config.region}"}}}}))
+    _write(d / "skills" / "where" / "SKILL.md",     # Markdown shows a sensitive option as a placeholder, never its value
+           "---\nname: where\ndescription: Where the cfg plugin runs.\n---\n"
+           "Token: ${user_config.api_token}. Region: ${user_config.region}.\n")
     return d
 
 
