@@ -32,6 +32,22 @@ with open(pathlib.Path(os.environ["HOME"]) / "pm.jsonl", "a") as f:
 """
 
 
+# A package manager that takes its time: it notes `start` and `end` (with its pid and a clock) in $HOME/pm-timeline.jsonl,
+# and sleeps DELAY seconds in between. A test interrupts it (DELAY large) or overlaps two of them (DELAY small).
+_SLOW_PM = r"""
+import json, os, pathlib, sys, time
+cwd = pathlib.Path.cwd()
+def note(ev):
+    with open(pathlib.Path(os.environ["HOME"]) / "pm-timeline.jsonl", "a") as f:
+        f.write(json.dumps({"ev": ev, "tool": TOOL, "pid": os.getpid(), "t": time.time(), "cwd": str(cwd)}) + "\n")
+note("start")
+time.sleep(DELAY)
+(cwd / "node_modules" / "left-pad").mkdir(parents=True, exist_ok=True)
+(cwd / "node_modules" / "left-pad" / "package.json").write_text("{}")
+note("end")
+"""
+
+
 def _write(path: Path, text: str, *, executable: bool = False) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -284,6 +300,20 @@ def fake_package_managers(sb: Sandbox) -> Path:
 def pm_calls(sb: Sandbox) -> list[dict[str, Any]]:
     """What the fake npm / bun recorded, in order."""
     path = sb.home / "pm.jsonl"
+    if not path.is_file():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def slow_package_managers(sb: Sandbox, delay_s: float) -> Path:
+    """Fake npm and bun that sleep `delay_s` seconds; returns the timeline file they append to."""
+    for tool in ("npm", "bun"):
+        fake_bin(sb.bindir, tool, f"TOOL = {tool!r}\nDELAY = {delay_s!r}\n" + _SLOW_PM)
+    return sb.home / "pm-timeline.jsonl"
+
+
+def timeline(sb: Sandbox) -> list[dict[str, Any]]:
+    path = sb.home / "pm-timeline.jsonl"
     if not path.is_file():
         return []
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]

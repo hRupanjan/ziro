@@ -81,6 +81,13 @@ SECRETISH = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|^ZIRO_|^OPENAI|^OP
                        re.IGNORECASE)
 
 
+def _stopped(pid: int) -> bool:
+    try:
+        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+
+
 def _record(sb: Sandbox):
     found = list(sb.ziro_home.rglob("mcp-record.json"))
     return json.loads(found[0].read_text(encoding="utf-8")) if found else None
@@ -134,8 +141,7 @@ def test_untrust_removes_the_mcp_tool_at_the_next_sync_and_stops_the_server(sand
     assert psutil.pid_exists(pid), "the MCP server should be alive while the plugin is trusted"
     assert "echo" in sandbox.model.chat_requests[1].tool_names
     tui.submit("/plugins untrust local/mcp-plug")
-    poll(lambda: not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE,
-         "the MCP server to stop after untrust", timeout_s=60)
+    poll(lambda: _stopped(pid), "the MCP server to stop after untrust", timeout_s=60)
     tui.submit("turn two")
     tui.wait_text("two done")
     assert tui.quit() == 0

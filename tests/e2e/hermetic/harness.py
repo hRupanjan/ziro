@@ -355,8 +355,10 @@ class PtyProc:
         import struct
         import termios
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        # The slave must be the child's CONTROLLING terminal (as in a real terminal), or Ctrl-C (0x03) is just a
+        # byte and never becomes SIGINT: `login_tty` does setsid + TIOCSCTTY.
         self.proc = subprocess.Popen(self.argv, cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave,
-                                     start_new_session=True, close_fds=True)
+                                     preexec_fn=lambda: os.login_tty(0), close_fds=True)
         os.close(slave)
         self._master = master
         self._buf = bytearray()
@@ -503,6 +505,14 @@ class Tui:
     def type(self, text: str) -> None:
         """Type without Enter (a palette is filtered by what is typed)."""
         self._tt("type", text)
+
+    def signal(self, name: str) -> None:
+        """Send a signal (`SIGTERM`, `SIGHUP`, ...) to the TUI process itself."""
+        self._tt("signal", name)
+
+    def write(self, data: str) -> None:
+        """Raw bytes to the terminal in ONE call (a double-tap that must land inside a short window)."""
+        self._tt("write", data)
 
     def press(self, *keys: str) -> None:
         for k in keys:
