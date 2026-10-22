@@ -217,4 +217,4 @@ One section per PR, in order.
 - Scan before/after: `scripts/plugins_cc_scan.py --json` PR 7 (`.nightly/scan-pr7.json`) vs PR 8 (`.nightly/scan-pr8.json`) byte-identical (same sha256); the scan reads real `~/.claude` and sees no behaviour change from this PR.
 - Account note: PR 8 implementation and reviews ran on Claude Max; the closing step (gates, review-gate tick, this log, PR body) ran on the Alt account because Max access was disabled by the organisation at the time.
 - Not run: the optional `tests/e2e` suite, a TUI agent turn with trusted pyright-lsp, a visual check of the badge beyond the snapshot tests.
-- PR URL: not opened (push and PR await go-ahead; body `.nightly/pr8-body.md`). Stop reason: none.
+- PR URL: https://github.com/hRupanjan/ziro/pull/161 (base `feat/plugins-cc-7-validator`, PR #160; body `.nightly/pr8-body.md`). Stop reason: none.
