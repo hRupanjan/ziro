@@ -404,8 +404,11 @@ def _market_spec(name: str) -> dict[str, object]:
 def _check_reserved(name: str, source: str) -> None:
     """D102: the reserved list and the allowed org come from the bundled vendor
     policy. A reserved name is only allowed for a source of the official org."""
+    from ziro.plugins.inline import SYNTHETIC_MARKETS
     from ziro.plugins.vendor_policy import load_vendor_policy
 
+    if name.casefold() in SYNTHETIC_MARKETS:  # `<market>/<plugin>` ids under these belong to session and skills-dir plugins
+        raise MarketplaceRefused(f'Marketplace name "{printable_ascii(name)}" is reserved for built-in plugin sources')
     rules = load_vendor_policy().reserved_marketplace_names
     if rules.is_reserved(name) and not rules.source_allowed(source):
         raise MarketplaceRefused(

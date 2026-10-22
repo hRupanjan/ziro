@@ -41,6 +41,9 @@ if TYPE_CHECKING:  # pragma: no cover - only the types
     from ziro.plugins.models import Plugin
 
 INLINE_MARKET = "inline"
+# Marketplace names no marketplace may take: `<market>/<plugin>` under them is the id of a session
+# (`inline`) or skills-dir plugin, so an installed plugin must never be able to hold such an id.
+SYNTHETIC_MARKETS = frozenset({INLINE_MARKET, "skills-dir"})
 ENV_VAR = "ZIRO_PLUGIN_DIRS"
 
 # The most entries one session loads, and the longest entry that is looked at.
@@ -61,10 +64,12 @@ def _show(value: object) -> str:
 
 
 def plugin_dirs_from_env(environ: Mapping[str, str] | None = None) -> list[Path]:
-    """The ``ZIRO_PLUGIN_DIRS`` entries (split on ``os.pathsep``, stripped, empties dropped).
+    """The ``ZIRO_PLUGIN_DIRS`` entries (split on ``os.pathsep``, stripped, empties dropped, ``~`` expanded).
 
-    At most ``MAX_INLINE_PATHS`` are kept; an entry that is too long or holds a NUL
-    byte is skipped with a log line. The entries are NOT checked here."""
+    At most ``MAX_INLINE_PATHS`` are kept; an entry that is too long, holds a NUL byte or is
+    RELATIVE is skipped with a log line: a relative entry would resolve against the directory
+    ziro happens to start in, and a repository must never load as a plugin without a decision.
+    The remaining entries are NOT checked further here."""
     env = os.environ if environ is None else environ
     out: list[Path] = []
     for part in env.get(ENV_VAR, "").split(os.pathsep):
@@ -78,9 +83,14 @@ def plugin_dirs_from_env(environ: Mapping[str, str] | None = None) -> list[Path]
             logger.warning("{}: an entry is too long or holds a NUL byte and is skipped", ENV_VAR)
             continue
         try:
-            out.append(Path(part).expanduser())
+            entry = Path(part).expanduser()
         except (RuntimeError, ValueError):
             logger.warning("{}: {} cannot be expanded and is skipped", ENV_VAR, _show(part))
+            continue
+        if not entry.is_absolute():
+            logger.warning("{}: {} is a relative path and is skipped; use an absolute path or ~/...", ENV_VAR, _show(part))
+            continue
+        out.append(entry)
     return out
 
 
@@ -130,10 +140,14 @@ def extract_plugin_zip(zip_path: Path, *, cache_root: Path | None = None) -> Pat
 
 
 def _is_whole_machine(path: Path) -> bool:
-    """The filesystem root and the home dir are never a plugin (their ``bin`` or
-    ``skills`` entry would make the whole tree "plugin content")."""
+    """The filesystem root, the home dir and Ziro's and Claude Code's own config dirs are never a
+    plugin (their ``bin``, ``skills`` or ``agents`` entry would make the whole tree "plugin content")."""
+    from ziro.core.paths import resolve_user_root
+    from ziro.plugins.cc_settings import user_settings_dir
+
     try:
-        return path == Path(path.anchor) or path == Path.home().resolve()
+        return path == Path(path.anchor) or path in {
+            Path.home().resolve(), resolve_user_root().resolve(), user_settings_dir().resolve()}
     except (OSError, RuntimeError, ValueError):
         return False
 
@@ -163,11 +177,13 @@ def disabled_inline_names(*, project_dir: Path | None, enabled_state: Mapping[st
     """The inline plugin names switched off: ``"<name>@inline": false`` in the CC
     ``enabledPlugins`` (PR 4 merges user, project and local; an untrusted project may
     only switch a plugin OFF), and ``<name>@inline`` / ``inline/<name>`` ``false`` in
-    Ziro's own state. Settings files are never parsed here (D77)."""
+    Ziro's own state. Raises ``ValueError`` when a settings file exists but cannot be read, so a
+    disable flag in a broken file is never taken for "enabled"."""
     from ziro.plugins.cc_settings import load_cc_settings
 
     suffix = f"@{INLINE_MARKET}"
-    off = {key.removesuffix(suffix) for key, value in load_cc_settings(project_dir).enabled_plugins.items()
+    off = {key.removesuffix(suffix)
+           for key, value in load_cc_settings(project_dir, raise_unreadable=True).enabled_plugins.items()
            if value is False and key.endswith(suffix)}
     for key, value in enabled_state.items():
         if value is not False:
@@ -193,7 +209,9 @@ def _name_problem(name: str) -> str | None:
         return "the name is too long"
     if any(unicodedata.category(ch).startswith("C") for ch in name):
         return "the name holds a control or format character"
-    return None
+    from ziro.plugins.installer import segment_error  # the installer's own one-path-segment rule
+
+    return segment_error(name) or None
 
 
 def _zip_name_hint(entry: Path, root: Path) -> str | None:
@@ -210,12 +228,15 @@ def load_inline_plugins(
     project_dir: Path | None,
     enabled_state: Mapping[str, bool],
     cache_root: Path | None = None,
+    read_state: bool = False,
 ) -> list[Plugin]:
     """The inline plugins for ``paths``, as ``inline/<name>`` with ``origin="inline"``.
 
     Never raises and never writes a state file: a bad entry is logged and skipped,
     a disabled name is skipped, a name given twice keeps the first. When the disable
-    flags cannot be read, NOTHING is loaded (fail closed)."""
+    flags cannot be read (a settings file or, with ``read_state``, ``plugins_state.json`` that exists
+    but is unreadable or malformed), NOTHING is loaded (fail closed) and the reason is logged once."""
+    from ziro.plugins.discovery import load_enabled_state
     from ziro.plugins.adapters.import_claude_code import import_claude_code
     from ziro.plugins.models import PluginSource
 
@@ -226,7 +247,8 @@ def load_inline_plugins(
         logger.warning("--plugin-dir: more than {} entries; the rest are ignored", MAX_INLINE_PATHS)
         entries = entries[:MAX_INLINE_PATHS]
     try:
-        disabled = disabled_inline_names(project_dir=project_dir, enabled_state=enabled_state)
+        state = load_enabled_state(strict=True) if read_state else enabled_state
+        disabled = disabled_inline_names(project_dir=project_dir, enabled_state=state)
     except Exception as exc:  # noqa: BLE001 - unreadable disable flags: load nothing rather than ignore a flag
         logger.warning("--plugin-dir plugins are not loaded: the disable flags could not be read ({})", _show(exc))
         return []
@@ -236,7 +258,7 @@ def load_inline_plugins(
     for path in entries:
         try:
             root = materialize_plugin_path(path, cache_root=cache_root)
-            hint = _zip_name_hint(Path(path), root)
+            hint = _zip_name_hint(_resolve_entry(path), root)  # the tree is named after the RESOLVED archive
             plugin = import_claude_code(
                 root, source=PluginSource(kind="local", locator=str(root)),
                 scope="user", origin="inline", name_hint=hint)
@@ -260,24 +282,26 @@ def load_inline_plugins(
     return out
 
 
-def fold_inline(seen: dict[str, Plugin], inline_dirs: Sequence[Path] | None, enabled_state: Mapping[str, bool]) -> None:
+def fold_inline(seen: dict[str, Plugin], inline_dirs: Sequence[Path] | None, enabled_state: Mapping[str, bool],
+                *, read_state: bool = False) -> None:
     """Add the inline plugins to the discovered ``seen`` map (``id`` -> plugin).
 
-    ``inline_dirs`` None reads ``ZIRO_PLUGIN_DIRS``. An inline plugin removes every
-    plugin with the same manifest name (logged) and takes ``inline/<name>``; one
-    that would land on the id of an installed plugin with ANOTHER name is skipped
-    (an installed id is never silently taken over). Without entries this is a no-op
-    that costs one env read."""
+    ``inline_dirs`` None reads ``ZIRO_PLUGIN_DIRS``. An inline plugin removes every plugin with the same
+    manifest name from the session (logged; the components are shadowed, nothing is changed on disk) and
+    runs as ``inline/<name>``, an id of its own, so it never reads or writes the user config, secrets,
+    data dir, trust record or enabled flag of the plugin it shadows. If ANY plugin already holds that id
+    (a marketplace named ``inline`` added before the name was reserved) the inline plugin is skipped: an
+    installed id is never taken over. Without entries this is a no-op that costs one env read."""
     dirs = plugin_dirs_from_env() if inline_dirs is None else list(inline_dirs)
     if not dirs:
         return
     from ziro.plugins.cc_settings import default_project_dir
 
-    for ip in load_inline_plugins(dirs, project_dir=default_project_dir(), enabled_state=enabled_state):
-        clash = seen.get(ip.id)
-        if clash is not None and clash.name != ip.name:
-            logger.warning("--plugin-dir {}@inline is skipped: {} is an installed plugin with another name",
-                           _show(ip.name), _show(ip.id))
+    for ip in load_inline_plugins(dirs, project_dir=default_project_dir(), enabled_state=enabled_state,
+                                  read_state=read_state):
+        if ip.id in seen:
+            logger.warning("--plugin-dir {}@inline is skipped: {} is an installed plugin and keeps its own id, "
+                           "config and secrets", _show(ip.name), _show(ip.id))
             continue
         for pid in [pid for pid, p in seen.items() if p.name == ip.name]:
             del seen[pid]

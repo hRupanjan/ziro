@@ -80,14 +80,19 @@ def _state_path() -> Path:
     return resolve_user_root() / _STATE_FILE
 
 
-def load_enabled_state() -> dict[str, bool]:
+def load_enabled_state(*, strict: bool = False) -> dict[str, bool]:
     """The persisted ``{plugin_id: enabled}`` map, or ``{}`` when absent/malformed
-    (never raises)."""
+    (never raises). ``strict`` raises ``ValueError`` when the file EXISTS but is unreadable
+    or malformed, for a caller that must not read that as "nothing is disabled"."""
     try:
         data = json.loads(_state_path().read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        if not isinstance(data, dict):
+            raise ValueError("not a JSON object")
+    except FileNotFoundError:
         return {}
-    if not isinstance(data, dict):
+    except (OSError, ValueError) as exc:  # ValueError covers JSONDecodeError and UnicodeDecodeError
+        if strict:
+            raise ValueError(f"{_STATE_FILE} is unreadable or malformed") from exc
         return {}
     return {str(k): bool(v) for k, v in data.items()}
 
@@ -471,6 +476,7 @@ def discover_plugins(
         from ziro.plugins.cc_settings import user_settings_dir
 
         claude_code_dir = user_settings_dir() / "plugins"
+    injected_state = enabled_state
     if enabled_state is None:
         enabled_state = load_enabled_state()
 
@@ -490,7 +496,7 @@ def discover_plugins(
         seen.setdefault(p.id, p)
     from ziro.plugins.inline import fold_inline
 
-    fold_inline(seen, inline_dirs, enabled_state)
+    fold_inline(seen, inline_dirs, enabled_state, read_state=injected_state is None)
 
     plugins = list(seen.values())
     from ziro.plugins.cc_settings import cc_key

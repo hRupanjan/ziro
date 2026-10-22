@@ -26,6 +26,7 @@ from ziro.core.readonly import MAX_FILE_BYTES, UnsafeFile, read_capped, read_onl
 from ziro.plugins import cc_settings
 from ziro.plugins.adapters.import_claude_code import import_claude_code
 from ziro.plugins.bundles import bundle_ref
+from ziro.plugins.inline import SYNTHETIC_MARKETS
 from ziro.plugins.manifest import load_manifest
 from ziro.plugins.models import PluginComponent, PluginOrigin, PluginSource
 from ziro.plugins.user_config import parse_user_config
@@ -476,18 +477,25 @@ def _has_dotdot(path: str) -> bool:
 
 
 def _is_remote(src: str) -> bool:
+    if src.startswith(("./", ".\\")):
+        return False  # a relative path is local whatever its suffix
     return "://" in src or src.startswith("git@") or src.endswith(".git")
 
 
 def _rename_resolves(start: str, renames: Mapping[str, object], names: set[str],
                      memo: dict[str, bool] | None = None) -> bool:
     """Does the rename chain from ``start`` end at a removed plugin (``null``) or an entry name?
-    ``memo`` caches per-key answers so a long hostile chain is walked once, not once per key."""
+    Iterative and linear: ``memo`` caches per-key answers so a long hostile chain is walked once, and
+    the walk stops after ``MAX_RENAME_HOPS`` (the hops the marketplace itself follows), which is
+    "does not resolve" because the runtime would not get there either."""
+    from ziro.plugins.marketplace import MAX_RENAME_HOPS
+
     memo = {} if memo is None else memo
-    seen: list[str] = []
+    seen: set[str] = set()
+    order: list[str] = []
     cur = start
     ok: bool
-    while True:
+    for _hop in range(MAX_RENAME_HOPS + 1):
         if cur in memo:
             ok = memo[cur]
             break
@@ -497,7 +505,8 @@ def _rename_resolves(start: str, renames: Mapping[str, object], names: set[str],
         if cur in seen:
             ok = False
             break
-        seen.append(cur)
+        seen.add(cur)
+        order.append(cur)
         nxt = renames[cur]
         if nxt is None:
             ok = True
@@ -506,7 +515,10 @@ def _rename_resolves(start: str, renames: Mapping[str, object], names: set[str],
             ok = False
             break
         cur = nxt
-    for key in seen:
+    else:
+        memo[start] = False  # out of hops: later links may still resolve from nearer, so only start is memoised
+        return False
+    for key in order:
         memo[key] = ok
     return ok
 
@@ -643,6 +655,8 @@ def _validate_marketplace(market_file: Path, market_dir: Path, report: Validatio
     if isinstance(name, str):
         for finding in check_name(name, what="Marketplace", reserved=False):
             report.add(finding.level, finding.message)
+        if name.casefold() in SYNTHETIC_MARKETS:
+            report.add("error", f'Marketplace name "{name}" is reserved for built-in plugin sources')
     names = _check_entries(plugins, market_dir, report) if isinstance(plugins, list) else set()
     if "renames" in data:
         renames = data["renames"]

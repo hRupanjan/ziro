@@ -180,7 +180,7 @@ def test_an_inline_plugin_never_takes_an_installed_id_of_another_name(tmp_path, 
     finally:
         logger.remove(hid)
     assert [(p.id, p.name) for p in plugins] == [("inline/foo", "other")]
-    assert any("is skipped" in s and "installed plugin with another name" in s for s in seen)
+    assert any("is skipped" in s and "is an installed plugin" in s for s in seen)
 
 
 def test_bad_inline_entries_never_raise_out_of_discovery(tmp_path):
