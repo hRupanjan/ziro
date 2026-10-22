@@ -125,3 +125,16 @@ def git_url_rewrite(monkeypatch: pytest.MonkeyPatch, base: Path, prefix: str = "
 
     entry = f"url.{base.as_posix()}/.insteadOf={prefix}"
     monkeypatch.setattr(fetchers, "GIT_CONFIG_EXTRA", (entry,))
+
+
+def consent_ledger(pid: str, d: Path, decision: str = "install", **flags: object) -> Path:
+    """Write the install-ledger record of a consent to the tree ``d`` (what
+    ``installer.commit`` writes), so the Node-packages gate can see it."""
+    from ziro.core import trust
+    from ziro.plugins import installer
+
+    entry: dict[str, object] = {
+        "path": str(d), "trusted": False, "pending_trust": False, "consent": decision,
+        "content_hash": trust.plugin_content_hash(d), **flags}
+    assert installer._update_ledger(lambda data: installer._set_entry(data, pid, entry))
+    return d

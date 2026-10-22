@@ -930,7 +930,7 @@ explicitly trusted** — the security spine.
   `retrust`. Notices go to the TUI/REPL with markup off, never stdout in `-p`/`--json`, and the thread's
   loguru records go to `<workspace data>/logs/plugin-autoupdate.log`, never stderr
   (`main._route_autoupdate_logging`).
-- **Node packages (D93)**: `plugins/node_deps.py` installs a Ziro-installed, trusted plugin's packages the
+- **Node packages (D93)**: `plugins/node_deps.py` installs a Ziro-installed, consented plugin's packages the
   way Claude Code does, under strict rules. A `node_modules`, `.mcpb-cache` or `.git` a plugin SHIPS is never kept: every staged
   tree is stripped before hashing (fail-closed on an unreadable dir) and the packages are rebuilt from the
   hashed lockfile; the record of what Ziro installed lives in a Ziro-owned state file keyed by the install id
@@ -943,8 +943,19 @@ explicitly trusted** — the security spine.
   no git/file/tarball deps, no `overrides`/`resolutions`/`pnpm.overrides`. Runs in a separate
   `.node-install-*` folder holding only those two files, scrubbed env, empty npm/bun config, 60 s,
   `npm ci --ignore-scripts` or `bun install --frozen-lockfile --ignore-scripts`, then `node_modules` is
-  moved in. Gate is `plugin_dangerous_allowed`, so a plugin with no dangerous component never gets packages
-  (plan decision). Runs at install, version update, `retrust`, and on the auto-update thread (after its
+  moved in. Gate is `node_deps.consent_block`, one function for every path: not `ZIRO_STRICT_SECURITY`, not a
+  headless run (`ziro plugin` with no TTY and no `--yes`/`--safe`; the session repair and auto-update thread only
+  run in interactive sessions), and the install ledger holds `consent` = `install` or `safe_only` for this tree
+  (not `pending_trust`, ledger `content_hash` equal to the tree, and the trust record valid when the plugin has
+  one). NOT a dangerous-trust record, and NOT "no dangerous component": "dangerous" is not a static analysis of the plugin, it is the set of
+  components the importer attaches `shell_exec`/`process_spawn`/`permission_widen` grants to (hooks with commands,
+  MCP/LSP servers and `headersHelper`, monitors, `bin/`, bundles, `!bash` in commands/skills) plus prompt-injecting
+  extras (output styles, persona), summed in `ConsentManifest.has_dangerous`. A script shipped in the tree that the
+  model later runs through `run_shell` is not a component; the shell permission policy governs it. So the safety of the
+  install rests on it executing nothing (the rules above) and on the consent, never on "nothing dangerous in
+  the plugin"; a `safe_only` plugin gets packages too (nothing runs them unless a trusted component does). Skip
+  reasons: `not consented`, `consent needs renewal`, `blocked by strict security`, `not installed in a non-interactive
+  run`. Runs at install, version update, `retrust`, and on the auto-update thread (after its
   start delay) when an enabled plugin lacks them. Any skip or failure keeps the plugin with the note
   `dependencies not installed: <reason>` (informational, does not switch the plugin off). Residual: a
   Ziro-installed `node_modules` stays mutable on disk after consent. Claude Code installs are never

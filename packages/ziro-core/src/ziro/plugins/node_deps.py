@@ -20,7 +20,11 @@ under strict rules:
 * the install runs in its OWN folder, holding only ``package.json`` and the
   lockfile (the plugin's own ``.npmrc``, ``bunfig.toml`` and code are never
   copied), with the lifecycle scripts disabled and a frozen lockfile.
-* only for a TRUSTED plugin: an untrusted plugin, an unattended run or
+* only for a CONSENTED plugin (:func:`consent_block`): the install ledger holds
+  the user's ``install`` or ``safe_only`` decision for this very tree. Not a
+  dangerous-trust record: the install itself runs no plugin code (no scripts, a
+  frozen lockfile), so what gates it is the consent, never the absence of a
+  dangerous component. A tree that is not consented to, an unattended run or
   ``ZIRO_STRICT_SECURITY`` never runs a package manager.
 
 ``node_modules`` is OUTSIDE the trust hash (D103), so installing or repairing
@@ -770,7 +774,32 @@ def _log_stderr(manager: str, err: str) -> None:
     logger.info("%s said: %s", manager, " | ".join(lines[-5:])[:500])
 
 
-def install_node_deps(plugin_id: str, plugin_dir: Path) -> NodeDepsResult:
+def consent_block(plugin_id: str, root: Path, *, headless: bool = False) -> str:
+    """Why the packages of this plugin may not be installed, or ``""`` when they may.
+
+    The ONE gate of every path (install, ``retrust``, session repair, auto-update):
+    strict security and a headless run never run a package manager; otherwise the
+    ledger must hold an ``install`` or ``safe_only`` decision that is not waiting
+    for a renewal and that still matches the tree (the content hash, and the trust
+    record when the plugin has one)."""
+    from ziro.core import trust
+    from ziro.plugins import installer
+
+    if trust.strict_security():
+        return "blocked by strict security"
+    if headless:
+        return "not installed in a non-interactive run"
+    entry = installer.list_installed().get(plugin_id)
+    if not isinstance(entry, dict) or entry.get("consent") not in ("install", "safe_only"):
+        return "not consented"
+    if (entry.get("pending_trust")
+            or trust.plugin_content_hash(root) != entry.get("content_hash")
+            or (entry.get("trusted") and not trust.is_plugin_trusted(plugin_id, root))):
+        return "consent needs renewal"
+    return ""
+
+
+def install_node_deps(plugin_id: str, plugin_dir: Path, *, headless: bool = False) -> NodeDepsResult:
     """Install the Node dependencies of a plugin, under the D93 rules.
 
     ``absent`` when the plugin is not a Node plugin, ``present`` when the
@@ -782,12 +811,11 @@ def install_node_deps(plugin_id: str, plugin_dir: Path) -> NodeDepsResult:
         plan, reason = check_node_install(root)
         if plan is None and not reason:
             return NodeDepsResult("absent")
-        from ziro.core import trust
-
-        # The trust check comes FIRST: a tree Ziro may not touch is never
+        # The consent check comes FIRST: a tree Ziro may not touch is never
         # touched, not even to remove a node_modules it does not own.
-        if not trust.plugin_dangerous_allowed(plugin_id, root):
-            return _skip("plugin is not trusted")
+        blocked = consent_block(plugin_id, root, headless=headless)
+        if blocked:
+            return _skip(blocked)
         if plan is None:
             return _skip(reason)
         if _installed_by_ziro(plugin_id, root):
@@ -844,7 +872,7 @@ def install_node_deps(plugin_id: str, plugin_dir: Path) -> NodeDepsResult:
         return _failed(str(exc))
 
 
-def prepare_node_deps(plugin_id: str, plugin_dir: Path) -> NodeDepsResult:
+def prepare_node_deps(plugin_id: str, plugin_dir: Path, *, headless: bool = False) -> NodeDepsResult:
     """Strip what the plugin ships and install its packages.
 
     The ONE path of the install (``installer.commit``) and of the re-consent
@@ -855,7 +883,7 @@ def prepare_node_deps(plugin_id: str, plugin_dir: Path) -> NodeDepsResult:
         strip_node_modules(plugin_dir)
     except OSError as exc:
         return _failed(f"the shipped node_modules could not be removed: {exc}")
-    return install_node_deps(plugin_id, plugin_dir)
+    return install_node_deps(plugin_id, plugin_dir, headless=headless)
 
 
 def ensure_enabled_node_deps() -> list[str]:
