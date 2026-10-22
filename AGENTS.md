@@ -955,7 +955,13 @@ explicitly trusted** — the security spine.
   install rests on it executing nothing (the rules above) and on the consent, never on "nothing dangerous in
   the plugin"; a `safe_only` plugin gets packages too (nothing runs them unless a trusted component does). Skip
   reasons: `not consented`, `consent needs renewal`, `blocked by strict security`, `not installed in a non-interactive
-  run`. Runs at install, version update, `retrust`, and on the auto-update thread (after its
+  run`. A ledger entry written BEFORE the `consent` field existed gets a one-time, lazy, conservative backfill
+  (`installer.backfill_consent`, called where `consent_block` first meets an entry without the field, so the
+  session repair covers it; never per turn, never raises, under the ledger lock, the field's presence is the
+  marker): an installed entry exists only because the consent flow completed, so `consent` becomes `install` when
+  the entry is `trusted` or the plugin has no dangerous grants, else `safe_only` (a dangerous plugin installed
+  untrusted). Never for a `pending_trust` entry, a tree whose hash no longer matches the ledger (stays
+  `consent needs renewal`), or a source the marketplace policy now blocks; inline plugins are never in the ledger. Runs at install, version update, `retrust`, and on the auto-update thread (after its
   start delay) when an enabled plugin lacks them. Any skip or failure keeps the plugin with the note
   `dependencies not installed: <reason>` (informational, does not switch the plugin off). Residual: a
   Ziro-installed `node_modules` stays mutable on disk after consent. Claude Code installs are never

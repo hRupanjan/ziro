@@ -62,6 +62,7 @@ from ziro.plugins.text import printable_ascii
 
 if TYPE_CHECKING:  # pragma: no cover - the import is only for the types
     from ziro.plugins.marketplace import PluginListing
+    from ziro.plugins.models import Plugin
 
 logger = logging.getLogger(__name__)
 
@@ -752,6 +753,7 @@ def stage_listing(
 ) -> StagedInstall | InstallResult:
     """Stage a marketplace listing (every CC source kind). Never raises."""
     from ziro.plugins.marketplace import PluginListing
+    from ziro.plugins.models import Plugin
 
     if not isinstance(listing, PluginListing):
         return InstallResult("error", "", None, "not a marketplace listing", None)
@@ -1545,16 +1547,8 @@ def retrust(plugin_id: str, *, consent: ConsentFn, expected_hash: str | None = N
     path = Path(raw_path) if isinstance(raw_path, str) and raw_path else None
     if path is None or not path.is_dir():
         return InstallResult("error", pid, None, "the installed tree is missing", None)
-    scope: Scope = "user" if entry.get("scope") != "project" else "project"
-    data = _read_entry_file(path)
-    kind: Literal["git", "local", "marketplace"] = (
-        "marketplace" if entry.get("marketplace") else
-        "git" if _looks_git(str(entry.get("source", ""))) else "local")
     try:
-        plugin = import_claude_code(
-            path, source=PluginSource(kind=kind, locator=str(path), ref=entry.get("ref")),
-            scope=scope, entry=data, name_hint=pid.rsplit("/", 1)[-1], origin="marketplace",
-            plugin_id=pid)
+        plugin = _import_installed(pid, entry, path)
     except Exception as exc:  # noqa: BLE001
         return InstallResult("error", pid, None, f"import failed: {exc}", None)
     manifest = dataclasses.replace(build_consent_manifest(plugin), plugin_id=pid)
@@ -1620,6 +1614,57 @@ def retrust(plugin_id: str, *, consent: ConsentFn, expected_hash: str | None = N
     except Exception:  # noqa: BLE001 - the packages are never worth a failed consent
         logger.debug("the plugin Node dependencies could not be installed")
     return InstallResult("installed", pid, str(path), "", manifest, notes=notes)
+
+
+def _import_installed(pid: str, entry: dict, path: Path) -> Plugin:
+    """The plugin of an INSTALLED tree, imported the way ``retrust`` shows it."""
+    scope: Scope = "user" if entry.get("scope") != "project" else "project"
+    kind: Literal["git", "local", "marketplace"] = (
+        "marketplace" if entry.get("marketplace") else
+        "git" if _looks_git(str(entry.get("source", ""))) else "local")
+    return import_claude_code(
+        path, source=PluginSource(kind=kind, locator=str(path), ref=entry.get("ref")),
+        scope=scope, entry=_read_entry_file(path), name_hint=pid.rsplit("/", 1)[-1],
+        origin="marketplace", plugin_id=pid)
+
+
+def backfill_consent(plugin_id: str) -> None:
+    """One-time, conservative ``consent`` for a ledger entry written before the field
+    existed (the Node packages gate reads it). Never raises, writes nothing sensitive.
+
+    An installed entry exists only because the consent flow completed, so a legacy
+    entry is given ``install`` when it is ``trusted`` or has no dangerous grants (the
+    screen offered install only), else ``safe_only`` (a dangerous plugin installed
+    untrusted). Never for a ``pending_trust`` entry, a tree whose content hash no
+    longer matches the ledger, or a source the policy now refuses: those stay
+    unconsented. The field's presence is the marker, so it happens at most once."""
+    try:
+        entry = _load_ledger().get(plugin_id)
+        if not isinstance(entry, dict) or "consent" in entry or entry.get("pending_trust"):
+            return
+        raw = entry.get("path")
+        path = Path(raw) if isinstance(raw, str) and raw else None
+        recorded = entry.get("content_hash")
+        if (path is None or not path.is_dir() or not isinstance(recorded, str) or not recorded
+                or trust.plugin_content_hash(path) != recorded or installed_policy_refusal(entry)):
+            return
+        decision: ConsentDecision = "install"
+        if not entry.get("trusted"):
+            manifest = build_consent_manifest(_import_installed(plugin_id, entry, path))
+            decision = "safe_only" if manifest.has_dangerous else "install"
+
+        def change(data: dict[str, dict]) -> bool:
+            # re-checked under the lock: a concurrent writer's entry is never overwritten
+            now = data.get(plugin_id)
+            if (not isinstance(now, dict) or "consent" in now or now.get("pending_trust")
+                    or now.get("path") != raw or now.get("content_hash") != recorded):
+                return False
+            now["consent"] = decision
+            return True
+
+        _update_ledger(change)
+    except Exception:  # noqa: BLE001 - a backfill is never worth an exception
+        logger.debug("the plugin consent backfill failed")
 
 
 def _set_entry(data: dict[str, dict], plugin_id: str, entry: dict[str, object]) -> bool:

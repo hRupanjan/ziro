@@ -15,6 +15,7 @@ import os
 import shutil
 import stat
 import time
+from typing import Any
 from pathlib import Path
 
 import pytest
@@ -817,3 +818,103 @@ def test_a_benign_plugin_installed_by_the_installer_strips_a_shipped_node_module
     assert (path / "node_modules" / "left-pad").is_dir() and not (path / "node_modules" / "evil").exists()
     assert not list(path.glob("*.node-deps.json")) and "acme/n" in node_deps._read_records()
     assert _log(pm)["argv"] == ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+
+
+# --- the one-time consent backfill of a ledger entry written before `consent` existed ---
+
+def _legacy(d: Path, pid: str = "local/n", **flags: Any) -> None:
+    """A ledger entry as the version before the consent gate wrote it: no ``consent`` field."""
+    from ziro.plugins import installer
+    consent_ledger(pid, d, **flags)
+    assert installer._update_ledger(lambda data: bool(data[pid].pop("consent")))
+
+
+def _consent_of(pid: str = "local/n") -> object:
+    from ziro.plugins import installer
+    return installer.list_installed()[pid].get("consent", "<absent>")
+
+
+@pytest.mark.parametrize("dangerous, flags, want", [
+    (False, {}, "install"),                                   # benign: the screen offered install only
+    (True, {"trusted": True}, "install"),                     # dangerous, trusted
+    (True, {}, "safe_only"),                                  # dangerous installed untrusted
+])
+def test_a_legacy_entry_is_backfilled_and_gets_its_packages(pm, plugin_env, dangerous, flags, want):
+    from ziro.plugins import node_deps
+    d = _npm_plugin(plugin_env / "legacy", dangerous=dangerous)
+    if flags.get("trusted"):
+        from ziro.core import trust
+        trust.record_plugin_trust("local/n", d)
+    _legacy(d, **flags)
+    assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("installed")
+    assert _consent_of() == want
+    assert (d / "node_modules" / "left-pad" / "package.json").is_file()
+
+
+def test_the_session_repair_backfills_a_legacy_entry(pm, plugin_env):
+    from ziro.plugins import node_deps
+    d = _npm_plugin(plugin_env / "repair", dangerous=False)
+    _legacy(d)
+    assert node_deps.ensure_enabled_node_deps() != []
+    assert _consent_of() == "install" and (d / "node_modules").is_dir()
+
+
+@pytest.mark.parametrize("case", ["pending_trust", "hash_mismatch", "blocked_source"])
+def test_a_legacy_entry_that_must_stay_unconsented_is_not_backfilled(pm, plugin_env, case):
+    from ziro.plugins import node_deps
+    d = _npm_plugin(plugin_env / "stay", dangerous=False)
+    flags: dict[str, object] = {"pending_trust": True} if case == "pending_trust" else {}
+    if case == "blocked_source":
+        (plugin_env / "userhome" / ".claude").mkdir(exist_ok=True)
+        (plugin_env / "userhome" / ".claude" / "settings.json").write_text(json.dumps(
+            {"blockedMarketplaces": [{"source": "github", "repo": "evil/repo"}]}), encoding="utf-8")
+        flags["source"] = "https://github.com/evil/repo"
+    _legacy(d, **flags)
+    if case == "hash_mismatch":
+        (d / "skills" / "s1" / "SKILL.md").write_text("changed after the consent\n", encoding="utf-8")
+    got = node_deps.install_node_deps("local/n", d)
+    assert got.status == "skipped" and got.reason in ("not consented", "consent needs renewal")
+    assert _consent_of() == "<absent>"
+    assert not (pm / "pm.json").exists() and not (d / "node_modules").exists()
+
+
+def test_the_backfill_is_idempotent_and_leaves_a_consent_alone(plugin_env, monkeypatch):
+    from ziro.plugins import installer
+    d = _npm_plugin(plugin_env / "idem", dangerous=False)
+    _legacy(d)
+    installer.backfill_consent("local/n")
+    assert _consent_of() == "install"
+    writes: list[object] = []
+    with monkeypatch.context() as m:
+        m.setattr(installer, "_save_ledger", lambda data: writes.append(data))
+        installer.backfill_consent("local/n")          # second call: no write
+    assert writes == []
+    # an entry that already has a consent (even a different one) is never touched
+    consent_ledger("local/n", d, "safe_only")
+    installer.backfill_consent("local/n")
+    assert _consent_of() == "safe_only"
+
+
+def test_a_concurrent_ledger_writer_is_not_lost_by_the_backfill(plugin_env):
+    import threading
+    from ziro.plugins import installer
+    d = _npm_plugin(plugin_env / "race", dangerous=False)
+    _legacy(d)
+    errors: list[BaseException] = []
+
+    def writer() -> None:
+        try:
+            for i in range(25):
+                name = f"other/p{i}"
+                assert installer._update_ledger(lambda data: installer._set_entry(data, name, {"path": "x"}))
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    t = threading.Thread(target=writer)
+    t.start()
+    for _ in range(25):
+        installer.backfill_consent("local/n")
+    t.join()
+    ledger = installer.list_installed()
+    assert not errors and ledger["local/n"]["consent"] == "install"
+    assert all(f"other/p{i}" in ledger for i in range(25))

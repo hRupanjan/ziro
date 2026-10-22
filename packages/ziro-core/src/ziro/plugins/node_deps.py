@@ -790,6 +790,10 @@ def consent_block(plugin_id: str, root: Path, *, headless: bool = False) -> str:
     if headless:
         return "not installed in a non-interactive run"
     entry = installer.list_installed().get(plugin_id)
+    if isinstance(entry, dict) and "consent" not in entry:
+        # an entry written before the field existed: the one-time backfill (a no-op otherwise)
+        installer.backfill_consent(plugin_id)
+        entry = installer.list_installed().get(plugin_id)
     if not isinstance(entry, dict) or entry.get("consent") not in ("install", "safe_only"):
         return "not consented"
     if (entry.get("pending_trust")
