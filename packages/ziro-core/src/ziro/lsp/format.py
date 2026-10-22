@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -32,18 +32,22 @@ MAX_RESULT_CHARS = 16000  # a whole tool result, framing excluded
 SNIPPET_FILES = 20  # files one result reads source lines from
 SNIPPET_BYTES = 2 * 1024 * 1024  # the largest file read for a source line
 MESSAGE_CHARS = 500
+_HOVER_PARTS = 20  # entries of a hover's contents list that are read
 FIELD_CHARS = 60  # a diagnostic's source and code
 _HEADER = "LSP diagnostics:"
 _SEVERITY_ERROR, _SEVERITY_WARNING = 1, 2
 # control (Cc), format (Cf: bidi marks and overrides, zero-width, BOM), line/paragraph separators,
 # surrogates and private use: nothing a diagnostic needs, all of them able to hide or forge text
 _DROPPED = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs", "Co"})
+_LINE_END = re.compile(r"\r\n|\r|\n")  # LSP lines end only here (str.splitlines also splits on \x0c, \x85, U+2028...)
+Readable = Callable[[Path], bool]  # the file policy of read_file, applied to a path a server named
 
 
 def clean_text(text: object, limit: int = MESSAGE_CHARS, *, keep_newlines: bool = False) -> str:
     """``text`` without ANSI sequences, control, bidi and invisible format characters. Whitespace
-    runs collapse to one space (newlines stay with ``keep_newlines``), cut at ``limit``."""
-    raw = strip_ansi(str(text))
+    runs collapse to one space (newlines stay with ``keep_newlines``), cut at ``limit``. The input
+    is cut first (a hostile answer must not cost a pass over megabytes)."""
+    raw = strip_ansi(str(text)[: limit * 8 + 256])
     kept = "".join(c if c in "\n\t" or unicodedata.category(c) not in _DROPPED else " " for c in raw)
     if keep_newlines:
         kept = "\n".join(" ".join(line.split()) for line in kept.splitlines())
@@ -109,41 +113,45 @@ def format_diagnostics(
     return out[:MAX_DIAGNOSTICS_CHARS]
 
 
-def capped(rows: list[str], cap: int) -> str:
-    if len(rows) > cap:
-        rows = rows[:cap] + [f"(+{len(rows) - cap} more)"]
+def capped(rows: list[str], cap: int, extra: int = 0) -> str:
+    """``rows`` cut at ``cap``; ``extra`` counts the rows of the real answer that never got here."""
+    if len(rows) + extra > cap:
+        rows = rows[:cap] + [f"(+{len(rows) + extra - cap} more)"]
     return "\n".join(rows)
 
 
 class _Lines:
     """Source-line lookup for result rows: one read per file per result, through the safe reader
     (the path came from a server's URI: no FIFO, device or ``/proc`` file, size capped), for at
-    most ``SNIPPET_FILES`` files. The caller passes only paths inside the workspace."""
+    most ``SNIPPET_FILES`` files, and only a file ``allow`` (the read_file policy) lets through."""
 
-    def __init__(self) -> None:
+    def __init__(self, allow: Readable) -> None:
+        self._allow = allow
         self._cache: dict[Path, list[str] | None] = {}
 
     def get(self, path: Path, line: int) -> str:
         if path not in self._cache:
-            text = read_text_safe(path, max_bytes=SNIPPET_BYTES) if len(self._cache) < SNIPPET_FILES else None
-            self._cache[path] = text.splitlines() if text is not None else None
+            ok = len(self._cache) < SNIPPET_FILES and self._allow(path)
+            text = read_text_safe(path, max_bytes=SNIPPET_BYTES) if ok else None
+            self._cache[path] = _LINE_END.split(text) if text is not None else None
         rows = self._cache[path]
         return clean_text(rows[line], 160) if rows is not None and 0 <= line < len(rows) else ""
 
 
-def _where(uri: str, pos: types.Position | None, workspace: Path) -> tuple[str, Path] | None:
+def _where(uri: str, pos: types.Position | None, workspace: Path, allow: Readable) -> tuple[str, Path] | None:
     """``path[:line:col]`` of a server's URI, or ``None`` when it is not a local file inside the
-    workspace (``file:///etc/passwd``, a link out of the tree, a ``jar:`` URI): the server's
-    answer about it is dropped, never read or shown."""
+    workspace (``file:///etc/passwd``, a link out of the tree, a ``jar:`` URI) or ``allow`` refuses
+    it (``.env``, ``.git/``, a gitignored file, a link to one): the server's answer about it is
+    dropped, never read, named or shown."""
     path = uri_to_path(uri, root=workspace)
-    if path is None:
+    if path is None or not allow(path):
         return None
     shown = display_path(path, workspace)
     return (shown if pos is None else f"{shown}:{pos.line + 1}:{pos.character + 1}"), path
 
 
 def _omitted(count: int, what: str) -> str:
-    return f"({count} {what} outside the project omitted)"
+    return f"({count} {what} omitted: outside the project or withheld by the file policy)"
 
 
 def _kind(kind: int) -> str:
@@ -155,13 +163,15 @@ def _kind(kind: int) -> str:
         return "Symbol"
 
 
-def format_locations(result: object, workspace: Path, empty: str) -> str:
+def format_locations(result: object, workspace: Path, empty: str, allow: Readable, total: int | None = None) -> str:
+    """Rows for the locations of an answer. ``total`` is the length of the real answer when it was
+    cut before it got here (the closing "(+N more)" counts it)."""
     from lsprotocol import types
 
     items = result if isinstance(result, (list, tuple)) else ([] if result is None else [result])
     rows: list[str] = []
     dropped = 0
-    lines = _Lines()
+    lines = _Lines(allow)
     for it in items:
         if isinstance(it, types.Location):
             uri, rng = it.uri, it.range
@@ -169,14 +179,15 @@ def format_locations(result: object, workspace: Path, empty: str) -> str:
             uri, rng = it.target_uri, it.target_selection_range
         else:
             continue
-        found = _where(uri, rng.start, workspace)
+        found = _where(uri, rng.start, workspace, allow)
         if found is None:
             dropped += 1
             continue
         where, path = found
         src = lines.get(path, rng.start.line) if len(rows) < MAX_LOCATIONS else ""
         rows.append(f"{where}  {src}" if src else where)
-    out = capped(rows, MAX_LOCATIONS) or empty
+    unseen = max(0, (total or 0) - len(items))
+    out = capped(rows, MAX_LOCATIONS, unseen) or empty
     return f"{out}\n{_omitted(dropped, 'locations' if dropped != 1 else 'location')}" if dropped else out
 
 
@@ -190,7 +201,7 @@ def _hover_text(contents: object) -> str:
     if isinstance(contents, types.MarkedStringWithLanguage):
         return f"{contents.language}\n{contents.value}"
     if isinstance(contents, (list, tuple)):
-        return "\n\n".join(_hover_text(c) for c in contents)
+        return "\n\n".join(_hover_text(c) for c in contents[:_HOVER_PARTS])
     return ""
 
 
@@ -221,7 +232,7 @@ def format_document_symbols(result: object) -> str:
     return capped(rows, MAX_SYMBOLS) or "No symbols found."
 
 
-def workspace_symbol_rows(result: object, workspace: Path) -> list[str]:
+def workspace_symbol_rows(result: object, workspace: Path, allow: Readable) -> list[str]:
     from lsprotocol import types
 
     rows: list[str] = []
@@ -231,7 +242,7 @@ def workspace_symbol_rows(result: object, workspace: Path) -> list[str]:
             continue
         loc = it.location
         pos = loc.range.start if isinstance(loc, types.Location) else None
-        found = _where(loc.uri, pos, workspace)
+        found = _where(loc.uri, pos, workspace, allow)
         if found is None:
             dropped += 1
             continue
@@ -239,22 +250,22 @@ def workspace_symbol_rows(result: object, workspace: Path) -> list[str]:
     return rows + [_omitted(dropped, "symbols" if dropped != 1 else "symbol")] if dropped else rows
 
 
-def _call_row(arrow: str, item: types.CallHierarchyItem, workspace: Path) -> str | None:
-    found = _where(item.uri, item.selection_range.start, workspace)
+def _call_row(arrow: str, item: types.CallHierarchyItem, workspace: Path, allow: Readable) -> str | None:
+    found = _where(item.uri, item.selection_range.start, workspace, allow)
     return f"  {arrow} {_kind(item.kind)} {clean_text(item.name, 200)}  {found[0]}" if found else None
 
 
 def format_call_hierarchy(
-    item: types.CallHierarchyItem, incoming: object, outgoing: object, workspace: Path,
+    item: types.CallHierarchyItem, incoming: object, outgoing: object, workspace: Path, allow: Readable,
 ) -> str:
     from lsprotocol import types
 
-    found = _where(item.uri, item.selection_range.start, workspace)
+    found = _where(item.uri, item.selection_range.start, workspace, allow)
     if found is None:
         return "No call hierarchy item at that position."
-    ins = [_call_row("<-", c.from_, workspace) for c in (incoming if isinstance(incoming, (list, tuple)) else ())
+    ins = [_call_row("<-", c.from_, workspace, allow) for c in (incoming if isinstance(incoming, (list, tuple)) else ())
            if isinstance(c, types.CallHierarchyIncomingCall)]
-    outs = [_call_row("->", c.to, workspace) for c in (outgoing if isinstance(outgoing, (list, tuple)) else ())
+    outs = [_call_row("->", c.to, workspace, allow) for c in (outgoing if isinstance(outgoing, (list, tuple)) else ())
             if isinstance(c, types.CallHierarchyOutgoingCall)]
     hidden = ins.count(None) + outs.count(None)
     ins_rows = [r for r in ins if r is not None]

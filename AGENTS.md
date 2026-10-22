@@ -997,6 +997,11 @@ explicitly trusted** — the security spine.
   an application handler, never over `SIG_IGN`; SIGKILL cannot be caught). Use `await ashutdown()` from the TUI, the sync
   `shutdown()` elsewhere (both give a server `SHUTDOWN_GRACE_S`, then the group kill). A diagnostics publish without a
   document version that arrived before the sync finished is labelled "may be stale".
+  `lsp:*` tools (`lsp/tools.py`): every `file` argument and every location a server answers (definition, references,
+  symbols, calls, snippets) must pass `ziro.fs.tools.read_refusal(path, manager.fs_cfg)`, the `read_file` policy (deny
+  floor on the real path, gitignore, confinement, regular file); a refused location is dropped and counted, never read
+  or named. Only an `_Own` line (built from constants) is unframed, never a text prefix; answers are cut (`_bound`,
+  `clean_text` input) before cattrs or the sanitiser touch them.
   Containment limit: the kill reaches the process group plus every descendant still in the leader's tree when `stop()` runs
   (psutil snapshot). A daemonised grandchild reparented to init before any snapshot (setsid or double fork, then the
   leader died) survives; closing that needs a cgroup or `PR_SET_CHILD_SUBREAPER`.

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import itertools
 import os
 import stat
 from collections.abc import Awaitable, Callable
@@ -23,6 +24,7 @@ from langchain_core.tools import BaseTool, StructuredTool
 from loguru import logger
 from pydantic import BaseModel, Field
 
+from ziro.fs.tools import read_refusal
 from ziro.lsp import format as fmt
 from ziro.lsp.manager import LspManager, LspUnavailable
 from ziro.lsp.uris import path_to_uri, within
@@ -48,8 +50,13 @@ MAX_CHARACTER = 1_000_000
 MAX_QUERY_CHARS = 256
 MAX_RAW_ITEMS = 1000  # list entries structured per answer; the rest is dropped before cattrs sees it
 MAX_RAW_SYMBOLS = 1000  # nodes of a document-symbol tree
+MAX_RAW_NODES = 100_000  # values of one answer that are looked at (lists, dicts and leaves)
+MAX_RAW_STR = 16_384  # characters of one string of an answer
+MAX_RAW_KEYS = 64  # keys of one object of an answer
 _MAX_TREE_DEPTH = 20
+_MAX_RAW_DEPTH = 64
 _WORK_S = 15.0  # structuring and formatting an answer (a thread; a stuck one cannot hold the graph)
+# Our own "nothing found" sentences; a result EQUAL to one holds no server text (nothing to frame).
 _EMPTY = frozenset({"No definition found.", "No references found.", "No implementation found.",
                     "No hover information.", "No symbols found.", "No call hierarchy item at that position."})
 
@@ -74,16 +81,46 @@ def _trim_symbols(items: list[object], budget: list[int], depth: int) -> list[ob
     return out
 
 
+def _bound(value: object, budget: list[int], depth: int = 0) -> object:
+    """``value`` (a server's JSON) cut to a size cattrs can structure in milliseconds: lists,
+    objects, strings, nesting and the number of values are all capped, whatever the shape."""
+    if isinstance(value, str):
+        return value[:MAX_RAW_STR]
+    if isinstance(value, list):
+        out: list[object] = []
+        for it in value[:MAX_RAW_ITEMS] if depth <= _MAX_RAW_DEPTH else ():
+            if budget[0] <= 0:
+                break
+            budget[0] -= 1
+            out.append(_bound(it, budget, depth + 1))
+        return out
+    if isinstance(value, dict):
+        obj: dict[object, object] = {}
+        for k, v in itertools.islice(value.items(), MAX_RAW_KEYS) if depth <= _MAX_RAW_DEPTH else ():
+            if budget[0] <= 0:
+                break
+            budget[0] -= 1
+            obj[k] = _bound(v, budget, depth + 1)
+        return obj
+    return value
+
+
+def raw_total(raw: object) -> int:
+    """How many entries the server's answer really holds (a list's length, else 1)."""
+    return len(raw) if isinstance(raw, list) else 1
+
+
 def structure_result(method: str, raw: object) -> object:
-    """``raw`` (a server's JSON result) as the ``lsprotocol`` response type of ``method``. A long
-    list is cut before it is structured (a hostile answer must not cost seconds of CPU)."""
+    """``raw`` (a server's JSON result) as the ``lsprotocol`` response type of ``method``. It is
+    cut BEFORE it is structured (a hostile answer must cost milliseconds, not seconds of CPU)."""
     from lsprotocol import types
 
     response_cls = types.METHOD_TO_TYPES[method][1]
     if response_cls is None:
         return raw
-    if isinstance(raw, list):
-        raw = _trim_symbols(raw, [MAX_RAW_SYMBOLS], 0) if method == DOCUMENT_SYMBOL else raw[:MAX_RAW_ITEMS]
+    if isinstance(raw, list) and method == DOCUMENT_SYMBOL:
+        raw = _trim_symbols(raw, [MAX_RAW_SYMBOLS], 0)
+    raw = _bound(raw, [MAX_RAW_NODES])
     return _converter().structure({"jsonrpc": "2.0", "id": 0, "result": raw}, response_cls).result
 
 
@@ -101,11 +138,18 @@ class _Query(BaseModel):
     query: str = Field(description="Symbol name or fragment to search for across the project.")
 
 
+class _Own(str):
+    """A line this module built from constants and the model's own arguments, with no server text in
+    it: the one kind of result that is not framed. Only code in this module makes one, so a server
+    cannot forge it by what its text starts with."""
+
+
 def _frame(tool: str, text: str) -> str:
-    """A tool result for the model: the server's words fenced as untrusted plugin data (our own
-    "nothing found" lines are not the server's and stay plain), capped as a whole."""
-    if text in _EMPTY or text.startswith("[error:") or text.startswith("[refused:"):
-        return text
+    """A tool result for the model: everything that may hold a server's words is fenced as
+    untrusted plugin data, capped as a whole. Only an ``_Own`` line (or one of our exact "nothing
+    found" sentences) stays plain."""
+    if isinstance(text, _Own) or text in _EMPTY:
+        return str(text)
     if len(text) > fmt.MAX_RESULT_CHARS:
         text = text[: fmt.MAX_RESULT_CHARS].rsplit("\n", 1)[0] + "\n(truncated)"
     return fmt.frame_untrusted(
@@ -113,35 +157,40 @@ def _frame(tool: str, text: str) -> str:
 
 
 def _error(exc: object) -> str:
+    """An error that may carry server text (framed with everything else)."""
     return f"[error: {fmt.clean_text(exc, 300)}]"
 
 
 def _check_file(manager: LspManager, file: str) -> tuple[Path | None, str]:
     """The project file ``file`` names, or ``(None, reason)``. Confined to the workspace root
-    (whatever the fs policy says), no ``tmp://``, UNC, link out of the tree, FIFO or device."""
+    (whatever the fs policy says), no ``tmp://``, UNC, link out of the tree, FIFO or device, and
+    nothing ``read_file`` would refuse (deny rules, gitignore). The reason is an ``_Own`` line."""
     if not isinstance(file, str) or not file.strip():
-        return None, "[error: file is empty]"
+        return None, _Own("[error: file is empty]")
     if len(file) > MAX_PATH_CHARS or "\0" in file:
-        return None, "[error: file is not a valid path]"
-    target, reason = manager.resolve(file)
-    if target is None:
-        return None, reason
-    if not within(target, manager.workspace):
-        return None, f"[refused: path escapes project root: {fmt.clean_text(file, 200)}]"
+        return None, _Own("[error: file is not a valid path]")
+    shown = fmt.clean_text(file, 200)
     try:
+        target, reason = manager.resolve(file)
+        if target is None:
+            return None, _Own(reason)
+        if not within(target, manager.workspace):
+            return None, _Own(f"[refused: path escapes project root: {shown}]")
         info = os.stat(target)
-    except OSError:
-        return None, f"[error: file not found: {fmt.clean_text(file, 200)}]"
+    except (OSError, RuntimeError, ValueError):  # RuntimeError: a symlink loop
+        return None, _Own(f"[error: file not found or cannot be resolved (symlink loop?): {shown}]")
     if not stat.S_ISREG(info.st_mode):
-        return None, f"[refused: not a regular file: {fmt.clean_text(file, 200)}]"
+        return None, _Own(f"[refused: not a regular file: {shown}]")
+    if why := read_refusal(target, manager.fs_cfg):
+        return None, _Own(f"[refused: {shown} is withheld by the file policy: {fmt.clean_text(why, 200)}]")
     return target, ""
 
 
 def _bad_position(line: int, character: int) -> str:
-    if isinstance(line, bool) or isinstance(character, bool) or line < 1 or character < 1:
-        return "[error: line and character are 1-based]"
+    if line < 1 or character < 1:
+        return _Own("[error: line and character are 1-based]")
     if line > MAX_LINE or character > MAX_CHARACTER:
-        return f"[error: line must be at most {MAX_LINE} and character at most {MAX_CHARACTER}]"
+        return _Own(f"[error: line must be at most {MAX_LINE} and character at most {MAX_CHARACTER}]")
     return ""
 
 
@@ -154,24 +203,35 @@ def make_lsp_tools(manager: LspManager) -> list[BaseTool]:
         return {"textDocument": {"uri": path_to_uri(target)},
                 "position": {"line": line - 1, "character": character - 1}}
 
+    def _allow() -> fmt.Readable:
+        """The read_file policy for the paths of ONE answer (memoised: a gitignore walk per path)."""
+
+        @functools.cache
+        def allow(path: Path) -> bool:
+            return not read_refusal(path, manager.fs_cfg)
+
+        return allow
+
     async def _work(fn: Callable[..., T], *args: object) -> T:
         """Structuring and formatting run in a thread: a large answer costs CPU, and the source
         lines of a location list are file reads."""
         return await asyncio.wait_for(asyncio.to_thread(fn, *args), _WORK_S)
 
-    async def _ask(target: Path, method: str, params: dict[str, object], render: Callable[[object], str]) -> str:
+    async def _ask(target: Path, method: str, params: dict[str, object], render: Callable[[object, int], str]) -> str:
         try:
             raw = await manager.query(target, method, params)
         except LspUnavailable as exc:
             return _error(exc)
         try:
             result = await _work(structure_result, method, raw)
-            return await _work(render, result)
+            return await _work(render, result, raw_total(raw))
+        except TimeoutError:
+            return _Own(f"[error: the {method} answer was too large to process]")
         except Exception:  # noqa: BLE001
-            return f"[error: the LSP server sent a malformed {method} result]"
+            return _Own(f"[error: the LSP server sent a malformed {method} result]")
 
     async def _at(method: str, file: str, line: int, character: int,
-                  render: Callable[[object], str], extra: dict[str, object] | None = None) -> str:
+                  render: Callable[[object, int], str], extra: dict[str, object] | None = None) -> str:
         if bad := _bad_position(line, character):
             return bad
         target, reason = await asyncio.to_thread(_check_file, manager, file)
@@ -194,23 +254,26 @@ def make_lsp_tools(manager: LspManager) -> list[BaseTool]:
 
     @_tool_fn
     async def definition(file: str, line: int, character: int) -> str:
+        allow = _allow()
         return await _at(DEFINITION, file, line, character,
-                         lambda r: fmt.format_locations(r, ws, "No definition found."))
+                         lambda r, n: fmt.format_locations(r, ws, "No definition found.", allow, n))
 
     @_tool_fn
     async def references(file: str, line: int, character: int) -> str:
+        allow = _allow()
         return await _at(REFERENCES, file, line, character,
-                         lambda r: fmt.format_locations(r, ws, "No references found."),
+                         lambda r, n: fmt.format_locations(r, ws, "No references found.", allow, n),
                          {"context": {"includeDeclaration": True}})
 
     @_tool_fn
     async def hover(file: str, line: int, character: int) -> str:
-        return await _at(HOVER, file, line, character, fmt.format_hover)
+        return await _at(HOVER, file, line, character, lambda r, n: fmt.format_hover(r))
 
     @_tool_fn
     async def implementation(file: str, line: int, character: int) -> str:
+        allow = _allow()
         return await _at(IMPLEMENTATION, file, line, character,
-                         lambda r: fmt.format_locations(r, ws, "No implementation found."))
+                         lambda r, n: fmt.format_locations(r, ws, "No implementation found.", allow, n))
 
     @_tool_fn
     async def document_symbols(file: str) -> str:
@@ -218,33 +281,38 @@ def make_lsp_tools(manager: LspManager) -> list[BaseTool]:
         if target is None:
             return reason
         return await _ask(target, DOCUMENT_SYMBOL, {"textDocument": {"uri": path_to_uri(target)}},
-                          fmt.format_document_symbols)
+                          lambda r, n: fmt.format_document_symbols(r))
 
     @_tool_fn
     async def workspace_symbols(query: str) -> str:
         if not isinstance(query, str) or len(query) > MAX_QUERY_CHARS:
-            return f"[error: query must be at most {MAX_QUERY_CHARS} characters]"
+            return _Own(f"[error: query must be at most {MAX_QUERY_CHARS} characters]")
         clean = fmt.clean_text(query, MAX_QUERY_CHARS)
         if not clean:
-            return "[error: query is empty]"
+            return _Own("[error: query is empty]")
         try:
             answers = await manager.query_workspace(WORKSPACE_SYMBOL, {"query": clean})
         except LspUnavailable as exc:
             return _error(exc)
+        allow = _allow()
 
         def rows_of(raw: object) -> list[str]:
-            return fmt.workspace_symbol_rows(structure_result(WORKSPACE_SYMBOL, raw), ws)
+            return fmt.workspace_symbol_rows(structure_result(WORKSPACE_SYMBOL, raw), ws, allow)
 
         rows: list[str] = []
+        unseen = 0
         for name, raw in answers:
             if isinstance(raw, LspUnavailable):
                 rows.append(_error(raw))
                 continue
             try:
                 rows += await _work(rows_of, raw)
+                unseen += max(0, raw_total(raw) - MAX_RAW_ITEMS)
+            except TimeoutError:
+                rows.append(f'[error: the answer of LSP server "{fmt.clean_text(name, 100)}" was too large to process]')
             except Exception:  # noqa: BLE001
                 rows.append(f'[error: LSP server "{fmt.clean_text(name, 100)}" sent a malformed workspace/symbol result]')
-        return fmt.capped(rows, fmt.MAX_SYMBOLS) or "No symbols found."
+        return fmt.capped(rows, fmt.MAX_SYMBOLS, unseen) or "No symbols found."
 
     @_tool_fn
     async def call_hierarchy(file: str, line: int, character: int) -> str:
@@ -255,21 +323,29 @@ def make_lsp_tools(manager: LspManager) -> list[BaseTool]:
             return reason
         from lsprotocol import types
 
-        none = "No call hierarchy item at that position."
-        try:
+        allow = _allow()
+
+        async def ask() -> str:
             prepared = await _work(structure_result, PREPARE_CALL_HIERARCHY, await manager.query(
                 target, PREPARE_CALL_HIERARCHY, _position(target, line, character)))
             item = prepared[0] if isinstance(prepared, (list, tuple)) and prepared else None  # type: ignore[index]
             if not isinstance(item, types.CallHierarchyItem):
-                return none
+                return "No call hierarchy item at that position."
             arg = {"item": _converter().unstructure(item)}
-            incoming = await _work(structure_result, INCOMING, await manager.query(target, INCOMING, arg))
-            outgoing = await _work(structure_result, OUTGOING, await manager.query(target, OUTGOING, arg))
-            return await _work(fmt.format_call_hierarchy, item, incoming, outgoing, ws)
+            raw_in, raw_out = await asyncio.gather(manager.query(target, INCOMING, arg), manager.query(target, OUTGOING, arg))
+            incoming = await _work(structure_result, INCOMING, raw_in)
+            outgoing = await _work(structure_result, OUTGOING, raw_out)
+            return await _work(fmt.format_call_hierarchy, item, incoming, outgoing, ws, allow)
+
+        try:
+            # one deadline for the three requests: startup once, then the prepare and the two calls (the last two run together)
+            return await asyncio.wait_for(ask(), manager.query_budget_s(target, 2))
         except LspUnavailable as exc:
             return _error(exc)
+        except TimeoutError:
+            return _Own("[error: the call hierarchy took too long]")
         except Exception:  # noqa: BLE001
-            return "[error: the LSP server sent a malformed call hierarchy result]"
+            return _Own("[error: the LSP server sent a malformed call hierarchy result]")
 
     def _tool(fn: Callable[..., Awaitable[str]], schema: type[BaseModel], description: str) -> BaseTool:
         return StructuredTool.from_function(

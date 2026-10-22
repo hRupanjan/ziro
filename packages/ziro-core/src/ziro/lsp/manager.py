@@ -48,6 +48,7 @@ MAX_SERVERS = 16  # servers one session runs; the rest of the specs are ignored
 MAX_CONCURRENT_STARTS = 4  # processes spawning at the same moment
 SHUTDOWN_CEILING_S = 20.0  # `shutdown()` never blocks longer than this, whatever the servers' timeouts
 SHUTDOWN_GRACE_S = 1.0  # how long a server gets to answer shutdown and exit at a session end; the group kill follows
+_NOT_STARTED = object()  # a workspace query's answer from a server that could not start
 _CALL_SLACK_S = 5.0  # added to a call's own bounds before the caller gives up on the loop thread
 _DRIFT_CHECK_S = 30.0  # the spawn-time check and the tree hash of one server at a sync
 GATE_TTL_S = 1.0  # a running server passes the cheap re-gate again at most this often (a trust change misses it)
@@ -200,6 +201,16 @@ class LspManager:
     @property
     def workspace(self) -> Path:
         return self._workspace
+
+    @property
+    def fs_cfg(self) -> FsConfig:
+        """The file policy the tools hold server locations to (the session's, see Task 9)."""
+        return self._fs_cfg
+
+    def query_budget_s(self, path: Path, requests: int = 1) -> float:
+        """The longest ``requests`` sequential queries about ``path`` may take, startup included."""
+        srv = self._server_for(path)
+        return self._startup_s(path) + requests * ((srv.spec.config.request_timeout / 1000 if srv else 0) + _CALL_SLACK_S)
 
     # ---- loop thread plumbing ----
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
@@ -555,25 +566,24 @@ class LspManager:
             raise LspUnavailable(f"LSP request failed: {printable_ascii(repr(exc))[:200]}") from exc
 
     async def _query_workspace(self, method: str, params: dict[str, object]) -> list[tuple[str, object]]:
-        items = list(self._servers.items())
-        running = [s for k, s in items if s.state == "running" and await self._start(k, s)]  # re-gated
-        if not running:
-            for key, s in items:
-                if s.spec.languages and await self._start(key, s):
-                    running = [s]
-                    break
-        self._publish()
-        if not running:
-            raise LspUnavailable("no LSP server could start")
+        """Every configured server with languages, started together (``_starts`` bounds the spawns;
+        a running one is re-gated) and asked; a server that cannot start gets an error row."""
+        items = [(k, s) for k, s in self._servers.items() if s.state == "running" or s.spec.languages]
 
-        async def one(s: LspServer) -> tuple[str, object]:
+        async def one(key: Key, s: LspServer) -> tuple[str, object]:
             name = printable_ascii(s.spec.name)
+            if not await self._start(key, s):
+                return name, _NOT_STARTED
             try:
                 return name, await s.request(method, params)
             except (asyncio.TimeoutError, LspResponseError, LspClosedError) as exc:
                 return name, LspUnavailable(f'LSP server "{name}" failed ({type(exc).__name__}).{_detail(exc)}')
 
-        return list(await asyncio.gather(*(one(s) for s in running)))
+        answers = list(await asyncio.gather(*(one(k, s) for k, s in items)))
+        self._publish()
+        if all(a is _NOT_STARTED for _, a in answers):
+            raise LspUnavailable("no LSP server could start")
+        return [(n, LspUnavailable(f'LSP server "{n}" could not start.') if a is _NOT_STARTED else a) for n, a in answers]
 
     # ---- teardown ----
     def kill_all_now(self) -> None:

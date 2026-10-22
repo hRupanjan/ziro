@@ -246,6 +246,23 @@ def is_gitignored(target: Path, cfg: FsConfig) -> bool:
     return oracle.ignored(probe)
 
 
+def read_refusal(path: Path, cfg: FsConfig) -> str:
+    """Why ``read_file`` would not show ``path``, or "" when it would: the same steps (project
+    confinement, deny floor on the REAL path, regular file, gitignore). For code that reads a path
+    the model did not name, such as a location an LSP server answered with."""
+    try:
+        target, reason = _resolve(str(path), cfg)
+        if target is None:
+            return reason
+        if not target.is_file():
+            return f"[refused: not a regular file: {path}]"
+        if is_gitignored(target, cfg):
+            return f"[refused: gitignored file (listable, not readable): {path}]"
+    except (OSError, RuntimeError, ValueError):  # a symlink loop, a NUL byte, an unreadable entry
+        return f"[error: cannot resolve the path: {path}]"
+    return ""
+
+
 def _missing_file(path: str, target: Path, cfg: FsConfig) -> str:
     """The no-such-file error, plus near-named siblings. A bare miss left the
     agent guessing (a live eval reached for the shell to `ls` the folder)."""
