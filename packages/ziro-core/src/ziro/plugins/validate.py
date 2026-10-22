@@ -4,7 +4,8 @@ Strict checks layered on PR 1's lenient parser (D19: standalone, no ``ziro confi
 integration). The plugin tree is untrusted input: the validator never executes plugin code,
 never extracts a bundle, never runs a hook or a monitor and never raises on hostile input;
 a crash becomes a reported error. Messages are built from ASCII literals plus the user's
-own names and paths; the renderer sanitizes those before printing.
+own names and paths; ``ValidationReport.add`` sanitizes every message at the source (ASCII
+only, no control or bidi characters, bounded length), so any consumer can print it as is.
 
 Reserved plugin names come only from the vendor policy (D102): this module holds no
 vendor name of its own.
@@ -24,10 +25,12 @@ from typing import Literal
 from ziro.core.readonly import MAX_FILE_BYTES, UnsafeFile, read_capped, read_only
 from ziro.plugins import cc_settings
 from ziro.plugins.adapters.import_claude_code import import_claude_code
+from ziro.plugins.bundles import bundle_ref
 from ziro.plugins.manifest import load_manifest
 from ziro.plugins.models import PluginComponent, PluginOrigin, PluginSource
 from ziro.plugins.user_config import parse_user_config
-from ziro.plugins.vendor_policy import load_vendor_policy
+from ziro.plugins.text import printable_ascii
+from ziro.plugins.vendor_policy import load_vendor_policy, plugin_name_verdict
 
 Level = Literal["error", "warning", "note"]
 Result = Literal["passed", "passed_with_warnings", "failed"]
@@ -62,7 +65,9 @@ class ValidationReport:
     _counts: dict[str, int] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def add(self, level: Level, message: str) -> None:
-        """Record a finding; a message already present keeps its first level."""
+        """Record a finding; a message already present keeps its first level. The message is made
+        printable ASCII first (controls dropped, bidi and surrogates escaped) and bounded."""
+        message = printable_ascii(message)
         if len(message) > MAX_MESSAGE_CHARS:
             message = message[:MAX_MESSAGE_CHARS - 3] + "..."
         if message in self._seen:
@@ -108,8 +113,7 @@ def overall(reports: Sequence[ValidationReport], *, strict: bool = False) -> Res
     return worst
 
 
-_SEP_RUN = re.compile(r"[\s_.\-]+")
-_BAD_CHARS = re.compile(r"[\s@:/\\\x00-\x1f\x7f‎‏‪-‮⁦-⁩]")
+_BAD_CHARS = re.compile(r"[\s@:/\\\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 _KEBAB = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
 
@@ -123,20 +127,21 @@ def check_name(name: str, *, what: str = "Plugin", reserved: bool = True) -> lis
         out.append(Finding("error", f'{what} name "{name}" must not contain spaces, "@", ":", '
                                     "path separators, control or bidi characters"))
     if reserved:
-        rules = load_vendor_policy().reserved_plugin_names  # D102: the only source of vendor names
-        norm = _SEP_RUN.sub("-", name.strip().lower()).strip("-")
-        words = set(norm.split("-"))
-        if (norm in rules.error_exact or norm.startswith(rules.error_prefixes)
-                or ("official" in words and words & rules.official_with)):
-            out.append(Finding("error", f'Plugin name "{name}" is reserved: it passes as one of Anthropic\'s own'))
-        elif words & rules.warning_words:
-            out.append(Finding("warning", f'Plugin name "{name}" reads as one of Anthropic\'s own'))
+        if load_vendor_policy().reserved_plugin_names.fail_closed:  # every name would match: say why instead
+            out.append(Finding("error", POLICY_UNAVAILABLE))
+        else:
+            verdict = plugin_name_verdict(name)  # D102: the one rule, shared with the installer
+            if verdict == "error":
+                out.append(Finding("error", f'Plugin name "{name}" is reserved: it passes as one of Anthropic\'s own'))
+            elif verdict == "warning":
+                out.append(Finding("warning", f'Plugin name "{name}" reads as one of Anthropic\'s own'))
     if not _KEBAB.match(name):
         out.append(Finding("warning", f'{what} name "{name}" is not kebab-case '
                                       "(lowercase letters, digits and single hyphens)"))
     return out
 
 
+POLICY_UNAVAILABLE = "The bundled vendor policy could not be read, so plugin names were not checked for reserved words"
 PLUGIN_JSON_AT_ROOT = "plugin.json at the plugin root is ignored; the manifest belongs in .claude-plugin/plugin.json"
 CLAUDE_MD_AT_ROOT = "CLAUDE.md at the plugin root is not loaded as project context"
 SKILL_NAME_FOLDER = (
@@ -154,20 +159,29 @@ KNOWN_MANIFEST_KEYS = frozenset({
 
 MAX_JSON_BYTES = MAX_FILE_BYTES  # a manifest or marketplace file is a few KB; more is not read
 
-_ERROR_MARKERS = ("path escapes plugin directory", "path not found", 'path must start with "./"',
-                  "path must be a string", "is not a valid URL",
-                  "has conflicting manifests", "headers are not supported")
-_WARNING_MARKERS = ("folder is ignored because the manifest sets", PLUGIN_JSON_AT_ROOT,
-                    "is shadowed by a skill of the same name", "entries; the rest are not loaded",
-                    "directories deep; deeper files are not loaded")
+# The loaders word their notes as ``<fixed key> <fixed phrase>[: <user text>]`` or
+# ``<user text> <fixed phrase>``: a phrase counts only at its fixed end of the string, so text of
+# the plugin inside a note cannot make it read as another kind.
+_ERROR_NOTES = re.compile(
+    r"^\S+ path (escapes plugin directory|not found|must be a string|must start with \"\./\")"
+    r"|^\.claude-plugin/plugin\.json path escapes plugin directory$"
+    r"|^Plugin .* has conflicting manifests$|^ws server .*: headers are not supported$"
+    r"|^homepage is not a valid URL$", re.DOTALL)
+_WARNING_NOTES = re.compile(
+    r"^Default \S+/ folder is ignored because the manifest sets "
+    r"|^command .* is shadowed by a skill of the same name$"
+    r"|^\S+ has more than \d+ entries; the rest are not loaded$"
+    r"|^\S+ path is nested more than \d+ directories deep; deeper files are not loaded$"
+    r"|^Bundled MCP server .*(?<! is not downloaded; reinstall the plugin to fetch it)$", re.DOTALL)
 
 
 def classify_import_note(message: str, *, from_manifest: bool) -> Level:
     """The level of a PR 1 to 6 import string: the loader dropped the thing (error), a
-    precedence or placement quirk (warning), or a Ziro support note (note)."""
-    if any(m in message for m in _ERROR_MARKERS):
+    precedence or placement quirk or a bundle that is not ready (warning), or a Ziro support
+    note (note). A remote bundle that is not downloaded yet is a note: Claude Code fetches it."""
+    if _ERROR_NOTES.search(message):
         return "error"
-    if any(m in message for m in _WARNING_MARKERS):
+    if message == PLUGIN_JSON_AT_ROOT or _WARNING_NOTES.search(message):
         return "warning"
     return "error" if from_manifest else "note"
 
@@ -274,6 +288,8 @@ def _validate_plugin_dir(plugin_dir: Path, report: ValidationReport) -> None:
         declared = set(schema)
         for message in uerrs:
             report.add("error", message)
+        if uerrs:  # a broken userConfig has its errors; every reference would be a second one
+            declared = {"*"}
     for message in merrs:
         report.add(classify_import_note(message, from_manifest=True), message)
     try:
@@ -301,7 +317,12 @@ _ROOT_VAR = "${CLAUDE_PLUGIN_ROOT}"
 def has_unquoted_plugin_root(command: str) -> bool:
     """Does the shell command hold ``${CLAUDE_PLUGIN_ROOT}`` outside any quotes? A path with a
     space breaks it. Single and double quote state is tracked left to right; a backslash outside
-    single quotes skips the next character."""
+    single quotes skips the next character.
+
+    Known blind spots, pinned by tests and not warned about: a reference inside ``$(...)`` or
+    backticks within double quotes counts as quoted (the shell splits inside the substitution),
+    a reference in a ``#`` comment or a heredoc body counts as unquoted, and ``$CLAUDE_PLUGIN_ROOT``
+    without braces is never looked at."""
     quote: str | None = None
     i = 0
     while i < len(command):
@@ -356,7 +377,10 @@ def _check_url(name: str, url: str, report: ValidationReport) -> None:
     except ValueError:
         parts, host = None, ""
     if parts is None or parts.scheme.lower() not in _WEB_SCHEMES or not host:
-        report.add("error", f'mcpServers.{name}: url "{url}" is not an absolute URL')
+        from ziro.plugins.fetchers import redact
+
+        shown = redact(re.sub(r"^[^/?#]*@", "***@", url))  # redact() only knows userinfo after a scheme
+        report.add("error", f'mcpServers.{name}: url "{shown[:120]}" is not an absolute URL')
     elif parts.scheme.lower() in ("http", "ws") and not _is_loopback(host):
         report.add("warning", f'mcpServers.{name}: url uses {parts.scheme.lower()}:// to non-loopback '
                               f'host "{host}"; traffic is not encrypted')
@@ -376,13 +400,15 @@ def _check_mcp(components: Sequence[PluginComponent], declared: set[str], report
         if comp.kind != "mcp_server":
             continue
         name = comp.name
+        if bundle_ref(comp) is not None:  # a .mcpb bundle that is not a ready local archive: the importer's note stands
+            continue
         cfg = comp.payload.get("config")
         if not isinstance(cfg, dict) or ("command" not in cfg and "url" not in cfg):
             report.add("error", f'mcpServers.{name}: entry has neither "command" nor "url" and is not loaded')
             continue
         try:
             for key in dict.fromkeys(_USER_CONFIG_REF.findall(json.dumps(cfg, default=str))):
-                if key not in declared:
+                if key not in declared and "*" not in declared:
                     report.add("error", f"mcpServers.{name}: ${{user_config.{key}}} names an undeclared userConfig option")
         except (RecursionError, ValueError, TypeError):
             continue  # a config nested beyond the encoder's reach: nothing more to check

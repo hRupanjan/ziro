@@ -72,6 +72,8 @@ def test_rules_come_from_the_vendor_policy(monkeypatch):
         error_prefixes=("acme-",), error_exact=frozenset({"acme"}), official_with=frozenset({"acme"}),
         warning_words=frozenset({"acme"}))})
     monkeypatch.setattr(validate, "load_vendor_policy", lambda: custom)
+    from ziro.plugins import vendor_policy
+    monkeypatch.setattr(vendor_policy, "load_vendor_policy", lambda: custom)  # the shared rule reads it here
     assert _msgs(check_name("acme-tools"), "error") == [f'Plugin name "acme-tools" {RESERVED}']
     assert _msgs(check_name("official-acme"), "error") == [f'Plugin name "official-acme" {RESERVED}']
     assert _msgs(check_name("my-acme-kit"), "warning") == [f'Plugin name "my-acme-kit" {READS_AS}']

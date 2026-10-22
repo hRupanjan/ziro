@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import functools
 import importlib.resources
+import re
 from importlib.resources.abc import Traversable
+from typing import Literal
 
 import yaml
 from loguru import logger
@@ -33,6 +35,11 @@ class ReservedPluginNames(BaseModel):
     error_exact: frozenset[str]
     official_with: frozenset[str]
     warning_words: frozenset[str]
+
+    @property
+    def fail_closed(self) -> bool:
+        """The empty prefix matches every name: the rules of the fail-closed policy."""
+        return "" in self.error_prefixes
 
 
 class ReservedMarketplaceNames(BaseModel):
@@ -176,3 +183,27 @@ def load_vendor_policy_strict() -> VendorPolicy:
     (FileNotFoundError / pydantic.ValidationError) instead of degrading to the
     fail-closed policy. For a caller that must see the packaging bug."""
     return _read_policy()
+
+
+_SEP_RUN = re.compile(r"[\s_.\-]+")
+
+
+def plugin_name_verdict(name: str) -> Literal["error", "warning"] | None:
+    """The ONE plugin-name rule (D102), used by the installer and by ``ziro plugin validate``.
+
+    ``error``: the name is reserved (exact, a prefix, or ``official`` together with a vendor
+    word, whether as a substring of the name or as a whole word after splitting on ``-_.`` and
+    spaces, so ``claudeofficial`` and ``unofficial-claude`` and ``claude_official`` all count).
+    ``warning``: the name holds a brand word elsewhere. The rules are the bundled data only."""
+    rules = load_vendor_policy().reserved_plugin_names
+    raw = name.lower()
+    norm = _SEP_RUN.sub("-", name.strip().lower()).strip("-")
+    words = set(norm.split("-"))
+    for n in (raw, norm):
+        if n in rules.error_exact or n.startswith(rules.error_prefixes):
+            return "error"
+    if ("official" in raw and any(w in raw for w in rules.official_with)) or (
+        "official" in words and words & rules.official_with
+    ):
+        return "error"
+    return "warning" if words & rules.warning_words else None

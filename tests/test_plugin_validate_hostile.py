@@ -175,3 +175,4 @@ def test_a_very_deep_directory_does_not_abort_the_analysis(tmp_path, home):
     assert not any("Import failed" in e for e in r.errors), r.errors
     assert any("unquoted" in w for w in r.warnings)
     assert deep.is_dir()
+    os.system(f"rm -rf '{deep}'")  # shutil.rmtree recurses; pytest's own cleanup would fail on it

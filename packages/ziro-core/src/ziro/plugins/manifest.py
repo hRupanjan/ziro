@@ -834,6 +834,20 @@ def _entry_views(manifest: RawManifest | None, entry: Mapping[str, object] | Non
     return {**view, **e}, ({} if "hooks" in view else hooks)
 
 
+def _cap_kinds(comps: list[PluginComponent], errors: list[str]) -> list[PluginComponent]:
+    """At most ``MAX_COMPONENTS_PER_KIND`` components of any kind (a hostile file can hold millions)."""
+    counts: dict[str, int] = {}
+    kept: list[PluginComponent] = []
+    for c in comps:
+        counts[c.kind] = counts.get(c.kind, 0) + 1
+        if counts[c.kind] <= MAX_COMPONENTS_PER_KIND:
+            kept.append(c)
+    for kind, n in counts.items():
+        if n > MAX_COMPONENTS_PER_KIND:
+            errors.append(f"{kind} has more than {MAX_COMPONENTS_PER_KIND} entries; the rest are not loaded")
+    return kept
+
+
 def resolve_components(plugin_dir: Path, manifest: RawManifest | None, *, plugin_name: str,
                        entry: Mapping[str, object] | None = None,
                        root_skills_only: bool = False) -> tuple[list[PluginComponent], list[str]]:
@@ -857,4 +871,4 @@ def resolve_components(plugin_dir: Path, manifest: RawManifest | None, *, plugin
     comps += _themes(plugin_dir, view, errors)
     comps += _monitors(plugin_dir, view, errors)
     comps += _workflows(plugin_dir, view, errors)
-    return comps, errors
+    return _cap_kinds(comps, errors), errors

@@ -1169,15 +1169,9 @@ def _install_spec_parts(text: str) -> tuple[str, str] | None:
 
 def _vendor_plugin_name_reserved(name: str) -> bool:
     """Is this plugin name reserved by the vendor policy (D102)?"""
-    from ziro.plugins.vendor_policy import load_vendor_policy
+    from ziro.plugins.vendor_policy import plugin_name_verdict
 
-    rules = load_vendor_policy().reserved_plugin_names
-    n = name.lower()
-    if n in rules.error_exact:
-        return True
-    if any(n.startswith(prefix) for prefix in rules.error_prefixes):
-        return True
-    return "official" in n and any(word in n for word in rules.official_with)
+    return plugin_name_verdict(name) == "error"
 
 
 def parse_install_spec(spec: str) -> tuple[str, str] | None:
