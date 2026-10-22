@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import threading
 import uuid
+from collections.abc import MutableMapping
 from typing import TYPE_CHECKING, Any, TextIO
 
 from rich.console import Console, Group
@@ -970,7 +971,37 @@ def _build_parser() -> argparse.ArgumentParser:
         help="With -p: the output style for this run (a plugin style id, or "
              "'default' for none).",
     )
+    parser.add_argument(
+        "--plugin-dir", dest="plugin_dir", action="append", default=None, metavar="PATH",
+        help="Load a plugin folder or .zip for this session only (repeatable; also ZIRO_PLUGIN_DIRS).",
+    )
     return parser
+
+
+def _apply_plugin_dirs(
+    paths: list[str] | None, environ: MutableMapping[str, str] | None = None
+) -> str | None:
+    """Fold ``--plugin-dir`` values into ``ZIRO_PLUGIN_DIRS`` (flag first, then the
+    existing env entries) so every front-end and ``/reload-plugins`` read one list.
+
+    The flag may name a relative path (the user typed it); the value written is
+    always absolute, so a later chdir or a child process cannot re-read it against
+    another directory. Naming a path grants no trust: that is ``/plugins trust``."""
+    import os
+    from pathlib import Path
+
+    env = os.environ if environ is None else environ
+    if not paths:
+        return None
+    resolved: list[str] = []
+    for raw in paths:
+        p = Path(raw).expanduser()
+        if not p.exists():
+            return f"error: --plugin-dir {raw} does not exist"
+        resolved.append(str(p.resolve()))
+    existing = [s for s in env.get("ZIRO_PLUGIN_DIRS", "").split(os.pathsep) if s.strip()]
+    env["ZIRO_PLUGIN_DIRS"] = os.pathsep.join(dict.fromkeys([*resolved, *existing]))
+    return None
 
 
 def main() -> None:
@@ -1040,6 +1071,11 @@ def main() -> None:
         sys.argv = [sys.argv[0], *argv[1:]]
 
     args = _build_parser().parse_args()
+
+    err = _apply_plugin_dirs(args.plugin_dir)
+    if err:
+        print(err, file=sys.stderr)
+        sys.exit(2)
 
     # 1) HEADLESS — the -p path (back-compat with chat_once's JSON contract).
     if args.print_msg is not None:

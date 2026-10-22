@@ -1128,7 +1128,7 @@ def test_inline_trust_is_keyed_by_content_hash(tmp_path, monkeypatch):
   - `def _apply_plugin_dirs(paths: list[str] | None, environ: MutableMapping[str, str] | None = None) -> str | None` (Decision 12; returns the error line for the first missing path, else writes the env and returns `None`; `None`/empty `paths` changes nothing).
   - In `main()`: `err = _apply_plugin_dirs(args.plugin_dir)`; on `err`, `print(err, file=sys.stderr)` and `sys.exit(2)`. Placed before the `-p` branch, so `-p`, the TUI and the REPL all run with it.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_dir_flag.py
@@ -1216,8 +1216,8 @@ def test_pr2_trust_command_trusts_an_inline_plugin(tmp_path, monkeypatch):
     assert any("trusted" in line for line in con.lines)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_dir_flag.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'Namespace' object has no attribute 'plugin_dir'` (first test) and `AttributeError: module 'ziro_cli.main' has no attribute '_apply_plugin_dirs'`.
-- [ ] **Step 3: Implement** the Produces above. `_apply_plugin_dirs` body:
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_dir_flag.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'Namespace' object has no attribute 'plugin_dir'` (first test) and `AttributeError: module 'ziro_cli.main' has no attribute '_apply_plugin_dirs'`.
+- [x] **Step 3: Implement** the Produces above. `_apply_plugin_dirs` body:
 
 ```python
 def _apply_plugin_dirs(
@@ -1243,8 +1243,8 @@ def _apply_plugin_dirs(
 ```
 
   (`MutableMapping` from `collections.abc` at module top.) Keep `import ziro_cli.main` torch-free: no new module-level engine imports.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_dir_flag.py tests/test_plugin_info_trust.py tests/test_plugins_command_thread_scope.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider` plus every test file matching `grep -l "_build_parser\|ziro_cli.main" tests/*.py`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(cli): --plugin-dir flag for session-only plugins` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_dir_flag.py tests/test_plugin_info_trust.py tests/test_plugins_command_thread_scope.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider` plus every test file matching `grep -l "_build_parser\|ziro_cli.main" tests/*.py`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(cli): --plugin-dir flag for session-only plugins` (trailer).
 
 ### Task 9: Acceptance over the server's real Claude Code plugins (outside pytest)
 
