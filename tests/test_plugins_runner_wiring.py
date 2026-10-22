@@ -250,6 +250,27 @@ def test_the_lsp_thread_never_writes_stderr_in_the_repl(tmp_path):
     assert "from the lsp thread" in next((tmp_path / "ws").rglob("lsp.log")).read_text(encoding="utf-8")
 
 
+def test_an_lsp_module_never_writes_stderr_from_any_worker_thread_in_the_repl(tmp_path):
+    """The manager also logs from `asyncio.to_thread` workers (`asyncio_N`): filtered by module, not thread name."""
+    code = (
+        "import threading\n"
+        "from loguru import logger\n"
+        "from ziro_cli.main import _route_autoupdate_logging\n"
+        "_route_autoupdate_logging()\n"
+        "lsp = logger.patch(lambda r: r.update(name='ziro.lsp.config'))\n"
+        "t = threading.Thread(target=lambda: lsp.warning('from a lsp worker'), name='asyncio_0')\n"
+        "t.start(); t.join()\n"
+        "logger.warning('from anywhere else')\n"
+    )
+    import os
+    env = {**os.environ, "ZIRO_WORKSPACE": str(tmp_path / "ws"), "ZIRO_HOME": str(tmp_path / "home")}
+    (tmp_path / "ws").mkdir()
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert "from a lsp worker" not in done.stderr and "from anywhere else" in done.stderr
+    assert "from a lsp worker" in next((tmp_path / "ws").rglob("lsp.log")).read_text(encoding="utf-8")
+
+
 def test_stop_auto_update_ends_the_wait_without_blocking(monkeypatch):
     from ziro.plugins import autoupdate
     autoupdate._reset_for_tests()

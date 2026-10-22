@@ -15,14 +15,10 @@ caught; a server then ends only when its stdin closes. A manager is unusable aft
 from __future__ import annotations
 
 import asyncio
-import atexit
 import concurrent.futures
 import contextlib
-import os
-import signal
 import threading
 import time
-import weakref
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +32,7 @@ from ziro.lsp import server as server_mod
 from ziro.lsp.config import LspServerSpec
 from ziro.lsp.format import clean_text, format_diagnostics
 from ziro.lsp.jsonrpc import LspClosedError, LspResponseError, _clip
+from ziro.lsp.process import LIVE, SHUTDOWN_CEILING_S, install_process_hooks
 from ziro.lsp.server import LspServer, RestartBudget
 from ziro.lsp.uris import path_key, path_to_uri, uri_key
 from ziro.plugins.text import printable_ascii
@@ -46,7 +43,6 @@ Key = tuple[str, str]  # (plugin id, server name)
 DIAGNOSTICS_WAIT_S = 2.0
 MAX_SERVERS = 16  # servers one session runs; the rest of the specs are ignored
 MAX_CONCURRENT_STARTS = 4  # processes spawning at the same moment
-SHUTDOWN_CEILING_S = 20.0  # `shutdown()` never blocks longer than this, whatever the servers' timeouts
 SHUTDOWN_GRACE_S = 1.0  # how long a server gets to answer shutdown and exit at a session end; the group kill follows
 _NOT_STARTED = object()  # a workspace query's answer from a server that could not start
 _CALL_SLACK_S = 5.0  # added to a call's own bounds before the caller gives up on the loop thread
@@ -117,63 +113,7 @@ class _SharedLoop:
 
 
 _LOOPS: dict[str, _SharedLoop] = {}
-_LIVE: weakref.WeakSet[LspManager] = weakref.WeakSet()  # managers with a loop; the atexit hook ends them together
-_PROCESS_LOCK = threading.Lock()
-_atexit_installed = False
-_signals_installed = False
-
-
-def _shutdown_live() -> None:
-    """The atexit hook: every live manager shuts down at once, so exit time does not multiply."""
-    threads = [threading.Thread(target=m.shutdown, daemon=True) for m in list(_LIVE)]
-    for t in threads:
-        t.start()
-    deadline = time.monotonic() + SHUTDOWN_CEILING_S + 3
-    for t in threads:
-        t.join(max(0.0, deadline - time.monotonic()))
-
-
-def _kill_live_now() -> None:
-    for m in list(_LIVE):
-        with contextlib.suppress(Exception):
-            m.kill_all_now()
-
-
-def _chain_signal(signum: int, previous: Callable[..., object] | int | None) -> Callable[[int, object], None]:
-    def handler(sig: int, frame: object) -> None:
-        _kill_live_now()
-        if callable(previous):  # the application's own handler still runs
-            previous(sig, frame)
-            return
-        signal.signal(sig, signal.SIG_DFL)  # the default action (end the process) as if we were not here
-        os.kill(os.getpid(), sig)
-
-    return handler
-
-
-def _install_process_hooks() -> None:
-    """Once per process: the atexit hook, and a SIGTERM/SIGHUP handler that kills the servers first.
-    A handler is installed only on the main thread (retried at the next manager otherwise) and only over
-    the default action, or chained in front of a handler the application installed; an ignored signal
-    stays ignored."""
-    global _atexit_installed, _signals_installed
-    with _PROCESS_LOCK:
-        if not _atexit_installed:
-            _atexit_installed = True
-            atexit.register(_shutdown_live)
-        if _signals_installed or threading.current_thread() is not threading.main_thread():
-            return
-        _signals_installed = True
-        for name in ("SIGTERM", "SIGHUP"):
-            signum = getattr(signal, name, None)
-            if signum is None:
-                continue
-            try:
-                previous = signal.getsignal(signum)
-                if previous is not signal.SIG_IGN:
-                    signal.signal(signum, _chain_signal(signum, previous if callable(previous) else None))
-            except (ValueError, OSError):
-                continue
+_PROCESS_LOCK = threading.Lock()  # guards _LOOPS and the users counts
 
 
 class LspManager:
@@ -198,6 +138,7 @@ class LspManager:
         self._status: tuple[LspServerStatus, ...] = ()
         self._closed = False  # no new work: set by shutdown and by a fatal signal
         self._shutdown_started = False
+        self.synced_stamp: object = None  # the inputs of the last `sync_session_lsp` configure (wiring.py)
 
     @property
     def workspace(self) -> Path:
@@ -231,8 +172,8 @@ class LspManager:
                         shared.thread.start()
                     shared.users += 1
                 self._shared, self._loop, self._thread = shared, shared.loop, shared.thread
-                _LIVE.add(self)
-                _install_process_hooks()  # the REPL has no teardown seam
+                LIVE.add(self)
+                install_process_hooks()  # idempotent; the TUI also calls it at startup, on the main thread
             return self._loop
 
     def _submit(self, coro: Coroutine[object, object, T]) -> concurrent.futures.Future[T]:
@@ -644,7 +585,7 @@ class LspManager:
             loop, thread, shared = self._loop, self._thread, self._shared
             servers = list(self._servers.values()) + list(self._retired)
         self._owner = {}
-        _LIVE.discard(self)
+        LIVE.discard(self)
         if loop is None or thread is None or shared is None:
             with self._lock:
                 self._servers = {}

@@ -41,7 +41,13 @@ def read_log(tmp_path: Path) -> list[dict]:
     path = tmp_path / "fake.log"
     if not path.is_file():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    out: list[dict] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:  # the fake is mid-write of its last line: the caller polls again
+            continue
+    return out
 
 
 async def until(pred: Callable[[], bool], timeout: float = 5.0) -> None:
@@ -50,3 +56,19 @@ async def until(pred: Callable[[], bool], timeout: float = 5.0) -> None:
         if time.monotonic() > end:
             raise AssertionError("condition not reached in time")
         await asyncio.sleep(0.02)
+
+
+def readable_registry():
+    """A registry whose agent can read files (`build_local_registry` registers `fs:read_file` then)."""
+    from langchain_core.tools import tool
+
+    from ziro.tools.registry import ToolRegistry
+
+    @tool
+    def read_file(path: str) -> str:
+        """Read a file."""
+        return ""
+
+    reg = ToolRegistry()
+    reg.register(read_file, "fs")
+    return reg

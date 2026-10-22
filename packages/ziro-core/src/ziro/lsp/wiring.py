@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from ziro.core.trust import trust_revision
 from ziro.lsp.config import plugin_lsp_servers
 from ziro.plugins.discovery import effective_active_ids
 
@@ -21,10 +22,13 @@ NAMESPACE = "lsp"
 
 
 def _sync_tools(manager: "LspManager", registry: "ToolRegistry") -> None:
-    """The tools exist exactly while a trusted, active server owns an extension. Present and wanted
-    stays untouched, so a resync mid-turn never makes a tool vanish for an instant."""
+    """The tools exist exactly while a trusted, active server owns an extension AND the agent could
+    read files itself (they show source lines, so an agent whose file policy is off gets none).
+    Present and wanted stays untouched, so a resync mid-turn never makes a tool vanish for an instant."""
     present = NAMESPACE in registry.namespaces()
-    if manager.has_servers():
+    # the registry registers ``fs:read_file`` exactly when ``fs.enabled``; a view holds it only if allowed
+    can_read = manager.fs_cfg.enabled and any(d.qualified_name == "fs:read_file" for d in registry.all_descriptors())
+    if manager.has_servers() and can_read:
         if not present:
             from ziro.lsp.tools import make_lsp_tools
 
@@ -60,8 +64,12 @@ def sync_session_lsp(
             manager = LspManager(workspace=workspace, fs_cfg=fs_cfg, headless=headless)
         else:
             manager.set_fs_cfg(fs_cfg)
-        # asked at every spawn and re-gate, so a thread switch must come back through here
-        manager.configure(specs, active_ids=lambda: effective_active_ids(thread_id, gate=gate))
+        # asked at every spawn and re-gate, so a thread switch must come back through here; the same
+        # inputs again (a switch the TUI resyncs a second time) cost nothing, a trust change is an input
+        stamp = (tuple(specs), thread_id, gate, trust_revision())
+        if manager.synced_stamp != stamp:
+            manager.configure(specs, active_ids=lambda: effective_active_ids(thread_id, gate=gate))
+            manager.synced_stamp = stamp
         _sync_tools(manager, registry)
     except Exception as exc:  # noqa: BLE001 - LSP is optional; never break a build
         logger.warning("LSP setup skipped: {}", exc)
@@ -69,6 +77,7 @@ def sync_session_lsp(
             registry.unregister_namespace(NAMESPACE)
             if manager is not None:
                 manager.configure([])
+                manager.synced_stamp = None
         except Exception:  # noqa: BLE001
             pass
     return manager

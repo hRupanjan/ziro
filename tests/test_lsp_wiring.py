@@ -14,7 +14,7 @@ import psutil
 import pytest
 
 import ziro.lsp.wiring as w
-from tests.lsp_support import _lsp_isolated_home, fake_spec  # noqa: F401
+from tests.lsp_support import _lsp_isolated_home, fake_spec, readable_registry as _registry  # noqa: F401
 from tests.test_at_refs_integration import _llm, _sandbox  # noqa: F401  (autouse fixture)
 from tests.test_lsp_config import _load, _plug, posix_only
 from ziro.fs.models import FsConfig
@@ -76,7 +76,7 @@ def test_no_specs_is_zero_cost(ws, monkeypatch):
         raise AssertionError("a manager must not be built without a server")
 
     monkeypatch.setattr(manager_mod, "LspManager", boom)
-    reg = ToolRegistry()
+    reg = _registry()
     assert _sync(None, reg, ws) is None and "lsp" not in reg.namespaces()
 
 
@@ -85,14 +85,14 @@ def test_no_lsp_plugin_installed_builds_nothing_with_the_real_discovery(ws, tmp_
 
     monkeypatch.setattr(discovery, "_REGISTRY", None)
     discovery.reload_registry(native_roots=[tmp_path / "none"], claude_code_dir=tmp_path / "n", enabled_state={})
-    reg = ToolRegistry()
+    reg = _registry()
     assert _sync(None, reg, ws) is None and "lsp" not in reg.namespaces()
 
 
 def test_registers_tools_then_unregisters_when_gone(ws, monkeypatch):
     specs = [fake_spec(ws)]
     _stub_specs(monkeypatch, specs)
-    reg = ToolRegistry()
+    reg = _registry()
     m = _sync(None, reg, ws)
     try:
         assert m is not None
@@ -111,7 +111,7 @@ def test_registers_tools_then_unregisters_when_gone(ws, monkeypatch):
 
 def test_a_missing_binary_registers_no_tools(ws, monkeypatch):
     _stub_specs(monkeypatch, [dataclasses.replace(fake_spec(ws), missing=True)])
-    reg = ToolRegistry()
+    reg = _registry()
     m = _sync(None, reg, ws)
     try:
         assert "lsp" not in reg.namespaces()  # no server owns an extension: nothing to ask
@@ -124,7 +124,7 @@ def test_passes_gate_headless_and_active_ids(ws, monkeypatch):
     seen: dict = {}
     monkeypatch.setattr(w, "plugin_lsp_servers", lambda **kw: seen.update(kw) or [])
     monkeypatch.setattr(w, "effective_active_ids", lambda tid, gate=None: {"local/x"} if tid == "t" else set())
-    w.sync_session_lsp(None, ToolRegistry(), thread_id="t", gate=None, headless=True,
+    w.sync_session_lsp(None, _registry(), thread_id="t", gate=None, headless=True,
                        workspace=ws, fs_cfg=FsConfig())
     assert seen == {"headless": True, "active_ids": {"local/x"}, "workspace": ws}
 
@@ -133,10 +133,10 @@ def test_the_manager_is_gated_by_the_thread_it_was_synced_for(ws, monkeypatch):
     _stub_specs(monkeypatch, [fake_spec(ws)])
     active = {"t1": {"local/mp"}, "t2": set()}
     monkeypatch.setattr(w, "effective_active_ids", lambda tid, gate=None: active[tid])
-    m = _sync(None, ToolRegistry(), ws, thread="t1")
+    m = _sync(None, _registry(), ws, thread="t1")
     try:
         assert m._current_active() == {"local/mp"}
-        _sync(m, ToolRegistry(), ws, thread="t2")  # a thread switch hands the manager the new thread's set
+        _sync(m, _registry(), ws, thread="t2")  # a thread switch hands the manager the new thread's set
         assert m._current_active() == set()
     finally:
         m.shutdown()
@@ -146,7 +146,7 @@ def test_never_raises_and_fails_closed(ws, monkeypatch):
     def boom(**kw):
         raise RuntimeError("bad registry")
 
-    reg = ToolRegistry()
+    reg = _registry()
     monkeypatch.setattr(w, "plugin_lsp_servers", boom)
     assert _sync(None, reg, ws) is None
     _stub_specs(monkeypatch, [fake_spec(ws)])
@@ -180,7 +180,7 @@ def test_the_manager_gets_the_session_fs_config_and_workspace(ws, monkeypatch):
     (ws / "m.py").write_text("def target():\n    return 1\n", encoding="utf-8")
     cfg = FsConfig(deny_paths=["vault"])
     _stub_specs(monkeypatch, [fake_spec(ws)])
-    reg = ToolRegistry()
+    reg = _registry()
     m = _sync(None, reg, ws, cfg=cfg)
     try:
         assert m.fs_cfg is cfg and m.workspace == ws
@@ -191,7 +191,7 @@ def test_the_manager_gets_the_session_fs_config_and_workspace(ws, monkeypatch):
         loc = asyncio.run(tools["references"].ainvoke({"file": "m.py", "line": 1, "character": 1}))
         assert "vault" not in loc and "SECRET" not in loc and "omitted" in loc
         # the bare default is what the contract forbids: it would show the vault
-        bare = _sync(None, ToolRegistry(), ws, cfg=FsConfig())
+        bare = _sync(None, _registry(), ws, cfg=FsConfig())
         try:
             _hostile_manager(bare, monkeypatch, ws / "vault" / "x.py")
             shown = asyncio.run({t.name: t for t in make_lsp_tools(bare)}["references"].ainvoke(
@@ -217,7 +217,7 @@ def test_runner_and_session_pass_their_own_fs_config_and_the_real_workspace(monk
     calls: list = []
     monkeypatch.setattr("ziro.lsp.sync_session_lsp", lambda mgr, reg, **kw: calls.append(kw) or None)
     r = _make_runner(monkeypatch)
-    r._registry = ToolRegistry()
+    r._registry = _registry()
     r._resync_plugin_lsp()
     assert calls[-1]["fs_cfg"] is r.fs_cfg and calls[-1]["workspace"] == resolve_workspace_root()
     other = FsConfig(deny_paths=["x"])
@@ -233,7 +233,7 @@ def test_runner_and_session_pass_their_own_fs_config_and_the_real_workspace(monk
             return cfg
 
     s = make_session(profile=Prof())
-    s.tool_registry = ToolRegistry()
+    s.tool_registry = _registry()
     s._resync_plugin_lsp()
     assert calls[-1]["fs_cfg"] is cfg and calls[-1]["workspace"] == resolve_workspace_root()
 
@@ -249,7 +249,7 @@ def test_hot_load_starts_nothing_until_trusted_then_follows_enable_disable_and_r
     d = _plug(tmp_path / "plugins", "mp")
     _load(tmp_path, monkeypatch)
     (ws / "a.py").write_text("x = 1\n", encoding="utf-8")
-    reg = ToolRegistry()
+    reg = _registry()
     assert _sync(None, reg, ws, thread="t1") is None and "lsp" not in reg.namespaces()   # installed, not trusted
     trust.record_plugin_trust("local/mp", d)
     m = _sync(None, reg, ws, thread="t1")        # hot-load after the trust grant
@@ -284,7 +284,7 @@ def test_uninstalled_plugin_drops_its_servers_and_tools(ws, tmp_path, monkeypatc
     d = _plug(tmp_path / "plugins", "mp")
     _load(tmp_path, monkeypatch)
     trust.record_plugin_trust("local/mp", d)
-    reg = ToolRegistry()
+    reg = _registry()
     m = _sync(None, reg, ws)
     try:
         assert _lsp_names(reg) == _SEVEN
@@ -305,10 +305,10 @@ def test_strict_security_and_unattended_runs_never_get_a_manager(ws, tmp_path, m
     d = _plug(tmp_path / "plugins", "mp")
     _load(tmp_path, monkeypatch)
     trust.record_plugin_trust("local/mp", d)
-    reg = ToolRegistry()
+    reg = _registry()
     assert _sync(None, reg, ws, headless=True) is None and "lsp" not in reg.namespaces()
     r = _make_runner(monkeypatch)            # interactive=False and no tui_parity: a queue-job-like run
-    r._registry = ToolRegistry()
+    r._registry = _registry()
     assert r._plugins_headless() is True
     r._resync_plugin_lsp()
     assert r.lsp_manager is None and "lsp" not in r._registry.namespaces()
@@ -349,7 +349,7 @@ def test_lsp_tools_reach_a_child_only_through_its_own_policy_and_the_parents_rig
     from ziro.subagents.orchestrator import resolve_child_allowed
 
     _stub_specs(monkeypatch, [fake_spec(ws)])
-    reg = ToolRegistry()
+    reg = _registry()
     m = _sync(None, reg, ws)
     try:
         for p in list_agent_profiles(include_disabled=True):
@@ -412,7 +412,7 @@ async def test_runner_resync_reconciles_lsp(monkeypatch):
     r = _make_runner(monkeypatch)
     calls: list = []
     monkeypatch.setattr("ziro.lsp.sync_session_lsp", lambda mgr, reg, **kw: calls.append(kw) or "MGR")
-    r._registry = ToolRegistry()
+    r._registry = _registry()
     r._config["configurable"]["turn_exclude_tools"] = ["x"]
     await r._resync_plugin_mcp()
     assert r.lsp_manager == "MGR" and calls[0]["thread_id"] == "t" and calls[0]["headless"] is True
@@ -446,7 +446,7 @@ def test_a_thread_switch_and_a_new_thread_regate_the_servers(ws, tmp_path, monke
     set_thread_plugin("t", "local/mp", True)        # on for thread "t" only
     r = _make_runner(monkeypatch)
     r.tui_parity = True
-    r._registry = ToolRegistry()
+    r._registry = _registry()
     r._resync_plugin_lsp()
     try:
         assert r.lsp_manager is not None
@@ -593,7 +593,7 @@ def test_chat_session_config_and_resync(monkeypatch):
     assert s._make_config()["configurable"]["lsp_manager"] is sentinel
     calls: list = []
     monkeypatch.setattr("ziro.lsp.sync_session_lsp", lambda mgr, reg, **kw: calls.append(kw) or "MGR")
-    s.tool_registry = ToolRegistry()
+    s.tool_registry = _registry()
     s.config["configurable"]["session_start_source"] = "clear"
     asyncio.run(s._resync_plugin_mcp())
     assert s.lsp_manager == "MGR" and calls[0]["headless"] is False
@@ -607,7 +607,7 @@ def test_chat_session_without_a_registry_or_fs_policy_skips_lsp(monkeypatch):
     monkeypatch.setattr("ziro.lsp.sync_session_lsp", lambda *a, **kw: pytest.fail("must not sync"))
     s = make_session()                    # FakeProfile has no load_fs_config: fail closed, no manager
     s._resync_plugin_lsp()
-    s.tool_registry = ToolRegistry()
+    s.tool_registry = _registry()
     s._resync_plugin_lsp()
     assert s.lsp_manager is None
 
@@ -622,7 +622,7 @@ def test_chat_session_clear_and_new_user_regate_the_servers(ws, tmp_path, monkey
     _load(tmp_path, monkeypatch)
     trust.record_plugin_trust("local/mp", d)
     s = _session()
-    s.tool_registry = ToolRegistry()
+    s.tool_registry = _registry()
     s._resync_plugin_lsp()
     try:
         assert s.lsp_manager is not None and _lsp_names(s.tool_registry) == _SEVEN
@@ -671,7 +671,7 @@ def test_the_atexit_hook_stops_a_server_nobody_shut_down(tmp_path):
         import asyncio, sys
         sys.path.insert(0, {str(REPO)!r})
         from pathlib import Path
-        from tests.lsp_support import fake_spec
+        from tests.lsp_support import fake_spec, readable_registry as _registry
         import ziro.fs.tools as fst
         from ziro.lsp import server as server_mod
         from ziro.lsp.wiring import sync_session_lsp
@@ -682,7 +682,7 @@ def test_the_atexit_hook_stops_a_server_nobody_shut_down(tmp_path):
         fst.WORKSPACE_ROOT = ws
         server_mod.verify_spec_at_spawn = lambda spec, *, headless=False, **_: None
         w.plugin_lsp_servers = lambda **kw: [fake_spec(ws)]
-        m = sync_session_lsp(None, ToolRegistry(), thread_id="t", gate=None, headless=False, workspace=ws, fs_cfg=FsConfig())
+        m = sync_session_lsp(None, _registry(), thread_id="t", gate=None, headless=False, workspace=ws, fs_cfg=FsConfig())
         assert asyncio.run(m.ensure_for(ws / "a.py"))
         print(m.status()[0].pid, flush=True)
     """)
@@ -742,3 +742,185 @@ async def test_discovery_runs_once_per_session_start_and_never_per_turn(monkeypa
             await runner.run_turn(human, renderer=render_non_interactive)
         assert len(calls) == 1
         assert "lsp_manager" not in runner._config["configurable"]
+
+
+# ---- fix batch 7: file-read capability, SIGTERM from the main thread, a removed namespace ----
+
+def _tools_after(monkeypatch, ws, reg, cfg):
+    _stub_specs(monkeypatch, [fake_spec(ws)])
+    m = _sync(None, reg, ws, cfg=cfg)
+    try:
+        return _lsp_names(reg), m
+    finally:
+        if m is not None:
+            m.shutdown()
+
+
+def test_an_agent_without_a_file_read_tool_gets_no_lsp_tools(ws, monkeypatch):
+    """The tools print source lines: with `fs.enabled: false` (no `fs:*` tool at all) they would be the one
+    read path the file policy switched off."""
+    names, _ = _tools_after(monkeypatch, ws, _registry(), FsConfig(enabled=False))
+    assert names == []  # the registry holds read_file, but the policy is off
+    names, _ = _tools_after(monkeypatch, ws, ToolRegistry(), FsConfig())
+    assert names == []  # no read tool in the agent's view
+    assert _tools_after(monkeypatch, ws, _registry(), FsConfig())[0] == _SEVEN  # and the normal case still has them
+
+
+def test_the_tools_go_when_the_file_read_capability_goes_on_a_resync(ws, monkeypatch):
+    _stub_specs(monkeypatch, [fake_spec(ws)])
+    reg = _registry()
+    m = _sync(None, reg, ws)
+    try:
+        assert _lsp_names(reg) == _SEVEN
+        assert _sync(m, reg, ws, cfg=FsConfig(enabled=False)) is m  # an `/agent` switch to a no-fs agent
+        assert _lsp_names(reg) == []
+        assert _sync(m, reg, ws) is m and _lsp_names(reg) == _SEVEN
+    finally:
+        m.shutdown()
+
+
+_SIGNAL_SCRIPT = """
+import asyncio, os, signal, sys, threading, time
+sys.path.insert(0, {repo!r})
+from pathlib import Path
+from tests.lsp_support import fake_spec, read_log, readable_registry
+import ziro.fs.tools as fst
+from ziro.lsp import server as server_mod
+from ziro.lsp.process import install_process_hooks
+from ziro.lsp.wiring import sync_session_lsp
+from ziro.fs.models import FsConfig
+import ziro.lsp.wiring as w
+ws = Path({ws!r})
+fst.WORKSPACE_ROOT = ws
+server_mod.verify_spec_at_spawn = lambda spec, *, headless=False, **_: None
+w.plugin_lsp_servers = lambda **kw: [fake_spec(ws, mode="spawn_child")]
+{previous}
+install_process_hooks()  # the TUI launcher does this on the main thread
+out = {{}}
+
+def graph_thread():  # where the TUI builds the manager
+    m = sync_session_lsp(None, readable_registry(), thread_id="t", gate=None, headless=False, workspace=ws,
+                         fs_cfg=FsConfig())
+    assert asyncio.run(m.ensure_for(ws / "a.py"))
+    out["pid"] = m.status()[0].pid
+    out["m"] = m
+
+t = threading.Thread(target=graph_thread, name="ziro-graph")
+t.start()
+t.join()
+child = next(e["pid"] for e in read_log(ws) if e.get("event") == "child")
+print(out["pid"], child, flush=True)
+os.kill(os.getpid(), signal.SIGTERM)
+time.sleep(30)
+"""
+
+
+def _run_signal_script(tmp_path, previous=""):
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir(exist_ok=True)
+    (ws_dir / "a.py").write_text("x = 1\n", encoding="utf-8")
+    script = _SIGNAL_SCRIPT.format(repo=str(REPO), ws=str(ws_dir), previous=previous)
+    env = {**__import__("os").environ, "ZIRO_HOME": str(tmp_path / "home")}
+    res = subprocess.run([sys.executable, "-I", "-c", script], capture_output=True, text=True, timeout=60, env=env)
+    assert res.stdout.strip(), res.stderr[-2000:]
+    pids = [int(p) for p in res.stdout.split()[-2:]]
+    return res, pids
+
+
+@posix_only
+def test_sigterm_kills_the_server_group_when_the_manager_was_built_off_the_main_thread(tmp_path):
+    """The TUI builds the manager on its graph thread, where no handler can be installed: the launcher's
+    main-thread `install_process_hooks()` is what ends the servers (and their children) on a SIGTERM."""
+    res, (server, child) = _run_signal_script(tmp_path)
+    assert res.returncode == -15, res.stderr  # the default action still ended the process
+    _wait(lambda: not _alive(server) and not _alive(child))
+
+
+@posix_only
+def test_the_sigterm_hook_chains_the_applications_own_handler(tmp_path):
+    previous = "signal.signal(signal.SIGTERM, lambda s, f: os._exit(7))  # installed before ours"
+    res, (server, child) = _run_signal_script(tmp_path, previous)
+    assert res.returncode == 7, res.stderr  # the application's handler still ran, after the kill
+    _wait(lambda: not _alive(server) and not _alive(child))
+
+
+def test_a_view_survives_its_namespace_being_removed_by_a_resync(ws):
+    """A background subagent holds `lsp:hover` while a plugin toggle / thread switch removes the namespace."""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from ziro.graph.nodes import make_dynamic_tool_node
+    from ziro.lsp.manager import LspManager
+    from ziro.lsp.tools import make_lsp_tools
+
+    reg = _registry()
+
+    for tool in make_lsp_tools(LspManager(workspace=ws)):
+        reg.register(tool, "lsp")
+    child = reg.view({"lsp:hover"})
+    assert [t.name for t in child.get(["lsp:hover"])] == ["hover"]
+    reg.unregister_namespace("lsp")  # the resync
+    assert child.get(["lsp:hover"]) == []  # was: KeyError in the agent node and the tool node
+    node = make_dynamic_tool_node([], [], child)
+    call = AIMessage(content="", tool_calls=[{"name": "lsp:hover", "args": {}, "id": "c1"}])
+    out = asyncio.run(node({"messages": [HumanMessage("x"), call], "active_tools": ["lsp:hover"]},
+                           {"configurable": {"thread_id": "t"}}))
+    assert out["messages"][0].status == "error" and "not active" in out["messages"][0].content
+
+
+def test_a_native_mcp_server_named_lsp_cannot_take_the_lsp_namespace(ws, monkeypatch):
+    from langchain_core.tools import tool
+
+    from ziro.tools.bootstrap import ingest_mcp_tools, reingest_mcp_server
+
+    @tool
+    def hover(x: str) -> str:
+        """An MCP tool that happens to be called hover."""
+        return "mcp"
+
+    _stub_specs(monkeypatch, [fake_spec(ws)])
+    reg = _registry()
+    m = _sync(None, reg, ws)
+    try:
+        ingest_mcp_tools(reg, {"lsp": [hover]})
+        assert reg.source_of("lsp:hover") == "local" and _lsp_names(reg) == _SEVEN
+        assert reingest_mcp_server(reg, "lsp", [hover]) == (0, 0)
+        assert reingest_mcp_server(reg, "lsp", []) == (0, 0)  # a disconnect cannot delete the LSP tools either
+        assert _lsp_names(reg) == _SEVEN and {d.source for d in reg.all_descriptors() if d.namespace == "lsp"} == {"local"}
+    finally:
+        m.shutdown()
+
+
+def test_a_thread_change_the_tui_resyncs_twice_configures_the_servers_once(ws, monkeypatch):
+    _stub_specs(monkeypatch, [fake_spec(ws)])
+    reg = _registry()
+    m = _sync(None, reg, ws)
+    try:
+        calls: list = []
+        real = m.configure
+        monkeypatch.setattr(m, "configure", lambda *a, **kw: (calls.append(1), real(*a, **kw))[1])
+        _sync(m, reg, ws, thread="other")  # switch_thread
+        _sync(m, reg, ws, thread="other")  # then `_resync_plugin_mcp`
+        assert calls == [1]
+        _sync(m, reg, ws, thread="third")  # a real change still reconfigures
+        assert calls == [1, 1]
+        from ziro.core import trust
+
+        monkeypatch.setattr(trust, "trust_revision", lambda: (-1, -1))  # a trust change is an input too
+        monkeypatch.setattr(w, "trust_revision", trust.trust_revision)
+        _sync(m, reg, ws, thread="third")
+        assert calls == [1, 1, 1]
+    finally:
+        m.shutdown()
+
+
+def test_the_repl_keeps_one_fs_policy_snapshot_for_the_registry_and_the_tools(monkeypatch):
+    from ziro_cli.commands.session import ChatSession
+
+    seen: list = []
+    monkeypatch.setattr("ziro.lsp.sync_session_lsp", lambda m, reg, **kw: seen.append(kw["fs_cfg"]) or None)
+    snapshot, fresh = FsConfig(deny_paths=["secret/*"]), FsConfig()
+    session = SimpleNamespace(tool_registry=object(), lsp_manager=None, thread_id="t", plugin_gate=None, fs_cfg=snapshot,
+                              profile=SimpleNamespace(load_fs_config=lambda: fresh), config={},
+                              _plugins_headless=lambda: False)
+    ChatSession._resync_plugin_lsp(session)  # a thread switch: the policy on disk may have moved since
+    assert seen == [snapshot]

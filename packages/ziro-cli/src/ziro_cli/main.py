@@ -690,13 +690,17 @@ def _route_autoupdate_logging() -> None:
         logger.remove(0)  # loguru's default stderr sink
     except ValueError:
         return
-    logger.add(sys.stderr, filter=lambda r: r["thread"].name not in (THREAD_NAME, LSP_THREAD_NAME))
+
+    def _lsp(r) -> bool:  # by module, not thread: the manager also logs from its to_thread workers
+        return str(r["name"]).startswith("ziro.lsp") or r["thread"].name == LSP_THREAD_NAME
+
+    logger.add(sys.stderr, filter=lambda r: r["thread"].name != THREAD_NAME and not _lsp(r))
     log_dir = resolve_workspace_data_dir() / "logs"
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
         logger.add(str(log_dir / "plugin-autoupdate.log"), level="INFO",
                    filter=lambda r: r["thread"].name == THREAD_NAME)
-        logger.add(str(log_dir / "lsp.log"), level="INFO", filter=lambda r: r["thread"].name == LSP_THREAD_NAME)
+        logger.add(str(log_dir / "lsp.log"), level="INFO", filter=_lsp)
     except OSError:
         pass  # no log file: the threads' lines are dropped, never printed
 
@@ -792,6 +796,11 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
     # thread must not reach the raw writer (see tui-bg-thread-stdout-freeze).
     prewarm = _start_import_prewarm() if compute_steps(state) else None
 
+    # The LSP manager is built on the graph thread, where a signal handler cannot be installed: a
+    # SIGTERM/SIGHUP (closed tab, kill) would end the TUI and leave the servers' process groups.
+    from ziro.lsp.process import install_process_hooks
+
+    install_process_hooks()
     graph_loop = asyncio.new_event_loop()
     stop = threading.Event()
 

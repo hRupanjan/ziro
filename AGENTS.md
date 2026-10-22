@@ -994,7 +994,7 @@ explicitly trusted** — the security spine.
   once per `GATE_TTL_S`, and is killed and replaced on failure. Server text in `LspUnavailable` goes through `_detail`
   (cleaned, quote-safe, labelled untrusted). Managers of one workspace share one `ziro-lsp` thread; one atexit hook ends
   every live manager; SIGTERM/SIGHUP kill the servers first (installed only over the default action, chained in front of
-  an application handler, never over `SIG_IGN`; SIGKILL cannot be caught). Use `await ashutdown()` from the TUI, the sync
+  an application handler, never over `SIG_IGN`; SIGKILL cannot be caught; the hooks live in `lsp/process.py` and the TUI launcher calls `install_process_hooks()` on the MAIN thread, because the manager is built on the graph thread where no handler can be installed). Use `await ashutdown()` from the TUI, the sync
   `shutdown()` elsewhere (both give a server `SHUTDOWN_GRACE_S`, then the group kill). A diagnostics publish without a
   document version that arrived before the sync finished is labelled "may be stale".
   `lsp:*` tools (`lsp/tools.py`): every `file` argument and every location a server answers (definition, references,
@@ -1015,7 +1015,7 @@ explicitly trusted** — the security spine.
   `_resync_plugin_mcp` (every plugin toggle and thread change in the TUI), `ChatSession.rebuild_for_agent` and the plugin
   hot-load. It builds a manager only when a trusted, active plugin declares a server (none otherwise, nothing imported),
   hands it the session's REAL `FsConfig` (`set_fs_cfg` follows an `/agent` switch) and `configure(active_ids=)` for the
-  current thread, and registers the `lsp:*` tools only while `has_servers()`. Headless is `_plugins_headless()`. ONE
+  current thread, and registers the `lsp:*` tools only while `has_servers()` AND the agent can read files itself (`fs.enabled` and `fs:read_file` in its registry; the tools show source lines). An MCP server named `lsp` is skipped (reserved namespace). A repeat sync with the same specs, thread, gate and trust revision does not reconfigure. Headless is `_plugins_headless()`. ONE
   manager per session; `TurnRunner.session()` and the REPL's `finally` end it first (`ashutdown`, then `kill_all_now`).
   Containment limit: the kill reaches the process group plus every descendant still in the leader's tree when `stop()` runs
   (psutil snapshot). A daemonised grandchild reparented to init before any snapshot (setsid or double fork, then the

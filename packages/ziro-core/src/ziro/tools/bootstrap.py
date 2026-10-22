@@ -195,6 +195,19 @@ def register_subagent_tools(registry: ToolRegistry, spawn_ctx, profile=None) -> 
         registry.register(t, "subagent")
 
 
+RESERVED_NAMESPACES = frozenset({"lsp"})  # built-in tool namespaces an MCP server may not take over
+
+
+def _reserved_namespace(server_name: str) -> bool:
+    if server_name not in RESERVED_NAMESPACES:
+        return False
+    from loguru import logger
+
+    logger.warning("MCP server '{}' skipped: the '{}' tool namespace is reserved for built-in tools; "
+                   "rename the server", server_name, server_name)
+    return True
+
+
 def ingest_mcp_tools(
     registry: ToolRegistry,
     mcp_tools_by_server: dict[str, list[BaseTool]],
@@ -204,6 +217,8 @@ def ingest_mcp_tools(
     Skips servers with empty tool lists (already handled by mcp_client).
     """
     for server_name, tools in mcp_tools_by_server.items():
+        if _reserved_namespace(server_name):
+            continue
         for tool in tools:
             registry.register(tool, namespace=server_name, source="mcp")
         if tools:
@@ -227,6 +242,8 @@ def reingest_mcp_server(
 
     Returns (removed_count, added_count).
     """
+    if _reserved_namespace(server_name):
+        return 0, 0
     removed = registry.unregister_namespace(server_name)
     for tool in tools:
         registry.register(tool, namespace=server_name, source="mcp")

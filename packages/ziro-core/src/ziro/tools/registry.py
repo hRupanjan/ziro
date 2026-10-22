@@ -266,7 +266,9 @@ class ToolRegistry:
         so ``_descriptors`` (narrowed by the view) is the gate. A name outside the view
         is dropped, never handed out (F09 inherit-never-widen, spawn ceiling).
         """
-        return [self._tools[n] for n in qualified_names if n in self._descriptors]
+        # A view keeps its descriptor after the parent unregistered the tool (a resync removed the
+        # namespace while a child ran): drop it like an out-of-view name, never raise.
+        return [self._tools[n] for n in qualified_names if n in self._descriptors and n in self._tools]
 
     def all_descriptors(self) -> list[ToolDescriptor]:
         return list(self._descriptors.values())

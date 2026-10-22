@@ -46,6 +46,11 @@ class FakeProfile:
     # B4: /voice's lazy-build + guided-setup path reads this.
     voice_enabled: bool = False
 
+    def load_fs_config(self):
+        from ziro.fs.models import FsConfig
+
+        return FsConfig()
+
     def load_voice_config(self):
         from ziro.voice.models import VoiceConfig
 

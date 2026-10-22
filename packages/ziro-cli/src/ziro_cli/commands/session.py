@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from ziro.core.flavours import FlavourManifest
     from ziro.graph.interrupts import InterruptRequest, InterruptResponse
     from ziro.hooks.runner import HookRunner
+    from ziro.fs.models import FsConfig
     from ziro.io.attachments import AttachmentConfig
     from ziro.modes.models import ModesConfig
     from ziro.spec import PluginConfig
@@ -140,6 +141,7 @@ class ChatSession:
     graph: "CompiledStateGraph | None" = None
     config: RunnableConfig = field(default_factory=_empty_config)
     attach_cfg: "AttachmentConfig | None" = None
+    fs_cfg: "FsConfig | None" = None  # the file policy of the last agent build: `read_file` and the lsp tools share it
     # plugin-config: the plugin policy ceiling for this agent (None ⇒ no gating,
     # today's behavior). Resolved once in __post_init__ (AFTER flavour activation
     # — flavour activation changes what the config loaders see, same invariant as
@@ -474,6 +476,7 @@ class ChatSession:
         self.active_provider = profile.provider or get_default_provider()
         self.active_model = compatible_model(profile.model, self.active_provider)
 
+        self.fs_cfg = profile.load_fs_config()
         self.tool_registry = build_local_registry(self.store, profile=profile)
         # PR 8: plugin LSP servers + lsp:* tools for the new agent (the following _bind_graph
         # rebuilds self.config, which carries the manager).
@@ -709,7 +712,7 @@ class ChatSession:
             self.lsp_manager = sync_session_lsp(
                 self.lsp_manager, self.tool_registry, thread_id=self.thread_id, gate=self.plugin_gate,
                 headless=self._plugins_headless(), workspace=resolve_workspace_root(),
-                fs_cfg=self.profile.load_fs_config())
+                fs_cfg=self.fs_cfg or self.profile.load_fs_config())
             conf = self.config.get("configurable")
             if conf is not None:  # in place: session_start_source / turn_exclude_tools must survive
                 if self.lsp_manager is not None:
