@@ -2064,7 +2064,7 @@ Rewrites (the runbook allows them because this task names them; record each in t
 - Consumes: Tasks 3, 6, 9, 12 (`plugin_styles`, `monitor_entry`, `cc_theme.plugin_palettes`, `cc_theme.theme_slug` logic duplicated as an engine-side slug for ids, see below); PR 1 `workflow` components and its import-notes rendering in `_plugins_info`.
 - Produces: `extras.extras_lines(plugin: Plugin) -> list[str]` (decision 16). Engine-side theme ids use the same slug rule (`re.sub(r"[^a-z0-9_-]", "-", stem.lower())`) as `cc_theme.theme_slug`; a test pins that both agree.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_extras_info.py
@@ -2149,13 +2149,13 @@ def test_cli_info_prints_the_block(tmp_path, monkeypatch, capsys):
     assert "Theme full:sun-set" in capsys.readouterr().out
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_extras_info.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'extras_lines'`.
-- [ ] **Step 3: Implement**
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_extras_info.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'extras_lines'`.
+- [x] **Step 3: Implement**
   - `extras.py`: `_theme_slug(stem)` (same regex as `cc_theme.theme_slug`); `extras_lines(plugin)` builds the decision 16 lines in this order: bin (when `plugin.has_bin` or `<dir>/bin` is a directory), output styles via `output_styles.plugin_styles(plugin)` plus the keep-coding line once, monitors via `monitors.monitor_entry`, bundles (components whose `payload["bundle"]` is a dict, by `["name"]`), themes (`theme` components: `Path(comp.path).stem` as `<seg>:<slug>`), workflows (all `workflow` component paths joined with `, `, POSIX separators); returns `[]` when nothing applies, else `["Extras:", *lines]` with each line indented two spaces.
   - `builtins.py::_plugins_info`: after the plugin is found and before anything renders, call `from ziro_cli.tui.cc_theme import plugin_palettes; plugin_palettes()` (adds theme notes to `import_errors` so PR 1's notes listing shows them); after the existing trust line, `for line in extras_lines(plugin): console.print(line, markup=False)`. Remove any other line in `_plugins_info` that lists workflow files (PR 1's import note stays).
   - `cli/plugin.py::_info`: same two calls; print the lines after `render_consent_manifest(...)`.
-- [ ] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_commands.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins-cc): list extras and workflows in /plugins info` (trailer).
+- [x] **Step 4: Run** the Step 2 command plus `uv run pytest tests/test_commands.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins-cc): list extras and workflows in /plugins info` (trailer).
 
 ### Task 14: Hermetic end-to-end acceptance
 

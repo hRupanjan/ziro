@@ -145,14 +145,25 @@ def plugin_styles(plugin: Plugin, *, headless: bool = False) -> list[OutputStyle
     A plugin that ships no style costs nothing: the trust check (which hashes
     the plugin tree) runs only for a plugin that has a style to gate."""
     from ziro.plugins import discovery
-    from ziro.plugins.vars import expand_plugin_vars
 
-    comps = [comp for comp in plugin.components if comp.kind == "output_style"]
-    if not comps:
+    if not any(comp.kind == "output_style" for comp in plugin.components):
         return []
     base = discovery._plugin_dir(plugin)
     if base is None or not _style_allowed(plugin, headless=headless):
         return []
+    return declared_styles(plugin, base)
+
+
+def declared_styles(plugin: Plugin, base: Path) -> list[OutputStyle]:
+    """The styles a plugin DECLARES, with no trust gate.
+
+    :func:`plugin_styles` is the gated runtime view; this is the one place the
+    ids, the bounds and the variable expansion are decided, so a listing that
+    must show a style the gate holds back (``/plugins info``) reads the very
+    same ids. Never hand its result to the model."""
+    from ziro.plugins.vars import expand_plugin_vars
+
+    comps = [comp for comp in plugin.components if comp.kind == "output_style"]
     seg = _plugin_segment(plugin)
     out: list[OutputStyle] = []
     seen: set[str] = set()

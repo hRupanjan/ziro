@@ -1615,6 +1615,7 @@ def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandR
     if plugin is None:
         console.print(f"[yellow]No such plugin: {_safe(rest)}[/yellow]")
         return CommandResult()
+    _note_theme_problems()
     m = build_consent_manifest(plugin)
     m = dataclasses.replace(m, notes=[*m.notes, *discovery.plugin_runtime_notes(plugin)])
     console.print(escape(render_consent_manifest(m)))
@@ -1639,8 +1640,23 @@ def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandR
                for c in plugin.components for g in c.grants):
             console.print(
                 f"[dim]trust: {'trusted' if trusted else 'UNTRUSTED (dangerous parts inert)'}[/dim]")
+    from ziro.plugins.extras import extras_lines
+
+    for line in extras_lines(plugin):
+        console.print(_safe(line))
     _print_active_persona(session, plugin, console)
     return CommandResult()
+
+
+def _note_theme_problems() -> None:
+    """Run the theme pass so its notes land in ``Plugin.import_errors`` before the
+    notes are listed. Never raises: an advisory pass must not break the view."""
+    try:
+        from ziro_cli.tui.cc_theme import plugin_palettes
+
+        plugin_palettes()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _print_active_persona(session: ChatSession, plugin: "Plugin", console: Console) -> None:

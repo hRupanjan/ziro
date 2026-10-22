@@ -796,3 +796,139 @@ def _add_option_env(cfg: dict[str, object], values: Mapping[str, str]) -> None:
         env[f"CLAUDE_PLUGIN_OPTION_{key.upper()}"] = value
     cfg["env"] = env
 
+
+
+# --- the extras block of /plugins info (D21, D54) ---------------------------------
+
+
+def _theme_slug(stem: str) -> str:
+    """The theme id part (the rule of ``ziro_cli.tui.cc_theme.theme_slug``; a test
+    pins that the two agree, since the engine cannot import the CLI)."""
+    return re.sub(r"[^a-z0-9_-]", "-", stem.lower())
+
+
+def _shown(text: object, limit: int = 120) -> str:
+    """A plugin-provided string as the block may show it: control characters
+    gone, non-ASCII escaped, bounded."""
+    from ziro.plugins.text import printable_ascii
+
+    return printable_ascii(str(text))[:limit]
+
+
+def _trust_state(plugin: "Plugin", *, gated: bool, headless: bool) -> str:
+    """Why an extra of this plugin is on or off right now.
+
+    The verdict IS the runtime helper's (``trust.plugin_dangerous_allowed``, the
+    cached one, preceded by the same active-set and ``pending_trust`` gates the
+    ``bin/``, style and monitor paths apply); only the REASON of a refusal is
+    worked out here, so this can never say "active" where the runtime says no.
+    ``gated=False`` is a data-only extra of a plugin that ships no trust-gated
+    grant (its theme), which the runtime offers without a consent. Never raises.
+    """
+    try:
+        from ziro.core import trust
+        from ziro.plugins import discovery
+
+        if plugin.id not in discovery.effective_active_ids(None):
+            return "off: plugin disabled"
+        if not gated:
+            return "active"
+        base = discovery._plugin_dir(plugin)
+        if base is None:
+            return "off: plugin directory missing"
+        if plugin.id in discovery._pending_trust_ids():
+            return "pending re-consent"
+        if trust.plugin_dangerous_allowed(plugin.id, base, headless=headless, entry=plugin.trust_entry):
+            return "active"
+        if headless:
+            return "off: headless run"
+        if trust.strict_security():
+            return "off: strict security"
+        return "needs consent"
+    except Exception:  # noqa: BLE001 - an advisory view must never break /plugins info
+        logger.debug("the trust state of a plugin extra could not be read", exc_info=True)
+        return "state unknown"
+
+
+def extras_lines(plugin: "Plugin", *, headless: bool = False) -> list[str]:
+    """The ``Extras:`` block of ``/plugins info`` and ``ziro plugin info``.
+
+    One line per extra (``bin/``, output styles, monitors, bundled MCP servers,
+    themes) with its TRUST state in brackets, and the workflow files (listed,
+    never run). ``[]`` when the plugin ships none. Every plugin-provided string
+    is sanitized here (control characters gone, non-ASCII escaped, credentials
+    of a bundle url redacted); the callers still escape it for their surface.
+
+    A listing, not a runtime: it reads the import's payloads and the cached trust
+    verdict, and never extracts, downloads, starts a process or re-hashes an
+    unchanged tree. Never raises.
+    """
+    try:
+        return _extras_lines(plugin, headless)
+    except Exception:  # noqa: BLE001 - a malformed plugin must not break the view
+        logger.debug("the extras block could not be built", exc_info=True)
+        return []
+
+
+def _extras_lines(plugin: "Plugin", headless: bool) -> list[str]:
+    from ziro.plugins import consent, monitors, output_styles
+
+    seg = _shown(plugin.id.rsplit("/", 1)[-1] or plugin.id, 80)
+    base = _plugin_dir(plugin)
+    comps = list(plugin.components)
+    gated = _trust_state(plugin, gated=True, headless=headless)
+    lines: list[str] = []
+
+    bin_dir = base / "bin" if base is not None else None
+    if plugin.has_bin or (bin_dir is not None and bin_dir.is_dir()):
+        state = gated
+        if state == "active" and base is not None and bin_dir is not None and not (
+            _bin_is_contained(base, bin_dir) and bin_path_is_safe(str(bin_dir))
+        ):
+            state = "off: bin/ leaves the plugin tree"
+        lines.append(f"bin/: appended to PATH for shell commands while trusted and active [{state}]")
+
+    styles = output_styles.declared_styles(plugin, base or Path()) if any(
+        c.kind == "output_style" for c in comps) else []
+    for style in styles:
+        forced = " (forced while this plugin is active)" if style.force_for_plugin else ""
+        lines.append(f"Output style {style.id}: {style.description}{forced} [{gated}]")
+    if any(style.keep_coding_instructions for style in styles):
+        lines.append("keep-coding-instructions is ignored: Ziro's persona prompt has no separate coding section")
+
+    for comp in comps:
+        if comp.kind != "monitor":
+            continue
+        entry = monitors.monitor_entry(comp)
+        if entry is not None:
+            lines.append(f"Monitor {_shown(entry.name, 80)} ({_shown(entry.when, 80)}): "
+                         f"interactive sessions only, when trusted [{gated}]")
+
+    for comp in comps:
+        payload = comp.payload if isinstance(comp.payload, dict) else {}
+        bundle = payload.get("bundle")
+        if comp.kind != "mcp_server" or not isinstance(bundle, dict):
+            continue
+        from ziro.plugins.bundles import display_ref
+
+        source = payload.get("source")
+        ref = f" ({_shown(display_ref(source), 200)})" if isinstance(source, str) and source else ""
+        lines.append(f"Bundled MCP server {_shown(bundle.get('name') or comp.name, 80)}{ref} [{gated}]")
+
+    # a theme is data: it needs no consent unless the plugin ships code or prompt
+    # text (the very rule cc_theme._plugin_may_contribute applies)
+    theme_state = _trust_state(plugin, gated=consent.plugin_has_dangerous_grants(plugin), headless=headless)
+    seen: set[str] = set()
+    for comp in comps:
+        if comp.kind != "theme":
+            continue
+        theme_id = f"{seg}:{_theme_slug(_shown(Path(comp.path).stem, 80))}"
+        if theme_id not in seen:
+            seen.add(theme_id)
+            lines.append(f"Theme {theme_id} [{theme_state}]")
+
+    workflows = [_shown(Path(c.path).as_posix().replace("\\", "/"), 200) for c in comps if c.kind == "workflow"]
+    if workflows:
+        lines.append(f"Workflows (not run): {', '.join(workflows)}")
+
+    return ["Extras:", *(f"  {line}" for line in lines)] if lines else []

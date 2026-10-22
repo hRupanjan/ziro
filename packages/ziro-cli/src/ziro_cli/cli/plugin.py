@@ -426,12 +426,22 @@ def _info(args: argparse.Namespace) -> int:
     if plugin is None:
         print(printable_ascii(f"no such plugin: {args.id}"))
         return 1
+    try:  # the theme pass adds its notes to the plugin before they are listed
+        from ziro_cli.tui.cc_theme import plugin_palettes
+
+        plugin_palettes()
+    except Exception:  # noqa: BLE001 - an advisory pass must not break the view
+        pass
     m = build_consent_manifest(plugin)
     notes = [*m.notes, *discovery.plugin_runtime_notes(plugin)]
     # a missing dependency keeps the plugin off: say why, and how to fix it
     notes.extend(discovery.dependency_status_lines(plugin))
     m = dataclasses.replace(m, notes=notes)
     print(render_consent_manifest(m))
+    from ziro.plugins.extras import extras_lines
+
+    for line in extras_lines(plugin):
+        print(printable_ascii(line))
     from ziro.plugins import installer
 
     if (installer.list_installed().get(plugin.id) or {}).get("pending_trust"):
