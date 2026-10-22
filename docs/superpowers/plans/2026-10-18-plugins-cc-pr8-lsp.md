@@ -71,6 +71,7 @@
 - **Commit trailer:** the operator's instruction for this run is `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`; it replaces the Opus line in Global Constraints.
 - **Task 1, URI helpers hardened (audit lesson: the LSP server is hostile input).** `uri_to_path` and `uri_key` take an optional keyword `root`; with it, a path that resolves (realpath) outside `root` is `None`. Without `root` the result is still `None` for: non-`file:` schemes, relative paths, `..` segments (also percent-encoded), NUL bytes, URIs over 32 KiB, malformed netlocs (`urlparse` `ValueError`), and a remote host on POSIX. The plan's `unquote` followed by `url2pathname` decoded twice (`%2520` became a space); the helper now decodes once and converts the Windows drive and UNC forms itself (`_local_path_text(uri, windows=...)`, testable on Linux). Decision 14's UNC prefix is kept on Windows only.
 - **Task 2, JSON-RPC hardened beyond the plan's listing (same public interface).** `Content-Length` must be one plain decimal number of at most 12 digits (no sign, underscore, hex, non-ASCII digit, blank) and may appear once; the header size is re-checked after `readuntil` so a reader with a larger stream limit cannot widen the 64 KiB cap; `RecursionError` from deeply nested JSON is a protocol error; `drain()` is inside the request timeout (the plan awaited it outside, so a child that never reads stdin could hang a caller) and `notify` bounds its drain with `WRITE_TIMEOUT_S` (30 s, then the link is closed with `server stopped reading stdin`); `BrokenPipeError` on drain is `LspClosedError`; nothing is written once the link is closed (a dead pipe makes asyncio log to stderr); server-to-client requests in flight are capped at `MAX_SERVER_REQUESTS` (128, over it the link is closed); the read loop yields per message so a notification flood cannot starve the loop; a `method` that is not a string disconnects, a server request with a non-int/str id is ignored, a `bool` is never a response id; error text is cut at 500 chars; `encode_message` turns unserializable values, NaN and lone surrogates into `LspProtocolError`; any unexpected read-loop exception closes the link instead of leaving it half-open. `notify` gained an implicit bound only; its signature is unchanged.
+- **Task 3, fixture verified more than the plan asks.** Added tests for the canned answers, diagnostic severities and version, the `garbage_after_init`, `huge_header`, `crash_on_open`, `ignore_shutdown` and `hang_hover` modes, and every spawned fake is killed in a `finally`. `tests/lsp_support.py::fake_spec` imports `ziro.lsp.config` with `importlib.import_module` (the module lands in Task 4; a static import would add a mypy `import-not-found` error until then). Task 4 may switch it to a plain import.
 
 ## Review Focus
 
@@ -643,7 +644,7 @@ class JsonRpcConnection:
 - Produces: the fake server (stdlib only). Knobs by environment: `FAKE_LSP_LOG` (append one JSON line per received message, plus `{"event": "spawn", "pid": ...}` at start), `FAKE_LSP_MODE` (comma list of `crash_on_open`, `garbage_after_init`, `huge_header`, `no_diagnostics`, `slow_initialize`, `hang_hover`, `ignore_shutdown`). On `didSave` it publishes one diagnostic per line containing `FAKE_ERROR` (severity 1), `FAKE_WARNING` (2) or `FAKE_INFO` (3), code `F<severity>`, source `fake`, message `<marker lowercased> found`, with the document version. After `initialized` it sends the request `workspace/configuration` (id `"srv-1"`, section `fake`) and a `window/logMessage`. Canned answers: definition `(0,4)-(0,7)` in the same file; references `(0,4)` and `(1,0)`; hover `fake hover at <line>:<character>` (0-based, markdown); documentSymbol `FakeClass` (Class, line 0) with child `method` (Method, line 1); workspace/symbol `<query>_sym` (Function) at `<rootUri>/sym.py` line 2; implementation line 2; prepareCallHierarchy `target` (Function, line 0); incoming `caller` (line 3); outgoing `callee` (line 5); unknown requests `-32601`.
 - Produces (`tests/lsp_support.py`): `FAKE: Path`; `_lsp_isolated_home` autouse fixture (sets `ZIRO_HOME`); `fake_spec(tmp_path, *, mode="", **cfg) -> LspServerSpec` (Task 4 makes it importable; this task only defines it); `read_log(tmp_path) -> list[dict]`; `async until(pred, timeout=5.0) -> None`.
 
-- [ ] **Step 1: Write the failing test** (it drives the fake directly through Task 2's connection, so the fixture itself is verified before the client is built on it)
+- [x] **Step 1: Write the failing test** (it drives the fake directly through Task 2's connection, so the fixture itself is verified before the client is built on it)
 
 ```python
 # tests/test_lsp_fake_server.py
@@ -695,8 +696,8 @@ async def test_fake_server_initializes_and_publishes_on_save(tmp_path):
     assert any(e.get("id") == "srv-1" and e.get("result") == [None] for e in events)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_lsp_fake_server.py -q -p no:cacheprovider`. Expected: FAIL, the subprocess exits at once (`can't open file ... fake_lsp_server.py`), so `initialize` raises `LspClosedError: server exited`.
-- [ ] **Step 3: Implement.** `tests/fixtures/lsp/fake_lsp_server.py`:
+- [x] **Step 2: Run** `uv run pytest tests/test_lsp_fake_server.py -q -p no:cacheprovider`. Expected: FAIL, the subprocess exits at once (`can't open file ... fake_lsp_server.py`), so `initialize` raises `LspClosedError: server exited`.
+- [x] **Step 3: Implement.** `tests/fixtures/lsp/fake_lsp_server.py`:
 
 ```python
 """A tiny stdio LSP server for hermetic tests (stdlib only). See the PR 8 plan,
@@ -900,8 +901,8 @@ async def until(pred: Callable[[], bool], timeout: float = 5.0) -> None:
 ```
 
   Modules that use it import the fixture explicitly so pytest registers it: `from tests.lsp_support import FAKE, _lsp_isolated_home, fake_spec, read_log, until  # noqa: F401`.
-- [ ] **Step 4: Run** the same command. Expected: PASS.
-- [ ] **Step 5: Commit** `test(lsp): stdio fake language server fixture` (trailer).
+- [x] **Step 4: Run** the same command. Expected: PASS.
+- [x] **Step 5: Commit** `test(lsp): stdio fake language server fixture` (trailer).
 
 ### Task 4: Server config, discovery seam, ownership and notes
 
