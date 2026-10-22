@@ -822,3 +822,34 @@ def test_verify_spec_at_spawn_asks_again_right_before_the_spawn(tmp_path, monkey
     assert "outside the plugin" in (verify_spec_at_spawn(evil) or "")
     assert verify_spec_at_spawn(dataclasses.replace(spec, plugin_id="local/gone")) == "the plugin is no longer installed"
     assert verify_spec_at_spawn(dataclasses.replace(spec, missing=True)) == "the server has no executable"
+
+
+@posix_only
+def test_verify_spec_at_spawn_checks_enabled_active_blocked_and_pending(tmp_path, monkeypatch):
+    """One gate for a spawn and for every later use of a running server."""
+    from ziro.core import trust
+    from ziro.lsp.config import verify_spec_at_spawn
+    from ziro.plugins import discovery, user_config
+
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    d = _plug(tmp_path / "plugins", "mp")
+    reg = _load(tmp_path, monkeypatch).get_registry()
+    trust.record_plugin_trust("local/mp", d)
+    [spec] = plugin_lsp_servers(headless=False, active_ids=None, workspace=tmp_path)
+    assert verify_spec_at_spawn(spec) is None
+    assert verify_spec_at_spawn(spec, active_ids=lambda: {"local/mp"}) is None
+    assert verify_spec_at_spawn(spec, active_ids=lambda: None) is None   # no thread opinion: the global state
+    assert "not active in this thread" in (verify_spec_at_spawn(spec, active_ids=lambda: set()) or "")
+    plugin = next(p for p in reg.plugins() if p.id == "local/mp")
+    plugin.enabled = False
+    assert "disabled" in (verify_spec_at_spawn(spec) or "")
+    assert verify_spec_at_spawn(spec, active_ids=lambda: {"local/mp"}) is None   # on in this thread, off globally
+    plugin.enabled = True
+    with monkeypatch.context() as mp:
+        mp.setattr(user_config, "component_blocked", lambda p, c: "needs an option")
+        assert "no value" in (verify_spec_at_spawn(spec) or "")
+    with monkeypatch.context() as mp:
+        mp.setattr(discovery, "_pending_trust_ids", lambda: frozenset({"local/mp"}))
+        assert "waits for consent" in (verify_spec_at_spawn(spec) or "")
+    plugin.components = [c for c in plugin.components if c.kind != "lsp_server"]
+    assert "no longer declares" in (verify_spec_at_spawn(spec) or "")

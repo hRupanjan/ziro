@@ -219,6 +219,7 @@ class LspServer:
         *,
         headless: bool = False,
         budget: RestartBudget,
+        active_ids: Callable[[], set[str] | None] | None = None,
     ) -> None:
         self.spec = spec
         self.state: ServerState = "missing" if spec.missing else "idle"
@@ -227,6 +228,7 @@ class LspServer:
         self.pid: int | None = None
         self.stderr_tail: deque[str] = deque(maxlen=STDERR_LINES)
         self.headless = headless
+        self.active_ids = active_ids  # the thread's active plugin set, asked at every spawn (None: global state)
         self.budget = budget  # one per session, shared by every server (required, no default)
         self._on_change = on_change
         self._proc: asyncio.subprocess.Process | None = None
@@ -249,6 +251,12 @@ class LspServer:
     @property
     def publish_seq(self) -> int:
         return self._seq
+
+    def backoff_left(self) -> float:
+        """Seconds before a crashed server may restart (0 when it may start now)."""
+        if self.state != "crashed":
+            return 0.0
+        return max(0.0, self._retry_at - asyncio.get_running_loop().time())
 
     async def ensure_started(self) -> bool:
         """True when the server runs. Never raises."""
@@ -298,7 +306,8 @@ class LspServer:
         self._diag_sizes.clear()
         self._timeouts = 0
         # right before every spawn (first start and each restart), without the discovery cache
-        refusal = await asyncio.to_thread(verify_spec_at_spawn, self.spec, headless=self.headless)
+        refusal = await asyncio.to_thread(
+            verify_spec_at_spawn, self.spec, headless=self.headless, active_ids=self.active_ids)
         if self._stopping:
             return False  # stop() won the race while the tree was hashed: spawn nothing
         if refusal:

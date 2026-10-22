@@ -15,7 +15,7 @@ import os
 import re
 import shutil
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -406,15 +406,19 @@ def plugin_lsp_servers(
     return out
 
 
-def verify_spec_at_spawn(spec: LspServerSpec, *, headless: bool = False) -> str | None:
-    """Right before a spawn: the reason this spec must NOT run, or None. Discovery decided on the
-    tree as it was then; this asks again, without the discovery cache, whether the plugin is still
-    trusted at its current hash (an edit, a revoke, ``ZIRO_STRICT_SECURITY`` set since, an update
-    waiting for consent) and whether the command and every path argument still come from the hashed
-    tree. Never raises: anything unexpected is a refusal."""
+def verify_spec_at_spawn(
+    spec: LspServerSpec, *, headless: bool = False, active_ids: Callable[[], set[str] | None] | None = None,
+) -> str | None:
+    """The reason this spec must NOT run now, or None: the ONE gate of a spawn and of every later use
+    of a running server (the manager asks it again before a file's text is sent). Discovery decided on
+    the tree as it was then; this asks again, without the discovery cache, whether the plugin is still
+    installed, enabled (``active_ids`` is the thread's active set, None means the global state), not
+    waiting for a new consent, unblocked by ``user_config`` and trusted at its current hash (an edit, a
+    revoke, ``ZIRO_STRICT_SECURITY`` set since), and whether the command and every path argument still
+    come from the hashed tree. Never raises: anything unexpected is a refusal."""
     try:
         from ziro.core import trust
-        from ziro.plugins import discovery
+        from ziro.plugins import discovery, user_config
 
         if spec.missing or not spec.argv:
             return "the server has no executable"
@@ -422,6 +426,17 @@ def verify_spec_at_spawn(spec: LspServerSpec, *, headless: bool = False) -> str 
         base = discovery._plugin_dir(plugin) if plugin is not None else None
         if plugin is None or base is None:
             return "the plugin is no longer installed"
+        ids = active_ids() if active_ids is not None else None
+        if ids is not None:
+            if plugin.id not in ids:
+                return "the plugin is not active in this thread"
+        elif not plugin.enabled:
+            return "the plugin is disabled"
+        comp = next((c for c in plugin.components if c.kind == "lsp_server" and c.name == spec.name), None)
+        if comp is None:
+            return "the plugin no longer declares this server"
+        if user_config.component_blocked(plugin, comp):
+            return "the server needs a plugin option that has no value"
         if plugin.id in discovery._pending_trust_ids():
             return "the plugin's update waits for consent"
         if not trust.plugin_dangerous_allowed(plugin.id, base, headless=headless, entry=plugin.trust_entry):

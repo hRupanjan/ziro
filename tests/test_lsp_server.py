@@ -19,7 +19,7 @@ from ziro.lsp.uris import path_key, path_to_uri
 def _server_env(monkeypatch):
     """The fake lives outside any plugin tree, so the spawn-time trust check is stubbed (one test
     below runs the real one); restarts are immediate unless a test turns the backoff on."""
-    monkeypatch.setattr(server_mod, "verify_spec_at_spawn", lambda spec, *, headless=False: None)
+    monkeypatch.setattr(server_mod, "verify_spec_at_spawn", lambda spec, *, headless=False, **_: None)
     monkeypatch.setattr(server_mod, "RESTART_BACKOFF_S", 0.0)
 
 
@@ -197,7 +197,7 @@ async def test_spawn_never_inherits_stdio(tmp_path, monkeypatch):
 async def test_every_spawn_and_restart_is_verified_first(tmp_path, monkeypatch):
     calls: list[bool] = []
 
-    def verify(spec, *, headless=False):
+    def verify(spec, *, headless=False, **_):
         calls.append(headless)
         return None if len(calls) == 1 else "the plugin is not trusted at its current content"
 
@@ -216,7 +216,7 @@ async def test_every_spawn_and_restart_is_verified_first(tmp_path, monkeypatch):
 
 
 async def test_a_refused_spawn_never_starts_a_process(tmp_path, monkeypatch):
-    monkeypatch.setattr(server_mod, "verify_spec_at_spawn", lambda spec, *, headless=False: "evil \x1b[2J‮")
+    monkeypatch.setattr(server_mod, "verify_spec_at_spawn", lambda spec, *, headless=False, **_: "evil \x1b[2J‮")
     srv = _srv(fake_spec(tmp_path))
     assert not await srv.ensure_started()
     assert srv.state == "failed" and srv.pid is None and _spawns(tmp_path) == 0
@@ -547,7 +547,7 @@ def _spawned_pids(tmp_path) -> list[int]:
 
 
 async def test_stop_while_verify_is_pending_spawns_nothing_and_stays_stopped(tmp_path, monkeypatch):
-    def slow_verify(spec, *, headless=False):
+    def slow_verify(spec, *, headless=False, **_):
         time.sleep(0.4)
 
     monkeypatch.setattr(server_mod, "verify_spec_at_spawn", slow_verify)
@@ -589,7 +589,7 @@ async def test_stop_while_spawn_is_pending_kills_the_process_it_returns(tmp_path
 async def test_a_cancelled_start_is_restartable_and_leaves_nothing(tmp_path, monkeypatch, where):
     real_spawn = server_mod._spawn
 
-    def slow_verify(spec, *, headless=False):
+    def slow_verify(spec, *, headless=False, **_):
         time.sleep(0.4)
 
     async def slow_spawn(*args):
@@ -613,7 +613,7 @@ async def test_a_cancelled_start_is_restartable_and_leaves_nothing(tmp_path, mon
             await starting
         assert srv.state == "idle" and srv._proc is None
         await until(lambda: all(_gone(pid) for pid in _spawned_pids(tmp_path)))
-        monkeypatch.setattr(server_mod, "verify_spec_at_spawn", lambda spec, *, headless=False: None)
+        monkeypatch.setattr(server_mod, "verify_spec_at_spawn", lambda spec, *, headless=False, **_: None)
         monkeypatch.setattr(server_mod, "_spawn", real_spawn)
         monkeypatch.setattr(server_mod, "RESTART_BACKOFF_S", 0.0)
         srv2 = srv  # the same server starts again, fast, without any restart spent
