@@ -16,8 +16,23 @@ FAKE = Path(__file__).parent / "fixtures" / "lsp" / "fake_lsp_server.py"
 
 @pytest.fixture(autouse=True)
 def _lsp_isolated_home(tmp_path, monkeypatch):
-    """Plugin data dirs and user config resolve under a tmp ZIRO_HOME."""
+    """Plugin data dirs and user config resolve under a tmp ZIRO_HOME. A manager built on the main thread installs
+    a process-global SIGTERM/SIGHUP handler that outlives the test: put the handlers (and the installed flag)
+    back afterwards."""
+    import signal
+
+    from ziro.lsp import process
+
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    saved = {n: signal.getsignal(getattr(signal, n)) for n in ("SIGTERM", "SIGHUP") if hasattr(signal, n)}
+    installed = process._signals_installed
+    yield
+    for name, handler in saved.items():
+        try:
+            signal.signal(getattr(signal, name), handler)
+        except (ValueError, OSError, TypeError):  # not the main thread, or a handler Python cannot set
+            pass
+    process._signals_installed = installed
 
 
 def fake_spec(tmp_path: Path, *, mode: str = "", **cfg: object):

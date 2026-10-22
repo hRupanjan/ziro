@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     from ziro.sources import ProfileLike
     from ziro.subagents.orchestrator import SpawnContext
     from ziro.lsp.manager import LspManager
+    from ziro.lsp.config import LspServerSpec
     from ziro.tools.registry import ToolRegistry
 
 from ziro.graph.graph import build_graph
@@ -1139,7 +1140,7 @@ class TurnRunner:
             fire_resume_switch(
                 runner, self._config, thread_id, _model_switch_data(prev[1], model, model, "resume", []))
 
-    def _sync_lsp(self, registry: "ToolRegistry") -> None:
+    def _sync_lsp(self, registry: "ToolRegistry", specs: "list[LspServerSpec] | None" = None) -> None:
         """Reconcile the plugin LSP servers and the ``lsp:*`` tools in ``registry`` to this thread's
         active plugin set and the CURRENT agent's file policy. A session with no usable LSP plugin
         builds nothing. The manager rides the run config, so subagents get it too."""
@@ -1148,7 +1149,7 @@ class TurnRunner:
         self.lsp_manager = sync_session_lsp(
             getattr(self, "lsp_manager", None), registry, thread_id=self.thread_id,
             gate=getattr(self, "plugin_gate", None), headless=self._plugins_headless(),
-            workspace=resolve_workspace_root(), fs_cfg=self.fs_cfg)
+            workspace=resolve_workspace_root(), fs_cfg=self.fs_cfg, specs=specs)
         conf = getattr(self, "_config", {}).get("configurable")
         if conf is not None:  # in place: a pending key such as turn_exclude_tools must survive
             if self.lsp_manager is not None:
@@ -1156,16 +1157,25 @@ class TurnRunner:
             else:
                 conf.pop("lsp_manager", None)
 
-    def _resync_plugin_lsp(self) -> None:
+    def _lsp_specs(self) -> "list[LspServerSpec]":
+        from ziro.lsp.config import plugin_lsp_servers
+        from ziro.plugins.discovery import effective_active_ids
+
+        return plugin_lsp_servers(
+            headless=self._plugins_headless(),
+            active_ids=effective_active_ids(self.thread_id, gate=getattr(self, "plugin_gate", None)),
+            workspace=resolve_workspace_root())
+
+    def _resync_plugin_lsp(self, specs: "list[LspServerSpec] | None" = None) -> None:
         """Reconcile LSP servers to THIS thread's active plugin set (thread switch, plugin toggle,
         hot-load). Best-effort, defensive for config-only stubs."""
         registry = getattr(self, "_registry", None)
         if registry is None:
             return
         try:
-            self._sync_lsp(registry)
+            self._sync_lsp(registry, specs)
         except Exception:  # noqa: BLE001 - LSP is optional; never break a switch
-            pass
+            logger.opt(exception=True).debug("LSP resync skipped")
 
     async def _shutdown_lsp(self) -> None:
         """Stop the plugin language servers (bounded: the group kill follows the grace). Never raises;
@@ -1188,7 +1198,13 @@ class TurnRunner:
         D3) owns calling this after a thread switch; ``switch_thread``/``new_thread``
         stay sync and do not schedule it themselves. Also reconciles the plugin LSP
         servers (PR 8), which need no MCP manager."""
-        self._resync_plugin_lsp()
+        specs = None
+        if getattr(self, "_registry", None) is not None:
+            try:  # discovery walks and hashes plugin trees: not on the loop that streams tokens
+                specs = await asyncio.to_thread(self._lsp_specs)
+            except Exception:  # noqa: BLE001 - the sync below computes them itself
+                logger.opt(exception=True).debug("LSP spec discovery skipped")
+        self._resync_plugin_lsp(specs)
         mgr = getattr(self, "mcp_manager", None)
         prof = getattr(self, "profile", None)
         if mgr is None or prof is None:

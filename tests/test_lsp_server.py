@@ -817,3 +817,68 @@ async def test_a_sync_cancelled_while_flushing_keeps_the_document_state(tmp_path
     assert [m["method"] for m in log].count("textDocument/didOpen") == 1
     assert [m["params"]["textDocument"]["version"] for m in log if m["method"] == "textDocument/didChange"] == [2, 3, 4]
     await srv.stop()
+
+
+# ---- fix batch 8 (code review) ----
+
+@pytest.mark.parametrize("where", ["verify", "spawn", "initialize"])
+async def test_a_restart_cancelled_by_the_deadline_spends_nothing_and_keeps_the_backoff(tmp_path, monkeypatch, where):
+    budget = RestartBudget()
+    srv = _srv(fake_spec(tmp_path), budget=budget)
+    assert await srv.ensure_started()
+    psutil.Process(srv.pid).kill()
+    await until(lambda: srv.state == "crashed")
+    retry_at, reason = srv._retry_at, srv.last_error
+    real_spawn = server_mod._spawn
+    if where == "verify":
+        monkeypatch.setattr(server_mod, "verify_spec_at_spawn", lambda spec, *, headless=False, **_: time.sleep(0.6))
+    elif where == "spawn":
+        async def slow_spawn(*a, **k):
+            await asyncio.sleep(30)
+            return await real_spawn(*a, **k)
+
+        monkeypatch.setattr(server_mod, "_spawn", slow_spawn)
+    else:
+        srv.spec = dataclasses.replace(srv.spec, env=fake_spec(tmp_path, mode="slow_initialize").env)
+    task = asyncio.ensure_future(srv.ensure_started())
+    if where == "initialize":
+        await until(lambda: _spawns(tmp_path) == 2)  # the restart's process exists and is still initializing
+    else:
+        await asyncio.sleep(0.15)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert srv.state == "crashed" and srv.last_error == reason and srv._retry_at == retry_at
+    assert (srv.restarts, budget.used) == (0, 0)   # the old code had spent both before the process existed
+    assert srv.pid is None                         # and left the killed process's pid behind
+    if where == "initialize":
+        await until(lambda: all(_gone(m["pid"]) for m in read_log(tmp_path) if m.get("event") == "spawn"))
+    monkeypatch.undo()
+    monkeypatch.setattr(server_mod, "verify_spec_at_spawn", lambda spec, *, headless=False, **_: None)
+    monkeypatch.setattr(server_mod, "RESTART_BACKOFF_S", 0.0)
+    srv.spec = fake_spec(tmp_path)
+    assert await srv.ensure_started() and (srv.restarts, budget.used) == (1, 1)  # the real restart is accounted once
+    await srv.stop()
+    _kill_leftover(tmp_path)
+
+
+async def test_a_server_refused_at_spawn_is_asked_again_after_the_retry_window(tmp_path, monkeypatch):
+    verdict = ["revoked"]
+    monkeypatch.setattr(server_mod, "verify_spec_at_spawn", lambda spec, *, headless=False, **_: verdict[0])
+    srv = _srv(fake_spec(tmp_path))
+    assert not await srv.ensure_started() and srv.state == "failed" and srv.refused()
+    verdict[0] = None
+    assert not await srv.ensure_started()      # still inside the window: sticky
+    monkeypatch.setattr(server_mod, "REFUSAL_RETRY_S", 0.0)
+    srv._refused_until = 0.001                 # the window as it was set, now long past
+    assert await srv.ensure_started() and srv.state == "running" and not srv.refused()
+    await srv.stop()
+
+
+async def test_kill_now_marks_the_server_stopped(tmp_path):
+    srv = _srv(fake_spec(tmp_path))
+    assert await srv.ensure_started()
+    pid = srv.pid
+    srv.kill_now()
+    assert srv.state == "stopped" and srv.pid is None
+    await until(lambda: _gone(pid))

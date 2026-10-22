@@ -30,7 +30,7 @@ from ziro.fs.models import FsConfig
 from ziro.lsp import LSP_THREAD_NAME
 from ziro.lsp import server as server_mod
 from ziro.lsp.config import LspServerSpec
-from ziro.lsp.format import clean_text, format_diagnostics
+from ziro.lsp.format import clean_text, format_diagnostics, unavailable_hint
 from ziro.lsp.jsonrpc import LspClosedError, LspResponseError, _clip
 from ziro.lsp.process import LIVE, SHUTDOWN_CEILING_S, install_process_hooks
 from ziro.lsp.server import LspServer, RestartBudget
@@ -48,6 +48,13 @@ _NOT_STARTED = object()  # a workspace query's answer from a server that could n
 _CALL_SLACK_S = 5.0  # added to a call's own bounds before the caller gives up on the loop thread
 _DRIFT_CHECK_S = 30.0  # the spawn-time check and the tree hash of one server at a sync
 GATE_TTL_S = 1.0  # a running server passes the cheap re-gate again at most this often (a trust change misses it)
+# why an owned file got no diagnostics, by server state: constants only (never server text)
+_WHY = {
+    "failed": "the language server is not running (it was refused or kept failing)",
+    "crashed": "the language server crashed and is restarting",
+    "stopped": "the language server is stopped",
+}
+_WHY_DEFAULT = "the language server is not ready"
 _QUOTES = str.maketrans({'"': "'", "`": "'", "\\": "/"})
 
 
@@ -232,9 +239,10 @@ class LspManager:
             old = self._servers
             self._active_ids = active_ids
             for key, srv in old.items():
-                if new.get(key) != srv.spec:
+                if new.get(key) != srv.spec or srv.refused():  # a refused spawn is asked again at every new sync
                     retire.append(srv)
-            self._servers = {key: (old[key] if key in old and old[key].spec == spec else self._new_server(spec))
+            self._servers = {key: (old[key] if key in old and old[key].spec == spec and not old[key].refused()
+                                   else self._new_server(spec))
                              for key, spec in new.items()}
             self._hashes = {k: h for k, h in self._hashes.items() if k in self._servers}
             self._gated = {k: g for k, g in self._gated.items() if self._servers.get(k) is g[0]}
@@ -402,6 +410,9 @@ class LspManager:
 
     # ---- section 14 API ----
     async def ensure_for(self, path: Path) -> bool:
+        """Section 14's name for "start the server that owns ``path``". No production caller: the graph seam
+        uses ``prewarm`` and ``diagnostics_after_edit``, the tools ``query``. Kept as the one public awaitable
+        bridge (and for the tests), so do not delete it as dead code."""
         if not self.has_servers():
             return False
         try:
@@ -446,8 +457,11 @@ class LspManager:
         fut.add_done_callback(done)
 
     async def diagnostics_after_edit(self, path: Path) -> str:
-        """The framed diagnostics block of ``path`` after an edit, or "" (nothing to report, no
-        server, a server that did not answer in time). Never raises."""
+        """The framed diagnostics block of ``path`` after an edit; "" when there is nothing to report (no
+        server, the server's diagnostics are off, the file policy withholds the file, or the file is clean);
+        our own ``unavailable_hint`` line when a server owns the file but cannot answer (failed, crashed,
+        backing off, not ready, closed mid-edit, the file not sendable), so silence never reads as "no
+        errors". Never raises."""
         if not self.has_servers():
             return ""
         try:
@@ -457,7 +471,7 @@ class LspManager:
                                     self._startup_s(path) + DIAGNOSTICS_WAIT_S + _CALL_SLACK_S)
         except Exception as exc:  # noqa: BLE001 - an LSP failure never fails the edit
             logger.warning("LSP diagnostics for {} skipped: {}", _clip(str(path)), _clip(repr(exc), 200))
-            return ""
+            return unavailable_hint("the language server could not be asked")
 
     async def _diagnostics(self, path: Path) -> str:
         found = self._lookup(path)
@@ -468,22 +482,24 @@ class LspManager:
             return ""  # outside the workspace: the server's answers for it are dropped anyway
         if not await self._start(key, srv):
             self._publish()
-            return ""
+            return unavailable_hint(_WHY.get(srv.state, _WHY_DEFAULT))
         after = srv.publish_seq
         try:
             version = await srv.sync_document(path, force_change=True)
             if version is None:
-                return ""
+                return unavailable_hint("the file could not be sent to the language server (too large or not a regular file)")
             await srv.save(path)
             synced = srv.publish_seq
             diags = await srv.wait_diagnostics(path_key(path), after, DIAGNOSTICS_WAIT_S, min_version=version)
+            if diags is None and srv.state != "running":  # it died while we waited: no answer is not "no errors"
+                return unavailable_hint(_WHY.get(srv.state, _WHY_DEFAULT))
             # A publish that names a document version is matched to this edit exactly (``min_version``).
             # One that does not (the client declares versionSupport, a server may still omit it) cannot be
             # told from the answer to the previous edit when it arrived before our sync finished.
             info = srv.publish_info(path_key(path))
             stale = info is not None and info[1] is None and info[0] <= synced
         except LspClosedError:
-            return ""
+            return unavailable_hint("the language server stopped before it answered")
         finally:
             self._publish()
         return format_diagnostics(diags or (), path=path, workspace=self._workspace, label=srv.spec.label, stale=stale)
@@ -572,6 +588,9 @@ class LspManager:
         for s in servers:
             with contextlib.suppress(Exception):
                 s.kill_now()
+        if got:  # a front end that survives the signal (a chained application handler) must not show `running`
+            with contextlib.suppress(Exception):
+                self._publish()
 
     def shutdown(self, grace_s: float = SHUTDOWN_GRACE_S) -> None:
         """Stop every server (shutdown, exit, then the group kill), then the loop thread when this was
@@ -610,6 +629,7 @@ class LspManager:
         finally:
             for s in servers:
                 s.kill_now()  # a no-op for a server that stopped; the last resort for one that did not
+            self._publish()
             for pending in list(self._futures):
                 pending.cancel()  # a start or query still queued on the shared loop
             with _PROCESS_LOCK:

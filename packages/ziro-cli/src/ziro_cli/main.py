@@ -191,6 +191,7 @@ async def chat(
     from langgraph.errors import GraphRecursionError
     from langgraph.types import Command
 
+    _install_lsp_process_hooks()  # main thread (asyncio.run): the manager is built on a worker later
     profile = select_profile(agent, interactive=True)
     # A3: an explicit thread_id means the launch flow resolved a thread to RESUME
     # (vs. minting a fresh one below) — used after the banner to replay its history.
@@ -671,6 +672,15 @@ def _make_console_encoding_safe() -> None:
         setattr(sys, name, _ResilientTextIO(stream))
 
 
+def _install_lsp_process_hooks() -> None:
+    """Every front end calls this once at startup, on the MAIN thread: only there can the SIGTERM/SIGHUP handler
+    that kills the language servers' process groups be installed, and the manager is built later on a worker
+    (the TUI's graph thread, a ``to_thread`` prewarm). Idempotent; chains an existing handler."""
+    from ziro.lsp.process import install_process_hooks
+
+    install_process_hooks()
+
+
 def _route_autoupdate_logging() -> None:
     """Keep the plugin auto-update and LSP log lines off the REPL's (and a ``-p`` run's) console.
 
@@ -799,9 +809,7 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
 
     # The LSP manager is built on the graph thread, where a signal handler cannot be installed: a
     # SIGTERM/SIGHUP (closed tab, kill) would end the TUI and leave the servers' process groups.
-    from ziro.lsp.process import install_process_hooks
-
-    install_process_hooks()
+    _install_lsp_process_hooks()
     graph_loop = asyncio.new_event_loop()
     stop = threading.Event()
 
@@ -1153,6 +1161,7 @@ def main() -> None:
         # a language server controls how many log lines it causes: its records go to lsp.log, never to the
         # stderr a script keeps for its own error contract
         _route_autoupdate_logging()
+        _install_lsp_process_hooks()
         msg = args.print_msg or None  # "" (bare -p) → print_once reads stdin
         flavour = _resolve_headless_flavour(getattr(args, "flavour", None), user_id)
         # D54: the run's explicit output style. The availability is decided ONCE,

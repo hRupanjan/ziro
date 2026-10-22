@@ -790,7 +790,8 @@ async def _lsp_after_tool(manager: "LspManager", qname: str, source: str, tool: 
             return miss
         finally:
             budget.left = max(0.0, budget.left - (time.monotonic() - started))
-        breaker.hits, breaker.until = 0, 0.0
+        if not is_read:  # a read only warms the server (it succeeds whether or not the server answers): only a diagnostics call that came back in time proves it does
+            breaker.hits, breaker.until = 0, 0.0
         return block
     except Exception as exc:  # noqa: BLE001 - an LSP failure never fails the edit
         logger.debug("LSP after {} skipped: {}", qname, type(exc).__name__)

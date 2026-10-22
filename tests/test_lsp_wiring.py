@@ -977,3 +977,64 @@ async def test_a_child_denied_file_reads_is_not_handed_the_session_manager(ws, m
         assert "lsp_manager" not in await run(inherit_tools=True, disallowed_tools=("fs",))
     finally:
         m.shutdown()
+
+
+# ---- fix batch 8 (code review) ----
+
+async def test_the_resync_discovers_lsp_specs_off_the_event_loop(monkeypatch):
+    import threading
+
+    from tests.test_runner import _make_runner
+
+    r = _make_runner(monkeypatch)
+    r._registry = _registry()
+    seen: dict = {}
+
+    def discover(**kw):
+        seen["thread"] = threading.get_ident()
+        return ["SPEC"]
+
+    monkeypatch.setattr("ziro.lsp.config.plugin_lsp_servers", discover)
+    monkeypatch.setattr("ziro.lsp.sync_session_lsp", lambda mgr, reg, **kw: seen.update(specs=kw.get("specs")) or None)
+    await r._resync_plugin_mcp()
+    assert seen["thread"] != threading.get_ident()    # a plugin tree walk never stalls the loop that streams tokens
+    assert seen["specs"] == ["SPEC"]                  # and the reconcile on the loop reuses the answer
+
+
+def _lsp_debug_lines(run) -> list[str]:
+    from loguru import logger
+
+    lines: list[str] = []
+    sink = logger.add(lines.append, level="DEBUG", format="{message}")
+    try:
+        run()
+    finally:
+        logger.remove(sink)
+    return lines
+
+
+def test_a_failing_lsp_resync_is_logged_not_swallowed(monkeypatch):
+    from tests.test_runner import _make_runner
+    from ziro_cli.commands.builtins import _plugin_hotload_coro
+    import ziro.skills.loader as loader
+
+    r = _make_runner(monkeypatch)
+    r._registry = _registry()
+
+    def boom(*a, **k):
+        raise RuntimeError("import failed")
+
+    monkeypatch.setattr(r, "_sync_lsp", boom)
+    assert any("LSP resync skipped" in line for line in _lsp_debug_lines(r._resync_plugin_lsp))
+
+    monkeypatch.setattr(loader, "reindex_skills", lambda **kw: {})
+    session = SimpleNamespace(mcp_manager=None, profile=None, commands=None, _resync_plugin_lsp=boom)
+    lines = _lsp_debug_lines(lambda: asyncio.run(_plugin_hotload_coro(session, SimpleNamespace(print=lambda *a, **k: None))))
+    assert any("LSP resync skipped" in line for line in lines)
+
+    from tests.test_commands import make_session
+
+    s = make_session()
+    s.tool_registry = _registry()
+    monkeypatch.setattr("ziro.lsp.sync_session_lsp", boom)
+    assert any("LSP resync skipped" in line for line in _lsp_debug_lines(s._resync_plugin_lsp))

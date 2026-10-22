@@ -16,6 +16,8 @@ from ziro.lsp import manager as mgr_mod
 from ziro.lsp import server as server_mod
 from ziro.lsp.manager import LspManager, LspUnavailable
 
+HINT = "[LSP diagnostics unavailable: "  # our own line: a server that owns the file but cannot answer is never silent
+
 REPO = Path(__file__).resolve().parent.parent
 
 
@@ -210,7 +212,7 @@ async def test_restart_policy_through_manager(tmp_path):
     m = _manager(tmp_path, fake_spec(tmp_path, mode="crash_on_open", maxRestarts=1))
     try:
         for _ in range(3):
-            assert await m.diagnostics_after_edit(f) == ""
+            assert (await m.diagnostics_after_edit(f)).startswith(HINT)
             await until(lambda: m.status()[0].state in ("crashed", "failed"))
         st = m.status()[0]
         assert (st.state, st.restarts) == ("failed", 1)
@@ -239,14 +241,17 @@ async def test_a_plugin_untrusted_mid_session_is_stopped_at_the_next_sync(tmp_pa
 
 async def test_a_plugin_whose_tree_changed_is_restarted(tmp_path, monkeypatch):
     digest = ["h1"]
-    monkeypatch.setattr(mgr_mod, "_tree_hash", lambda spec: digest[0])
+    hashed = threading.Event()
+    monkeypatch.setattr(mgr_mod, "_tree_hash", lambda spec: hashed.set() or digest[0])
     spec = fake_spec(tmp_path)
     m = _manager(tmp_path, spec)
     try:
         assert await m.ensure_for(tmp_path / "x.py")
         pid = m.status()[0].pid
+        hashed.clear()
         m.configure([spec])  # same hash: kept
-        await asyncio.sleep(0.3)
+        await until(hashed.is_set)  # the revalidation compared the tree ...
+        await until(lambda: not m._futures)  # ... and finished (no sleep to outwait): it decided to keep it
         assert m.status()[0].pid == pid
         digest[0] = "h2"
         m.configure([spec])
@@ -269,7 +274,7 @@ async def test_a_stuck_loop_thread_cannot_hang_a_caller(tmp_path, monkeypatch):
     try:
         t0 = time.monotonic()
         assert not await m.ensure_for(f)
-        assert await m.diagnostics_after_edit(f) == ""
+        assert (await m.diagnostics_after_edit(f)).startswith(HINT)
         with pytest.raises(LspUnavailable):
             await m.query(f, "textDocument/hover", {})
         assert time.monotonic() - t0 < 1.9  # three calls, each given up on after 0.3 to 0.6 s
@@ -397,18 +402,20 @@ def _spawns(path: Path) -> list[dict]:
 
 @pytest.mark.parametrize("how", ["removed", "replaced"])
 async def test_configure_stops_an_idle_server_whose_start_is_pending(tmp_path, monkeypatch, how):
-    monkeypatch.setattr(mgr_mod, "_tree_hash", lambda spec: time.sleep(1.0))  # the start waits here, state `idle`
+    entered, release = threading.Event(), threading.Event()
+    monkeypatch.setattr(mgr_mod, "_tree_hash", lambda spec: entered.set() or release.wait(10))  # the start waits here, state `idle`
     spec = fake_spec(tmp_path)
     m = _manager(tmp_path, spec)
     try:
         task = asyncio.ensure_future(m.ensure_for(tmp_path / "a.py"))
-        await asyncio.sleep(0.3)
+        await until(entered.is_set)
         assert m.status()[0].state == "idle"
         m.configure([] if how == "removed" else [dataclasses.replace(spec, config=spec.config.model_copy(update={"diagnostics": False}))])
+        release.set()
         assert not await task
     finally:
+        release.set()
         m.shutdown()
-    await asyncio.sleep(0.5)
     assert _spawns(tmp_path) == []  # the old server never spawned: no process for shutdown to miss
 
 
@@ -421,7 +428,7 @@ async def test_a_running_server_is_regated_before_it_sees_another_edit(tmp_path,
         pid = m.status()[0].pid
         monkeypatch.setattr(server_mod, "verify_spec_at_spawn", lambda spec, *, headless=False, **_: "revoked")
         f.write_text("x = SECRET_TEXT FAKE_ERROR\n", encoding="utf-8")  # no configure in between
-        assert await m.diagnostics_after_edit(f) == ""
+        assert (await m.diagnostics_after_edit(f)).startswith(HINT)
         await until(lambda: _gone(pid))
         assert m.status()[0].state == "idle"
         assert "SECRET_TEXT" not in json.dumps(read_log(tmp_path))
@@ -447,7 +454,7 @@ async def test_a_plugin_inactive_in_the_thread_is_stopped_at_the_next_use(tmp_pa
         pid = m.status()[0].pid
         active.clear()  # a thread switch or `/plugins disable`, with no configure
         if op == "diagnostics":
-            assert await m.diagnostics_after_edit(f) == ""
+            assert (await m.diagnostics_after_edit(f)).startswith(HINT)
         elif op == "query":
             with pytest.raises(LspUnavailable):
                 await m.query(f, "textDocument/hover", {})
@@ -628,10 +635,10 @@ async def test_a_crashed_server_in_backoff_does_not_hash_the_tree_on_every_edit(
     f.write_text("x\n", encoding="utf-8")
     m = _manager(tmp_path, fake_spec(tmp_path, mode="crash_on_open"))
     try:
-        assert await m.diagnostics_after_edit(f) == ""
+        assert (await m.diagnostics_after_edit(f)).startswith(HINT)
         await until(lambda: m.status()[0].state == "crashed")
         for _ in range(5):
-            assert await m.diagnostics_after_edit(f) == ""
+            assert (await m.diagnostics_after_edit(f)).startswith(HINT)
         assert len(calls) == 1 and len(_spawns(tmp_path)) == 1
     finally:
         m.shutdown()
@@ -730,3 +737,118 @@ async def test_prewarm_and_edits_never_reach_a_file_the_policy_withholds(tmp_pat
     finally:
         m.shutdown()
         outside.unlink()
+
+
+# ---- fix batch 8 (code review): silence after an edit never reads as "no errors" ----
+
+async def test_a_failed_server_makes_the_edit_result_carry_the_hint(tmp_path, monkeypatch):
+    f = tmp_path / "a.py"
+    f.write_text("x\n", encoding="utf-8")
+    m = _manager(tmp_path, fake_spec(tmp_path))
+    try:
+        monkeypatch.setattr(server_mod, "verify_spec_at_spawn", lambda spec, *, headless=False, **_: "revoked")
+        out = await m.diagnostics_after_edit(f)
+        assert m.status()[0].state == "failed"
+        assert out == mgr_mod.unavailable_hint("the language server is not running (it was refused or kept failing)")
+        assert "revoked" not in out and "no errors" in out   # only our own words; the line says what it does not mean
+    finally:
+        m.shutdown()
+
+
+async def test_a_crashed_server_inside_its_backoff_makes_the_edit_result_carry_the_hint(tmp_path, monkeypatch):
+    monkeypatch.setattr(server_mod, "RESTART_BACKOFF_S", 30.0)
+    f = tmp_path / "a.py"
+    f.write_text("x\n", encoding="utf-8")
+    m = _manager(tmp_path, fake_spec(tmp_path))
+    try:
+        assert await m.ensure_for(f)
+        psutil.Process(m.status()[0].pid).kill()
+        await until(lambda: m.status()[0].state == "crashed")
+        out = await m.diagnostics_after_edit(f)
+        assert out == mgr_mod.unavailable_hint("the language server crashed and is restarting")
+    finally:
+        m.shutdown()
+
+
+async def test_a_server_that_dies_while_the_edit_waits_makes_the_result_carry_the_hint(tmp_path):
+    f = tmp_path / "a.py"
+    f.write_text("x\n", encoding="utf-8")
+    m = _manager(tmp_path, fake_spec(tmp_path, mode="crash_on_open"))
+    try:
+        assert (await m.diagnostics_after_edit(f)).startswith(HINT)
+    finally:
+        m.shutdown()
+
+
+async def test_a_start_still_pending_at_the_deadline_makes_the_seam_add_the_hint(tmp_path, monkeypatch):
+    # idle, its spawn check still running: the seam's budget ends the wait, and the line is ours
+    import ziro.graph.nodes as nodes
+
+    monkeypatch.setattr(nodes, "_LSP_EDIT_DEADLINE_S", 0.2)
+    monkeypatch.setattr(server_mod, "verify_spec_at_spawn", lambda spec, *, headless=False, **_: time.sleep(1.0))
+    f = tmp_path / "a.py"
+    f.write_text("x\n", encoding="utf-8")
+    m = _manager(tmp_path, fake_spec(tmp_path))
+    try:
+        out = await nodes._lsp_after_tool(
+            m, "fs_write:write_file", "local", _builtin_write_tool(), {"path": str(f)}, "[wrote 2 bytes to a.py]",
+            nodes._LspRound())
+        assert m.status()[0].state in ("idle", "starting") and out == nodes._LSP_UNAVAILABLE
+    finally:
+        m.shutdown()
+
+
+def _builtin_write_tool():
+    from ziro.fs.models import FsConfig
+    from ziro.fs.tools import make_fs_write_tools
+
+    return next(t for t in make_fs_write_tools(FsConfig()) if t.name == "write_file")
+
+
+async def test_a_file_the_server_cannot_be_sent_makes_the_result_carry_the_hint(tmp_path, monkeypatch):
+    monkeypatch.setattr(server_mod, "MAX_DOC_BYTES", 4)
+    f = tmp_path / "a.py"
+    f.write_text("x = 1234567890\n", encoding="utf-8")
+    m = _manager(tmp_path, fake_spec(tmp_path))
+    try:
+        assert (await m.diagnostics_after_edit(f)).startswith(HINT)
+    finally:
+        m.shutdown()
+
+
+async def test_a_server_whose_diagnostics_are_off_or_a_clean_file_stays_silent(tmp_path):
+    f = tmp_path / "a.py"
+    f.write_text("x\n", encoding="utf-8")
+    m = _manager(tmp_path, fake_spec(tmp_path, diagnostics=False))
+    try:
+        assert await m.diagnostics_after_edit(f) == ""
+    finally:
+        m.shutdown()
+
+
+async def test_configure_replaces_a_server_the_spawn_gate_refused(tmp_path, monkeypatch):
+    f = tmp_path / "a.py"
+    f.write_text("x\n", encoding="utf-8")
+    spec = fake_spec(tmp_path)
+    m = _manager(tmp_path, spec)
+    try:
+        monkeypatch.setattr(server_mod, "verify_spec_at_spawn", lambda spec, *, headless=False, **_: "consent pending")
+        assert not await m.ensure_for(f) and m.status()[0].state == "failed"
+        monkeypatch.setattr(server_mod, "verify_spec_at_spawn", lambda spec, *, headless=False, **_: None)
+        assert not await m.ensure_for(f)          # sticky until the next sync ...
+        m.configure([spec])                       # ... which the trust revision / thread change triggers
+        assert await m.ensure_for(f) and m.status()[0].state == "running"
+    finally:
+        m.shutdown()
+
+
+async def test_a_fatal_signal_leaves_the_status_stopped_not_running(tmp_path):
+    m = _manager(tmp_path, fake_spec(tmp_path))
+    try:
+        assert await m.ensure_for(tmp_path / "x.py")
+        pid = m.status()[0].pid
+        m.kill_all_now()
+        assert m.status()[0].state == "stopped" and m.status()[0].pid is None
+        await until(lambda: _gone(pid))
+    finally:
+        m.shutdown()

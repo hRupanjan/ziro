@@ -330,3 +330,28 @@ def test_real_manager_withheld_file_is_never_sent_to_the_server(tmp_path, monkey
         assert text.startswith("[wrote ") and "KEY" not in str(read_log(tmp_path))
     finally:
         manager.shutdown()
+
+
+# ---- fix batch 8 (code review) ----
+
+def test_a_successful_read_does_not_reset_the_circuit_breaker(tmp_path, monkeypatch):
+    # a read only warms the server (it succeeds whether or not the server answers): it must not zero the hits,
+    # or the documented doubling backoff never happens for an agent that reads between edits
+    monkeypatch.setattr(_nodes, "_LSP_EDIT_DEADLINE_S", 0.2)
+    node, lsp = _node(tmp_path, monkeypatch), _StubLsp(delay=30)
+    (tmp_path / "a.py").write_text("x\n", encoding="utf-8")
+    _round(node, _writes(1), lsp)
+    breaker = _nodes._LSP_BREAKERS[lsp]
+    assert breaker.hits == 1
+    breaker.until = 0.0  # the backoff is over
+    _call(node, "read_file", {"path": "a.py"}, lsp)
+    assert breaker.hits == 1 and lsp.warmed
+    breaker.until = 0.0
+    assert _round(node, _writes(1), lsp)[0].endswith(_nodes._LSP_UNAVAILABLE)
+    assert breaker.hits == 2 and breaker.until - time.monotonic() > 30.0  # doubled, not restarted at 30 s
+
+
+def test_the_unavailable_line_is_the_one_the_manager_builds():
+    from ziro.lsp.format import unavailable_hint
+
+    assert _nodes._LSP_UNAVAILABLE == unavailable_hint("the language server did not answer in time")

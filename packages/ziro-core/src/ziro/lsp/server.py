@@ -55,6 +55,7 @@ STDERR_LINES = 20
 STDERR_LINE_CHARS = 300
 RESTART_BACKOFF_S = 1.0  # first restart delay; doubles per restart
 RESTART_BACKOFF_CAP_S = 30.0
+REFUSAL_RETRY_S = 300.0  # a server refused at spawn (trust, consent, a changed file) is asked again after this long
 SESSION_RESTART_BUDGET = 10  # restarts per session across all servers sharing one budget
 _LAST_ERROR_CHARS = 300
 _CREATE_NEW_PROCESS_GROUP = 0x00000200
@@ -247,6 +248,7 @@ class LspServer:
         self._last_timeout_at = 0.0  # loop time of the last timeout that was counted
         self._sync_lock = asyncio.Lock()  # one document sync at a time: version, open bytes, didOpen once
         self._retry_at = 0.0  # loop time before which a crashed server is not restarted
+        self._refused_until = 0.0  # loop time after which a `failed` server that was refused at spawn may try again
 
     @property
     def publish_seq(self) -> int:
@@ -257,6 +259,10 @@ class LspServer:
         entry = self._diags.get(key)
         return (entry[0], entry[2]) if entry is not None else None
 
+    def refused(self) -> bool:
+        """True for a server the spawn gate refused (trust, consent, a changed file): a new sync may replace it."""
+        return self.state == "failed" and self._refused_until > 0
+
     def backoff_left(self) -> float:
         """Seconds before a crashed server may restart (0 when it may start now)."""
         if self.state != "crashed":
@@ -264,21 +270,26 @@ class LspServer:
         return max(0.0, self._retry_at - asyncio.get_running_loop().time())
 
     async def ensure_started(self) -> bool:
-        """True when the server runs. Never raises."""
+        """True when the server runs. Never raises. A restart is accounted (``restarts``, the session
+        budget) only when it ran to an outcome, so a start cancelled by the caller's deadline or refused by the
+        spawn gate spends nothing and keeps the backoff."""
         try:
             async with self._start_lock:
                 if self._stopping or self.state == "running":
                     return self.state == "running"
+                restart = False
+                if self.state == "failed" and self._refused_until and asyncio.get_running_loop().time() >= self._refused_until:
+                    self._set("idle")  # the refusal may have been transient (a consent, a pending tree hash)
                 if self.state == "crashed":
                     if asyncio.get_running_loop().time() < self._retry_at:
                         return False  # backing off; the next use retries
-                    if not self.budget.take():
+                    if self.budget.left <= 0:
                         self._fail("the restart budget of this session is used up")
                         return False
-                    self.restarts += 1
+                    restart = True
                 elif self.state != "idle":
                     return False
-                return await self._start()
+                return await self._start(restart)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - starting a server never breaks the caller
@@ -290,20 +301,29 @@ class LspServer:
     def _abandon(self) -> None:
         """Drop and reap whatever a failed start left behind."""
         proc, conn = self._detach()
+        self.pid = None
         if proc is not None:
             kill_server_now(proc)
             self._spawn_task(self._reap(proc, conn))
 
-    async def _start(self) -> bool:
+    async def _start(self, restart: bool = False) -> bool:
+        before = self.state
         try:
-            return await self._boot()
+            return await self._boot(restart)
         except asyncio.CancelledError:  # a /stop at any await: nothing may stay `starting` or running
             self._abandon()
             if not self._stopping and self.state == "starting":
-                self._set("idle")  # not a crash: no restart budget spent, the next use starts afresh
+                self._set(before)  # `crashed` keeps its backoff and reason, `idle` starts afresh: nothing is spent
             raise
 
-    async def _boot(self) -> bool:
+    def _spent_restart(self, restart: bool) -> None:
+        """Account a restart that ran to an outcome (running, crashed again, could not spawn). One that was
+        cancelled by the caller's deadline or refused by the spawn gate is not a crash: nothing is spent."""
+        if restart:
+            self.restarts += 1
+            self.budget.take()
+
+    async def _boot(self, restart: bool = False) -> bool:
         cfg = self.spec.config
         self._set("starting")
         self._clear_docs()
@@ -317,13 +337,16 @@ class LspServer:
             return False  # stop() won the race while the tree was hashed: spawn nothing
         if refusal:
             self._fail(f"not started: {_text(refusal)}")
+            self._refused_until = asyncio.get_running_loop().time() + REFUSAL_RETRY_S
             return False
+        self._refused_until = 0.0
         if not self.spec.workspace.is_dir():
             self._fail(f"not started: workspace folder not found: {_text(self.spec.workspace)}")
             return False
         try:
             proc = await _spawn(self.spec.argv, self.spec.workspace, spawn_env(self.spec))
         except (OSError, ValueError) as exc:
+            self._spent_restart(restart)
             self._crash(f"could not start: {_text(exc)}")
             return False
         if self._stopping:  # stop() ran during the spawn and found no process: this one is ours to end
@@ -353,12 +376,14 @@ class LspServer:
             # no await between this check and "running"; a leader that already exited (a child holds
             # the pipes open) is a crash, and _watch has stopped looking by now
             if not conn.closed.is_set() and proc.returncode is None:
+                self._spent_restart(restart)
                 self._set("running")
                 return True
             reason = conn.closed_reason or "server exited"
         if self._stopping:
             return False
         self._abandon()
+        self._spent_restart(restart)
         self._crash(reason)
         return False
 
@@ -647,6 +672,8 @@ class LspServer:
         if proc is not None:
             kill_server_now(proc)
         self.pid = None
+        if self.state != "missing":
+            self.state = "stopped"  # no callback: this may run in a signal handler; the status is republished by the caller
 
     async def stop(self, grace_s: float | None = None) -> None:
         """Shutdown, exit, then ALWAYS the group kill. Every wait is bounded (by ``shutdownTimeout``,

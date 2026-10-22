@@ -432,7 +432,7 @@ instant shell. `ziro setup` re-opens the wizard.
 
 - **`UIStore`** (`ziro_cli/tui/store.py`) — single non-visual reactive state holder, the source of truth.
   **`ziro_cli/tui/messages.py`** = the ONLY vocabulary that mutates it (`SessionSwitched`/`BusyChanged`/
-  `StartupTicked`/`StateChanged`/`UsageChanged`/`ThemeChanged`/`PluginsChanged`); widgets bind read-only
+  `StartupTicked`/`StateChanged`/`UsageChanged`/`ThemeChanged`/`PluginsChanged`/`LspChanged`); widgets bind read-only
   via `_bind_store`.
 - **Live streaming** `ziro/io/turn_stream.py` (`TurnStream`, pure, textual/torch-free so any front-end can share it): runner `token`/`state` events →
   reasoning/answer deltas + `tool_start`/`tool_end`. `ziro_cli/tui/app.py::_on_event` streams into `LiveTurn`; finished
@@ -1005,7 +1005,10 @@ explicitly trusted** — the security spine.
   key only), `LspServerSpec.env` and `CodeValues` are hidden from reprs, and the CLI's loguru sinks use `diagnose=False`.
   Process: `LspServer` is lazy (first use or `prewarm`) and runs in its own session; every exit path ends in
   `proc.kill_server` (process group plus every descendant in the leader's psutil snapshot, also after the leader exited).
-  `stop()` wins over a pending start; a cancelled start returns to `idle`. A crash restarts lazily after a 1 s doubling
+  `stop()` wins over a pending start; a cancelled start returns to its prior state (`idle`, or `crashed` with its
+  backoff and reason) and spends nothing, a restart is accounted (`restarts`, the session budget) only when it ran to an
+  outcome. A server refused at spawn is `failed` but replaced at the next `configure` (a thread, gate or trust change)
+  and retried after `REFUSAL_RETRY_S`; a budget exhaustion is not retried. A crash restarts lazily after a 1 s doubling
   backoff, at most `maxRestarts` (clamped to 5) and 10 per session (`RestartBudget`); three request timeouts in a row
   count as a hung server and a crash. Residual: a daemonised grandchild reparented to init before any snapshot (setsid or
   double fork, then the leader died) survives; closing that needs a cgroup or `PR_SET_CHILD_SUBREAPER`.
@@ -1028,8 +1031,11 @@ explicitly trusted** — the security spine.
   for the built-in `fs_write:write_file|edit_file` / `fs:read_file` (qualified name, source `local`, function from
   `ziro.fs.tools`); success is read from the tool's own answer before any hook rewrite; the block (at most 20 items and
   4,000 chars, 2 s wait for the server) is appended last. One `_LSP_EDIT_DEADLINE_S` budget per tool-node ROUND
-  (`_LspRound`) plus a per-manager circuit breaker (`_LspBreaker`: skipped for 30 s after a hit, doubling to 5 min); a
-  skipped or late edit gets the own-text `_LSP_UNAVAILABLE` line, so silence never reads as "no errors". `prewarm` and
+  (`_LspRound`) plus a per-manager circuit breaker (`_LspBreaker`: skipped for 30 s after a hit, doubling to 5 min; only a
+  diagnostics call resets it, never a read); a skipped or late edit gets the own-text `_LSP_UNAVAILABLE` line, and a
+  server that owns the file but cannot answer (failed, crashed or backing off, not ready, closed mid-edit, file not
+  sendable) makes `diagnostics_after_edit` return `format.unavailable_hint(...)` (constants only), so silence never reads
+  as "no errors". A server whose `diagnostics` is off, a withheld file and a clean file stay silent. `prewarm` and
   `diagnostics_after_edit` refuse files the fs policy withholds. `resolve_child_allowed` drops every `lsp:*` name from a
   child whose resolved set lacks `fs:read_file` (an excluded `fs`, a policy naming `lsp` alone), and the child config
   copies `lsp_manager` only when the child's own tool view holds `lsp:*` tools (so a write-capable child such as
@@ -1041,8 +1047,9 @@ explicitly trusted** — the security spine.
   thread, gate and trust revision does nothing. Headless is `_plugins_headless()`. ONE manager per session, shut down on
   EVERY end path: `TurnRunner.session()` (`await ashutdown()`, then `kill_all_now()`), the REPL's `finally`
   (`shutdown_lsp()`), an atexit hook, and SIGTERM/SIGHUP (installed only over the default action, chained in front of an
-  application handler, never over `SIG_IGN`; `lsp/process.py`; the TUI launcher calls `install_process_hooks()` on the
-  MAIN thread). Managers of one workspace share the `ziro-lsp` loop thread; every `ziro.lsp*` record goes to `lsp.log`, never stderr, in
+  application handler, never over `SIG_IGN`; `lsp/process.py`; EVERY front end (TUI launcher, rich REPL `chat()`, `-p`,
+  `ziro-once`) calls `_install_lsp_process_hooks()` on the MAIN thread at startup, because the manager itself is built
+  on a worker thread where a handler cannot be installed). Managers of one workspace share the `ziro-lsp` loop thread; every `ziro.lsp*` record goes to `lsp.log`, never stderr, in
   the REPL, the TUI and `-p` (`_route_autoupdate_logging`).
   `/lsp` (shared registry command, `interactive_only`) lists servers and state; the TUI side pane shows an `LSP` badge from
   the manager's cached `status()` on the UI thread (all strings pass `format.display_text`).

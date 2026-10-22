@@ -197,6 +197,7 @@ Typed into a running session and dispatched before the LLM.
 | `/voice [on\|off]` | Toggle push-to-talk voice I/O |
 | `@path` | Reference a file, folder, or image inline, e.g. `explain @src/app.py and @docs/shot.png` |
 | `/mcp [server]` | Show MCP servers (TUI: control panel, Ctrl+O) |
+| `/lsp` | Show plugin language servers and their state |
 | `/capability [list\|add\|remove]` | Manage optional capabilities and their models |
 | `/skills` | Show reachable skills, tagged `bundled` / `workspace` / `plugin` |
 | `/plugins` (`/plugin`) | Plugin panel; `install <src>` → `confirm [safe]`, `update`, `remove`, `info`, `enable`, `disable`, `marketplace …`, `reload` |

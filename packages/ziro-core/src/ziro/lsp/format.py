@@ -130,6 +130,12 @@ def format_diagnostics(
     return out[:MAX_DIAGNOSTICS_CHARS]
 
 
+def unavailable_hint(why: str) -> str:
+    """Our own line (``why`` is a constant, never server text) for an edit whose diagnostics could not be
+    had: silence must not read as "no errors"."""
+    return f"[LSP diagnostics unavailable: {why}. This does not mean the file has no errors.]"
+
+
 def capped(rows: list[str], cap: int, extra: int = 0) -> str:
     """``rows`` cut at ``cap``; ``extra`` counts the rows of the real answer that never got here."""
     if len(rows) + extra > cap:

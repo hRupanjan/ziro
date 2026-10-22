@@ -720,7 +720,9 @@ class ChatSession:
                 else:
                     conf.pop("lsp_manager", None)
         except Exception:  # noqa: BLE001 - LSP is optional; never break a switch
-            pass
+            from loguru import logger
+
+            logger.opt(exception=True).debug("LSP resync skipped")
 
     async def shutdown_lsp(self) -> None:
         """Stop the plugin language servers (bounded: a short grace, then the group kill). The REPL's

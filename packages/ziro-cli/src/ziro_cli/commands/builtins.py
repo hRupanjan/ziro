@@ -1262,7 +1262,9 @@ def _plugin_hotload_coro(session: ChatSession, console: Console):
             try:
                 resync_lsp()
             except Exception:  # noqa: BLE001
-                pass
+                from loguru import logger
+
+                logger.opt(exception=True).debug("LSP resync skipped")
         # F36: re-surface plugins' prompt-macro commands into the live command
         # registry (the REPL holds it on the session; the TUI refreshes its own).
         registry = getattr(session, "commands", None)

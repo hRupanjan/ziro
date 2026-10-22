@@ -14,6 +14,7 @@ from ziro.plugins.discovery import effective_active_ids
 
 if TYPE_CHECKING:
     from ziro.fs.models import FsConfig
+    from ziro.lsp.config import LspServerSpec
     from ziro.lsp.manager import LspManager
     from ziro.spec import PluginConfig
     from ziro.tools.registry import ToolRegistry
@@ -47,15 +48,18 @@ def sync_session_lsp(
     headless: bool,
     workspace: Path,
     fs_cfg: "FsConfig",
+    specs: "list[LspServerSpec] | None" = None,
 ) -> "LspManager | None":
     """Reconcile the LSP servers with the thread's trusted, active plugins and (un)register the
     read-only ``lsp:*`` tools to match. Nothing is imported, built or started (no manager, no
     thread) when no plugin declares a usable server; a headless run gets no specs at all.
     ``fs_cfg`` is the session's own file policy (the tools hold every path to it). Never raises: on
-    an error the servers stop and the tools go (fail closed), and the manager given is returned."""
+    an error the servers stop and the tools go (fail closed), and the manager given is returned. ``specs``
+    lets a caller on an event loop compute them off it (discovery walks plugin trees)."""
     try:
-        specs = plugin_lsp_servers(headless=headless, active_ids=effective_active_ids(thread_id, gate=gate),
-                                   workspace=workspace)
+        if specs is None:
+            specs = plugin_lsp_servers(headless=headless, active_ids=effective_active_ids(thread_id, gate=gate),
+                                       workspace=workspace)
         if manager is None:
             if not specs:
                 return None
