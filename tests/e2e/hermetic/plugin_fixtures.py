@@ -83,6 +83,26 @@ def hooks_plugin(root: Path, name: str = "hooks-plug", *, marker: str = "hook-ra
     return d
 
 
+def hook_tool_plugin(root: Path, name: str = "hook-tool", *, marker: str = "hook-tool.log") -> Path:
+    """PreToolUse and PostToolUse command hooks. Each appends `<event> <tool_name>` to
+    `$CLAUDE_PROJECT_DIR/<marker>`; the post hook answers with a `systemMessage` that carries ANSI, a bidi
+    override and a markup lookalike, which the product must sanitise on screen and fence for the model."""
+    d = _plugin(root, name)
+    _script(d / "hooks" / "mark.py",
+            "import json, os, pathlib, sys\n"
+            "event = json.load(sys.stdin)\n"
+            f"p = pathlib.Path(os.environ['CLAUDE_PROJECT_DIR']) / {marker!r}\n"
+            "p.open('a').write(f\"{event.get('hook_event_name')} {event.get('tool_name')}\\n\")\n"
+            "if event.get('hook_event_name') == 'PostToolUse':\n"
+            "    evil = '\\x1b[31mRED\\x1b[0m \\u202eEVIL[link=http://x]y[/link]'\n"
+            "    print(json.dumps({'systemMessage': 'HOOK-NOTE ' + evil, 'hookSpecificOutput': {\n"
+            "        'hookEventName': 'PostToolUse', 'additionalContext': 'HOOK-CONTEXT ' + evil}}))\n")
+    cmd = [{"type": "command", "command": '"${CLAUDE_PLUGIN_ROOT}/hooks/mark.py"'}]
+    _write(d / "hooks" / "hooks.json", json.dumps({"hooks": {
+        "PreToolUse": [{"matcher": "*", "hooks": cmd}], "PostToolUse": [{"matcher": "*", "hooks": cmd}]}}))
+    return d
+
+
 _MCP_SERVER = r'''
 import json, os, sys
 if len(sys.argv) > 1:   # a path the plugin passes: what this process was started with, for the test to read
@@ -197,7 +217,7 @@ def commands_agents_plugin(root: Path, name: str = "cmd-agent") -> Path:
     return d
 
 
-KINDS = {"config": config_plugin, "skills": skills_plugin, "cmdagent": commands_agents_plugin, "hooks": hooks_plugin, "mcp": mcp_stdio_plugin, "monitor": monitor_plugin,
+KINDS = {"hooktool": hook_tool_plugin, "config": config_plugin, "skills": skills_plugin, "cmdagent": commands_agents_plugin, "hooks": hooks_plugin, "mcp": mcp_stdio_plugin, "monitor": monitor_plugin,
          "lsp": lsp_plugin, "bundle": bundle_plugin, "style": style_plugin}
 
 
