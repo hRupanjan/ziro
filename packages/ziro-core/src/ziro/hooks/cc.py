@@ -855,7 +855,9 @@ def run_bounded(argv: list[str], stdin: bytes, *, env: Mapping[str, str] | None,
         cwd=cwd if cwd and os.path.isdir(cwd) else None,
         start_new_session=os.name != "nt", creationflags=0x00000200 if os.name == "nt" else 0)  # own group: killable
     assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
-    from ziro.core.proctree import kill_tree
+    from ziro.core.proctree import kill_tree, track, untrack
+
+    track(proc)  # a hangup or a quit kills it with the rest of the session's children
 
     out, err = bytearray(), bytearray()
     pairs = [(proc.stdin, threading.Thread(target=_feed, args=(proc.stdin, stdin), daemon=True)),
@@ -885,6 +887,7 @@ def run_bounded(argv: list[str], stdin: bytes, *, env: Mapping[str, str] | None,
             pass
         raise
     finally:
+        untrack(proc)
         _close_idle(pairs)
     return code, bytes(out), bytes(err), timed_out
 

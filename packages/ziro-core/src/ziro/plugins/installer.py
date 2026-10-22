@@ -1305,6 +1305,14 @@ def next_dependency_stage(
         if version and not pinned:
             if spec.kind == "git":
                 try:
+                    # the entry's own source is judged BEFORE git contacts it: a refused source is never fetched
+                    refused = marketplace.spec_refusal(spec, target, allowlist=False)
+                except Exception:  # noqa: BLE001 - a broken policy fails closed
+                    refused = marketplace.not_allowed_message(target)
+                if refused:
+                    notes.append(refused)
+                    continue
+                try:
                     tags = _git_tags(spec.url, f"refs/tags/{name}--v*")
                     tag = semver.best_tag(tags, name, version)
                 except Exception:  # noqa: BLE001 - a hostile remote is a note, never a crash

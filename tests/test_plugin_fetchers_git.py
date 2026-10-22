@@ -199,7 +199,8 @@ def test_git_runs_from_an_argv_list_and_never_a_shell(remote, plugin_env, monkey
     monkeypatch.setattr(fetchers.subprocess, "Popen", FakePopen)
     fetchers.fetch(fetchers.SourceSpec("git", url=str(bare)), plugin_env / "d")
     clone = seen[0]
-    assert clone[:4] == ["git", "-c", "core.fsmonitor=false", "clone"]
+    assert clone[:3] == ["git", "-c", "core.fsmonitor=false"] and "clone" in clone
+    assert "protocol.allow=never" in clone and "protocol.https.allow=always" in clone
     # the url and the destination are separate argv elements after "--": a url can
     # never be read as an option, and nothing is ever handed to a shell.
     assert "--" in clone

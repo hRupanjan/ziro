@@ -412,26 +412,11 @@ def url_refusal(url: str) -> str:
 
 
 def _policy_refusal(url: str) -> str:
-    """The marketplace-policy refusal for a url ("" when allowed).
+    """The marketplace-policy refusal for a url ("" when allowed): the shared download hop check,
+    which also judges every REDIRECT hop (server-chosen, so the credential rule does not apply)."""
+    from ziro.plugins.fetchers import policy_hop_refusal
 
-    It is the part of ``url_refusal`` that also judges every REDIRECT hop of a
-    download: a hop is server-chosen (a signed CDN url legitimately carries a
-    ``sig=``), so the credential rule does not apply to it, the host policy
-    does.
-    """
-    if not url.lower().startswith("https://"):
-        return "only https downloads are allowed"
-    try:
-        from ziro.plugins import marketplace
-
-        source = {"source": "url", "url": url}
-        blocked = marketplace.check_source(source, allowlist=False)
-        if blocked:
-            return blocked
-        return marketplace.check_source_host(source) or ""
-    except Exception:  # noqa: BLE001 - a policy check must never raise
-        logger.debug("the marketplace policy check failed")
-        return "the bundle url is not allowed by the marketplace policy"
+    return policy_hop_refusal(url)
 
 
 def download_bundle(url: str, dest: Path, *, max_bytes: int | None = None) -> str | None:

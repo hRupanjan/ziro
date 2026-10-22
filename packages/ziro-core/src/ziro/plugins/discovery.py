@@ -904,6 +904,7 @@ def _cc_mcp_to_server(
             # a bundled server runs in its own extraction dir, never in the
             # Ziro process's working directory (the project root)
             stdio["cwd"] = cwd
+        stdio["plugin_id"] = plugin_id  # the client starts it from the scrubbed env allowlist, like a hook
         return stdio
     url = cfg.get("url")
     if not (isinstance(url, str) and url):

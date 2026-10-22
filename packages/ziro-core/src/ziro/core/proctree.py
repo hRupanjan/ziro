@@ -12,9 +12,13 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import threading
 from typing import Protocol
 
-__all__ = ["CREATE_NEW_PROCESS_GROUP", "kill_tree"]
+__all__ = [
+    "CREATE_NEW_PROCESS_GROUP", "cancel_session", "cancelled", "kill_all", "kill_tree", "reset_cancel", "track",
+    "untrack",
+]
 
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 
@@ -59,3 +63,76 @@ def kill_tree(proc: _Process) -> None:
             proc.kill()
         except Exception:  # noqa: BLE001
             pass
+
+
+# --- the registry of own-session children ---------------------------------------------------------------
+# Every plugin child (npm/git, a hook, a monitor, the headers helper) is started in its OWN session, so a
+# hangup or a SIGTERM that ends the process never reaches it. One registry lets a front end's teardown and
+# its signal handler end them all, and lets a waiting loop see that the session is over.
+
+_TRACKED: dict[int, tuple[_Process, str]] = {}  # pid -> (process, name of the thread that started it)
+_LOCK = threading.RLock()  # re-entrant: a signal handler runs on a thread that may hold it
+_CANCELLED = threading.Event()
+
+
+def _finished(proc: _Process) -> bool:
+    poll = getattr(proc, "poll", None)
+    if callable(poll):
+        return poll() is not None
+    return getattr(proc, "returncode", None) is not None
+
+
+def track(proc: _Process) -> bool:
+    """Register a child. False (and the tree is killed) when the session is already over."""
+    if _CANCELLED.is_set():
+        kill_tree(proc)
+        return False
+    if not isinstance(getattr(proc, "pid", None), int):  # not a real process (a test double)
+        return True
+    with _LOCK:
+        for pid, (other, _owner) in list(_TRACKED.items()):  # a finished child is dropped here, its pid may be reused
+            if _finished(other):
+                _TRACKED.pop(pid, None)
+        _TRACKED[proc.pid] = (proc, threading.current_thread().name)
+    return True
+
+
+def untrack(proc: _Process) -> None:
+    if not isinstance(getattr(proc, "pid", None), int):
+        return
+    with _LOCK:
+        held = _TRACKED.get(proc.pid)
+        if held is not None and held[0] is proc:
+            del _TRACKED[proc.pid]
+
+
+def kill_all(thread_name: str | None = None) -> None:
+    """Kill the process tree of every registered child that is still running. Never raises.
+
+    ``thread_name`` limits it to the children started by that thread (the auto-update thread's
+    package manager and git, ended at teardown while a SessionEnd hook may still run)."""
+    with _LOCK:
+        procs = [p for p, owner in _TRACKED.values() if thread_name is None or owner == thread_name]
+        for p in procs:
+            _TRACKED.pop(p.pid, None)
+    for proc in procs:
+        try:
+            if not _finished(proc):
+                kill_tree(proc)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def cancelled() -> bool:
+    return _CANCELLED.is_set()
+
+
+def cancel_session() -> None:
+    """The session is over: kill every registered child, and refuse to start another one."""
+    _CANCELLED.set()
+    kill_all()
+
+
+def reset_cancel() -> None:
+    """Allow children again (a new session in the same process, and tests)."""
+    _CANCELLED.clear()

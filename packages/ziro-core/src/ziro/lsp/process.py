@@ -15,6 +15,8 @@ import weakref
 from collections.abc import Callable
 from typing import Protocol
 
+from ziro.core import proctree
+
 SHUTDOWN_CEILING_S = 20.0  # `shutdown()` never blocks longer than this, whatever the servers' timeouts
 
 
@@ -31,6 +33,8 @@ _signals_installed = False
 
 def _shutdown_live() -> None:
     """The atexit hook: every live manager shuts down at once, so exit time does not multiply."""
+    with contextlib.suppress(Exception):
+        proctree.cancel_session()  # plugin children (monitors, npm, git, hooks) go with the session
     threads = [threading.Thread(target=m.shutdown, daemon=True) for m in list(LIVE)]
     for t in threads:
         t.start()
@@ -40,6 +44,8 @@ def _shutdown_live() -> None:
 
 
 def _kill_live_now() -> None:
+    with contextlib.suppress(Exception):
+        proctree.cancel_session()
     for m in list(LIVE):
         with contextlib.suppress(Exception):
             m.kill_all_now()

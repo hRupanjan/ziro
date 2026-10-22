@@ -1628,6 +1628,9 @@ async def _spawn_monitor(
             except Exception:  # noqa: BLE001
                 pass
     assert proc is not None  # the awaited spawn returned it (a failure raised above)
+    from ziro.core.proctree import track
+
+    track(proc)  # a hangup or a quit (no teardown runs) still kills the monitor's process tree
     ident = proc_identity(proc.pid) or {}
     meta = {
         "handle": handle,

@@ -74,13 +74,34 @@ def atomic_write_json(path: Path, data: dict) -> None:
     _atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2))
 
 
-_FILE_LOCK = threading.RLock()
+class _PathLock:
+    """The thread lock of one lock file and how deep the holding thread has nested into it."""
+
+    __slots__ = ("lock", "depth")
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.depth = 0
+
+
+_PATH_LOCKS: dict[str, _PathLock] = {}
+_PATH_LOCKS_GUARD = threading.Lock()
+
+
+def _path_lock(key: str) -> _PathLock:
+    with _PATH_LOCKS_GUARD:
+        return _PATH_LOCKS.setdefault(key, _PathLock())
 
 
 @contextlib.contextmanager
 def file_lock(path: Path, *, lock_path: Path | None = None) -> Iterator[None]:
     """Hold an exclusive lock for ``path``'s read-modify-write (a thread lock
     plus a ``<path>.lock`` file lock, so other processes wait too).
+
+    The thread lock is ONE PER LOCK FILE: a long hold (a bundle extraction) blocks only writers of
+    the same path, never an unrelated write. A thread that takes the same lock again (nested) runs
+    straight through: the outer call already holds the file lock, and a second ``flock`` on a new
+    descriptor would wait for the first forever.
 
     ``lock_path`` puts the lock FILE somewhere else: a file written into a
     hashed tree (a project's ``.ziro``) would change that tree's hash and
@@ -99,10 +120,19 @@ def file_lock(path: Path, *, lock_path: Path | None = None) -> Iterator[None]:
     junction there is followed, so the lock protects the target rather than
     the path), and the write stays atomic.
     """
-    with _FILE_LOCK:
+    lock = lock_path if lock_path is not None else path.with_name(path.name + ".lock")
+    held = _path_lock(os.path.abspath(lock))
+    with held.lock:
+        if held.depth:
+            held.depth += 1
+            try:
+                yield
+            finally:
+                held.depth -= 1
+            return
+        held.depth = 1
         fd: int | None = None
         try:
-            lock = lock_path if lock_path is not None else path.with_name(path.name + ".lock")
             try:
                 lock.parent.mkdir(parents=True, exist_ok=True)
                 flags = os.O_RDWR | os.O_CREAT
@@ -136,6 +166,7 @@ def file_lock(path: Path, *, lock_path: Path | None = None) -> Iterator[None]:
                 pass
             yield
         finally:
+            held.depth = 0
             if fd is not None:
                 try:
                     os.close(fd)  # closing releases the lock

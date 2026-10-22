@@ -63,7 +63,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Callable, Literal, Mapping, NamedTuple, Sequence, cast
 from urllib.parse import urljoin, urlparse, urlunparse
 
-from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree
+from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree, track, untrack
 from ziro.core.safepath import UnsafePathError, check_rel_path
 from ziro.plugins.text import has_control, printable_ascii
 from ziro.webfetch.ssrf import classify_address
@@ -359,6 +359,7 @@ def _run_bounded(
         # Raised outside the except block: the original error never becomes
         # this exception's context.
         raise FetchError("the command could not be started")
+    track(proc)  # the session's teardown (a hangup, a quit) ends it with the rest of the children
     out = bytearray()
     stdout = proc.stdout
     assert stdout is not None
@@ -378,6 +379,7 @@ def _run_bounded(
     finally:
         # Also after a normal exit (and an interrupt): no child outlives the run.
         kill_tree(proc)
+        untrack(proc)
         reader.join(timeout=5)
         if proc.stdout is not None:
             try:
@@ -473,6 +475,11 @@ _GIT_CONFIG_ENV_MIN = (2, 32)
 # git config would re-introduce exactly the config the isolation removes. The
 # offline tests use it to redirect a remote to a local repository.
 GIT_CONFIG_EXTRA: tuple[str, ...] = ()
+
+# git speaks no protocol but these, whatever a url or a submodule says (``file``, ``git``, ``http``,
+# ``ext`` and every transport helper stay off). Passed as ``-c`` options before ``GIT_CONFIG_EXTRA``.
+GIT_PROTOCOL_CONFIG: tuple[str, ...] = (
+    "protocol.allow=never", "protocol.https.allow=always", "protocol.ssh.allow=always")
 
 
 def _is_scoped_config_env(key: str) -> bool:
@@ -644,7 +651,7 @@ def run_git(
     ``git-remote-https``, a credential helper), not just ``git`` itself.
     """
     cmd = ["git", "-c", "core.fsmonitor=false"]
-    for entry in GIT_CONFIG_EXTRA:
+    for entry in (*GIT_PROTOCOL_CONFIG, *GIT_CONFIG_EXTRA):
         cmd += ["-c", entry]
     cmd += list(args)
     proc = subprocess.Popen(
@@ -660,6 +667,7 @@ def run_git(
         start_new_session=os.name != "nt",
         creationflags=CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
     )
+    track(proc)
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
     except BaseException:
@@ -669,6 +677,8 @@ def run_git(
         except subprocess.TimeoutExpired:
             pass
         raise
+    finally:
+        untrack(proc)
     if proc.returncode:
         raise subprocess.CalledProcessError(proc.returncode, cmd, stdout, stderr)
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
@@ -1373,6 +1383,45 @@ def _pin(url: str, ip: str) -> _Pinned:
     return _Pinned(pinned, {"Host": host_header}, {"sni_hostname": host})
 
 
+def policy_hop_refusal(url: str) -> str:
+    """The marketplace-policy refusal for one download url or redirect hop ("" when allowed).
+
+    Server-chosen hops are judged by the host policy only (a signed CDN url legitimately carries a
+    ``sig=``, so the credential rule does not apply). Never raises."""
+    if not url.lower().startswith("https://"):
+        return "only https downloads are allowed"
+    try:
+        from ziro.plugins import marketplace
+
+        source = {"source": "url", "url": url}
+        return marketplace.check_source(source, allowlist=False) or marketplace.check_source_host(source) or ""
+    except Exception:  # noqa: BLE001 - a policy check must never raise
+        return "the url is not allowed by the marketplace policy"
+
+
+def https_proxy_for(url: str) -> str | None:
+    """The proxy the environment sends a download of ``url`` through, or ``None`` for a direct one.
+
+    ``HTTPS_PROXY`` (or ``ALL_PROXY``) applies unless ``NO_PROXY`` matches the ORIGINAL host (the
+    pinned request names an address, which no pattern would match). A setting that is not an
+    ``http(s)://host[:port]`` url is a ``FetchError`` that never echoes it (it can hold a password)."""
+    import urllib.request
+
+    proxies = urllib.request.getproxies_environment()
+    proxy = proxies.get("https") or proxies.get("all")
+    host = urlparse(url).hostname or ""
+    if not proxy or getattr(urllib.request, "proxy_bypass_environment")(host, proxies):
+        return None
+    try:
+        parsed = urlparse(proxy if "://" in proxy else f"http://{proxy}")
+        valid = parsed.scheme.lower() in ("http", "https") and bool(parsed.hostname) and (parsed.port or 1) > 0
+    except ValueError:
+        valid = False
+    if not valid:
+        raise FetchError("the HTTPS_PROXY setting is not a valid http(s) proxy url")
+    return proxy if "://" in proxy else f"http://{proxy}"
+
+
 def download(
     url: str,
     *,
@@ -1388,7 +1437,8 @@ def download(
     caller's headers (an entry's ``headers``) go to the entry's own origin
     (scheme, host and port) only. ``hop_check`` (url -> refusal text, "" = fine)
     runs on the url and on every redirect target before its request fires, so a
-    policy that covers the first url covers where it leads too. The body is read undecoded (identity) and
+    policy that covers the first url covers where it leads too. It defaults to
+    the marketplace policy (:func:`policy_hop_refusal`): no caller can forget it. The body is read undecoded (identity) and
     bounded while it streams, so neither an endless response nor a compression
     bomb can fill the disk or the memory.
 
@@ -1401,13 +1451,25 @@ def download(
         raise FetchError(refusal)
     import httpx
 
+    if hop_check is None:
+        hop_check = policy_hop_refusal
     deadline = time.monotonic() + timeout
-    client = httpx.Client(transport=_HTTP_TRANSPORT, follow_redirects=False)
+    # trust_env off: the request goes to a pinned ADDRESS, which an environment proxy would tunnel to
+    # and then fail the TLS check on (the name is gone); the proxy decision is made per hop instead.
+    client = httpx.Client(transport=_HTTP_TRANSPORT, follow_redirects=False, trust_env=False)
+    proxied: list[httpx.Client] = []
     outcome: list[bytes | BaseException] = []
+
+    def proxied_client(proxy: str) -> httpx.Client:
+        if not proxied:
+            proxied.append(httpx.Client(
+                transport=_HTTP_TRANSPORT, follow_redirects=False, trust_env=False,
+                proxy=None if _HTTP_TRANSPORT is not None else proxy))
+        return proxied[0]
 
     def work() -> None:
         try:
-            outcome.append(_download(client, url, headers, max_bytes, deadline, hop_check))
+            outcome.append(_download(client, url, headers, max_bytes, deadline, hop_check, proxied_client))
         except BaseException as exc:  # noqa: BLE001 - handed to the caller, never raised here
             outcome.append(exc)
 
@@ -1417,12 +1479,14 @@ def download(
     if worker.is_alive():
         # shortcut: the helper thread is abandoned, not interrupted; closing the
         # client ends its socket and every httpx call it makes is itself bounded.
-        try:
-            client.close()
-        except Exception:  # noqa: BLE001
-            pass
+        for c in (client, *proxied):
+            try:
+                c.close()
+            except Exception:  # noqa: BLE001
+                pass
         raise FetchError("download timed out")
-    client.close()
+    for c in (client, *proxied):
+        c.close()
     result = outcome[0]
     if isinstance(result, BaseException):
         raise result
@@ -1436,6 +1500,7 @@ def _download(
     max_bytes: int,
     deadline: float,
     hop_check: Callable[[str], str] | None = None,
+    proxied_client: Callable[[str], httpx.Client] | None = None,
 ) -> bytes:
     import httpx
 
@@ -1454,17 +1519,24 @@ def _download(
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise FetchError("download timed out")
-            target = _pin(current, ip)
+            proxy = https_proxy_for(current) if proxied_client is not None else None
             # httpx.Headers is case-insensitive: ours replace a caller's Host or
             # Accept-Encoding of any spelling instead of sitting beside it.
             send = httpx.Headers(caller_headers if _origin(current) == entry else {})
-            send.update(target.headers)
+            if proxy is not None and proxied_client is not None:
+                # Through a proxy the request names the HOST (the TLS check needs the name, and the
+                # proxy resolves it): the target was vetted above, but it cannot be pinned.
+                hop_client, hop_url, extensions = proxied_client(proxy), current, {}
+            else:
+                target = _pin(current, ip)
+                send.update(target.headers)
+                hop_client, hop_url, extensions = client, target.url, target.extensions
             send["Accept-Encoding"] = "identity"
-            with client.stream(
+            with hop_client.stream(
                 "GET",
-                target.url,
+                hop_url,
                 headers=send,
-                extensions=target.extensions,
+                extensions=extensions,
                 timeout=httpx.Timeout(remaining),
             ) as resp:
                 if resp.status_code in _REDIRECT_STATUS and resp.headers.get("location"):

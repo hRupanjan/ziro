@@ -40,7 +40,8 @@ def test_helper_env_stripped_and_named(tmp_path, monkeypatch):
                             " 'name': os.environ['CLAUDE_CODE_MCP_SERVER_NAME'], 'url': os.environ['CLAUDE_CODE_MCP_SERVER_URL'],"
                             " 'root': os.environ['CLAUDE_PLUGIN_ROOT'], 'cwd': os.getcwd()}))")
     out = asyncio.run(_run_headers_helper(_cfg(cmd, tmp_path)))
-    assert (out["tok"], out["plain"], out["name"], out["url"]) == ("False", "v", "api", "https://h/mcp")
+    # the allowlist, not a name denylist: an arbitrary variable never reaches the helper either
+    assert (out["tok"], out["plain"], out["name"], out["url"]) == ("False", "", "api", "https://h/mcp")
     assert Path(out["root"]) == tmp_path and Path(out["cwd"]).resolve() == tmp_path.resolve()
 
 

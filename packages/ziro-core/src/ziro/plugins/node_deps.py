@@ -44,6 +44,7 @@ cannot be verified. The ``present`` status therefore only ever applies to a
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -52,14 +53,16 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Literal
 from urllib.parse import urlparse
 
-from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree
+from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree, track, untrack
 from ziro.plugins.fetchers import NPM_DEFAULT_REGISTRY, npm_isolated_env
+from ziro.state.fileio import file_lock
 
 logger = logging.getLogger(__name__)
 
@@ -754,6 +757,7 @@ def _run_manager(
         start_new_session=os.name != "nt",
         creationflags=CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
     )
+    track(proc)  # a hangup or a quit kills it with the rest of the session's children
     try:
         out, err = proc.communicate(timeout=NODE_INSTALL_TIMEOUT_S)
     except subprocess.TimeoutExpired:
@@ -763,6 +767,8 @@ def _run_manager(
         except Exception:  # noqa: BLE001 - the process is already killed
             pass
         return -1, "", "", True
+    finally:
+        untrack(proc)
     return proc.returncode, out or "", err or "", False
 
 
@@ -822,6 +828,25 @@ def install_node_deps(plugin_id: str, plugin_dir: Path, *, headless: bool = Fals
             return _skip(blocked)
         if plan is None:
             return _skip(reason)
+        # ONE install per plugin at a time (this process's repair thread, an interactive update and a
+        # second Ziro process all end here): the sweep below would delete a running install's folder.
+        with _install_lock(root.parent):
+            return _install_locked(plugin_id, root, plan)
+    except Exception as exc:  # noqa: BLE001 - the packages are never worth an exception
+        return _failed(str(exc))
+
+
+def _install_lock(slot: Path) -> "contextlib.AbstractContextManager[None]":
+    """The cross-process lock of one plugin slot's Node install (the lock file lives outside the tree)."""
+    from ziro.core.paths import resolve_user_root
+
+    name = hashlib.sha256(str(slot.resolve()).encode()).hexdigest()[:24]
+    return file_lock(slot / INSTALL_DIR_PREFIX, lock_path=resolve_user_root() / "locks" / f"node-install-{name}.lock")
+
+
+def _install_locked(plugin_id: str, root: Path, plan: NodePlan) -> NodeDepsResult:
+    """The install proper, under :func:`_install_lock`. Never raises."""
+    try:
         if _installed_by_ziro(plugin_id, root):
             return NodeDepsResult("present")
         # A node_modules Ziro did not install is removed: the packages are
@@ -884,20 +909,21 @@ def prepare_node_deps(plugin_id: str, plugin_dir: Path, *, headless: bool = Fals
     its packages never keeps them, and the packages are rebuilt from the hashed
     lockfile. Never raises."""
     try:
-        strip_node_modules(plugin_dir)
+        with _install_lock(Path(plugin_dir).parent):  # the strip and the install are one step per plugin
+            strip_node_modules(plugin_dir)
+            return install_node_deps(plugin_id, plugin_dir, headless=headless)
     except OSError as exc:
         return _failed(f"the shipped node_modules could not be removed: {exc}")
-    return install_node_deps(plugin_id, plugin_dir, headless=headless)
 
 
-def ensure_enabled_node_deps() -> list[str]:
+def ensure_enabled_node_deps(stop: "threading.Event | None" = None) -> list[str]:
     """Install the Node dependencies of every ENABLED plugin that misses them.
 
     Only the plugins in the install ledger are visited (a Claude Code install
     is never touched: Claude Code installed its own packages). A plugin whose
     node_modules is the one Ziro installed is left alone; any other one is
     removed and rebuilt. Returns one notice per plugin whose packages were
-    installed."""
+    installed. ``stop`` ends the pass between two plugins (the session is over)."""
     from ziro.plugins import discovery, installer
 
     notices: list[str] = []
@@ -910,6 +936,8 @@ def ensure_enabled_node_deps() -> list[str]:
     except Exception:  # noqa: BLE001
         state = {}
     for plugin_id in sorted(ledger):
+        if stop is not None and stop.is_set():
+            break
         entry = ledger[plugin_id]
         if not isinstance(entry, dict):
             continue

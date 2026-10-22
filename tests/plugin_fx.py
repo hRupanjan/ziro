@@ -44,6 +44,8 @@ def plugin_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     try:
         fetchers = importlib.import_module("ziro.plugins.fetchers")
         fetchers.ssh_github_ok.cache_clear()
+        # every offline remote is a local repository: the one place the file protocol is switched back on
+        monkeypatch.setattr(fetchers, "GIT_CONFIG_EXTRA", ("protocol.file.allow=always",))
     except ImportError:  # before Task 3
         pass
     return tmp_path
@@ -124,7 +126,8 @@ def git_url_rewrite(monkeypatch: pytest.MonkeyPatch, base: Path, prefix: str = "
     from ziro.plugins import fetchers
 
     entry = f"url.{base.as_posix()}/.insteadOf={prefix}"
-    monkeypatch.setattr(fetchers, "GIT_CONFIG_EXTRA", (entry,))
+    # the offline remote is a local repository: the one place the file protocol is switched back on
+    monkeypatch.setattr(fetchers, "GIT_CONFIG_EXTRA", (entry, "protocol.file.allow=always"))
 
 
 def consent_ledger(pid: str, d: Path, decision: str = "install", **flags: object) -> Path:

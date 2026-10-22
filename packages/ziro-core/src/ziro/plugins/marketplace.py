@@ -210,7 +210,13 @@ def add_marketplace(name: str, source: str, ref: str | None = None) -> None:
     not one safe install segment (the name becomes a directory name) and for a
     source the Claude Code marketplace policy refuses (D58).
     """
-    _register_marketplace(name, source, source_dict_for(source, ref))
+    spec = source_dict_for(source, ref)
+    helper = fetchers._TRANSPORT_RE.match(source.strip()) is not None  # ``ext::sh -c ...``: a git transport helper
+    if helper or (spec.get("source") == "git" and _remote_git_url(str(spec.get("url") or "")) is None):
+        # plaintext (http, git), file: and transport helpers (ext::) are refused, like an entry's git source
+        raise MarketplaceRefused(
+            f'Marketplace "{printable_ascii(name)}" must use an https or ssh git url (or git@host:path)')
+    _register_marketplace(name, source, spec)
 
 
 def add_marketplace_spec(name: str, spec: Mapping[str, object]) -> None:

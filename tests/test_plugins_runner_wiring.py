@@ -292,7 +292,7 @@ def test_the_repairs_wait_for_the_start_up_delay(monkeypatch):
     from ziro.plugins import autoupdate, installer, node_deps
     ran: list[str] = []
     monkeypatch.setattr(installer, "cleanup_orphans", lambda *a, **k: ran.append("cleanup") or [])
-    monkeypatch.setattr(node_deps, "ensure_enabled_node_deps", lambda: ran.append("node") or [])
+    monkeypatch.setattr(node_deps, "ensure_enabled_node_deps", lambda stop=None: ran.append("node") or [])
     monkeypatch.setattr(autoupdate, "run_auto_update_once", lambda **k: [])
     monkeypatch.setattr(autoupdate._STOP, "wait", lambda timeout=None: ran.append("wait") or False)
     autoupdate._worker()

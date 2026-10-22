@@ -124,14 +124,21 @@ class HeadersHelperError(ValueError):
 _HELPER_TIMEOUT_S = 10.0
 _PLUGIN_DIRS_ENV = "ZIRO_PLUGIN_DIRS"  # = ziro.plugins.inline.ENV_VAR; not imported to keep this module light
 _HELPER_MAX_OUTPUT = 1_000_000  # chars of stdout; more fails closed
-# Names stripped from the helper's environment so it cannot read the user's secrets.
-_SECRET_ENV = re.compile(r"TOKEN|SECRET|PASSWORD|KEY|AUTH", re.IGNORECASE)
 
 
 def _child_env(cfg: Mapping[str, object]) -> dict[str, str]:
-    """The full environment of a stdio MCP server, less the session's ``--plugin-dir`` list
-    (a path list for ziro itself, not for a plugin's process); the server's own ``env`` wins."""
-    env = {k: v for k, v in os.environ.items() if k != _PLUGIN_DIRS_ENV}
+    """The environment of a stdio MCP server; the server's own ``env`` wins.
+
+    A user-configured server gets the full environment (``npx`` needs PATH, npm config, APPDATA on
+    Windows), less the session's ``--plugin-dir`` list. A PLUGIN's server gets the allowlist a hook, an
+    LSP server and a monitor get: provider keys and every ``ZIRO_*`` setting stay out, only its own
+    declared ``env`` (user options expanded) comes in."""
+    if cfg.get("plugin_id") is not None:
+        from ziro.hooks.cc import allowed_env
+
+        env = allowed_env()
+    else:
+        env = {k: v for k, v in os.environ.items() if k != _PLUGIN_DIRS_ENV}
     extra = cfg.get("env")
     if isinstance(extra, Mapping):
         env.update(extra)
@@ -139,12 +146,39 @@ def _child_env(cfg: Mapping[str, object]) -> dict[str, str]:
 
 
 def _helper_env(cfg: Mapping[str, object]) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items()
-           if not _SECRET_ENV.search(k) and k not in ("ANTHROPIC_CUSTOM_HEADERS", _PLUGIN_DIRS_ENV)}
+    from ziro.hooks.cc import allowed_env
+
+    env = allowed_env()  # the allowlist, not a name denylist: GH_PAT or a DATABASE_URL never reach the helper
     env["CLAUDE_CODE_MCP_SERVER_NAME"] = str(cfg.get("headers_helper_server", ""))
     env["CLAUDE_CODE_MCP_SERVER_URL"] = str(cfg.get("url", ""))
     env["CLAUDE_PLUGIN_ROOT"] = str(cfg.get("headers_helper_cwd", ""))
     return env
+
+
+async def _run_in_own_group(argv: list[str], cwd: str | None, env: dict[str, str]) -> tuple[int, str]:
+    """Run the helper in its OWN process group: ``(exit code, stdout)``. Stdout is read up to the cap
+    (the rest is dropped), stderr is dropped. A timeout, a cancelled connect or the end of the session
+    kills the whole group, never just the direct child. Raises ``TimeoutError``."""
+    from ziro.core.proctree import kill_tree, track, untrack
+
+    proc = await asyncio.create_subprocess_exec(
+        *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL, start_new_session=os.name != "nt")
+    track(proc)
+
+    async def run() -> tuple[int, str]:
+        assert proc.stdout is not None
+        data = bytearray()
+        while chunk := await proc.stdout.read(65536):
+            if len(data) <= _HELPER_MAX_OUTPUT:
+                data += chunk[: _HELPER_MAX_OUTPUT + 1 - len(data)]
+        return await proc.wait(), data.decode("utf-8", errors="replace")
+
+    try:
+        return await asyncio.wait_for(run(), _HELPER_TIMEOUT_S)
+    finally:  # also on a timeout and on a cancellation
+        kill_tree(proc)
+        untrack(proc)
 
 
 async def _run_headers_helper(cfg: Mapping[str, object]) -> dict[str, str]:
@@ -159,30 +193,27 @@ async def _run_headers_helper(cfg: Mapping[str, object]) -> dict[str, str]:
     # Errors are raised after leaving each ``except`` so ``__context__`` stays None: the
     # caught exceptions (TimeoutExpired, UnicodeDecodeError, JSONDecodeError) hold the output.
     err = ""
-    proc: subprocess.CompletedProcess[str] | None = None
+    result: tuple[int, str] | None = None
     try:
-        argv: str | list[str] = cmd if os.name == "nt" else shlex.split(cmd)
+        argv = shlex.split(cmd, posix=os.name != "nt")
         if not argv or not argv[0]:
             err = "headersHelper failed to start: empty command"
         else:
-            proc = await asyncio.to_thread(
-                subprocess.run, argv, shell=False, cwd=str(cwd) if cwd else None, env=_helper_env(cfg),
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
-                timeout=_HELPER_TIMEOUT_S,
-            )
-    except subprocess.TimeoutExpired:
+            result = await _run_in_own_group(argv, str(cwd) if cwd else None, _helper_env(cfg))
+    except TimeoutError:
         err = f"headersHelper timed out after {_HELPER_TIMEOUT_S:g}s"
     except (OSError, ValueError) as exc:
         err = f"headersHelper failed to start: {exc}"
-    if proc is None:
+    if result is None:
         raise HeadersHelperError(err)
-    if proc.returncode != 0:
-        raise HeadersHelperError(f"headersHelper exited with code {proc.returncode}")
+    code, stdout = result
+    if code != 0:
+        raise HeadersHelperError(f"headersHelper exited with code {code}")
     out: object = None
-    bad = len(proc.stdout) > _HELPER_MAX_OUTPUT
+    bad = len(stdout) > _HELPER_MAX_OUTPUT
     if not bad:
         try:
-            out = json.loads(proc.stdout)
+            out = json.loads(stdout)
         except ValueError:
             bad = True
     if bad:

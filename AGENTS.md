@@ -652,7 +652,7 @@ explicitly trusted** — the security spine.
   (`ZiroDefaults.read` for plugin `SKILL.md`, `SubagentLibrary.profile`, command templates, MCP config),
   never native ones; data dir `<USER_ROOT>/plugins/data/<id>`. Discovery also reads `<name>@skills-dir`
   plugins (`skills-dir/<name>`) from `.claude/skills` and `.ziro/skills`. Plugin http/sse `headersHelper`
-  runs only when trusted (`mcp_client._run_headers_helper`, fails closed); `ws` with headers is refused.
+  runs only when trusted (`mcp_client._run_headers_helper`, fails closed, in its own process group killed on a timeout or a cancel, the `hooks/cc.allowed_env()` allowlist plus the three `CLAUDE_*` variables); a plugin's stdio MCP server gets the same allowlist plus its declared `env` (`mcp_client._child_env` for a config carrying `plugin_id`; a user-configured server keeps the full environment); `ws` with headers is refused.
   `registry.py` `PluginRegistry`. Marketplace registry `<USER_ROOT>/marketplaces.json` (`marketplace.py`); the registry and the consent records are
   written only through `_update_marketplaces` / `_update_prompt_records` (read, change and atomic write inside one lock).
 - **One frontmatter splitter** (D86): `ziro/skills/frontmatter.py::split_frontmatter` / `read_frontmatter`
@@ -836,7 +836,14 @@ explicitly trusted** — the security spine.
   (`fetchers.refuse_escaping_links`, after the strip; it runs once, so a new kind is covered); npm runs in an empty tmp cwd with empty user/global config and the
   registry forced, and refuses tarball-looking names. Every child runs in its own process group and a
   timeout kills the tree (`core/proctree.py::kill_tree`, the one helper, shared with shell and CC hooks; it
-  only signals a group the child leads and never our own). A `command`
+  only signals a group the child leads and never our own). Every such child (npm/bun, git, command sources, CC hooks, monitors, the `headersHelper`) is also registered with
+  `proctree.track`/`untrack`; SIGHUP/SIGTERM (`lsp/process.py`) and the front ends' teardown (`_cancel_children`) call `proctree.cancel_session()`, which kills them all and refuses new ones
+  (`track` kills a child started afterwards), and `stop_auto_update()` kills the auto-update thread's children by thread name. `install_node_deps`/`prepare_node_deps` hold a
+  cross-process per-slot lock (`locks/node-install-<hash>.lock`), so the sweep of `.node-install-*` never deletes a running install; `ensure_enabled_node_deps(stop)` ends between plugins.
+  `state/fileio.file_lock` is ONE lock per lock file (a long bundle extraction blocks only its own path) and re-entrant per thread. `fetchers.download` has ONE policy: every hop goes through
+  `policy_hop_refusal` (archives, url marketplaces and url bundles alike); behind `HTTPS_PROXY` it connects through the proxy by NAME after vetting the target (`NO_PROXY` is judged on the original host; a
+  malformed proxy setting is a `FetchError`); git runs with `protocol.allow=never` plus `https`/`ssh` allowed (`GIT_PROTOCOL_CONFIG`), `marketplace add` accepts only https/ssh/`git@` git remotes, and a dependency's own source is
+  judged (`spec_refusal`) before `git ls-remote`. A `command`
   source refuses control characters and shows its argv with visible escapes before the prompt; off a TTY
   it is refused. Installs live in `<plugins>/.versions/<slot>/<version>-<hash8>/` (slot = last id segment,
   so same-named plugins of two marketplaces collide); old trees get a sibling `.orphaned_at` and are
@@ -1063,7 +1070,7 @@ explicitly trusted** — the security spine.
   follows an `/agent` switch) and `configure(active_ids=)` for the current thread; a repeat sync with the same specs,
   thread, gate and trust revision does nothing. Headless is `_plugins_headless()`. ONE manager per session, shut down on
   EVERY end path: `TurnRunner.session()` (`await ashutdown()`, then `kill_all_now()`), the REPL's `finally`
-  (`shutdown_lsp()`), an atexit hook, and SIGTERM/SIGHUP (installed only over the default action, chained in front of an
+  (`shutdown_lsp()`), an atexit hook, and SIGTERM/SIGHUP (which also end every other own-session child, see `proctree.cancel_session`; installed only over the default action, chained in front of an
   application handler, never over `SIG_IGN`; `lsp/process.py`; EVERY front end (TUI launcher, rich REPL `chat()`, `-p`,
   `ziro-once`) calls `_install_lsp_process_hooks()` on the MAIN thread at startup, because the manager itself is built
   on a worker thread where a handler cannot be installed). Managers of one workspace share the `ziro-lsp` loop thread; every `ziro.lsp*` record goes to `lsp.log`, never stderr, in

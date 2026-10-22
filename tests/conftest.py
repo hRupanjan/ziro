@@ -311,3 +311,14 @@ def fake_links(monkeypatch):
             return real(p, *a, **kw)
         monkeypatch.setattr(os, "readlink", readlink)
     return install
+
+
+@pytest.fixture(autouse=True)
+def _no_cancelled_session():
+    """A test that ends a session (``proctree.cancel_session``) must not stop the children of the next one."""
+    from ziro.core import proctree
+
+    proctree.reset_cancel()
+    yield
+    proctree.kill_all()
+    proctree.reset_cancel()
