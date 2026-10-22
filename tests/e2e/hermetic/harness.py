@@ -127,16 +127,9 @@ class Sandbox:
     def seed(self) -> None:
         """Files that point the bundled `default` agent at the scripted model and keep every
         catalog and bundled MCP server off the network (see README.md)."""
-        agent = self.ziro_home / "agents" / "default"
-        agent.mkdir(parents=True, exist_ok=True)
-        (agent / "settings.yaml").write_text(
-            "meta:\n"
-            "  provider: openai\n"
-            f"  model: {MODEL_ID}\n"
-            "mcp:\n"
-            "  servers:\n"
-            "    deepwiki:\n"
-            "      enabled: false\n", encoding="utf-8")
+        self.settings: dict[str, Any] = {"meta": {"provider": "openai", "model": MODEL_ID},
+                                         "mcp": {"servers": {"deepwiki": {"enabled": False}}}}
+        self.write_settings()
         # tiktoken downloads its BPE file into <TMPDIR>/data-gym-cache on first use; seed a private cache
         # from the machine's one (a public vocabulary file) so the throwaway TMPDIR does not mean a download.
         cache = self.root / "tiktoken-cache"
@@ -153,12 +146,22 @@ class Sandbox:
             "supported_parameters": ["temperature", "tools"], "input_modalities": ["text"],
             "provider": "scripted"}}), encoding="utf-8")
 
+    def write_settings(self) -> None:
+        """Write the user-layer override of the bundled `default` agent (it deep-merges over the shipped one)."""
+        import yaml
+        agent = self.ziro_home / "agents" / "default"
+        agent.mkdir(parents=True, exist_ok=True)
+        (agent / "settings.yaml").write_text(yaml.safe_dump(self.settings), encoding="utf-8")
+
+    def set_setting(self, section: str, **values: Any) -> None:
+        """Merge `values` into a section of that override (set it before the first launch)."""
+        self.settings.setdefault(section, {}).update(values)
+        self.write_settings()
+
     def allow_children(self, *agent_ids: str) -> None:
         """Let the `default` agent spawn these (plugin) agents too; its shipped allowlist is read-only natives."""
-        f = self.ziro_home / "agents" / "default" / "settings.yaml"
         natives = ("scout", "fact_checker", "reflector", "reviewer", "summarizer")
-        listing = "".join(f"    - {a}\n" for a in (*natives, *agent_ids))
-        f.write_text(f.read_text(encoding="utf-8") + f"subagents:\n  allowed_children:\n{listing}", encoding="utf-8")
+        self.set_setting("subagents", allowed_children=[*natives, *agent_ids])
 
     @property
     def keyring_file(self) -> Path:
