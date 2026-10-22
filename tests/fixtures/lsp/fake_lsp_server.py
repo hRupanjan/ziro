@@ -68,6 +68,15 @@ def handle(msg):
 
     if method == "initialize":
         ROOT["uri"] = params.get("rootUri") or "file:///"
+        if "spawn_child" in MODES:  # a grandchild in the server's process group (like tsserver)
+            import subprocess
+
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+            log({"event": "child", "pid": child.pid})
+        if "noisy_stderr" in MODES:
+            for _ in range(3000):
+                sys.stderr.write("noise \x1b[31m\u202e" + "x" * 900 + "\n")
+            sys.stderr.flush()
         if "slow_initialize" in MODES:
             time.sleep(5)
         reply({"capabilities": {
