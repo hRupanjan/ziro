@@ -659,7 +659,7 @@ def _theme(session: ChatSession, arg: str, console: Console) -> CommandResult:
     from rich.console import Console as RichConsole
 
     from ziro.core.ui_prefs import set_theme_pref
-    from ziro_cli.tui.theme import active, discover_palettes, set_active, to_rich_theme
+    from ziro_cli.tui.theme import active, discover_palettes, set_active, theme_choices, to_rich_theme
 
     name = arg.strip()
     # ONE discovery: the list and the palette come from the SAME snapshot, so
@@ -669,8 +669,7 @@ def _theme(session: ChatSession, arg: str, console: Console) -> CommandResult:
     if not name:
         current = active().name
         console.print("Themes (-> = active):")
-        for theme_name in sorted(palettes):
-            label = palettes[theme_name].label
+        for theme_name, label in theme_choices(palettes):
             marker = "->" if theme_name == current else "  "
             console.print(f"  {marker} {_safe(theme_name)}  {_safe(label)}")
         return CommandResult()
@@ -2016,10 +2015,7 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
     replaces its palette; the TUI re-applies the theme after every plugin
     command, and so does the REPL (not only after ``/reload-plugins``)."""
     result = _plugins_run(session, arg, console)
-    try:
-        _reapply_active_theme(console)
-    except Exception:  # noqa: BLE001 - a repaint must never fail a plugin command
-        pass
+    _reapply_active_theme(console)
     return result
 
 
@@ -2134,17 +2130,23 @@ def _reapply_active_theme(console: Console) -> None:
 
     The palette object of a plugin theme is replaced when the registry is
     rebuilt, so the colours that are painted are refreshed. A theme that is
-    gone leaves the active palette alone."""
+    gone leaves the active palette alone. Never raises: a repaint must not fail
+    a plugin command."""
     from rich.console import Console as RichConsole
 
     from ziro_cli.tui.theme import active, refresh_active, to_rich_theme
 
-    before = active()
-    palette = refresh_active()
-    if palette == before:
-        return
-    if isinstance(console, RichConsole):
-        console.push_theme(to_rich_theme(palette))
+    try:
+        before = active()
+        palette = refresh_active()
+        if palette == before:
+            return
+        if isinstance(console, RichConsole):
+            console.push_theme(to_rich_theme(palette))
+    except Exception:  # noqa: BLE001 - a broken plugin theme never breaks the UI
+        from loguru import logger
+
+        logger.debug("the active theme could not be re-applied", exc_info=True)
 
 
 def register_builtins(registry: CommandRegistry) -> None:

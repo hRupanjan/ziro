@@ -61,6 +61,7 @@ state file helpers are imported inside the functions that need them.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import itertools
 import json
@@ -70,7 +71,7 @@ import shutil
 import sys
 import tarfile
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -154,18 +155,17 @@ _VAR_RE = re.compile(r"\$\{([^}]+)\}")
 # The second form of the same thing: ``%name%``. The name is looked up in the
 # same closed table, so no environment variable enters a command either way.
 _PCT_VAR_RE = re.compile(r"%([A-Za-z_][A-Za-z0-9_]*)%")
-# Any C0 control character (and DEL): a value that holds one can never reach
-# an argv list or an environment.
-_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
-
 # The unique suffix of a fresh extraction directory (a fixed name would make
 # two concurrent extractions fight over the same folder).
 _TMP_COUNTER = itertools.count(1)
 
 
 def _has_control_chars(value: str) -> bool:
-    """Whether a string holds a control character (or a DEL)."""
-    return bool(_CONTROL_RE.search(value))
+    """Whether a string holds a control character: it can never reach an argv
+    list or an environment."""
+    from ziro.plugins.text import has_control
+
+    return has_control(value)
 
 
 # --- the bundle marker --------------------------------------------------------
@@ -276,6 +276,11 @@ def _stamped_sha256(archive: Path) -> str:
     return digest
 
 
+def _tree_name(archive: Path, digest: str) -> str:
+    """The directory name of the extraction of an archive's bytes."""
+    return f"{archive.stem}-{digest[:12]}"
+
+
 def extracted_dir(cache: Path, archive: Path) -> tuple[Path | None, str | None]:
     """Where the extraction of an archive goes, or the error text.
 
@@ -288,7 +293,7 @@ def extracted_dir(cache: Path, archive: Path) -> tuple[Path | None, str | None]:
         digest = _archive_sha256(archive)
     except Exception as exc:  # noqa: BLE001 - an unreadable archive is an error text
         return None, str(exc)
-    return cache / f"{archive.stem}-{digest[:12]}", None
+    return cache / _tree_name(archive, digest), None
 
 
 def archive_digest(archive: Path) -> str | None:
@@ -1087,13 +1092,33 @@ def safe_extract(archive: Path, dest: Path) -> str | None:
     return None
 
 
+@contextlib.contextmanager
+def _extraction_lock(cache: Path) -> Iterator[None]:
+    """Serialize the check, delete and re-extract of one cache dir across processes.
+
+    Two ziro processes (the TUI and ``ziro plugin info``, a queue worker) would
+    otherwise remove the tree the other one just moved into place. The lock file
+    lives in the user root, keyed by the cache dir, never inside the plugin tree
+    (a file there would change the plugin's hash)."""
+    from ziro.core.paths import resolve_user_root
+    from ziro.state.fileio import file_lock
+
+    try:
+        key = str(Path(cache).resolve())
+    except (OSError, RuntimeError, ValueError):
+        key = str(cache)
+    name = hashlib.sha256(key.encode()).hexdigest()[:16]
+    with file_lock(Path(cache), lock_path=resolve_user_root() / "locks" / f"bundle-{name}.lock"):
+        yield
+
+
 def ensure_extracted(
-    cache: Path, archive: Path, *, binding: str = "",
+    cache: Path, archive: Path, *, binding: str = "", fresh: bool = False,
 ) -> tuple[Path | None, str | None]:
     """The extracted tree of an archive, extracted once.
 
     The tree is REUSED only when it is the tree this module extracted from
-    these archive bytes: the archive is re-hashed, the record (a Ziro-owned
+    these archive bytes: the archive is hashed, the record (a Ziro-owned
     state file OUTSIDE the plugin tree) has to name this tree, this archive
     digest and this plugin content binding, and the tree has to hold the
     files the ARCHIVE holds. A tree that was planted (with a forged record
@@ -1101,13 +1126,30 @@ def ensure_extracted(
     another archive is removed and built again from the archive (whose bytes
     the consent covers).
 
+    The archive digest is memoized per (path, size, mtime_ns, inode), so a
+    config build does not read a whole archive each time; ``fresh=True`` (the
+    launch seam) hashes it for real. The check, the delete and the extraction
+    run under a cross-process lock keyed by the cache dir, so a tree is never
+    removed while another process is putting it in place.
+
     The error text or ``None`` is returned.
     """
     try:
-        digest = _archive_sha256(archive)  # once: the tree name and the checks share it
+        with _extraction_lock(cache):
+            return _ensure_extracted_locked(cache, archive, binding, fresh)
+    except OSError as exc:  # a refused lock (a symlink at the lock path)
+        return None, f"the bundle cache could not be locked: {exc}"
+
+
+def _ensure_extracted_locked(
+    cache: Path, archive: Path, binding: str, fresh: bool,
+) -> tuple[Path | None, str | None]:
+    try:
+        # once: the tree name and the checks share it
+        digest = _archive_sha256(archive) if fresh else _stamped_sha256(archive)
     except Exception as exc:  # noqa: BLE001 - an unreadable archive is a note, not a crash
         return None, str(exc)
-    dest = cache / f"{archive.stem}-{digest[:12]}"
+    dest = cache / _tree_name(archive, digest)
     key = _record_key(cache, digest, binding)
     if _tree_is_verified(key, dest, archive, digest, binding):
         return dest, None
@@ -1145,7 +1187,7 @@ def verify_at_spawn(info: Mapping[str, object]) -> Path:
     tree = str(info.get("tree") or "")
     if not archive.name or not cache.name:
         raise ValueError("the bundle was not verified: it names no archive")
-    dest, error = ensure_extracted(cache, archive, binding=binding)
+    dest, error = ensure_extracted(cache, archive, binding=binding, fresh=True)
     if error is not None or dest is None:
         raise ValueError(f"the bundle was not verified: {error or 'the archive could not be extracted'}")
     if tree and str(dest) != tree:

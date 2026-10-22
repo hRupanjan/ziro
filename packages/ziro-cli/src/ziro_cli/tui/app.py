@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 
     from langchain_core.messages import HumanMessage
     from textual.timer import Timer
+    from textual.worker import Worker
 
     from ziro.plugins.invocables import PendingMacro
     from ziro.runtime.runner import TurnResult, TurnRunner
@@ -255,7 +256,8 @@ class ZiroTUI(App):
         # A turn is SCHEDULED or running. The turn worker is exclusive, so a
         # second one would cancel the first: every turn start goes through
         # this flag, and the wake waits behind it (a typed line always wins).
-        self._turn_scheduled: bool = False
+        self._scheduled_worker: "Worker | None" = None
+        self._turn_scheduled_flag = False
         # The prepared monitor wakes, waiting for their turn (behind the lines
         # the user typed). They run in the same drain worker as the typed
         # lines. It is a LIST: a second wake must never drop the first one's
@@ -830,6 +832,24 @@ class ZiroTUI(App):
                 self._monitor_wake_due.add(label)
                 self._drain_monitor_wake()
 
+    def _drop_monitor_ui_state(self) -> None:
+        """Forget the monitor lines and wakes of the thread that was left.
+
+        The manager drops the unread lines of a cleared or replaced conversation;
+        the UI's own copies (the buffered lines, the due wakes, the prepared wake
+        turns and their timers) would otherwise be written into the NEW
+        thread's transcript or wake it."""
+        self._pending_monitor_lines.clear()
+        self._monitor_lines_dropped = 0
+        self._monitor_wake_due.clear()
+        self._pending_wakes.clear()
+        for timer in self._monitor_wake_timers.values():
+            try:
+                timer.stop()
+            except Exception:  # noqa: BLE001 - a teardown never raises
+                pass
+        self._monitor_wake_timers.clear()
+
     def _flush_monitor_lines(self) -> None:
         """Write the queued monitor lines to the transcript (at most 50 at a time).
 
@@ -990,7 +1010,6 @@ class ZiroTUI(App):
         for label in allowed:
             self._monitor_wake_last[label] = now
             self._monitor_wake_due.discard(label)
-        self._monitor_wake_turns.append(now)
         if self._turn_scheduled or self._pending_input or self._pending_reinvokes or self._pending_wakes:
             # A turn is scheduled or the user has a line queued: the wake waits
             # BEHIND them (a typed line always wins). It runs in the same drain
@@ -1004,6 +1023,7 @@ class ZiroTUI(App):
         """Start the prepared wake turn (it may still have been overtaken)."""
         if not self._wake_may_fire():
             return
+        self._monitor_wake_turns.append(time.monotonic())  # counts against the window only now
         self._write_wake_notice(human)
         self._start_turn(human)
 
@@ -1012,6 +1032,7 @@ class ZiroTUI(App):
         the user typed)."""
         if not self._wake_may_fire():
             return
+        self._monitor_wake_turns.append(time.monotonic())  # counts against the window only now
         self._write_wake_notice(human)
         await self._drive(human)
 
@@ -1913,8 +1934,7 @@ class ZiroTUI(App):
         reinvokes, self._pending_reinvokes = self._pending_reinvokes, []
         if not pending and not wakes and not reinvokes:
             return
-        self._turn_scheduled = True
-        self.run_worker(self._drain_seq(pending, wakes, reinvokes), exclusive=True)
+        self._schedule_worker(self._drain_seq(pending, wakes, reinvokes))
 
     def _drain_subagent_events(self) -> None:
         """Phase 2: deliver background-subagent completions queued during a turn,
@@ -2955,8 +2975,11 @@ class ZiroTUI(App):
         from ziro.plugins.text import printable_ascii
 
         log = self.query_one(TranscriptLog)
+        thread_before = getattr(self.runner, "thread_id", None)
         try:
             await self._submit(coro)
+            if getattr(self.runner, "thread_id", None) != thread_before:
+                self._drop_monitor_ui_state()  # the old thread's lines are not this one's
             self._path_index = None  # agent may have changed: re-read fs policy
             if clear:
                 log.clear()
@@ -3116,6 +3139,54 @@ class ZiroTUI(App):
         target.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
         log.write(f"[dim]Saved {len(rows)} messages → {target}[/dim]")
 
+    @property
+    def _turn_scheduled(self) -> bool:
+        """Whether a turn is scheduled in the exclusive worker (or its drain).
+
+        The flag follows the WORKER: a worker that was replaced or cancelled
+        before its coroutine took a first step never runs the coroutine's
+        ``finally`` (and Textual posts no state change for it either), so a
+        flag that only the coroutine clears would stay set forever and the TUI
+        would queue every later line. A cancelled or finished worker is
+        therefore not a scheduled turn."""
+        if not self._turn_scheduled_flag:
+            return False
+        worker = self._scheduled_worker
+        if worker is not None and (worker.is_cancelled or worker.is_finished):
+            self._turn_scheduled_flag = False
+            self._scheduled_worker = None
+        return self._turn_scheduled_flag
+
+    @_turn_scheduled.setter
+    def _turn_scheduled(self, value: bool) -> None:
+        self._turn_scheduled_flag = value
+        self._scheduled_worker = None  # the caller that schedules assigns the new worker
+
+    def _schedule_worker(self, coro: "Coroutine[Any, Any, None]") -> None:
+        """Run ``coro`` in the exclusive worker and mark a turn as SCHEDULED.
+
+        A worker that cannot even be created clears the mark again (and closes
+        the coroutine it will never await), so the TUI cannot stay stuck on
+        "queued (after current turn)"."""
+        self._turn_scheduled = True
+        try:
+            self._scheduled_worker = self.run_worker(coro, exclusive=True)
+        except BaseException:
+            self._turn_scheduled = False
+            coro.close()
+            raise
+
+    def on_worker_state_changed(self, event: "Worker.StateChanged") -> None:
+        """The scheduled turn's worker ended: whatever was queued behind it runs."""
+        from textual.worker import WorkerState
+
+        if event.worker is not self._scheduled_worker:
+            return  # an older worker's end: a newer turn was scheduled since
+        if event.state in (WorkerState.SUCCESS, WorkerState.ERROR, WorkerState.CANCELLED):
+            self._turn_scheduled = False
+            if self._pending_input or self._pending_wakes or self._pending_reinvokes:
+                self.call_after_refresh(self._drain_pending)
+
     def _start_turn(self, human: "HumanMessage") -> None:
         """Live-input path: schedule the turn in the exclusive worker (non-blocking,
         so typing stays responsive). The queue-drain path awaits ``_drive`` directly.
@@ -3123,8 +3194,7 @@ class ZiroTUI(App):
         The flag marks the turn as SCHEDULED: the worker is exclusive, so a
         second turn worker would cancel this one. Every other turn start (the
         wake, the queue drain) checks it and waits instead."""
-        self._turn_scheduled = True
-        self.run_worker(self._drive_turn(human), exclusive=True)
+        self._schedule_worker(self._drive_turn(human))
 
     async def _drive_turn(self, human: "HumanMessage") -> None:
         """Run one scheduled turn and clear the scheduled flag when it ends."""

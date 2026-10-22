@@ -271,7 +271,7 @@ class WizardScreen(ModalScreen[bool | str]):
             # it already resolved instead of discovering it again on every
             # arrow key (a discovery walks the plugin trees).
             self._theme_palettes = dict(discover_palettes())
-            names = [name for name, _ in theme_choices()]
+            names = [name for name, _ in theme_choices(self._theme_palettes)]
             # markup=False: a theme name is external data (a plugin theme's
             # name), not markup.
             ol = OptionList(*[Option(n, id=n) for n in names], id="wizard-theme-list", markup=False)

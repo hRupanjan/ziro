@@ -537,6 +537,20 @@ def tree_signature_state(plugin_dir: Path) -> TreeSignature:
             h.update(b"\0")
             h.update(str(getattr(dst, "st_ino", 0)).encode())
             h.update(b"\0")
+        if current == base:
+            # The walk prunes what the hash skips (the root ``.git``, ``node_modules``
+            # and ``.mcpb-cache``, but the bundle downloads): a server that writes
+            # its state in its extraction dir must not change the signature.
+            kept = []
+            for entry in entries:
+                if entry.name in HASH_EXCLUDED_DIRS:
+                    if entry.name == HASH_INCLUDED_PATHS[0]:
+                        downloads = Path(entry.path) / HASH_INCLUDED_PATHS[1]
+                        if downloads.is_dir() and not downloads.is_symlink() and not Path(entry.path).is_symlink():
+                            stack.append(downloads)
+                    continue
+                kept.append(entry)
+            entries = kept
         for entry in entries:
             path = Path(entry.path)
             try:

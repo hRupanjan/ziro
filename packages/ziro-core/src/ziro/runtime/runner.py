@@ -1593,19 +1593,29 @@ def _resolve_headless_output_style(
     (a style is prompt text, so it is a consent-gated grant), and it is the
     style the run selects. The check reads the SAME resolution the prompt path
     reads (:func:`ziro.plugins.output_styles.resolve_output_style`), so the CLI
-    can never say yes to a style the run would drop. An unavailable name warns
-    on stderr (main thread, before the engine runs) and is dropped."""
+    can never say yes to a style the run would drop. An unavailable name is
+    reported on stderr (main thread, before the engine runs) and the caller
+    refuses to start the run."""
     if not name:
         return None
-    from ziro.plugins.output_styles import DEFAULT_STYLE, output_style_available
+    from ziro.plugins.output_styles import DEFAULT_STYLE, output_style_available, resolve_output_style
     from ziro.plugins.text import printable_ascii
 
     if name == DEFAULT_STYLE:
         return name
     if output_style_available(name, configurable):
         return name
+    # A style another plugin FORCES wins over ``--output-style``: say so, so a
+    # real, trusted style is not reported as unavailable without a reason.
+    winner = resolve_output_style(configurable)
+    why = (
+        f" (the plugin style '{printable_ascii(winner.id)}' is forced and wins)"
+        if winner is not None and winner.force_for_plugin and winner.id != name
+        else ""
+    )
     print(
-        f"[ziro] output style '{printable_ascii(name)}' is not available, using none.",
+        f"[ziro] output style '{printable_ascii(name)}' is not available{why}; "
+        "the run was not started.",
         file=sys.stderr,
     )
     return None

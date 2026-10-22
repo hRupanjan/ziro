@@ -183,11 +183,11 @@ def test_a_theme_can_not_hide_the_error_colour_on_the_surface():
 
 
 def test_the_built_in_palettes_pass_the_contrast_guard():
-    from ziro_cli.tui.cc_theme import LIGHT_BASE, min_contrast_ratio
+    from ziro_cli.tui.cc_theme import CONTRAST_PAIRS, LIGHT_BASE, contrast_ratio
     from ziro_cli.tui.theme import BUILTIN_CARBON, BUILTIN_ZIRO
 
     for pal in (BUILTIN_ZIRO, BUILTIN_CARBON, LIGHT_BASE):
-        assert min_contrast_ratio(pal) >= 2.0
+        assert min(contrast_ratio(getattr(pal, fg), getattr(pal, bg)) for fg, bg, _ in CONTRAST_PAIRS) >= 2.0
 
 
 # The hostile single-key themes: one key each, the one surface or text colour

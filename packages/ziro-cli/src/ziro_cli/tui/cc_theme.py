@@ -39,6 +39,10 @@ import re
 from dataclasses import replace
 from pathlib import Path
 
+from loguru import logger
+
+from ziro.plugins.manifest import MAX_THEME_BYTES
+from ziro.plugins.text import strip_control, theme_id, theme_slug
 from ziro_cli.tui.theme import BUILTIN_ZIRO, Palette, _colour
 
 # D55: the fixed Claude Code -> Ziro slot table. ``subtle`` comes BEFORE
@@ -65,7 +69,6 @@ LIGHT_BASE = Palette(
 _SLOTS = ("background", "surface", "panel", "foreground", "primary", "secondary", "muted", "error")
 
 # The caps on the plugin-provided data.
-MAX_THEME_BYTES = 64 * 1024
 MAX_OVERRIDE_KEYS = 32
 MAX_LABEL_CHARS = 80
 
@@ -124,19 +127,10 @@ CONTRAST_PAIRS: tuple[tuple[str, str, float], ...] = (
 # The slots a palette paints as a foreground, in the order they are repaired.
 _TEXT_SLOTS: tuple[str, ...] = ("foreground", "primary", "secondary", "muted", "error")
 
-_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
-
-
-def theme_slug(stem: str) -> str:
-    """The theme id part: the file stem, lowercased, with every character
-    outside ``[a-z0-9_-]`` replaced by a dash."""
-    return re.sub(r"[^a-z0-9_-]", "-", stem.lower())
-
-
 def _safe_text(value: object, limit: int = 120) -> str:
     """A plugin-provided string made safe for a note: no control characters,
     bounded length."""
-    return _CONTROL_RE.sub("", str(value))[:limit]
+    return strip_control(str(value))[:limit]
 
 
 def _parse_colour(value: object) -> str | None:
@@ -227,15 +221,6 @@ def _palette_floor(
     ):
         return need
     return min(need, contrast_ratio(getattr(base, fg), getattr(base, bg)))
-
-
-def min_contrast_ratio(palette: Palette) -> float:
-    """The worst contrast of a palette over the pairs the TUI paints."""
-    ratios = [
-        contrast_ratio(getattr(palette, fg), getattr(palette, bg))
-        for fg, bg, _ in CONTRAST_PAIRS
-    ]
-    return min(ratios) if ratios else 0.0
 
 
 def _floor(
@@ -467,7 +452,7 @@ def _label(data: object, stem: str) -> str:
     the file stem. Control characters are dropped and the length is capped."""
     name = data.get("name") if isinstance(data, dict) else None
     label = name if isinstance(name, str) and name.strip() else stem
-    return _CONTROL_RE.sub("", label).strip()[:MAX_LABEL_CHARS]
+    return strip_control(label).strip()[:MAX_LABEL_CHARS]
 
 
 def _plugin_may_contribute(plugin: object) -> bool:
@@ -583,29 +568,32 @@ def plugin_palettes() -> dict[str, Palette]:
     for plugin in discovery._surface_plugins():
         if plugin.id not in active:
             continue
-        if not _plugin_may_contribute(plugin):
+        try:
+            if not _plugin_may_contribute(plugin):
+                continue
+        except Exception:  # noqa: BLE001 - one broken plugin offers no theme
+            logger.debug("the plugin {} could not be judged for themes", plugin.id, exc_info=True)
             continue
-        segment = plugin.id.rsplit("/", 1)[-1] or plugin.id
         for comp in plugin.components:
             if comp.kind != "theme":
                 continue
             stem = Path(comp.path).stem
             slug = theme_slug(stem)
-            theme_id = f"{segment}:{slug}"
-            if theme_id in seen:
+            tid = theme_id(plugin.id, comp.path)
+            if tid in seen:
                 continue  # the first theme of an id wins
-            seen.add(theme_id)
+            seen.add(tid)
             if not _within_size_cap(plugin, comp.path):
                 add_note(plugin, f'Theme "{slug}": the file is too large; it is ignored')
                 continue
             data = comp.payload.get("config")
             palette, notes = translate_cc_theme(
-                data, theme_id=theme_id, slug=slug, label=_label(data, stem)
+                data, theme_id=tid, slug=slug, label=_label(data, stem)
             )
             for note in notes:
                 add_note(plugin, note)
             if palette is not None:
-                out[theme_id] = palette
+                out[tid] = palette
     if len(_PALETTE_CACHE) > 32:
         _PALETTE_CACHE.clear()
     _PALETTE_CACHE[key] = out

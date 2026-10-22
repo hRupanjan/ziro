@@ -205,8 +205,12 @@ def test_the_repl_reapplies_the_theme_after_a_plugin_command(monkeypatch):
     result = B._plugins(object(), "update local/x", Console())  # type: ignore[arg-type]
     assert isinstance(result, CommandResult)
     assert calls == ["run", "theme"]
-    # a failing repaint never fails the command
-    monkeypatch.setattr(B, "_reapply_active_theme", lambda console: 1 / 0)
+    # a failing repaint never fails the command (the repaint itself never raises)
+    from ziro_cli.tui import theme
+
+    monkeypatch.undo()
+    monkeypatch.setattr(B, "_plugins_run", lambda session, arg, console: CommandResult())
+    monkeypatch.setattr(theme, "refresh_active", lambda: 1 / 0)
     assert isinstance(B._plugins(object(), "list", Console()), CommandResult)  # type: ignore[arg-type]
 
 

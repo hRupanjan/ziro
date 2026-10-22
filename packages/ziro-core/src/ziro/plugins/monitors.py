@@ -49,7 +49,7 @@ This module is the engine half (PR 6, plan decisions 6 to 11):
   its ceiling slot. A plugin that leaves the registry (an uninstall, a
   rename) has its monitors stopped; a plugin that is merely DISABLED keeps its
   process (D56) but its lines reach neither the model nor the UI.
-* **A ``/clear`` does not stop a monitor** (D101): ``move_thread`` re-keys the
+* **A ``/clear`` does not stop a monitor** (D101): ``switch_thread(..., drop_pending=True)`` re-keys the
   per-thread state to the new thread and records the mapping, so a reader that
   captured the old thread id delivers its lines to the new one. A THREAD SWITCH
   does the same (``switch_thread``): the monitors are session level, so their
@@ -82,6 +82,7 @@ are imported inside the functions.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import itertools
 import os
 import re
@@ -92,7 +93,7 @@ from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import IO, TYPE_CHECKING, NamedTuple
 
 from loguru import logger
 
@@ -474,22 +475,6 @@ class MonitorManager:
 
     # --- the thread move (``/clear`` and the thread switch) ------------------
 
-    def move_thread(self, old_thread_id: str, new_thread_id: str) -> None:
-        """Re-key a thread's monitor state after ``/clear`` (D101).
-
-        The monitors are SESSION level: ``/clear`` does not stop them, so the
-        thread they were started for is gone while their output keeps coming.
-        This moves the per-thread state to the new thread and records the
-        mapping, so a reader that captured the old thread id delivers its
-        lines to the new one.
-
-        The lines the OLD thread had not handed to the model are NOT carried
-        over: the conversation was cleared, so they belong to the thread that
-        is gone (they are dropped, never shown twice, and never injected into
-        the new conversation).
-        """
-        self.switch_thread(old_thread_id, new_thread_id, drop_pending=True)
-
     def switch_thread(
         self, old_thread_id: str, new_thread_id: str, *, drop_pending: bool = False
     ) -> None:
@@ -559,14 +544,6 @@ class MonitorManager:
             # The lines that arrive from now on belong to the thread that is
             # now active (the model of that thread reads them).
             self._current_thread = new_thread_id
-
-    def set_current_thread(self, thread_id: str | None) -> None:
-        """The session's active thread, without moving any state.
-
-        The lines a monitor delivers from now on belong to that thread: the
-        model of that thread reads them and the REPL prints them there."""
-        with self._lock:
-            self._current_thread = thread_id or None
 
     def drop_thread_lines(self, thread_id: str) -> None:
         """Drop the lines a thread's model has not read yet.
@@ -899,15 +876,32 @@ class MonitorManager:
         The reader never writes stdout or stderr: the lines go to the manager
         (and to the UI sink), and a failure is a log line."""
         partial = ""
+        # The reader takes the RAW bytes (no human-facing footer in them) and
+        # decodes them incrementally, so a character cut by the read bound is
+        # finished by the next read instead of becoming two U+FFFD.
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
         try:
             while True:
-                out, _err, running, code = await shell.read_new(64_000)
-                partial = await self._deliver_chunk(thread_id, label, plugin_id, partial + out)
+                raw, _err, running, code = await shell.read_new_raw(64_000)
+                partial = await self._deliver_chunk(
+                    thread_id, label, plugin_id, partial + decoder.decode(raw).replace("\r\n", "\n")
+                )
                 if not running:
-                    # The process is gone: read once more, the bytes it wrote
-                    # just before it exited are still in the file.
-                    out, _err, _running, code = await shell.read_new(64_000)
-                    partial = await self._deliver_chunk(thread_id, label, plugin_id, partial + out)
+                    # The process is gone: drain the file (the bytes it wrote
+                    # just before it exited, a flooded tail included).
+                    drained = 0
+                    while drained <= MAX_OUTPUT_BYTES:  # a flooded tail is bounded too
+                        raw, _err, _running, code = await shell.read_new_raw(64_000)
+                        if not raw:
+                            break
+                        drained += len(raw)
+                        partial = await self._deliver_chunk(
+                            thread_id, label, plugin_id,
+                            partial + decoder.decode(raw).replace("\r\n", "\n"),
+                        )
+                    partial = await self._deliver_chunk(
+                        thread_id, label, plugin_id, partial + decoder.decode(b"", final=True)
+                    )
                     if partial:
                         self._deliver(thread_id, label, partial, plugin_id)
                     self._deliver(thread_id, label, f"monitor exited (code {code})", plugin_id)
@@ -1141,6 +1135,8 @@ class MonitorManager:
             running = list(self._running)
             self._running = []
             self._started = set()
+            self._refused.clear()  # a refusal of the last session is reported again
+            self._label_plugins.clear()
             self._pending.clear()
             self._dropped.clear()
             self._last.clear()
@@ -1472,15 +1468,16 @@ def _safe_bin_dir(base: Path) -> Path | None:
         return None
 
 
-def _kill_process_tree(proc: "asyncio.subprocess.Process") -> None:
-    """Kill a monitor process AND its children (the shared tree killer).
-
-    Used when a spawn is cancelled: the transport's close kills the direct
-    child only, so a monitor's own children would survive as orphans."""
+def _kill_spawned_tree(task: "asyncio.Future[asyncio.subprocess.Process]") -> None:
+    """Done-callback of a spawn whose caller was cancelled: kill the process tree
+    it created (the transport's close kills the direct child only, so a
+    monitor's own children would survive as orphans). Never raises."""
     try:
+        if task.cancelled() or task.exception() is not None:
+            return
         from ziro.core.proctree import kill_tree
 
-        kill_tree(proc)
+        kill_tree(task.result())
     except Exception:  # noqa: BLE001 - a process that is already gone is fine
         pass
 
@@ -1545,32 +1542,40 @@ async def _spawn_monitor(
     bg_dir.mkdir(parents=True, exist_ok=True)
     out_file = bg_dir / f"{handle}.out"
     err_file = bg_dir / f"{handle}.err"
-    out_fh = open(out_file, "ab")
-    err_fh = open(err_file, "ab")
     proc: "asyncio.subprocess.Process | None" = None
+    out_fh: IO[bytes] | None = None
+    err_fh: IO[bytes] | None = None
     try:
-        proc = await spawn_with_config(
+        out_fh = open(out_file, "ab")
+        err_fh = open(err_file, "ab")
+        # The spawn runs as its OWN task and is awaited through a shield: a
+        # cancellation that lands during the await would otherwise close the
+        # transport (killing the direct child only) before ``proc`` is ever
+        # assigned. The task keeps going, and its result is killed as a TREE.
+        spawn = asyncio.ensure_future(spawn_with_config(
             scfg, command,
             root=Path(scfg.workdir) if scfg.workdir else cwd,
             cwd=str(cwd), argv=argv or [], env=env, scratch=str(scratch),
             # A monitor never reads from stdin: it would wait for input forever.
             stdin=asyncio.subprocess.DEVNULL,
             stdout=out_fh, stderr=err_fh,
-        )
-    except BaseException:
-        # A cancelled (or failed) spawn must not leave a process behind: the
-        # transport's close kills the direct child only, so the TREE is killed
-        # here (the child leads its own group).
-        if proc is not None:
-            _kill_process_tree(proc)
-        raise
+        ))
+        try:
+            proc = await asyncio.shield(spawn)
+        except asyncio.CancelledError:
+            spawn.add_done_callback(_kill_spawned_tree)
+            raise
     finally:
-        # The child inherited its own fds; drop our copies so we do not pin them.
+        # The child inherited its own fds; drop our copies so we do not pin them
+        # (and a failed second open does not leak the first).
         for fh in (out_fh, err_fh):
+            if fh is None:
+                continue
             try:
                 fh.close()
             except Exception:  # noqa: BLE001
                 pass
+    assert proc is not None  # the awaited spawn returned it (a failure raised above)
     ident = proc_identity(proc.pid) or {}
     meta = {
         "handle": handle,

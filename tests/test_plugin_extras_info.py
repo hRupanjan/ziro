@@ -66,10 +66,12 @@ def test_plain_plugin_has_no_extras_block():
 
 
 def test_slug_rule_matches_cc_theme():
+    """One function: cc_theme imports the engine's slug rule instead of copying it."""
+    from ziro.plugins.text import theme_slug as engine_slug
     from ziro_cli.tui.cc_theme import theme_slug
-    from ziro.plugins.extras import _theme_slug
+    assert theme_slug is engine_slug
     for stem in ("Sun Set", "a.b", "OK_1-x"):
-        assert _theme_slug(stem) == theme_slug(stem)
+        assert engine_slug(stem) == stem.lower().replace(" ", "-").replace(".", "-")
 
 
 def test_plugins_info_command_prints_the_block(tmp_path, monkeypatch):

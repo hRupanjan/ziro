@@ -12,6 +12,8 @@ Carbon (amber + steel) ships alongside it as the previous default.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
@@ -236,12 +238,16 @@ def discover_palettes() -> dict[str, Palette]:
     return out
 
 
-def theme_choices() -> list[tuple[str, str]]:
+def theme_choices(palettes: "Mapping[str, Palette] | None" = None) -> list[tuple[str, str]]:
     """The ONE list of themes: ``(name, label)`` per palette, sorted by name.
 
     Both ``/theme`` (D91) and the ``/settings`` theme picker read it, so the
-    two can never drift apart."""
-    return sorted((name, pal.label) for name, pal in discover_palettes().items())
+    two can never drift apart. A caller that also needs the palettes passes
+    its own ``discover_palettes()`` snapshot, so the names and the palettes
+    come from ONE discovery (a theme that appears in between is not listed
+    without being resolvable)."""
+    found = discover_palettes() if palettes is None else palettes
+    return sorted((name, pal.label) for name, pal in found.items())
 
 
 def resolve_theme(name: str | None) -> Palette | None:

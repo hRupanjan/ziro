@@ -744,7 +744,7 @@ async def test_settings_theme_section_lists_theme_choices(iso, monkeypatch):
     from ziro_cli.tui import theme
     from ziro_cli.tui.screens import wizard as wz
 
-    monkeypatch.setattr(theme, "theme_choices", lambda: [("carbon", "Carbon"), ("tp:ocean", "Ocean")])
+    monkeypatch.setattr(theme, "theme_choices", lambda palettes=None: [("carbon", "Carbon"), ("tp:ocean", "Ocean")])
     app = _Host(lambda: wz.WizardScreen(sections=("theme",), settings_mode=True))
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()

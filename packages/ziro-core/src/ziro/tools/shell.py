@@ -213,15 +213,21 @@ def _tail_file(path: "Path | None", offset: int, max_bytes: int | None = None) -
     read and the offset advances by what was actually read, so the rest of the
     delta is left for the next read. A flooding producer therefore never moves
     its whole output into the heap at once."""
+    data, new_offset = _tail_bytes(path, offset, max_bytes)
+    return data.decode("utf-8", "replace").replace("\r\n", "\n"), new_offset
+
+
+def _tail_bytes(path: "Path | None", offset: int, max_bytes: int | None = None) -> tuple[bytes, int]:
+    """The raw bytes of ``_tail_file`` (no decoding): ``(data, new_offset)``."""
     if path is None or not Path(path).exists():
-        return "", offset
+        return b"", offset
     try:
         with open(path, "rb") as f:
             f.seek(offset)
             data = f.read() if max_bytes is None else f.read(max_bytes)
     except Exception:  # noqa: BLE001
-        return "", offset
-    return data.decode("utf-8", "replace").replace("\r\n", "\n"), offset + len(data)
+        return b"", offset
+    return data, offset + len(data)
 
 
 def _has_more_bytes(path: "Path | None", offset: int) -> bool:
@@ -551,6 +557,17 @@ class BackgroundShell:
             )
         code = None if self.running else self._proc.returncode
         return out_s, err_s, self.running, code
+
+    async def read_new_raw(self, max_bytes: int) -> tuple[bytes, bytes, bool, int | None]:
+        """``read_new`` for a machine reader (the plugin monitors): the raw bytes
+        of the file-mode streams, bounded the same way, with NO human-facing
+        footer and no decoding. A multi-byte character cut by the bound is the
+        reader's to finish (an incremental decoder), and the caller reads again
+        until nothing is left."""
+        out, self._out_read = _tail_bytes(self.out_file, self._out_read, max_bytes)
+        err, self._err_read = _tail_bytes(self.err_file, self._err_read, max_bytes)
+        code = None if self.running else self._proc.returncode
+        return out, err, self.running, code
 
     def close(self) -> None:
         """Kill the process + cancel tasks. The done-callback then deletes the meta

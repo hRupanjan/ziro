@@ -65,7 +65,7 @@ from urllib.parse import urljoin, urlparse, urlunparse
 
 from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree
 from ziro.core.safepath import UnsafePathError, check_rel_path
-from ziro.plugins.text import printable_ascii
+from ziro.plugins.text import has_control, printable_ascii
 from ziro.webfetch.ssrf import classify_address
 
 # What a corrupt or truncated archive raises besides OSError: only FetchError leaves this module.
@@ -106,9 +106,6 @@ MAX_PROCESS_OUTPUT_BYTES = 256 * 1024
 # The longest command text a human can be asked to approve. A longer one is
 # refused: the user has to see the whole command to say yes to it.
 MAX_COMMAND_CHARS = 2000
-
-# Any C0/C1 control character (and DEL): a command that holds one is refused.
-_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 # The one message a refused command gets (the CLI and the TUI show it as it is).
 COMMAND_REFUSED = (
@@ -1202,7 +1199,7 @@ def fetch(
             raise FetchError("empty command")
         if len(raw) > MAX_COMMAND_CHARS:
             raise FetchError("the command is too long to show")
-        if _CONTROL_RE.search(raw):
+        if has_control(raw):  # a command that holds a control character is refused
             raise FetchError("the command holds control characters")
         if spec.kind == "command":
             _command_argv(spec)  # an unparsable command is refused before it is asked about

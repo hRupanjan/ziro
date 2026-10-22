@@ -685,14 +685,14 @@ explicitly trusted** — the security spine.
   when the set changes. **Output styles** `<plugin>:<name>`: a consent-gated prompt grant (`prompt_grant`, bound
   to the content hash), main agent prompt only, the body FENCED as plugin text (`text.prompt_block`);
   precedence `force-for-plugin` > `-p --output-style` > `/output-style` (per workspace, `ui_prefs.json`). **Themes**
-  `<plugin>:<slug>` are read-only data palettes (hex colours only, known keys only); a WCAG AA contrast guard
+  `<plugin>:<slug>` (built by `text.theme_id`, the one function behind `/theme` and the info block) are read-only data palettes (hex colours only, known keys only); a WCAG AA contrast guard
   (4.5:1 text, 3:1 borders) falls back per slot until every approval, consent and error pair passes, and
-  `/theme` and the `/settings` list read one `theme_choices()` snapshot (the REPL re-applies it after `/plugins`).
+  `/theme` and the `/settings` list build their names from one `discover_palettes()` snapshot (`theme_choices(palettes)`) (the REPL re-applies it after `/plugins`).
   **Bundles** `.mcpb`/`.dxt` extract (zip-slip and size caps) to `<plugin>/.mcpb-cache/` (Claude Code installs:
   `<USER_ROOT>/plugins/data/<id>/mcpb-cache/`); the archive binding, env consent and url-bundle rules are under
   "Trust hash" and "Bundle consent". **Info block**: `/plugins info` and `ziro plugin info` list each extra with its state as the RUNTIME sees it
-  (the same functions that launch: thread override, policy gate, headless flag, cached trust verdict, no
-  re-hash, no download) and the real reason when one would not start (missing archive, blocked, option unset,
+  (the same functions that launch: thread override, policy gate, headless flag, cached trust verdict; the archive digest is
+  memoized per path, size, mtime and inode, and a tree that has to be rebuilt IS rebuilt, under the bundle lock) and the real reason when one would not start (missing archive, blocked, option unset,
   needs consent).
 - **Plugin monitors (D56, D101)** `plugins/monitors.py`: a trusted plugin's long-running watcher, one
   process-wide `MonitorManager` per session. **Fail closed**: a monitor starts only when the run carries the
@@ -716,8 +716,9 @@ explicitly trusted** — the security spine.
   SPAWNED through the agent's own `ShellConfig` (`shell.spawn_with_config`, the seam `run_shell` uses: the sandbox
   launcher, the interpreter, `env_passthrough`), so a monitor never escapes a sandbox the agent has, and
   gets the scrubbed `env_passthrough` plus the plugin's `bin/` (host mode only) through `PLUGIN_BIN_ENV` (the path-separator
-  guard of `extras.bin_path_is_safe` applies). The output is read on a background task every 0.5 s (never
-  stdout/stderr), the delta READ is bounded at the source (`_tail_file`), the line at 1,000 chars, the output
+  guard of `extras.bin_path_is_safe` applies). The output is read on a background task every 0.5 s as RAW bytes (`BackgroundShell.read_new_raw`: no human
+  footer, an incremental decoder; the tail of an exited monitor is drained, bounded), never
+  stdout/stderr, the delta READ is bounded at the source (`_tail_file`), the line at 1,000 chars, the output
   file at 8 MiB, the pending lines at 1,000 per thread; every line is SANITIZED (no ANSI, no control
   characters) and reaches the model FENCED as plugin data (never an instruction). **One per session**: the
   "already started" mark and the spawn ceiling belong to the manager, so a thread switch never starts a second
@@ -731,7 +732,7 @@ explicitly trusted** — the security spine.
   `plugin_config.yaml`'s `monitor_wake`) is TUI-only: a delivered line may start a turn (at most one per 30 s
   per monitor, at most 3 turns per 5 min); the REPL never starts a turn by itself. **A wake never cancels a user
   turn**: the turn worker is EXCLUSIVE, so the wake is queued BEHIND the lines the user typed (`_pending_wake` +
-  `_turn_scheduled`) and runs in the same drain worker, and the drain RE-READS the opt-in, the plugin's
+  `_turn_scheduled`, which follows the worker handle: a worker cancelled or replaced before its first step is not a scheduled turn) and runs in the same drain worker, and the drain RE-READS the opt-in, the plugin's
   trust/active state and the thread's unread content before it fires. The plugin-controlled label is reduced to a
   safe charset (no `@`, no bracket, no whitespace: it is a name, not free text) and the wake's human message is
   tagged synthetic (`ziro_monitor_wake`) and built with `parse_refs=False`, so it never becomes a file reference.
@@ -818,7 +819,10 @@ explicitly trusted** — the security spine.
   CACHE: a record that was planted together with a tree never makes that tree pass, because the tree is
   compared with the archive and never with the record. Before every use (the import, the run-time resolution
   and the MCP launch alike) the tree is verified, and a mismatch (a planted tree, an edited file, an archive
-  that was touched after the extraction) is removed and rebuilt from the archive. A file that was ADDED to the
+  that was touched after the extraction) is removed and rebuilt from the archive; the check, the delete and the extraction run under a cross-process
+  lock keyed by the cache dir (`state/fileio.file_lock`), the archive digest is memoized per (path, size, mtime_ns, inode)
+  except at the launch seam (`verify_at_spawn` hashes for real), and the record file never decides what is deleted (only
+  a `<stem>-<digest>` tree of the same cache). A file that was ADDED to the
   tree is ignored (a server may write its own state next to its code), but a file the server's interpreter
   would load (any code suffix, `.pth`/`.pyc`/native libraries, `sitecustomize`/`usercustomize`, `.npmrc`/`package.json`,
   anything under `node_modules` or `__pycache__`), a symlink, a hard link or a device
@@ -837,6 +841,8 @@ explicitly trusted** — the security spine.
   check hashes the tree only when its cheap signature (the paths, the sizes, the mtimes, the file ids, the
   directory mtimes, the file count and the CHANGE STAMP of every entry) or the record changed, so a hot path (the
   output style on every model call, the `bin/` set on every shell call) never re-hashes an unchanged tree. The
+  signature walk is PRUNED like the hash (the root `.git`, `node_modules` and `.mcpb-cache`, but `downloads`, are never
+  entered), so a bundled server writing state in its extraction dir does not change it. The
   signature is a change detector, not a hash: the change stamp (the ctime on POSIX, which `utimes` cannot forge)
   catches an edit that restores both the mtime and the size, and the file id catches an atomic replace. Where the
   platform has NO such stamp (Windows, where the ctime is the CREATION time) the signature is only a hint, so a

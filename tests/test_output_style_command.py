@@ -113,7 +113,7 @@ def test_headless_unknown_style_warns_and_drops(styled, capsys):
     assert _resolve_headless_output_style("default", cfg) == "default"
     assert _resolve_headless_output_style(None, cfg) is None
     assert _resolve_headless_output_style("nope", cfg) is None
-    assert "output style 'nope' is not available, using none." in capsys.readouterr().err
+    assert "output style 'nope' is not available; the run was not started." in capsys.readouterr().err
 
 
 # --- beyond the plan: the CLI fails, the listing is escaped, the write is atomic --
@@ -138,7 +138,7 @@ def _cli(monkeypatch, capsys, name: str, thread: str | None = None) -> int:
 
 def test_the_cli_fails_on_an_unknown_style(styled, monkeypatch, capsys):
     assert _cli(monkeypatch, capsys, "nope") != 0
-    assert "output style 'nope' is not available, using none." in capsys.readouterr().err
+    assert "output style 'nope' is not available; the run was not started." in capsys.readouterr().err
 
 
 def test_the_cli_fails_on_an_unconsented_style(styled, monkeypatch, capsys):
@@ -146,7 +146,7 @@ def test_the_cli_fails_on_an_unconsented_style(styled, monkeypatch, capsys):
     fail, not silently continue without the style."""
     trust.revoke_plugin_trust("local/teach")
     assert _cli(monkeypatch, capsys, "teach:explain") != 0
-    assert "output style 'teach:explain' is not available, using none." in capsys.readouterr().err
+    assert "output style 'teach:explain' is not available; the run was not started." in capsys.readouterr().err
 
 
 def test_the_cli_refuses_a_style_the_run_would_not_apply(styled, monkeypatch, capsys):
@@ -165,7 +165,7 @@ def test_the_cli_refuses_a_style_the_run_would_not_apply(styled, monkeypatch, ca
     assert resolve_output_style(cfg) is None
     # the CLI answer: the same one (it refuses, so the run never starts)
     assert _cli(monkeypatch, capsys, "teach:explain", thread="t-off") != 0
-    assert "output style 'teach:explain' is not available, using none." in capsys.readouterr().err
+    assert "output style 'teach:explain' is not available; the run was not started." in capsys.readouterr().err
 
 
 def test_an_empty_output_style_means_no_style(styled, monkeypatch, capsys):

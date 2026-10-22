@@ -90,10 +90,11 @@ def test_the_archive_digest_is_not_recomputed_on_every_config_build(tmp_path, mo
         cfg, note = B.bundle_server_config(manifest, dest, archive=arc)
         assert note is None and cfg is not None
     assert len(calls) <= 1
+    before = len(calls)
     # a replaced archive is hashed again (the stamp changed)
     _zip(arc, {"manifest.json": json.dumps(manifest), "server/index.js": "// a longer file than before"})
     B.bundle_server_config(manifest, dest, archive=arc)
-    assert len(calls) == 2
+    assert len(calls) == before + 1
 
 
 # --- the host policy is normalised ---------------------------------------------

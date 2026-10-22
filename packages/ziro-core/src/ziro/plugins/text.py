@@ -7,6 +7,8 @@ import re
 # C0, DEL and C1: ESC/CR/LF/BEL and friends would let a plugin repaint or forge lines.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
+_THEME_PART_MAX = 80
+
 # A line that opens with '#' could forge a prompt section ('## Mode', '## Output
 # style'), so a plugin-controlled line may not.
 _HEADING = re.compile(r"(?m)^(\s*)#")
@@ -30,6 +32,34 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 def printable_ascii(text: str) -> str:
     """Drop control characters, then escape non-ASCII (``\\xe9``, ``\\u202e``)."""
     return _CONTROL.sub("", text).encode("ascii", "backslashreplace").decode("ascii")
+
+
+def has_control(text: str) -> bool:
+    """Whether the text holds a C0, DEL or C1 control character."""
+    return bool(_CONTROL.search(text))
+
+
+def strip_control(text: str) -> str:
+    """The text without its C0, DEL and C1 control characters (non-ASCII stays)."""
+    return _CONTROL.sub("", text)
+
+
+def theme_slug(stem: str) -> str:
+    """The theme id part: the file stem, lowercased, with every character
+    outside ``[a-z0-9_-]`` replaced by a dash."""
+    return re.sub(r"[^a-z0-9_-]", "-", stem.lower())[:_THEME_PART_MAX]
+
+
+def theme_id(plugin_id: str, component_path: str) -> str:
+    """The id of a plugin theme, ``<plugin-seg>:<slug>``: the ONE function behind
+    both what ``/theme`` accepts and what ``/plugins info`` shows.
+
+    The plugin segment is the last part of the plugin id, printable ASCII, with a
+    colon dropped (the id is ``<seg>:<slug>``, so a colon in the segment could
+    forge another plugin's namespace)."""
+    seg = printable_ascii(plugin_id.rsplit("/", 1)[-1] or plugin_id).replace(":", "-")
+    stem = component_path.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    return f"{seg[:_THEME_PART_MAX]}:{theme_slug(stem)}"
 
 
 def strip_ansi(text: str) -> str:

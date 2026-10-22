@@ -256,7 +256,7 @@ def plugin_bin_dirs(configurable: Mapping[str, object]) -> list[str]:
 
 **Interfaces:**
 - Consumes: Task 1; PR 2's run-config key `plugins_headless` (D66; PR 2 owns its producers and their tests).
-- Produces: `PersistentBashSession.env_path -> str | None` (property).
+- Produces: `PersistentBashSession.matches(env) -> bool` (the session's inherited PATH and plugin `bin/` set against the call's; the `env_path` property of the first draft was dropped in fix batch 3).
 
 - [x] **Step 1: Write the failing tests**
 
@@ -581,7 +581,7 @@ def test_no_plugins_prompt_has_no_style(tmp_path):
 
 **Interfaces:**
 - Consumes: Task 3.
-- Produces: `TurnRunner(..., output_style: str | None = None)` stored as `self.output_style` and emitted as `configurable["output_style"]` when not None; `print_once(..., output_style: str | None = None)`; `ziro.runtime.runner._resolve_headless_output_style(name: str | None) -> str | None`; CLI `--output-style` (`dest="output_style"`); builtin command `output-style`.
+- Produces: `TurnRunner(..., output_style: str | None = None)` stored as `self.output_style` and emitted as `configurable["output_style"]` when not None; `print_once(..., output_style: str | None = None)`; `ziro.runtime.runner._resolve_headless_output_style(name: str | None, configurable: Mapping[str, object]) -> str | None` (it prints "output style 'x' is not available; the run was not started" and returns None; `print_once` then raises `OutputStyleUnavailable`); CLI `--output-style` (`dest="output_style"`); builtin command `output-style`.
 
 - [x] **Step 1: Write the failing tests**
 
@@ -2333,7 +2333,7 @@ gh pr create \
   (`os.pathsep.join`), and `run_shell`'s persistent branch drops a live session whose `env_path`
   no longer matches the per-call PATH. Two typing details: the joined PATH is built from a
   `str` (the sketch's `env.get("PATH")` is `Any` on this bare `dict`), and
-  `PersistentBashSession.env_path` returns `str | None` by an `isinstance` check. The `bin/`
+  `PersistentBashSession.matches(env)` compares the inherited PATH and the plugin `bin/` set (the first draft's `env_path` property was dropped). The `bin/`
   dirs are APPENDED, never prepended (decision 2), so a plugin can never shadow a system
   command; the reverse (a system command shadowing a plugin's binary) is the accepted trade.
 - **Task 2 containment.** The per-call `env` dict is the only carrier: `os.environ` is never

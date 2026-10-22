@@ -140,7 +140,7 @@ def test_repl_never_wakes():
 def test_move_thread_rekeys_and_follows_late_lines(mgr):
     mgr._started.add(("local/mon", "tick"))
     mgr._deliver("t1", "mon:tick", "before")
-    mgr.move_thread("t1", "t2")
+    mgr.switch_thread("t1", "t2", drop_pending=True)
     mgr._deliver("t1", "mon:tick", "after")  # a pump that captured the old id
     assert ("local/mon", "tick") in mgr._started
     text = mgr.drain_for_model("t2")
@@ -380,7 +380,7 @@ async def test_the_clear_starts_no_second_copy(tmp_path, monkeypatch):
     try:
         await mgr.sync(_cfg(tmp_path))
         assert len(mgr._running) == 1
-        mgr.move_thread("t1", "t2")
+        mgr.switch_thread("t1", "t2", drop_pending=True)
         await mgr.sync(_cfg(tmp_path, thread_id="t2"))
         assert len(mgr._running) == 1
     finally:
@@ -391,7 +391,7 @@ def test_the_clear_drops_the_old_pending_lines(mgr):
     """The lines the OLD thread had not handed to the model are dropped with
     the cleared conversation: they are never carried into the new thread."""
     mgr._deliver("t1", "mon:tick", "before")
-    mgr.move_thread("t1", "t2")
+    mgr.switch_thread("t1", "t2", drop_pending=True)
     assert mgr.drain_for_model("t2") == ""
     assert mgr.drain_for_model("t1") == ""
 
@@ -512,7 +512,7 @@ async def test_a_wake_after_clear_never_points_at_an_empty_section(mgr):
         assert app._monitor_wake_due == {"p:m"}
         # /clear: the lines are dropped, the thread is new.
         mgr.drop_thread_lines("t1")
-        mgr.move_thread("t1", "t2")
+        mgr.switch_thread("t1", "t2", drop_pending=True)
         r.thread_id = "t2"
         app._busy = False
         app._drain_monitor_wake()

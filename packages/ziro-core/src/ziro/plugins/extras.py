@@ -818,12 +818,6 @@ def _add_option_env(cfg: dict[str, object], values: Mapping[str, str]) -> None:
 # --- the extras block of /plugins info (D21, D54) ---------------------------------
 
 
-def _theme_slug(stem: str) -> str:
-    """The theme id part (the rule of ``ziro_cli.tui.cc_theme.theme_slug``; a test
-    pins that the two agree, since the engine cannot import the CLI)."""
-    return re.sub(r"[^a-z0-9_-]", "-", stem.lower())
-
-
 def _shown(text: object, limit: int = 120) -> str:
     """A plugin-provided string as the block may show it: control characters
     gone, non-ASCII escaped, bounded."""
@@ -929,7 +923,6 @@ def _extras_lines(
     from ziro.plugins import consent, discovery, monitors, output_styles
 
     seg_raw = plugin.id.rsplit("/", 1)[-1]
-    seg = _shown(seg_raw or plugin.id, 80)
     base = _plugin_dir(plugin)
     comps = list(plugin.components)
     active = discovery.effective_active_ids(thread_id, gate=gate)
@@ -985,10 +978,12 @@ def _extras_lines(
     for comp in comps:
         if comp.kind != "theme":
             continue
-        theme_id = f"{seg}:{_theme_slug(_shown(Path(comp.path).stem, 80))}"
-        if theme_id not in seen:
-            seen.add(theme_id)
-            lines.append(f"Theme {theme_id} [{theme_state}]")
+        from ziro.plugins.text import theme_id
+
+        tid = theme_id(plugin.id, comp.path)
+        if tid not in seen:
+            seen.add(tid)
+            lines.append(f"Theme {tid} [{theme_state}]")
 
     workflows = [_shown(Path(c.path).as_posix().replace("\\", "/"), 200) for c in comps if c.kind == "workflow"]
     if workflows:
