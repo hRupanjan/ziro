@@ -110,6 +110,7 @@ def expand_plugin_vars(
     allow_sensitive: bool = False,
     extra: Mapping[str, str] | None = None,
     quote: "Callable[[str], str] | None" = None,
+    quote_at: "Callable[[str, str], str] | None" = None,
 ) -> str:
     """``allow_sensitive`` is part of the contract: callers pass only values they may expand.
 
@@ -121,18 +122,20 @@ def expand_plugin_vars(
     data dir and the project dir) before they are substituted: a caller that
     puts the result into a shell command passes a quoting function, so a path
     with a space or a metacharacter can never become shell syntax. The other
-    values are not paths and are never quoted."""
+    values are not paths and are never quoted. ``quote_at`` is ``quote`` for a
+    caller that must know WHERE the path lands (inside the plugin's own quotes
+    or not): it gets the value and the text before the reference, and it wins."""
     if "${" not in text:
         return text
 
     def sub(m: re.Match[str]) -> str:
         name = m.group(1)
         if name == "CLAUDE_PLUGIN_ROOT":
-            return _quoted(plugin_root.as_posix(), quote)
+            return _quoted(plugin_root.as_posix(), quote, quote_at, m)
         if name == "CLAUDE_PLUGIN_DATA":
-            return _quoted(plugin_data_dir(plugin_id).as_posix(), quote)
+            return _quoted(plugin_data_dir(plugin_id).as_posix(), quote, quote_at, m)
         if name == "CLAUDE_PROJECT_DIR" and project_dir is not None:
-            return _quoted(project_dir.as_posix(), quote)
+            return _quoted(project_dir.as_posix(), quote, quote_at, m)
         if user_config and name.startswith("user_config.") and name[12:] in user_config:
             if not allow_sensitive and getattr(user_config, "holds_secrets", False):
                 raise ValueError("a sensitive plugin option cannot be expanded into this text")
@@ -144,8 +147,15 @@ def expand_plugin_vars(
     return _VAR.sub(sub, text)
 
 
-def _quoted(value: str, quote: "Callable[[str], str] | None") -> str:
+def _quoted(
+    value: str,
+    quote: "Callable[[str], str] | None",
+    quote_at: "Callable[[str, str], str] | None" = None,
+    match: "re.Match[str] | None" = None,
+) -> str:
     """The value as the caller wants it (quoted, or as it is)."""
+    if quote_at is not None and match is not None:
+        return quote_at(value, match.string[: match.start()])
     if quote is None:
         return value
     return quote(value)

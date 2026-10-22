@@ -683,7 +683,7 @@ explicitly trusted** — the security spine.
   that assigns PATH cannot drop them; it needs `configurable["plugins_headless"] is False` (missing = inert), a
   dir that stays inside the tree (no escaping symlink) and no path separator in it; a persistent bash respawns
   when the set changes. **Output styles** `<plugin>:<name>`: a consent-gated prompt grant (`prompt_grant`, bound
-  to the content hash), main agent prompt only, the body FENCED as plugin text (`text.prompt_block`);
+  to the content hash), main agent prompt only, the body FENCED as plugin text (`text.prompt_block`) and re-read from the style file after the trust check (never the import snapshot);
   precedence `force-for-plugin` > `-p --output-style` > `/output-style` (per workspace, `ui_prefs.json`). **Themes**
   `<plugin>:<slug>` (built by `text.theme_id`, the one function behind `/theme` and the info block) are read-only data palettes (hex colours only, known keys only); a WCAG AA contrast guard
   (4.5:1 text, 3:1 borders) falls back per slot until every approval, consent and error pair passes, and
@@ -722,7 +722,7 @@ explicitly trusted** — the security spine.
   file at 8 MiB, the pending lines at 1,000 per thread; every line is SANITIZED (no ANSI, no control
   characters) and reaches the model FENCED as plugin data (never an instruction). **One per session**: the
   "already started" mark and the spawn ceiling belong to the manager, so a thread switch never starts a second
-  copy and an exited monitor frees its slot. The lines follow the session's CURRENT thread
+  copy and an exited monitor frees its slot (its process GROUP is killed too: a child the command backgrounded does not outlive it, `BackgroundShell.kill_leftovers`). The `${CLAUDE_PLUGIN_ROOT}`/`${CLAUDE_PLUGIN_DATA}`/`${CLAUDE_PROJECT_DIR}` paths are quoted for the quote context they land in (`monitors._quote_path`: plain paths as they are, otherwise single-, double- or no-quote style; a path with special characters inside `$(..)`, backticks, `<<` or `$'..'` refuses the monitor). The lines follow the session's CURRENT thread
   (`manager.switch_thread`, called by `TurnRunner.switch_thread`/`new_thread` and
   `ChatSession.switch_thread`/`clear_thread`): the model of the active thread reads them and the REPL prints
   them there; a `/clear` drops the lines the cleared conversation had not read but keeps the processes (D101).

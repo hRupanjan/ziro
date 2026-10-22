@@ -137,7 +137,8 @@ def _plugin_segment(plugin: Plugin) -> str:
 def plugin_styles(plugin: Plugin, *, headless: bool = False) -> list[OutputStyle]:
     """The styles of one plugin, in the plugin's own order.
 
-    The bodies come from the import (PR 1's payload); no file is read again.
+    The bodies are read from the files NOW, after the trust check (see
+    :func:`_with_current_files`).
     ``${CLAUDE_PLUGIN_ROOT}`` and friends are expanded, a name that already
     carries the plugin segment is not prefixed twice, and a name that repeats
     one of the plugin's own styles is dropped (the first wins).
@@ -151,7 +152,33 @@ def plugin_styles(plugin: Plugin, *, headless: bool = False) -> list[OutputStyle
     base = discovery._plugin_dir(plugin)
     if base is None or not _style_allowed(plugin, headless=headless):
         return []
-    return declared_styles(plugin, base)
+    return declared_styles(_with_current_files(plugin, base), base)
+
+
+def _with_current_files(plugin: Plugin, base: Path) -> Plugin:
+    """The plugin with every style read from its file NOW.
+
+    The trust check above judged the tree as it is now, so the text that reaches
+    the model has to be the text of that same tree, not the snapshot the import
+    took (a file edited after the import and restored before the check passes
+    trust but would still inject the edited text). A style whose file left the
+    tree or cannot be read is dropped."""
+    from ziro.skills.frontmatter import read_frontmatter
+
+    root = base.resolve()
+    comps = []
+    for comp in plugin.components:
+        if comp.kind == "output_style":
+            try:
+                path = (base / comp.path).resolve()
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if not path.is_relative_to(root) or not path.is_file():
+                continue
+            fm, body = read_frontmatter(path)
+            comp = comp.model_copy(update={"payload": {**comp.payload, "frontmatter": fm, "body": body}})
+        comps.append(comp)
+    return plugin.model_copy(update={"components": comps})
 
 
 def declared_styles(plugin: Plugin, base: Path) -> list[OutputStyle]:

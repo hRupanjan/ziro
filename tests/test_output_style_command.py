@@ -198,7 +198,8 @@ def test_the_listing_escapes_plugin_markup(tmp_path, monkeypatch):
     monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
     d = tmp_path / "teach"
     (d / "output-styles").mkdir(parents=True)
-    (d / "output-styles" / "explain.md").write_text("BODY\n", encoding="utf-8")
+    (d / "output-styles" / "ev[red]il.md").write_text(
+        "---\ndescription: a [bold]b[/bold] c\n---\nBODY\n", encoding="utf-8")
     reg = PluginRegistry()
     reg.add(_plugin(d, name="ev[red]il", description="a [bold]b[/bold] c"))
     monkeypatch.setattr(discovery, "_REGISTRY", reg)

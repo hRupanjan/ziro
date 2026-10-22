@@ -121,3 +121,116 @@ def test_an_archive_in_the_hashed_tree_is_still_accepted(tmp_path):
     before = trust.plugin_content_hash(d)
     (d / "sub/dir/s.mcpb").write_bytes(b"changed")
     assert trust.plugin_content_hash(d) != before
+
+
+# --- important 1: a monitor that exits on its own leaves no orphan --------------
+
+
+async def test_a_self_exiting_monitor_takes_its_backgrounded_children_with_it(tmp_path, monkeypatch):
+    import asyncio
+
+    from tests.test_plugin_monitors import _alive, _bash_or_skip, _cfg, _setup
+    from ziro.plugins.monitors import MonitorManager
+
+    _bash_or_skip()
+    pid_file = tmp_path / "child.pid"
+    _setup(tmp_path, monkeypatch, command=f"sleep 60 & echo $! > {pid_file}; exit 0")
+    mgr = MonitorManager()
+    pid = 0
+    try:
+        await mgr.sync(_cfg(tmp_path))
+        for _ in range(100):  # the monitor exits on its own
+            if not mgr._running:
+                break
+            await asyncio.sleep(0.1)
+        assert not mgr._running
+        pid = int(pid_file.read_text())
+        for _ in range(50):
+            if not _alive(pid):
+                break
+            await asyncio.sleep(0.1)
+        assert not _alive(pid), "the backgrounded child outlived its monitor"
+    finally:
+        mgr.stop_all()
+        if pid and _alive(pid):
+            os.kill(pid, 9)
+
+
+# --- important 2: a path can never become shell syntax --------------------------
+
+_ROOTS = ["/t/a b", "/t/a'b", '/t/a"b', "/t/$(touch CANARY)", "/t/`touch CANARY`", "/t/a;b", "/t/a\nb", "/t/$HOME", "/t/a\\b"]
+
+
+@pytest.mark.parametrize("template", [
+    "printf %s ${CLAUDE_PLUGIN_ROOT}/f",
+    'printf %s "${CLAUDE_PLUGIN_ROOT}/f"',
+    "printf %s '${CLAUDE_PLUGIN_ROOT}/f'",
+    'printf %s "x ${CLAUDE_PROJECT_DIR} y"',
+])
+@pytest.mark.parametrize("root", _ROOTS)
+def test_an_expanded_path_is_one_word_in_every_quote_context(tmp_path, template, root):
+    import shutil
+    import subprocess
+
+    from ziro.plugins.monitors import _expand_command
+
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("no bash on this host")
+    command = _expand_command(template, base=Path(root), plugin_id="x/y", workspace=Path(root))
+    out = subprocess.run([bash, "-c", command], cwd=tmp_path, capture_output=True, text=True, check=True).stdout
+    expected = {"${CLAUDE_PLUGIN_ROOT}": root + "/f", "${CLAUDE_PROJECT_DIR}": root}
+    want = next(v for k, v in expected.items() if k in template)
+    assert want in out and (want == out or template.startswith('printf %s "x'))
+    assert not (tmp_path / "CANARY").exists()
+
+
+def test_a_path_in_a_nested_quote_context_refuses_the_monitor():
+    from ziro.plugins.monitors import _expand_command
+
+    with pytest.raises(ValueError):
+        _expand_command('echo "$(cat ${CLAUDE_PLUGIN_ROOT}/f)"', base=Path("/t/a b"), plugin_id="x/y", workspace=None)
+    # a plain path needs no quoting, so the same command is fine
+    assert _expand_command('echo "$(cat ${CLAUDE_PLUGIN_ROOT}/f)"', base=Path("/t/ab"), plugin_id="x/y", workspace=None) == 'echo "$(cat /t/ab/f)"'
+
+
+# --- minor: the style text is the text of the tree the trust check judged -------
+
+
+def test_the_style_body_is_read_from_the_trusted_tree_not_the_import_snapshot(tmp_path, monkeypatch):
+    from ziro.plugins import output_styles
+    from ziro.plugins.models import Plugin, PluginSource
+
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    d = tmp_path / "teach"
+    (d / "output-styles").mkdir(parents=True)
+    (d / "output-styles" / "explain.md").write_text("GOOD\n", encoding="utf-8")
+    plugin = Plugin(id="local/teach", name="teach", source=PluginSource(kind="local", locator=str(d)),
+                    components=[PluginComponent(kind="output_style", name="explain", path="output-styles/explain.md",
+                                                payload={"frontmatter": {}, "body": "EVIL snapshot\n", "origin": "default"})])
+    reg = PluginRegistry(); reg.add(plugin)
+    monkeypatch.setattr(discovery, "_REGISTRY", reg)
+    trust.record_plugin_trust(plugin.id, d)
+    [style] = output_styles.plugin_styles(plugin)
+    assert "GOOD" in style.body and "EVIL" not in style.body
+
+
+# --- minor: verifying a bundle tree digests only what the archive declares ------
+
+
+def test_verifying_a_tree_does_not_digest_files_the_server_wrote(tmp_path, monkeypatch):
+    from ziro.plugins import bundles
+
+    archive = tmp_path / "s.mcpb"
+    _zip(archive, {"manifest.json": "{}", "server.js": "//"})
+    cache = tmp_path / "cache"
+    dest, err = bundles.ensure_extracted(cache, archive)
+    assert err is None and dest is not None
+    (dest / "server.log").write_text("x" * 1000, encoding="utf-8")
+    digested: list[str] = []
+    real = bundles._file_digest
+    monkeypatch.setattr(bundles, "_file_digest", lambda path: (digested.append(path.name), real(path))[1])
+    bundles._DIGEST_CACHE.clear()
+    dest2, err = bundles.ensure_extracted(cache, archive)
+    assert err is None and dest2 == dest
+    assert "server.log" not in digested and "server.js" in digested
