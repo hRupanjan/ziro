@@ -124,10 +124,14 @@ def test_a_symlinked_root_dir_is_refused(tmp_path):
     assert not trust.record_plugin_trust(pid, d.resolve())
 
 
-def test_an_installed_plugin_is_not_affected_by_the_inline_rule(tmp_path):
+def test_a_ledger_install_is_not_affected_by_the_unhashed_root_rule(tmp_path):
+    from tests.plugin_fx import consent_ledger
+
     d = _plugin(tmp_path / "native", hooks=True)
     (d / "node_modules").mkdir()
     (d / "node_modules" / "x.js").write_text("1", encoding="utf-8")
+    assert trust.unhashed_root_content("local/foo", d.resolve()) == ["node_modules"]      # in place: refused
+    consent_ledger("local/foo", d.resolve())                                              # staged by Ziro
     assert trust.unhashed_root_content("local/foo", d.resolve()) == []
     assert trust.record_plugin_trust("local/foo", d.resolve())
 

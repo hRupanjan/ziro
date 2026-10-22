@@ -268,6 +268,17 @@ def list_installed() -> dict[str, dict]:
     return _load_ledger()
 
 
+def is_staged_tree(plugin_id: str, plugin_dir: Path) -> bool:
+    """Whether ``plugin_dir`` is the tree the ledger recorded for ``plugin_id`` (a Ziro install:
+    staged, shipped ``node_modules``/``.mcpb-cache``/``.git`` stripped). Never raises."""
+    entry = _load_ledger().get(plugin_id)
+    raw = entry.get("path") if isinstance(entry, dict) else None
+    if not isinstance(raw, str) or not raw:
+        return False
+    a, b = _resolved(Path(raw)), _resolved(Path(plugin_dir))
+    return a is not None and a == b
+
+
 # --- install ids ------------------------------------------------------------
 
 def normalize_plugin_id(s: str) -> str:

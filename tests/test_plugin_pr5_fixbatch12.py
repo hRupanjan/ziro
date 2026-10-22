@@ -346,5 +346,6 @@ def _npm_plugin(root: Path, name: str = "n") -> Path:
 def _trusted(d: Path, pid: str = "local/n") -> Path:
     from ziro.core import trust
 
+    consent_ledger(pid, d, trusted=True)      # the ledger owns the tree first (a staged install)
     trust.record_plugin_trust(pid, d)
-    return consent_ledger(pid, d, trusted=True)
+    return d

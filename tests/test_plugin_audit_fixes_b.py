@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.plugin_fx import consent_ledger
 from tests.test_plugin_bundle_surfacing import RUNNABLE, _bundle_plugin, _ready_plugin
 from tests.test_plugin_bundles import _zip
 from ziro.core import trust
@@ -54,7 +55,8 @@ def test_a_symlinked_bundle_cache_is_never_written_through(tmp_path, monkeypatch
     # the link changes the trust hash (an out-of-tree link is hashed as its text): the old consent no longer holds
     assert discovery.enabled_plugin_mcp_servers(active_ids={p.id}) == {}
     assert _tree(outside) == set()
-    # a consent to the tree WITH the link must still never extract through it
+    # a consent to the tree WITH the link must still never extract through it (a staged install)
+    consent_ledger(p.id, d)
     trust.record_plugin_trust(p.id, d)
     assert discovery.enabled_plugin_mcp_servers(active_ids={p.id}) == {}
     assert _tree(outside) == set()

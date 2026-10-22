@@ -10,6 +10,7 @@ forward slashes on every OS.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import re
@@ -45,8 +46,18 @@ def _data_dir_path(plugin_id: str) -> Path:
     return data_root() / sanitize_plugin_id(plugin_id)
 
 
+def _split_claim(claim: str) -> tuple[str, str]:
+    """``(plugin id, source key)`` of a marker text (``id`` or ``id#<32 hex>``)."""
+    head, sep, key = claim.rpartition("#")
+    return (head, key) if sep and len(key) == 32 and all(c in "0123456789abcdef" for c in key) else (claim, "")
+
+
 def _taken_by_other(directory: Path, plugin_id: str) -> bool:
-    """Whether ``directory`` is claimed by ANOTHER plugin id.
+    """Whether ``directory`` is claimed by ANOTHER plugin (``plugin_id`` or ``id#source key``).
+
+    A bound claim and a bare owner (or the reverse) of the same id agree: the bare side predates the
+    source key, and the first bound claim adopts the dir for its source. Two different source keys
+    under one id never share a dir.
 
     The claim is the id marker and nothing else: a dir without one is claimed
     by writing it (``open("x")``, atomic), unless it already holds files. Such
@@ -69,7 +80,17 @@ def _taken_by_other(directory: Path, plugin_id: str) -> bool:
         owner = marker.read_text(encoding="utf-8").strip()
     except OSError:
         return False
-    return bool(owner) and owner != plugin_id
+    if not owner:
+        return False
+    (owner_id, owner_key), (want_id, want_key) = _split_claim(owner), _split_claim(plugin_id)
+    if owner_id != want_id:
+        return True
+    if owner_key and want_key and owner_key != want_key:
+        return True
+    if want_key and not owner_key:  # a dir made before the source key existed: this source adopts it
+        with contextlib.suppress(OSError):
+            marker.write_text(plugin_id, encoding="utf-8")
+    return False
 
 
 def _claim_data_dir(directory: Path, plugin_id: str) -> Path:
@@ -92,10 +113,21 @@ def _claim_data_dir(directory: Path, plugin_id: str) -> Path:
     return candidate
 
 
+def _origin_key(plugin_id: str) -> str:
+    """The source key of a discovered plugin ("" before discovery or for a plugin with none)."""
+    try:
+        from ziro.plugins import discovery
+
+        return next((p.origin_key for p in discovery._surface_plugins() if p.id == plugin_id), "")
+    except Exception:  # noqa: BLE001 - a data dir must never block on the registry
+        return ""
+
+
 def plugin_data_dir(plugin_id: str) -> Path:
     if is_read_only():  # a validation run computes the path; it never creates or claims it
         return _data_dir_path(plugin_id)
-    d = _claim_data_dir(_data_dir_path(plugin_id), plugin_id)
+    key = _origin_key(plugin_id)
+    d = _claim_data_dir(_data_dir_path(plugin_id), f"{plugin_id}#{key}" if key else plugin_id)
     try:
         d.mkdir(parents=True, exist_ok=True)
     except OSError as exc:  # never let a data dir block discovery or a session start

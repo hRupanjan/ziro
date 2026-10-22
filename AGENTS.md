@@ -662,7 +662,7 @@ explicitly trusted** — the security spine.
   (frontmatter, agent-folder `settings.yaml`/`meta.yaml`) loads through `core/safe_yaml.py::safe_load`**: it
   refuses aliases (a 468-byte "billion laughs" file froze the validator and discovery) and stops at 10,000
   nodes, raising `yaml.YAMLError` like any broken YAML; never call `yaml.safe_load` on such a file.
-- **Surfacing** enabled components fold into the running agent, namespaced `<plugin-seg>:<name>`,
+- **Surfacing** enabled components fold into the running agent, namespaced `<plugin-seg>:<name>` (`discovery.plugin_namespaces`: the last id segment, but the WHOLE id with `/` as `-` when two plugins share it, `aaa-foo:rev` and `bbb-foo:rev`, so an agent, its owner, trust, tree and shell grant always come from ONE plugin; skill ownership compares FULL ids),
   native-shadows-plugin: skills (root chain; `disable-model-invocation` skills never reach the model,
   `SkillLibrary._read_source`), agents (spawn-only subagents `<plugin>:<sub>:<name>`; `tools`/`disallowedTools`
   map through `plugins/tool_map.py::CC_TOOL_MAP`, no `tools` inherits the parent's rights, both only when the
@@ -848,7 +848,7 @@ explicitly trusted** — the security spine.
   "the marketplace does not offer it"), in `ziro plugin list`, `ziro plugin info` and `/plugins`; installing
   the dependency later brings the plugin back on its own, with no reinstall.
 - **Trust hash** (`core/trust.py`, `TRUST_HASH_ALGO = 4`: every path and content is length-prefixed, so no two trees share a hash; a record of algorithm 3 (or older) is recomputed under ITS OWN framing and migrates only when that still matches) skips `.git/`, `.mcpb-cache/` (except top-level `.mcpb-cache/downloads/`,
-  which is hashed; a staged tree has every `.mcpb-cache`, `node_modules` and `.git` (any depth) stripped, so a plugin cannot ship unhashed code there; an INLINE tree is never staged, so `trust.unhashed_root_content` makes a non-empty root `node_modules`, a `.mcpb-cache` holding more than `downloads/` and any of the three as a link block the consent and every trust verdict for ids under `inline/`; the walk does not even list the excluded root dirs) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
+  which is hashed; a staged tree has every `.mcpb-cache`, `node_modules` and `.git` (any depth) stripped, so a plugin cannot ship unhashed code there; every tree LOADED IN PLACE (a Claude Code install, an unledgered native plugin, a `skills-dir` plugin, an inline one) is never staged, so `trust.unhashed_root_content` makes a non-empty root `node_modules`, a `.mcpb-cache` holding more than `downloads/` and any of the three as a link block the consent and every trust verdict for it (only a tree the install ledger owns, `installer.is_staged_tree`, is exempt; discovery adds a "never trusted" note); the walk does not even list the excluded root dirs) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
   or repairing packages never untrusts). An extracted `.mcpb`/`.dxt` bundle lives in that excluded cache, so it
   is bound to the consented ARCHIVE bytes: the ARCHIVE is the authority (`plugins/bundles.py`: the archive is
   re-hashed and the tree is compared with the files the archive holds, derived from the archive's own bytes),
@@ -991,7 +991,7 @@ explicitly trusted** — the security spine.
   `<USER_ROOT>/plugins/config.json`, sensitive ONLY in the OS credential store via `keyring` (no backend, or a plaintext/file one
   such as `keyrings.alt` or priority < 1 = refuse, never plaintext). The `$sensitive_set` marker in `config.json` is
   AUTHORITATIVE: a secret it does not list is never read; `unset` with the marker set and no store raises;
-  `installer.remove` (without `--keep-data`) deletes the secrets and the options (`forget_plugin`); a
+  `installer.remove` (without `--keep-data`) deletes the secrets and the options (`forget_plugin`); a store entry also carries `$origin`, the canonical hash of the marketplace SOURCE behind the id (`Plugin.origin_key`, `marketplace.source_key`): a marketplace alias is a local name, so another source under the same alias reads nothing (no options, no keyring secret, no CC `pluginConfigs` default unless CC's marketplace has the same source), its first write drops what the old source stored, an entry from before the mark is adopted by the first source that reads it, and the plugin data dir marker is `<id>#<key>` (a bare marker is adopted); a
   `config.json` that is not JSON is kept as `config.json.bad`. `untrust` also revokes the persona consent. CC `pluginConfigs` from `~/.claude/settings.json` (user file only,
   `$CLAUDE_CONFIG_DIR` honored, as it is for the CC plugin and skills dirs) are defaults.
   `${user_config.KEY}` expands in MCP config and exec-form hook args (all values) and in Markdown

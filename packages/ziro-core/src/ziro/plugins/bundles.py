@@ -206,12 +206,12 @@ def bundle_cache_dir(plugin_dir: Path, plugin: "Plugin") -> Path:
     """Where the bundles of a plugin are cached (decision 12, D81).
 
     A Claude Code install never writes inside ``~/.claude/plugins/...``, so its
-    cache is the Ziro data dir. So is an inline plugin's: its tree is loaded in place (or is a
-    zip extraction that a rediscovery rebuilds), and a root ``.mcpb-cache`` there is unhashed
-    code the plugin shipped. Every other origin caches inside the plugin tree, under
-    ``.mcpb-cache/``.
+    cache is the Ziro data dir. So is every tree loaded in place (inline, ``skills-dir``; an inline
+    zip extraction is rebuilt by a rediscovery): a root ``.mcpb-cache`` there is unhashed code that
+    makes the tree untrusted. Every other origin (a staged install) caches inside the plugin tree,
+    under ``.mcpb-cache/``.
     """
-    if plugin.origin in ("claude-code", "inline"):
+    if plugin.origin in ("claude-code", "inline", "skills-dir"):
         from ziro.plugins.vars import plugin_data_dir
 
         return plugin_data_dir(plugin.id) / DATA_CACHE_DIR

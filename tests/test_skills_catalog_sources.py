@@ -40,7 +40,7 @@ def test_list_skills_labels_sources(tmp_path: Path, monkeypatch) -> None:
     assert by_id["b_skill"].source == "bundled"
     assert by_id["w_skill"].source == "workspace"
     assert by_id["p_skill"].source == "plugin"
-    assert by_id["p_skill"].plugin == "acme"
+    assert by_id["p_skill"].plugin == "market/acme"
     assert by_id["shadowed"].source == "workspace"  # reachable wins
     assert by_id["b_skill"].plugin is None
     assert by_id["w_skill"].plugin is None

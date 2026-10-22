@@ -176,8 +176,11 @@ def test_a_legacy_record_of_a_tree_with_nothing_excluded_is_migrated(plugin_env)
     assert trust.is_plugin_trusted("local/p", d) is True
     rec = json.loads(path.read_text(encoding="utf-8"))["plugins"]["local/p"]
     assert rec["algo"] == trust.TRUST_HASH_ALGO
-    (d / "node_modules").mkdir()                       # D93 adds packages later: still trusted
+    (d / "node_modules").mkdir()                       # D93 adds packages later: still trusted (a Ziro install)
     (d / "node_modules" / "x.js").write_text("x", encoding="utf-8")
+    assert trust.is_plugin_trusted("local/p", d) is False        # a tree loaded in place: never trusted
+    from tests.plugin_fx import consent_ledger
+    consent_ledger("local/p", d)
     assert trust.is_plugin_trusted("local/p", d) is True
 
 

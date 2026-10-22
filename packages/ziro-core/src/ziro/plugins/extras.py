@@ -908,7 +908,7 @@ def _bundle_states(plugin: "Plugin", headless: bool, active: set[str]) -> dict[s
     if plugin.id in active:
         servers = discovery.enabled_plugin_mcp_servers(
             headless=headless, active_ids=active, only=plugin.id, reasons=reasons)
-    ns = plugin.id.rsplit("/", 1)[-1]
+    ns = discovery.plugin_namespace(plugin.id)
     out: dict[str, str] = {}
     for comp in plugin.components:
         key = f"{ns}:{comp.name}"

@@ -711,6 +711,16 @@ def _canonical_source(spec: Mapping[str, object]) -> str:
     return f"{kind}:"
 
 
+def source_key(source: Mapping[str, object] | None) -> str:
+    """The identity of a marketplace SOURCE: a hash of its canonical form ("" when there is none).
+
+    A marketplace alias is a local name, so ``acme/deploy`` from two different sources is two
+    plugins; stored options, secrets and data belong to this key as well as to the id."""
+    if not source:
+        return ""
+    return hashlib.sha256(_canonical_source(source).encode("utf-8", "replace")).hexdigest()[:32]
+
+
 def _consent_key(name: str, canonical: str) -> str:
     """The consent key of a marketplace: its name and the canonical source.
 

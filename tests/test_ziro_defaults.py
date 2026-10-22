@@ -30,7 +30,7 @@ def test_roots_origins_shadowing_and_read(tmp_path, monkeypatch):
     by_id = {m.skill_id: m for m in SkillLibrary([ZiroDefaults()]).catalog()}
     assert (by_id["shared"].name, by_id["shared"].origin) == ("Sw", "workspace")
     assert by_id["b_skill"].origin == "bundled" and by_id["b_skill"].path == bundled / "b_skill" / "SKILL.md"
-    assert (by_id["p_skill"].origin, by_id["p_skill"].plugin) == ("plugin", "acme")
+    assert (by_id["p_skill"].origin, by_id["p_skill"].plugin) == ("plugin", "market/acme")
     assert ZiroDefaults().read("skills/shared/g.md") == "from ws"
 
 
@@ -93,7 +93,7 @@ def test_single_skill_dir_surfaces_without_siblings(tmp_path, monkeypatch):
     lib = SkillLibrary([ZiroDefaults()])
     metas = {m.skill_id: m for m in lib.catalog()}
     assert set(metas) == {"ask"}
-    assert (metas["ask"].origin, metas["ask"].plugin) == ("plugin", "demo")
+    assert (metas["ask"].origin, metas["ask"].plugin) == ("plugin", "cc/demo")
     assert lib.ref_files("ask") == ["ref.md"] and lib.read("ask", "ref.md") == "r"
 
 
@@ -213,7 +213,7 @@ def test_two_plugins_same_single_skill_first_wins_dir_and_owner(tmp_path, monkey
     monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [])
     assert discovery.enabled_plugin_skill_dirs() == {"shared": tmp_path / "aaa" / "x" / "shared"}
     assert discovery.plugin_skill_owners() == {"shared": "cc/aaa"}
-    assert ZiroDefaults().skill_origin("shared") == ("plugin", "aaa")
+    assert ZiroDefaults().skill_origin("shared") == ("plugin", "cc/aaa")
 
 
 def test_skill_root_wins_over_single_dir_for_dir_and_owner(tmp_path, monkeypatch):
@@ -223,7 +223,7 @@ def test_skill_root_wins_over_single_dir_for_dir_and_owner(tmp_path, monkeypatch
     _registry(monkeypatch, a, b)
     monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [])
     assert discovery.plugin_skill_owners() == {"shared": "cc/bbb"}
-    assert ZiroDefaults().skill_origin("shared") == ("plugin", "bbb")
+    assert ZiroDefaults().skill_origin("shared") == ("plugin", "cc/bbb")
     assert ZiroDefaults()._skill_dir("shared") == tmp_path / "bbb" / "skills" / "shared"
 
 
@@ -234,4 +234,4 @@ def test_skill_root_in_earlier_plugin_still_owns_over_later_single_dir(tmp_path,
     _registry(monkeypatch, a, b)
     monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [])
     assert discovery.plugin_skill_owners() == {"shared": "cc/aaa"}
-    assert ZiroDefaults().skill_origin("shared") == ("plugin", "aaa")
+    assert ZiroDefaults().skill_origin("shared") == ("plugin", "cc/aaa")

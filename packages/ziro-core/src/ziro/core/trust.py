@@ -776,20 +776,24 @@ def _legacy_plugin_trust_hash(plugin_dir: Path, entry: Mapping[str, object] | No
     return _bind_entry(_legacy_plugin_content_hash(plugin_dir), entry)
 
 
-INLINE_ID_PREFIX = "inline/"
+def _is_staged_tree(plugin_id: str, plugin_dir: Path) -> bool:
+    """Whether the ledger owns the tree: a Ziro install, staged with its shipped
+    ``node_modules``/``.mcpb-cache``/``.git`` stripped and the packages rebuilt from the hashed lockfile."""
+    from ziro.plugins.installer import is_staged_tree
+
+    return is_staged_tree(plugin_id, plugin_dir)
 
 
 def unhashed_root_content(plugin_id: str, plugin_dir: Path) -> list[str]:
-    """The root directories of an INLINE plugin that hold code the trust hash does not cover.
+    """The root directories of a plugin tree loaded IN PLACE that hold code the trust hash does not cover.
 
     The hash skips a root ``node_modules``, ``.mcpb-cache`` and ``.git`` because an installed tree is
-    staged (the shipped ones are stripped). An inline plugin is loaded in place, so whatever sits there
+    staged (the shipped ones are stripped). Every other tree (a Claude Code install, an unledgered
+    native plugin, a ``skills-dir`` plugin, an inline one) is loaded as it lies, so whatever sits there
     (``node server.js`` requires a package from it) could change after the consent. A non-empty
     ``node_modules``, a ``.mcpb-cache`` holding more than ``downloads/`` and any of the three as a link
-    are listed; a real ``.git`` directory is not (a clone has one, it is not tracked content). Other
-    plugins and unreadable trees give ``[]``."""
-    if not plugin_id.startswith(INLINE_ID_PREFIX):
-        return []
+    are listed; a real ``.git`` directory is not (a clone has one, it is not tracked content). A ledger
+    install and an unreadable tree give ``[]``."""
     found: list[str] = []
     try:
         with os.scandir(plugin_dir) as it:
@@ -802,6 +806,8 @@ def unhashed_root_content(plugin_id: str, plugin_dir: Path) -> list[str]:
                 if kept:
                     found.append(entry.name)
     except OSError:
+        return []
+    if found and _is_staged_tree(plugin_id, plugin_dir):
         return []
     return sorted(found)
 

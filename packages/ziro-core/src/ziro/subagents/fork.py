@@ -74,7 +74,9 @@ def _child(
     exclude = tuple(cc_to_ziro(fm.disallowed_tools))
     if fm.agent:
         ids = {m.agent_id for m in base.catalog()}
-        seg = inv.plugin_id.rsplit("/", 1)[-1]
+        from ziro.plugins.discovery import plugin_namespace
+
+        seg = plugin_namespace(inv.plugin_id)
         named = next((i for i in (fm.agent, f"{seg}:{fm.agent}") if i in ids), None)
         if named is not None:
             profile = base.profile(named)

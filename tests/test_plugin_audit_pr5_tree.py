@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.plugin_fx import bare_repo, plugin_env, plugin_tree  # noqa: F401
+from tests.plugin_fx import bare_repo, consent_ledger, plugin_env, plugin_tree  # noqa: F401
 from ziro.core import trust
 from ziro.plugins import fetchers, installer
 from ziro.plugins.fetchers import SourceSpec
@@ -136,6 +136,7 @@ def test_the_walk_never_lists_node_modules_and_an_unreadable_dir_in_it_is_harmle
         listed = [r.as_posix() for _f, r in trust._iter_plugin_entries(d.resolve(), prune=True)]
         assert "node_modules" in listed and not any(p.startswith("node_modules/") for p in listed)
         assert trust._unreadable_dirs(d.resolve()) == []
+        consent_ledger("local/p", d)           # a staged install holds Ziro's own node_modules
         assert trust.record_plugin_trust("local/p", d) is True
         assert trust.is_plugin_trusted("local/p", d) is True
     finally:

@@ -22,7 +22,7 @@ import httpx
 import pytest
 from rich.console import Console
 
-from tests.plugin_fx import plugin_env  # noqa: F401
+from tests.plugin_fx import consent_ledger, plugin_env  # noqa: F401
 from tests.test_plugin_bundles import MANIFEST, _zip
 from tests.test_plugin_fetchers_archive import _Chunks, public_dns  # noqa: F401
 from ziro.core import trust, ui_prefs
@@ -82,6 +82,7 @@ def _build(tmp_path: Path, monkeypatch, *, manifest: dict | None = None, monitor
     monkeypatch.setattr(discovery, "_REGISTRY", None)
     discovery.reload_registry(native_roots=[root], claude_code_dir=tmp_path / "no-cc", enabled_state={})
     [p] = discovery.get_registry().plugins()
+    consent_ledger(p.id, d)  # a staged install: its bundle extraction lives in the tree
     return p, d
 
 
