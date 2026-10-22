@@ -243,6 +243,7 @@ persist for the thread (`max_active`, LRU evict). Tracked in `AgentState.active_
 | `read_shell(handle)`/`kill_shell(handle)` | Deferred (`shell`) | Read/stop any shell run regardless of how it started (see Background execution) |
 | `read_file`/`grep`/`glob_files` | Core (`fs`) | Read numbered lines / regex search / glob; path-confined, binary-safe |
 | `write_file`/`edit_file` | Deferred (`fs_write`) | F27 mutating writes, byte-capped. Separate ns so F06 `ask`s on writes |
+| `lsp:definition` / `references` / `hover` / `document_symbols` / `workspace_symbols` / `implementation` / `call_hierarchy` | Deferred (`lsp`) | Read-only code intelligence from trusted plugin LSP servers; registered only while a server is active and the agent can read files |
 
 Each subsystem has a matching `<ns>_policy.yaml`. `/tasks` lists a thread's running bg tasks
 (shells + subagents); read-only, safe mid-turn.
@@ -984,42 +985,55 @@ explicitly trusted** — the security spine.
   tests patch `default_project_dir` and set `CLAUDE_CONFIG_DIR`, conftest does it). Plugin `settings.agent`
   replaces the top-level soul while active; `subagentStatusLine` and `channels` are parsed and noted,
   never run.
-- **LSP servers (PR 8, `ziro/lsp/`).** A plugin language server is a plugin-controlled process: `LspServer` is lazy,
-  re-verifies trust before every spawn, runs in its own session, and every exit path ends in `ziro.lsp.proc.kill_server`.
-  `stop()` wins over a pending start (nothing spawns after it); a cancelled start returns to `idle`. Paths sent to a server
-  are confined to the workspace realpath, and `uris.path_key` (realpath) is the one key for documents and diagnostics.
-  `LspManager` (fix batch 4): `configure` stops EVERY dropped or replaced server (an `idle` one may have a start pending);
-  a running server is re-gated (`verify_spec_at_spawn`, the one gate: installed, enabled or active in the thread via
-  `configure(active_ids=)`, user_config, pending consent, trust) before each file text, query or workspace query, at most
-  once per `GATE_TTL_S`, and is killed and replaced on failure. Server text in `LspUnavailable` goes through `_detail`
-  (cleaned, quote-safe, labelled untrusted). Managers of one workspace share one `ziro-lsp` thread; one atexit hook ends
-  every live manager; SIGTERM/SIGHUP kill the servers first (installed only over the default action, chained in front of
-  an application handler, never over `SIG_IGN`; SIGKILL cannot be caught; the hooks live in `lsp/process.py` and the TUI launcher calls `install_process_hooks()` on the MAIN thread, because the manager is built on the graph thread where no handler can be installed). Use `await ashutdown()` from the TUI, the sync
-  `shutdown()` elsewhere (both give a server `SHUTDOWN_GRACE_S`, then the group kill). A diagnostics publish without a
-  document version that arrived before the sync finished is labelled "may be stale".
-  `lsp:*` tools (`lsp/tools.py`): every `file` argument and every location a server answers (definition, references,
-  symbols, calls, snippets) must pass `ziro.fs.tools.read_refusal(path, manager.fs_cfg)`, the `read_file` policy (deny
-  floor on the real path, gitignore, confinement, regular file); a refused location is dropped and counted, never read
-  or named. Only an `_Own` line (built from constants) is unframed, never a text prefix; answers are cut (`_bound`,
-  `clean_text` input) before cattrs or the sanitiser touch them.
-  Graph seam (`graph/nodes.py::_lsp_after_tool`): entered only when `configurable["lsp_manager"]` is set; acts only for the
-  built-in `fs_write:write_file|edit_file` / `fs:read_file` (qualified name, source `local`, function from `ziro.fs.tools`),
-  judges success from the tool's own answer before any hook rewrite, appends the manager's block last, and gives up after
-  one `_LSP_EDIT_DEADLINE_S` budget per tool-node ROUND (`_LspRound`, shared by all its calls) plus a per-manager circuit
-  breaker (`_LspBreaker`: after a hit the seam is skipped for 30 s, doubling to 5 min); a skipped or late edit gets the
-  own-text `_LSP_UNAVAILABLE` line so silence never reads as "no errors", and the block is capped by `max_tool_message_tokens`.
-  `LspServer.sync_document` records the document BEFORE the awaited flush (a cancel after the write must not re-open it or
-  reuse a version). `prewarm` queues one start per server and `prewarm`/`diagnostics_after_edit` refuse files the fs
-  policy withholds. The child config copies `lsp_manager` only when the child's own tool view holds `lsp:*` tools.
-  Session wiring (`lsp/wiring.py::sync_session_lsp`, the one reconcile entry): called from `TurnRunner._rebuild`,
-  `_resync_plugin_mcp` (every plugin toggle and thread change in the TUI), `ChatSession.rebuild_for_agent` and the plugin
-  hot-load. It builds a manager only when a trusted, active plugin declares a server (none otherwise, nothing imported),
-  hands it the session's REAL `FsConfig` (`set_fs_cfg` follows an `/agent` switch) and `configure(active_ids=)` for the
-  current thread, and registers the `lsp:*` tools only while `has_servers()` AND the agent can read files itself (`fs.enabled` and `fs:read_file` in its registry; the tools show source lines). An MCP server named `lsp` is skipped (reserved namespace). A repeat sync with the same specs, thread, gate and trust revision does not reconfigure. Headless is `_plugins_headless()`. ONE
-  manager per session; `TurnRunner.session()` and the REPL's `finally` end it first (`ashutdown`, then `kill_all_now`).
-  Containment limit: the kill reaches the process group plus every descendant still in the leader's tree when `stop()` runs
-  (psutil snapshot). A daemonised grandchild reparented to init before any snapshot (setsid or double fork, then the
-  leader died) survives; closing that needs a cgroup or `PR_SET_CHILD_SUBREAPER`.
+- **LSP servers (PR 8, `ziro/lsp/`).** A plugin `lspServers` entry is a plugin-controlled process, so it is inert
+  unless the plugin is trusted at its current hash, enabled and active in the thread, free of pending consent and of a
+  missing `user_config` value, and the run is neither headless (queue jobs build no manager; `-p` runs like the TUI) nor
+  `ZIRO_STRICT_SECURITY`. `config.verify_spec_at_spawn` is the ONE gate (discovery caches a verdict for 5 s, so it never
+  decides a spawn): it runs before EVERY spawn and restart and again before a running server gets a file text or a query
+  (`GATE_TTL_S`), and it re-checks that the command and EVERY path argument still come from the hashed plugin tree (a bare
+  name is looked up on the inherited PATH only, `..` and escapes refused, sensitive options only in `env`). A server that
+  fails it is killed and replaced. The child gets `spawn_env(spec)` (hook allowlist plus the plugin's env), `cwd` = the
+  workspace, three PIPEs (never inherited stdio; nothing is printed).
+  Process: `LspServer` is lazy (first use or `prewarm`) and runs in its own session; every exit path ends in
+  `proc.kill_server` (process group plus every descendant in the leader's psutil snapshot, also after the leader exited).
+  `stop()` wins over a pending start; a cancelled start returns to `idle`. A crash restarts lazily after a 1 s doubling
+  backoff, at most `maxRestarts` (clamped to 5) and 10 per session (`RestartBudget`); three request timeouts in a row
+  count as a hung server and a crash. Residual: a daemonised grandchild reparented to init before any snapshot (setsid or
+  double fork, then the leader died) survives; closing that needs a cgroup or `PR_SET_CHILD_SUBREAPER`.
+  Protocol (`jsonrpc.py`): 64 KiB header and 32 MiB body caps, one plain decimal `Content-Length`; non-protocol stdout, bad
+  JSON, a flood or a peer that stops reading disconnects the server and counts as a crash. Every request, write and
+  server-to-client handler is timed. The client is read-only: `workspace/applyEdit` and `window/showDocument` are refused.
+  Documents (64 open, 4 MiB each), stored diagnostics (256 URIs, 200 entries per publish) and answers are cut BEFORE cattrs
+  structures them. Uri-derived paths are read with `uris.read_text_safe` and must stay inside the workspace realpath
+  (`uris.path_key` is the one key for documents and diagnostics).
+  Server text is untrusted: `format.clean_text` strips ANSI, control, bidi and invisible characters and clips, and the
+  block is framed (`ziro.plugins.text.prompt_block` / `frame_untrusted`); only an `_Own` line built from constants is
+  unframed. Server text in `LspUnavailable` goes through `_detail` (cleaned, quote-safe, labelled).
+  `lsp:*` tools (`lsp/tools.py`, namespace `lsp`, not core): every `file` argument and every location a server names must
+  pass `ziro.fs.tools.read_refusal(path, manager.fs_cfg)` (the `read_file` policy: deny floor on the real path, gitignore,
+  confinement, regular file); a refused location is dropped and counted, never read or named. Permissions go through
+  `permissions.mode.apply_mode`: an `lsp:*` call is the STRICTER of its own verdict and `fs:read_file`'s (deny > ask >
+  allow) in every front-end, mode and subagent. They register only while `has_servers()` AND the agent can read files
+  itself (`fs.enabled` and `fs:read_file` in its registry). An MCP server named `lsp` is skipped (reserved namespace).
+  Diagnostics seam (`graph/nodes.py::_lsp_after_tool`): entered only when `configurable["lsp_manager"]` is set; acts only
+  for the built-in `fs_write:write_file|edit_file` / `fs:read_file` (qualified name, source `local`, function from
+  `ziro.fs.tools`); success is read from the tool's own answer before any hook rewrite; the block (at most 20 items and
+  4,000 chars, 2 s wait for the server) is appended last. One `_LSP_EDIT_DEADLINE_S` budget per tool-node ROUND
+  (`_LspRound`) plus a per-manager circuit breaker (`_LspBreaker`: skipped for 30 s after a hit, doubling to 5 min); a
+  skipped or late edit gets the own-text `_LSP_UNAVAILABLE` line, so silence never reads as "no errors". `prewarm` and
+  `diagnostics_after_edit` refuse files the fs policy withholds. The child config copies `lsp_manager` only when the
+  child's own tool view holds `lsp:*` tools. `diagnostics: false` in a server's config turns the append off for it.
+  Session wiring (`lsp/wiring.py::sync_session_lsp`, the one reconcile entry; called from `TurnRunner._rebuild`,
+  `_resync_plugin_mcp`, `ChatSession.rebuild_for_agent` and the plugin hot-load): builds a manager only when a trusted,
+  active plugin declares a server (nothing imported otherwise), hands it the session's REAL `FsConfig` (`set_fs_cfg`
+  follows an `/agent` switch) and `configure(active_ids=)` for the current thread; a repeat sync with the same specs,
+  thread, gate and trust revision does nothing. Headless is `_plugins_headless()`. ONE manager per session, shut down on
+  EVERY end path: `TurnRunner.session()` (`await ashutdown()`, then `kill_all_now()`), the REPL's `finally`
+  (`shutdown_lsp()`), an atexit hook, and SIGTERM/SIGHUP (installed only over the default action, chained in front of an
+  application handler, never over `SIG_IGN`; `lsp/process.py`; the TUI launcher calls `install_process_hooks()` on the
+  MAIN thread). Managers of one workspace share the `ziro-lsp` loop thread (its logs go to `lsp.log`, never stderr).
+  `/lsp` (shared registry command, `interactive_only`) lists servers and state; the TUI side pane shows an `LSP` badge from
+  the manager's cached `status()` on the UI thread (all strings pass `format.display_text`).
 
 ## Key modules — entry points and non-obvious homes
 
@@ -1043,6 +1057,7 @@ list plus the files whose location surprises people.
 | `ziro/io/{references,media_filter}.py`, `ziro/graph/refs_node.py`, `ziro_cli/tui/path_index.py` | `@` references, send-time media filter, ref pre-read node, picker file index |
 | `ziro_cli/tui/` | Textual front-end (`app`/`store`/`messages`/`widgets`/`theme`/`demo`, `screens/`) |
 | `ziro_cli/onboarding/` | F28 flow, torch-free + config-free |
+| `ziro/lsp/` | Plugin LSP client: `LspManager` (`ensure_for` / `diagnostics_after_edit` / `shutdown`), `LspServer`, `make_lsp_tools`, `sync_session_lsp` |
 | `ziro/skills/` | Bundled SKILL.md files, read by path; `loader.py` builds the skills index |
 | `ziro/sources/` | Skill/subagent sources (`DirectorySource`/`MappingSource`/`StoreSource`/`ZiroDefaults`) and per-instance `SkillLibrary`/`SubagentLibrary`; skill tools read `configurable["skill_library"]` (fallback: the `ZiroDefaults` pair); children resolve via `SpawnContext.subagents` |
 
