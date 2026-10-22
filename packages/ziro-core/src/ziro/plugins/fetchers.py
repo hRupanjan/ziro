@@ -1382,13 +1382,16 @@ def download(
     headers: Mapping[str, str] | None = None,
     max_bytes: int,
     timeout: float,
+    hop_check: Callable[[str], str] | None = None,
 ) -> bytes:
     """Download a file over https (D60).
 
     Every hop is vetted before its request fires (a redirect target is never
     reached unchecked) and the request is pinned to the vetted address. The
     caller's headers (an entry's ``headers``) go to the entry's own origin
-    (scheme, host and port) only. The body is read undecoded (identity) and
+    (scheme, host and port) only. ``hop_check`` (url -> refusal text, "" = fine)
+    runs on the url and on every redirect target before its request fires, so a
+    policy that covers the first url covers where it leads too. The body is read undecoded (identity) and
     bounded while it streams, so neither an endless response nor a compression
     bomb can fill the disk or the memory.
 
@@ -1407,7 +1410,7 @@ def download(
 
     def work() -> None:
         try:
-            outcome.append(_download(client, url, headers, max_bytes, deadline))
+            outcome.append(_download(client, url, headers, max_bytes, deadline, hop_check))
         except BaseException as exc:  # noqa: BLE001 - handed to the caller, never raised here
             outcome.append(exc)
 
@@ -1435,6 +1438,7 @@ def _download(
     headers: Mapping[str, str] | None,
     max_bytes: int,
     deadline: float,
+    hop_check: Callable[[str], str] | None = None,
 ) -> bytes:
     import httpx
 
@@ -1443,6 +1447,10 @@ def _download(
     current = url
     try:
         for _ in range(MAX_REDIRECTS + 1):
+            if hop_check is not None:
+                denied = hop_check(current)
+                if denied:
+                    raise FetchError(denied)
             reason, ip = vet_download_url(current)
             if reason is not None or ip is None:
                 raise FetchError(reason or "download url was refused")

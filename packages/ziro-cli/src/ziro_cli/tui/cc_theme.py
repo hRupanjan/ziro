@@ -514,7 +514,9 @@ def _palette_cache_key(active: set[str]) -> tuple[object, ...]:
 
     It holds everything that can change the answer: the plugin registry (a
     reload builds a new one), the active set, the trust revision (a grant or a
-    revoke) and the install ledger (a plugin waiting for a consent)."""
+    revoke), the strict-security flag (it makes every code-shipping plugin
+    inert, so its themes go with it) and the install ledger (a plugin waiting
+    for a consent)."""
     from ziro.core import trust
     from ziro.plugins import discovery
 
@@ -522,6 +524,7 @@ def _palette_cache_key(active: set[str]) -> tuple[object, ...]:
         discovery._REGISTRY,
         tuple(sorted(active)),
         trust.trust_revision(),
+        trust.strict_security(),
         _ledger_stamp(),
     )
 

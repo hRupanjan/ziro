@@ -67,9 +67,13 @@ _DANGEROUS_ENV_NAMES = frozenset({
     "CLASSPATH", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS",
     "GEM_PATH", "GEM_HOME",
     "BASH_ENV", "ENV", "IFS",
-    "GIT_SSH", "GIT_SSH_COMMAND",
+    "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_CONFIG_COUNT",
+    "GIT_ASKPASS", "SSH_ASKPASS", "PROMPT_COMMAND",
+    "JDK_JAVA_OPTIONS", "PERLLIB", "LUA_INIT",
 })
-_DANGEROUS_ENV_PREFIXES = ("LD_", "DYLD_")
+# ``GIT_CONFIG_KEY_<n>``/``GIT_CONFIG_VALUE_<n>`` inject git config (a command
+# runner), ``BASH_FUNC_<name>%%`` is an exported bash function.
+_DANGEROUS_ENV_PREFIXES = ("LD_", "DYLD_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "BASH_FUNC_")
 
 # A ``${user_config.KEY}`` reference in a value (the consent shows the
 # reference, never the value).
@@ -84,8 +88,12 @@ def _env_is_dangerous(name: str) -> bool:
     variable there, and the bundle's env is merged over the inherited one),
     and a loader variable must never be able to hide behind another spelling
     (on Linux, where the environment IS case sensitive, such a spelling is
-    at least a misleading one).
+    at least a misleading one). A name with surrounding whitespace is never a
+    real variable name (``"PATH "`` is PATH to a lenient consumer), so it is
+    flagged outright.
     """
+    if name != name.strip():
+        return True
     upper = name.upper()
     if upper in _DANGEROUS_ENV_NAMES:
         return True

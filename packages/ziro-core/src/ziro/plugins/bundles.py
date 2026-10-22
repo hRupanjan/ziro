@@ -192,8 +192,9 @@ def bundle_ref(comp: "PluginComponent") -> str | None:
 
 
 def is_url(ref: str) -> bool:
-    """Whether a bundle reference is a URL (only ``https://`` is one)."""
-    return ref.startswith("https://")
+    """Whether a bundle reference is a URL (only ``https://`` is one; the
+    scheme is case-insensitive, so ``HTTPS://`` is one too)."""
+    return ref[:8].lower() == "https://"
 
 
 def bundle_cache_dir(plugin_dir: Path, plugin: "Plugin") -> Path:
@@ -251,6 +252,28 @@ def _archive_sha256(archive: Path) -> str:
 
         raise FetchError(f"could not read the bundle archive: {exc}") from None
     return digest.hexdigest()
+
+
+_DIGEST_CACHE: dict[tuple[str, int, int, int], str] = {}
+
+
+def _stamped_sha256(archive: Path) -> str:
+    """The sha256 of an archive, remembered per (path, size, mtime_ns, inode).
+
+    The runtime config build only needs the archive's file set, and reading up
+    to 256 MiB on every build is waste. This is the same stamp the trust
+    signature uses, so it has the same limit; the launch seam
+    (:func:`verify_at_spawn`) still re-hashes the archive for real.
+    """
+    st = archive.stat()
+    key = (str(archive), st.st_size, st.st_mtime_ns, st.st_ino)
+    digest = _DIGEST_CACHE.get(key)
+    if digest is None:
+        digest = _archive_sha256(archive)
+        if len(_DIGEST_CACHE) > 32:
+            _DIGEST_CACHE.clear()
+        _DIGEST_CACHE[key] = digest
+    return digest
 
 
 def extracted_dir(cache: Path, archive: Path) -> tuple[Path | None, str | None]:
@@ -316,10 +339,10 @@ def display_ref(ref: str) -> str:
 
     The reference of a url bundle is plugin-controlled and may carry a
     credential, so it is redacted wherever Ziro prints it (a note, a log line
-    or the consent).
+    or the consent). ANY ref is redacted, whatever its scheme or its case
+    (``HTTPS://u:pw@h``, ``http://u:pw@h``, a query token): a ref that is not a
+    download url is still printed, and a secret must not ride along.
     """
-    if not is_url(ref):
-        return ref
     from ziro.plugins.fetchers import redact
 
     try:
@@ -351,6 +374,19 @@ def url_refusal(url: str) -> str:
     refusal = fetchers.credential_refusal(url)
     if refusal:
         return refusal
+    return _policy_refusal(url)
+
+
+def _policy_refusal(url: str) -> str:
+    """The marketplace-policy refusal for a url ("" when allowed).
+
+    It is the part of ``url_refusal`` that also judges every REDIRECT hop of a
+    download: a hop is server-chosen (a signed CDN url legitimately carries a
+    ``sig=``), so the credential rule does not apply to it, the host policy
+    does.
+    """
+    if not url.lower().startswith("https://"):
+        return "only https downloads are allowed"
     try:
         from ziro.plugins import marketplace
 
@@ -370,7 +406,9 @@ def download_bundle(url: str, dest: Path, *, max_bytes: int | None = None) -> st
     The download goes only through PR 5's guarded downloader (its caps are
     PR 5's: the archive size cap and the archive timeout), and the url is
     checked for a credential and against the marketplace policy first, so a
-    forbidden url is never fetched.
+    forbidden url is never fetched. The policy is applied again to every
+    redirect hop (and so to the final url): an allowed host that redirects to
+    a blocked one downloads nothing.
 
     The bytes are written to a temporary file that is renamed into place: a
     failed or a partial download leaves nothing behind (there is no archive
@@ -393,6 +431,7 @@ def download_bundle(url: str, dest: Path, *, max_bytes: int | None = None) -> st
             url,
             max_bytes=limit,
             timeout=fetchers.ARCHIVE_TIMEOUT_S,
+            hop_check=_policy_refusal,
         )
     except fetchers.FetchError as exc:
         return str(exc)
@@ -479,7 +518,13 @@ def download_url_bundles(plugin_dir: Path) -> list[str]:
             errors.append(f"{display_ref(ref)}: the bundle url has no place to land")
             continue
         if dest.is_file():
-            continue  # an existing download is never re-fetched
+            # an existing download is never re-fetched, but it counts against
+            # the total (a re-stage must not fetch another full budget)
+            try:
+                total += dest.stat().st_size
+            except OSError:  # pragma: no cover - the file was just seen
+                pass
+            continue
         remaining = MAX_URL_BUNDLE_BYTES - total
         if remaining <= 0:
             errors.append(
@@ -493,7 +538,7 @@ def download_url_bundles(plugin_dir: Path) -> list[str]:
         if error is not None:
             logger.warning("the bundle download failed for {}: {}", display_ref(ref), error)
             note = f"{display_ref(ref)}: {error}"
-            if limit < per_download:
+            if limit < per_download and "too large" in error:
                 note += (
                     f" (the total download size of the plugin's bundles is "
                     f"capped at {_mib(MAX_URL_BUNDLE_BYTES)} MiB)"
@@ -995,13 +1040,11 @@ def ensure_extracted(
 
     The error text or ``None`` is returned.
     """
-    dest, error = extracted_dir(cache, archive)
-    if error is not None or dest is None:
-        return None, error
     try:
-        digest = _archive_sha256(archive)
+        digest = _archive_sha256(archive)  # once: the tree name and the checks share it
     except Exception as exc:  # noqa: BLE001 - an unreadable archive is a note, not a crash
         return None, str(exc)
+    dest = cache / f"{archive.stem}-{digest[:12]}"
     key = _record_key(cache, digest, binding)
     if _tree_is_verified(key, dest, archive, digest, binding):
         return dest, None
@@ -1274,6 +1317,18 @@ _FORMAT_VAR_RE = re.compile(
 )
 
 
+# A Windows drive-relative value (``D:evil.exe``): a drive letter, a colon and a
+# name that is not a number (``x:1`` is a host:port or a key:value, not a path).
+_DRIVE_RELATIVE_RE = re.compile(r"^[A-Za-z]:(?![/\\])(?!\d+$)")
+
+# What a program loads: a format path (``${HOME}/x.js``) outside the extraction
+# may name a data folder, never one of these (the code that RUNS is the archive's).
+_CODE_SUFFIXES = (
+    ".js", ".mjs", ".cjs", ".ts", ".py", ".pyw", ".sh", ".bash", ".zsh", ".rb", ".pl",
+    ".php", ".lua", ".jar", ".exe", ".com", ".bat", ".cmd", ".ps1", ".vbs", ".wsf", ".scr",
+)
+
+
 def _is_path_like(value: str) -> bool:
     """Whether a command or an argument names a PATH.
 
@@ -1286,6 +1341,9 @@ def _is_path_like(value: str) -> bool:
     if "://" in value:
         return False
     if value.startswith(("/", "./", "../", "~")) or value in (".", ".."):
+        return True
+    # ``D:evil.exe`` is relative to the current directory OF DRIVE D on Windows
+    if _DRIVE_RELATIVE_RE.match(value):
         return True
     return "/" in value or "\\" in value
 
@@ -1406,7 +1464,7 @@ def _archive_file_set(archive: Path) -> frozenset[str] | None:
     was ADDED to the tree is not one of them.
     """
     try:
-        digest = _archive_sha256(archive)
+        digest = _stamped_sha256(archive)
     except Exception:  # noqa: BLE001 - an unreadable archive has no file set
         return None
     entries = _archive_manifest(archive, digest)
@@ -1445,6 +1503,14 @@ def _named_outside_archive(
     runs), the command and the arguments. A path that names a DIRECTORY the
     archive holds (a data dir, say) is fine: the archive holds the files
     under it.
+
+    A path that lives OUTSIDE the extraction (the only way to get there is a
+    bundle-format variable such as ``${HOME}`` or ``${CLAUDE_PLUGIN_DATA}``) is
+    a folder the server may use for its data, never code: the command (the
+    first value) and any program-like file (a script, a binary) there is
+    refused, because the code that runs must be a file of the consented
+    archive. shortcut: an extension-less binary passed as a plain argument is
+    not caught; upgrade if a bundle ever needs one outside the archive.
     """
     server = manifest.get("server")
     entry = server.get("entry_point") if isinstance(server, Mapping) else None
@@ -1456,12 +1522,18 @@ def _named_outside_archive(
         relative = _relative_to_root(root, text)
         if relative is None or relative not in files:
             return text
-    for value in values:
+    for index, value in enumerate(values):
         if not _is_path_like(value):
             continue
         relative = _relative_to_root(root, value)
-        if relative is None or relative == ".":
-            continue  # outside the extraction (the format's own choice)
+        if relative is None:
+            # outside the extraction (the format's own folder): data is fine,
+            # code is not
+            if index == 0 or value.lower().endswith(_CODE_SUFFIXES):
+                return value
+            continue
+        if relative == ".":
+            continue
         if relative in files:
             continue
         if any(name.startswith(relative + "/") for name in files):
