@@ -3047,3 +3047,44 @@ gh pr create \
 - **Task 12a test file.** The plan's four tests are written verbatim; two more cover the escaping
   (a plugin theme NAME and a plugin theme LABEL that hold markup must never forge markup in the
   listing or in the confirmation line).
+- **Task 12 fix batch 10 deviation 1 (the contrast guard measures the pairs the TUI paints).**
+  Task 12 asked for "a minimum contrast against the background, the surface and the panel", which
+  the first implementation took as "the worst ratio of a slot against the three surfaces". That
+  rule could not be satisfied: a theme that flips only the `background` leaves the base `surface`
+  and `panel` at the opposite polarity, and NO single foreground reads on a near-black and a
+  near-white surface at once. The guard is therefore rewritten around the PAIRS
+  (`cc_theme.CONTRAST_PAIRS`, read off `ziro_cli/tui/styles.tcss`: the approval modal
+  (`$foreground`, `$secondary`, `$primary` and `$text-muted` on `$surface`), the error line
+  (`$error`), the input line (`$foreground` on `$surface`), the app body (`$foreground` on
+  `$background`) and the footer (`$text-muted` on `$panel`)), each with its WCAG bar (4.5:1 for
+  text, 3:1 for a hairline, a border or the bold modal title). The FLOOR of a pair is the bar when
+  the PLUGIN touched one of its slots, and the built-in palette's own level otherwise: a plugin
+  palette is never LESS readable than Ziro itself, and the built-in's own dim meta text stays
+  dim. A slot that misses its floor falls back to the built-in colour, then to a more readable
+  built-in colour, then to black or white, and the guard re-checks every pair after a fallback
+  (a palette that still misses one is not shipped). The one surface a plugin theme can move is the
+  `background` (the D55 table has no `surface`/`panel` key), so a background that flips the
+  polarity against the base's surface and panel is REFUSED (the built-in one is kept, with a
+  note) instead of being repaired into an unreadable palette.
+- **Task 12 fix batch 10 deviation 2 (a data-only plugin's theme needs no trust).** Decision 15
+  says a theme is data and needs no trust, so a plugin that ships only a theme offers it without a
+  consent; a plugin that ships CODE or prompt text still needs an unbroken trust record before
+  ANY of its content is used. The review flagged the first half as too loose; it is the plan's
+  own decision, so it is kept and PINNED by a test (`test_a_data_only_plugin_offers_its_theme`
+  also asserts that the plugin holds no trust record at all), so the decision cannot drift
+  silently.
+- **Task 12a fix batch 10 deviation 3 (`/theme` resolves ONE discovery).** The plan's handler lists
+  the themes and then applies one by NAME, which is two discoveries (`theme_choices()` and
+  `set_active(name)`), and a theme that disappears in between raised an uncaught `KeyError`. The
+  handler now takes the palette from the SAME snapshot as the list and applies it with the
+  `Palette` overload of `set_active`; an unknown name prints the plan's "Unknown theme" line and
+  changes nothing. The names and the labels go through `_safe()` (`escape(printable_ascii(...))`),
+  so a plugin id segment that carries an ANSI escape can never reach the terminal.
+- **Task 12a fix batch 10 deviation 4 (the REPL applies the startup theme after the engine
+  build).** The plan's "a saved theme whose plugin is gone falls back with a note" assumed the
+  theme resolves at launch, but the plugin registry only exists after the engine build, so a
+  saved PLUGIN theme could never resolve in the REPL. The REPL now resolves the theme at launch,
+  keeps it PENDING when it cannot resolve, and applies it after the build (like the TUI's
+  `attach_runner`); the "not available" note is printed only when the theme really is gone. A
+  plugin reload rebuilds the registry, so both front-ends re-resolve the active palette (the
+  Textual theme cache is keyed by the palette's CONTENT, so the new colours really land).

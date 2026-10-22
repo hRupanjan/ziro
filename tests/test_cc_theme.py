@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from ziro.plugins import discovery
 from ziro.plugins.models import Grant, Plugin, PluginComponent, PluginSource
 from ziro.plugins.registry import PluginRegistry
@@ -187,6 +189,116 @@ def test_the_built_in_palettes_pass_the_contrast_guard():
         assert min_contrast_ratio(pal) >= 2.0
 
 
+# The hostile single-key themes: one key each, the one surface or text colour
+# a plugin theme can move. Every one of them must leave the approval modal,
+# the consent screens, the error line, the input line and the muted meta text
+# readable.
+_ADVERSARIAL_THEMES: list[tuple[str, dict[str, str]]] = [
+    # A flipped background (the one surface a plugin theme can move): the
+    # modal paints on the surface, which stays dark.
+    ("dark", {"background": "#FFFFFF"}),
+    ("light", {"background": "#000000"}),
+    # A background that is exactly the surface (the app and the modal merge).
+    ("dark", {"background": "#161917"}),
+    ("light", {"background": "#EEEEE8"}),
+    # The text on its own background.
+    ("dark", {"text": "#0E100F"}),
+    ("light", {"text": "#1C1D1A"}),
+    # The error colour on the surface.
+    ("dark", {"error": "#161917"}),
+    ("light", {"error": "#EEEEE8"}),
+    # The muted meta text on the surface.
+    ("dark", {"subtle": "#161917"}),
+    ("light", {"subtle": "#EEEEE8"}),
+    # The accent on the surface.
+    ("dark", {"claude": "#161917"}),
+    ("light", {"claude": "#EEEEE8"}),
+    # Every slot the theme can move, all of them the same colour.
+    ("dark", {"background": "#161917", "text": "#161917", "subtle": "#161917",
+              "border": "#161917", "claude": "#161917", "error": "#161917"}),
+    ("light", {"background": "#EEEEE8", "text": "#EEEEE8", "subtle": "#EEEEE8",
+               "border": "#EEEEE8", "claude": "#EEEEE8", "error": "#EEEEE8"}),
+]
+
+
+@pytest.mark.parametrize("base_name,overrides", _ADVERSARIAL_THEMES)
+def test_a_plugin_palette_can_never_make_the_approval_modal_unreadable(
+    base_name: str, overrides: dict[str, str]
+):
+    """Every pair the TUI paints on the approval, the consent and the error
+    screens keeps its bar: a plugin palette never makes them unreadable."""
+    from ziro_cli.tui.cc_theme import LIGHT_BASE, contrast_failures, translate_cc_theme
+    from ziro_cli.tui.theme import BUILTIN_ZIRO
+
+    pal, _notes = translate_cc_theme(
+        {"base": base_name, "overrides": overrides},
+        theme_id="p:x", slug="x", label="x")
+    assert pal is not None
+    base = LIGHT_BASE if base_name == "light" else BUILTIN_ZIRO
+    assert contrast_failures(pal, base) == []
+
+
+def test_a_flipped_background_is_refused_and_the_modal_stays_readable():
+    """The critical case: a theme that flips ONLY the background must not make
+    the F06 approval modal invisible (the reason is painted with $foreground
+    on $surface)."""
+    from ziro_cli.tui.cc_theme import contrast_ratio, translate_cc_theme
+    from ziro_cli.tui.theme import BUILTIN_ZIRO
+
+    pal, notes = translate_cc_theme(
+        {"base": "dark", "overrides": {"background": "#FFFFFF"}},
+        theme_id="p:x", slug="x", label="x")
+    assert pal is not None
+    # The modal: #reason is $foreground on $surface (#modal's background).
+    assert contrast_ratio(pal.foreground, pal.surface) >= 4.5
+    # The app body: $foreground on $background.
+    assert contrast_ratio(pal.foreground, pal.background) >= 4.5
+    # The flipped background is refused (the built-in one is kept).
+    assert pal.background == BUILTIN_ZIRO.background
+    assert any("background" in n for n in notes)
+
+
+def test_the_guard_is_closed_under_its_own_rule():
+    """The palette the guard produces never fails the guard's own check."""
+    from ziro_cli.tui.cc_theme import LIGHT_BASE, contrast_failures, translate_cc_theme
+    from ziro_cli.tui.theme import BUILTIN_ZIRO
+
+    for base_name, overrides in _ADVERSARIAL_THEMES:
+        pal, _notes = translate_cc_theme(
+            {"base": base_name, "overrides": overrides},
+            theme_id="p:x", slug="x", label="x")
+        base = LIGHT_BASE if base_name == "light" else BUILTIN_ZIRO
+        assert contrast_failures(pal, base) == [], (base_name, overrides)
+
+
+def test_a_plugin_palette_is_never_less_readable_than_the_built_in_one():
+    """The shipped design is the reference: a plugin palette may not make any
+    pair worse than the built-in palette already is."""
+    from ziro_cli.tui.cc_theme import LIGHT_BASE, contrast_failures, translate_cc_theme
+    from ziro_cli.tui.theme import BUILTIN_ZIRO
+
+    for base_name, overrides in _ADVERSARIAL_THEMES:
+        pal, _notes = translate_cc_theme(
+            {"base": base_name, "overrides": overrides},
+            theme_id="p:x", slug="x", label="x")
+        base = LIGHT_BASE if base_name == "light" else BUILTIN_ZIRO
+        assert contrast_failures(pal, base) == []
+
+
+def test_a_too_dim_accent_is_replaced_by_the_built_in_one():
+    """The accent paints the modal title and the button labels: one that does
+    not clear the 3:1 UI bar is replaced (and the user is told)."""
+    from ziro_cli.tui.cc_theme import LIGHT_BASE, contrast_ratio, translate_cc_theme
+
+    pal, notes = translate_cc_theme(
+        {"base": "light", "overrides": {"claude": "#EEEEE8"}},
+        theme_id="p:x", slug="x", label="x")
+    assert pal is not None
+    assert pal.primary != "#EEEEE8"
+    assert contrast_ratio(pal.primary, LIGHT_BASE.surface) >= 3.0
+    assert any("contrast" in n for n in notes)
+
+
 # ---------------------------------------------------------------------------
 # The gates: which plugin themes are offered at all
 # ---------------------------------------------------------------------------
@@ -236,10 +348,16 @@ def test_a_trusted_plugin_that_ships_code_offers_its_theme(tmp_path, monkeypatch
 
 
 def test_a_data_only_plugin_offers_its_theme(tmp_path, monkeypatch):
+    """D55 (plan decision 15): a theme is DATA, so a plugin that ships only a
+    theme needs no consent of its own. A plugin that ships CODE does (the
+    test above): that rule is pinned here so it cannot drift silently."""
+    from ziro.core import trust
     from ziro_cli.tui.cc_theme import plugin_palettes
 
     p = _theme_plugin(tmp_path)
     _registry(monkeypatch, p)
+    # the plugin holds no trust record at all, and its theme is still offered
+    assert not trust.is_plugin_recorded(p.id)
     assert "tp:ocean" in plugin_palettes()
 
 
@@ -263,3 +381,47 @@ def test_a_theme_label_is_bounded_and_control_free(tmp_path, monkeypatch):
     pals = plugin_palettes()
     label = pals["tp:ocean"].label
     assert "\x07" not in label and len(label) <= 80
+
+
+# ---------------------------------------------------------------------------
+# The discovery is cached per registry generation (the wizard's theme picker
+# resolves a theme on every highlight change)
+# ---------------------------------------------------------------------------
+
+
+def test_the_plugin_palettes_are_cached_per_registry_generation(tmp_path, monkeypatch):
+    """A hot path (the wizard's theme picker) must not re-walk the plugin
+    trees: the trust check of a plugin that ships code hashes its tree."""
+    from ziro_cli.tui import cc_theme
+
+    calls: list[str] = []
+    original = cc_theme._plugin_may_contribute
+
+    def _counting(plugin: object) -> bool:
+        calls.append(getattr(plugin, "id", "?"))
+        return original(plugin)
+
+    monkeypatch.setattr(cc_theme, "_plugin_may_contribute", _counting)
+
+    p = _theme_plugin(tmp_path)
+    _registry(monkeypatch, p)
+    first = cc_theme.plugin_palettes()
+    second = cc_theme.plugin_palettes()
+    assert "tp:ocean" in first
+    assert first == second
+    assert len(calls) == 1, "the second discovery re-walked the plugin trees"
+
+
+def test_a_reloaded_registry_is_discovered_again(tmp_path, monkeypatch):
+    """A reload builds a NEW registry: the cached answer must not survive it."""
+    from ziro_cli.tui import cc_theme
+
+    p = _theme_plugin(tmp_path)
+    _registry(monkeypatch, p)
+    assert "tp:ocean" in cc_theme.plugin_palettes()
+
+    reg2 = PluginRegistry()
+    reg2.add(p)
+    monkeypatch.setattr(discovery, "_REGISTRY", reg2)
+    assert "tp:ocean" in cc_theme.plugin_palettes()
+

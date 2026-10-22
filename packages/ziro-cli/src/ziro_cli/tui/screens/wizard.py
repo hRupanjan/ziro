@@ -12,7 +12,10 @@ untouched (no provider/model desync from an Enter'd-then-abandoned section)."""
 from __future__ import annotations
 
 import os
-from typing import ClassVar, NamedTuple
+from typing import TYPE_CHECKING, ClassVar, NamedTuple
+
+if TYPE_CHECKING:
+    from ziro_cli.tui.theme import Palette
 
 from textual import work
 from textual.app import ComposeResult
@@ -135,6 +138,9 @@ class WizardScreen(ModalScreen[bool | str]):
         self._key_saved = bool(resolve_api_key(self._provider))
         self._network_soft_fail = False  # validation unreachable → allow save-anyway
         self._theme_before: str | None = None  # palette to restore on theme-skip
+        # The palettes the theme section listed (resolved once, so the live
+        # preview never re-discovers them on every arrow key).
+        self._theme_palettes: dict[str, Palette] = {}
         # Sections that REALLY persisted something this run — populated only at the
         # actual persist points, never on a visit/Esc-skip. SettingsScreen reads it
         # to decide whether an edit warrants a live rebind (a mere look must not
@@ -256,11 +262,15 @@ class WizardScreen(ModalScreen[bool | str]):
             self._refresh_model_options(current)
             self.query_one("#wizard-model-input", Input).focus()
         elif sec == "theme":
-            from ziro_cli.tui.theme import active, theme_choices
+            from ziro_cli.tui.theme import active, discover_palettes, theme_choices
 
             # Captured BEFORE any highlight fires, so Esc can honor "Esc reverts".
             self._theme_before = active().name
-            # D91: the ONE theme list (the same one /theme prints).
+            # D91: the ONE theme list (the same one /theme prints). The
+            # palettes are held here, so the live preview applies the palette
+            # it already resolved instead of discovering it again on every
+            # arrow key (a discovery walks the plugin trees).
+            self._theme_palettes = dict(discover_palettes())
             names = [name for name, _ in theme_choices()]
             # markup=False: a theme name is external data (a plugin theme's
             # name), not markup.
@@ -508,7 +518,14 @@ class WizardScreen(ModalScreen[bool | str]):
             try:  # live preview — the same apply-theme helper /theme uses
                 from ziro_cli.tui.theme import apply_theme
 
-                apply_theme(self.app, str(event.option.id))
+                name = str(event.option.id)
+                # The palette the list already resolved: no second discovery on
+                # every arrow key.
+                palette = self._theme_palettes.get(name)
+                if palette is not None:
+                    apply_theme(self.app, palette)
+                else:
+                    apply_theme(self.app, name)
             except Exception:  # noqa: BLE001 — preview must never crash the wizard
                 pass
 

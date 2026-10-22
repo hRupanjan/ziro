@@ -71,6 +71,50 @@ def _resolve_initial_theme(flag: str | None) -> str:
     return flag or get_theme_pref() or "ziro"
 
 
+def _initial_theme_state(flag: str | None) -> tuple[str, bool]:
+    """The startup theme and whether it still has to be applied later.
+
+    A PLUGIN theme (``<plugin>:<slug>``) cannot resolve before the plugin
+    registry exists, and the registry is only built by the engine build - so
+    the palette is applied after that build (like the TUI's ``attach_runner``).
+    The second value is True when the theme is still pending."""
+    from ziro_cli.tui.theme import set_active
+
+    theme_name = _resolve_initial_theme(flag)
+    try:
+        set_active(theme_name)
+    except Exception:  # noqa: BLE001 — unknown saved/flagged theme → ziro
+        set_active("ziro")
+        return theme_name, True
+    return theme_name, False
+
+
+def _apply_startup_theme(console: Console, theme_name: str) -> bool:
+    """Apply the startup theme NOW that the plugin registry exists (D91).
+
+    A PLUGIN theme (``<plugin>:<slug>``) cannot resolve before the engine
+    build created the registry, so the REPL applies it here - exactly like the
+    TUI's ``attach_runner`` does. Returns True when the theme was applied; a
+    theme that is really gone (its plugin was removed, or the name is a typo)
+    falls back to the default and the user is told why."""
+    from rich.markup import escape
+
+    from ziro_cli.tui.theme import active, set_active, to_rich_theme
+
+    try:
+        set_active(theme_name)
+    except Exception:  # noqa: BLE001 — an unknown theme is not fatal
+        console.print(
+            f'[yellow]Theme "{escape(theme_name)}" is not available; using "ziro".[/yellow]'
+        )
+        return False
+    # The console was built with the default palette: the new one is pushed on
+    # top of it, so the themed styles (you, agent, meta, wordmark, rule.line)
+    # follow the plugin palette.
+    console.push_theme(to_rich_theme(active()))
+    return True
+
+
 def _resolve_headless_flavour(flag: str | None, user_id: str) -> str | None:
     """Headless (-p / chat_once) flavour resolution — never prompts: --flavour
     flag > the user's remembered last_flavour > the sole configured flavour
@@ -126,7 +170,7 @@ async def chat(
     flavour: str | None = None,
     mode: str | None = None,
 ) -> None:
-    from ziro_cli.tui.theme import active, set_active, to_rich_theme
+    from ziro_cli.tui.theme import active, to_rich_theme
     # F26: lazy (pull the graph stack / torch) — keeps `import ziro_cli.main` torch-free.
     from ziro_cli.commands.builtins import _print_resume_history, is_stop_command, register_builtins
     from ziro_cli.commands.registry import CommandRegistry
@@ -151,27 +195,16 @@ async def chat(
     thread_id = thread_id or uuid.uuid4().hex
     langfuse_handler = get_langfuse_handler()
     # Resolve the startup theme (flag > saved pref > ziro) before building the console.
-    theme_name = _resolve_initial_theme(theme)
-    theme_missing = False
-    try:
-        set_active(theme_name)
-    except Exception:  # noqa: BLE001 — unknown saved/flagged theme → ziro
-        set_active("ziro")
-        theme_missing = True
+    # A PLUGIN theme cannot resolve yet: the plugin registry is only built by
+    # the engine build below. The palette is applied after that build (like the
+    # TUI's attach_runner), so the "not available" note is only printed when
+    # the theme really is unavailable.
+    theme_name, theme_pending = _initial_theme_state(theme)
     # Make console writes UTF-8/encoding-safe before the themed banner emits box-drawing
     # (the accent rule) — a legacy Windows cp1252 console would otherwise crash on it.
     _make_console_encoding_safe()
     _route_autoupdate_logging()
     console = Console(theme=to_rich_theme(active()))
-    if theme_missing:
-        # D91: a saved theme whose plugin is gone (or a typo) falls back to the
-        # default, and the user is told why.
-        import rich.markup
-
-        console.print(
-            f'[yellow]Theme "{rich.markup.escape(theme_name)}" is not available; '
-            'using "ziro".[/yellow]'
-        )
     # The REPL's ONE reader of the terminal (the producer task below). A slash
     # command that needs an answer (e.g. `/plugins config`) asks THIS reader, so
     # exactly one reader consumes each line - a second reader on the same stdin
@@ -206,6 +239,12 @@ async def chat(
                 session.reasoning_effort = think
             await session.rebuild_for_agent(profile.agent_id)
             session.switch_thread(thread_id)
+            # D91: the plugin registry exists now (the engine build created
+            # it), so a saved PLUGIN theme resolves. The palette is applied
+            # here - like the TUI's attach_runner - and the "not available"
+            # note is only printed when the theme really is unavailable.
+            if theme_pending:
+                _apply_startup_theme(console, theme_name)
 
             # Modes (Spec B): --mode seeds this thread's mode AFTER the build (so
             # modes_config is loaded) via set_mode — same persisted-state path as

@@ -17,10 +17,13 @@ The rules that keep it DATA:
 - a colour must be a hex value or a colour NAME (a regex), and it must parse
   in both renderers (Textual and Rich);
 - the file size, the key count and the label length are capped;
-- a palette can never make the text unreadable: a minimum contrast against the
-  background, the surface and the panel is enforced, so the consent and the
-  approval screens (which read their colours from the active palette) always
-  stay readable.
+- a palette can never make the text unreadable: every surface/foreground pair
+  the TUI paints on the approval, the consent and the error screens is
+  measured (WCAG AA: 4.5:1 for text, 3:1 for a border or a large bold
+  title), and a pair that misses its bar falls back to the built-in palette's
+  colour, to its text colour, or to black or white. The guard is closed under
+  its own rule: it re-checks every pair after a fallback, and a palette that
+  still misses one is not shipped.
 
 The trust rule: a theme is data, so it needs no consent of its own. But a
 plugin that ships code (a hook, a stdio MCP server, a ``bin/``, a monitor) or
@@ -70,19 +73,55 @@ MAX_LABEL_CHARS = 80
 _HEX_RE = re.compile(r"^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$")
 _NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9 _-]{0,31}$")
 
-# The minimum contrast (the WCAG ratio) of a text slot against the background,
-# the surface and the panel. The consent and the approval screens read their
-# colours from the palette, so a slot that fails falls back to the base
-# palette's value (and to a readable ink when that fails too). The accent is
-# held to a lower bar on purpose: a saturated accent on a light background is
-# legitimately below 4.5, and it is a border and a highlight, not body text.
-_MIN_CONTRAST: dict[str, float] = {
-    "foreground": 4.5,
-    "primary": 2.0,
-    "error": 3.0,
-    "secondary": 2.5,
-    "muted": 2.0,
-}
+# ---------------------------------------------------------------------------
+# The contrast guard (a palette can never make a security prompt unreadable)
+# ---------------------------------------------------------------------------
+
+# The WCAG bars: 4.5:1 for text a human has to read, 3:1 for a UI component (a
+# hairline, a border) or large bold text that only has to be perceivable.
+TEXT_MIN = 4.5
+UI_MIN = 3.0
+
+# Every surface/foreground pair the TUI paints on the screens that must never
+# be unreadable: the F06 approval modal, the consent screens, the error line,
+# the input line and the muted meta text. The pairs are read off
+# ``ziro_cli/tui/styles.tcss``:
+#
+#   #modal { background: $surface; }      #reason { color: $foreground; }
+#   #detail { color: $secondary; }        .modal-title { color: $primary; }
+#   .modal-hint { color: $text-muted; }   #prompt { background: $surface; }
+#   #footer { background: $panel; color: $text-muted; }
+#   #ucfg-error { color: $error; }
+#
+# A pair is (the foreground slot, the background slot, the minimum ratio).
+# A plugin theme can only move the BACKGROUND (the D55 table has no surface
+# and no panel key), so the background is the one surface a hostile theme can
+# flip - and a flip is refused (see :func:`_guard_contrast`).
+CONTRAST_PAIRS: tuple[tuple[str, str, float], ...] = (
+    # The app body, the modal body and the side pane.
+    ("foreground", "background", TEXT_MIN),
+    ("foreground", "surface", TEXT_MIN),
+    ("foreground", "panel", TEXT_MIN),
+    # The payload of a permission ask (the git status / diff --stat).
+    ("secondary", "surface", TEXT_MIN),
+    ("secondary", "panel", UI_MIN),
+    ("secondary", "background", UI_MIN),
+    # The hint line of the modal and the footer.
+    ("muted", "surface", TEXT_MIN),
+    ("muted", "panel", TEXT_MIN),
+    ("muted", "background", TEXT_MIN),
+    # The error line of the plugin config modal.
+    ("error", "surface", TEXT_MIN),
+    ("error", "panel", TEXT_MIN),
+    ("error", "background", TEXT_MIN),
+    # The accent: a border, a highlight and the BOLD modal title (large text).
+    ("primary", "surface", UI_MIN),
+    ("primary", "panel", UI_MIN),
+    ("primary", "background", UI_MIN),
+)
+
+# The slots a palette paints as a foreground, in the order they are repaired.
+_TEXT_SLOTS: tuple[str, ...] = ("foreground", "primary", "secondary", "muted", "error")
 
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -142,53 +181,197 @@ def contrast_ratio(fg: str, bg: str) -> float:
     return (hi + 0.05) / (lo + 0.05)
 
 
+def contrast_failures(
+    palette: Palette, base: Palette | None = None
+) -> list[tuple[str, str, float, float]]:
+    """The pairs of a palette that miss their floor.
+
+    Every entry is ``(the foreground slot, the background slot, the ratio, the
+    ratio it needs)``. An empty list means the palette is readable everywhere
+    the TUI paints it (the approval modal, the consent screens, the error line,
+    the input line and the muted meta text).
+
+    With a ``base`` palette the floor of a pair the theme kept is the built-in
+    palette's own level (a theme is never LESS readable than Ziro itself); a
+    pair the theme moved is held to the WCAG bar. Without a base palette every
+    pair is held to the bar."""
+    out: list[tuple[str, str, float, float]] = []
+    for fg, bg, need in CONTRAST_PAIRS:
+        floor = need if base is None else _palette_floor(palette, base, fg, bg, need)
+        ratio = contrast_ratio(getattr(palette, fg), getattr(palette, bg))
+        if ratio < floor:
+            out.append((fg, bg, ratio, floor))
+    return out
+
+
+def _palette_floor(
+    palette: Palette, base: Palette, fg: str, bg: str, need: float
+) -> float:
+    """The ratio one pair of a FINAL palette has to reach.
+
+    A slot the theme moved away from the built-in one is the theme's own
+    colour, so it is held to the WCAG bar; a pair the theme kept holds the
+    built-in palette's own level (the shipped design is the reference there)."""
+    if (
+        getattr(palette, fg) != getattr(base, fg)
+        or getattr(palette, bg) != getattr(base, bg)
+    ):
+        return need
+    return min(need, contrast_ratio(getattr(base, fg), getattr(base, bg)))
+
+
 def min_contrast_ratio(palette: Palette) -> float:
-    """The worst contrast of a palette's guarded text slots against its own
-    background, surface and panel."""
-    surfaces = [getattr(palette, s) for s in ("background", "surface", "panel")]
+    """The worst contrast of a palette over the pairs the TUI paints."""
     ratios = [
-        contrast_ratio(getattr(palette, slot), surface)
-        for slot in _MIN_CONTRAST
-        for surface in surfaces
+        contrast_ratio(getattr(palette, fg), getattr(palette, bg))
+        for fg, bg, _ in CONTRAST_PAIRS
     ]
     return min(ratios) if ratios else 0.0
 
 
-def _ink_or_paper(surfaces: list[str]) -> str:
-    """Black or white, whichever reads better on every surface."""
-    ink, paper = "#000000", "#FFFFFF"
-    ink_worst = min(contrast_ratio(ink, s) for s in surfaces)
-    paper_worst = min(contrast_ratio(paper, s) for s in surfaces)
-    return ink if ink_worst >= paper_worst else paper
+def _floor(
+    base: Palette, fg: str, bg: str, need: float, changed: set[str]
+) -> float:
+    """The ratio one pair has to reach, from the plugin's INTENT.
+
+    A pair the PLUGIN touched (either of its slots) has to reach the WCAG
+    bar: the plugin chose that colour, so it owns the readability. A pair the
+    plugin left alone keeps the built-in palette's own level: the shipped
+    design is the reference there, so a plugin palette is never LESS readable
+    than Ziro itself (and the built-in's own dim meta text stays dim)."""
+    if fg in changed or bg in changed:
+        return need
+    return min(need, contrast_ratio(getattr(base, fg), getattr(base, bg)))
 
 
-def _guard_contrast(slots: dict[str, str], base: Palette, slug: str) -> list[str]:
-    """Keep every text slot readable on every surface of the palette.
+def _slot_pairs(slot: str) -> tuple[tuple[str, float], ...]:
+    """The (background slot, minimum ratio) pairs one foreground slot paints."""
+    return tuple((bg, need) for fg, bg, need in CONTRAST_PAIRS if fg == slot)
+
+
+def _slot_failures(
+    slots: dict[str, str],
+    base: Palette,
+    slot: str,
+    changed: set[str],
+    value: str | None = None,
+) -> list[tuple[str, float]]:
+    """The pairs of one slot that miss their floor (with an optional candidate
+    value instead of the slot's own)."""
+    colour = slots[slot] if value is None else value
+    return [
+        (bg, _floor(base, slot, bg, need, changed))
+        for bg, need in _slot_pairs(slot)
+        if contrast_ratio(colour, slots[bg]) < _floor(base, slot, bg, need, changed)
+    ]
+
+
+def _repair_candidates(base: Palette, slot: str) -> tuple[tuple[str, str], ...]:
+    """The colours a failing slot may fall back to, best first.
+
+    The built-in palette's own colour keeps the shipped design; the built-in
+    detail colour and the built-in text colour keep the theme readable without
+    inventing a hue; black and white are the last resort (one of them reads
+    on every surface, so a slot is never left unreadable)."""
+    default = getattr(base, slot)
+    out: list[tuple[str, str]] = [(default, "the default colour")]
+    for value, why in (
+        (base.secondary, "a more readable default colour"),
+        (base.foreground, "the default text colour"),
+        ("#000000", "black"),
+        ("#FFFFFF", "white"),
+    ):
+        if value != default and value not in [v for v, _ in out]:
+            out.append((value, why))
+    return tuple(out)
+
+
+def _repair_slots(
+    slots: dict[str, str],
+    base: Palette,
+    slug: str,
+    changed: set[str],
+    notes: list[str],
+) -> bool:
+    """Make every pair of the palette readable, in place.
+
+    Returns False when a slot cannot be repaired against the CURRENT surfaces
+    (which happens when the surfaces disagree in polarity: no single
+    foreground reads on both a near-black and a near-white surface)."""
+    ok = True
+    for slot in _TEXT_SLOTS:
+        failing = _slot_failures(slots, base, slot, changed)
+        if not failing:
+            continue
+        surface = failing[0][0]
+        for value, why in _repair_candidates(base, slot):
+            if _slot_failures(slots, base, slot, changed, value):
+                continue
+            slots[slot] = value
+            notes.append(
+                f'Theme "{slug}": "{slot}" is too low contrast on the {surface}; '
+                f"using {why}"
+            )
+            break
+        else:
+            ok = False
+    return ok
+
+
+def _guard_contrast(
+    slots: dict[str, str], base: Palette, slug: str, changed: set[str]
+) -> list[str]:
+    """Keep every pair the TUI paints readable.
 
     A palette is DATA, but it still paints the consent and the approval
     screens: a theme that hid the text (or the error colour) on the surface
-    would make a security prompt unreadable BY DESIGN. Such a slot falls back
-    to the base palette's value, or to a readable ink when that is not enough.
+    would make a security prompt unreadable BY DESIGN. Every slot that misses
+    its floor falls back to the built-in palette's colour, then to a more
+    readable built-in colour, then to black or white.
+
+    The guard is CLOSED under its own rule: it re-checks every pair after a
+    fallback, and a palette that still misses one is not shipped. A background
+    of the opposite polarity (the one surface a plugin theme can move) is
+    refused, because no single foreground reads on both a flipped background
+    and the base's surface.
+
+    ``changed`` holds the slots the plugin overrode: it is what makes a pair
+    the plugin's responsibility (and it loses ``background`` again when a
+    flipped background is refused).
     """
     notes: list[str] = []
-    surfaces = [slots["background"], slots["surface"], slots["panel"]]
-    for slot, need in _MIN_CONTRAST.items():
-        value = slots[slot]
-        if min(contrast_ratio(value, s) for s in surfaces) >= need:
-            continue
-        fallback = getattr(base, slot)
-        if min(contrast_ratio(fallback, s) for s in surfaces) >= need:
-            slots[slot] = fallback
-            notes.append(
-                f'Theme "{slug}": "{slot}" is too low contrast on the background; '
-                "using the default colour"
-            )
-        else:
-            slots[slot] = _ink_or_paper(surfaces)
-            notes.append(
-                f'Theme "{slug}": "{slot}" is too low contrast on the background; '
-                "using a readable colour"
-            )
+    original = dict(slots)
+    first: list[str] = []
+    if _repair_slots(slots, base, slug, changed, first):
+        notes.extend(first)
+        return notes
+    # The surfaces disagree: the background was flipped against the base's
+    # surface and panel. Refuse the flip (the built-in background is kept) and
+    # repair again from the untouched palette. The notes of the failed pass
+    # are dropped: that pass is undone.
+    if slots["background"] != base.background:
+        slots.clear()
+        slots.update(original)
+        slots["background"] = base.background
+        changed.discard("background")
+        notes.append(
+            f'Theme "{slug}": the background is unreadable with the text; '
+            "using the default background"
+        )
+        if _repair_slots(slots, base, slug, changed, notes):
+            return notes
+    # Last resort: the built-in palette, with every slot that still misses
+    # its floor replaced by the built-in text colour (which reads everywhere).
+    for slot in _SLOTS:
+        slots[slot] = getattr(base, slot)
+    changed.clear()
+    for slot in _TEXT_SLOTS:
+        if _slot_failures(slots, base, slot, changed):
+            slots[slot] = base.foreground
+    notes.append(
+        f'Theme "{slug}": the colours could not be made readable; '
+        "using the default palette"
+    )
     return notes
 
 
@@ -227,6 +410,9 @@ def translate_cc_theme(
         notes.append(f'Theme "{slug}": "overrides" is not an object; it is ignored')
 
     slots = {slot: getattr(base, slot) for slot in _SLOTS}
+    # The slots the plugin actually changed: the contrast guard holds the
+    # pairs THEY take part in to the WCAG bar.
+    changed: set[str] = set()
     for key, slot in CC_KEY_TO_SLOT.items():
         if key not in overrides:
             continue
@@ -238,6 +424,7 @@ def translate_cc_theme(
             )
             continue
         slots[slot] = colour
+        changed.add(slot)
 
     unknown = [key for key in overrides if key not in CC_KEY_TO_SLOT]
     if len(unknown) > MAX_OVERRIDE_KEYS:
@@ -254,7 +441,7 @@ def translate_cc_theme(
         if key not in ("name", "base", "overrides"):
             notes.append(f'Theme "{slug}": key "{_safe_text(key, 40)}" has no Ziro equivalent')
 
-    notes.extend(_guard_contrast(slots, base, slug))
+    notes.extend(_guard_contrast(slots, base, slug, changed))
     palette = replace(base, name=theme_id, label=label, **slots)
     return palette, notes
 
@@ -311,12 +498,51 @@ def _within_size_cap(plugin: object, rel: str) -> bool:
     return size <= MAX_THEME_BYTES
 
 
+def _ledger_stamp() -> object:
+    """The install ledger's stamp: a plugin whose update waits for a new
+    consent (``pending_trust``) is held back, and the ledger says so."""
+    try:
+        from ziro.plugins import installer
+
+        return installer._ledger_path().stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def _palette_cache_key(active: set[str]) -> tuple[object, ...]:
+    """The key of the plugin-palette cache.
+
+    It holds everything that can change the answer: the plugin registry (a
+    reload builds a new one), the active set, the trust revision (a grant or a
+    revoke) and the install ledger (a plugin waiting for a consent)."""
+    from ziro.core import trust
+    from ziro.plugins import discovery
+
+    return (
+        discovery._REGISTRY,
+        tuple(sorted(active)),
+        trust.trust_revision(),
+        _ledger_stamp(),
+    )
+
+
+# The plugin palettes are cached per registry generation. The theme picker of
+# the wizard resolves a theme on every highlight change, and a discovery that
+# re-walked the plugin trees (the trust check of a plugin that ships code
+# hashes its tree) would cost milliseconds on the UI thread.
+_PALETTE_CACHE: dict[tuple[object, ...], dict[str, Palette]] = {}
+
+
 def plugin_palettes() -> dict[str, Palette]:
     """The palettes of the plugin themes that are available right now.
 
     ``{}`` when the plugin registry is not built: the paint path must never
     force a plugin scan. Only an ACTIVE plugin offers its themes, and only a
     plugin that may contribute (see :func:`_plugin_may_contribute`) does.
+
+    The answer is cached per registry generation (see
+    :func:`_palette_cache_key`), so a hot path (the wizard's theme picker)
+    never re-walks the plugin trees.
     """
     from ziro.plugins import discovery
     from ziro.plugins.models import add_note
@@ -327,6 +553,11 @@ def plugin_palettes() -> dict[str, Palette]:
         active = discovery.effective_active_ids(None)
     except Exception:  # noqa: BLE001 - a broken registry offers no theme
         return {}
+
+    key = _palette_cache_key(active)
+    cached = _PALETTE_CACHE.get(key)
+    if cached is not None:
+        return dict(cached)
 
     out: dict[str, Palette] = {}
     seen: set[str] = set()
@@ -356,4 +587,7 @@ def plugin_palettes() -> dict[str, Palette]:
                 add_note(plugin, note)
             if palette is not None:
                 out[theme_id] = palette
-    return out
+    if len(_PALETTE_CACHE) > 32:
+        _PALETTE_CACHE.clear()
+    _PALETTE_CACHE[key] = out
+    return dict(out)

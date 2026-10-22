@@ -651,35 +651,40 @@ def _theme(session: ChatSession, arg: str, console: Console) -> CommandResult:
     Bare /theme lists every theme Ziro knows (built-in, bundled, project, home
     and the plugin themes), marking the active one; a name applies the palette
     live and persists it, so the next session starts with it. The names and
-    the labels are plugin data, so they are escaped: a theme name can never
-    forge markup in this listing. Duck-types over ChatSession (REPL) and
-    TurnRunner (TUI): both dispatch the same handler, and the TUI applies the
-    palette to the running app itself."""
+    the labels are plugin data, so they are made safe (``_safe``): a theme
+    name can never forge markup or carry an escape sequence into the
+    transcript. Duck-types over ChatSession (REPL) and TurnRunner (TUI): both
+    dispatch the same handler, and the TUI applies the palette to the running
+    app itself."""
     from rich.console import Console as RichConsole
-    from rich.markup import escape
 
     from ziro.core.ui_prefs import set_theme_pref
-    from ziro_cli.tui.theme import active, set_active, theme_choices, to_rich_theme
+    from ziro_cli.tui.theme import active, discover_palettes, set_active, to_rich_theme
 
     name = arg.strip()
+    # ONE discovery: the list and the palette come from the SAME snapshot, so
+    # a theme that vanishes in between (a plugin uninstalled, a tree edited,
+    # a trust record broken) can never raise - it is simply not in the map.
+    palettes = discover_palettes()
     if not name:
         current = active().name
         console.print("Themes (-> = active):")
-        for theme_name, label in theme_choices():
+        for theme_name in sorted(palettes):
+            label = palettes[theme_name].label
             marker = "->" if theme_name == current else "  "
-            console.print(f"  {marker} {escape(theme_name)}  {escape(label)}")
+            console.print(f"  {marker} {_safe(theme_name)}  {_safe(label)}")
         return CommandResult()
-    choices = theme_choices()
-    if name not in {n for n, _ in choices}:
-        console.print(f"[yellow]Unknown theme: {escape(name)}. Type /theme to list.[/yellow]")
+    palette = palettes.get(name)
+    if palette is None:
+        console.print(f"[yellow]Unknown theme: {_safe(name)}. Type /theme to list.[/yellow]")
         return CommandResult()
-    set_active(name)
+    set_active(palette)
     set_theme_pref(name)
     if isinstance(console, RichConsole):
         # The REPL's live swap (the TUI's console is not a Rich Console: the
         # TUI applies the palette to the running app instead).
         console.push_theme(to_rich_theme(active()))
-    console.print(f"[green]Theme set to {escape(name)}.[/green]")
+    console.print(f"[green]Theme set to {_safe(name)}.[/green]")
     return CommandResult()
 
 
@@ -2081,8 +2086,29 @@ def _reload_plugins(session: ChatSession, arg: str, console: Console) -> Command
         return CommandResult()
     n_enabled = sum(1 for p in plugins if p.enabled)
     console.print(f"[green]OK - {len(plugins)} plugins ({n_enabled} enabled).[/green]")
+    # D91: a plugin theme is replaced by the reload (the registry is rebuilt),
+    # so the REPL follows the new palette - exactly like the TUI does.
+    _reapply_active_theme(console)
     session.pending_coro = _plugin_hotload_coro(session, console)
     return CommandResult()
+
+
+def _reapply_active_theme(console: Console) -> None:
+    """Re-resolve the active palette after a plugin reload.
+
+    The palette object of a plugin theme is replaced when the registry is
+    rebuilt, so the colours that are painted are refreshed. A theme that is
+    gone leaves the active palette alone."""
+    from rich.console import Console as RichConsole
+
+    from ziro_cli.tui.theme import active, refresh_active, to_rich_theme
+
+    before = active()
+    palette = refresh_active()
+    if palette == before:
+        return
+    if isinstance(console, RichConsole):
+        console.push_theme(to_rich_theme(palette))
 
 
 def register_builtins(registry: CommandRegistry) -> None:

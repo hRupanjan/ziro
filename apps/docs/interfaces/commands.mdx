@@ -76,6 +76,7 @@ back to a truncated first message. Titles are what the thread picker shows.
 | `/settings` | None | Edit the API key, model, Langfuse keys, database URL, theme, and the per-tier default models. |
 | `/model [id]` | None | List the active provider's model catalog, or switch the model (rebuilds the LLM). |
 | `/think <high\|medium\|low\|off>` | None | Set the reasoning effort and rebuild the graph at the new setting. |
+| `/theme [name]` | None | List the UI themes (built-in, bundled, project, home, and the plugin themes) or apply one. |
 
 `/settings` only rebinds the part of the session you actually changed. Opening
 the panel and closing it without edits triggers no rebuild.
@@ -177,8 +178,21 @@ Typing one of these prints a one-line redirect instead of doing anything:
 | Retired | Where it went |
 | --- | --- |
 | `/clear` | Merged into `/thread new` |
-| `/theme` | Moved into `/settings` |
 | `/flavour` | Removed: a flavour is chosen once at launch |
+
+`/theme` is not retired: it is a command again. It lists every theme Ziro knows
+(the built-in ones, the bundled ones, the ones in your project or home
+directory, and the themes a plugin ships) and applies one live:
+
+```
+/theme            # list the themes
+/theme nord       # apply a theme and remember it for the next session
+```
+
+A plugin theme is listed as `<plugin>:<theme>` (for example `/theme
+acme:ocean`). A theme is only data: it cannot run, reach the model, or fetch
+anything, and the contrast guard keeps the approval, consent, and error screens
+readable whatever colours it asks for.
 
 `/flavour` is the notable one. A flavour scopes which agents are visible, which
 threads exist, and which shared memory is in play, and it is fixed for the life of

@@ -166,6 +166,30 @@ async def test_tui_initial_theme_applied_on_mount():
     theme_mod.set_active("ziro")  # _reset_active_palette also covers this
 
 
+async def test_the_tui_follows_a_plugin_theme_that_changed(tmp_path, monkeypatch):
+    """D91: a plugin reload rebuilds the registry, so a plugin theme's palette
+    is replaced. The TUI repaints with the new colours (the Textual theme
+    cache is keyed by the palette's CONTENT)."""
+    import ziro_cli.tui.theme as theme_mod
+    from ziro_cli.tui.app import ZiroTUI
+    from tests.test_repl_theme import _plugin_theme, _registry
+    from tests.test_tui import _FakeRunner
+
+    monkeypatch.setattr(theme_mod, "_ACTIVE", theme_mod.BUILTIN_ZIRO)
+    _registry(monkeypatch, _plugin_theme(tmp_path, accent="#00aaff"))
+    theme_mod.set_active("tp:ocean")
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        # The reload: a NEW registry whose theme file carries other colours.
+        _registry(monkeypatch, _plugin_theme(tmp_path, accent="#ff7a45"))
+        app._reapply_theme()
+        await pilot.pause()
+        assert theme_mod.active().primary == "#ff7a45"
+        assert app.current_theme.primary == "#ff7a45"
+    theme_mod.set_active("ziro")
+
+
 def test_transcript_labels_import_the_accents():
     # RichLog has no clean post-write string; the meaningful color assertion lives
     # in SidePane (above). Here we only guarantee the constants the labels use are

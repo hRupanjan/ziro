@@ -388,6 +388,22 @@ class ZiroTUI(App):
         self.run_worker(self._check_for_update(), group="update-check")
         self.run_worker(self._plugin_startup_notices(), group="plugin-startup")
 
+    def _reapply_theme(self) -> None:
+        """Re-apply the active palette after a plugin reload (D91).
+
+        A plugin theme's palette object is replaced when the registry is
+        rebuilt, so the colours that are painted are refreshed (the Textual
+        theme cache is keyed by the palette's CONTENT, so the new colours
+        really land). A theme that is gone leaves the active palette alone."""
+        from ziro_cli.tui.theme import active, apply_theme, refresh_active
+
+        before = active()
+        palette = refresh_active()
+        if palette == before:
+            return
+        if apply_theme(self, palette):
+            self.post_message(ThemeChanged(theme=palette.name))
+
     async def _plugin_startup_notices(self) -> None:
         """The marketplace notices of a session start (the extra-marketplace prompt, a plugin
         the policy keeps off), built off the UI loop and shown as toasts. Fail-silent."""
@@ -2565,6 +2581,10 @@ class ZiroTUI(App):
             # A "/plugins config <id>" (or an enable that still needs its options)
             # defers to the config modal: open it now that the command returned.
             self._open_pending_plugin_config()
+            # D91: a plugin theme is replaced by the reload (the registry is
+            # rebuilt), so the TUI follows the new palette - the same re-apply
+            # the REPL does.
+            self._reapply_theme()
         # A prompt-macro command queues its expanded turn on pending_human — show a
         # clean plugin label (not the raw expanded blob), then drive it as a turn.
         human = self.runner.pending_human
