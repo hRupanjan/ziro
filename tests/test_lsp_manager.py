@@ -522,7 +522,8 @@ def test_a_fatal_signal_kills_the_servers_without_stealing_the_applications_hand
     script.write_text(_SCRIPT, encoding="utf-8")
     env = {**os.environ, "PYTHONPATH": str(REPO), "ZIRO_HOME": str(tmp_path / "home")}
     run = subprocess.run([sys.executable, str(script), str(tmp_path), how], capture_output=True, text=True,
-                         timeout=60, cwd=REPO, env=env)
+                         timeout=60, cwd=REPO, env=env,  # nohup/CI may hand us SIGHUP ignored: the test needs the default
+                         preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL))
     pid = int(run.stdout.split()[0])
     out = run.stdout.split()
     if how == "sigterm":
