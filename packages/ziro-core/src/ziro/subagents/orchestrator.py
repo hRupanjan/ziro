@@ -169,6 +169,8 @@ def resolve_child_allowed(
     wider than what the parent currently holds. Namespace tokens (``rag`` / ``rag:*``)
     in the child's policy are expanded against the full registry first.
 
+    A child whose result lacks ``fs:read_file`` loses every ``lsp:*`` tool (they read source on its behalf).
+
     ``inherit`` means the request IS the parent's rights (a trusted plugin agent with
     no ``tools:``); it is still the ceiling, never more. ``exclude`` is subtracted
     after expansion, so ``shell:run_shell`` also drops its read/kill companions.
@@ -181,6 +183,9 @@ def resolve_child_allowed(
     banned = list(exclude)
     if banned:
         allowed -= set(registry.expand(banned))
+    if "fs:read_file" not in allowed:
+        # the `lsp:*` tools answer with source lines: a child that cannot read files itself gets none
+        allowed = {q for q in allowed if not q.startswith("lsp:")}
     return allowed
 
 

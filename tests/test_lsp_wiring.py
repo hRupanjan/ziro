@@ -359,8 +359,8 @@ def test_lsp_tools_reach_a_child_only_through_its_own_policy_and_the_parents_rig
         assert plain == {"fs:read_file"}                                      # the child did not ask for lsp
         asked = resolve_child_allowed(reg, ToolPolicy(core_tools=["lsp:*"]), {"fs:read_file"})
         assert asked == set()                                                 # the parent does not hold it
-        both = resolve_child_allowed(reg, ToolPolicy(core_tools=["lsp"]), parent)
-        assert both == {"lsp:definition"}                                     # never wider than the parent
+        both = resolve_child_allowed(reg, ToolPolicy(core_tools=["lsp", "fs:read_file"]), parent)
+        assert both == {"lsp:definition", "fs:read_file"}                     # never wider than the parent
         view = reg.view(plain)
         assert not any(d.namespace == "lsp" for d in view.all_descriptors())
         assert view.get(["lsp:definition"]) == [] and reg.get(["lsp:definition"])
@@ -925,3 +925,55 @@ def test_the_repl_keeps_one_fs_policy_snapshot_for_the_registry_and_the_tools(mo
                               _plugins_headless=lambda: False)
     ChatSession._resync_plugin_lsp(session)  # a thread switch: the policy on disk may have moved since
     assert seen == [snapshot]
+
+
+def test_a_child_that_cannot_read_files_gets_no_lsp_tools(ws, monkeypatch):
+    """A child's own view decides: `lsp:*` answers with source lines, so without `fs:read_file` in the resolved
+    set (an excluded fs, or a policy that names lsp alone) the namespace goes too."""
+    from ziro.core.agent_models import ToolPolicy
+    from ziro.subagents.orchestrator import resolve_child_allowed
+
+    _stub_specs(monkeypatch, [fake_spec(ws)])
+    reg = _registry()
+    m = _sync(None, reg, ws)
+    try:
+        parent = {"fs:read_file", "lsp:definition", "lsp:hover"}
+        inherited = resolve_child_allowed(reg, ToolPolicy(), parent, inherit=True)
+        assert inherited == parent                                              # reads allowed: the tools stay
+        assert resolve_child_allowed(reg, ToolPolicy(), parent, inherit=True, exclude=("fs",)) == set()
+        assert resolve_child_allowed(reg, ToolPolicy(), parent, inherit=True, exclude=("fs:read_file",)) == set()
+        assert resolve_child_allowed(reg, ToolPolicy(core_tools=["lsp"]), parent) == set()   # core_tools: lsp, no fs
+        kept = resolve_child_allowed(reg, ToolPolicy(), parent, inherit=True, exclude=("lsp:hover",))
+        assert kept == {"fs:read_file", "lsp:definition"}
+    finally:
+        m.shutdown()
+
+
+async def test_a_child_denied_file_reads_is_not_handed_the_session_manager(ws, monkeypatch):
+    """The orchestrator path end to end (the real `resolve_child_allowed`, only the compiled graph is faked)."""
+    from tests.test_subagents import _config, _FakeChildGraph, _fake_profile, _policy, _spawn_ctx
+    from ziro.subagents import orchestrator
+
+    _stub_specs(monkeypatch, [fake_spec(ws)])
+    ctx = _spawn_ctx()
+    ctx.registry = _registry()
+    m = _sync(None, ctx.registry, ws)
+    try:
+        async def run(**profile_attrs):
+            profile = _fake_profile("researcher")
+            for k, v in profile_attrs.items():
+                setattr(profile, k, v)
+            monkeypatch.setattr(orchestrator, "get_subagent_profile", lambda _id: profile, raising=False)
+            fake = _FakeChildGraph()
+            monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake)
+            config = _config(thread_id="parent")
+            config["configurable"]["lsp_manager"] = m
+            state = {"subagent_runs": [], "active_tools": ["fs:read_file", "lsp:definition"]}
+            await orchestrator.run_subagent("researcher", "task", state=state, config=config,
+                                            spawn_ctx=ctx, policy=_policy())
+            return fake.calls[0][1]["configurable"]
+
+        assert (await run(inherit_tools=True, disallowed_tools=()))["lsp_manager"] is m
+        assert "lsp_manager" not in await run(inherit_tools=True, disallowed_tools=("fs",))
+    finally:
+        m.shutdown()

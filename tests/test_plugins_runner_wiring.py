@@ -321,3 +321,33 @@ async def test_the_repl_survives_a_command_that_raises(monkeypatch, spy, capsys)
     out = capsys.readouterr().out
     assert "/boom failed" in out and "registry is a directory" in out
     assert "hi there" in out                       # the next line still ran a turn
+
+
+def test_a_language_servers_log_lines_never_reach_the_stderr_of_a_print_run(tmp_path):
+    """`-p` keeps stderr for its own error contract: an `ziro.lsp*` record (a server floods `window/logMessage`,
+    each one a log line) goes to lsp.log, every other record still reaches stderr."""
+    code = (
+        "import sys\n"
+        "sys.argv = ['ziro', '-p', 'hi', '--user', 'u']\n"
+        "import ziro_cli.main as m\n"
+        "import ziro.runtime.runner as r\n"
+        "async def fake(**kw):\n"
+        "    from loguru import logger\n"
+        "    lsp = logger.patch(lambda rec: rec.update(name='ziro.lsp.server'))\n"
+        "    for _ in range(3):\n"
+        "        lsp.warning('from lsp server')\n"
+        "    logger.warning('from anywhere else')\n"
+        "    return {'reply': 'ok', 'display_reply': 'ok'}\n"
+        "r.print_once = fake\n"
+        "m.main()\n"
+    )
+    import os
+
+    env = {**os.environ, "ZIRO_WORKSPACE": str(tmp_path / "ws"), "ZIRO_HOME": str(tmp_path / "home"),
+           "OPENROUTER_API_KEY": "k"}
+    (tmp_path / "ws").mkdir()
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert "from lsp server" not in done.stderr and "ok" in done.stdout
+    assert "from anywhere else" in done.stderr
+    assert "from lsp server" in next((tmp_path / "ws").rglob("lsp.log")).read_text(encoding="utf-8")

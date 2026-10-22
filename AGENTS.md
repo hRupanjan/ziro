@@ -992,8 +992,17 @@ explicitly trusted** — the security spine.
   decides a spawn): it runs before EVERY spawn and restart and again before a running server gets a file text or a query
   (`GATE_TTL_S`), and it re-checks that the command and EVERY path argument still come from the hashed plugin tree (a bare
   name is looked up on the inherited PATH only, `..` and escapes refused, sensitive options only in `env`). A server that
-  fails it is killed and replaced. The child gets `spawn_env(spec)` (hook allowlist plus the plugin's env), `cwd` = the
-  workspace, three PIPEs (never inherited stdio; nothing is printed).
+  fails it is killed and replaced. The check is not atomic with the exec: a PATH swap cannot redirect it (`argv[0]` is
+  the absolute file the check compared), a swap of a file inside the plugin tree can, and only a writer to the user's own
+  plugin root can do that (the "Bundle consent" residual). The child gets `spawn_env(spec)` (hook allowlist plus the
+  plugin's env, plus `PYTHONSAFEPATH=1` unless the consented env sets it), `cwd` = the workspace (the plan's decision
+  10, what Claude Code does), three PIPEs (never inherited stdio; nothing is printed). Residual: because the cwd is the
+  workspace, a language server reads and may execute project-defined code by design (tsserver plugins from the
+  workspace `node_modules`, Rust build scripts and proc macros, `node -e` resolving from the cwd), so on an untrusted
+  repository an LSP plugin is code execution and the read-path prewarm makes it implicit. `-m`/`-r`/`--require`/`--import`
+  values are module names, and a name that also exists in the workspace (`<name>.py`, `<name>/`, `node_modules/<name>`)
+  is refused. Nothing logs an exception's text or a traceback from `build_spec`/spec verification (class and server
+  key only), `LspServerSpec.env` and `CodeValues` are hidden from reprs, and the CLI's loguru sinks use `diagnose=False`.
   Process: `LspServer` is lazy (first use or `prewarm`) and runs in its own session; every exit path ends in
   `proc.kill_server` (process group plus every descendant in the leader's psutil snapshot, also after the leader exited).
   `stop()` wins over a pending start; a cancelled start returns to `idle`. A crash restarts lazily after a 1 s doubling
@@ -1021,8 +1030,10 @@ explicitly trusted** — the security spine.
   4,000 chars, 2 s wait for the server) is appended last. One `_LSP_EDIT_DEADLINE_S` budget per tool-node ROUND
   (`_LspRound`) plus a per-manager circuit breaker (`_LspBreaker`: skipped for 30 s after a hit, doubling to 5 min); a
   skipped or late edit gets the own-text `_LSP_UNAVAILABLE` line, so silence never reads as "no errors". `prewarm` and
-  `diagnostics_after_edit` refuse files the fs policy withholds. The child config copies `lsp_manager` only when the
-  child's own tool view holds `lsp:*` tools. `diagnostics: false` in a server's config turns the append off for it.
+  `diagnostics_after_edit` refuse files the fs policy withholds. `resolve_child_allowed` drops every `lsp:*` name from a
+  child whose resolved set lacks `fs:read_file` (an excluded `fs`, a policy naming `lsp` alone), and the child config
+  copies `lsp_manager` only when the child's own tool view holds `lsp:*` tools (so a write-capable child such as
+  `tester` gets no edit diagnostics, the safe direction). `diagnostics: false` in a server's config turns the append off for it.
   Session wiring (`lsp/wiring.py::sync_session_lsp`, the one reconcile entry; called from `TurnRunner._rebuild`,
   `_resync_plugin_mcp`, `ChatSession.rebuild_for_agent` and the plugin hot-load): builds a manager only when a trusted,
   active plugin declares a server (nothing imported otherwise), hands it the session's REAL `FsConfig` (`set_fs_cfg`
@@ -1031,7 +1042,8 @@ explicitly trusted** — the security spine.
   EVERY end path: `TurnRunner.session()` (`await ashutdown()`, then `kill_all_now()`), the REPL's `finally`
   (`shutdown_lsp()`), an atexit hook, and SIGTERM/SIGHUP (installed only over the default action, chained in front of an
   application handler, never over `SIG_IGN`; `lsp/process.py`; the TUI launcher calls `install_process_hooks()` on the
-  MAIN thread). Managers of one workspace share the `ziro-lsp` loop thread (its logs go to `lsp.log`, never stderr).
+  MAIN thread). Managers of one workspace share the `ziro-lsp` loop thread; every `ziro.lsp*` record goes to `lsp.log`, never stderr, in
+  the REPL, the TUI and `-p` (`_route_autoupdate_logging`).
   `/lsp` (shared registry command, `interactive_only`) lists servers and state; the TUI side pane shows an `LSP` badge from
   the manager's cached `status()` on the UI thread (all strings pass `format.display_text`).
 

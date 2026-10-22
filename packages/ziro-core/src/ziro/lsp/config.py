@@ -45,6 +45,8 @@ _SEPS = ("/", "\\") if os.name == "nt" else ("/",)
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ash", "ksh", "fish", "csh", "tcsh", "cmd", "powershell", "pwsh"})
 # an inline command flag of a shell: ``-c``, ``-lc``, ``/c``, ``-Command``, ``-EncodedCommand``
 _SHELL_INLINE_RE = re.compile(r"-[a-z]*c[a-z]*|/[ck]", re.IGNORECASE)
+# a flag whose value is a MODULE name an interpreter resolves from its cwd/sys.path: the value is not a path
+_MODULE_FLAGS = frozenset({"-m", "-r", "--require", "--import", "--loader", "--experimental-loader"})
 
 
 class LspServerConfig(BaseModel):
@@ -55,7 +57,7 @@ class LspServerConfig(BaseModel):
     extension_to_language: dict[str, str] = Field(
         alias="extensionToLanguage", min_length=1, max_length=LSP_MAX_EXTENSIONS)
     transport: Literal["stdio", "socket"] = "stdio"  # socket runs as stdio, as in CC
-    env: dict[str, str] = Field(default_factory=dict, max_length=LSP_MAX_ENV)
+    env: dict[str, str] = Field(default_factory=dict, max_length=LSP_MAX_ENV, repr=False)  # may reference a secret
     initialization_options: JsonValue = Field(default=None, alias="initializationOptions")
     settings: JsonValue = None
     workspace_folder: str | None = Field(default=None, alias="workspaceFolder")
@@ -83,7 +85,7 @@ class LspServerSpec:
     label: str
     command: str
     argv: tuple[str, ...]
-    env: tuple[tuple[str, str], ...]
+    env: tuple[tuple[str, str], ...] = dataclasses.field(repr=False)  # may hold an expanded secret: never in a repr
     workspace: Path
     languages: tuple[tuple[str, str], ...]
     config: LspServerConfig
@@ -107,6 +109,9 @@ def spawn_env(spec: LspServerSpec) -> dict[str, str]:
 
     plugin = dict(spec.env)
     env = allowed_env()
+    # the child runs with cwd = the workspace (plan decision 10): `python -m x` / `-c` would put that cwd first on
+    # sys.path and load a repository's own module; only a consented env may say otherwise
+    env["PYTHONSAFEPATH"] = "1"
     if os.name == "nt":  # a Windows environment block is case insensitive
         shadowed = {k.upper() for k in plugin}
         env = {k: v for k, v in env.items() if k.upper() not in shadowed}
@@ -204,6 +209,11 @@ def _argv_refusal(command: str, args: tuple[str, ...], plugin_dir: Path, workspa
         return f"a shell with an inline command is not allowed ({_shown(base, 20)})"
     dirs = {_norm(d) for d in _search_dirs()}
     for i, arg in enumerate(args, 1):
+        flag, _, inline = arg.partition("=")
+        # `-m pkg` / `--require=pkg`: the value is a module name, not a path
+        module = inline if flag in _MODULE_FLAGS and "=" in arg else arg if i >= 2 and args[i - 2] in _MODULE_FLAGS else ""
+        if module and _workspace_module(workspace, module):
+            return f"argument {i} ({_shown(arg, 80)}) names a module that also exists in the workspace (project code)"
         value = arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg
         if not value or value.startswith("-") or "://" in value:
             continue
@@ -225,6 +235,16 @@ def _argv_refusal(command: str, args: tuple[str, ...], plugin_dir: Path, workspa
         if value != "." and os.path.lexists(workspace / value):  # the child resolves it in the workspace
             return f"{shown} names a file of the workspace, not of the plugin (use ${{CLAUDE_PLUGIN_ROOT}})"
     return None
+
+
+def _workspace_module(workspace: Path, module: str) -> bool:
+    """Whether the module an interpreter flag names (``python -m pkg.mod``, ``node -r pkg``) also exists in the
+    workspace, which the child would resolve first from its cwd: its first dotted segment as a file, package or
+    ``node_modules`` entry."""
+    top = re.split(r"[./\\]", module, maxsplit=1)[0]
+    if not top:
+        return False  # a path (``./x.js``, ``/abs/x.js``): the path rules above judge it
+    return any(os.path.lexists(workspace / name) for name in (top, f"{top}.py", f"{top}.pyc", f"node_modules/{top}"))
 
 
 def _tree_verdict(found: Path, plugin_dir: Path) -> str:
@@ -369,8 +389,8 @@ def plugin_lsp_servers(
     try:
         discovery.get_registry()
         found = discovery.enabled_plugin_lsp_servers(headless=headless, active_ids=active_ids)
-    except Exception:  # noqa: BLE001 - discovery never breaks a session start
-        logger.opt(exception=True).debug("lsp server discovery failed")
+    except Exception as exc:  # noqa: BLE001 - discovery never breaks a session start
+        logger.debug("lsp server discovery failed: {}", type(exc).__name__)
         return []
     owned: set[str] = set()
     labels: set[str] = set()
@@ -383,8 +403,10 @@ def plugin_lsp_servers(
             continue
         try:
             spec, notes = build_spec(plugin, base, name, raw, workspace=workspace)
-        except Exception:  # noqa: BLE001 - one bad server must not block the others
-            logger.opt(exception=True).debug("lsp server {} of {} skipped", name, plugin.id)
+        except Exception as exc:  # noqa: BLE001 - one bad server must not block the others
+            # class and key only: the frame holds the expanded env, and a traceback (diagnose) or the exception
+            # text would write a sensitive `user_config` value to a log file
+            logger.debug("lsp server {} of {} skipped: {}", _shown(name), plugin.id, type(exc).__name__)
             add_note(plugin, f'LSP server "{_shown(name)}" could not be set up')
             continue
         for text in notes:
@@ -415,7 +437,13 @@ def verify_spec_at_spawn(
     installed, enabled (``active_ids`` is the thread's active set, None means the global state), not
     waiting for a new consent, unblocked by ``user_config`` and trusted at its current hash (an edit, a
     revoke, ``ZIRO_STRICT_SECURITY`` set since), and whether the command and every path argument still
-    come from the hashed tree. Never raises: anything unexpected is a refusal."""
+    come from the hashed tree. Never raises: anything unexpected is a refusal.
+
+    The check is not atomic with the exec. A PATH swap cannot redirect the exec (``argv[0]`` is the absolute
+    file this check resolved and compared), but a writer to the plugin tree can still replace the file
+    between the two steps. Only a writer to the user's own plugin root can, which is the accepted
+    "bundle consent" residual (AGENTS.md); the path is not exec'd through ``realpath`` because a symlinked
+    multi-call binary needs its invoked name."""
     try:
         from ziro.core import trust
         from ziro.plugins import discovery, user_config
@@ -448,6 +476,6 @@ def verify_spec_at_spawn(
             return "the executable changed since the server was set up"
         refusal = _argv_refusal(spec.command, spec.argv[1:], base, spec.workspace)
         return f"command is not allowed: {refusal}" if refusal else None
-    except Exception:  # noqa: BLE001 - fail closed
-        logger.opt(exception=True).debug("lsp spec verification failed")
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        logger.debug("lsp spec verification failed: {}", type(exc).__name__)  # the frame holds the spec's env
         return "the server could not be verified"

@@ -672,7 +672,7 @@ def _make_console_encoding_safe() -> None:
 
 
 def _route_autoupdate_logging() -> None:
-    """Keep the plugin auto-update and LSP threads' log lines off the REPL's console.
+    """Keep the plugin auto-update and LSP log lines off the REPL's (and a ``-p`` run's) console.
 
     Those threads log through loguru (they never write stderr themselves), and loguru's default
     sink would print their lines in the middle of a prompt. Only those threads' records are
@@ -694,13 +694,14 @@ def _route_autoupdate_logging() -> None:
     def _lsp(r) -> bool:  # by module, not thread: the manager also logs from its to_thread workers
         return str(r["name"]).startswith("ziro.lsp") or r["thread"].name == LSP_THREAD_NAME
 
-    logger.add(sys.stderr, filter=lambda r: r["thread"].name != THREAD_NAME and not _lsp(r))
+    # diagnose=False: a traceback must not print the values of local variables (a plugin secret, a key)
+    logger.add(sys.stderr, diagnose=False, filter=lambda r: r["thread"].name != THREAD_NAME and not _lsp(r))
     log_dir = resolve_workspace_data_dir() / "logs"
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
-        logger.add(str(log_dir / "plugin-autoupdate.log"), level="INFO",
+        logger.add(str(log_dir / "plugin-autoupdate.log"), level="INFO", diagnose=False,
                    filter=lambda r: r["thread"].name == THREAD_NAME)
-        logger.add(str(log_dir / "lsp.log"), level="INFO", filter=_lsp)
+        logger.add(str(log_dir / "lsp.log"), level="INFO", diagnose=False, filter=_lsp)
     except OSError:
         pass  # no log file: the threads' lines are dropped, never printed
 
@@ -725,7 +726,7 @@ def _silence_console_logging() -> None:
     log_dir.mkdir(parents=True, exist_ok=True)
     log_file = str(log_dir / "tui.log")
     logger.remove()  # drop loguru's default stderr sink
-    logger.add(log_file, level="INFO", enqueue=True)
+    logger.add(log_file, level="INFO", enqueue=True, diagnose=False)
     # stdlib logging (httpx, langchain, mcp, …) → same file, off the console.
     root = logging.getLogger()
     for h in list(root.handlers):
@@ -1149,6 +1150,9 @@ def main() -> None:
                   "(or 'ziro setup') to set it", file=sys.stderr)
             sys.exit(1)
 
+        # a language server controls how many log lines it causes: its records go to lsp.log, never to the
+        # stderr a script keeps for its own error contract
+        _route_autoupdate_logging()
         msg = args.print_msg or None  # "" (bare -p) → print_once reads stdin
         flavour = _resolve_headless_flavour(getattr(args, "flavour", None), user_id)
         # D54: the run's explicit output style. The availability is decided ONCE,

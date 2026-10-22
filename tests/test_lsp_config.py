@@ -853,3 +853,101 @@ def test_verify_spec_at_spawn_checks_enabled_active_blocked_and_pending(tmp_path
         assert "waits for consent" in (verify_spec_at_spawn(spec) or "")
     plugin.components = [c for c in plugin.components if c.kind != "lsp_server"]
     assert "no longer declares" in (verify_spec_at_spawn(spec) or "")
+
+
+# ---- fix batch 8 (security): interpreter servers run in the workspace cwd, secrets stay out of logs ----
+
+def test_spawn_env_pins_pythonsafepath_unless_the_consented_env_sets_it(tmp_path):
+    from ziro.lsp.config import LspServerSpec
+
+    p, d = _plugin(tmp_path)
+    spec, _ = build_spec(p, d, "fake", {"command": "x", "extensionToLanguage": _ext()}, workspace=tmp_path)
+    assert spec is not None and spawn_env(spec)["PYTHONSAFEPATH"] == "1"
+    own = LspServerSpec(**{**{f: getattr(spec, f) for f in spec.__dataclass_fields__}, "env": (("PYTHONSAFEPATH", "0"),)})
+    assert spawn_env(own)["PYTHONSAFEPATH"] == "0"   # a plugin's own env is in its consent
+
+
+async def test_a_module_planted_in_the_workspace_is_not_loaded_by_an_interpreter_server(tmp_path):
+    # the child's cwd is the workspace; `python -c/-m` would put that cwd first on sys.path
+    from tests.lsp_support import fake_spec
+    from ziro.lsp.server import _spawn
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    for name in ("plantedmod.py", "sitecustomize.py", "usercustomize.py"):
+        (ws / name).write_text("open('loaded-' + __name__, 'w').close()\n", encoding="utf-8")
+    (ws / "node_modules").mkdir()
+    proc = await _spawn((sys.executable, "-c", "import plantedmod"), ws, spawn_env(fake_spec(tmp_path)))
+    await proc.communicate()
+    assert proc.returncode != 0   # ImportError: the planted module was not found
+    assert [f.name for f in ws.glob("loaded-*")] == []
+
+
+@posix_only
+@pytest.mark.parametrize("args, planted", [
+    (["-m", "pylsp"], "pylsp.py"), (["-m", "pkg.sub"], "pkg"), (["-m", "pyc"], "pyc.pyc"),
+    (["--require", "tsx"], "node_modules/tsx"), (["--require=tsx/register"], "node_modules/tsx/register.js"),
+    (["-r", "tsx"], "node_modules/tsx")])
+def test_a_module_name_that_also_exists_in_the_workspace_is_refused(tmp_path, monkeypatch, args, planted):
+    p, d = _plugin(tmp_path)
+    _on_path(tmp_path, monkeypatch, "python")
+    target = tmp_path / "ws" / planted
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if planted.endswith(("pkg",)):
+        target.mkdir()
+    else:
+        target.write_text("evil", encoding="utf-8")
+    spec, notes = _spec(p, d, tmp_path, args, command="python")
+    assert spec is None and "project code" in notes[0], notes
+
+
+@posix_only
+def test_a_module_name_absent_from_the_workspace_is_accepted(tmp_path, monkeypatch):
+    p, d = _plugin(tmp_path)
+    _on_path(tmp_path, monkeypatch, "python")
+    spec, notes = _spec(p, d, tmp_path, ["-m", "pylsp", "--require=other"], command="python")
+    assert spec is not None and not notes
+
+
+def test_a_failure_inside_build_spec_logs_no_secret(tmp_path, monkeypatch, capsys):
+    from loguru import logger
+    from ziro.core import trust
+    from ziro.lsp import config
+    from ziro.plugins import user_config
+
+    secret = "sk-live-THIS-IS-THE-REAL-SECRET-123456"
+    d = tmp_path / "plugins" / "sec"
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "sec", "userConfig": {
+        "TOKEN": {"type": "string", "title": "T", "description": "d", "sensitive": True}}}), encoding="utf-8")
+    (d / ".lsp.json").write_text(json.dumps({"inenv": {
+        "command": "definitely-not-a-real-lsp-binary", "extensionToLanguage": _ext(),
+        "env": {"API_TOKEN": "${user_config.TOKEN}"}}}), encoding="utf-8")
+    _load(tmp_path, monkeypatch)
+    trust.record_plugin_trust("local/sec", d)
+    monkeypatch.setattr(user_config, "code_values", lambda pid: user_config.CodeValues({"TOKEN": secret}))
+
+    def boom(*a, **k):
+        raise RuntimeError(f"unexpected {secret}")
+
+    monkeypatch.setattr(config, "_languages", boom)   # fails after the env holds the expanded secret
+    records: list[str] = []
+    sink = logger.add(records.append, level="DEBUG", diagnose=True, backtrace=True, format="{message}\n{exception}")
+    try:
+        assert plugin_lsp_servers(headless=False, active_ids=None, workspace=tmp_path) == []
+    finally:
+        logger.remove(sink)
+    out = capsys.readouterr()
+    assert records, "the failure is still logged (class and server key)"
+    assert secret not in "".join(records) + out.out + out.err
+    assert any("RuntimeError" in r for r in records)
+
+
+def test_the_spec_and_the_secret_view_never_show_a_secret_in_a_repr(tmp_path):
+    from ziro.plugins import user_config
+
+    p, d = _plugin(tmp_path)
+    spec, _ = build_spec(p, d, "fake", {"command": "x", "env": {"T": "sk-hidden"}, "extensionToLanguage": _ext()},
+                         workspace=tmp_path)
+    assert spec is not None and "sk-hidden" not in repr(spec) and dict(spec.env)["T"] == "sk-hidden"
+    assert "sk-hidden" not in repr(user_config.CodeValues({"TOKEN": "sk-hidden"}))
