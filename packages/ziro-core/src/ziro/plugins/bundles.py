@@ -79,6 +79,8 @@ from urllib.parse import urlsplit
 
 from loguru import logger
 
+from ziro.core.readonly import is_read_only, read_text_capped
+
 if TYPE_CHECKING:  # pragma: no cover - the models are only needed for the types
     from ziro.plugins.models import Plugin, PluginComponent
 
@@ -1010,6 +1012,8 @@ def plugin_binding(plugin_dir: Path) -> str:
     """
     from ziro.core import trust
 
+    if is_read_only():  # a validation run needs no binding, and hashing reads the whole tree
+        return ""
     key = str(plugin_dir)
     try:
         signature = trust.tree_signature(plugin_dir)
@@ -1259,9 +1263,7 @@ def read_bundle_manifest(root: Path) -> tuple[dict[str, object] | None, str | No
     """
     path = root / "manifest.json"
     try:
-        if path.stat().st_size > MAX_MANIFEST_BYTES:
-            raise OSError("the manifest is too large")
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(read_text_capped(path, MAX_MANIFEST_BYTES))
     except (OSError, ValueError, RecursionError) as exc:
         logger.debug("the bundle manifest of {} could not be read: {}", root, exc)
         return None, "manifest.json is missing or has no name"

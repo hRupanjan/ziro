@@ -7,6 +7,7 @@ discovery never raise, every rejected piece becomes a string in an ``errors`` li
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from typing import cast
@@ -14,6 +15,7 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
 
+from ziro.core.readonly import read_text_capped
 from ziro.plugins.models import Grant, PluginComponent
 from ziro.plugins.notes import NO_SKILLS_NOTE, ROOT_SKILLS_NOTE
 from ziro.plugins.text import printable_ascii
@@ -96,8 +98,8 @@ def load_manifest(plugin_dir: Path) -> tuple[RawManifest | None, list[str]]:
         notes.append(".claude-plugin/plugin.json path escapes plugin directory")
     elif _is_file(path):
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            data = json.loads(read_text_capped(path))
+        except (OSError, ValueError, RecursionError):  # ValueError: bad JSON or UTF-8
             notes.append("plugin.json is not valid JSON")
         else:
             if not isinstance(data, dict):
@@ -195,14 +197,48 @@ def _contained(plugin_dir: Path, files: list[Path], key: str, errors: list[str])
     return kept
 
 
+MAX_COMPONENTS_PER_KIND = 5000  # a plugin has a handful; a hostile tree must not cost minutes of parsing
+MAX_WALK_DEPTH = 32
+
+
+def _capped(items: list[Path], key: str, errors: list[str]) -> list[Path]:
+    if len(items) > MAX_COMPONENTS_PER_KIND:
+        errors.append(f"{key} has more than {MAX_COMPONENTS_PER_KIND} entries; the rest are not loaded")
+        return items[:MAX_COMPONENTS_PER_KIND]
+    return items
+
+
 def _walk_md(plugin_dir: Path, d: Path, suffix: str, key: str, errors: list[str]) -> list[Path]:
+    """The files named ``*suffix`` below ``d`` (hidden names and symlinked dirs skipped), sorted.
+
+    An explicit stack with a depth limit: a tree nested thousands deep cannot raise RecursionError."""
+    found: list[Path] = []
+    too_deep = False
+    stack = [(d, 0)]
     try:
-        found = sorted(p for p in d.rglob(f"*{suffix}")
-                       if p.is_file() and not any(part.startswith(".") for part in p.relative_to(d).parts))
+        while stack:
+            current, depth = stack.pop()
+            with os.scandir(current) as it:
+                entries = list(it)
+            for entry in entries:
+                if entry.name.startswith("."):
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    if depth + 1 > MAX_WALK_DEPTH:
+                        too_deep = True
+                    else:
+                        stack.append((Path(entry.path), depth + 1))
+                elif entry.name.endswith(suffix) and entry.is_file():
+                    found.append(Path(entry.path))
+                if len(found) > MAX_COMPONENTS_PER_KIND:  # no need to walk on: the cap drops the rest
+                    stack.clear()
+                    break
     except OSError:  # EACCES under d: skip the whole walk, never raise
         errors.append(f"{key} path not found: {_rel(plugin_dir, d) or '.'}")
         return []
-    return _contained(plugin_dir, found, key, errors)
+    if too_deep:
+        errors.append(f"{key} path is nested more than {MAX_WALK_DEPTH} directories deep; deeper files are not loaded")
+    return _contained(plugin_dir, _capped(sorted(found), key, errors), key, errors)
 
 
 def _skills(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str, JsonValue],
@@ -258,6 +294,9 @@ def _skills(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str,
         except OSError:
             errors.append(f"skills path not found: {_rel(plugin_dir, d) or '.'}")
             continue
+        if len(cands) > MAX_COMPONENTS_PER_KIND:
+            errors.append(f"skills has more than {MAX_COMPONENTS_PER_KIND} entries; the rest are not loaded")
+            cands = cands[:MAX_COMPONENTS_PER_KIND]
         cands = [(sd, single) for sd, single in cands if _contained(plugin_dir, [sd / "SKILL.md"], "skills", errors)
                 and _contained(plugin_dir, [sd], "skills", errors)]
         for sd, single in cands:
@@ -402,7 +441,7 @@ def _commands(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[st
 def _load_json(path: Path) -> tuple[JsonValue | None, bool]:
     """``(value, ok)``; an unreadable or invalid file is ``(None, False)``, never an exception."""
     try:
-        return json.loads(path.read_text(encoding="utf-8")), True
+        return json.loads(read_text_capped(path)), True
     except (OSError, ValueError, RecursionError):  # JSONDecodeError and UnicodeDecodeError are ValueErrors
         return None, False
 

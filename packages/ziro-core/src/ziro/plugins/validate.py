@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from ziro.core.readonly import MAX_FILE_BYTES, UnsafeFile, read_capped, read_only
 from ziro.plugins import cc_settings
 from ziro.plugins.adapters.import_claude_code import import_claude_code
 from ziro.plugins.manifest import load_manifest
@@ -57,18 +58,23 @@ class ValidationReport:
     path: Path
     name: str = ""
     findings: list[Finding] = field(default_factory=list)
+    _seen: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
+    _counts: dict[str, int] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def add(self, level: Level, message: str) -> None:
         """Record a finding; a message already present keeps its first level."""
         if len(message) > MAX_MESSAGE_CHARS:
             message = message[:MAX_MESSAGE_CHARS - 3] + "..."
-        if any(f.message == message for f in self.findings):
+        if message in self._seen:
             return
-        if len(self._of(level)) >= MAX_FINDINGS_PER_LEVEL:  # keep the level so the result is unchanged
+        if self._counts.get(level, 0) >= MAX_FINDINGS_PER_LEVEL:  # keep the level so the result is unchanged
             more = f"More than {MAX_FINDINGS_PER_LEVEL} {level}s were found; the rest are not shown"
-            if all(f.message != more for f in self.findings):
+            if more not in self._seen:
+                self._seen.add(more)
                 self.findings.append(Finding(level, more))
             return
+        self._seen.add(message)
+        self._counts[level] = self._counts.get(level, 0) + 1
         self.findings.append(Finding(level, message))
 
     def _of(self, level: Level) -> list[str]:
@@ -146,13 +152,14 @@ KNOWN_MANIFEST_KEYS = frozenset({
     "settings", "experimental",
 })
 
-MAX_JSON_BYTES = 1024 * 1024  # a manifest or marketplace file is a few KB; more is not read
+MAX_JSON_BYTES = MAX_FILE_BYTES  # a manifest or marketplace file is a few KB; more is not read
 
 _ERROR_MARKERS = ("path escapes plugin directory", "path not found", 'path must start with "./"',
                   "path must be a string", "is not a valid URL",
                   "has conflicting manifests", "headers are not supported")
 _WARNING_MARKERS = ("folder is ignored because the manifest sets", PLUGIN_JSON_AT_ROOT,
-                    "is shadowed by a skill of the same name")
+                    "is shadowed by a skill of the same name", "entries; the rest are not loaded",
+                    "directories deep; deeper files are not loaded")
 
 
 def classify_import_note(message: str, *, from_manifest: bool) -> Level:
@@ -173,11 +180,9 @@ def read_json_capped(path: Path) -> tuple[object, str | None]:
     """
     name = path.name
     try:
-        if path.stat().st_size > MAX_JSON_BYTES:
-            return None, f"{name} is larger than {MAX_JSON_BYTES} bytes and is not read"
-        with path.open("rb") as fh:
-            raw = fh.read(MAX_JSON_BYTES + 1)
-        return json.loads(raw.decode("utf-8")), None
+        return json.loads(read_capped(path, MAX_JSON_BYTES).decode("utf-8")), None
+    except UnsafeFile as exc:  # too big, or a FIFO or device: refused before it can block
+        return None, f"{exc} and is not read"
     except json.JSONDecodeError as exc:
         return None, f"{name} is not valid JSON: {exc.msg} at line {exc.lineno} column {exc.colno}"
     except RecursionError:
@@ -218,10 +223,17 @@ def _manifest_findings(raw: dict[str, object], report: ValidationReport) -> None
 def validate_plugin_dir(plugin_dir: Path) -> ValidationReport:
     """Validate one plugin directory. Pure and read-only; never raises."""
     report = ValidationReport(kind="plugin", path=plugin_dir, name=plugin_dir.name)
-    try:
-        _validate_plugin_dir(plugin_dir, report)
-    except Exception as exc:  # noqa: BLE001 - hostile input must become a reported error
-        report.add("error", f"Import failed: {type(exc).__name__}: {exc}")
+    with read_only() as too_big:  # nothing is created under the user root, no tree is hashed
+        try:
+            _validate_plugin_dir(plugin_dir, report)
+        except Exception as exc:  # noqa: BLE001 - hostile input must become a reported error
+            report.add("error", f"Import failed: {type(exc).__name__}: {exc}")
+    for path in too_big:
+        try:
+            shown = path.relative_to(plugin_dir).as_posix()
+        except ValueError:
+            shown = path.name
+        report.add("error", f"{shown} is larger than {MAX_JSON_BYTES} bytes and is not read")
     return report
 
 
@@ -235,19 +247,11 @@ def _validate_plugin_dir(plugin_dir: Path, report: ValidationReport) -> None:
         return
     manifest_path = plugin_dir / ".claude-plugin" / "plugin.json"
     has_manifest = _is_file(manifest_path)
-    if has_manifest:
-        try:
-            too_big = manifest_path.stat().st_size > MAX_JSON_BYTES
-        except OSError:
-            too_big = False
-        if too_big:  # load_manifest reads without a cap, so an oversized file is refused first
-            report.add("error", f"plugin.json is larger than {MAX_JSON_BYTES} bytes and is not read")
-            return
     manifest, merrs = load_manifest(plugin_dir)
     raw: dict[str, object] | None = None
     if not has_manifest:
         report.add("note", NO_MANIFEST)
-    elif manifest is not None:
+    elif manifest is not None and _inside(manifest_path, plugin_dir):  # load_manifest checked it; a swap is not read
         data, reason = read_json_capped(manifest_path)
         if isinstance(data, dict):
             raw = data
@@ -257,7 +261,7 @@ def _validate_plugin_dir(plugin_dir: Path, report: ValidationReport) -> None:
     named = raw.get("name") if raw is not None else None
     if isinstance(named, str) and named.strip():
         report.name = named
-    if raw is None or named:  # a manifest without a name has its error already
+    if not has_manifest or named:  # a manifest that failed or has no name has its error already
         for finding in check_name(report.name):
             report.add(finding.level, finding.message)
     if _is_file(plugin_dir / "plugin.json"):
@@ -282,9 +286,13 @@ def _validate_plugin_dir(plugin_dir: Path, report: ValidationReport) -> None:
         return
     for message in plugin.import_errors:
         report.add(classify_import_note(message, from_manifest=False), message)
-    _check_hooks(plugin.components, report)
-    _check_mcp(plugin.components, declared, report)
-    _check_skills(plugin.components, plugin_dir, report)
+    for label, check in (("hooks", lambda: _check_hooks(plugin.components, report)),
+                         ("mcpServers", lambda: _check_mcp(plugin.components, declared, report)),
+                         ("skills", lambda: _check_skills(plugin.components, plugin_dir, report))):
+        try:  # one stage failing must not hide the findings of the others
+            check()
+        except Exception as exc:  # noqa: BLE001 - hostile input is a finding, not a crash
+            report.add("error", f"The {label} checks failed: {type(exc).__name__}")
 
 
 _ROOT_VAR = "${CLAUDE_PLUGIN_ROOT}"

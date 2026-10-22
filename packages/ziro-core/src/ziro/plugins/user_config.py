@@ -20,6 +20,7 @@ from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from rich.markup import escape
 
+from ziro.core.readonly import read_text_capped
 from ziro.plugins import cc_settings
 from ziro.plugins.text import printable_ascii
 
@@ -301,7 +302,7 @@ def annotate_refs(components: list[PluginComponent], plugin_dir: Path) -> None:
             try:
                 f = (plugin_dir / comp.path).resolve()
                 if f.is_relative_to(root) and f.is_file():
-                    text = f.read_text(encoding="utf-8")
+                    text = read_text_capped(f)
             except (OSError, ValueError, RuntimeError):  # unreadable, NUL byte, symlink loop: payload text only
                 text = ""
         comp.payload["user_config_refs"] = refs_in(json.dumps(comp.payload, default=str) + text)
