@@ -1,20 +1,25 @@
 """Session-only "inline" plugins (``--plugin-dir`` / ``ZIRO_PLUGIN_DIRS``, D23, D60, D64).
 
 An entry is a plugin directory or a ``.zip``; it loads for the session as
-``inline/<name>`` (``<name>@inline`` in settings keys and log lines) and replaces
-an installed plugin with the same manifest name. Nothing here writes a state file
-and nothing here trusts anything:
+``inline/<8 hex of its resolved path>/<name>`` (the source is part of the id; the last segment stays the name every namespace uses, so two sources that
+declare the same manifest name never share user config, keyring secrets, data dir or trust; the
+disable flag stays ``<name>@inline``) and replaces an installed plugin with the same manifest name.
+It writes no installed, enabled or trust ledger, and nothing here trusts anything:
 
 * An inline plugin is NOT trusted by being named. It has a different id from any
   installed plugin, so no trust record carries over; every code-running part is
-  gated by ``trust.plugin_dangerous_allowed("inline/<name>", <dir>)`` (content
+  gated by ``trust.plugin_dangerous_allowed("inline/<hex>/<name>", <dir>)`` (content
   hash, off under ``ZIRO_STRICT_SECURITY`` and in headless runs) like any other
-  plugin, and ``/plugins trust inline/<name>`` is how a user grants it (D65).
+  plugin, and ``/plugins trust inline/<hex>/<name>`` is how a user grants it (D65). The hash skips a
+  root ``node_modules``, ``.mcpb-cache`` and ``.git`` because an installed tree is staged and
+  stripped; an inline tree is loaded in place, so one that holds unhashed code there is never
+  trusted (``trust.unhashed_root_content``).
 * A ``.zip`` is UNTRUSTED input. It is extracted only through the PR 6 bundle
   machinery (:func:`ziro.plugins.bundles.ensure_extracted`), which uses PR 5's
   :func:`ziro.plugins.fetchers.safe_extract` (traversal, absolute names, links,
   devices, bombs and caps, a corrupt archive is a ``FetchError``) into a
-  Ziro-owned cache dir, binds the tree to the sha256 of the zip through a record
+  Ziro-owned cache dir (a state dir, created for it, plus a lock and a record in
+  ``bundle-records.json``), binds the tree to the sha256 of the zip through a record
   OUTSIDE the tree, verifies the tree against the archive before every use and
   rebuilds it on a mismatch. The cache is never the user's cwd.
 * The env list is bounded, and every entry is resolved and checked. A bad entry
@@ -26,8 +31,10 @@ the functions that need them. It logs through loguru and never prints.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+import time
 import unicodedata
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -50,6 +57,8 @@ ENV_VAR = "ZIRO_PLUGIN_DIRS"
 MAX_INLINE_PATHS = 16
 MAX_PATH_CHARS = 4096
 MAX_NAME_CHARS = 100
+# A zip extraction nobody has loaded for this long is swept (a loaded one is touched on every use).
+STALE_EXTRACTION_SECONDS = 14 * 24 * 3600
 
 _BAD_NAME = re.compile(r"[\s/\\:@]")
 
@@ -100,19 +109,19 @@ def _looks_like_plugin(d: Path) -> bool:
     return looks(d)
 
 
-def _plugin_root(tree: Path) -> Path:
+def _plugin_root(tree: Path, label: str) -> Path:
     """The plugin inside an extracted tree: the tree itself, else its one non-dot,
-    non-link subdirectory, else an error."""
+    non-link subdirectory, else an error naming ``label`` (the zip the user passed)."""
     if _looks_like_plugin(tree):
         return tree
     try:
         subs = [c for c in sorted(tree.iterdir())
                 if c.is_dir() and not c.is_symlink() and not c.name.startswith(".")]
     except OSError as exc:
-        raise InlinePluginError(f"{_show(tree.name)}: {_show(exc)}") from exc
+        raise InlinePluginError(f"{_show(label)}: {_show(exc)}") from exc
     if len(subs) == 1 and _looks_like_plugin(subs[0]):
         return subs[0]
-    raise InlinePluginError(f"{_show(tree.name)}: no plugin found in the archive")
+    raise InlinePluginError(f"{_show(label)}: no plugin found in the archive")
 
 
 def extract_plugin_zip(zip_path: Path, *, cache_root: Path | None = None) -> Path:
@@ -127,16 +136,45 @@ def extract_plugin_zip(zip_path: Path, *, cache_root: Path | None = None) -> Pat
     from ziro.core.paths import resolve_user_root
     from ziro.plugins import bundles
 
+    # Not resolved: ensure_extracted refuses a cache dir that is (or sits behind) a link.
     base = cache_root if cache_root is not None else resolve_user_root() / "plugins" / ".inline"
     try:
-        base = base.resolve()
-        base.mkdir(parents=True, exist_ok=True)
+        base.mkdir(mode=0o700, parents=True, exist_ok=True)
         tree, error = bundles.ensure_extracted(base, zip_path)
     except (OSError, RuntimeError, ValueError) as exc:
         raise InlinePluginError(f"{_show(zip_path.name)}: {_show(exc)}") from exc
     if tree is None:
         raise InlinePluginError(f"{_show(zip_path.name)}: {_show(error)}")
-    return _plugin_root(tree)
+    try:
+        root = _plugin_root(tree, zip_path.name)
+    except InlinePluginError:
+        bundles._remove_path(tree)  # a zip without a plugin leaves nothing behind
+        raise
+    _sweep_stale(base, keep=tree)
+    return root
+
+
+def _sweep_stale(base: Path, *, keep: Path) -> None:
+    """Stamp the extraction in use and remove the ones nobody loaded for ``STALE_EXTRACTION_SECONDS``
+    (a zip path that changes per run would leave a tree behind forever; its record goes with the tree).
+    The stamp is a file NEXT TO the tree, so it never changes the tree's trust signature."""
+    from ziro.plugins import bundles
+
+    now = time.time()
+    try:
+        keep.with_name(keep.name + ".used").touch()
+        for entry in os.scandir(base):
+            if entry.name.endswith(".used"):
+                if not (base / entry.name.removesuffix(".used")).is_dir():
+                    Path(entry.path).unlink(missing_ok=True)
+            elif entry.path != str(keep) and entry.is_dir(follow_symlinks=False) and bundles._TREE_NAME_RE.match(entry.name):
+                stamp = Path(entry.path + ".used")
+                last = (stamp if stamp.exists() else Path(entry.path)).stat().st_mtime
+                if now - last > STALE_EXTRACTION_SECONDS:
+                    bundles._remove_path(Path(entry.path))
+                    stamp.unlink(missing_ok=True)
+    except OSError:
+        logger.debug("the inline extraction cache could not be swept")
 
 
 def _is_whole_machine(path: Path) -> bool:
@@ -176,8 +214,7 @@ def materialize_plugin_path(path: Path, *, cache_root: Path | None = None) -> Pa
 def disabled_inline_names(*, project_dir: Path | None, enabled_state: Mapping[str, bool]) -> set[str]:
     """The inline plugin names switched off: ``"<name>@inline": false`` in the CC
     ``enabledPlugins`` (PR 4 merges user, project and local; an untrusted project may
-    only switch a plugin OFF), and ``<name>@inline`` / ``inline/<name>`` ``false`` in
-    Ziro's own state. Raises ``ValueError`` when a settings file exists but cannot be read, so a
+    only switch a plugin OFF), and ``<name>@inline`` ``false`` in Ziro's own state. Raises ``ValueError`` when a settings file exists but cannot be read, so a
     disable flag in a broken file is never taken for "enabled"."""
     from ziro.plugins.cc_settings import load_cc_settings
 
@@ -190,8 +227,6 @@ def disabled_inline_names(*, project_dir: Path | None, enabled_state: Mapping[st
             continue
         if key.endswith(suffix):
             off.add(key.removesuffix(suffix))
-        elif key.startswith(f"{INLINE_MARKET}/"):
-            off.add(key.removeprefix(f"{INLINE_MARKET}/"))
     return off
 
 
@@ -212,6 +247,14 @@ def _name_problem(name: str) -> str | None:
     from ziro.plugins.installer import segment_error  # the installer's own one-path-segment rule
 
     return segment_error(name) or None
+
+
+def inline_id(name: str, root: Path) -> str:
+    """``inline/<8 hex of the resolved plugin root>/<name>``: the id is the key of the user config, the
+    keyring entries, the data dir and the trust record, so two sources that declare one manifest name
+    must not share it. The root of a directory is the directory; the root of a zip is its extraction,
+    named after the zip's sha256, so a rebuilt zip is a new identity (and asks for a new consent)."""
+    return f"{INLINE_MARKET}/{hashlib.sha256(str(root).encode()).hexdigest()[:8]}/{name}"
 
 
 def _zip_name_hint(entry: Path, root: Path) -> str | None:
@@ -236,8 +279,9 @@ def load_inline_plugins(
     a disabled name is skipped, a name given twice keeps the first. When the disable
     flags cannot be read (a settings file or, with ``read_state``, ``plugins_state.json`` that exists
     but is unreadable or malformed), NOTHING is loaded (fail closed) and the reason is logged once."""
-    from ziro.plugins.discovery import load_enabled_state
+    from ziro.core import trust
     from ziro.plugins.adapters.import_claude_code import import_claude_code
+    from ziro.plugins.discovery import load_enabled_state
     from ziro.plugins.models import PluginSource
 
     entries = list(paths)
@@ -273,8 +317,11 @@ def load_inline_plugins(
             if name in first_dir:
                 logger.warning("--plugin-dir {}@inline is given twice; keeping {}", _show(name), _show(first_dir[name]))
                 continue
-            plugin.id = f"{INLINE_MARKET}/{name}"
-            plugin.origin = "inline"
+            unhashed = trust.unhashed_root_content(plugin.id, root)
+            if unhashed:
+                plugin.import_errors.append(
+                    f"never trusted: {', '.join(unhashed)} at the plugin root would run code the trust hash does not "
+                    "cover (a --plugin-dir tree is loaded in place); remove it or install the plugin")
             first_dir[name] = root
             out.append(plugin)
         except Exception as exc:  # noqa: BLE001 - one bad entry never sinks discovery
@@ -288,7 +335,7 @@ def fold_inline(seen: dict[str, Plugin], inline_dirs: Sequence[Path] | None, ena
 
     ``inline_dirs`` None reads ``ZIRO_PLUGIN_DIRS``. An inline plugin removes every plugin with the same
     manifest name from the session (logged; the components are shadowed, nothing is changed on disk) and
-    runs as ``inline/<name>``, an id of its own, so it never reads or writes the user config, secrets,
+    runs as ``inline/<hex>/<name>``, an id of its own that is bound to its source, so it never reads or writes the user config, secrets,
     data dir, trust record or enabled flag of the plugin it shadows. If ANY plugin already holds that id
     (a marketplace named ``inline`` added before the name was reserved) the inline plugin is skipped: an
     installed id is never taken over. Without entries this is a no-op that costs one env read."""

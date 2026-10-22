@@ -273,8 +273,14 @@ def import_claude_code(
     extras, components, extra_errors = _manifest_extras(plugin_dir, manifest, components, name, entry)
     errors += extra_errors
     entry_display, entry_enabled = e.get("displayName"), e.get("defaultEnabled")
+    if origin == "inline":  # the id is bound to the source from the start: the bundle cache keys on it
+        from ziro.plugins.inline import inline_id
+
+        plugin_id_value = inline_id(name, plugin_dir.resolve())
+    else:
+        plugin_id_value = f"{owner}/{name}"
     plugin = Plugin(
-        id=f"{owner}/{name}",
+        id=plugin_id_value,
         name=name,
         version=m.version or str(e.get("version") or ""),
         source=source,

@@ -998,7 +998,10 @@ def _apply_plugin_dirs(
         p = Path(raw).expanduser()
         if not p.exists():
             return f"error: --plugin-dir {raw} does not exist"
-        resolved.append(str(p.resolve()))
+        target = p.resolve()
+        if os.pathsep in str(target):  # ZIRO_PLUGIN_DIRS is os.pathsep separated: it would split into other paths
+            return f"error: --plugin-dir {raw} contains {os.pathsep!r} and cannot be passed through ZIRO_PLUGIN_DIRS"
+        resolved.append(str(target))
     existing = [s for s in env.get("ZIRO_PLUGIN_DIRS", "").split(os.pathsep) if s.strip()]
     env["ZIRO_PLUGIN_DIRS"] = os.pathsep.join(dict.fromkeys([*resolved, *existing]))
     return None

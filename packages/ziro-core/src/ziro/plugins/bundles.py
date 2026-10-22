@@ -205,10 +205,12 @@ def bundle_cache_dir(plugin_dir: Path, plugin: "Plugin") -> Path:
     """Where the bundles of a plugin are cached (decision 12, D81).
 
     A Claude Code install never writes inside ``~/.claude/plugins/...``, so its
-    cache is the Ziro data dir. Every other origin caches inside the plugin
-    tree, under ``.mcpb-cache/``.
+    cache is the Ziro data dir. So is an inline plugin's: its tree is loaded in place (or is a
+    zip extraction that a rediscovery rebuilds), and a root ``.mcpb-cache`` there is unhashed
+    code the plugin shipped. Every other origin caches inside the plugin tree, under
+    ``.mcpb-cache/``.
     """
-    if plugin.origin == "claude-code":
+    if plugin.origin in ("claude-code", "inline"):
         from ziro.plugins.vars import plugin_data_dir
 
         return plugin_data_dir(plugin.id) / DATA_CACHE_DIR
@@ -264,14 +266,16 @@ def has_link_component(root: Path, path: Path) -> bool:
 
 def _archive_sha256(archive: Path) -> str:
     """The sha256 of the archive bytes (streamed, so a big file costs no memory)."""
+    from ziro.plugins.fetchers import ARCHIVE_MAX_BYTES, FetchError
+
     digest = hashlib.sha256()
     try:
+        if archive.stat().st_size > ARCHIVE_MAX_BYTES:  # extraction would refuse it: never read it just to name a tree
+            raise FetchError(f"the bundle archive is larger than {ARCHIVE_MAX_BYTES // (1024 * 1024)} MiB")
         with archive.open("rb") as fh:
             for chunk in iter(lambda: fh.read(_CHUNK_BYTES), b""):
                 digest.update(chunk)
     except OSError as exc:
-        from ziro.plugins.fetchers import FetchError
-
         raise FetchError(f"could not read the bundle archive: {exc}") from None
     return digest.hexdigest()
 
@@ -311,6 +315,8 @@ def extracted_dir(cache: Path, archive: Path) -> tuple[Path | None, str | None]:
     returned: an unreadable archive is a note, never an exception (every
     function of this module returns an error string).
     """
+    if is_read_only():  # a validation run only needs the manifest note, never a digest of the archive
+        return cache / _tree_name(archive, "0" * 12), None
     try:
         digest = _archive_sha256(archive)
     except Exception as exc:  # noqa: BLE001 - an unreadable archive is an error text

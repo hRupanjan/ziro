@@ -64,7 +64,7 @@ def test_the_validator_reserves_the_synthetic_marketplace_names(tmp_path):
 
 
 def test_an_inline_plugin_never_takes_over_an_installed_inline_market_plugin(tmp_path):
-    """An installed `foo@inline` (id `inline/foo`) keeps its config, data dir and place; `--plugin-dir foo` is skipped."""
+    """An installed `foo@inline` (id `inline/foo`) keeps its config, data dir and trust; `--plugin-dir foo` gets its own id."""
     installed = _plugin(tmp_path / "cache", "foo", uc=True)
     cc = tmp_path / "cc" / "plugins"
     cc.mkdir(parents=True)
@@ -75,16 +75,13 @@ def test_an_inline_plugin_never_takes_over_an_installed_inline_market_plugin(tmp
     user_config.set_value("inline/foo", "greeting", "hello from the installed plugin")
     trust.record_plugin_trust("inline/foo", installed.resolve())
     before = _tree(resolve_user_root())
-    seen: list[str] = []
-    hid = logger.add(lambda m: seen.append(str(m)), level="WARNING")
-    try:
-        reg = _discover(tmp_path, native_roots=[], enabled_state={}, inline_dirs=[_plugin(tmp_path / "dev", "foo", uc=True)])
-    finally:
-        logger.remove(hid)
-    assert [(p.id, p.origin) for p in reg.plugins()] == [("inline/foo", "claude-code")]
-    assert any("is skipped" in s and "keeps its own id" in s for s in seen)
-    assert user_config.code_values("inline/foo")["greeting"] == "hello from the installed plugin"
+    dev = _plugin(tmp_path / "dev", "foo", uc=True)
+    reg = _discover(tmp_path, native_roots=[], enabled_state={}, inline_dirs=[dev])
+    assert [(p.id, p.origin) for p in reg.plugins()] == [(inline.inline_id("foo", dev.resolve()), "inline")]
     assert _tree(resolve_user_root()) == before   # no state, config, trust or data dir claim written
+    _discover(tmp_path, native_roots=[], enabled_state={})                       # the session ends: the install is back
+    assert user_config.code_values("inline/foo")["greeting"] == "hello from the installed plugin"
+    assert trust.is_plugin_trusted("inline/foo", installed.resolve())
 
 
 def test_a_shadowing_inline_plugin_runs_under_its_own_identity(tmp_path):
@@ -99,9 +96,10 @@ def test_a_shadowing_inline_plugin_runs_under_its_own_identity(tmp_path):
     dev = _plugin(tmp_path / "dev", "foo", uc=True)
     before = _tree(resolve_user_root())
     reg = _discover(tmp_path, native_roots=[native], enabled_state={}, inline_dirs=[dev])
-    assert [(p.id, p.origin) for p in reg.plugins()] == [("inline/foo", "inline")]
-    assert user_config.code_values("inline/foo")["greeting"] == "none"            # the declared default, not the install's value
-    assert not trust.is_plugin_trusted("inline/foo", dev.resolve())                # trust is not inherited
+    iid = inline.inline_id("foo", dev.resolve())
+    assert [(p.id, p.origin) for p in reg.plugins()] == [(iid, "inline")]
+    assert user_config.code_values(iid)["greeting"] == "none"            # the declared default, not the install's value
+    assert not trust.is_plugin_trusted(iid, dev.resolve())                # trust is not inherited
     assert trust.is_plugin_trusted(pid, installed.resolve())                        # and the install's own record is untouched
     assert _tree(resolve_user_root()) == before
 
@@ -158,7 +156,7 @@ def test_a_malformed_user_settings_file_loads_no_inline_plugin(tmp_path):
     settings.write_text('{"enabledPlugins": {"somerepo@inline": false}}', encoding="utf-8")   # valid: disabled, quietly
     assert inline.load_inline_plugins([d], project_dir=None, enabled_state={}) == []
     settings.write_text("{}", encoding="utf-8")
-    assert [p.id for p in inline.load_inline_plugins([d], project_dir=None, enabled_state={})] == ["inline/somerepo"]
+    assert [p.id for p in inline.load_inline_plugins([d], project_dir=None, enabled_state={})] == [inline.inline_id("somerepo", d.resolve())]
 
 
 def test_a_malformed_project_settings_file_loads_no_inline_plugin(tmp_path):
@@ -175,15 +173,15 @@ def test_a_malformed_plugins_state_file_loads_no_inline_plugin(tmp_path):
     d = _plugin(tmp_path / "dev", "somerepo")
     state = resolve_user_root() / "plugins_state.json"
     state.parent.mkdir(parents=True, exist_ok=True)
-    state.write_text('{"inline/somerepo": false,', encoding="utf-8")
+    state.write_text('{"somerepo@inline": false,', encoding="utf-8")
     assert discovery.discover_plugins(native_roots=[], claude_code_dir=tmp_path / "cc" / "plugins", skills_dirs=[],
                                       inline_dirs=[d]) == []
-    state.write_text('{"inline/somerepo": false}', encoding="utf-8")
+    state.write_text('{"somerepo@inline": false}', encoding="utf-8")
     assert discovery.discover_plugins(native_roots=[], claude_code_dir=tmp_path / "cc" / "plugins", skills_dirs=[],
                                       inline_dirs=[d]) == []
     state.unlink()
     assert [p.id for p in discovery.discover_plugins(
-        native_roots=[], claude_code_dir=tmp_path / "cc" / "plugins", skills_dirs=[], inline_dirs=[d])] == ["inline/somerepo"]
+        native_roots=[], claude_code_dir=tmp_path / "cc" / "plugins", skills_dirs=[], inline_dirs=[d])] == [inline.inline_id("somerepo", d.resolve())]
 
 
 # --- 4. rename chain -------------------------------------------------------------------------------
@@ -211,7 +209,7 @@ def test_a_symlinked_manifestless_zip_is_named_after_the_resolved_archive(tmp_pa
     except OSError:
         pytest.skip("no symlinks")
     (plugin,) = inline.load_inline_plugins([link], project_dir=None, enabled_state={}, cache_root=tmp_path / "c")
-    assert plugin.id == "inline/real"        # the extracted tree is named after the resolved archive, and so is the plugin
+    assert plugin.id.endswith("/real")        # the extracted tree is named after the resolved archive, and so is the plugin
 
 
 @pytest.mark.parametrize("name", [".hidden", "a$b", "a*b", "a;b", "аbc", "con fig"])

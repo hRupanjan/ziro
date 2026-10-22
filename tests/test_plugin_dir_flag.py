@@ -11,7 +11,7 @@ import ziro.plugins.discovery as disc
 import ziro_cli.commands.builtins as b
 from ziro.core import trust
 from ziro.hooks import cc as hooks_cc
-from ziro.plugins.inline import ENV_VAR
+from ziro.plugins.inline import ENV_VAR, inline_id
 from ziro_cli import main as M
 
 
@@ -116,14 +116,15 @@ def test_pr2_trust_command_trusts_an_inline_plugin(tmp_path, monkeypatch):
     monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
     monkeypatch.setenv("ZIRO_PLUGIN_DIRS", "")
     assert M._apply_plugin_dirs([str(d)]) is None
-    disc.reload_registry(native_roots=[], claude_code_dir=tmp_path / "cc" / "plugins", enabled_state={})
+    disc.reload_registry(native_roots=[], claude_code_dir=tmp_path / "cc" / "plugins", enabled_state={},
+                         inline_dirs=[d])
     session = types.SimpleNamespace(thread_id="t", pending_coro=None, pending_plugin_install=None,
                                     pending_plugin_trust=None)
     con = _Console()
-    b._plugins(session, "trust inline/foo", con)
-    assert not trust.is_plugin_trusted("inline/foo", d.resolve())
-    b._plugins(session, "trust inline/foo", con)
-    assert trust.is_plugin_trusted("inline/foo", d.resolve())
+    b._plugins(session, f"trust {inline_id('foo', d.resolve())}", con)
+    assert not trust.is_plugin_trusted(inline_id("foo", d.resolve()), d.resolve())
+    b._plugins(session, f"trust {inline_id('foo', d.resolve())}", con)
+    assert trust.is_plugin_trusted(inline_id("foo", d.resolve()), d.resolve())
     assert any("trusted" in line for line in con.lines)
     session.pending_coro.close()  # the queued hot-load is not awaited here
 
@@ -137,19 +138,20 @@ def test_the_flag_alone_grants_no_trust_and_headless_loads_only_safe_components(
     monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
     monkeypatch.setenv("ZIRO_PLUGIN_DIRS", "")
     assert M._apply_plugin_dirs([str(d)]) is None
-    reg = disc.reload_registry(native_roots=[], claude_code_dir=tmp_path / "cc" / "plugins", enabled_state={})
-    assert [p.id for p in reg.plugins()] == ["inline/foo"]
-    assert not trust.is_plugin_trusted("inline/foo", d.resolve())
-    assert not trust.plugin_dangerous_allowed("inline/foo", d.resolve())
-    assert disc.enabled_plugin_mcp_servers(active_ids={"inline/foo"}) == {}
-    assert disc.enabled_plugin_mcp_servers(headless=True, active_ids={"inline/foo"}) == {}
+    reg = disc.reload_registry(native_roots=[], claude_code_dir=tmp_path / "cc" / "plugins", enabled_state={},
+                         inline_dirs=[d])
+    assert [p.id for p in reg.plugins()] == [inline_id("foo", d.resolve())]
+    assert not trust.is_plugin_trusted(inline_id("foo", d.resolve()), d.resolve())
+    assert not trust.plugin_dangerous_allowed(inline_id("foo", d.resolve()), d.resolve())
+    assert disc.enabled_plugin_mcp_servers(active_ids={inline_id("foo", d.resolve())}) == {}
+    assert disc.enabled_plugin_mcp_servers(headless=True, active_ids={inline_id("foo", d.resolve())}) == {}
     # the safe component (a skill) is still discovered
     assert any(c.kind == "skill" for c in reg.plugins()[0].components)
     # the content-hash trust applies afterwards
-    trust.record_plugin_trust("inline/foo", d.resolve())
-    assert len(disc.enabled_plugin_mcp_servers(active_ids={"inline/foo"})) == 1
+    trust.record_plugin_trust(inline_id("foo", d.resolve()), d.resolve())
+    assert len(disc.enabled_plugin_mcp_servers(active_ids={inline_id("foo", d.resolve())})) == 1
     (d / ".mcp.json").write_text(json.dumps({"mcpServers": {"g": {"command": "other"}}}), encoding="utf-8")
-    assert disc.enabled_plugin_mcp_servers(active_ids={"inline/foo"}) == {}
+    assert disc.enabled_plugin_mcp_servers(active_ids={inline_id("foo", d.resolve())}) == {}
 
 
 def test_the_plugin_dir_list_does_not_reach_plugin_hooks(monkeypatch):

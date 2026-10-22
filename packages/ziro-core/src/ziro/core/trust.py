@@ -776,6 +776,36 @@ def _legacy_plugin_trust_hash(plugin_dir: Path, entry: Mapping[str, object] | No
     return _bind_entry(_legacy_plugin_content_hash(plugin_dir), entry)
 
 
+INLINE_ID_PREFIX = "inline/"
+
+
+def unhashed_root_content(plugin_id: str, plugin_dir: Path) -> list[str]:
+    """The root directories of an INLINE plugin that hold code the trust hash does not cover.
+
+    The hash skips a root ``node_modules``, ``.mcpb-cache`` and ``.git`` because an installed tree is
+    staged (the shipped ones are stripped). An inline plugin is loaded in place, so whatever sits there
+    (``node server.js`` requires a package from it) could change after the consent. A non-empty
+    ``node_modules``, a ``.mcpb-cache`` holding more than ``downloads/`` and any of the three as a link
+    are listed; a real ``.git`` directory is not (a clone has one, it is not tracked content). Other
+    plugins and unreadable trees give ``[]``."""
+    if not plugin_id.startswith(INLINE_ID_PREFIX):
+        return []
+    found: list[str] = []
+    try:
+        with os.scandir(plugin_dir) as it:
+            entries = [e for e in it if e.name in HASH_EXCLUDED_DIRS]
+        for entry in entries:
+            if entry.is_symlink():
+                found.append(entry.name)
+            elif entry.is_dir(follow_symlinks=False) and entry.name != ".git":
+                kept = [n for n in os.listdir(entry.path) if (entry.name, n) != HASH_INCLUDED_PATHS]
+                if kept:
+                    found.append(entry.name)
+    except OSError:
+        return []
+    return sorted(found)
+
+
 def is_plugin_trusted(plugin_id: str, plugin_dir: Path, entry: Mapping[str, object] | None = None) -> bool:
     """True only if ``plugin_id`` was explicitly trusted **and** its trust hash
     still matches what was trusted (any edit since → untrusted until re-consented).
@@ -793,7 +823,7 @@ def is_plugin_trusted(plugin_id: str, plugin_dir: Path, entry: Mapping[str, obje
     when it changed, so a hot path (the output style on every model call, the
     ``bin/`` set on every shell call) never re-hashes an unchanged tree."""
     rec = _load().get("plugins", {}).get(plugin_id)
-    if not isinstance(rec, dict):
+    if not isinstance(rec, dict) or unhashed_root_content(plugin_id, plugin_dir):
         return False
     signature = tree_signature_state(Path(plugin_dir))
     key = _verdict_key(plugin_id, plugin_dir, entry, rec, persona=False, signature=signature)
@@ -954,6 +984,9 @@ def record_plugin_trust(
     base = Path(plugin_dir).resolve()
     if _unreadable_dirs(base):
         logger.debug("the plugin trust record was not written: the plugin tree holds a directory that cannot be read")
+        return False
+    if unhashed_root_content(plugin_id, base):
+        logger.debug("the plugin trust record was not written: the plugin tree holds code the hash does not cover")
         return False
     h = plugin_trust_hash(plugin_dir, entry)
     if expected_hash is not None and h != expected_hash:

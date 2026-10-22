@@ -51,7 +51,7 @@ def test_zip_root_layout_named_after_stem(tmp_path):
     root = inline.extract_plugin_zip(z, cache_root=tmp_path / "c")
     assert root.name.startswith("rootplug-")   # the tree is named after the stem and the zip's sha256
     (plugin,) = inline.load_inline_plugins([z], project_dir=None, enabled_state={}, cache_root=tmp_path / "c")
-    assert plugin.id == "inline/rootplug"   # the tree name never becomes the plugin name
+    assert plugin.id == inline.inline_id("rootplug", root)   # the tree name never becomes the plugin name
 
 
 @pytest.mark.parametrize("bad", ["../evil.txt", "/abs.txt", "C:/x.txt", "a/../../b.txt"])
@@ -91,7 +91,7 @@ def test_disabled_names_from_cc_settings_and_ziro_state(tmp_path, monkeypatch):
     (proj / ".claude" / "settings.local.json").write_text(json.dumps({"enabledPlugins": {"b@inline": True}}), encoding="utf-8")
     got = inline.disabled_inline_names(project_dir=proj,
                                        enabled_state={"d@inline": False, "inline/e": False, "inline/f": True})
-    assert got == {"a", "c", "d", "e"}
+    assert got == {"a", "c", "d"}   # only `<name>@inline` is a flag; there is no `inline/<name>` ledger key
 
 
 def test_load_inline_plugins(tmp_path):
@@ -107,7 +107,8 @@ def test_load_inline_plugins(tmp_path):
             enabled_state={"off@inline": False}, cache_root=tmp_path / "cache")
     finally:
         logger.remove(hid)
-    assert [(p.id, p.origin) for p in plugins] == [("inline/foo", "inline"), ("inline/zp", "inline")]
+    assert [(p.id.split("/")[0], p.id.rsplit("/", 1)[1], p.origin) for p in plugins] == [
+        ("inline", "foo", "inline"), ("inline", "zp", "inline")]
     assert plugins[0].source is not None and Path(plugins[0].source.locator) == a.resolve()
     text = "\n".join(seen)
     assert "foo@inline is given twice" in text and "off@inline is disabled by settings" in text
