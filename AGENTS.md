@@ -69,6 +69,7 @@ python -m ziro_cli.cli.guard_check         # smoke-check the guardrail backends
 ziro plugin list|install|update|remove|enable|disable|info|config ...   # Track J plugins (consent-gated; --yes|--safe; config prompts on a TTY)
 ziro plugin validate <dir> [--strict] [--json]   # read-only check of a plugin or marketplace dir (exit 1 on errors; --strict: warnings too)
 ziro plugin marketplace add|list|remove|search|auto-update|accept|decline ...  # F35 registry; `accept` needs --yes off a TTY
+python -m ziro_cli.main --plugin-dir <dir|zip> ...   # session-only plugin (repeatable; ZIRO_PLUGIN_DIRS; `ziro plugin ...` honours only the env)
 python -m ziro_cli.cli.run_scenarios       # replay scenario files in tmp/
 python -m ziro.rag.indexer <path>          # index docs (dir, .txt, or .pdf)
 python -m ziro.skills.loader               # build + count the skills keyword index (optional; searches self-build)
@@ -782,6 +783,24 @@ explicitly trusted** — the security spine.
   A plugin command is a UTILITY op, not a session switch: the TUI runs it through `_run_utility` (no
   "Switching ..." notice, the transcript is not cleared).
   TUI `PluginPanel`.
+- **Validator** `plugins/validate.py` (`ziro plugin validate`, standalone, never `config doctor`): strict checks over the lenient
+  PR 1 parser, plus skill frontmatter against the open standard (D86). PURE READ-ONLY (no extraction, no trust or binding hash,
+  no cache writes; a test pins zero files created). Every read is capped (`read_json_capped` 1 MiB, FIFOs, deep YAML/JSON, 5000
+  components per kind, depth-32 `scandir` walk, 1000 findings per level) and each stage is isolated, so one hostile tree
+  cannot crash or hang it. Messages are sanitised AT SOURCE in `ValidationReport.add` (`printable_ascii`, 400 chars, URL
+  credentials redacted). ONE reserved-name rule: `vendor_policy.plugin_name_verdict`, shared with the installer (D102);
+  a vendor policy that cannot be read is one error, not a pass. Bundle components are notes, never errors. A
+  `.agents/plugins` marketplace lacking `owner` is a warning (CC never reads it).
+- **Inline plugins and `--plugin-dir`** `plugins/inline.py` (`ZIRO_PLUGIN_DIRS`, `os.pathsep` list, max 16): a session-only
+  plugin with its OWN id `inline/<name>` (CC key `<name>@inline`; `inline` and `skills-dir` are reserved marketplace names).
+  It never inherits an installed plugin's trust, user config, keyring secrets, data dir or enabled flag, and a same-named
+  install is shadowed for the session only (D60). Loading writes nothing (installed/state/trust ledgers). Trust is PR 2's
+  hash-keyed `/plugins trust inline/<name>`; every inline MCP server, remote too, needs it (no install consent). Relative
+  or non-plugin env entries, `/` and the home dir are refused; `--plugin-dir` stores resolved absolute paths and
+  `ZIRO_PLUGIN_DIRS` is stripped from MCP/helper children. Disable flags (`<name>@inline` in CC settings, Ziro state)
+  FAIL CLOSED: unreadable flags load nothing. A `.zip` goes ONLY through `bundles.ensure_extracted` -> PR 5
+  `fetchers.safe_extract` into `<USER_ROOT>/plugins/.inline/<stem>-<sha256[:12]>/`, bound to the zip sha256 (re-verified
+  each use, rebuilt on mismatch); never the cwd.
 - **Sources and installs**: `plugins/fetchers.py` fetches every CC source kind (`github`/`url` as git,
   `git-subdir`, `archive`, `npm`, ask-first `command`); `sha` pins clone non-shallow; git runs
   non-interactive with `core.fsmonitor=false` and WITHOUT the user's global and system config
