@@ -44,33 +44,51 @@ def _data_dir_path(plugin_id: str) -> Path:
     return data_root() / sanitize_plugin_id(plugin_id)
 
 
+def _taken_by_other(directory: Path, plugin_id: str) -> bool:
+    """Whether ``directory`` is claimed by ANOTHER plugin id.
+
+    The claim is the id marker and nothing else: a dir without one is claimed
+    by writing it (``open("x")``, atomic), unless it already holds files. Such
+    a dir was made before the marker existed and its owner is unknown, so it
+    is never handed to whoever asks first: it stays unmarked, shared the way
+    it always was."""
+    marker = directory / _ID_MARKER
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        if not marker.exists() and any(directory.iterdir()):
+            return False
+        with marker.open("x", encoding="utf-8") as fh:
+            fh.write(plugin_id)
+        return False
+    except FileExistsError:
+        pass
+    except OSError:
+        return False
+    try:
+        owner = marker.read_text(encoding="utf-8").strip()
+    except OSError:
+        return False
+    return bool(owner) and owner != plugin_id
+
+
 def _claim_data_dir(directory: Path, plugin_id: str) -> Path:
     """The data dir of a plugin id, disambiguated when the name is taken.
 
     Two different ids can sanitize to the same name (``m/a/b`` and
     ``m/a-b``): they would share one data dir, one bundle cache and one
     bundle record key. The dir that holds the marker of ANOTHER id is not
-    used: the name gets a short digest of the id instead, so every id keeps
-    its own dir.
+    used: the name gets a short digest of the id instead (a longer one when
+    that name is taken too), and the disambiguated dir is claimed with the
+    very same marker, so every id keeps its own dir.
     """
-    digest = hashlib.sha256(plugin_id.encode()).hexdigest()[:8]
-    marker = directory / _ID_MARKER
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-        with marker.open("x", encoding="utf-8") as fh:
-            fh.write(plugin_id)
-        return directory
-    except FileExistsError:
-        pass
-    except OSError:
-        return directory
-    try:
-        owner = marker.read_text(encoding="utf-8").strip()
-    except OSError:
-        return directory
-    if not owner or owner == plugin_id:
-        return directory
-    return directory.with_name(f"{directory.name}-{digest}")
+    digest = hashlib.sha256(plugin_id.encode()).hexdigest()
+    candidate = directory
+    for size in (0, 8, 16, 32, 64):
+        if size:
+            candidate = directory.with_name(f"{directory.name}-{digest[:size]}")
+        if not _taken_by_other(candidate, plugin_id):
+            return candidate
+    return candidate
 
 
 def plugin_data_dir(plugin_id: str) -> Path:

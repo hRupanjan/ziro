@@ -199,12 +199,16 @@ HASH_EXCLUDED_DIRS: frozenset[str] = frozenset({".git", ".mcpb-cache", "node_mod
 # file, the extracted trees next to it stay excluded (PR 6 decision 14).
 HASH_INCLUDED_PATHS: tuple[str, ...] = (".mcpb-cache", "downloads")
 
-# The trust-hash algorithm of a record. 3 = the current one (the excluded
-# directories are skipped at the ROOT of the tree only). A record without the
-# marker was written by algorithm 1 (every file of the tree was hashed), a
-# record with 2 by algorithm 2 (the excluded names were skipped at ANY depth);
-# both may be migrated (D15).
-TRUST_HASH_ALGO = 3
+# The trust-hash algorithm of a record. 4 = the current one: the excluded
+# directories are skipped at the ROOT of the tree only, and every path and every
+# content is LENGTH-PREFIXED, so two different trees can never share a hash.
+# A record without the marker was written by algorithm 1 (every file of the tree
+# was hashed), a record with 2 by algorithm 2 (the excluded names were skipped at
+# ANY depth), a record with 3 by algorithm 3 (the root-only exclusion, with the
+# ``path \0 bytes \0`` framing that two trees could share). All may be migrated
+# (D15), but only when the tree still matches under the framing they were
+# consented with.
+TRUST_HASH_ALGO = 4
 
 
 def _strict_security() -> bool:
@@ -276,13 +280,30 @@ class _Hasher(Protocol):
     def update(self, data: bytes) -> None: ...
 
 
-def _update_hash(h: _Hasher, rel: str, data: bytes | None) -> None:
-    """Fold one file into a tree hash: its path always, its bytes when readable."""
+def _update_hash_unframed(h: _Hasher, rel: str, data: bytes | None) -> None:
+    """The framing of algorithms 1 to 3: the path always, its bytes when readable.
+
+    It is AMBIGUOUS (a file that ends in ``\\0<path>\\0<payload>`` hashes like
+    the shortened file plus a new file), so it only serves to recognise a record
+    written by those algorithms."""
     h.update(rel.encode("utf-8"))
     h.update(b"\0")
     if data is not None:
         h.update(data)
         h.update(b"\0")
+
+
+def _update_hash(h: _Hasher, rel: str, data: bytes | None, *, tag: bytes = b"F") -> None:
+    """Fold one entry into the tree hash (algorithm 4): a tag, the length-prefixed
+    path, then the length-prefixed bytes (``U`` when the file is unreadable).
+
+    Every field has a fixed-width length, so no two different trees hash alike."""
+    path = rel.encode("utf-8")
+    h.update(tag + len(path).to_bytes(8, "big") + path)
+    if data is None:
+        h.update(b"U")
+    else:
+        h.update(b"D" + len(data).to_bytes(8, "big") + data)
 
 
 def _iter_plugin_entries(base: Path) -> Iterator[tuple[Path, Path]]:
@@ -337,7 +358,7 @@ def _unreadable_dirs(base: Path) -> list[str]:
     return sorted(found)
 
 
-def _plugin_hashes(plugin_dir: Path, *, read_all: bool) -> tuple[str, str, bool, bool]:
+def _plugin_hashes(plugin_dir: Path, *, read_all: bool, framed: bool = True) -> tuple[str, str, bool, bool]:
     """The current tree hash, the legacy tree hash, whether the tree holds
     an entry that resolves OUTSIDE the plugin root, and whether the tree holds
     content that ALGORITHM 2 skipped but the current algorithm hashes.
@@ -357,6 +378,10 @@ def _plugin_hashes(plugin_dir: Path, *, read_all: bool) -> tuple[str, str, bool,
     content behind them is not hashed, so the tree that holds one never matches
     the hash of the same tree without it.
 
+    ``framed`` picks the framing of the CURRENT digest: algorithm 4 (the default)
+    or the ambiguous one of algorithms 1 to 3, used only to recognise an old
+    record. The legacy digest always uses the old framing.
+
     The last flag is the ALGORITHM 2 gap: a file that algorithm 2 skipped (an
     excluded name at any depth) and the current algorithm hashes. Such content
     was never covered by an algorithm 2 consent, so that record needs a NEW
@@ -368,6 +393,7 @@ def _plugin_hashes(plugin_dir: Path, *, read_all: bool) -> tuple[str, str, bool,
     legacy = hashlib.sha256()
     out_of_tree = False
     algo2_gap = False
+    fold = _update_hash if framed else _update_hash_unframed
     for f, rel in _iter_plugin_entries(base):
         if f.is_symlink():
             resolved = _resolve(f)
@@ -381,16 +407,19 @@ def _plugin_hashes(plugin_dir: Path, *, read_all: bool) -> tuple[str, str, bool,
             algo2_gap = True
         if read_all:
             data = _read_bytes(f)
-            _update_hash(legacy, rel.as_posix(), data)
+            _update_hash_unframed(legacy, rel.as_posix(), data)
         elif outside or excluded:
             data = None
         else:
             data = _read_bytes(f)
         if excluded or outside:
             continue
-        _update_hash(current, rel.as_posix(), data)
+        fold(current, rel.as_posix(), data)
     for hidden in _unreadable_dirs(base):
-        _update_hash(current, f"!unreadable:{hidden}", None)
+        if framed:
+            _update_hash(current, hidden, None, tag=b"X")
+        else:
+            _update_hash_unframed(current, f"!unreadable:{hidden}", None)
     return current.hexdigest(), legacy.hexdigest(), out_of_tree, algo2_gap
 
 
@@ -653,6 +682,11 @@ def _legacy_plugin_content_hash(plugin_dir: Path) -> str:
     return _plugin_hashes(plugin_dir, read_all=True)[1]
 
 
+def _algo3_content_hash(plugin_dir: Path) -> str:
+    """The tree hash of algorithm 3 (root-only exclusion, the ambiguous framing)."""
+    return _plugin_hashes(plugin_dir, read_all=False, framed=False)[0]
+
+
 def _bind_entry(tree_hash: str, entry: Mapping[str, object] | None) -> str:
     """Fold a marketplace entry into a tree hash (canonical JSON)."""
     if not entry:
@@ -756,7 +790,7 @@ def _legacy_record_state(plugin_id: str, rec: Mapping[str, object], plugin_dir: 
     check never re-reads a tree the old consent never covered."""
     algo = rec.get("algo")
     if algo is None or algo == 1:
-        current, legacy, out_of_tree, _gap = _plugin_hashes(plugin_dir, read_all=True)
+        current, legacy, out_of_tree, _gap = _plugin_hashes(plugin_dir, read_all=True, framed=False)
         if rec.get("hash") == _bind_entry(current, entry):
             # The legacy and the current hash agree (a tree with nothing excluded):
             # the record still has to move to the current algorithm, or a later
@@ -770,17 +804,18 @@ def _legacy_record_state(plugin_id: str, rec: Mapping[str, object], plugin_dir: 
             return True  # keep the legacy record, keep comparing with the legacy algorithm
         _migrate_record(plugin_id, plugin_dir, entry, persona=persona)  # D15 silent one-time migration
         return True
-    # algorithm 2: the excluded names were skipped at any depth
-    current, _legacy, _out, algo2_gap = _plugin_hashes(plugin_dir, read_all=False)
+    # algorithms 2 and 3: recompute under the OLD framing; only a tree that still
+    # matches it migrates (a changed tree needs a new consent)
+    current, _legacy, _out, algo2_gap = _plugin_hashes(plugin_dir, read_all=False, framed=False)
     if rec.get("hash") == _bind_entry(current, entry):
-        # The tree holds nothing under a nested excluded directory, so the
-        # current algorithm covers exactly what the old one did.
+        # Algorithm 2: the tree holds nothing under a nested excluded directory,
+        # so the current algorithm covers exactly what the old one did.
         _migrate_record(plugin_id, plugin_dir, entry, persona=persona)
         return True
-    # Either the tree changed since the consent, or it holds content under a
-    # nested excluded directory that the consent never covered: a changed hash
-    # means a new consent, and the record is left in place.
-    if algo2_gap:
+    # Either the tree changed since the consent, or (algorithm 2) it holds content
+    # under a nested excluded directory that the consent never covered: a changed
+    # hash means a new consent, and the record is left in place.
+    if algo == 2 and algo2_gap:
         _mark_needs_consent(plugin_id, persona=persona)
         logger.warning(
             "the plugin {} needs a new consent: its tree holds content the old "

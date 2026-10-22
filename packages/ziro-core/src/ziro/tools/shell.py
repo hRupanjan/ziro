@@ -904,6 +904,59 @@ def evaluate_shell_command(
     return verdict, action
 
 
+async def spawn_with_config(
+    cfg: ShellConfig, command: str, *, root: Path, cwd: str | None, argv: list[str],
+    env: dict, scratch: str = "", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    stdin=None,
+):
+    """Start ``command`` the way ``cfg`` says: inside the sandbox launcher, through
+    bash, through the host shell, or as a bare exec of ``argv``.
+
+    The one spawn seam of the shell: ``run_shell`` and the plugin monitors both go
+    through it, so a monitor can never run on the host when the agent's shell
+    config sends its commands into a sandbox."""
+    kwargs: dict = dict(cwd=cwd, env=env, stdout=stdout, stderr=stderr)
+    if stdin is not None:
+        kwargs["stdin"] = stdin
+    if os.name != "nt":
+        kwargs["start_new_session"] = True  # own process group → killpg
+    else:
+        kwargs["creationflags"] = 0x00000200  # CREATE_NEW_PROCESS_GROUP
+
+    if cfg.mode == "sandbox":
+        assert cfg.sandbox_launcher is not None  # validator guarantees this
+        # posix=(os.name != "nt") so a Windows launcher / interpolated workdir
+        # with backslashes isn't mangled by POSIX escape handling.
+        launcher = shlex.split(
+            cfg.sandbox_launcher.format(
+                workdir=root,
+                cwd=cwd,
+                image=cfg.sandbox_image,
+                scratch=scratch,
+            ),
+            posix=(os.name != "nt"),
+        )
+        # F27: run a real bash INSIDE the sandbox so pipes/redirects/heredocs are
+        # interpreted (previously the argv was split and shell features were lost).
+        return await asyncio.create_subprocess_exec(
+            *launcher, "bash", "-lc", command, **kwargs
+        )
+    if cfg.interpreter == "bash":
+        # F27: hand the command verbatim to bash (Git Bash / WSL on Windows) so
+        # quoting + heredocs behave identically on every OS.
+        return await asyncio.create_subprocess_exec(
+            *_resolve_bash(cfg), _plugin_path_command(cfg, env, command), **kwargs
+        )
+    # interpreter == "host": legacy host default shell (cmd.exe / /bin/sh).
+    if cfg.use_shell:
+        return await asyncio.create_subprocess_shell(
+            _plugin_path_command(cfg, env, command),
+            executable=cfg.shell_executable,
+            **kwargs,
+        )
+    return await asyncio.create_subprocess_exec(*argv, **kwargs)
+
+
 def make_shell_tool(cfg: ShellConfig):
     """Build the async ``run_shell`` deferred tool bound to ``cfg``."""
     gate = ShellGate(cfg)
@@ -916,49 +969,10 @@ def make_shell_tool(cfg: ShellConfig):
         # stderr so the child writes to disk directly (inherited fds). It then
         # survives our death (a PIPE child would get SIGPIPE on its next write
         # once our read end closes).
-        kwargs: dict = dict(
-            cwd=decision.resolved_cwd,
-            env=env,
-            stdout=stdout,
-            stderr=stderr,
+        return await spawn_with_config(
+            cfg, command, root=gate.root, cwd=decision.resolved_cwd, argv=decision.argv,
+            env=env, scratch=scratch, stdout=stdout, stderr=stderr,
         )
-        if os.name != "nt":
-            kwargs["start_new_session"] = True  # own process group → killpg
-        else:
-            kwargs["creationflags"] = 0x00000200  # CREATE_NEW_PROCESS_GROUP
-
-        if cfg.mode == "sandbox":
-            assert cfg.sandbox_launcher is not None  # validator guarantees this
-            # posix=(os.name != "nt") so a Windows launcher / interpolated workdir
-            # with backslashes isn't mangled by POSIX escape handling.
-            launcher = shlex.split(
-                cfg.sandbox_launcher.format(
-                    workdir=gate.root,
-                    cwd=decision.resolved_cwd,
-                    image=cfg.sandbox_image,
-                    scratch=scratch,
-                ),
-                posix=(os.name != "nt"),
-            )
-            # F27: run a real bash INSIDE the sandbox so pipes/redirects/heredocs are
-            # interpreted (previously the argv was split and shell features were lost).
-            return await asyncio.create_subprocess_exec(
-                *launcher, "bash", "-lc", command, **kwargs
-            )
-        if cfg.interpreter == "bash":
-            # F27: hand the command verbatim to bash (Git Bash / WSL on Windows) so
-            # quoting + heredocs behave identically on every OS.
-            return await asyncio.create_subprocess_exec(
-                *_resolve_bash(cfg), _plugin_path_command(cfg, env, command), **kwargs
-            )
-        # interpreter == "host": legacy host default shell (cmd.exe / /bin/sh).
-        if cfg.use_shell:
-            return await asyncio.create_subprocess_shell(
-                _plugin_path_command(cfg, env, command),
-                executable=cfg.shell_executable,
-                **kwargs,
-            )
-        return await asyncio.create_subprocess_exec(*decision.argv, **kwargs)
 
     def _prep(
         config: RunnableConfig, command: str, cwd: str | None

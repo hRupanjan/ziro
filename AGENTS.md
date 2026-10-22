@@ -712,8 +712,10 @@ explicitly trusted** — the security spine.
   chain is RE-EVALUATED when the agent or the
   mode changes (`monitors.revalidate`, called by `TurnRunner.switch_agent`/`set_mode` and by every sync): a
   monitor whose new verdict is a refusal is stopped. The process is a file-backed background shell under `<scratch>/monitors/`
-  (invisible to `/tasks`, `read_shell` and `kill_shell`), leads its own process group (killed as a tree), and
-  gets the scrubbed `env_passthrough` plus the plugin's `bin/` through `PLUGIN_BIN_ENV` (the path-separator
+  (invisible to `/tasks`, `read_shell` and `kill_shell`), leads its own process group (killed as a tree), is
+  SPAWNED through the agent's own `ShellConfig` (`shell.spawn_with_config`, the seam `run_shell` uses: the sandbox
+  launcher, the interpreter, `env_passthrough`), so a monitor never escapes a sandbox the agent has, and
+  gets the scrubbed `env_passthrough` plus the plugin's `bin/` (host mode only) through `PLUGIN_BIN_ENV` (the path-separator
   guard of `extras.bin_path_is_safe` applies). The output is read on a background task every 0.5 s (never
   stdout/stderr), the delta READ is bounded at the source (`_tail_file`), the line at 1,000 chars, the output
   file at 8 MiB, the pending lines at 1,000 per thread; every line is SANITIZED (no ANSI, no control
@@ -806,7 +808,7 @@ explicitly trusted** — the security spine.
   the dependencies), and `discovery.dependency_status_lines` says so, with the fix (the install command, or
   "the marketplace does not offer it"), in `ziro plugin list`, `ziro plugin info` and `/plugins`; installing
   the dependency later brings the plugin back on its own, with no reinstall.
-- **Trust hash** (`core/trust.py`, `TRUST_HASH_ALGO = 3`) skips `.git/`, `.mcpb-cache/` (except top-level `.mcpb-cache/downloads/`,
+- **Trust hash** (`core/trust.py`, `TRUST_HASH_ALGO = 4`: every path and content is length-prefixed, so no two trees share a hash; a record of algorithm 3 (or older) is recomputed under ITS OWN framing and migrates only when that still matches) skips `.git/`, `.mcpb-cache/` (except top-level `.mcpb-cache/downloads/`,
   which is hashed; a staged tree has every `.mcpb-cache` stripped, so a plugin cannot ship unhashed code there) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
   or repairing packages never untrusts). An extracted `.mcpb`/`.dxt` bundle lives in that excluded cache, so it
   is bound to the consented ARCHIVE bytes: the ARCHIVE is the authority (`plugins/bundles.py`: the archive is
@@ -817,8 +819,10 @@ explicitly trusted** — the security spine.
   compared with the archive and never with the record. Before every use (the import, the run-time resolution
   and the MCP launch alike) the tree is verified, and a mismatch (a planted tree, an edited file, an archive
   that was touched after the extraction) is removed and rebuilt from the archive. A file that was ADDED to the
-  tree is ignored (a server may write its own state next to its code), but a symlink, a hard link or a device
-  file among the new ones is a rebuild, and a recorded file that was modified or removed is a rebuild too. The
+  tree is ignored (a server may write its own state next to its code), but a file the server's interpreter
+  would load (any code suffix, `.pth`/`.pyc`/native libraries, `sitecustomize`/`usercustomize`, `.npmrc`/`package.json`,
+  anything under `node_modules` or `__pycache__`), a symlink, a hard link or a device
+  file among the new ones is a rebuild (bundle servers run with `PYTHONDONTWRITEBYTECODE=1`), and a recorded file that was modified or removed is a rebuild too. The
   marker inside the tree
   is information only and is never honoured. The skip applies to the ROOT of the plugin tree ONLY: a nested
   `.git/`, `.mcpb-cache/` or `node_modules/` is content and stays hashed, because a plugin's `bin/` can put

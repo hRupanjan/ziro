@@ -750,15 +750,44 @@ def _write_record(
     _update_records(change)
 
 
+_TREE_NAME_RE = re.compile(r"^.+-[0-9a-f]{12}$")
+
+
+def _is_bundle_tree(tree: Path, archive: object, record: Mapping[str, object], cache: Path) -> bool:
+    """Whether ``tree`` is a bundle extraction directory of this cache.
+
+    The record file is a cache a writer can forge, so it never decides what is
+    deleted by itself: the path has to be a real (non-symlink) directory that
+    lives directly in the cache root and carries the exact name an extraction of
+    these archive bytes gets (``<stem>-<12 hex digest>``)."""
+    try:
+        if tree.is_symlink() or not tree.is_dir():
+            return False
+        stem = Path(str(archive)).stem
+        digest = str(record.get("archive_sha256") or "")[:12]
+        if not stem or len(digest) != 12 or tree.name != f"{stem}-{digest}":
+            return False
+        if not _TREE_NAME_RE.match(tree.name):
+            return False
+        return tree.resolve().parent == cache.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def _prune_superseded(records: dict[str, dict], payload: Mapping[str, object]) -> None:
     """Drop the tree of an archive whose bytes were replaced.
 
     A new archive gets a new digest and a new tree; the old tree would stay
     in the cache forever. The record of the OLD bytes of the SAME archive
-    goes with it.
+    goes with it. The directory is only removed when it is a bundle tree of the
+    cache the new extraction lives in (see :func:`_is_bundle_tree`); a record
+    that names anything else is dropped and the directory is left alone.
     """
     archive = payload.get("archive")
     dest = payload.get("path")
+    if not isinstance(dest, str) or not dest:
+        return
+    cache = Path(dest).parent
     for other_key, other in list(records.items()):
         if not isinstance(other, Mapping):
             continue
@@ -767,7 +796,10 @@ def _prune_superseded(records: dict[str, dict], payload: Mapping[str, object]) -
         tree = other.get("path")
         if not isinstance(tree, str) or not tree or tree == dest:
             continue
-        _remove_path(Path(tree))
+        if _is_bundle_tree(Path(tree), archive, other, cache):
+            _remove_path(Path(tree))
+        else:
+            logger.warning("the bundle record names {} which is not a bundle tree; it is kept", tree)
         records.pop(other_key, None)
 
 
@@ -859,6 +891,34 @@ def _archive_is_newer(archive: Path, dest: Path) -> bool:
     return archive_stamp > tree_stamp
 
 
+# What an interpreter or a loader picks up on its own when it is merely present
+# in the tree (module shadowing, a startup hook, a native library).
+_AUTOLOAD_SUFFIXES = (".pth", ".pyc", ".pyo", ".pyd", ".node", ".so", ".dylib", ".dll")
+_AUTOLOAD_NAMES = frozenset({
+    "sitecustomize.py", "usercustomize.py", ".npmrc", "package.json", "pyvenv.cfg",
+})
+_AUTOLOAD_DIRS = frozenset({"node_modules", "__pycache__"})
+
+
+def _is_autoload_addition(rel: str) -> bool:
+    """Whether a file that is NOT in the archive could be loaded as code by the
+    server's interpreter (module shadowing, a ``.pth``/``sitecustomize`` startup
+    hook, a planted ``node_modules`` package, a native library).
+
+    A server may keep its own state next to its code (logs, a database, json
+    data), so such a file stays allowed; code, though, must come from the
+    archive: it is the only thing the consent covers."""
+    parts = rel.split("/")
+    name = parts[-1].lower()
+    if any(part in _AUTOLOAD_DIRS for part in parts[:-1]):
+        return True
+    return (
+        name in _AUTOLOAD_NAMES
+        or name.endswith(_AUTOLOAD_SUFFIXES)
+        or name.endswith(_CODE_SUFFIXES)
+    )
+
+
 def _tree_is_verified(
     key: str,
     dest: Path,
@@ -901,6 +961,9 @@ def _tree_is_verified(
         found = actual.get(expected.path)
         if found is None or found.size != expected.size or found.sha256 != expected.sha256:
             return False
+    expected_paths = {entry.path for entry in manifest}
+    if any(path not in expected_paths and _is_autoload_addition(path) for path in actual):
+        return False
     return not _archive_is_newer(archive, dest)
 
 
@@ -1598,9 +1661,10 @@ def bundle_server_config(
             if text is None or _has_control_chars(text):
                 continue
             env[key] = text
-    out: dict[str, object] = {"command": command, "args": args}
-    if env:
-        out["env"] = env
+    # A Python server must not write bytecode next to its code: a ``__pycache__``
+    # entry is one of the files the tree check refuses (it is loadable code).
+    env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+    out: dict[str, object] = {"command": command, "args": args, "env": env}
     table = _path_vars(root)
     substituted = substitute(out, table, plugin=plugin, plugin_root=plugin_root)
     if not isinstance(substituted, dict):  # pragma: no cover - substitute keeps the dict
@@ -1635,6 +1699,44 @@ def bundle_server_config(
     out = dict(substituted)
     out["cwd"] = root.as_posix()
     return out, None
+
+
+def refuse_after_user_config(
+    manifest: Mapping[str, object],
+    root: Path,
+    archive: Path,
+    before: Mapping[str, object],
+    after: Mapping[str, object],
+    *,
+    plugin: "Plugin | None" = None,
+    plugin_root: Path | None = None,
+) -> str | None:
+    """The reason a config is refused AFTER its ``${user_config.*}`` values went in.
+
+    ``bundle_server_config`` judges the config while a ``${user_config.cmd}``
+    reference is still a bare word, so a manifest DEFAULT (or any value) could
+    name a binary or a script outside the archive afterwards, and the consent
+    never showed it. The same rules therefore run again on the final command
+    and arguments: a command that was filled in has to stay inside the
+    extraction, and the code the server runs (the command, a script argument)
+    has to be a file of the archive. A data path (a directory argument) stays
+    allowed. ``None`` when the config is fine."""
+    final_command = str(after.get("command") or "")
+    if final_command != str(before.get("command") or ""):
+        ok, offender = _anchored(root, final_command)
+        if not ok:
+            return f"names a path outside the bundle: {offender}"
+    raw_args = after.get("args")
+    final_args = [str(a) for a in raw_args] if isinstance(raw_args, list) else []
+    files = _archive_file_set(archive)
+    if files is None:
+        return "the archive could not be read"
+    missing = _named_outside_archive(
+        manifest, root, files, [final_command, *final_args], _path_vars(root), plugin, plugin_root,
+    )
+    if missing is not None:
+        return f"names a file the archive does not hold: {missing}"
+    return None
 
 
 def _user_options(manifest: Mapping[str, object]) -> dict[str, Mapping[str, object]]:

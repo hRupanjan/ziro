@@ -92,7 +92,7 @@ from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple, TypedDict
+from typing import TYPE_CHECKING, NamedTuple
 
 from loguru import logger
 
@@ -854,6 +854,8 @@ class MonitorManager:
             shell = await _spawn_monitor(
                 thread_id, plugin, base, entry, workspace,
                 handle=handle, command=command, holder=holder,
+                shell_cfg=chain.shell_cfg if chain is not None else None,
+                argv=verdict.argv,
             )
         except asyncio.CancelledError:
             # The start was interrupted (the turn was cut short): the monitor
@@ -1201,11 +1203,13 @@ def _plugin_trusted(plugin: Plugin, base: Path, *, headless: bool) -> bool:
         return False
 
 
-def _monitor_env(plugin: Plugin, base: Path, workspace: Path | None) -> dict[str, str]:
+def _monitor_env(
+    plugin: Plugin, base: Path, workspace: Path | None, shell_cfg: "ShellConfig | None" = None
+) -> dict[str, str]:
     """The environment of a monitor process.
 
-    The inherited environment is the plan's ``env_passthrough``
-    (``_scrub_env(ShellConfig().env_passthrough)``, decision 8): the PATH, the
+    The inherited environment is the ``env_passthrough`` of the agent's shell
+    config (the default one without an agent, decision 8): the PATH, the
     locale, the home and the temp dirs, never a provider key, a token, a
     ``ZIRO_*`` setting or a proxy URL that may carry credentials. On top of
     that: the deterministic UTF-8 variables (and ``PYTHONUNBUFFERED``, so a
@@ -1217,7 +1221,8 @@ def _monitor_env(plugin: Plugin, base: Path, workspace: Path | None) -> dict[str
     from ziro.tools.shell import PLUGIN_BIN_ENV, _scrub_env
     from ziro.tools.shell_models import ShellConfig
 
-    env = _scrub_env(ShellConfig().env_passthrough)
+    cfg = shell_cfg if shell_cfg is not None else ShellConfig()
+    env = _scrub_env(cfg.env_passthrough)
     env.setdefault("PYTHONUTF8", "1")
     env.setdefault("PYTHONIOENCODING", "utf-8")
     # A monitor writes to a FILE, so Python would block-buffer its output:
@@ -1231,7 +1236,8 @@ def _monitor_env(plugin: Plugin, base: Path, workspace: Path | None) -> dict[str
         env["CLAUDE_PROJECT_DIR"] = workspace.as_posix()
     for key in [k for k in env if k.upper().startswith(_PLUGIN_OPTION_PREFIX)]:
         env.pop(key, None)
-    bin_dir = _safe_bin_dir(base)
+    # Host paths do not exist inside a sandbox, so sandbox mode never gets them.
+    bin_dir = _safe_bin_dir(base) if cfg.mode != "sandbox" else None
     if bin_dir is not None:
         # The dirs travel in their OWN variable (D53): the monitor runs under
         # ``bash -lc``, and a login profile that ASSIGNS PATH drops a dir that
@@ -1496,13 +1502,6 @@ def _output_too_big(shell: "BackgroundShell") -> bool:
     return False
 
 
-class _SpawnKwargs(TypedDict, total=False):
-    """The platform-specific spawn options of a monitor process."""
-
-    start_new_session: bool  # POSIX: its own session/process group
-    creationflags: int  # Windows: CREATE_NEW_PROCESS_GROUP
-
-
 async def _spawn_monitor(
     thread_id: str,
     plugin: Plugin,
@@ -1513,6 +1512,8 @@ async def _spawn_monitor(
     handle: str,
     command: str,
     holder: list["BackgroundShell"] | None = None,
+    shell_cfg: "ShellConfig | None" = None,
+    argv: list[str] | None = None,
 ) -> "BackgroundShell":
     """Spawn the monitor process and wrap it in a file-mode background shell.
 
@@ -1523,43 +1524,38 @@ async def _spawn_monitor(
 
     ``command`` is the expanded (and quoted) command; the plugin's ``bin/`` is
     offered to the shell with the very export ``run_shell`` uses (D53), so a
-    login profile that replaces the PATH cannot drop the plugin's tools."""
+    login profile that replaces the PATH cannot drop the plugin's tools.
+
+    ``shell_cfg`` is the agent's own ``ShellConfig`` (the one the gate judged the
+    command with) and the process starts through it, like a ``run_shell`` call:
+    inside its sandbox launcher, under its interpreter, with its
+    ``env_passthrough``. A monitor never escapes a sandbox the agent has."""
     from ziro.core.paths import resolve_scratch_dir, resolve_workspace_root
     from ziro.tools.procinfo import proc_identity
-    from ziro.tools.shell import BackgroundShell, _plugin_path_command, _resolve_bash
+    from ziro.tools.shell import BackgroundShell, spawn_with_config
     from ziro.tools.shell_models import ShellConfig
 
-    scfg = ShellConfig()
-    env = _monitor_env(plugin, base, workspace)
-    # The command the shell really runs: the plugin dirs are appended to the
-    # PATH the login shell ends up with.
-    shell_command = _plugin_path_command(scfg, env, command)
+    scfg = shell_cfg if shell_cfg is not None else ShellConfig()
+    env = _monitor_env(plugin, base, workspace, scfg)
     # The child's cwd is ALWAYS the workspace: a monitor must not depend on
     # where the Ziro process happens to run.
     cwd = workspace if workspace is not None else resolve_workspace_root()
-    bg_dir = resolve_scratch_dir(thread_id, workspace) / "monitors"
+    scratch = resolve_scratch_dir(thread_id, workspace)
+    bg_dir = scratch / "monitors"
     bg_dir.mkdir(parents=True, exist_ok=True)
     out_file = bg_dir / f"{handle}.out"
     err_file = bg_dir / f"{handle}.err"
     out_fh = open(out_file, "ab")
     err_fh = open(err_file, "ab")
-    kwargs: _SpawnKwargs = {}
-    if os.name != "nt":
-        kwargs["start_new_session"] = True  # own process group -> killpg
-    else:
-        kwargs["creationflags"] = 0x00000200  # CREATE_NEW_PROCESS_GROUP
     proc: "asyncio.subprocess.Process | None" = None
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *_resolve_bash(scfg),
-            shell_command,
-            cwd=str(cwd),
-            env=env,
+        proc = await spawn_with_config(
+            scfg, command,
+            root=Path(scfg.workdir) if scfg.workdir else cwd,
+            cwd=str(cwd), argv=argv or [], env=env, scratch=str(scratch),
             # A monitor never reads from stdin: it would wait for input forever.
             stdin=asyncio.subprocess.DEVNULL,
-            stdout=out_fh,
-            stderr=err_fh,
-            **kwargs,
+            stdout=out_fh, stderr=err_fh,
         )
     except BaseException:
         # A cancelled (or failed) spawn must not leave a process behind: the

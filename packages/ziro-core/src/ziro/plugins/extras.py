@@ -181,6 +181,8 @@ def _bin_is_contained(base: Path, bin_dir: Path) -> bool:
     a ``bin/`` that reaches out of the tree through a symlinked directory is
     refused too.
     """
+    from ziro.core import trust
+
     root = _resolved(base)
     if root is None:
         return False
@@ -190,6 +192,10 @@ def _bin_is_contained(base: Path, bin_dir: Path) -> bool:
     if target == root or target.parent != root:
         # a bin/ that is a symlink offers its own directory, never the plugin
         # root and never a directory deeper in the tree
+        return False
+    if target.name in trust.HASH_EXCLUDED_DIRS:
+        # the hash never reads a root ``node_modules``, ``.git`` or ``.mcpb-cache``:
+        # the PATH would offer files the consent does not cover
         return False
     if not target.is_dir():
         return False
@@ -734,9 +740,31 @@ def bundle_runtime_config(
     out = substitute(cfg, {f"user_config.{k}": v for k, v in values.items()})
     if not isinstance(out, dict):  # pragma: no cover - substitute keeps the dict
         return {}, f'Bundled MCP server "{name}" was not started: its configuration is not usable'
+    refusal = _recheck_user_config(plugin, cfg, out)
+    if refusal is not None:
+        return {}, f'Bundled MCP server "{name}" was not started: it {refusal}'
     out = dict(out)
     _add_option_env(out, values)
     return out, None
+
+
+def _recheck_user_config(
+    plugin: "Plugin", before: Mapping[str, object], after: Mapping[str, object],
+) -> str | None:
+    """Run the anchoring and archive rules again on the config the user's values
+    went into (a default or a value can name a path outside the archive)."""
+    from ziro.plugins.bundles import read_bundle_manifest, refuse_after_user_config
+
+    meta = before.get("__bundle__")
+    if not isinstance(meta, Mapping):
+        return "has no bundle binding"
+    manifest, error = read_bundle_manifest(Path(str(meta.get("tree") or "")))
+    if error is not None or manifest is None:
+        return "has a manifest that cannot be read"
+    return refuse_after_user_config(
+        manifest, Path(str(meta["tree"])), Path(str(meta["archive"])), before, after,
+        plugin=plugin, plugin_root=Path(str(meta["plugin_dir"])),
+    )
 
 
 def _sensitive_options(plugin: "Plugin") -> frozenset[str]:

@@ -310,7 +310,7 @@ def _algo2_hash(d: Path) -> str:
 
     trust._hash_excluded = old  # type: ignore[assignment]
     try:
-        return trust.plugin_content_hash(d)
+        return trust._algo3_content_hash(d)  # the old framing, the old exclusion
     finally:
         trust._hash_excluded = original  # type: ignore[assignment]
 
@@ -321,7 +321,7 @@ def test_an_algo_2_record_of_a_plain_tree_is_migrated(plugin_env):
     from ziro.core import trust
     d = _tree(plugin_env / "p")
     algo2 = _algo2_hash(d)
-    assert algo2 == trust.plugin_content_hash(d)
+    assert algo2 == trust._algo3_content_hash(d)
     _legacy_record("local/p", {"hash": algo2, "algo": 2})
     assert trust.is_plugin_trusted("local/p", d) is True
     assert _stored_record("local/p") == {
