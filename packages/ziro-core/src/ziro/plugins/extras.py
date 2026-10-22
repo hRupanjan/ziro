@@ -370,8 +370,8 @@ def apply_extras(plugin_dir: Path, plugin: "Plugin") -> None:
     """The import-time pass over the extras of a plugin (decision 12).
 
     Every bundle component is translated into a real MCP server component: the
-    archive is extracted (through PR 5's extractor), the manifest is read and
-    the server config is stored on the component. PR 1's placeholder note
+    manifest is read from the archive (nothing is extracted before the consent)
+    and the server config is stored on the component. PR 1's placeholder note
     (``MCP bundles are not supported yet``) is replaced by the notes of this
     pass.
 
@@ -398,9 +398,9 @@ def apply_extras(plugin_dir: Path, plugin: "Plugin") -> None:
 def apply_bundle(plugin_dir: Path, plugin: "Plugin", comp: "PluginComponent") -> None:
     """Translate one bundle component into an MCP server component.
 
-    Decision 12: the archive is extracted into the bundle cache (the cache of a
-    Claude Code install lives in the Ziro data dir, D81), the manifest is read
-    and the ``server.mcp_config`` becomes the component's config. The component
+    Decision 12: the manifest is read from the archive (nothing is extracted
+    before the consent; the cache of a Claude Code install lives in the Ziro
+    data dir, D81) and the ``server.mcp_config`` becomes the component's config. The component
     carries a ``process_spawn`` grant, so the consent manifest asks for it and
     the server only runs for a trusted plugin.
 
@@ -418,10 +418,10 @@ def apply_bundle(plugin_dir: Path, plugin: "Plugin", comp: "PluginComponent") ->
         bundle_server_config,
         default_values,
         display_ref,
-        ensure_extracted,
+        extracted_dir,
         is_url,
         plugin_binding,
-        read_bundle_manifest,
+        read_archive_manifest,
         required_keys,
     )
     from ziro.plugins.models import Grant
@@ -450,13 +450,17 @@ def apply_bundle(plugin_dir: Path, plugin: "Plugin", comp: "PluginComponent") ->
     if archive is None:  # pragma: no cover - the branch above returns
         return
     binding = plugin_binding(plugin_dir)
-    dest, error = ensure_extracted(cache, archive, binding=binding)
+    # Nothing is extracted here: this pass runs at discovery, before any consent
+    # (an untrusted repo's skills-dir plugin included). The tree is built by the
+    # run-time path (bundle_runtime_config) once the plugin is trusted; the
+    # manifest is read from the archive and the tree path is only computed.
+    dest, error = extracted_dir(cache, archive)
     if error is not None or dest is None:
-        reason = error or "the archive could not be extracted"
+        reason = error or "the archive could not be read"
         _note(plugin, f"Bundled MCP server {shown} rejected: {reason}")
         comp.grants = [Grant(kind="process_spawn", detail=_refused_detail(shown, f"rejected: {reason}"))]
         return
-    manifest, error = read_bundle_manifest(dest)
+    manifest, error = read_archive_manifest(archive)
     if error is not None or manifest is None:
         reason = error or "the manifest could not be read"
         _note(plugin, f"Bundled MCP server {shown} rejected: {reason}")
@@ -538,7 +542,7 @@ def _bundle_refusal(plugin_dir: Path, ref: str, archive: Path | None) -> str:
       (decision 14), and a Claude Code install's url bundle gets the "not
       downloaded" note.
     """
-    from ziro.plugins.bundles import is_url, url_refusal
+    from ziro.plugins.bundles import has_link_component, is_url, url_refusal
 
     if not is_url(ref):
         return ""
@@ -552,7 +556,7 @@ def _bundle_refusal(plugin_dir: Path, ref: str, archive: Path | None) -> str:
         return "is not downloaded; reinstall the plugin to fetch it"
     try:
         root = plugin_dir.resolve()
-        inside = archive.resolve().is_relative_to(root)
+        inside = archive.resolve().is_relative_to(root) and not has_link_component(plugin_dir, archive)
     except (OSError, RuntimeError, ValueError):
         inside = False
     if not inside:

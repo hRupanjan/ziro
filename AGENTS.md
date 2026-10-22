@@ -683,13 +683,13 @@ explicitly trusted** — the security spine.
   that assigns PATH cannot drop them; it needs `configurable["plugins_headless"] is False` (missing = inert), a
   dir that stays inside the tree (no escaping symlink) and no path separator in it; a persistent bash respawns
   when the set changes. **Output styles** `<plugin>:<name>`: a consent-gated prompt grant (`prompt_grant`, bound
-  to the content hash), main agent prompt only, the body FENCED as plugin text (`text.prompt_block`);
+  to the content hash), main agent prompt only, the body FENCED as plugin text (`text.prompt_block`) and re-read from the style file after the trust check (never the import snapshot);
   precedence `force-for-plugin` > `-p --output-style` > `/output-style` (per workspace, `ui_prefs.json`). **Themes**
   `<plugin>:<slug>` (built by `text.theme_id`, the one function behind `/theme` and the info block) are read-only data palettes (hex colours only, known keys only); a WCAG AA contrast guard
   (4.5:1 text, 3:1 borders) falls back per slot until every approval, consent and error pair passes, and
   `/theme` and the `/settings` list build their names from one `discover_palettes()` snapshot (`theme_choices(palettes)`) (the REPL re-applies it after `/plugins`).
   **Bundles** `.mcpb`/`.dxt` extract (zip-slip and size caps) to `<plugin>/.mcpb-cache/` (Claude Code installs:
-  `<USER_ROOT>/plugins/data/<id>/mcpb-cache/`); the archive binding, env consent and url-bundle rules are under
+  `<USER_ROOT>/plugins/data/<id>/mcpb-cache/`) ONLY once the plugin is trusted (run-time `bundle_runtime_config`; the import reads `manifest.json` straight from the zip for the consent and extracts nothing; a cache dir that is a link is refused, and a local archive under a root `node_modules`/`.git`/`.mcpb-cache` or behind a symlink is "not found", because the trust hash would not cover its bytes); the archive binding, env consent and url-bundle rules are under
   "Trust hash" and "Bundle consent". **Info block**: `/plugins info` and `ziro plugin info` list each extra with its state as the RUNTIME sees it
   (the same functions that launch: thread override, policy gate, headless flag, cached trust verdict; the archive digest is
   memoized per path, size, mtime and inode, and a tree that has to be rebuilt IS rebuilt, under the bundle lock) and the real reason when one would not start (missing archive, blocked, option unset,
@@ -722,7 +722,7 @@ explicitly trusted** — the security spine.
   file at 8 MiB, the pending lines at 1,000 per thread; every line is SANITIZED (no ANSI, no control
   characters) and reaches the model FENCED as plugin data (never an instruction). **One per session**: the
   "already started" mark and the spawn ceiling belong to the manager, so a thread switch never starts a second
-  copy and an exited monitor frees its slot. The lines follow the session's CURRENT thread
+  copy and an exited monitor frees its slot (its process GROUP is killed too: a child the command backgrounded does not outlive it, `BackgroundShell.kill_leftovers`). The `${CLAUDE_PLUGIN_ROOT}`/`${CLAUDE_PLUGIN_DATA}`/`${CLAUDE_PROJECT_DIR}` paths are quoted for the quote context they land in (`monitors._quote_path`: plain paths as they are, otherwise single-, double- or no-quote style; a path with special characters inside `$(..)`, backticks, `<<` or `$'..'` refuses the monitor). The lines follow the session's CURRENT thread
   (`manager.switch_thread`, called by `TurnRunner.switch_thread`/`new_thread` and
   `ChatSession.switch_thread`/`clear_thread`): the model of the active thread reads them and the REPL prints
   them there; a `/clear` drops the lines the cleared conversation had not read but keeps the processes (D101).
@@ -819,8 +819,8 @@ explicitly trusted** — the security spine.
   and the record OUTSIDE the plugin tree (`<USER_ROOT>/bundle-records.json`, keyed by the install's cache dir,
   the archive's sha256 AND the plugin's content hash, holding the path of the tree it vouches for) is only a
   CACHE: a record that was planted together with a tree never makes that tree pass, because the tree is
-  compared with the archive and never with the record. Before every use (the import, the run-time resolution
-  and the MCP launch alike) the tree is verified, and a mismatch (a planted tree, an edited file, an archive
+  compared with the archive and never with the record. Before every use (the run-time resolution
+  and the MCP launch alike; the import extracts nothing) the tree is verified, and a mismatch (a planted tree, an edited file, an archive
   that was touched after the extraction) is removed and rebuilt from the archive; the check, the delete and the extraction run under a cross-process
   lock keyed by the cache dir (`state/fileio.file_lock`), the archive digest is memoized per (path, size, mtime_ns, inode)
   except at the launch seam (`verify_at_spawn` hashes for real), and the record file never decides what is deleted (only

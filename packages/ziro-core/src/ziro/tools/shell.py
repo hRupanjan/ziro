@@ -579,6 +579,11 @@ class BackgroundShell:
         for t in (*self._drains, self._waiter):
             t.cancel()
 
+    def kill_leftovers(self) -> None:
+        """Kill what the leader left behind: it exited (and was reaped), but a
+        child it backgrounded keeps running in the same group."""
+        _kill_tree(self._proc)
+
 
 # Module-level registry: {thread_id: {handle: BackgroundShell|ReattachedBackgroundShell}}.
 # Both share the read_new/close/persist surface read_shell/kill_shell use.

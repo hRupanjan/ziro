@@ -799,9 +799,13 @@ class MonitorManager:
             return
         # The command is expanded (and its paths quoted) BEFORE the gate: the
         # gate must see the command that will really run.
-        command = _expand_command(
-            entry.command, base=base, plugin_id=plugin.id, workspace=workspace
-        )
+        try:
+            command = _expand_command(
+                entry.command, base=base, plugin_id=plugin.id, workspace=workspace
+            )
+        except ValueError as exc:
+            logger.warning("monitor {} not started: {}", label, exc)
+            return
         verdict, action = _shell_gate_verdict(command, workspace, chain=chain)
         if not verdict.allow or action == "ask":
             # The gate refused: the command is NOT started, and it is reported
@@ -905,6 +909,12 @@ class MonitorManager:
                     if partial:
                         self._deliver(thread_id, label, partial, plugin_id)
                     self._deliver(thread_id, label, f"monitor exited (code {code})", plugin_id)
+                    # a child the command backgrounded outlives its leader: the
+                    # group goes too (stop_all only sees the live monitors)
+                    try:
+                        shell.kill_leftovers()
+                    except Exception:  # noqa: BLE001 - the monitor is gone either way
+                        logger.debug("the leftovers of the monitor {} were not killed", label, exc_info=True)
                     # The monitor is gone: it frees its ceiling slot (only the
                     # LIVE monitors count against the ceiling).
                     self._forget_running(shell)
@@ -1250,14 +1260,46 @@ def _monitor_env(
     return env
 
 
-def _quote_path(value: str) -> str:
-    """A path as a shell word: quoted, so a space or a metacharacter in it can
-    never become shell syntax.
+_PLAIN_PATH = re.compile(r"[A-Za-z0-9_@%+=:,./-]*")
+# A construct that opens a quoting context the scan below does not follow.
+_NESTED_CONTEXT = ("$(", "`", "<(", ">(", "<<", "$'")
 
-    POSIX: ``shlex.quote``. Windows: the path is converted to its bash form
-    (``C:\\x`` -> ``/c/x``, the form fix batch 3 introduced for the plugin
-    ``bin/`` export) and quoted the same way, because the monitor runs under
-    bash (Git Bash) there too."""
+
+def _quote_state(before: str) -> str | None:
+    """Where the next character of a bash command lands: ``"none"``,
+    ``"single"`` or ``"double"`` (inside the plugin's own quotes), or ``None``
+    when that cannot be told (a command substitution, a here-document and the
+    like open contexts the scan does not follow)."""
+    if any(token in before for token in _NESTED_CONTEXT):
+        return None
+    state, i = "none", 0
+    while i < len(before):
+        char = before[i]
+        if state == "single":
+            if char == "'":
+                state = "none"
+        elif char == "\\":
+            if state == "none" or before[i + 1 : i + 2] in ("\\", "$", "`", '"', "\n"):
+                i += 1
+                if i >= len(before):
+                    return None  # the reference itself is escaped
+        elif char == "'" and state == "none":
+            state = "single"
+        elif char == '"':
+            state = "double" if state == "none" else "none"
+        i += 1
+    return state
+
+
+def _quote_path(value: str, before: str = "") -> str:
+    """A path as part of a bash command, quoted FOR WHERE IT LANDS: the plugin
+    may have put the reference inside its own quotes, and a quote of the wrong
+    style is literal text there (``"'/a b'/x"``) while a ``$(..)`` in the path
+    still runs. A path of plain characters needs no quoting anywhere. Raises
+    ``ValueError`` when the place cannot be told, so the monitor is not started.
+
+    Windows: the path is converted to its bash form (``C:\\x`` -> ``/c/x``) first,
+    because the monitor runs under bash (Git Bash) there too."""
     if os.name == "nt":
         try:
             from ziro.tools.shell import _to_bash_path
@@ -1265,18 +1307,28 @@ def _quote_path(value: str) -> str:
             value = _to_bash_path(value)
         except Exception:  # noqa: BLE001 - the native path is still quoted
             pass
-    return shlex.quote(value)
+    if _PLAIN_PATH.fullmatch(value) and not value.startswith("-"):
+        return value
+    state = _quote_state(before)
+    if state == "none":
+        return shlex.quote(value)
+    if state == "double":
+        return re.sub(r'([\\$`"])', r"\\\1", value)
+    if state == "single":
+        return value.replace("'", "'\\''")
+    raise ValueError("a path with special characters cannot be placed safely in this command")
 
 
 def _expand_command(
     command: str, *, base: Path, plugin_id: str, workspace: Path | None
 ) -> str:
     """The command as it will run: the plugin's path variables expanded, and
-    every expanded PATH quoted as a shell word.
+    every expanded PATH quoted for the place it lands in.
 
     A path with a space would otherwise break the command, and a path with a
     metacharacter would become shell syntax (the command is handed to
-    ``bash -lc`` as ONE argument)."""
+    ``bash -lc`` as ONE argument). Raises ``ValueError`` when a path cannot be
+    placed safely."""
     from ziro.plugins.vars import expand_plugin_vars
 
     return expand_plugin_vars(
@@ -1284,7 +1336,7 @@ def _expand_command(
         plugin_root=base,
         plugin_id=plugin_id,
         project_dir=workspace,
-        quote=_quote_path,
+        quote_at=_quote_path,
     )
 
 
