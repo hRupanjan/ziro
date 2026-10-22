@@ -55,8 +55,10 @@ def publish(uri):
                 col = text.index(marker)
                 diags.append({"range": rng(i, col, col + len(marker)), "severity": sev,
                               "source": "fake", "code": f"F{sev}", "message": f"{marker.lower()} found"})
-    send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
-          "params": {"uri": uri, "version": doc["version"], "diagnostics": diags}})
+    params = {"uri": uri, "diagnostics": diags}
+    if "no_version" not in MODES:  # a server that omits the document version
+        params["version"] = doc["version"]
+    send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": params})
 
 
 def handle(msg):
@@ -107,8 +109,12 @@ def handle(msg):
             sys.exit(3)
         td = params["textDocument"]
         DOCS[td["uri"]] = {"text": td["text"], "version": td["version"]}
+        if "publish_on_change" in MODES:
+            publish(td["uri"])
     elif method == "textDocument/didChange":
         DOCS[uri] = {"text": params["contentChanges"][-1]["text"], "version": params["textDocument"]["version"]}
+        if "publish_on_change" in MODES:
+            publish(uri)
     elif method == "textDocument/didSave":
         if "no_diagnostics" not in MODES:
             publish(uri)

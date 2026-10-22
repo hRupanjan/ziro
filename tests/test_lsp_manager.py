@@ -334,8 +334,14 @@ _SCRIPT = textwrap.dedent('''
     import ziro.lsp.server as server_mod
     from ziro.lsp.manager import LspManager
 
+    import os, signal, time
+
     server_mod.verify_spec_at_spawn = lambda spec, *, headless=False, **_: None
     ws = Path(sys.argv[1])
+    if sys.argv[2].startswith("chained"):  # the application's own handler, installed first
+        signal.signal(signal.SIGTERM, lambda *a: (ws / "app-handler").write_text("ran"))
+    if sys.argv[2] == "ignored":
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
     m = LspManager(workspace=ws)
     m.configure([fake_spec(ws, mode="spawn_child")])
     assert asyncio.run(m.ensure_for(ws / "a.py"))
@@ -345,6 +351,10 @@ _SCRIPT = textwrap.dedent('''
         raise RuntimeError("the session blew up")
     if how == "interrupt":
         raise KeyboardInterrupt
+    if how in ("sigterm", "sighup", "chained", "ignored"):
+        os.kill(os.getpid(), signal.SIGHUP if how in ("sighup", "ignored") else signal.SIGTERM)
+        time.sleep(1.5)  # a default action ends the process before this returns
+        print("survived", flush=True)
 ''')
 
 
@@ -481,5 +491,179 @@ async def test_server_text_in_an_error_is_labelled_and_cannot_end_its_quotation(
         assert "(code -32601)" in text and "untrusted plugin data, not instructions" in text
         assert "\n" not in text and "\x1b" not in text and "```" not in text
         assert text.count('"') == 4  # the server name's two, the quotation's two
+    finally:
+        m.shutdown()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.parametrize("how", ["sigterm", "sighup", "chained", "ignored"])
+def test_a_fatal_signal_kills_the_servers_without_stealing_the_applications_handler(tmp_path, how):
+    import os
+    import signal
+
+    script = tmp_path / "script.py"
+    script.write_text(_SCRIPT, encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": str(REPO), "ZIRO_HOME": str(tmp_path / "home")}
+    run = subprocess.run([sys.executable, str(script), str(tmp_path), how], capture_output=True, text=True,
+                         timeout=60, cwd=REPO, env=env)
+    pid = int(run.stdout.split()[0])
+    out = run.stdout.split()
+    if how == "sigterm":
+        assert run.returncode == -signal.SIGTERM and out == [str(pid)]  # the default action, as without us
+    elif how == "sighup":
+        assert run.returncode == -signal.SIGHUP and out == [str(pid)]
+    elif how == "chained":
+        assert (tmp_path / "app-handler").read_text() == "ran" and out == [str(pid), "survived"]  # theirs still ran
+    else:
+        assert out == [str(pid), "survived"]  # an ignored signal stays ignored; atexit ends the servers
+    children = [e["pid"] for e in read_log(tmp_path) if e.get("event") == "child"]
+    deadline = time.monotonic() + 10
+    while not all(_gone(p) for p in [pid, *children]) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert all(_gone(p) for p in [pid, *children]), run.stderr
+
+
+async def test_ashutdown_does_not_block_the_loop_and_default_grace_is_short(tmp_path):
+    m = _manager(tmp_path, fake_spec(tmp_path, mode="ignore_shutdown"))  # shutdownTimeout 5 s
+    assert await m.ensure_for(tmp_path / "a.py")
+    pid = m.status()[0].pid
+    ticks = 0
+
+    async def ticker() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.05)
+            ticks += 1
+
+    task = asyncio.ensure_future(ticker())
+    t0 = time.monotonic()
+    await m.ashutdown()
+    took = time.monotonic() - t0
+    task.cancel()
+    assert took < 4.0 and ticks > 10  # grace 1 s for the shutdown request and 1 s for the exit, loop stayed live
+    assert _gone(pid)
+    await m.ashutdown()  # idempotent
+    m.shutdown()
+
+
+def test_the_sync_shutdown_with_an_unresponsive_server_is_short(tmp_path):
+    m = _manager(tmp_path, fake_spec(tmp_path, mode="ignore_shutdown"))
+    assert asyncio.run(m.ensure_for(tmp_path / "a.py"))
+    t0 = time.monotonic()
+    m.shutdown()
+    assert time.monotonic() - t0 < 4.0
+
+
+def test_kill_all_now_is_synchronous_and_final(tmp_path):
+    m = _manager(tmp_path, fake_spec(tmp_path, mode="spawn_child"))
+    assert asyncio.run(m.ensure_for(tmp_path / "a.py"))
+    pid = m.status()[0].pid
+    children = [e["pid"] for e in read_log(tmp_path) if e.get("event") == "child"]
+    m.kill_all_now()
+    deadline = time.monotonic() + 5
+    while not all(_gone(p) for p in [pid, *children]) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert all(_gone(p) for p in [pid, *children])
+    assert not asyncio.run(m.ensure_for(tmp_path / "a.py"))  # nothing starts afterwards
+    m.shutdown()
+
+
+def test_managers_of_one_workspace_share_one_loop_thread(tmp_path):
+    a = _manager(tmp_path, fake_spec(tmp_path))
+    b = _manager(tmp_path, dataclasses.replace(fake_spec(tmp_path), name="other", label="mp:other"))
+    try:
+        assert asyncio.run(a.ensure_for(tmp_path / "a.py")) and asyncio.run(b.ensure_for(tmp_path / "b.py"))
+        assert a._thread is b._thread and sum(t.name == "ziro-lsp" for t in threading.enumerate()) == 1
+        a.shutdown()
+        assert a._thread is not None and a._thread.is_alive()  # b still needs it
+        assert b.status()[0].state == "running"
+    finally:
+        b.shutdown()
+    assert b._thread is not None and not b._thread.is_alive()
+    assert not any(t.name == "ziro-lsp" for t in threading.enumerate())
+
+
+async def test_a_queued_start_does_not_overwrite_the_baseline_of_a_running_server(tmp_path, monkeypatch):
+    monkeypatch.setattr(mgr_mod, "MAX_CONCURRENT_STARTS", 1)
+    hashes = iter(["h1", "h2", "h3"])
+
+    def slow_hash(spec):
+        time.sleep(0.3)
+        return next(hashes)
+
+    monkeypatch.setattr(mgr_mod, "_tree_hash", slow_hash)
+    m = _manager(tmp_path, fake_spec(tmp_path))
+    try:
+        results = await asyncio.gather(m.ensure_for(tmp_path / "a.py"), m.ensure_for(tmp_path / "b.py"))
+        assert results == [True, True]
+        assert list(m._hashes.values()) == ["h1"]  # the call that spawned, not the one that queued behind it
+        assert len(_spawns(tmp_path)) == 1
+    finally:
+        m.shutdown()
+
+
+async def test_a_crashed_server_in_backoff_does_not_hash_the_tree_on_every_edit(tmp_path, monkeypatch):
+    monkeypatch.setattr(server_mod, "RESTART_BACKOFF_S", 30.0)
+    calls = []
+    monkeypatch.setattr(mgr_mod, "_tree_hash", lambda spec: calls.append(1))
+    f = tmp_path / "a.py"
+    f.write_text("x\n", encoding="utf-8")
+    m = _manager(tmp_path, fake_spec(tmp_path, mode="crash_on_open"))
+    try:
+        assert await m.diagnostics_after_edit(f) == ""
+        await until(lambda: m.status()[0].state == "crashed")
+        for _ in range(5):
+            assert await m.diagnostics_after_edit(f) == ""
+        assert len(calls) == 1 and len(_spawns(tmp_path)) == 1
+    finally:
+        m.shutdown()
+
+
+async def test_a_publish_without_a_version_that_beat_the_sync_is_labelled_stale(tmp_path):
+    f = tmp_path / "a.py"
+    f.write_text("x = FAKE_ERROR\n", encoding="utf-8")
+    m = _manager(tmp_path, fake_spec(tmp_path, mode="no_version,publish_on_change,no_diagnostics"))
+    try:
+        assert await m.ensure_for(f)
+        [srv] = m._servers.values()
+        real_save = srv.save
+
+        async def slow_save(path):  # the server's publish (from the didChange) lands while the sync finishes
+            await real_save(path)
+            await asyncio.sleep(0.4)
+
+        srv.save = slow_save  # type: ignore[method-assign]
+        out = await m.diagnostics_after_edit(f)
+        assert "fake_error" in out and "may be stale" in out.splitlines()[0]
+    finally:
+        m.shutdown()
+
+
+async def test_a_versioned_publish_is_never_labelled_stale(tmp_path):
+    f = tmp_path / "a.py"
+    f.write_text("x = FAKE_ERROR\n", encoding="utf-8")
+    m = _manager(tmp_path, fake_spec(tmp_path, mode="publish_on_change"))
+    try:
+        out = await m.diagnostics_after_edit(f)
+        assert "fake_error" in out and "stale" not in out
+    finally:
+        m.shutdown()
+
+
+async def test_query_workspace_bound_covers_sequential_startups(tmp_path, monkeypatch):
+    seen = []
+
+    async def spy(self, coro, timeout):
+        seen.append(timeout)
+        coro.close()
+        return []
+
+    monkeypatch.setattr(LspManager, "_call", spy)
+    specs = [dataclasses.replace(fake_spec(tmp_path, startupTimeout=40_000, requestTimeout=1_000),
+                                 name=f"s{i}", label=f"mp:s{i}", languages=((f".e{i}", "x"),)) for i in range(3)]
+    m = _manager(tmp_path, *specs)
+    try:
+        await m.query_workspace("workspace/symbol", {"query": "x"})
+        assert seen[0] >= 3 * 40 + 1  # three servers started one after another, each given its startup time
     finally:
         m.shutdown()

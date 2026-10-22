@@ -6,8 +6,11 @@ The servers are plugin-controlled processes and this thread must never disturb t
 through loguru only (never stdout or stderr), no caller ever waits on it without a timeout (a stuck
 server cannot hang a tool call), and nothing here raises into a caller. One manager serves one
 session (one workspace); a server is keyed by (plugin id, server name), so a thread switch that
-resyncs the same specs never starts a second process. ``shutdown`` is idempotent and also runs at
-interpreter exit (``atexit``), the backstop for a session end that has no teardown seam."""
+resyncs the same specs never starts a second process. Managers of one workspace share ONE loop thread
+(a rebuilt manager never adds a second ``ziro-lsp`` thread). ``shutdown`` is idempotent and also runs at
+interpreter exit (``atexit``, one hook for every live manager), and a SIGTERM or SIGHUP that nothing
+else handles kills the servers first: a plugin process must not outlive the session. SIGKILL cannot be
+caught; a server then ends only when its stdin closes. A manager is unusable after ``shutdown``."""
 
 from __future__ import annotations
 
@@ -15,8 +18,11 @@ import asyncio
 import atexit
 import concurrent.futures
 import contextlib
+import os
+import signal
 import threading
 import time
+import weakref
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +47,7 @@ DIAGNOSTICS_WAIT_S = 2.0
 MAX_SERVERS = 16  # servers one session runs; the rest of the specs are ignored
 MAX_CONCURRENT_STARTS = 4  # processes spawning at the same moment
 SHUTDOWN_CEILING_S = 20.0  # `shutdown()` never blocks longer than this, whatever the servers' timeouts
+SHUTDOWN_GRACE_S = 1.0  # how long a server gets to answer shutdown and exit at a session end; the group kill follows
 _CALL_SLACK_S = 5.0  # added to a call's own bounds before the caller gives up on the loop thread
 _DRIFT_CHECK_S = 30.0  # the spawn-time check and the tree hash of one server at a sync
 GATE_TTL_S = 1.0  # a running server passes the cheap re-gate again at most this often (a trust change misses it)
@@ -99,6 +106,75 @@ def _tree_hash(spec: LspServerSpec) -> str | None:
         return None
 
 
+class _SharedLoop:
+    """The loop thread of one workspace, shared by its managers (a rebuilt manager reuses it)."""
+
+    def __init__(self) -> None:
+        self.loop = asyncio.new_event_loop()
+        self.thread = threading.Thread(target=_run_loop, args=(self.loop,), name=LSP_THREAD_NAME, daemon=True)
+        self.users = 0
+
+
+_LOOPS: dict[str, _SharedLoop] = {}
+_LIVE: weakref.WeakSet[LspManager] = weakref.WeakSet()  # managers with a loop; the atexit hook ends them together
+_PROCESS_LOCK = threading.Lock()
+_atexit_installed = False
+_signals_installed = False
+
+
+def _shutdown_live() -> None:
+    """The atexit hook: every live manager shuts down at once, so exit time does not multiply."""
+    threads = [threading.Thread(target=m.shutdown, daemon=True) for m in list(_LIVE)]
+    for t in threads:
+        t.start()
+    deadline = time.monotonic() + SHUTDOWN_CEILING_S + 3
+    for t in threads:
+        t.join(max(0.0, deadline - time.monotonic()))
+
+
+def _kill_live_now() -> None:
+    for m in list(_LIVE):
+        with contextlib.suppress(Exception):
+            m.kill_all_now()
+
+
+def _chain_signal(signum: int, previous: Callable[..., object] | int | None) -> Callable[[int, object], None]:
+    def handler(sig: int, frame: object) -> None:
+        _kill_live_now()
+        if callable(previous):  # the application's own handler still runs
+            previous(sig, frame)
+            return
+        signal.signal(sig, signal.SIG_DFL)  # the default action (end the process) as if we were not here
+        os.kill(os.getpid(), sig)
+
+    return handler
+
+
+def _install_process_hooks() -> None:
+    """Once per process: the atexit hook, and a SIGTERM/SIGHUP handler that kills the servers first.
+    A handler is installed only on the main thread (retried at the next manager otherwise) and only over
+    the default action, or chained in front of a handler the application installed; an ignored signal
+    stays ignored."""
+    global _atexit_installed, _signals_installed
+    with _PROCESS_LOCK:
+        if not _atexit_installed:
+            _atexit_installed = True
+            atexit.register(_shutdown_live)
+        if _signals_installed or threading.current_thread() is not threading.main_thread():
+            return
+        _signals_installed = True
+        for name in ("SIGTERM", "SIGHUP"):
+            signum = getattr(signal, name, None)
+            if signum is None:
+                continue
+            try:
+                previous = signal.getsignal(signum)
+                if previous is not signal.SIG_IGN:
+                    signal.signal(signum, _chain_signal(signum, previous if callable(previous) else None))
+            except (ValueError, OSError):
+                continue
+
+
 class LspManager:
     def __init__(self, *, workspace: Path, fs_cfg: FsConfig | None = None, headless: bool = False) -> None:
         self._workspace = workspace
@@ -114,9 +190,12 @@ class LspManager:
         self._starts = asyncio.Semaphore(MAX_CONCURRENT_STARTS)
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
+        self._shared: _SharedLoop | None = None
+        self._futures: set[concurrent.futures.Future[object]] = set()  # submitted work, cancelled at shutdown
         self._lock = threading.RLock()
         self._status: tuple[LspServerStatus, ...] = ()
-        self._closed = False
+        self._closed = False  # no new work: set by shutdown and by a fatal signal
+        self._shutdown_started = False
 
     @property
     def workspace(self) -> Path:
@@ -128,19 +207,26 @@ class LspManager:
             if self._closed:
                 raise LspUnavailable("LSP servers are shut down")
             if self._loop is None:
-                loop = asyncio.new_event_loop()
-                thread = threading.Thread(target=_run_loop, args=(loop,), name=LSP_THREAD_NAME, daemon=True)
-                self._loop, self._thread = loop, thread
-                thread.start()
-                atexit.register(self.shutdown)  # the REPL has no teardown seam
+                with _PROCESS_LOCK:
+                    shared = _LOOPS.get(str(self._workspace))
+                    if shared is None or not shared.thread.is_alive():
+                        shared = _LOOPS[str(self._workspace)] = _SharedLoop()
+                        shared.thread.start()
+                    shared.users += 1
+                self._shared, self._loop, self._thread = shared, shared.loop, shared.thread
+                _LIVE.add(self)
+                _install_process_hooks()  # the REPL has no teardown seam
             return self._loop
 
     def _submit(self, coro: Coroutine[object, object, T]) -> concurrent.futures.Future[T]:
         try:
-            return asyncio.run_coroutine_threadsafe(coro, self._ensure_loop())
+            fut = asyncio.run_coroutine_threadsafe(coro, self._ensure_loop())
         except (LspUnavailable, RuntimeError) as exc:  # closed or stopped loop
             coro.close()
             raise LspUnavailable("LSP servers are shut down") from exc
+        self._futures.add(fut)  # type: ignore[arg-type]
+        fut.add_done_callback(self._futures.discard)  # type: ignore[arg-type]
+        return fut
 
     async def _call(self, coro: Coroutine[object, object, T], timeout: float) -> T:
         """Run ``coro`` on the LSP thread and wait at most ``timeout`` seconds (the caller's own
@@ -406,12 +492,18 @@ class LspManager:
             if version is None:
                 return ""
             await srv.save(path)
+            synced = srv.publish_seq
             diags = await srv.wait_diagnostics(path_key(path), after, DIAGNOSTICS_WAIT_S, min_version=version)
+            # A publish that names a document version is matched to this edit exactly (``min_version``).
+            # One that does not (the client declares versionSupport, a server may still omit it) cannot be
+            # told from the answer to the previous edit when it arrived before our sync finished.
+            info = srv.publish_info(path_key(path))
+            stale = info is not None and info[1] is None and info[0] <= synced
         except LspClosedError:
             return ""
         finally:
             self._publish()
-        return format_diagnostics(diags or (), path=path, workspace=self._workspace, label=srv.spec.label)
+        return format_diagnostics(diags or (), path=path, workspace=self._workspace, label=srv.spec.label, stale=stale)
 
     # ---- tool queries ----
     async def query(self, path: Path, method: str, params: Mapping[str, object]) -> object:
@@ -484,20 +576,35 @@ class LspManager:
         return list(await asyncio.gather(*(one(s) for s in running)))
 
     # ---- teardown ----
-    def shutdown(self) -> None:
-        """Stop every server (shutdown, exit, then the group kill), then the loop thread. Sync,
-        idempotent, bounded by ``SHUTDOWN_CEILING_S`` (a server still alive then is killed
-        outright). It blocks its caller: from an event loop use ``await asyncio.to_thread``."""
-        with self._lock:
-            if self._closed:
-                return
+    def kill_all_now(self) -> None:
+        """Synchronously kill every server's process group (a fatal signal, the last resort): no
+        awaits, no loop thread, and nothing starts afterwards. Never raises."""
+        got = self._lock.acquire(timeout=1.0)  # a holder that is stuck must not hang a signal handler
+        try:
             self._closed = True
-            loop, thread = self._loop, self._thread
+            servers = list(self._servers.values()) + list(self._retired)
+        finally:
+            if got:
+                self._lock.release()
+        for s in servers:
+            with contextlib.suppress(Exception):
+                s.kill_now()
+
+    def shutdown(self, grace_s: float = SHUTDOWN_GRACE_S) -> None:
+        """Stop every server (shutdown, exit, then the group kill), then the loop thread when this was
+        its last manager. Sync, idempotent, bounded: each server gets ``grace_s`` seconds (at most its
+        own ``shutdownTimeout``) to answer, then the group is killed whatever it did, and the whole
+        call never exceeds ``SHUTDOWN_CEILING_S``. It blocks its caller: from an event loop use
+        ``await ashutdown()``."""
+        with self._lock:
+            if self._shutdown_started:
+                return
+            self._shutdown_started = self._closed = True
+            loop, thread, shared = self._loop, self._thread, self._shared
             servers = list(self._servers.values()) + list(self._retired)
         self._owner = {}
-        with contextlib.suppress(Exception):
-            atexit.unregister(self.shutdown)
-        if loop is None or thread is None:
+        _LIVE.discard(self)
+        if loop is None or thread is None or shared is None:
             with self._lock:
                 self._servers = {}
             self._publish()
@@ -506,12 +613,12 @@ class LspManager:
             for s in servers:
                 s.kill_now()
             return
-        longest = max((s.spec.config.shutdown_timeout for s in servers), default=0) / 1000
+        longest = min(max((s.spec.config.shutdown_timeout for s in servers), default=0) / 1000, grace_s)
         budget = min(SHUTDOWN_CEILING_S, 3 * longest + 3)
         fut: concurrent.futures.Future[None] | None = None
         try:
             try:
-                fut = asyncio.run_coroutine_threadsafe(self._stop_all(), loop)
+                fut = asyncio.run_coroutine_threadsafe(self._stop_all(grace_s), loop)
                 fut.result(timeout=budget)
             except (Exception, asyncio.CancelledError) as exc:
                 if fut is not None:
@@ -520,21 +627,28 @@ class LspManager:
         finally:
             for s in servers:
                 s.kill_now()  # a no-op for a server that stopped; the last resort for one that did not
-            with contextlib.suppress(RuntimeError):
-                loop.call_soon_threadsafe(loop.stop)
-            thread.join(timeout=2)
-            if thread.is_alive():
-                logger.warning("LSP thread did not end")
-            else:
-                loop.close()
+            for pending in list(self._futures):
+                pending.cancel()  # a start or query still queued on the shared loop
+            with _PROCESS_LOCK:
+                shared.users -= 1
+                last = shared.users <= 0
+                if last and _LOOPS.get(str(self._workspace)) is shared:
+                    del _LOOPS[str(self._workspace)]
+            if last:
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(loop.stop)
+                thread.join(timeout=2)
+                if thread.is_alive():
+                    logger.warning("LSP thread did not end")
+                else:
+                    loop.close()
 
-    async def _stop_all(self) -> None:
+    async def ashutdown(self, grace_s: float = SHUTDOWN_GRACE_S) -> None:
+        """``shutdown`` for an event loop (the TUI's quit handler): the blocking body runs in a worker thread."""
+        await asyncio.to_thread(self.shutdown, grace_s)
+
+    async def _stop_all(self, grace_s: float = SHUTDOWN_GRACE_S) -> None:
         with self._lock:
             servers = list(self._servers.values()) + list(self._retired)
-        await asyncio.gather(*(s.stop() for s in servers), return_exceptions=True)
+        await asyncio.gather(*(s.stop(grace_s) for s in servers), return_exceptions=True)
         self._publish()
-        stray = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
-        for task in stray:
-            task.cancel()
-        await asyncio.gather(*stray, return_exceptions=True)
-        await asyncio.get_running_loop().shutdown_asyncgens()

@@ -988,6 +988,15 @@ explicitly trusted** — the security spine.
   re-verifies trust before every spawn, runs in its own session, and every exit path ends in `ziro.lsp.proc.kill_server`.
   `stop()` wins over a pending start (nothing spawns after it); a cancelled start returns to `idle`. Paths sent to a server
   are confined to the workspace realpath, and `uris.path_key` (realpath) is the one key for documents and diagnostics.
+  `LspManager` (fix batch 4): `configure` stops EVERY dropped or replaced server (an `idle` one may have a start pending);
+  a running server is re-gated (`verify_spec_at_spawn`, the one gate: installed, enabled or active in the thread via
+  `configure(active_ids=)`, user_config, pending consent, trust) before each file text, query or workspace query, at most
+  once per `GATE_TTL_S`, and is killed and replaced on failure. Server text in `LspUnavailable` goes through `_detail`
+  (cleaned, quote-safe, labelled untrusted). Managers of one workspace share one `ziro-lsp` thread; one atexit hook ends
+  every live manager; SIGTERM/SIGHUP kill the servers first (installed only over the default action, chained in front of
+  an application handler, never over `SIG_IGN`; SIGKILL cannot be caught). Use `await ashutdown()` from the TUI, the sync
+  `shutdown()` elsewhere (both give a server `SHUTDOWN_GRACE_S`, then the group kill). A diagnostics publish without a
+  document version that arrived before the sync finished is labelled "may be stale".
   Containment limit: the kill reaches the process group plus every descendant still in the leader's tree when `stop()` runs
   (psutil snapshot). A daemonised grandchild reparented to init before any snapshot (setsid or double fork, then the
   leader died) survives; closing that needs a cgroup or `PR_SET_CHILD_SUBREAPER`.

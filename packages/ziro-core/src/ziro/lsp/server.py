@@ -252,6 +252,11 @@ class LspServer:
     def publish_seq(self) -> int:
         return self._seq
 
+    def publish_info(self, key: str) -> tuple[int, int | None] | None:
+        """``(publish sequence, document version the server named or None)`` of the file's last publish."""
+        entry = self._diags.get(key)
+        return (entry[0], entry[2]) if entry is not None else None
+
     def backoff_left(self) -> float:
         """Seconds before a crashed server may restart (0 when it may start now)."""
         if self.state != "crashed":
@@ -625,11 +630,14 @@ class LspServer:
             kill_server_now(proc)
         self.pid = None
 
-    async def stop(self) -> None:
-        """Shutdown, exit, then ALWAYS the group kill. Every wait is bounded; never raises."""
+    async def stop(self, grace_s: float | None = None) -> None:
+        """Shutdown, exit, then ALWAYS the group kill. Every wait is bounded (by ``shutdownTimeout``,
+        or ``grace_s`` when that is shorter); never raises."""
         self._stopping = True
         proc, conn = self._proc, self._conn
         wait_s = self.spec.config.shutdown_timeout / 1000
+        if grace_s is not None:
+            wait_s = min(wait_s, grace_s)
         known = tree_snapshot(proc) if proc is not None else []  # before the leader may exit by itself
         try:
             if conn is not None and proc is not None and self.state == "running" and not conn.closed.is_set():
