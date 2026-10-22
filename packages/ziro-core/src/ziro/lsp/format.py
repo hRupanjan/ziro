@@ -27,6 +27,9 @@ MAX_LOCATIONS = 100
 MAX_SYMBOLS = 200
 MAX_CALLS = 50
 MAX_HOVER_CHARS = 4000
+MAX_RESULT_CHARS = 16000  # a whole tool result, framing excluded
+SNIPPET_FILES = 20  # files one result reads source lines from
+SNIPPET_BYTES = 2 * 1024 * 1024  # the largest file read for a source line
 MESSAGE_CHARS = 500
 FIELD_CHARS = 60  # a diagnostic's source and code
 _HEADER = "LSP diagnostics:"
@@ -114,23 +117,33 @@ def capped(rows: list[str], cap: int) -> str:
 
 class _Lines:
     """Source-line lookup for result rows: one read per file per result, through the safe reader
-    (the path came from a server's URI: no FIFO, device or ``/proc`` file, size capped)."""
+    (the path came from a server's URI: no FIFO, device or ``/proc`` file, size capped), for at
+    most ``SNIPPET_FILES`` files. The caller passes only paths inside the workspace."""
 
     def __init__(self) -> None:
         self._cache: dict[Path, list[str] | None] = {}
 
     def get(self, path: Path, line: int) -> str:
         if path not in self._cache:
-            text = read_text_safe(path)
+            text = read_text_safe(path, max_bytes=SNIPPET_BYTES) if len(self._cache) < SNIPPET_FILES else None
             self._cache[path] = text.splitlines() if text is not None else None
         rows = self._cache[path]
         return clean_text(rows[line], 160) if rows is not None and 0 <= line < len(rows) else ""
 
 
-def _where(uri: str, pos: types.Position | None, workspace: Path) -> tuple[str, Path | None]:
-    path = uri_to_path(uri)
-    shown = display_path(path, workspace) if path is not None else clean_text(uri, 200)
+def _where(uri: str, pos: types.Position | None, workspace: Path) -> tuple[str, Path] | None:
+    """``path[:line:col]`` of a server's URI, or ``None`` when it is not a local file inside the
+    workspace (``file:///etc/passwd``, a link out of the tree, a ``jar:`` URI): the server's
+    answer about it is dropped, never read or shown."""
+    path = uri_to_path(uri, root=workspace)
+    if path is None:
+        return None
+    shown = display_path(path, workspace)
     return (shown if pos is None else f"{shown}:{pos.line + 1}:{pos.character + 1}"), path
+
+
+def _omitted(count: int, what: str) -> str:
+    return f"({count} {what} outside the project omitted)"
 
 
 def _kind(kind: int) -> str:
@@ -147,6 +160,7 @@ def format_locations(result: object, workspace: Path, empty: str) -> str:
 
     items = result if isinstance(result, (list, tuple)) else ([] if result is None else [result])
     rows: list[str] = []
+    dropped = 0
     lines = _Lines()
     for it in items:
         if isinstance(it, types.Location):
@@ -155,10 +169,15 @@ def format_locations(result: object, workspace: Path, empty: str) -> str:
             uri, rng = it.target_uri, it.target_selection_range
         else:
             continue
-        where, path = _where(uri, rng.start, workspace)
-        src = lines.get(path, rng.start.line) if path is not None else ""
+        found = _where(uri, rng.start, workspace)
+        if found is None:
+            dropped += 1
+            continue
+        where, path = found
+        src = lines.get(path, rng.start.line) if len(rows) < MAX_LOCATIONS else ""
         rows.append(f"{where}  {src}" if src else where)
-    return capped(rows, MAX_LOCATIONS) or empty
+    out = capped(rows, MAX_LOCATIONS) or empty
+    return f"{out}\n{_omitted(dropped, 'locations' if dropped != 1 else 'location')}" if dropped else out
 
 
 def _hover_text(contents: object) -> str:
@@ -206,19 +225,23 @@ def workspace_symbol_rows(result: object, workspace: Path) -> list[str]:
     from lsprotocol import types
 
     rows: list[str] = []
+    dropped = 0
     for it in result if isinstance(result, (list, tuple)) else ():
         if not isinstance(it, (types.SymbolInformation, types.WorkspaceSymbol)):
             continue
         loc = it.location
         pos = loc.range.start if isinstance(loc, types.Location) else None
-        where, _ = _where(loc.uri, pos, workspace)
-        rows.append(f"{_kind(it.kind)} {clean_text(it.name, 200)}  {where}")
-    return rows
+        found = _where(loc.uri, pos, workspace)
+        if found is None:
+            dropped += 1
+            continue
+        rows.append(f"{_kind(it.kind)} {clean_text(it.name, 200)}  {found[0]}")
+    return rows + [_omitted(dropped, "symbols" if dropped != 1 else "symbol")] if dropped else rows
 
 
-def _call_row(arrow: str, item: types.CallHierarchyItem, workspace: Path) -> str:
-    where, _ = _where(item.uri, item.selection_range.start, workspace)
-    return f"  {arrow} {_kind(item.kind)} {clean_text(item.name, 200)}  {where}"
+def _call_row(arrow: str, item: types.CallHierarchyItem, workspace: Path) -> str | None:
+    found = _where(item.uri, item.selection_range.start, workspace)
+    return f"  {arrow} {_kind(item.kind)} {clean_text(item.name, 200)}  {found[0]}" if found else None
 
 
 def format_call_hierarchy(
@@ -226,11 +249,19 @@ def format_call_hierarchy(
 ) -> str:
     from lsprotocol import types
 
-    where, _ = _where(item.uri, item.selection_range.start, workspace)
+    found = _where(item.uri, item.selection_range.start, workspace)
+    if found is None:
+        return "No call hierarchy item at that position."
     ins = [_call_row("<-", c.from_, workspace) for c in (incoming if isinstance(incoming, (list, tuple)) else ())
            if isinstance(c, types.CallHierarchyIncomingCall)]
     outs = [_call_row("->", c.to, workspace) for c in (outgoing if isinstance(outgoing, (list, tuple)) else ())
             if isinstance(c, types.CallHierarchyOutgoingCall)]
-    return "\n".join([f"Call hierarchy for {_kind(item.kind)} {clean_text(item.name, 200)} ({where})",
-                      "Incoming:", capped(ins, MAX_CALLS) or "  (none)",
-                      "Outgoing:", capped(outs, MAX_CALLS) or "  (none)"])
+    hidden = ins.count(None) + outs.count(None)
+    ins_rows = [r for r in ins if r is not None]
+    outs_rows = [r for r in outs if r is not None]
+    rows = [f"Call hierarchy for {_kind(item.kind)} {clean_text(item.name, 200)} ({found[0]})",
+            "Incoming:", capped(ins_rows, MAX_CALLS) or "  (none)",
+            "Outgoing:", capped(outs_rows, MAX_CALLS) or "  (none)"]
+    if hidden:
+        rows.append(_omitted(hidden, "calls" if hidden != 1 else "call"))
+    return "\n".join(rows)

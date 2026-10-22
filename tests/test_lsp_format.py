@@ -107,4 +107,13 @@ def test_locations_read_source_lines_safely(tmp_path):
                      range=t.Range(start=t.Position(line=0, character=0), end=t.Position(line=0, character=1)))
     out = format_locations([loc, bad], tmp_path, "none")
     assert "a.py:2:5  return" in out and "\x1b" not in out
-    assert "/environ:1:1" in out and "PATH=" not in out
+    assert "environ" not in out and "PATH=" not in out and "(1 location outside the project omitted)" in out
+
+
+def test_a_fifo_inside_the_workspace_is_listed_without_a_snippet_and_never_blocks(tmp_path):
+    import os
+
+    os.mkfifo(tmp_path / "pipe.py")
+    loc = t.Location(uri=(tmp_path / "pipe.py").as_uri(),
+                     range=t.Range(start=t.Position(line=0, character=0), end=t.Position(line=0, character=1)))
+    assert format_locations([loc], tmp_path, "none") == "pipe.py:1:1"
