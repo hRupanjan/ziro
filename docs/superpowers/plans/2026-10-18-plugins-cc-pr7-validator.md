@@ -584,7 +584,7 @@ def test_cc_allowed_tools_forms_do_not_warn(tmp_path):
   - `def find_marketplace_file(directory: Path) -> Path | None`.
   - `def validate_marketplace(market_file: Path, *, market_dir: Path) -> ValidationReport` (kind `marketplace`, `name` = the JSON `name` when a string). Order: JSON parse (`json.JSONDecodeError` gives the Decision 3 string with `exc.msg`, `exc.lineno`, `exc.colno`; return), object check (return), required fields, unknown keys (sorted), marketplace name via `check_name(name, what="Marketplace", reserved=False)`, entries (in index order: required fields, `check_name(entry_name)`, duplicate names, source checks, version check), then `renames`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_validate_marketplace.py
@@ -689,8 +689,8 @@ def test_official_marketplace_name_is_not_reserved(tmp_path):
     assert r.result() == "passed"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_validate_marketplace.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'validate_marketplace'`.
-- [ ] **Step 3: Implement** per Decision 9. Source handling per entry (`label = f'plugins[{i}] "{name}"'`):
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_validate_marketplace.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'validate_marketplace'`.
+- [x] **Step 3: Implement** per Decision 9. Source handling per entry (`label = f'plugins[{i}] "{name}"'`):
 
 ```python
 def _has_dotdot(path: str) -> bool:
@@ -720,8 +720,8 @@ def _rename_resolves(start: str, renames: Mapping[str, object], names: set[str])
     return cur in names
 ```
 
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): validate marketplace.json entries, sources and renames` (trailer).
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): validate marketplace.json entries, sources and renames` (trailer).
 
 ### Task 5: `validate_path`, rendering and `ziro plugin validate`
 
@@ -736,7 +736,7 @@ def _rename_resolves(start: str, renames: Mapping[str, object], names: set[str])
   - `def render_text(reports: Sequence[ValidationReport], *, strict: bool = False) -> str` and `def to_json(reports: Sequence[ValidationReport], *, strict: bool = False) -> dict[str, object]` (Decision 11).
   - CLI: `ziro plugin validate <path> [--strict] [--json]`; `_validate(args) -> int` returns 1 when `overall(...) == "failed"`, else 0. The validator never builds the plugin registry.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_validate_cli.py
@@ -829,10 +829,10 @@ def test_validate_does_not_build_the_registry(tmp_path):
     assert disc._REGISTRY is seeded
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_validate_cli.py -q -p no:cacheprovider`. Expected: FAIL, `SystemExit: 2` from argparse (`invalid choice: 'validate'`).
-- [ ] **Step 3: Implement.** `validate_path`: `p = path` (no `resolve()`, so report paths match what the user typed); a file named `plugin.json` whose parent is `.claude-plugin` gives `[validate_plugin_dir(p.parent.parent)]`; a file named `marketplace.json` gives `[validate_marketplace(p, market_dir=<p.parent.parent when parent is .claude-plugin, p.parent.parent.parent when parent is plugins under .agents, else p.parent>)]`; a directory per Decision 10 (plugin report first). `render_text` per Decision 11 (`f"Validating {r.kind} {r.path}"`, then `f"  error: {m}"` and so on). `to_json` with `"path": str(r.path)`. CLI: in `build_parser`, `va = sub.add_parser("validate", help="Check a plugin or marketplace directory.")`, `va.add_argument("path")`, `va.add_argument("--strict", action="store_true", help="Treat warnings as failures.")`, `va.add_argument("--json", action="store_true", help="Print the result as JSON.")`; in `run`, `if args.cmd == "validate": return _validate(args)` before the other branches (no `_register_preapproved_best_effort`); `_validate` imports `ziro.plugins.validate` lazily, prints `json.dumps(to_json(...), indent=2)` or `render_text(...)`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_validate_cli.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(cli): ziro plugin validate with --strict and --json` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_validate_cli.py -q -p no:cacheprovider`. Expected: FAIL, `SystemExit: 2` from argparse (`invalid choice: 'validate'`).
+- [x] **Step 3: Implement.** `validate_path`: `p = path` (no `resolve()`, so report paths match what the user typed); a file named `plugin.json` whose parent is `.claude-plugin` gives `[validate_plugin_dir(p.parent.parent)]`; a file named `marketplace.json` gives `[validate_marketplace(p, market_dir=<p.parent.parent when parent is .claude-plugin, p.parent.parent.parent when parent is plugins under .agents, else p.parent>)]`; a directory per Decision 10 (plugin report first). `render_text` per Decision 11 (`f"Validating {r.kind} {r.path}"`, then `f"  error: {m}"` and so on). `to_json` with `"path": str(r.path)`. CLI: in `build_parser`, `va = sub.add_parser("validate", help="Check a plugin or marketplace directory.")`, `va.add_argument("path")`, `va.add_argument("--strict", action="store_true", help="Treat warnings as failures.")`, `va.add_argument("--json", action="store_true", help="Print the result as JSON.")`; in `run`, `if args.cmd == "validate": return _validate(args)` before the other branches (no `_register_preapproved_best_effort`); `_validate` imports `ziro.plugins.validate` lazily, prints `json.dumps(to_json(...), indent=2)` or `render_text(...)`.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_validate_cli.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(cli): ziro plugin validate with --strict and --json` (trailer).
 
 ### Task 6: `ziro.plugins.inline` (env list, zip, disable flags, loading)
 

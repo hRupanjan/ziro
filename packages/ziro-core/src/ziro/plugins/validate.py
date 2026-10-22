@@ -619,3 +619,97 @@ def _validate_marketplace(market_file: Path, market_dir: Path, report: Validatio
         for key in renames:
             if not _rename_resolves(key, renames, names, memo):
                 report.add("error", f"renames.{key}: chain does not resolve")
+
+
+# --- targets and output -----------------------------------------------------------------------
+
+def _plugin_like(directory: Path) -> bool:
+    from ziro.plugins.discovery import _looks_like_plugin
+
+    try:
+        return _looks_like_plugin(directory) or (directory / "plugin.json").is_file()
+    except OSError:
+        return False
+
+
+def _market_root(market_file: Path) -> Path:
+    """The directory a marketplace file belongs to: ``.claude-plugin/`` and ``.agents/plugins/`` sit
+    one and two levels below it."""
+    parent = market_file.parent
+    if parent.name == ".claude-plugin":
+        return parent.parent
+    if parent.name == "plugins" and parent.parent.name == ".agents":
+        return parent.parent.parent
+    return parent
+
+
+def validate_path(path: Path) -> list[ValidationReport]:
+    """Validate a plugin directory, a marketplace directory or either's manifest file.
+
+    The path is used as typed (no ``resolve()``) so reports show what the user gave. Only a
+    directory (or one of the two JSON files) is analysed; any other file, including a zip, is
+    refused: nothing is extracted.
+    """
+    try:
+        if path.is_file():
+            if path.name == "plugin.json" and path.parent.name == ".claude-plugin":
+                return [validate_plugin_dir(path.parent.parent)]
+            if path.name == "marketplace.json":
+                return [validate_marketplace(path, market_dir=_market_root(path))]
+        if not path.is_dir():
+            return [validate_plugin_dir(path)]  # reports "does not exist" or "is not a ... directory"
+        reports: list[ValidationReport] = []
+        market_file = find_marketplace_file(path)
+        if _is_file(path / ".claude-plugin" / "plugin.json") or _plugin_like(path):
+            reports.append(validate_plugin_dir(path))
+        if market_file is not None:
+            reports.append(validate_marketplace(market_file, market_dir=path))
+        if not reports:
+            empty = ValidationReport(kind="plugin", path=path, name=path.name)
+            empty.add("error", f"{path.as_posix()} is not a plugin or marketplace directory")
+            return [empty]
+        return reports
+    except (OSError, ValueError) as exc:  # an unreadable or NUL-holding path is a finding, not a crash
+        report = ValidationReport(kind="plugin", path=path, name=path.name)
+        report.add("error", f"{path.as_posix()} could not be read: {type(exc).__name__}")
+        return [report]
+
+
+def _safe(text: str) -> str:
+    """Plugin-provided text for a terminal or a JSON string: controls (ESC, CR, LF, BEL) dropped so
+    no ANSI sequence or forged line survives, non-ASCII escaped."""
+    from ziro.plugins.text import printable_ascii
+
+    return printable_ascii(text)
+
+
+def render_text(reports: Sequence[ValidationReport], *, strict: bool = False) -> str:
+    """The plain-text report: one block per report, a blank line between, the summary line last."""
+    lines: list[str] = []
+    for r in reports:
+        lines.append(f"Validating {r.kind} {_safe(str(r.path))}")
+        for level in ("error", "warning", "note"):
+            lines.extend(f"  {level}: {_safe(f.message)}" for f in r.findings if f.level == level)
+        lines.append("")
+    lines.append(SUMMARY[overall(reports, strict=strict)])
+    return "\n".join(lines)
+
+
+def to_json(reports: Sequence[ValidationReport], *, strict: bool = False) -> dict[str, object]:
+    """The machine-readable result (all strings sanitized like the text output)."""
+    return {
+        "result": overall(reports, strict=strict),
+        "strict": strict,
+        "reports": [
+            {
+                "kind": r.kind,
+                "path": _safe(str(r.path)),
+                "name": _safe(r.name),
+                "result": r.result(strict=strict),
+                "errors": [_safe(m) for m in r.errors],
+                "warnings": [_safe(m) for m in r.warnings],
+                "notes": [_safe(m) for m in r.notes],
+            }
+            for r in reports
+        ],
+    }
