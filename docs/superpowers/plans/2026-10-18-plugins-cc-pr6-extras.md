@@ -2165,7 +2165,7 @@ def test_cli_info_prints_the_block(tmp_path, monkeypatch, capsys):
 **Interfaces:**
 - Consumes: everything above plus PR 1's default-layout parsing (`output-styles/`, `themes/`, `monitors/monitors.json`, `workflows/`, `bin/`, manifest `mcpServers` bundle path) through the real `import_claude_code`.
 
-- [ ] **Step 1: Write the test** (one hand-built tmp plugin, real discovery, no real `~/.claude`):
+- [x] **Step 1: Write the test** (one hand-built tmp plugin, real discovery, no real `~/.claude`):
 
 ```python
 # tests/test_plugins_cc_pr6_acceptance.py
@@ -2232,8 +2232,8 @@ def test_strict_security_keeps_everything_inert(installed, monkeypatch):
     assert discovery.enabled_plugin_mcp_servers(active_ids={p.id}) == {}
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugins_cc_pr6_acceptance.py -q -p no:cacheprovider`. Expected: PASS (every piece exists by now). A failure that shows PR 1 did not produce one of the component kinds from its default location is a cross-PR contract break: stop the run per the runbook and log which kind.
-- [ ] **Step 3: Commit** `test(plugins-cc): hermetic acceptance for PR 6 extras` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugins_cc_pr6_acceptance.py -q -p no:cacheprovider`. Expected: PASS (every piece exists by now). A failure that shows PR 1 did not produce one of the component kinds from its default location is a cross-PR contract break: stop the run per the runbook and log which kind.
+- [x] **Step 3: Commit** `test(plugins-cc): hermetic acceptance for PR 6 extras` (trailer).
 
 ### Task 15: Gates, AGENTS.md, real-install check, push and PR
 
