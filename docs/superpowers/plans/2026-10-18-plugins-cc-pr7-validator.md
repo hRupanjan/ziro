@@ -20,6 +20,7 @@
 **Run notes:**
 - BASE DEVIATION: PR 7 is cut from `audit/plugins-cc-merged` (PR #159, the independent security-audit fixes on top of PR 6), NOT from `feat/plugins-cc-6-extras`: `git switch -c feat/plugins-cc-7-validator audit/plugins-cc-merged` (that branch is checked out in another worktree, so the new branch is cut from it instead). PR 7 start commit: `83c6484e4f46a7f83be08494212ba21f34efd1c0`. The `.nightly/baseline-failures.txt` baseline (empty) and `.nightly/scan-pr6.json` already existed.
 - Trailer on this run's commits: `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>` (the operator's instruction replaces the trailer named in Global Constraints).
+- Tasks 3 and 3a hardening beyond the plan: MCP url parsing catches `ValueError` (a malformed IPv6 host), a config nested beyond the JSON encoder is skipped, and a `validate_open_standard` exception becomes a `skills.<folder>: frontmatter could not be checked` warning; `test_validating_a_bundle_plugin_writes_nothing` pins that validating a plugin with an `.mcpb` bundle creates no file anywhere (`apply_extras` only reads the archive manifest at import time).
 - Task 2 deviations: PR 1 reports a manifest path that does not start with `./` as `<key> path must start with "./": <rel>` (the loader drops it), so `classify_import_note` treats `path must start with "./"` and `path must be a string` as errors (Decision 2: the loader drops the thing), and the plan's `test_escaping_path_is_error` uses `./../x.md` for the real-escape case with a new `test_path_without_dot_slash_is_error`. Hardening beyond the plan (the tree is untrusted input): a `plugin.json` over 1 MiB is refused before `load_manifest` reads it, the validator's own re-read is size capped and catches `RecursionError`, and `validate_plugin_dir` wraps the whole analysis so any exception becomes `Import failed: <Type>: <msg>`; a path that exists but is not a directory reports `<path> is not a plugin or marketplace directory`.
 
 ## Global Constraints
@@ -511,7 +512,7 @@ def has_unquoted_plugin_root(command: str) -> bool:
   - `SKILL_NAME_FOLDER: str = 'skills.{folder}: name "{name}" differs from its folder name; Claude Code uses the name, the Agent Skills standard requires them to match'` (a `str.format` template; Decision 19).
   - `def _check_skills(components: Sequence[PluginComponent], plugin_dir: Path, report: ValidationReport) -> None`, called from `validate_plugin_dir` as step 10 (after Task 3's step 9): for each `kind == "skill"` component, `fm = comp.payload.get("frontmatter")`; skip when it is not a `Mapping`; `folder = str(comp.payload.get("skill_id") or Path(comp.path).parent.name or plugin_dir.name)`; every string of `validate_open_standard(fm)` becomes the warning `f"skills.{folder}: {msg}"`; when `fm.get("name")` is a non-empty `str` that differs from `folder`, the warning `SKILL_NAME_FOLDER.format(folder=folder, name=name)`. Warnings only, never errors (D86: CC accepts both forms and the override). `validate_open_standard` is imported inside `_check_skills` (keeps `validate.py` import-light; `ziro.skills` is not imported at module top). Commands get no open-standard check (the standard covers skills; a command's name comes from its file name).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_validate_skills.py
@@ -565,10 +566,10 @@ def test_cc_allowed_tools_forms_do_not_warn(tmp_path):
     assert validate_plugin_dir(_plugin(tmp_path, skills)).warnings == []
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_validate_skills.py -q -p no:cacheprovider`. Expected: FAIL: `test_open_standard_violations_are_warnings_from_the_single_parser` and `test_name_differing_from_folder_is_a_warning` (no `skills.` warnings yet); the other two pass. An `ImportError` on `ziro.skills.frontmatter` means PR 2's D86 seam is missing: stop (runbook stop rule) and log it.
-- [ ] **Step 3: Implement** the interfaces above. Keep the folder and messages ASCII; `folder` and `name` are the user's own text (allowed by Global Constraints).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_validate_skills.py tests/test_plugin_validate_plugin.py tests/test_plugin_validate_components.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): validator warns on open-standard skill frontmatter (D86)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_validate_skills.py -q -p no:cacheprovider`. Expected: FAIL: `test_open_standard_violations_are_warnings_from_the_single_parser` and `test_name_differing_from_folder_is_a_warning` (no `skills.` warnings yet); the other two pass. An `ImportError` on `ziro.skills.frontmatter` means PR 2's D86 seam is missing: stop (runbook stop rule) and log it.
+- [x] **Step 3: Implement** the interfaces above. Keep the folder and messages ASCII; `folder` and `name` are the user's own text (allowed by Global Constraints).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_validate_skills.py tests/test_plugin_validate_plugin.py tests/test_plugin_validate_components.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): validator warns on open-standard skill frontmatter (D86)` (trailer).
 
 ### Task 4: Marketplace directory checks
 

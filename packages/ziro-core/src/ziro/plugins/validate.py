@@ -16,7 +16,7 @@ import ipaddress
 import json
 import re
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -119,6 +119,10 @@ def check_name(name: str, *, what: str = "Plugin", reserved: bool = True) -> lis
 
 PLUGIN_JSON_AT_ROOT = "plugin.json at the plugin root is ignored; the manifest belongs in .claude-plugin/plugin.json"
 CLAUDE_MD_AT_ROOT = "CLAUDE.md at the plugin root is not loaded as project context"
+SKILL_NAME_FOLDER = (
+    'skills.{folder}: name "{name}" differs from its folder name; '
+    "Claude Code uses the name, the Agent Skills standard requires them to match"
+)
 NO_MANIFEST = "No .claude-plugin/plugin.json: the plugin loads by its default layout and is named after its directory"
 
 KNOWN_MANIFEST_KEYS = frozenset({
@@ -266,6 +270,7 @@ def _validate_plugin_dir(plugin_dir: Path, report: ValidationReport) -> None:
         report.add(classify_import_note(message, from_manifest=False), message)
     _check_hooks(plugin.components, report)
     _check_mcp(plugin.components, declared, report)
+    _check_skills(plugin.components, plugin_dir, report)
 
 
 _ROOT_VAR = "${CLAUDE_PLUGIN_ROOT}"
@@ -365,3 +370,29 @@ def _check_mcp(components: Sequence[PluginComponent], declared: set[str], report
         headers = cfg.get("headers")
         if isinstance(headers, dict):
             _check_headers(name, headers, report)
+
+
+def _check_skills(components: Sequence[PluginComponent], plugin_dir: Path, report: ValidationReport) -> None:
+    """D86: open-standard frontmatter findings, all warnings (Claude Code accepts both forms).
+
+    The rules live in PR 2's single parser; this only relays them. The name-versus-folder check is
+    the validator's own because ``validate_open_standard`` sees the frontmatter, not the folder (D104).
+    """
+    from ziro.skills.frontmatter import validate_open_standard
+
+    for comp in components:
+        if comp.kind != "skill":
+            continue
+        fm = comp.payload.get("frontmatter")
+        if not isinstance(fm, Mapping):
+            continue
+        folder = str(comp.payload.get("skill_id") or Path(comp.path).parent.name or plugin_dir.name)
+        try:
+            messages = validate_open_standard(fm)
+        except Exception as exc:  # noqa: BLE001 - hostile frontmatter is a finding, not a crash
+            messages = [f"frontmatter could not be checked ({type(exc).__name__})"]
+        for message in messages:
+            report.add("warning", f"skills.{folder}: {message}")
+        name = fm.get("name")
+        if isinstance(name, str) and name and name != folder:
+            report.add("warning", SKILL_NAME_FOLDER.format(folder=folder, name=name))
