@@ -86,6 +86,8 @@ def handle(msg):
             sys.stderr.flush()
         if "slow_initialize" in MODES:
             time.sleep(5)
+        if "hang_initialize" in MODES:  # never answers initialize
+            time.sleep(600)
         reply({"capabilities": {
             "textDocumentSync": {"openClose": True, "change": 1, "save": {"includeText": False}},
             "definitionProvider": True, "referencesProvider": True, "hoverProvider": True,

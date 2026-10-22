@@ -537,24 +537,42 @@ class LspServer:
             key, uri = path_key(real), path_to_uri(real)
             digest = _digest(text)
             doc = self._docs.get(key)
+            # The bookkeeping comes BEFORE the awaited flush: `notify` writes the message at once, so a
+            # caller cancelled while flushing (the graph seam's deadline) has already sent it, and the
+            # next sync must neither re-open the document nor reuse the version.
+            before = None if doc is None else (doc.version, doc.digest, doc.size)
             try:
                 if doc is None:
                     lang = dict(self.spec.languages).get(path.suffix.lower(), "plaintext")
-                    await conn.notify(_DID_OPEN, {"textDocument": {
-                        "uri": uri, "languageId": lang, "version": 1, "text": text}})
                     doc = self._docs[key] = _Doc(uri, 1, digest, len(text))
                     self._open_bytes += doc.size
+                    await conn.notify(_DID_OPEN, {"textDocument": {
+                        "uri": uri, "languageId": lang, "version": 1, "text": text}})
                 elif force_change or doc.digest != digest:
-                    version = doc.version + 1
-                    await conn.notify(_DID_CHANGE, {
-                        "textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": text}]})
                     self._open_bytes += len(text) - doc.size
-                    doc.version, doc.digest, doc.size = version, digest, len(text)
+                    doc.version, doc.digest, doc.size = doc.version + 1, digest, len(text)
+                    await conn.notify(_DID_CHANGE, {
+                        "textDocument": {"uri": uri, "version": doc.version}, "contentChanges": [{"text": text}]})
                 self._docs.move_to_end(key)
                 await self._evict(keep=key, conn=conn)
-            except (LspProtocolError, OSError) as exc:
-                raise LspClosedError(_text(exc)) from exc
+            except Exception as exc:  # a failed write (not a cancel): the server never got it
+                self._undo_sync(key, doc, before)
+                if isinstance(exc, LspClosedError):
+                    raise
+                if isinstance(exc, (LspProtocolError, OSError)):
+                    raise LspClosedError(_text(exc)) from exc
+                raise
             return doc.version
+
+    def _undo_sync(self, key: str, doc: _Doc | None, before: tuple[int, bytes, int] | None) -> None:
+        if doc is None or self._docs.get(key) is not doc:
+            return
+        if before is None:
+            del self._docs[key]
+            self._open_bytes -= doc.size
+        else:
+            self._open_bytes += before[2] - doc.size
+            doc.version, doc.digest, doc.size = before
 
     async def _evict(self, *, keep: str, conn: JsonRpcConnection) -> None:
         """Close the least recently used documents beyond the count and size caps."""

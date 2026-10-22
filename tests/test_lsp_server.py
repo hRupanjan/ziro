@@ -773,3 +773,47 @@ async def test_a_second_cancellation_of_stop_still_cancels_tasks_and_marks_stopp
 def test_the_restart_budget_is_required_so_a_forgotten_one_fails_loudly(tmp_path):
     with pytest.raises(TypeError):
         LspServer(fake_spec(tmp_path))  # type: ignore[call-arg]
+
+
+async def test_a_sync_cancelled_while_flushing_keeps_the_document_state(tmp_path):
+    """The graph seam's deadline cancels a sync after the message was written: the next edit must
+    neither re-open the document nor reuse the version."""
+    f = tmp_path / "a.py"
+    f.write_text("a = 1\n", encoding="utf-8")
+    srv = _srv(fake_spec(tmp_path))
+    assert await srv.ensure_started()
+    conn = srv._conn
+    real_notify, stall, entered = conn.notify, {"on": True}, asyncio.Event()
+
+    async def notify(method, params=None):
+        await real_notify(method, params)  # written and flushed ...
+        if stall["on"] and method.startswith("textDocument/did"):
+            entered.set()
+            await asyncio.sleep(30)  # ... the caller is cancelled before it can record it
+
+    conn.notify = notify
+
+    async def cancelled_sync() -> None:
+        entered.clear()
+        stall["on"] = True
+        task = asyncio.ensure_future(srv.sync_document(f, force_change=True))
+        await entered.wait()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        stall["on"] = False
+
+    await cancelled_sync()  # the didOpen
+    f.write_text("a = 2\n", encoding="utf-8")
+    assert await srv.sync_document(f, force_change=True) == 2
+    await cancelled_sync()  # a didChange, version 3
+    f.write_text("a = 3\n", encoding="utf-8")
+    assert await srv.sync_document(f, force_change=True) == 4
+    def sent():
+        return [m for m in read_log(tmp_path) if str(m.get("method", "")).startswith("textDocument/did")]
+
+    await until(lambda: len(sent()) >= 4)  # the server logs asynchronously
+    log = sent()
+    assert [m["method"] for m in log].count("textDocument/didOpen") == 1
+    assert [m["params"]["textDocument"]["version"] for m in log if m["method"] == "textDocument/didChange"] == [2, 3, 4]
+    await srv.stop()

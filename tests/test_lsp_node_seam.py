@@ -6,12 +6,18 @@ from types import SimpleNamespace
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 
+import ziro.graph.nodes as _nodes
+from tests.lsp_support import _lsp_isolated_home, fake_spec, read_log  # noqa: F401
+
 
 class _StubLsp:
     def __init__(self, block="LSP diagnostics:\nerror a.py:1:1 boom", fail=False, delay=0.0):
         self.block, self.fail, self.delay = block, fail, delay
         self.edited: list[Path] = []
         self.warmed: list[Path] = []
+
+    def handles(self, path: str) -> bool:
+        return True
 
     def resolve(self, path: str):
         from ziro.fs.models import FsConfig
@@ -102,7 +108,8 @@ def test_empty_block_and_no_manager_leave_result_unchanged(tmp_path, monkeypatch
 
 def test_lsp_failure_never_fails_the_tool(tmp_path, monkeypatch):
     node = _node(tmp_path, monkeypatch)
-    assert _call(node, "write_file", {"path": "a.py", "content": "x\n"}, _StubLsp(fail=True)) == "[wrote 2 bytes to a.py]"
+    text = _call(node, "write_file", {"path": "a.py", "content": "x\n"}, _StubLsp(fail=True))
+    assert text == f"[wrote 2 bytes to a.py]\n\n{_nodes._LSP_UNAVAILABLE}"
 
 
 def test_read_file_only_prewarms(tmp_path, monkeypatch):
@@ -137,7 +144,7 @@ def test_a_slow_server_cannot_hold_the_edit(tmp_path, monkeypatch):
     monkeypatch.setattr(nodes, "_LSP_EDIT_DEADLINE_S", 0.2)
     node, lsp = _node(tmp_path, monkeypatch), _StubLsp(delay=30)
     t0 = time.monotonic()
-    assert _call(node, "write_file", {"path": "a.py", "content": "x\n"}, lsp) == "[wrote 2 bytes to a.py]"
+    assert _call(node, "write_file", {"path": "a.py", "content": "x\n"}, lsp) == f"[wrote 2 bytes to a.py]\n\n{nodes._LSP_UNAVAILABLE}"
     assert time.monotonic() - t0 < 5 and lsp.edited
 
 
@@ -192,22 +199,134 @@ def test_a_tool_that_only_shares_the_name_is_not_an_edit(tmp_path, monkeypatch):
     assert lsp.edited == [] and lsp.warmed == []
 
 
-async def test_child_config_carries_lsp_manager(monkeypatch):
+async def test_child_config_carries_lsp_manager_only_when_its_own_tools_include_lsp(monkeypatch):
     from tests.test_subagents import _config, _FakeChildGraph, _policy, _fake_profile, _spawn_ctx
     from ziro.subagents import orchestrator
 
     monkeypatch.setattr(orchestrator, "get_subagent_profile", _fake_profile, raising=False)
-
-    fake = _FakeChildGraph()
-    monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake)
     sentinel = object()
-    config = _config(thread_id="parent")
-    config["configurable"]["lsp_manager"] = sentinel
-    await orchestrator.run_subagent("researcher", "task", state={"subagent_runs": []}, config=config,
-                                    spawn_ctx=_spawn_ctx(), policy=_policy())
-    assert fake.calls[0][1]["configurable"]["lsp_manager"] is sentinel
-    fake2 = _FakeChildGraph()
-    monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake2)
-    await orchestrator.run_subagent("researcher", "task", state={"subagent_runs": []},
-                                    config=_config(thread_id="parent"), spawn_ctx=_spawn_ctx(), policy=_policy())
-    assert "lsp_manager" not in fake2.calls[0][1]["configurable"]
+
+    async def run(allowed, manager=sentinel):
+        fake = _FakeChildGraph()
+        monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake)
+        monkeypatch.setattr(orchestrator, "resolve_child_allowed", lambda *a, **k: allowed)
+        config = _config(thread_id="parent")
+        if manager is not None:
+            config["configurable"]["lsp_manager"] = manager
+        await orchestrator.run_subagent("researcher", "task", state={"subagent_runs": []}, config=config,
+                                        spawn_ctx=_spawn_ctx(), policy=_policy())
+        return fake.calls[0][1]["configurable"]
+
+    assert (await run({"fs:read_file", "lsp:hover"}))["lsp_manager"] is sentinel
+    assert "lsp_manager" not in await run({"fs:read_file", "fs_write:write_file"})  # no lsp:* tool: no plugin server
+    assert "lsp_manager" not in await run({"lsp:hover"}, manager=None)
+
+
+def _round(node, calls, lsp, **conf):
+    ai = AIMessage(content="", tool_calls=[{"name": n, "args": a, "id": f"c{i}"} for i, (n, a) in enumerate(calls)])
+    cfg = {"configurable": {"user_id": "u", "thread_id": "t", "lsp_manager": lsp, **conf}}
+    return [m.content for m in asyncio.run(node({"messages": [ai], "active_tools": []}, cfg))["messages"]]
+
+
+def _writes(n):
+    return [("write_file", {"path": f"f{i}.py", "content": "x\n"}) for i in range(n)]
+
+
+def test_one_lsp_budget_per_round_and_the_hint_says_so(tmp_path, monkeypatch):
+    monkeypatch.setattr(_nodes, "_LSP_EDIT_DEADLINE_S", 0.3)
+    node, lsp = _node(tmp_path, monkeypatch), _StubLsp(delay=30)
+    t0 = time.monotonic()
+    texts = _round(node, _writes(4), lsp)
+    assert time.monotonic() - t0 < 1.2  # was 4 x the deadline
+    assert len(lsp.edited) == 1  # the others skipped the seam once the budget was spent
+    assert all(t.endswith(_nodes._LSP_UNAVAILABLE) and t.startswith("[wrote 2 bytes") for t in texts)
+
+
+def test_the_circuit_breaker_skips_the_next_rounds_until_it_expires(tmp_path, monkeypatch):
+    monkeypatch.setattr(_nodes, "_LSP_EDIT_DEADLINE_S", 0.2)
+    node, lsp = _node(tmp_path, monkeypatch), _StubLsp(delay=30)
+    _round(node, _writes(1), lsp)
+    t0 = time.monotonic()
+    for _ in range(10):
+        assert _round(node, _writes(1), lsp)[0].endswith(_nodes._LSP_UNAVAILABLE)
+    assert len(lsp.edited) == 1 and time.monotonic() - t0 < 2
+    _nodes._LSP_BREAKERS[lsp].until = 0.0  # the backoff is over: the server is asked again
+    lsp.delay = 0
+    assert _round(node, _writes(1), lsp)[0].endswith("boom") and len(lsp.edited) == 2
+    assert _nodes._LSP_BREAKERS[lsp].hits == 0
+
+
+def test_a_file_no_server_owns_costs_nothing_and_gets_no_hint(tmp_path, monkeypatch):
+    lsp = _StubLsp(delay=30)
+    lsp.handles = lambda path: False  # type: ignore[method-assign]
+    assert _round(_node(tmp_path, monkeypatch), _writes(1), lsp) == ["[wrote 2 bytes to f0.py]"]
+    assert lsp.edited == [] and lsp.warmed == []
+
+
+def test_the_block_is_capped_by_the_tool_message_budget(tmp_path, monkeypatch):
+    from ziro.graph.nodes import make_dynamic_tool_node
+    from ziro.tools.registry import ToolRegistry
+
+    big = "LSP diagnostics:\n" + "error a.py:1:1 " + "boom " * 2000
+    _, writes = _tools(tmp_path, monkeypatch)
+    lsp = _StubLsp(block=big)
+    assert len(_round(_node(tmp_path, monkeypatch), _writes(1), lsp)[0]) > 5000  # no cap configured: whole
+    reg = ToolRegistry()
+    for t in writes:
+        reg.register(t, "fs_write")
+    capped = make_dynamic_tool_node(writes, [], reg, max_tool_message_tokens=200)
+    text = _round(capped, _writes(1), lsp)[0]
+    assert len(text) < 1200 and "truncated" in text
+
+
+def _real_manager(tmp_path, monkeypatch, mode):
+    from ziro.lsp import server as server_mod
+    from ziro.lsp.manager import LspManager
+
+    monkeypatch.setattr(server_mod, "verify_spec_at_spawn", lambda spec, *, headless=False, **_: None)
+    manager = LspManager(workspace=tmp_path.resolve())
+    manager.configure([fake_spec(tmp_path, mode=mode)])
+    return manager
+
+
+def test_real_manager_cold_server_holds_a_round_for_one_budget_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(_nodes, "_LSP_EDIT_DEADLINE_S", 1.0)
+    node, manager = _node(tmp_path, monkeypatch), _real_manager(tmp_path, monkeypatch, "slow_initialize")  # 5 s init
+    try:
+        t0 = time.monotonic()
+        texts = _round(node, _writes(4), manager)
+        assert time.monotonic() - t0 < 2.5  # one budget, not 4 x
+        assert all(t.endswith(_nodes._LSP_UNAVAILABLE) for t in texts)
+        deadline = time.monotonic() + 10  # the prewarm the seam queued finishes the start
+        while [s.state for s in manager.status()] != ["running"] and time.monotonic() < deadline:
+            time.sleep(0.1)
+        _nodes._LSP_BREAKERS[manager].until = 0.0
+        text = _round(node, [("write_file", {"path": "e.py", "content": "x = FAKE_ERROR\n"})], manager)[0]
+        assert "fake_error found" in text and "language server" in text  # node + real manager + fake server, joined
+        assert [m["method"] for m in read_log(tmp_path) if m.get("method") == "textDocument/didOpen"] == [
+            "textDocument/didOpen"]
+    finally:
+        manager.shutdown()
+
+
+def test_real_manager_never_initializing_server_over_20_edits_costs_one_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(_nodes, "_LSP_EDIT_DEADLINE_S", 0.5)
+    node, manager = _node(tmp_path, monkeypatch), _real_manager(tmp_path, monkeypatch, "hang_initialize")
+    try:
+        t0 = time.monotonic()
+        for i in range(20):
+            text = _round(node, [("write_file", {"path": f"f{i}.py", "content": "x\n"})], manager)[0]
+            assert text.endswith(_nodes._LSP_UNAVAILABLE)
+        assert time.monotonic() - t0 < 4  # 20 x 0.5 s without the breaker
+    finally:
+        manager.shutdown()
+
+
+def test_real_manager_withheld_file_is_never_sent_to_the_server(tmp_path, monkeypatch):
+    node, manager = _node(tmp_path, monkeypatch), _real_manager(tmp_path, monkeypatch, "")
+    (tmp_path / ".gitignore").write_text("secret.py\n", encoding="utf-8")
+    try:
+        text = _round(node, [("write_file", {"path": "secret.py", "content": "KEY = 1\n"})], manager)[0]
+        assert text.startswith("[wrote ") and "KEY" not in str(read_log(tmp_path))
+    finally:
+        manager.shutdown()

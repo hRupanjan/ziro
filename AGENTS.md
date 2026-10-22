@@ -1005,8 +1005,12 @@ explicitly trusted** — the security spine.
   Graph seam (`graph/nodes.py::_lsp_after_tool`): entered only when `configurable["lsp_manager"]` is set; acts only for the
   built-in `fs_write:write_file|edit_file` / `fs:read_file` (qualified name, source `local`, function from `ziro.fs.tools`),
   judges success from the tool's own answer before any hook rewrite, appends the manager's block last, and gives up after
-  `_LSP_EDIT_DEADLINE_S`. `prewarm` queues one start per server and `prewarm`/`diagnostics_after_edit` refuse files the fs
-  policy withholds. The child config copies `lsp_manager`; the child's own policy still gates its tools.
+  one `_LSP_EDIT_DEADLINE_S` budget per tool-node ROUND (`_LspRound`, shared by all its calls) plus a per-manager circuit
+  breaker (`_LspBreaker`: after a hit the seam is skipped for 30 s, doubling to 5 min); a skipped or late edit gets the
+  own-text `_LSP_UNAVAILABLE` line so silence never reads as "no errors", and the block is capped by `max_tool_message_tokens`.
+  `LspServer.sync_document` records the document BEFORE the awaited flush (a cancel after the write must not re-open it or
+  reuse a version). `prewarm` queues one start per server and `prewarm`/`diagnostics_after_edit` refuse files the fs
+  policy withholds. The child config copies `lsp_manager` only when the child's own tool view holds `lsp:*` tools.
   Session wiring (`lsp/wiring.py::sync_session_lsp`, the one reconcile entry): called from `TurnRunner._rebuild`,
   `_resync_plugin_mcp` (every plugin toggle and thread change in the TUI), `ChatSession.rebuild_for_agent` and the plugin
   hot-load. It builds a manager only when a trusted, active plugin declares a server (none otherwise, nothing imported),

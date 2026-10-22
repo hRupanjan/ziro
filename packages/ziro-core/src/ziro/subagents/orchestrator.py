@@ -578,6 +578,14 @@ async def run_subagent(
     owner = getattr(child_profile, "plugin_owner", None)
     shell_ok = agent_shell_allowed(owner, cfg.get("plugin_gate")) if owner else False
     skill_lib = _child_skill_library(cfg, spawn_ctx, child_profile)
+    # PR 8: the child shares the session's LSP manager (one server per language, not per agent) only when its
+    # OWN tool view holds lsp:* tools: a read-only or plugin-owned child must not start a plugin server.
+    lsp_manager = cfg.get("lsp_manager")
+    if lsp_manager is not None and (owner and headless or not any(n.startswith("lsp:") for n in resolve_child_allowed(
+            spawn_ctx.registry, child_profile.load_tool_policy(), ceiling_rights,
+            inherit=bool(getattr(child_profile, "inherit_tools", False)),
+            exclude=getattr(child_profile, "disallowed_tools", ())))):
+        lsp_manager = None
     # a descendant keeps at least its parent's narrowing; a plugin agent never sees the user's or project's notes
     child_memory = getattr(child_profile, "agent_memory", None) or cfg.get("agent_memory") or ("project" if owner else None)
     first_message = _preloaded_task(task, child_profile, skill_lib)
@@ -624,9 +632,7 @@ async def run_subagent(
                 "user_id": cfg.get("user_id", "default"),
                 "agent_id": agent_id,                 # memory keyed ("memory", user_id, agent_id)
                 **({"workspace": cfg["workspace"]} if cfg.get("workspace") else {}),
-                # PR 8: the child shares the session's LSP manager (one server per language, not per agent);
-                # its own tools, fs policy and permission gate still decide what it may read or write.
-                **({"lsp_manager": cfg["lsp_manager"]} if cfg.get("lsp_manager") is not None else {}),
+                **({"lsp_manager": lsp_manager} if lsp_manager is not None else {}),
                 "subagent_depth": depth + 1,
                 "omit_agents_md": getattr(child_profile, "omit_agents_md", False),
                 "scoped_skills": child_skills,

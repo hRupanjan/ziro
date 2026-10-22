@@ -417,6 +417,10 @@ class LspManager:
             return None, "[refused: tmp:// files have no LSP server]"
         return resolve_project_path(path, self._fs_cfg)
 
+    def handles(self, path: str) -> bool:
+        """True when a configured server owns this file's extension. String work only: no file system."""
+        return self.has_servers() and Path(path).suffix.lower() in self._owner
+
     def _lookup(self, path: Path) -> tuple[Key, LspServer] | None:
         key = self._owner.get(path.suffix.lower())
         srv = self._servers.get(key) if key is not None else None
@@ -506,7 +510,7 @@ class LspManager:
         if not self.has_servers():
             return ""
         try:
-            if self._withheld(path):  # the server would be sent the file's text
+            if await asyncio.to_thread(self._withheld, path):  # the server would be sent the file's text
                 return ""
             return await self._call(self._diagnostics(path),
                                     self._startup_s(path) + DIAGNOSTICS_WAIT_S + _CALL_SLACK_S)
