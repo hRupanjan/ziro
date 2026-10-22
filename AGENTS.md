@@ -1007,6 +1007,12 @@ explicitly trusted** — the security spine.
   judges success from the tool's own answer before any hook rewrite, appends the manager's block last, and gives up after
   `_LSP_EDIT_DEADLINE_S`. `prewarm` queues one start per server and `prewarm`/`diagnostics_after_edit` refuse files the fs
   policy withholds. The child config copies `lsp_manager`; the child's own policy still gates its tools.
+  Session wiring (`lsp/wiring.py::sync_session_lsp`, the one reconcile entry): called from `TurnRunner._rebuild`,
+  `_resync_plugin_mcp` (every plugin toggle and thread change in the TUI), `ChatSession.rebuild_for_agent` and the plugin
+  hot-load. It builds a manager only when a trusted, active plugin declares a server (none otherwise, nothing imported),
+  hands it the session's REAL `FsConfig` (`set_fs_cfg` follows an `/agent` switch) and `configure(active_ids=)` for the
+  current thread, and registers the `lsp:*` tools only while `has_servers()`. Headless is `_plugins_headless()`. ONE
+  manager per session; `TurnRunner.session()` and the REPL's `finally` end it first (`ashutdown`, then `kill_all_now`).
   Containment limit: the kill reaches the process group plus every descendant still in the leader's tree when `stop()` runs
   (psutil snapshot). A daemonised grandchild reparented to init before any snapshot (setsid or double fork, then the
   leader died) survives; closing that needs a cgroup or `PR_SET_CHILD_SUBREAPER`.

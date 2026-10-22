@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from ziro.modes.models import ModesConfig
     from ziro.sources import ProfileLike
     from ziro.subagents.orchestrator import SpawnContext
+    from ziro.lsp.manager import LspManager
     from ziro.tools.registry import ToolRegistry
 
 from ziro.graph.graph import build_graph
@@ -404,6 +405,9 @@ class TurnRunner:
         self.spawn_ctx: "SpawnContext | None" = None
         # F18: the live MCP connection manager (owns sessions; F17 panel drives it).
         self.mcp_manager: "McpManager | None" = None
+        # PR 8: the plugin LSP servers of this session (ziro/lsp/); None until a trusted, active
+        # plugin declares one. ONE manager per session: a rebuild reconciles it, session() ends it.
+        self.lsp_manager: "LspManager | None" = None
         # F25: the in-flight background MCP connect task (interactive paint-before-MCP).
         self._mcp_task: "asyncio.Task | None" = None
         # F22/F23: flavour state + a queued async apply, mirroring ChatSession so the
@@ -480,6 +484,10 @@ class TurnRunner:
         # the run config, so the prompt path reads it like any other selection.
         if getattr(self, "output_style", None) is not None:
             cfg["configurable"]["output_style"] = self.output_style
+        # PR 8: the LSP manager rides the run config (the graph seam and the child config read it).
+        lsp = getattr(self, "lsp_manager", None)
+        if lsp is not None:
+            cfg["configurable"]["lsp_manager"] = lsp
         # D56: plugin monitors. The key is set only for an interactive session
         # (the TUI launcher); it is absent everywhere else, and the provider
         # treats a missing key as "no monitors" (fail-closed).
@@ -682,6 +690,9 @@ class TurnRunner:
         # indexed) or on the first semantic memory write.
         llm = self._build_llm()
         registry = build_local_registry(self._store, profile=self.profile)
+        # PR 8: plugin LSP servers + the read-only lsp:* tools. One manager per session, reconciled
+        # on every rebuild (an unchanged server keeps running) and given this agent's file policy.
+        self._sync_lsp(registry)
         # F18: a live McpManager owns per-server sessions and (re)ingests tools
         # idempotently. connect_all() is non-fatal — a down/unauthenticated server
         # degrades to state="error" and never breaks the rest.
@@ -888,6 +899,8 @@ class TurnRunner:
                 # never leave a monitor process alive, and a monitor leads its
                 # own session, so an orphan would outlive Ziro itself.
                 self._stop_monitors()
+                # PR 8: then the language servers, first of the awaits (bounded: grace, then the group kill)
+                await self._shutdown_lsp()
                 await self._await_monitors_gone()
                 # C4: finish or cancel background memory extractions while the loop is
                 # alive, so none is left pending at loop close ("Task was destroyed").
@@ -1116,6 +1129,8 @@ class TurnRunner:
         # mode — reload + reconcile it against this (unchanged) agent's config.
         self._refresh_mode()
         self._config = self._build_config()
+        if getattr(self, "lsp_manager", None) is not None:  # the servers' gate is the NEW thread's active set
+            self._resync_plugin_lsp()
         if (provider, model) != prev and self._registry is not None:
             self._rebuild_graph()
         if (provider, model) != prev and (runner := getattr(self, "_hook_runner", None)) is not None:
@@ -1124,11 +1139,56 @@ class TurnRunner:
             fire_resume_switch(
                 runner, self._config, thread_id, _model_switch_data(prev[1], model, model, "resume", []))
 
+    def _sync_lsp(self, registry: "ToolRegistry") -> None:
+        """Reconcile the plugin LSP servers and the ``lsp:*`` tools in ``registry`` to this thread's
+        active plugin set and the CURRENT agent's file policy. A session with no usable LSP plugin
+        builds nothing. The manager rides the run config, so subagents get it too."""
+        from ziro.lsp import sync_session_lsp
+
+        self.lsp_manager = sync_session_lsp(
+            getattr(self, "lsp_manager", None), registry, thread_id=self.thread_id,
+            gate=getattr(self, "plugin_gate", None), headless=self._plugins_headless(),
+            workspace=resolve_workspace_root(), fs_cfg=self.fs_cfg)
+        conf = getattr(self, "_config", {}).get("configurable")
+        if conf is not None:  # in place: a pending key such as turn_exclude_tools must survive
+            if self.lsp_manager is not None:
+                conf["lsp_manager"] = self.lsp_manager
+            else:
+                conf.pop("lsp_manager", None)
+
+    def _resync_plugin_lsp(self) -> None:
+        """Reconcile LSP servers to THIS thread's active plugin set (thread switch, plugin toggle,
+        hot-load). Best-effort, defensive for config-only stubs."""
+        registry = getattr(self, "_registry", None)
+        if registry is None:
+            return
+        try:
+            self._sync_lsp(registry)
+        except Exception:  # noqa: BLE001 - LSP is optional; never break a switch
+            pass
+
+    async def _shutdown_lsp(self) -> None:
+        """Stop the plugin language servers (bounded: the group kill follows the grace). Never raises;
+        a cancelled teardown still kills the process groups."""
+        mgr, self.lsp_manager = getattr(self, "lsp_manager", None), None
+        if mgr is None:
+            return
+        getattr(self, "_config", {}).get("configurable", {}).pop("lsp_manager", None)
+        try:
+            await mgr.ashutdown()
+        except asyncio.CancelledError:
+            mgr.kill_all_now()
+            raise
+        except Exception:  # noqa: BLE001 - never raise during teardown
+            mgr.kill_all_now()
+
     async def _resync_plugin_mcp(self) -> None:
         """Reconcile the live McpManager to THIS thread's active plugin set. Cheap
         no-op when there is no manager. Best-effort — never raises. The TUI (task
         D3) owns calling this after a thread switch; ``switch_thread``/``new_thread``
-        stay sync and do not schedule it themselves."""
+        stay sync and do not schedule it themselves. Also reconciles the plugin LSP
+        servers (PR 8), which need no MCP manager."""
+        self._resync_plugin_lsp()
         mgr = getattr(self, "mcp_manager", None)
         prof = getattr(self, "profile", None)
         if mgr is None or prof is None:
@@ -1243,6 +1303,8 @@ class TurnRunner:
         self.pending_plugin_trust = None
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self._config = self._build_config()
+        if getattr(self, "lsp_manager", None) is not None:  # the servers' gate is the NEW thread's active set
+            self._resync_plugin_lsp()
         # The plugin monitors are session level: their lines follow the thread
         # that is now active (``/clear`` drops them before the switch).
         _rekey_monitors(old_thread, self.thread_id)

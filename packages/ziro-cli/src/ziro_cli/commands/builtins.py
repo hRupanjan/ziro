@@ -1212,6 +1212,15 @@ def _plugin_hotload_coro(session: ChatSession, console: Console):
                         f"[dim]MCP: +{len(added)} / -{len(removed)} server(s).[/dim]")
             except Exception as exc:  # noqa: BLE001
                 console.print(f"[dim]MCP hot-load skipped: {_safe(exc)}[/dim]")
+        # PR 8: a newly trusted/enabled plugin's language servers and lsp:* tools (nothing starts
+        # until a file of its extension is used and the trust gate passes); a disabled, untrusted or
+        # removed one stops and its tools go.
+        resync_lsp = getattr(session, "_resync_plugin_lsp", None)
+        if callable(resync_lsp):
+            try:
+                resync_lsp()
+            except Exception:  # noqa: BLE001
+                pass
         # F36: re-surface plugins' prompt-macro commands into the live command
         # registry (the REPL holds it on the session; the TUI refreshes its own).
         registry = getattr(session, "commands", None)

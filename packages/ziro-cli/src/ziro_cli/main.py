@@ -541,6 +541,9 @@ async def chat(
                 # slow teardown (an extraction drain, the session-end hook) must
                 # never leave a monitor process alive.
                 _stop_monitors()
+                # PR 8: then the language servers, first of the awaits (bounded: a short grace per
+                # server, then the group kill). A Ctrl-C, an exception and /quit all end here.
+                await session.shutdown_lsp()
                 await _await_monitors_gone()
                 from ziro.memory.extract import drain_extractions
 

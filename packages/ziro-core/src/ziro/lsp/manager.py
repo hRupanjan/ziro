@@ -208,6 +208,11 @@ class LspManager:
         """The file policy the tools hold server locations to (the session's, see Task 9)."""
         return self._fs_cfg
 
+    def set_fs_cfg(self, cfg: FsConfig) -> None:
+        """Follow the session's file policy when it changes (an ``/agent`` switch loads another
+        ``fs_policy.yaml``); the tools and the file checks read ``fs_cfg`` at call time."""
+        self._fs_cfg = cfg
+
     def query_budget_s(self, path: Path, requests: int = 1) -> float:
         """The longest ``requests`` sequential queries about ``path`` may take, startup included."""
         srv = self._server_for(path)

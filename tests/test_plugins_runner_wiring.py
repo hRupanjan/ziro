@@ -139,6 +139,7 @@ class _ReplSession:
     def reset_langfuse(self): return None
 
     async def end_session(self): self.ended = True
+    async def shutdown_lsp(self): return None
 
     def turn_overrides(self, _o): return _Async()
 

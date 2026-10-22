@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from ziro.lsp.manager import LspManager
     from ziro.lsp.tools import make_lsp_tools
+    from ziro.lsp.wiring import sync_session_lsp
 
-__all__ = ["LSP_THREAD_NAME", "LspManager", "make_lsp_tools"]
+__all__ = ["LSP_THREAD_NAME", "LspManager", "make_lsp_tools", "sync_session_lsp"]
 
 LSP_THREAD_NAME = "ziro-lsp"  # the manager's loop thread (the REPL routes its log records to a file)
 
@@ -24,4 +25,8 @@ def __getattr__(name: str) -> object:
         from ziro.lsp.tools import make_lsp_tools
 
         return make_lsp_tools
+    if name == "sync_session_lsp":
+        from ziro.lsp.wiring import sync_session_lsp
+
+        return sync_session_lsp
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

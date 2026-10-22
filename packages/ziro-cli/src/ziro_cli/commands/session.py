@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from ziro_cli.commands.registry import CommandRegistry
     from ziro_cli.repl_input import ReplInput
     from ziro.core.agent_profiles import AgentProfile
+    from ziro.lsp.manager import LspManager
     from ziro.plugins.invocables import PendingMacro
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
@@ -130,6 +131,9 @@ class ChatSession:
     # F18: live MCP connection manager (owns sessions; a /mcp command + the F17
     # panel drive it). Rebuilt on /agent; preserved across /model.
     mcp_manager: "McpManager | None" = None
+    # PR 8: plugin language servers of this session (ziro/lsp/); None until a trusted, active plugin
+    # declares one. One manager per session: reconciled on a rebuild/switch, ended by shutdown_lsp.
+    lsp_manager: "LspManager | None" = None
     spawn_ctx: "SpawnContext | None" = None
     # the one hook runner of this session (graph, spawn context, model-switch events); rebuilt with the graph
     _hook_runner: "HookRunner | None" = field(default=None, init=False, repr=False)
@@ -354,6 +358,8 @@ class ChatSession:
                 "monitors": True,
             },
         }
+        if self.lsp_manager is not None:  # PR 8: the graph seam and the child config read it
+            cfg["configurable"]["lsp_manager"] = self.lsp_manager
         if self.langfuse_handler is not None:
             cfg["callbacks"] = [self.langfuse_handler]
             cfg["metadata"] = {
@@ -469,6 +475,9 @@ class ChatSession:
         self.active_model = compatible_model(profile.model, self.active_provider)
 
         self.tool_registry = build_local_registry(self.store, profile=profile)
+        # PR 8: plugin LSP servers + lsp:* tools for the new agent (the following _bind_graph
+        # rebuilds self.config, which carries the manager).
+        self._resync_plugin_lsp()
         # F18: live MCP connection manager replaces the stateless build+ingest. A
         # prior manager (agent switch) is torn down first. connect_all is non-fatal.
         if self.mcp_manager is not None:
@@ -686,10 +695,51 @@ class ChatSession:
         # thread's active set at the next turn-end boundary.
         self.pending_coro = self._resync_plugin_mcp()
 
+    def _resync_plugin_lsp(self) -> None:
+        """PR 8: reconcile plugin LSP servers + lsp:* tools for this thread and agent. Headless is
+        the session's own answer (the REPL is attended, so False, as ``plugins_headless`` in the
+        config says); ``shutdown_lsp`` (the REPL's teardown) and the manager's atexit hook end the
+        servers. Never raises."""
+        if self.tool_registry is None:
+            return
+        try:
+            from ziro.core.paths import resolve_workspace_root
+            from ziro.lsp import sync_session_lsp
+
+            self.lsp_manager = sync_session_lsp(
+                self.lsp_manager, self.tool_registry, thread_id=self.thread_id, gate=self.plugin_gate,
+                headless=self._plugins_headless(), workspace=resolve_workspace_root(),
+                fs_cfg=self.profile.load_fs_config())
+            conf = self.config.get("configurable")
+            if conf is not None:  # in place: session_start_source / turn_exclude_tools must survive
+                if self.lsp_manager is not None:
+                    conf["lsp_manager"] = self.lsp_manager
+                else:
+                    conf.pop("lsp_manager", None)
+        except Exception:  # noqa: BLE001 - LSP is optional; never break a switch
+            pass
+
+    async def shutdown_lsp(self) -> None:
+        """Stop the plugin language servers (bounded: a short grace, then the group kill). The REPL's
+        session end calls it first. Never raises; a cancelled teardown still kills the groups."""
+        mgr, self.lsp_manager = self.lsp_manager, None
+        if mgr is None:
+            return
+        self.config.get("configurable", {}).pop("lsp_manager", None)
+        try:
+            await mgr.ashutdown()
+        except asyncio.CancelledError:
+            mgr.kill_all_now()
+            raise
+        except Exception:  # noqa: BLE001 - never raise during teardown
+            mgr.kill_all_now()
+
     async def _resync_plugin_mcp(self) -> None:
         """Reconcile the live McpManager to THIS thread's active plugin set (connect
         newly-active plugin servers, disconnect ones the thread deactivated). Cheap
-        no-op when there is no manager. Best-effort — never raises into the loop."""
+        no-op when there is no manager. Best-effort, never raises into the loop.
+        Also reconciles the plugin LSP servers, which need no MCP manager."""
+        self._resync_plugin_lsp()
         mgr = getattr(self, "mcp_manager", None)
         prof = getattr(self, "profile", None)
         if mgr is None or prof is None:
@@ -725,6 +775,8 @@ class ChatSession:
         self.pending_plugin_trust = None
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self.config = self._make_config()
+        if self.lsp_manager is not None:  # the servers' gate is the NEW thread's active set
+            self._resync_plugin_lsp()
         _move_monitors(old_thread, self.thread_id)
 
     async def end_session(self, reason: str = "other") -> None:
@@ -788,6 +840,8 @@ class ChatSession:
         self.pending_plugin_trust = None
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self.config = self._make_config()
+        if self.lsp_manager is not None:  # the servers' gate is the NEW thread's active set
+            self._resync_plugin_lsp()
         # The plugin monitors are session level: their lines follow the thread
         # that is now active.
         _move_monitors(old_thread, self.thread_id)
