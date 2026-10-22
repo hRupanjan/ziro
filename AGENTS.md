@@ -80,6 +80,7 @@ mypy .                                     # type check
 uv run pytest tests/e2e -m e2e             # local-only PTY e2e (tui-test >= 0.1.0 + langfuse creds); ZIRO_E2E_LIVE=1 adds the live-web research flow
 uv run pytest tests/e2e/test_coding_agent.py -m e2e -n 4   # coding-agent regressions (-p + TUI); ZIRO_E2E_PROVIDERS=openrouter,OpenCode, ZIRO_E2E_REPEAT=N
 ZIRO_E2E_BIN=installed uv run pytest tests/e2e -m e2e   # same, against the installed `ziro` on PATH (default: this checkout via uv run)
+uv run pytest tests/e2e/hermetic -q [-n 4]  # hermetic PTY e2e: real ziro (TUI/REPL/-p/plugin CLI) vs a local scripted OpenAI-compatible model; no key, no network, ~1 min; marker e2e_hermetic (+e2e), skips without tui-test; see tests/e2e/hermetic/README.md
 pytest tests/test_*_snapshots.py --snapshot-update   # regen SVG baselines after UI change — RUN ON LINUX (see UI snapshots)
 docker compose up -d [searxng|pdf-sandbox] # PostgreSQL+pgvector (prod); optional SearXNG; F10 sandbox image
 ```
