@@ -984,6 +984,13 @@ explicitly trusted** — the security spine.
   tests patch `default_project_dir` and set `CLAUDE_CONFIG_DIR`, conftest does it). Plugin `settings.agent`
   replaces the top-level soul while active; `subagentStatusLine` and `channels` are parsed and noted,
   never run.
+- **LSP servers (PR 8, `ziro/lsp/`).** A plugin language server is a plugin-controlled process: `LspServer` is lazy,
+  re-verifies trust before every spawn, runs in its own session, and every exit path ends in `ziro.lsp.proc.kill_server`.
+  `stop()` wins over a pending start (nothing spawns after it); a cancelled start returns to `idle`. Paths sent to a server
+  are confined to the workspace realpath, and `uris.path_key` (realpath) is the one key for documents and diagnostics.
+  Containment limit: the kill reaches the process group plus every descendant still in the leader's tree when `stop()` runs
+  (psutil snapshot). A daemonised grandchild reparented to init before any snapshot (setsid or double fork, then the
+  leader died) survives; closing that needs a cgroup or `PR_SET_CHILD_SUBREAPER`.
 
 ## Key modules — entry points and non-obvious homes
 

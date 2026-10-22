@@ -73,6 +73,11 @@ def handle(msg):
 
             child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
             log({"event": "child", "pid": child.pid})
+        if "setsid_child" in MODES:  # a helper that leaves the server's session (like gopls -remote=auto)
+            import subprocess
+
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], start_new_session=True)
+            log({"event": "child", "pid": child.pid})
         if "noisy_stderr" in MODES:
             for _ in range(3000):
                 sys.stderr.write("noise \x1b[31m\u202e" + "x" * 900 + "\n")
@@ -85,6 +90,8 @@ def handle(msg):
             "documentSymbolProvider": True, "workspaceSymbolProvider": True,
             "implementationProvider": True, "callHierarchyProvider": True},
             "serverInfo": {"name": "fake-lsp"}})
+        if "exit_after_init" in MODES:  # the leader dies; a child (spawn_child) still holds the pipes open
+            sys.exit(0)
         if "garbage_after_init" in MODES:
             sys.stdout.buffer.write(b"hello from a misbehaving server\r\n\r\n")
             sys.stdout.buffer.flush()

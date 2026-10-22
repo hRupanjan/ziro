@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING, Literal
 
 from loguru import logger
 
-from ziro.core.proctree import kill_tree
 from ziro.lsp.config import LspServerSpec, spawn_env, verify_spec_at_spawn
 from ziro.lsp.jsonrpc import (
     HEADER_CAP,
@@ -33,8 +32,8 @@ from ziro.lsp.jsonrpc import (
     LspResponseError,
     _clip,
 )
-from ziro.lsp.proc import kill_server
-from ziro.lsp.uris import path_key, path_to_uri, read_text_safe, uri_key
+from ziro.lsp.proc import kill_server, kill_server_now, tree_snapshot
+from ziro.lsp.uris import path_key, path_to_uri, read_text_safe, uri_key, within
 from ziro.plugins.text import printable_ascii
 
 if TYPE_CHECKING:
@@ -219,7 +218,7 @@ class LspServer:
         on_change: Callable[[], None] = lambda: None,
         *,
         headless: bool = False,
-        budget: RestartBudget | None = None,
+        budget: RestartBudget,
     ) -> None:
         self.spec = spec
         self.state: ServerState = "missing" if spec.missing else "idle"
@@ -228,13 +227,14 @@ class LspServer:
         self.pid: int | None = None
         self.stderr_tail: deque[str] = deque(maxlen=STDERR_LINES)
         self.headless = headless
-        self.budget = budget if budget is not None else RestartBudget()
+        self.budget = budget  # one per session, shared by every server (required, no default)
         self._on_change = on_change
         self._proc: asyncio.subprocess.Process | None = None
         self._conn: JsonRpcConnection | None = None
         self._docs: OrderedDict[str, _Doc] = OrderedDict()
         self._open_bytes = 0
-        self._diags: OrderedDict[str, tuple[int, tuple[types.Diagnostic, ...]]] = OrderedDict()
+        # key -> (publish seq, diagnostics, document version the server named or None)
+        self._diags: OrderedDict[str, tuple[int, tuple[types.Diagnostic, ...], int | None]] = OrderedDict()
         self._diag_sizes: dict[str, int] = {}  # estimated text bytes per remembered URI
         self._seq = 0
         self._waiters: dict[str, list[asyncio.Future[None]]] = {}
@@ -242,6 +242,8 @@ class LspServer:
         self._tasks: set[asyncio.Task[None]] = set()
         self._stopping = False
         self._timeouts = 0
+        self._last_timeout_at = 0.0  # loop time of the last timeout that was counted
+        self._sync_lock = asyncio.Lock()  # one document sync at a time: version, open bytes, didOpen once
         self._retry_at = 0.0  # loop time before which a crashed server is not restarted
 
     @property
@@ -276,10 +278,19 @@ class LspServer:
         """Drop and reap whatever a failed start left behind."""
         proc, conn = self._detach()
         if proc is not None:
-            kill_tree(proc)
+            kill_server_now(proc)
             self._spawn_task(self._reap(proc, conn))
 
     async def _start(self) -> bool:
+        try:
+            return await self._boot()
+        except asyncio.CancelledError:  # a /stop at any await: nothing may stay `starting` or running
+            self._abandon()
+            if not self._stopping and self.state == "starting":
+                self._set("idle")  # not a crash: no restart budget spent, the next use starts afresh
+            raise
+
+    async def _boot(self) -> bool:
         cfg = self.spec.config
         self._set("starting")
         self._clear_docs()
@@ -288,6 +299,8 @@ class LspServer:
         self._timeouts = 0
         # right before every spawn (first start and each restart), without the discovery cache
         refusal = await asyncio.to_thread(verify_spec_at_spawn, self.spec, headless=self.headless)
+        if self._stopping:
+            return False  # stop() won the race while the tree was hashed: spawn nothing
         if refusal:
             self._fail(f"not started: {_text(refusal)}")
             return False
@@ -298,6 +311,10 @@ class LspServer:
             proc = await _spawn(self.spec.argv, self.spec.workspace, spawn_env(self.spec))
         except (OSError, ValueError) as exc:
             self._crash(f"could not start: {_text(exc)}")
+            return False
+        if self._stopping:  # stop() ran during the spawn and found no process: this one is ours to end
+            kill_server_now(proc)
+            await kill_server(proc)
             return False
         assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
         self._proc, self.pid = proc, proc.pid
@@ -314,16 +331,14 @@ class LspServer:
                 await conn.notify(_DID_CHANGE_CONFIGURATION, {"settings": cfg.settings})
         except asyncio.TimeoutError:
             reason = f"no initialize answer within {cfg.startup_timeout} ms"
-        except asyncio.CancelledError:
-            self._abandon()
-            self._crash("start was cancelled")
-            raise
         except (LspClosedError, LspResponseError, LspProtocolError, OSError) as exc:
             reason = str(exc) or type(exc).__name__
         else:
             if self._stopping:
                 return False  # stop() runs the teardown
-            if not conn.closed.is_set():  # no await between this check and "running"
+            # no await between this check and "running"; a leader that already exited (a child holds
+            # the pipes open) is a crash, and _watch has stopped looking by now
+            if not conn.closed.is_set() and proc.returncode is None:
                 self._set("running")
                 return True
             reason = conn.closed_reason or "server exited"
@@ -451,8 +466,10 @@ class LspServer:
         except Exception as exc:  # noqa: BLE001
             logger.debug("LSP '{}' malformed diagnostics: {}", self.spec.label, _clip(repr(exc), 300))
             return
+        version = params.get("version")
         self._seq += 1
-        self._diags[key] = (self._seq, tuple(diags))
+        self._diags[key] = (self._seq, tuple(diags),
+                            version if isinstance(version, int) and not isinstance(version, bool) else None)
         self._diags.move_to_end(key)
         self._diag_sizes[key] = sum(len(d.message) + len(d.source or "") + 100 for d in diags)
         while len(self._diags) > 1 and (len(self._diags) > MAX_DIAG_URIS
@@ -490,32 +507,40 @@ class LspServer:
 
     async def sync_document(self, path: Path, *, force_change: bool) -> int | None:
         """Send didOpen (first time) or didChange (full text). The document version, or None when
-        the file cannot be read as a regular file under the size cap. Raises only LspClosedError."""
-        conn = self._live()
-        text = await asyncio.to_thread(read_text_safe, path, max_bytes=MAX_DOC_BYTES)
-        if text is None:
+        the file cannot be read as a regular file under the size cap, or resolves outside the
+        workspace (a path argument never pushes ``~/.aws/credentials`` into a plugin process).
+        Raises only LspClosedError. Calls are serialised, so a file gets one didOpen and strictly
+        increasing versions however many tool calls overlap."""
+        self._live()
+        real = Path(os.path.realpath(path))  # one canonical path for the URI sent and the key
+        if not within(real, self.spec.workspace):
             return None
-        key, uri = path_key(path), path_to_uri(path)
-        digest = _digest(text)
-        doc = self._docs.get(key)
-        try:
-            if doc is None:
-                lang = dict(self.spec.languages).get(path.suffix.lower(), "plaintext")
-                await conn.notify(_DID_OPEN, {"textDocument": {
-                    "uri": uri, "languageId": lang, "version": 1, "text": text}})
-                doc = self._docs[key] = _Doc(uri, 1, digest, len(text))
-                self._open_bytes += doc.size
-            elif force_change or doc.digest != digest:
-                version = doc.version + 1
-                await conn.notify(_DID_CHANGE, {
-                    "textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": text}]})
-                self._open_bytes += len(text) - doc.size
-                doc.version, doc.digest, doc.size = version, digest, len(text)
-            self._docs.move_to_end(key)
-            await self._evict(keep=key, conn=conn)
-        except (LspProtocolError, OSError) as exc:
-            raise LspClosedError(_text(exc)) from exc
-        return doc.version
+        async with self._sync_lock:
+            conn = self._live()
+            text = await asyncio.to_thread(read_text_safe, real, max_bytes=MAX_DOC_BYTES)
+            if text is None:
+                return None
+            key, uri = path_key(real), path_to_uri(real)
+            digest = _digest(text)
+            doc = self._docs.get(key)
+            try:
+                if doc is None:
+                    lang = dict(self.spec.languages).get(path.suffix.lower(), "plaintext")
+                    await conn.notify(_DID_OPEN, {"textDocument": {
+                        "uri": uri, "languageId": lang, "version": 1, "text": text}})
+                    doc = self._docs[key] = _Doc(uri, 1, digest, len(text))
+                    self._open_bytes += doc.size
+                elif force_change or doc.digest != digest:
+                    version = doc.version + 1
+                    await conn.notify(_DID_CHANGE, {
+                        "textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": text}]})
+                    self._open_bytes += len(text) - doc.size
+                    doc.version, doc.digest, doc.size = version, digest, len(text)
+                self._docs.move_to_end(key)
+                await self._evict(keep=key, conn=conn)
+            except (LspProtocolError, OSError) as exc:
+                raise LspClosedError(_text(exc)) from exc
+            return doc.version
 
     async def _evict(self, *, keep: str, conn: JsonRpcConnection) -> None:
         """Close the least recently used documents beyond the count and size caps."""
@@ -530,18 +555,21 @@ class LspServer:
 
     async def save(self, path: Path) -> None:
         try:
-            await self._live().notify(_DID_SAVE, {"textDocument": {"uri": path_to_uri(path)}})
+            await self._live().notify(_DID_SAVE, {"textDocument": {"uri": path_to_uri(Path(os.path.realpath(path)))}})
         except (LspProtocolError, OSError) as exc:
             raise LspClosedError(_text(exc)) from exc
 
     async def wait_diagnostics(
-        self, key: str, after_seq: int, timeout_s: float,
+        self, key: str, after_seq: int, timeout_s: float, min_version: int | None = None,
     ) -> tuple[types.Diagnostic, ...] | None:
+        """The diagnostics published after `after_seq`; with `min_version` a publish that names an
+        older document version (a slow server answering the previous edit) is not fresh."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_s
         while True:
             entry = self._diags.get(key)
-            if entry is not None and entry[0] > after_seq:
+            if entry is not None and entry[0] > after_seq and (
+                    min_version is None or entry[2] is None or entry[2] >= min_version):
                 return entry[1]
             remaining = deadline - loop.time()
             if self.state != "running" or remaining <= 0:
@@ -563,10 +591,16 @@ class LspServer:
         """A request bounded by `requestTimeout`. Raises LspClosedError when not running. A server
         whose requests keep timing out is hung: it is killed and counts as a crash."""
         conn = self._live()
+        loop = asyncio.get_running_loop()
+        started = loop.time()
         try:
             result = await conn.request(method, params, timeout_s=self.spec.config.request_timeout / 1000)
         except asyncio.TimeoutError:
-            self._timeouts += 1
+            # parallel requests that time out together are one stall, not several: a timeout counts
+            # only when its request began after the previously counted one fired
+            if started > self._last_timeout_at:
+                self._last_timeout_at = loop.time()
+                self._timeouts += 1
             if self._timeouts >= MAX_CONSECUTIVE_TIMEOUTS:
                 await self._conn_lost(conn, "the server stopped answering requests")
             raise
@@ -579,7 +613,7 @@ class LspServer:
         self._stopping = True
         proc, _ = self._detach()
         if proc is not None:
-            kill_tree(proc)
+            kill_server_now(proc)
         self.pid = None
 
     async def stop(self) -> None:
@@ -587,6 +621,7 @@ class LspServer:
         self._stopping = True
         proc, conn = self._proc, self._conn
         wait_s = self.spec.config.shutdown_timeout / 1000
+        known = tree_snapshot(proc) if proc is not None else []  # before the leader may exit by itself
         try:
             if conn is not None and proc is not None and self.state == "running" and not conn.closed.is_set():
                 with contextlib.suppress(Exception):
@@ -598,13 +633,14 @@ class LspServer:
         finally:
             proc, conn = self._detach()
             if proc is not None:
-                kill_tree(proc)  # sync, so a cancelled stop still ends with the kill
-            await self._reap(proc, conn)
+                kill_server_now(proc, known)  # sync, so a cancelled stop still ends with the kill
+            # all synchronous work first: a second cancellation in the awaits below loses nothing
             for task in list(self._tasks):
                 task.cancel()
-            await asyncio.gather(*self._tasks, return_exceptions=True)
             self.pid = None
             self._clear_docs()
             self._wake(None)
             if self.state != "missing":
                 self._set("stopped")
+            await self._reap(proc, conn)
+            await asyncio.gather(*self._tasks, return_exceptions=True)

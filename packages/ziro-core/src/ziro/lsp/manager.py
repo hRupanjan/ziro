@@ -334,10 +334,11 @@ class LspManager:
             return ""
         after = srv.publish_seq
         try:
-            if await srv.sync_document(path, force_change=True) is None:
+            version = await srv.sync_document(path, force_change=True)
+            if version is None:
                 return ""
             await srv.save(path)
-            diags = await srv.wait_diagnostics(path_key(path), after, DIAGNOSTICS_WAIT_S)
+            diags = await srv.wait_diagnostics(path_key(path), after, DIAGNOSTICS_WAIT_S, min_version=version)
         except LspClosedError:
             return ""
         finally:

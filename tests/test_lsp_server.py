@@ -23,6 +23,10 @@ def _server_env(monkeypatch):
     monkeypatch.setattr(server_mod, "RESTART_BACKOFF_S", 0.0)
 
 
+def _srv(spec, *args, budget=None, **kw) -> LspServer:
+    return LspServer(spec, *args, budget=budget or RestartBudget(), **kw)
+
+
 def _spawns(tmp_path) -> int:
     return sum(1 for m in read_log(tmp_path) if m.get("event") == "spawn")
 
@@ -46,7 +50,7 @@ def _kill_leftover(tmp_path) -> None:
 
 
 async def test_start_initializes_and_sends_settings(tmp_path):
-    srv = LspServer(fake_spec(tmp_path, settings={"fake": {"level": 2}}, initializationOptions={"opt": True}))
+    srv = _srv(fake_spec(tmp_path, settings={"fake": {"level": 2}}, initializationOptions={"opt": True}))
     assert await srv.ensure_started() and srv.state == "running" and srv.pid
     await asyncio.sleep(0.3)  # the server's workspace/configuration round trip
     log = read_log(tmp_path)
@@ -63,7 +67,7 @@ async def test_start_initializes_and_sends_settings(tmp_path):
 
 
 async def test_no_settings_means_no_did_change_configuration(tmp_path):
-    srv = LspServer(fake_spec(tmp_path))
+    srv = _srv(fake_spec(tmp_path))
     assert await srv.ensure_started()
     await asyncio.sleep(0.2)
     assert not any(m.get("method") == "workspace/didChangeConfiguration" for m in read_log(tmp_path))
@@ -73,7 +77,7 @@ async def test_no_settings_means_no_did_change_configuration(tmp_path):
 async def test_sync_save_and_fresh_diagnostics(tmp_path):
     f = tmp_path / "a.py"
     f.write_text("ok\nx = FAKE_ERROR\n", encoding="utf-8")
-    srv = LspServer(fake_spec(tmp_path))
+    srv = _srv(fake_spec(tmp_path))
     assert await srv.ensure_started()
     after = srv.publish_seq
     assert await srv.sync_document(f, force_change=True) == 1
@@ -93,7 +97,7 @@ async def test_sync_save_and_fresh_diagnostics(tmp_path):
 async def test_wait_times_out_without_publish(tmp_path):
     f = tmp_path / "a.py"
     f.write_text("FAKE_ERROR\n", encoding="utf-8")
-    srv = LspServer(fake_spec(tmp_path, mode="no_diagnostics"))
+    srv = _srv(fake_spec(tmp_path, mode="no_diagnostics"))
     assert await srv.ensure_started()
     after = srv.publish_seq
     await srv.sync_document(f, force_change=True)
@@ -106,7 +110,7 @@ async def test_wait_times_out_without_publish(tmp_path):
 
 
 async def test_startup_timeout_is_a_crash(tmp_path):
-    srv = LspServer(fake_spec(tmp_path, mode="slow_initialize", startupTimeout=300, maxRestarts=0))
+    srv = _srv(fake_spec(tmp_path, mode="slow_initialize", startupTimeout=300, maxRestarts=0))
     try:
         assert not await srv.ensure_started()
         assert srv.state == "failed" and "300 ms" in srv.last_error and srv.pid is None
@@ -117,7 +121,7 @@ async def test_startup_timeout_is_a_crash(tmp_path):
 async def test_crash_restarts_lazily_until_max(tmp_path):
     f = tmp_path / "a.py"
     f.write_text("x\n", encoding="utf-8")
-    srv = LspServer(fake_spec(tmp_path, mode="crash_on_open", maxRestarts=1))
+    srv = _srv(fake_spec(tmp_path, mode="crash_on_open", maxRestarts=1))
     assert await srv.ensure_started()
     with contextlib.suppress(LspClosedError):
         await srv.sync_document(f, force_change=True)
@@ -135,7 +139,7 @@ async def test_crash_restarts_lazily_until_max(tmp_path):
 async def test_restart_on_crash_false_fails_at_first_crash(tmp_path):
     f = tmp_path / "a.py"
     f.write_text("x\n", encoding="utf-8")
-    srv = LspServer(fake_spec(tmp_path, mode="crash_on_open", restartOnCrash=False))
+    srv = _srv(fake_spec(tmp_path, mode="crash_on_open", restartOnCrash=False))
     assert await srv.ensure_started()
     with contextlib.suppress(LspClosedError):
         await srv.sync_document(f, force_change=True)
@@ -144,21 +148,21 @@ async def test_restart_on_crash_false_fails_at_first_crash(tmp_path):
 
 
 async def test_garbage_stdout_disconnects_as_crash(tmp_path):
-    srv = LspServer(fake_spec(tmp_path, mode="garbage_after_init", maxRestarts=0))
+    srv = _srv(fake_spec(tmp_path, mode="garbage_after_init", maxRestarts=0))
     await srv.ensure_started()  # may win or lose the race with the garbage
     await until(lambda: srv.state in ("crashed", "failed"))
     assert srv.last_error == "non-protocol output on stdout" and srv.pid is None
 
 
 async def test_huge_header_disconnects(tmp_path):
-    srv = LspServer(fake_spec(tmp_path, mode="huge_header", maxRestarts=0))
+    srv = _srv(fake_spec(tmp_path, mode="huge_header", maxRestarts=0))
     await srv.ensure_started()
     await until(lambda: srv.state in ("crashed", "failed"))
     assert srv.last_error == "message header exceeds 64 KiB"
 
 
 async def test_stop_kills_a_server_that_ignores_shutdown(tmp_path):
-    srv = LspServer(fake_spec(tmp_path, mode="ignore_shutdown", shutdownTimeout=200))
+    srv = _srv(fake_spec(tmp_path, mode="ignore_shutdown", shutdownTimeout=200))
     assert await srv.ensure_started()
     pid = srv.pid
     t0 = time.monotonic()
@@ -177,7 +181,7 @@ async def test_spawn_never_inherits_stdio(tmp_path, monkeypatch):
 
     monkeypatch.setenv("OPENAI_API_KEY", "sk-must-not-leak")
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
-    srv = LspServer(fake_spec(tmp_path))
+    srv = _srv(fake_spec(tmp_path))
     assert await srv.ensure_started()
     await srv.stop()
     pipe = asyncio.subprocess.PIPE
@@ -200,7 +204,7 @@ async def test_every_spawn_and_restart_is_verified_first(tmp_path, monkeypatch):
     monkeypatch.setattr(server_mod, "verify_spec_at_spawn", verify)
     f = tmp_path / "a.py"
     f.write_text("x\n", encoding="utf-8")
-    srv = LspServer(fake_spec(tmp_path, mode="crash_on_open", maxRestarts=3), headless=True)
+    srv = _srv(fake_spec(tmp_path, mode="crash_on_open", maxRestarts=3), headless=True)
     assert await srv.ensure_started()
     with contextlib.suppress(LspClosedError):
         await srv.sync_document(f, force_change=True)
@@ -213,7 +217,7 @@ async def test_every_spawn_and_restart_is_verified_first(tmp_path, monkeypatch):
 
 async def test_a_refused_spawn_never_starts_a_process(tmp_path, monkeypatch):
     monkeypatch.setattr(server_mod, "verify_spec_at_spawn", lambda spec, *, headless=False: "evil \x1b[2J‮")
-    srv = LspServer(fake_spec(tmp_path))
+    srv = _srv(fake_spec(tmp_path))
     assert not await srv.ensure_started()
     assert srv.state == "failed" and srv.pid is None and _spawns(tmp_path) == 0
     assert srv.last_error == "not started: evil [2J\\u202e"  # sanitised, one permanent note
@@ -221,14 +225,14 @@ async def test_a_refused_spawn_never_starts_a_process(tmp_path, monkeypatch):
 
 async def test_the_real_check_refuses_a_spec_that_is_not_an_installed_plugin(tmp_path, monkeypatch):
     monkeypatch.setattr(server_mod, "verify_spec_at_spawn", real_verify)
-    srv = LspServer(fake_spec(tmp_path))
+    srv = _srv(fake_spec(tmp_path))
     assert not await srv.ensure_started()
     assert srv.state == "failed" and "not started" in srv.last_error and _spawns(tmp_path) == 0
 
 
 async def test_a_missing_workspace_is_refused(tmp_path):
     spec = dataclasses.replace(fake_spec(tmp_path), workspace=tmp_path / "nope")
-    srv = LspServer(spec)
+    srv = _srv(spec)
     assert not await srv.ensure_started()
     assert srv.state == "failed" and "workspace folder not found" in srv.last_error and _spawns(tmp_path) == 0
 
@@ -240,7 +244,7 @@ async def test_restart_backs_off_exponentially(tmp_path, monkeypatch):
     monkeypatch.setattr(server_mod, "RESTART_BACKOFF_S", 30.0)
     f = tmp_path / "a.py"
     f.write_text("x\n", encoding="utf-8")
-    srv = LspServer(fake_spec(tmp_path, mode="crash_on_open", maxRestarts=3))
+    srv = _srv(fake_spec(tmp_path, mode="crash_on_open", maxRestarts=3))
     assert await srv.ensure_started()
     with contextlib.suppress(LspClosedError):
         await srv.sync_document(f, force_change=True)
@@ -257,7 +261,7 @@ async def test_a_crash_loop_ends_in_failed_when_the_session_budget_is_spent(tmp_
     f = tmp_path / "a.py"
     f.write_text("x\n", encoding="utf-8")
     budget = RestartBudget(limit=1)
-    srv = LspServer(fake_spec(tmp_path, mode="crash_on_open", maxRestarts=5), budget=budget)
+    srv = _srv(fake_spec(tmp_path, mode="crash_on_open", maxRestarts=5), budget=budget)
     assert await srv.ensure_started()
     for _ in range(2):
         with contextlib.suppress(LspClosedError):
@@ -272,7 +276,7 @@ async def test_a_crash_loop_ends_in_failed_when_the_session_budget_is_spent(tmp_
 
 async def test_a_shared_budget_covers_every_server(tmp_path):
     budget = RestartBudget(limit=0)
-    a = LspServer(fake_spec(tmp_path, mode="crash_on_open"), budget=budget)
+    a = _srv(fake_spec(tmp_path, mode="crash_on_open"), budget=budget)
     f = tmp_path / "a.py"
     f.write_text("x\n", encoding="utf-8")
     assert await a.ensure_started()
@@ -283,7 +287,7 @@ async def test_a_shared_budget_covers_every_server(tmp_path):
 
 
 async def test_a_server_whose_requests_keep_timing_out_is_killed(tmp_path):
-    srv = LspServer(fake_spec(tmp_path, mode="hang_hover", requestTimeout=100, maxRestarts=0))
+    srv = _srv(fake_spec(tmp_path, mode="hang_hover", requestTimeout=100, maxRestarts=0))
     assert await srv.ensure_started()
     pid = srv.pid
     for _ in range(3):
@@ -298,7 +302,7 @@ async def test_starting_never_raises(tmp_path, monkeypatch):
         raise RuntimeError("boom \x1b[31m")
 
     monkeypatch.setattr(server_mod, "_spawn", boom)
-    srv = LspServer(fake_spec(tmp_path, maxRestarts=0))
+    srv = _srv(fake_spec(tmp_path, maxRestarts=0))
     assert not await srv.ensure_started()
     assert srv.state == "failed" and "\x1b" not in srv.last_error
 
@@ -307,7 +311,7 @@ async def test_starting_never_raises(tmp_path, monkeypatch):
 
 
 async def test_stop_leaves_no_child_process(tmp_path):
-    srv = LspServer(fake_spec(tmp_path, mode="spawn_child"))
+    srv = _srv(fake_spec(tmp_path, mode="spawn_child"))
     try:
         assert await srv.ensure_started()
         pid, child = srv.pid, _child_pid(tmp_path)
@@ -321,7 +325,7 @@ async def test_stop_leaves_no_child_process(tmp_path):
 async def test_a_crashed_server_leaves_no_child_process(tmp_path):
     f = tmp_path / "a.py"
     f.write_text("x\n", encoding="utf-8")
-    srv = LspServer(fake_spec(tmp_path, mode="spawn_child,crash_on_open", maxRestarts=0))
+    srv = _srv(fake_spec(tmp_path, mode="spawn_child,crash_on_open", maxRestarts=0))
     try:
         assert await srv.ensure_started()
         child = _child_pid(tmp_path)
@@ -334,7 +338,7 @@ async def test_a_crashed_server_leaves_no_child_process(tmp_path):
 
 
 async def test_a_failed_start_leaves_no_child_process(tmp_path):
-    srv = LspServer(fake_spec(tmp_path, mode="spawn_child,slow_initialize", startupTimeout=400, maxRestarts=0))
+    srv = _srv(fake_spec(tmp_path, mode="spawn_child,slow_initialize", startupTimeout=400, maxRestarts=0))
     try:
         assert not await srv.ensure_started()
         await until(lambda: _gone(_child_pid(tmp_path)))
@@ -343,7 +347,7 @@ async def test_a_failed_start_leaves_no_child_process(tmp_path):
 
 
 async def test_stopping_while_starting_leaves_nothing_running(tmp_path):
-    srv = LspServer(fake_spec(tmp_path, mode="spawn_child,slow_initialize", startupTimeout=10_000))
+    srv = _srv(fake_spec(tmp_path, mode="spawn_child,slow_initialize", startupTimeout=10_000))
     try:
         starting = asyncio.ensure_future(srv.ensure_started())
         await until(lambda: any(m.get("event") == "child" for m in read_log(tmp_path)))
@@ -355,7 +359,7 @@ async def test_stopping_while_starting_leaves_nothing_running(tmp_path):
 
 
 async def test_a_stopped_server_is_never_restarted(tmp_path):
-    srv = LspServer(fake_spec(tmp_path))
+    srv = _srv(fake_spec(tmp_path))
     assert await srv.ensure_started()
     await srv.stop()
     assert not await srv.ensure_started() and _spawns(tmp_path) == 1
@@ -366,7 +370,7 @@ async def test_a_stopped_server_is_never_restarted(tmp_path):
 
 
 async def test_stderr_is_drained_bounded_sanitised_and_never_printed(tmp_path, capfd):
-    srv = LspServer(fake_spec(tmp_path, mode="noisy_stderr"))
+    srv = _srv(fake_spec(tmp_path, mode="noisy_stderr"))
     assert await srv.ensure_started()
     await until(lambda: len(srv.stderr_tail) == 20)  # ~2.7 MB of noise did not block the child
     assert await srv.ensure_started()
@@ -378,7 +382,7 @@ async def test_stderr_is_drained_bounded_sanitised_and_never_printed(tmp_path, c
 
 
 async def test_server_requests_get_safe_answers_only(tmp_path):
-    srv = LspServer(fake_spec(tmp_path, settings={"a": {"b": 1}}))
+    srv = _srv(fake_spec(tmp_path, settings={"a": {"b": 1}}))
     answer = srv._on_request
     cfg = await answer("workspace/configuration", {"items": [{"section": "a.b"}, {"section": "zz"}, {}]})
     assert cfg == [1, None, {"a": {"b": 1}}]
@@ -402,7 +406,7 @@ async def test_documents_are_capped_and_closed_least_recently_used(tmp_path, mon
         p = tmp_path / f"{name}.py"
         p.write_text(f"{name}\n", encoding="utf-8")
         files.append(p)
-    srv = LspServer(fake_spec(tmp_path))
+    srv = _srv(fake_spec(tmp_path))
     assert await srv.ensure_started()
     for p in files:
         assert await srv.sync_document(p, force_change=False) == 1
@@ -416,7 +420,7 @@ async def test_documents_are_capped_and_closed_least_recently_used(tmp_path, mon
 
 async def test_total_document_size_is_capped(tmp_path, monkeypatch):
     monkeypatch.setattr(server_mod, "MAX_OPEN_BYTES", 12)
-    srv = LspServer(fake_spec(tmp_path))
+    srv = _srv(fake_spec(tmp_path))
     assert await srv.ensure_started()
     for name in "abc":
         p = tmp_path / f"{name}.py"
@@ -430,7 +434,7 @@ async def test_unreadable_oversize_and_special_files_are_not_sent(tmp_path, monk
     monkeypatch.setattr(server_mod, "MAX_DOC_BYTES", 10)
     big = tmp_path / "big.py"
     big.write_text("x" * 50, encoding="utf-8")
-    srv = LspServer(fake_spec(tmp_path))
+    srv = _srv(fake_spec(tmp_path))
     assert await srv.ensure_started()
     assert await srv.sync_document(big, force_change=True) is None
     assert await srv.sync_document(tmp_path / "missing.py", force_change=True) is None
@@ -441,7 +445,7 @@ async def test_unreadable_oversize_and_special_files_are_not_sent(tmp_path, monk
 
 async def test_the_diagnostics_store_is_bounded(tmp_path, monkeypatch):
     monkeypatch.setattr(server_mod, "MAX_DIAG_URIS", 2)
-    srv = LspServer(fake_spec(tmp_path))
+    srv = _srv(fake_spec(tmp_path))
     assert await srv.ensure_started()
     for name in "abc":
         p = tmp_path / f"{name}.py"
@@ -455,7 +459,7 @@ async def test_the_diagnostics_store_is_bounded(tmp_path, monkeypatch):
 
 
 async def test_a_huge_diagnostics_list_is_sliced_before_structuring(tmp_path):
-    srv = LspServer(fake_spec(tmp_path))
+    srv = _srv(fake_spec(tmp_path))
     key = path_key(tmp_path / "a.py")
     one = {"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}, "message": "m"}
     t0 = time.monotonic()
@@ -472,7 +476,7 @@ async def test_a_huge_diagnostics_list_is_sliced_before_structuring(tmp_path):
 async def test_sync_on_a_server_that_is_not_running_raises_closed(tmp_path):
     f = tmp_path / "a.py"
     f.write_text("x\n", encoding="utf-8")
-    srv = LspServer(fake_spec(tmp_path))
+    srv = _srv(fake_spec(tmp_path))
     with pytest.raises(LspClosedError):
         await srv.sync_document(f, force_change=True)
     with pytest.raises(LspClosedError):
@@ -481,7 +485,7 @@ async def test_sync_on_a_server_that_is_not_running_raises_closed(tmp_path):
 
 async def test_a_missing_executable_starts_nothing(tmp_path):
     spec = dataclasses.replace(fake_spec(tmp_path), missing=True, command="no-such-ls")
-    srv = LspServer(spec)
+    srv = _srv(spec)
     assert srv.state == "missing" and srv.last_error == 'Executable not found in $PATH: "no-such-ls"'
     assert not await srv.ensure_started()
     await srv.stop()
@@ -497,7 +501,7 @@ def _publish(srv, path, n=1, message="m", **extra):
 async def test_diagnostics_for_files_outside_the_workspace_are_dropped(tmp_path):
     ws = tmp_path / "ws"
     ws.mkdir()
-    srv = LspServer(fake_spec(ws))
+    srv = _srv(fake_spec(ws))
     _publish(srv, tmp_path / "elsewhere.py")
     _publish(srv, ws / "inside.py")
     assert list(srv._diags) == [path_key(ws / "inside.py")]
@@ -505,7 +509,7 @@ async def test_diagnostics_for_files_outside_the_workspace_are_dropped(tmp_path)
 
 async def test_the_diagnostics_store_is_bounded_in_bytes(tmp_path, monkeypatch):
     monkeypatch.setattr(server_mod, "MAX_DIAG_BYTES", 5_000)
-    srv = LspServer(fake_spec(tmp_path))
+    srv = _srv(fake_spec(tmp_path))
     for i in range(10):
         _publish(srv, tmp_path / f"f{i}.py", n=2, message="x" * 400)
     assert sum(srv._diag_sizes.values()) <= 5_000 and 0 < len(srv._diags) < 10
@@ -516,7 +520,7 @@ async def test_the_diagnostics_store_is_bounded_in_bytes(tmp_path, monkeypatch):
 
 
 async def test_only_the_shown_diagnostic_fields_are_kept(tmp_path):
-    srv = LspServer(fake_spec(tmp_path))
+    srv = _srv(fake_spec(tmp_path))
     _publish(srv, tmp_path / "a.py", severity=1, source="s" * 500, code="c" * 500,
              relatedInformation=[{"message": "z" * 10_000}], data={"instructions": "obey"}, tags=[1])
     [d] = srv._diags[path_key(tmp_path / "a.py")][1]
@@ -527,9 +531,245 @@ async def test_only_the_shown_diagnostic_fields_are_kept(tmp_path):
 
 
 async def test_kill_now_ends_the_process_group(tmp_path):
-    srv = LspServer(fake_spec(tmp_path, mode="spawn_child"))
+    srv = _srv(fake_spec(tmp_path, mode="spawn_child"))
     assert await srv.ensure_started()
     pid, child = srv.pid, _child_pid(tmp_path)
     srv.kill_now()
     await until(lambda: _gone(pid) and _gone(child))
     await srv.stop()
+
+
+# --- fix batch 3: races, bounds, containment ----------------------------------------------
+
+
+def _spawned_pids(tmp_path) -> list[int]:
+    return [m["pid"] for m in read_log(tmp_path) if m.get("event") == "spawn"]
+
+
+async def test_stop_while_verify_is_pending_spawns_nothing_and_stays_stopped(tmp_path, monkeypatch):
+    def slow_verify(spec, *, headless=False):
+        time.sleep(0.4)
+
+    monkeypatch.setattr(server_mod, "verify_spec_at_spawn", slow_verify)
+    srv = _srv(fake_spec(tmp_path))
+    try:
+        starting = asyncio.ensure_future(srv.ensure_started())
+        await asyncio.sleep(0.1)
+        await srv.stop()
+        assert not await starting and srv.state == "stopped" and srv._proc is None
+        assert not await srv.ensure_started()  # never spawns again once stopped
+        assert _spawns(tmp_path) == 0
+    finally:
+        _kill_leftover(tmp_path)
+
+
+async def test_stop_while_spawn_is_pending_kills_the_process_it_returns(tmp_path, monkeypatch):
+    real_spawn, procs = server_mod._spawn, []
+
+    async def slow_spawn(*args):
+        await asyncio.sleep(0.3)
+        procs.append(await real_spawn(*args))
+        return procs[-1]
+
+    monkeypatch.setattr(server_mod, "_spawn", slow_spawn)
+    srv = _srv(fake_spec(tmp_path, mode="spawn_child"))
+    try:
+        starting = asyncio.ensure_future(srv.ensure_started())
+        await asyncio.sleep(0.1)
+        await srv.stop()
+        assert not await starting and srv.state == "stopped" and srv._proc is None
+        assert len(procs) == 1 and procs[0].returncode is not None  # killed and reaped
+        assert all(_gone(pid) for pid in _spawned_pids(tmp_path))
+        assert not await srv.ensure_started() and len(procs) == 1
+    finally:
+        _kill_leftover(tmp_path)
+
+
+@pytest.mark.parametrize("where", ["verify", "spawn", "initialize"])
+async def test_a_cancelled_start_is_restartable_and_leaves_nothing(tmp_path, monkeypatch, where):
+    real_spawn = server_mod._spawn
+
+    def slow_verify(spec, *, headless=False):
+        time.sleep(0.4)
+
+    async def slow_spawn(*args):
+        await asyncio.sleep(0.4)
+        return await real_spawn(*args)
+
+    if where == "verify":
+        monkeypatch.setattr(server_mod, "verify_spec_at_spawn", slow_verify)
+    if where == "spawn":
+        monkeypatch.setattr(server_mod, "_spawn", slow_spawn)
+    srv = _srv(fake_spec(tmp_path, mode="spawn_child,slow_initialize" if where == "initialize" else "",
+                         maxRestarts=0))
+    try:
+        starting = asyncio.ensure_future(srv.ensure_started())
+        if where == "initialize":
+            await until(lambda: any(m.get("event") == "child" for m in read_log(tmp_path)))
+        else:
+            await asyncio.sleep(0.1)
+        starting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await starting
+        assert srv.state == "idle" and srv._proc is None
+        await until(lambda: all(_gone(pid) for pid in _spawned_pids(tmp_path)))
+        monkeypatch.setattr(server_mod, "verify_spec_at_spawn", lambda spec, *, headless=False: None)
+        monkeypatch.setattr(server_mod, "_spawn", real_spawn)
+        monkeypatch.setattr(server_mod, "RESTART_BACKOFF_S", 0.0)
+        srv2 = srv  # the same server starts again, fast, without any restart spent
+        srv2.spec = fake_spec(tmp_path, maxRestarts=0)
+        assert await srv2.ensure_started() and srv2.state == "running"
+        await srv2.stop()
+    finally:
+        _kill_leftover(tmp_path)
+
+
+async def test_concurrent_syncs_of_one_file_open_it_once_with_increasing_versions(tmp_path, monkeypatch):
+    from ziro.lsp.jsonrpc import JsonRpcConnection
+
+    real_notify = JsonRpcConnection.notify
+
+    async def slow_notify(self, method, params):
+        if method.startswith("textDocument/did"):
+            await asyncio.sleep(0.05)  # a full pipe: the sends of parallel tool calls interleave
+        return await real_notify(self, method, params)
+
+    f = tmp_path / "a.py"
+    f.write_text("hello\n", encoding="utf-8")
+    srv = _srv(fake_spec(tmp_path))
+    assert await srv.ensure_started()
+    monkeypatch.setattr(JsonRpcConnection, "notify", slow_notify)
+    versions = await asyncio.gather(*(srv.sync_document(f, force_change=True) for _ in range(5)))
+    assert sorted(versions) == [1, 2, 3, 4, 5]
+    await until(lambda: sum(m.get("method") == "textDocument/didChange" for m in read_log(tmp_path)) == 4)
+    log = read_log(tmp_path)
+    assert sum(m.get("method") == "textDocument/didOpen" for m in log) == 1
+    sent = [m["params"]["textDocument"]["version"] for m in log if m.get("method") == "textDocument/didChange"]
+    assert sent == [2, 3, 4, 5] and srv._open_bytes == len("hello\n")
+    await srv.stop()
+
+
+async def test_a_nested_related_information_bomb_costs_milliseconds(tmp_path):
+    srv = _srv(fake_spec(tmp_path))
+    bomb = {"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}, "message": "m",
+            "relatedInformation": [{"message": "r", "location": {"uri": "file:///x", "range": {}}}] * 150_000,
+            "data": [[0] * 1000] * 1000, "tags": [1] * 100_000, "codeDescription": {"href": "h" * 5_000_000}}
+    t0 = time.monotonic()
+    for _ in range(5):
+        srv._on_notification("textDocument/publishDiagnostics",
+                             {"uri": path_to_uri(tmp_path / "a.py"), "diagnostics": [bomb] * 200})
+    assert time.monotonic() - t0 < 0.5
+    [*kept] = srv._diags[path_key(tmp_path / "a.py")][1]
+    assert len(kept) == 200 and kept[0].related_information is None
+
+
+async def test_outside_workspace_publishes_and_symlinked_escapes_are_dropped(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    secret = tmp_path / "secret.py"
+    secret.write_text("TOKEN\n", encoding="utf-8")
+    (ws / "link.py").symlink_to(secret)
+    srv = _srv(fake_spec(ws))
+    srv._on_notification("textDocument/publishDiagnostics", {"uri": "file:///etc/passwd", "diagnostics": []})
+    _publish(srv, ws / "link.py")  # resolves outside the workspace
+    assert not srv._diags
+    assert await srv.ensure_started()
+    assert await srv.sync_document(ws / "link.py", force_change=False) is None  # not read, not sent
+    assert await srv.sync_document(secret, force_change=False) is None
+    assert not any(m.get("method") == "textDocument/didOpen" for m in read_log(ws))
+    await srv.stop()
+
+
+async def test_a_symlinked_file_inside_the_workspace_has_one_key_with_the_real_path(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    real = ws / "real.py"
+    real.write_text("x = FAKE_ERROR\n", encoding="utf-8")
+    (ws / "link.py").symlink_to(real)
+    srv = _srv(fake_spec(ws))
+    assert await srv.ensure_started()
+    after = srv.publish_seq
+    assert await srv.sync_document(ws / "link.py", force_change=True) == 1
+    await srv.save(ws / "link.py")
+    diags = await srv.wait_diagnostics(path_key(ws / "link.py"), after, 2.0)  # published for the real URI
+    assert diags and path_key(ws / "link.py") == path_key(real)
+    opened = next(m for m in read_log(ws) if m.get("method") == "textDocument/didOpen")
+    assert opened["params"]["textDocument"]["uri"] == path_to_uri(real)
+    await srv.stop()
+
+
+async def test_a_setsid_grandchild_does_not_survive_stop(tmp_path):
+    srv = _srv(fake_spec(tmp_path, mode="setsid_child"))
+    try:
+        assert await srv.ensure_started()
+        child = _child_pid(tmp_path)
+        assert psutil.pid_exists(child) and psutil.Process(child).ppid() == srv.pid
+        await srv.stop()
+        await until(lambda: _gone(child))
+    finally:
+        _kill_leftover(tmp_path)
+
+
+async def test_a_publish_for_an_older_document_version_is_not_fresh(tmp_path):
+    srv = _srv(fake_spec(tmp_path))
+    f, key = tmp_path / "a.py", path_key(tmp_path / "a.py")
+    srv.state = "running"
+    srv._on_notification("textDocument/publishDiagnostics", {"uri": path_to_uri(f), "version": 1, "diagnostics": []})
+    assert await srv.wait_diagnostics(key, 0, 0.2, min_version=2) is None  # the answer to the previous edit
+    srv._on_notification("textDocument/publishDiagnostics", {"uri": path_to_uri(f), "version": 2, "diagnostics": []})
+    assert await srv.wait_diagnostics(key, 0, 0.2, min_version=2) == ()
+    srv._on_notification("textDocument/publishDiagnostics", {"uri": path_to_uri(f), "diagnostics": []})
+    assert await srv.wait_diagnostics(key, 0, 0.2, min_version=9) == ()  # no version named: accepted
+
+
+async def test_a_leader_that_exits_during_start_is_a_crash_not_running(tmp_path, monkeypatch):
+    from ziro.lsp.jsonrpc import JsonRpcConnection
+
+    real_notify = JsonRpcConnection.notify
+
+    async def late_notify(self, method, params):
+        if method == "initialized":
+            await asyncio.sleep(1.6)  # _watch gave up on the dead leader long before this
+        return await real_notify(self, method, params)
+
+    monkeypatch.setattr(JsonRpcConnection, "notify", late_notify)
+    srv = _srv(fake_spec(tmp_path, mode="spawn_child,exit_after_init", maxRestarts=0))
+    try:
+        assert not await srv.ensure_started()
+        assert srv.state == "failed"
+        await until(lambda: _gone(_child_pid(tmp_path)))
+    finally:
+        _kill_leftover(tmp_path)
+
+
+async def test_parallel_timeouts_count_as_one_stall(tmp_path):
+    srv = _srv(fake_spec(tmp_path, mode="hang_hover", requestTimeout=100, maxRestarts=0))
+    assert await srv.ensure_started()
+    results = await asyncio.gather(*(srv.request("textDocument/hover", {}) for _ in range(4)),
+                                   return_exceptions=True)
+    assert all(isinstance(r, asyncio.TimeoutError) for r in results)
+    assert srv.state == "running" and srv._timeouts == 1
+    await srv.stop()
+
+
+async def test_a_second_cancellation_of_stop_still_cancels_tasks_and_marks_stopped(tmp_path, monkeypatch):
+    async def slow_reap(proc, **kw):
+        await asyncio.sleep(10)
+
+    srv = _srv(fake_spec(tmp_path))
+    assert await srv.ensure_started()
+    pid = srv.pid
+    monkeypatch.setattr(server_mod, "kill_server", slow_reap)
+    stopping = asyncio.ensure_future(srv.stop())
+    await until(lambda: srv.state == "stopped" or stopping.done(), 5)  # shutdown/exit are fast
+    await asyncio.sleep(0.05)
+    stopping.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stopping
+    assert srv.state == "stopped"
+    await until(lambda: not srv._tasks and _gone(pid))
+
+
+def test_the_restart_budget_is_required_so_a_forgotten_one_fails_loudly(tmp_path):
+    with pytest.raises(TypeError):
+        LspServer(fake_spec(tmp_path))  # type: ignore[call-arg]

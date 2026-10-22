@@ -68,7 +68,7 @@ def _local_path_text(uri: str, *, windows: bool) -> str | None:
     return text
 
 
-def _within(path: Path, root: Path) -> bool:
+def within(path: Path, root: Path) -> bool:
     try:
         real, base = os.path.realpath(path), os.path.realpath(root)
         return os.path.commonpath([os.path.normcase(real), os.path.normcase(base)]) == os.path.normcase(base)
@@ -88,14 +88,15 @@ def uri_to_path(uri: str, *, root: Path | None = None) -> Path | None:
         path = Path(text)
     except (ValueError, OSError):
         return None
-    if root is not None and not _within(path, root):
+    if root is not None and not within(path, root):
         return None
     return path
 
 
 def path_key(path: Path) -> str:
-    """Comparison key: absolute and case-normalized (drive letter case on Windows)."""
-    return os.path.normcase(os.path.abspath(path))
+    """The one comparison key: symlinks resolved (a server publishes the real path of a file the
+    client opened through a link) and case-normalized (drive letter case on Windows)."""
+    return os.path.normcase(os.path.realpath(path))
 
 
 def uri_key(uri: str, *, root: Path | None = None) -> str | None:

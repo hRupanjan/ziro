@@ -363,3 +363,13 @@ def test_atexit_stops_every_server_when_the_session_never_shut_down(tmp_path, ho
     while not all(_gone(p) for p in [pid, *children]) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert all(_gone(p) for p in [pid, *children]), run.stderr
+
+
+def test_every_server_of_a_session_shares_one_restart_budget(tmp_path):
+    a, b = fake_spec(tmp_path), dataclasses.replace(fake_spec(tmp_path), name="other", label="mp:other")
+    m = _manager(tmp_path, a, b)
+    try:
+        servers = list(m._servers.values())
+        assert len(servers) == 2 and all(s.budget is m._budget for s in servers)
+    finally:
+        m.shutdown()
