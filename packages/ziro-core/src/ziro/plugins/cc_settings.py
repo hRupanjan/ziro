@@ -203,6 +203,7 @@ def _canon(source: Mapping[str, object]) -> str | None:
             if parts.scheme not in _SCHEMES or not parts.hostname:
                 return None
             host, path = _norm_host(parts.hostname).removeprefix("www."), parts.path
+            host, path = _forge_repo(host, path)
         else:
             return None
     except ValueError:
@@ -217,6 +218,24 @@ def _canon(source: Mapping[str, object]) -> str | None:
     if not segs[-1]:
         return None
     return f"https://{f'[{host}]' if ':' in host else host}/{'/'.join(segs)}"
+
+
+_FORGE_ALIASES = {"ssh.github.com": "github.com", "codeload.github.com": "github.com"}
+_FORGE_ARCHIVE = frozenset({"archive", "tarball", "zipball", "tar.gz", "zip", "legacy.tar.gz", "legacy.zip"})
+
+
+def _forge_repo(host: str, path: str) -> tuple[str, str]:
+    """GitHub serves one repository under several spellings: its ssh-over-443 host, its tarball host and
+    ``/<owner>/<repo>/archive/...`` (or ``api.github.com/repos/<owner>/<repo>/tarball/...``) download paths.
+    All of them canonicalise to ``github.com/<owner>/<repo>``, so a blocklist entry for the repository
+    also blocks it when it is fetched as an archive."""
+    host = _FORGE_ALIASES.get(host, host)
+    segs = [s for s in path.split("/") if s]
+    if host == "api.github.com" and len(segs) >= 4 and segs[0] == "repos" and segs[3] in _FORGE_ARCHIVE:
+        return "github.com", "/" + "/".join(segs[1:3])
+    if host == "github.com" and len(segs) >= 3 and segs[2] in _FORGE_ARCHIVE:
+        return host, "/" + "/".join(segs[:2])
+    return host, path
 
 
 def canonical_source(source: Mapping[str, object]) -> str | None:

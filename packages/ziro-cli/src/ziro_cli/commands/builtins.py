@@ -1425,6 +1425,11 @@ def _plugins_confirm(session: ChatSession, rest: str, console: Console) -> Comma
         # the human saw this exact text; only it is approved (a changed command is asked again)
         arg, ref, text = command
         session.pending_plugin_command = None
+        if decision == "safe_only":
+            # a command source has no safe-only form: running it would execute the code the user declined
+            console.print("[yellow]A command source has no safe-only form; nothing was run. "
+                          "Use /plugins confirm to run it.[/yellow]")
+            return CommandResult()
         console.print("[dim]running the approved command...[/dim]")
         approve = lambda t: t == text  # noqa: E731
 
@@ -1437,15 +1442,19 @@ def _plugins_confirm(session: ChatSession, rest: str, console: Console) -> Comma
         return CommandResult()
     staged = getattr(session, "pending_plugin_install", None)
     if staged is None:
-        retrust_id = getattr(session, "pending_plugin_retrust", None)
-        if retrust_id is not None:
+        pending = getattr(session, "pending_plugin_retrust", None)
+        if pending is not None:
+            retrust_id, shown = pending
             session.pending_plugin_retrust = None
-            # the re-consent re-runs the Node install: it is a worker-thread job too
+            # the re-consent re-runs the Node install: it is a worker-thread job too; it trusts only
+            # the tree whose grants were shown (a newer version refuses and asks again)
             _commit_in_thread(
                 session, console,
-                lambda: installer.retrust(retrust_id, consent=lambda m: decision),  # type: ignore[arg-type,return-value]
+                lambda: installer.retrust(
+                    retrust_id, consent=lambda m: decision,  # type: ignore[arg-type,return-value]
+                    expected_hash=shown),
                 verb="retrust",
-                restore=lambda: setattr(session, "pending_plugin_retrust", retrust_id))
+                restore=lambda: setattr(session, "pending_plugin_retrust", pending))
             return CommandResult()
         console.print("[dim]Nothing staged. /plugins install <src> first.[/dim]")
         return CommandResult()
@@ -1574,7 +1583,7 @@ def _plugins_retrust(session: ChatSession, rest: str, console: Console) -> Comma
         console.print(f"[red]{res.status}:[/red] {_safe(res.message)}")
         return CommandResult()
     console.print(escape(render_consent_manifest(res.manifest)))
-    session.pending_plugin_retrust = pid
+    session.pending_plugin_retrust = (pid, res.content_hash)
     console.print("[dim]/plugins confirm to trust & install · confirm safe to keep the "
                   "dangerous parts inert · /plugins cancel[/dim]")
     return CommandResult()

@@ -177,7 +177,7 @@ def test_the_confirm_retrust_runs_in_a_worker_thread(plugin_env, monkeypatch):
     monkeypatch.setattr(installer, "retrust", fake_retrust)
     monkeypatch.setattr(b, "_plugin_hotload_coro", lambda session, console: _noop())
     s, c = _session(), _Console()
-    s.pending_plugin_retrust = "acme/app"
+    s.pending_plugin_retrust = ("acme/app", "h")
     b._plugins(s, "confirm", c)
     assert seen == [] and s.pending_coro is not None
     asyncio.run(s.pending_coro)

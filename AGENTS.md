@@ -775,7 +775,9 @@ explicitly trusted** — the security spine.
   (`builtins._commit_in_thread`), and the dependency staging after a commit is a worker job too;
   `_LogConsole.print` posts
   non-UI-thread writes to the UI thread. `update` never pre-revokes trust and never re-enables a disabled
-  plugin; `retrust` re-consents an installed tree. A cancelled install, update or retrust exits 2 in the CLI.
+  plugin; `retrust` re-consents an installed tree and is BOUND to the tree shown: the dry run returns its
+  `content_hash`, `/plugins confirm` passes it as `expected_hash` (a newer version refuses), and the tree is
+  re-checked after the consent returns; `/plugins confirm safe` never runs a pending command source. A cancelled install, update or retrust exits 2 in the CLI.
   A plugin command is a UTILITY op, not a session switch: the TUI runs it through `_run_utility` (no
   "Switching ..." notice, the transcript is not cleared).
   TUI `PluginPanel`.
@@ -869,7 +871,11 @@ explicitly trusted** — the security spine.
   update, auto-update, search/refresh (a refused marketplace is never fetched) and session start
   (`cc_settings.marketplace_allowed`; `discovery.policy_blocked_pairs()` is the one set the activation and
   the notices read). An unpinned blocklist entry blocks every ref/path of that repo (a pinned one only its
-  own); the allowlist stays exact. The entry's own source is checked against the blocklist only. The ledger
+  own); the allowlist stays exact. The entry's own source is checked against the blocklist only, for EVERY kind (`marketplace.spec_refusal`):
+  an `archive` as its url (`_canon` folds the GitHub archive, `codeload`, `api` tarball and `ssh.github.com`
+  spellings into `github.com/<owner>/<repo>`) plus its host, an `npm` entry as its registry host, a `command`
+  is refused while any policy is set (no policy can read what a command fetches). Entry git sources are
+  `https`/`ssh` only. The ledger
   records `market_source`, so re-pointing a marketplace does not un-block an installed plugin; untrusted
   project settings contribute nothing to either list. `extraKnownMarketplaces` are offered once per source
   (`marketplace_prompts.json`, keyed by name plus canonical source, global across projects; a refusal is

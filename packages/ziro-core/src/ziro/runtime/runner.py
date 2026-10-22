@@ -417,7 +417,7 @@ class TurnRunner:
         # F34.3: a staged plugin install awaiting /plugins confirm|cancel.
         self.pending_plugin_install: object | None = None
         self.pending_plugin_command: tuple[str, str | None, str] | None = None
-        self.pending_plugin_retrust: str | None = None
+        self.pending_plugin_retrust: tuple[str, str] | None = None
         # `/plugins config <id>` (or enable/install needing options): the TUI opens its modal.
         self.pending_plugin_config: str | None = None
         self.pending_plugin_trust: tuple[str, str] | None = None

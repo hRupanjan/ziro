@@ -172,7 +172,7 @@ class ChatSession:
     # A command source waiting for its ask-first yes: (install arg, ref, exact command text).
     pending_plugin_command: tuple[str, str | None, str] | None = None
     # An installed plugin whose update is pending trust, waiting for /plugins confirm.
-    pending_plugin_retrust: str | None = None
+    pending_plugin_retrust: tuple[str, str] | None = None
     # The REPL's ONE reader of the terminal (the producer task in ziro_cli/main.py
     # owns it). A slash command that needs an answer (e.g. `/plugins config`)
     # asks THIS reader, so exactly one reader consumes each line: a second reader
