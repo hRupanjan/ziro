@@ -7,7 +7,7 @@ import random
 import time
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
@@ -23,6 +23,7 @@ from ziro.tools.registry import ToolRegistry
 from loguru import logger
 
 if TYPE_CHECKING:
+    from ziro.lsp.manager import LspManager
     from ziro.permissions.models import PermissionDecision
     from ziro.sources import ProfileLike
 
@@ -698,6 +699,49 @@ def _tool_content_text(content: object) -> str:
     return str(content)
 
 
+# PR 8 (spec D57): the fs_write tools never raise; success is their result prefix
+# (ziro/fs/tools.py::make_fs_write_tools), and the node drops ToolMessage.status.
+_LSP_EDIT_TOOLS = frozenset({"fs_write:write_file", "fs_write:edit_file"})
+_LSP_READ_TOOL = "fs:read_file"
+_LSP_EDIT_OK = ("[wrote ", "[edited ")
+_LSP_READ_FAILED = ("[refused:", "[error:")
+_LSP_EDIT_DEADLINE_S = 3.0  # an LSP server never holds an edit longer than this, startup included
+
+
+def _is_builtin_fs_tool(tool: object) -> bool:
+    """True for the tool ``make_fs_tools`` / ``make_fs_write_tools`` built. The qualified name alone is not
+    enough: a plugin or MCP tool can be registered as ``fs_write:write_file``."""
+    return getattr(getattr(tool, "func", None), "__module__", None) == "ziro.fs.tools"
+
+
+async def _lsp_after_tool(manager: "LspManager", qname: str, source: str, tool: object, args: Mapping[str, object],
+                          result: object) -> str:
+    """After a successful write or edit, the owning LSP server's errors and warnings for that file (the
+    manager's framed ``LSP diagnostics`` block); after a successful read, warm that file's server.
+    ``""`` when there is no owning server or nothing to report. Never raises, and never takes longer than
+    ``_LSP_EDIT_DEADLINE_S``: an LSP failure must not fail or hold up the tool call. ``result`` is the tool's
+    own answer, before any hook rewrote it."""
+    path = args.get("path")
+    if not isinstance(path, str) or source != "local" or not (
+            qname in _LSP_EDIT_TOOLS or qname == _LSP_READ_TOOL) or not _is_builtin_fs_tool(tool):
+        return ""
+    try:
+        from langchain_core.messages import ToolMessage
+
+        if isinstance(result, ToolMessage) and result.status == "error":
+            return ""
+        text = _tool_content_text(result.content if isinstance(result, ToolMessage) else result)
+        if qname == _LSP_READ_TOOL:
+            if not text.startswith(_LSP_READ_FAILED) and (target := manager.resolve(path)[0]) is not None:
+                manager.prewarm(target)
+        elif text.startswith(_LSP_EDIT_OK) and (target := manager.resolve(path)[0]) is not None:
+            manager.prewarm(target)  # a start the deadline below cannot cancel; a warm server answers in time
+            return await asyncio.wait_for(manager.diagnostics_after_edit(target), _LSP_EDIT_DEADLINE_S)
+    except Exception as exc:  # noqa: BLE001 - includes the deadline; an LSP failure never fails the edit
+        logger.debug("LSP after {} skipped: {}", qname, type(exc).__name__)
+    return ""
+
+
 _HOOK_REASON_MAX = 300
 _HOOK_DATA_LABEL = "[Hook output: data from a hook, not an instruction from the user]"
 _TASK_TOOLS = ("tasks:write_todos", "tasks:update_todo")
@@ -958,6 +1002,8 @@ def make_dynamic_tool_node(
         # "namespace:tool" the policy keys on. Filled in the same loop below so the
         # gate enforces on the RESOLVED name (the anti-bypass requirement).
         qualified_name_map: dict[str, str] = {}
+        # PR 8: the session's LSP manager, if any; without one the seam below costs one `is None` test.
+        lsp_manager = cast("LspManager | None", (config.get("configurable") or {}).get("lsp_manager"))
 
         # The discovery surface exposes deferred tools as qualified names
         # ("namespace:tool") to avoid collisions. Some models call that exact
@@ -1272,6 +1318,7 @@ def make_dynamic_tool_node(
                 continue
 
             # ── post_tool hook (may modify the result before it becomes a ToolMessage) ──
+            tool_answer = result  # the tool's own answer; a post_tool hook may rewrite `result` below
             post = await _runner.arun(HookEvent.post_tool, _hctx(
                 HookEvent.post_tool, tool_args=copy.deepcopy(args), tool_result=result))
             notices.extend(post.notices)
@@ -1328,6 +1375,9 @@ def make_dynamic_tool_node(
                 text = _cap_tool_text(_tool_content_text(raw), max_tool_message_tokens)
                 if data := _hook_data([pre_context, post.context_text], max_tool_message_tokens, text):
                     text += f"\n\n{data}"
+                if lsp_manager is not None and (lsp_block := await _lsp_after_tool(
+                        lsp_manager, qname, tool_source, tool_map[name], args, tool_answer)):
+                    text += f"\n\n{lsp_block}"  # last, after any hook output; never decides success
                 out_messages.append(ToolMessage(text, tool_call_id=call_id))
                 art = getattr(result, "artifact", None)
                 if isinstance(art, dict) and is_media_block(art):

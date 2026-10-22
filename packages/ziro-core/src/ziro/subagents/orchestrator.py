@@ -624,6 +624,9 @@ async def run_subagent(
                 "user_id": cfg.get("user_id", "default"),
                 "agent_id": agent_id,                 # memory keyed ("memory", user_id, agent_id)
                 **({"workspace": cfg["workspace"]} if cfg.get("workspace") else {}),
+                # PR 8: the child shares the session's LSP manager (one server per language, not per agent);
+                # its own tools, fs policy and permission gate still decide what it may read or write.
+                **({"lsp_manager": cfg["lsp_manager"]} if cfg.get("lsp_manager") is not None else {}),
                 "subagent_depth": depth + 1,
                 "omit_agents_md": getattr(child_profile, "omit_agents_md", False),
                 "scoped_skills": child_skills,

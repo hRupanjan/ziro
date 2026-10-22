@@ -1002,6 +1002,11 @@ explicitly trusted** — the security spine.
   floor on the real path, gitignore, confinement, regular file); a refused location is dropped and counted, never read
   or named. Only an `_Own` line (built from constants) is unframed, never a text prefix; answers are cut (`_bound`,
   `clean_text` input) before cattrs or the sanitiser touch them.
+  Graph seam (`graph/nodes.py::_lsp_after_tool`): entered only when `configurable["lsp_manager"]` is set; acts only for the
+  built-in `fs_write:write_file|edit_file` / `fs:read_file` (qualified name, source `local`, function from `ziro.fs.tools`),
+  judges success from the tool's own answer before any hook rewrite, appends the manager's block last, and gives up after
+  `_LSP_EDIT_DEADLINE_S`. `prewarm` queues one start per server and `prewarm`/`diagnostics_after_edit` refuse files the fs
+  policy withholds. The child config copies `lsp_manager`; the child's own policy still gates its tools.
   Containment limit: the kill reaches the process group plus every descendant still in the leader's tree when `stop()` runs
   (psutil snapshot). A daemonised grandchild reparented to init before any snapshot (setsid or double fork, then the
   leader died) survives; closing that needs a cgroup or `PR_SET_CHILD_SUBREAPER`.

@@ -189,6 +189,7 @@ class LspManager:
         self._active_ids: Callable[[], set[str] | None] | None = None  # the thread's active plugin ids
         self._budget = RestartBudget()  # restarts the whole session may spend
         self._starts = asyncio.Semaphore(MAX_CONCURRENT_STARTS)
+        self._warming: set[Key] = set()  # servers with a prewarm queued: a burst of reads queues one start each
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._shared: _SharedLoop | None = None
@@ -465,15 +466,34 @@ class LspManager:
         self._publish()
         return ok
 
+    def _withheld(self, path: Path) -> bool:
+        """True when a server must not see ``path``: outside the workspace, or a file ``read_file`` would
+        refuse (deny rules, confinement, gitignore, not a regular file)."""
+        from ziro.fs.tools import read_refusal
+
+        return uri_key(path_to_uri(path), root=self._workspace) is None or bool(read_refusal(path, self._fs_cfg))
+
     def prewarm(self, path: Path) -> None:
-        """Fire-and-forget start of the server that owns ``path`` (after a read). Never raises."""
-        srv = self._server_for(path)
-        if not self.has_servers() or srv is None or srv.state != "idle":
+        """Fire-and-forget start of the server that owns ``path`` (after a read). At most one start is queued
+        per server, and none for a file the session's file policy withholds. Never raises."""
+        found = self._lookup(path)
+        if not self.has_servers() or found is None or found[1].state != "idle" or found[0] in self._warming:
             return
         try:
-            self._submit(self._ensure(path)).add_done_callback(lambda f: f.cancelled() or f.exception())
-        except LspUnavailable:
-            pass
+            if self._withheld(path):
+                return
+            self._warming.add(found[0])
+            fut = self._submit(self._ensure(path))
+        except Exception:  # noqa: BLE001 - closed manager, unresolvable path
+            self._warming.discard(found[0])
+            return
+        key = found[0]
+
+        def done(f: concurrent.futures.Future[bool]) -> None:
+            self._warming.discard(key)
+            f.cancelled() or f.exception()  # retrieved, so a failed start is not reported as never retrieved
+
+        fut.add_done_callback(done)
 
     async def diagnostics_after_edit(self, path: Path) -> str:
         """The framed diagnostics block of ``path`` after an edit, or "" (nothing to report, no
@@ -481,6 +501,8 @@ class LspManager:
         if not self.has_servers():
             return ""
         try:
+            if self._withheld(path):  # the server would be sent the file's text
+                return ""
             return await self._call(self._diagnostics(path),
                                     self._startup_s(path) + DIAGNOSTICS_WAIT_S + _CALL_SLACK_S)
         except Exception as exc:  # noqa: BLE001 - an LSP failure never fails the edit

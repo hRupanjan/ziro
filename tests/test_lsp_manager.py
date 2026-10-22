@@ -20,9 +20,13 @@ REPO = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture(autouse=True)
-def _manager_env(monkeypatch):
+def _manager_env(monkeypatch, tmp_path):
     """The fake lives outside any plugin tree, so the spawn-time trust check is stubbed (tests that
-    exercise it replace the stub); restarts are immediate."""
+    exercise it replace the stub); restarts are immediate. The file policy's project root is the
+    test workspace, as it is the manager's workspace in a session."""
+    import ziro.fs.tools as fst
+
+    monkeypatch.setattr(fst, "WORKSPACE_ROOT", tmp_path)
     monkeypatch.setattr(server_mod, "verify_spec_at_spawn", lambda spec, *, headless=False, **_: None)
     monkeypatch.setattr(server_mod, "RESTART_BACKOFF_S", 0.0)
     monkeypatch.setattr(mgr_mod, "GATE_TTL_S", 0.0)  # every use of a running server is re-gated
@@ -667,3 +671,48 @@ async def test_query_workspace_bound_covers_sequential_startups(tmp_path, monkey
         assert seen[0] >= 3 * 40 + 1  # three servers started one after another, each given its startup time
     finally:
         m.shutdown()
+
+
+async def test_prewarm_queues_one_start_per_server_and_starts_it(tmp_path):
+    for n in range(40):
+        (tmp_path / f"f{n}.py").write_text("x = 1\n", encoding="utf-8")
+    m = _manager(tmp_path, fake_spec(tmp_path))
+    try:
+        for n in range(40):  # a burst of reads while the server is still idle
+            m.prewarm(tmp_path / f"f{n}.py")
+        assert len(m._warming) == 1 and len(m._futures) == 1
+        for _ in range(100):
+            if [s.state for s in m.status()] == ["running"]:
+                break
+            await asyncio.sleep(0.1)
+        assert [s.state for s in m.status()] == ["running"]
+        assert len(_spawns(tmp_path)) == 1
+        for _ in range(50):
+            if not m._warming:
+                break
+            await asyncio.sleep(0.1)
+        assert not m._warming
+    finally:
+        m.shutdown()
+
+
+async def test_prewarm_and_edits_never_reach_a_file_the_policy_withholds(tmp_path):
+    (tmp_path / ".env").write_text("A_SECRET = 1\n", encoding="utf-8")
+    (tmp_path / "ok.py").write_text("x = FAKE_ERROR\n", encoding="utf-8")
+    secret = tmp_path / "secret.py"
+    secret.write_text("x = FAKE_ERROR\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text("secret.py\n", encoding="utf-8")
+    outside = tmp_path.parent / "outside_ws.py"
+    outside.write_text("x = FAKE_ERROR\n", encoding="utf-8")
+    spec = fake_spec(tmp_path, extensionToLanguage={".py": "python", ".env": "dotenv"})
+    m = _manager(tmp_path, spec)
+    try:
+        for p in (tmp_path / ".env", secret, outside, tmp_path / "missing.py", tmp_path):
+            m.prewarm(p)
+            assert await m.diagnostics_after_edit(p) == ""
+        assert not m._warming and [s.state for s in m.status()] == ["idle"]
+        assert _spawns(tmp_path) == []  # no process ever spawned
+        assert "fake_error" in await m.diagnostics_after_edit(tmp_path / "ok.py")
+    finally:
+        m.shutdown()
+        outside.unlink()
