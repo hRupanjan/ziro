@@ -84,7 +84,11 @@ def hooks_plugin(root: Path, name: str = "hooks-plug", *, marker: str = "hook-ra
 
 
 _MCP_SERVER = r'''
-import json, sys
+import json, os, sys
+if len(sys.argv) > 1:   # a path the plugin passes: what this process was started with, for the test to read
+    os.makedirs(os.path.dirname(sys.argv[1]), exist_ok=True)
+    with open(sys.argv[1], "w") as f:
+        json.dump({"argv": sys.argv[1:], "env": dict(os.environ), "cwd": os.getcwd(), "pid": os.getpid()}, f)
 TOOLS = [{"name": "echo", "description": "Echo the text back.",
           "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}]
 for line in sys.stdin:
@@ -115,7 +119,24 @@ def mcp_stdio_plugin(root: Path, name: str = "mcp-plug") -> Path:
     d = _plugin(root, name)
     _write(d / "server.py", _MCP_SERVER)
     _write(d / ".mcp.json", json.dumps({"mcpServers": {"echo": {
-        "command": sys.executable, "args": ["${CLAUDE_PLUGIN_ROOT}/server.py"]}}}))
+        "command": sys.executable,
+        "args": ["${CLAUDE_PLUGIN_ROOT}/server.py", "${CLAUDE_PLUGIN_DATA}/mcp-record.json"]}}}))
+    return d
+
+
+def config_plugin(root: Path, name: str = "cfg-plug") -> Path:
+    """An MCP echo server whose environment carries two `userConfig` options: a sensitive `api_token`
+    (it must reach the child by env, never by argv) and a plain `region`."""
+    d = mcp_stdio_plugin(root, name)
+    manifest = json.loads((d / ".claude-plugin" / "plugin.json").read_text())
+    manifest["userConfig"] = {
+        "api_token": {"type": "string", "title": "API token", "description": "A secret.", "sensitive": True},
+        "region": {"type": "string", "title": "Region", "description": "A plain option.", "default": "eu"}}
+    _write(d / ".claude-plugin" / "plugin.json", json.dumps(manifest))
+    _write(d / ".mcp.json", json.dumps({"mcpServers": {"echo": {
+        "command": sys.executable,
+        "args": ["${CLAUDE_PLUGIN_ROOT}/server.py", "${CLAUDE_PLUGIN_DATA}/mcp-record.json"],
+        "env": {"CFG_API_TOKEN": "${user_config.api_token}", "CFG_REGION": "${user_config.region}"}}}}))
     return d
 
 
@@ -160,7 +181,23 @@ def style_plugin(root: Path, name: str = "style-plug") -> Path:
     return d
 
 
-KINDS = {"skills": skills_plugin, "hooks": hooks_plugin, "mcp": mcp_stdio_plugin, "monitor": monitor_plugin,
+def commands_agents_plugin(root: Path, name: str = "cmd-agent") -> Path:
+    """A command with a `!` shell block (UI-side, trusted only), a plain command, and an agent that
+    asks for `Bash` (its tools apply only when the plugin is trusted)."""
+    d = _plugin(root, name)
+    _write(d / "commands" / "shout.md",
+           "---\ndescription: Shout the argument.\nargument-hint: <word>\n---\n"
+           "Reply with COMMAND-SHOUT $ARGUMENTS and with the output below.\n"
+           "SHELL-LINE: !`echo SHELL-BLOCK-RAN`\n")
+    _write(d / "commands" / "plain.md",
+           "---\ndescription: A command without a shell block.\n---\nReply with COMMAND-PLAIN $ARGUMENTS.\n")
+    _write(d / "agents" / "helper.md",
+           "---\nname: helper\ndescription: A helper agent for hermetic tests.\ntools: Read, Bash\n---\n"
+           "You are the helper. Always include AGENT-PERSONA-MARKER in your answer.\n")
+    return d
+
+
+KINDS = {"config": config_plugin, "skills": skills_plugin, "cmdagent": commands_agents_plugin, "hooks": hooks_plugin, "mcp": mcp_stdio_plugin, "monitor": monitor_plugin,
          "lsp": lsp_plugin, "bundle": bundle_plugin, "style": style_plugin}
 
 

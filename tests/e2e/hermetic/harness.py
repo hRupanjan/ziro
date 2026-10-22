@@ -17,11 +17,11 @@ from __future__ import annotations
 
 import json
 import os
-import pty
 import select
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -33,6 +33,9 @@ from typing import Any
 
 import psutil
 import pytest
+
+if sys.platform != "win32":  # the PTY runner is POSIX-only; the module stays importable elsewhere (fixture unit tests)
+    import pty
 
 from tests.e2e.hermetic.scripted_model import ScriptedModel
 
@@ -150,6 +153,31 @@ class Sandbox:
             "supported_parameters": ["temperature", "tools"], "input_modalities": ["text"],
             "provider": "scripted"}}), encoding="utf-8")
 
+    def allow_children(self, *agent_ids: str) -> None:
+        """Let the `default` agent spawn these (plugin) agents too; its shipped allowlist is read-only natives."""
+        f = self.ziro_home / "agents" / "default" / "settings.yaml"
+        natives = ("scout", "fact_checker", "reflector", "reviewer", "summarizer")
+        listing = "".join(f"    - {a}\n" for a in (*natives, *agent_ids))
+        f.write_text(f.read_text(encoding="utf-8") + f"subagents:\n  allowed_children:\n{listing}", encoding="utf-8")
+
+    @property
+    def keyring_file(self) -> Path:
+        return self.root / "keyring.json"
+
+    def use_fake_keyring(self) -> None:
+        """Swap the failing keyring for the file-backed one (`fake_keyring/`): the product then treats it as
+        an OS credential store, and `keyring_items()` shows what it holds."""
+        self.extra_env.update({
+            "PYTHON_KEYRING_BACKEND": "hermetic_keyring.Keyring",
+            "HERMETIC_KEYRING_FILE": str(self.keyring_file),
+            "PYTHONPATH": str(Path(__file__).resolve().parent / "fake_keyring")})
+
+    def keyring_items(self) -> dict[str, str]:
+        try:
+            return json.loads(self.keyring_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
     # ---- environment ----------------------------------------------------------------------
     def env(self, **extra: str) -> dict[str, str]:
         """The child environment: an allowlist, never a copy of ours."""
@@ -173,6 +201,9 @@ class Sandbox:
             "ZIRO_DISABLE_PLUGIN_AUTOUPDATE": "1",
             "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring",
             "UV_FROZEN": "1", "UV_OFFLINE": "1", "NO_COLOR": "1",
+            # a spawned child agent builds a graph that would fetch an HF model on a cold cache: say "offline"
+            # instead of making the trap refuse a CONNECT
+            "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
             # the scripted model, through the built-in `openai` provider
             "ZIRO_LLM_PROVIDER": "openai", "OPENAI_API_KEY": "scripted-not-a-key",
             "OPENAI_BASE_URL": model.base_url, "OPENAI_MODEL": model.model,
@@ -218,12 +249,15 @@ class Sandbox:
         _killpg(proc.pid)  # anything the run left behind in its group
         return Result(argv, proc.returncode, out, err)
 
-    def repl(self, *args: str, thread: str | None = None) -> PtyProc:
-        """The rich REPL on a PTY (`--no-tui`)."""
-        argv = [*ziro_argv(), *self.chat_args(thread or f"e2e-{uuid.uuid4().hex[:8]}"), "--no-tui", *args]
-        p = PtyProc(argv, cwd=self.ws, env=self.env(), sandbox=self)
+    def pty(self, *args: str, env: dict[str, str] | None = None) -> PtyProc:
+        """`ziro <args>` on a PTY (a prompt that needs a terminal, a signal sent to a live session)."""
+        p = PtyProc([*ziro_argv(), *args], cwd=self.ws, env=env if env is not None else self.env(), sandbox=self)
         self._procs.append(p)
         return p
+
+    def repl(self, *args: str, thread: str | None = None) -> PtyProc:
+        """The rich REPL on a PTY (`--no-tui`)."""
+        return self.pty(*self.chat_args(thread or f"e2e-{uuid.uuid4().hex[:8]}"), "--no-tui", *args)
 
     def tui(self, *args: str, thread: str | None = None, cols: int = 120, rows: int = 40) -> Tui:
         """The Textual TUI under tui-test (started; the composer is drawn when this returns)."""
@@ -462,6 +496,10 @@ class Tui:
 
     def submit(self, text: str) -> None:
         self._tt("submit", text)
+
+    def type(self, text: str) -> None:
+        """Type without Enter (a palette is filtered by what is typed)."""
+        self._tt("type", text)
 
     def press(self, *keys: str) -> None:
         for k in keys:
