@@ -2291,7 +2291,7 @@ EOF
 - [x] **Step 7: Review gate** (runbook "Review gate"): one code-review subagent and one security-review subagent over `git diff feat/plugins-cc-5-marketplace...HEAD` (PATH handling, monitor processes and their trust gate, bundle extraction and download through PR 5's helpers, the trust hash exception for `.mcpb-cache/downloads/`, nothing written to stdout or stderr from the graph thread). Fix every finding rated important or higher (with a test for a behavior bug), re-run Steps 1 to 4; lower findings go to the PR body under "Known follow-ups".
   Run note (Step 7): per-task reviews (read-only, one per task or pair, reports in `.nightly/pr6-*review*.md`), then the PR-level code review (`.nightly/pr6-pr-code-review.md`, Max Sonnet) and security review (`.nightly/pr6-pr-security-review.md`, Max Opus) over `git diff feat/plugins-cc-5-marketplace...HEAD`. Every important finding was fixed with a test in fix batches 1 to 12, each with a verification pass; Steps 1 to 4 were re-run on HEAD `624316d` (6789 passed, mypy and schema clean). Most PR 6 implementation and the per-task reviews ran on MiniMax-m3.1-flash-free; an independent re-audit on Max of PR 4 (tail), PR 5 and PR 6 is queued. Minor findings not fixed are listed under "Known follow-ups" in the PR body.
 - [x] **Step 8: Run log.** Append the PR 6 entry to `docs/superpowers/plans/2026-10-18-plugins-cc-log.md` (tasks, commits, decisions, deviations, gate results, review findings, scan before/after) and commit it with the ticked plan: `docs(nightly): PR 6 log` (trailer).
-- [ ] **Step 9: Push and open the PR.**
+- [x] **Step 9: Push and open the PR.**
 ```bash
 git push -u origin feat/plugins-cc-6-extras
 gh pr create \
@@ -2300,7 +2300,7 @@ gh pr create \
   --body-file .nightly/pr6-body.md
 ```
   `.nightly/pr6-body.md` holds: a Summary (one line per X1, X2, X4, X5, X6, D21, D90, D91; decisions implemented by D-number: D15, D21, D53, D54, D55, D56, D60, D66, D81, D90, D91, D101 (`monitor_wake`, Task 8b)), the "Decisions made where the spec is open" list (numbered as above), the scan before/after counts and the real-install listing with its manual checks (Step 6), the gate results (Steps 1 to 4), review findings fixed and "Known follow-ups" (Step 7), manual follow-ups (none run: no paid evals), and ends with the line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Never merge, never push to `feat/plugins-cc-parity`, never force-push. `gh` acts as the account the operator configured (runbook); the run never reads or prints a token.
-- [ ] **Step 10:** Add the PR URL to the PR 6 log entry, commit `docs(nightly): PR 6 URL` (trailer) and push it to the same branch.
+- [x] **Step 10:** Add the PR URL to the PR 6 log entry, commit `docs(nightly): PR 6 URL` (trailer) and push it to the same branch.
 
 ## Run notes (PR 6)
 
