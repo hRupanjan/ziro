@@ -142,6 +142,8 @@ def test_untrust_removes_the_mcp_tool_at_the_next_sync_and_stops_the_server(sand
     assert "echo" in sandbox.model.chat_requests[1].tool_names
     tui.submit("/plugins untrust local/mcp-plug")
     poll(lambda: _stopped(pid), "the MCP server to stop after untrust", timeout_s=60)
+    tui.wait_text("MCP: +0 / -1 server(s).")
+    tui.settle()                                    # the plugin hot-load is done: a turn typed now would be queued behind it
     tui.submit("turn two")
     tui.wait_text("two done")
     assert tui.quit() == 0
