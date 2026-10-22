@@ -6,7 +6,8 @@ imports Claude-Code plugins the user already has, reading CC's authoritative
 ``~/.claude/plugins/installed_plugins.json`` rather than globbing marketplace
 source trees. A per-user ``~/.ziro/plugins_state.json`` holds the enabled flag
 (default on) that the F42 ``/plugins`` command toggles — inert until F33 surfaces
-components into the running agent.
+components into the running agent. ``--plugin-dir`` / ``ZIRO_PLUGIN_DIRS`` plugins load last
+for the session as ``inline/<name>`` and replace same-named plugins (``ziro.plugins.inline``).
 
 Import-light (stdlib + json + the F32 pydantic model + pure CC adapter); every
 parse failure is non-fatal. No torch, no graph.
@@ -453,12 +454,14 @@ def discover_plugins(
     claude_code_dir: Path | None = None,
     enabled_state: dict[str, bool] | None = None,
     skills_dirs: list[Path] | None = None,
+    inline_dirs: list[Path] | None = None,
 ) -> list[Plugin]:
     """All plugins found on disk, deduped by id (native shadows CC, most-specific
     native root wins), enabled flag applied, sorted by id. Args are injectable so
     the defaults (config layers + ``~/.claude/plugins`` + the state ledger) can be
     overridden in tests. Any injected native/CC root keeps the real skills dirs out
-    unless ``skills_dirs`` is passed too."""
+    unless ``skills_dirs`` is passed too. ``inline_dirs`` (default: ``ZIRO_PLUGIN_DIRS``) are the
+    session-only ``--plugin-dir`` plugins, folded in last (see ``ziro.plugins.inline``)."""
     explicit = native_roots is not None or claude_code_dir is not None
     skill_roots = ([(Path(d), "user") for d in skills_dirs] if skills_dirs is not None
                    else [] if explicit else _default_skills_dirs())
@@ -485,6 +488,9 @@ def discover_plugins(
         seen.setdefault(p.id, p)
     for p in _discover_skills_dirs(skill_roots):
         seen.setdefault(p.id, p)
+    from ziro.plugins.inline import fold_inline
+
+    fold_inline(seen, inline_dirs, enabled_state)
 
     plugins = list(seen.values())
     from ziro.plugins.cc_settings import cc_key
@@ -508,6 +514,7 @@ class _ScanRoots(TypedDict, total=False):
     claude_code_dir: Path | None
     enabled_state: dict[str, bool] | None
     skills_dirs: list[Path] | None
+    inline_dirs: list[Path] | None
 
 
 _REGISTRY_LOCK = threading.RLock()  # the build + the scan roots are one step
@@ -943,7 +950,8 @@ def enabled_plugin_mcp_servers(
                 why(comp.name, "needs configuration")
                 continue
             cfg = comp.payload.get("config", {})
-            dangerous = any(g.kind == "process_spawn" for g in comp.grants)
+            # An inline plugin (--plugin-dir) had no install consent, so even a remote server waits for trust.
+            dangerous = p.origin == "inline" or any(g.kind == "process_spawn" for g in comp.grants)
             if trusted is None and (dangerous or _has_helper(cfg)):
                 trusted = trust.plugin_dangerous_allowed(
                     p.id, base, headless=headless, entry=p.trust_entry)

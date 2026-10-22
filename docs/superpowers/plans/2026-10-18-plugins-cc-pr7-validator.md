@@ -22,6 +22,7 @@
 - Trailer on this run's commits: `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>` (the operator's instruction replaces the trailer named in Global Constraints).
 - Tasks 3 and 3a hardening beyond the plan: MCP url parsing catches `ValueError` (a malformed IPv6 host), a config nested beyond the JSON encoder is skipped, and a `validate_open_standard` exception becomes a `skills.<folder>: frontmatter could not be checked` warning; `test_validating_a_bundle_plugin_writes_nothing` pins that validating a plugin with an `.mcpb` bundle creates no file anywhere (`apply_extras` only reads the archive manifest at import time).
 - Task 2 deviations: PR 1 reports a manifest path that does not start with `./` as `<key> path must start with "./": <rel>` (the loader drops it), so `classify_import_note` treats `path must start with "./"` and `path must be a string` as errors (Decision 2: the loader drops the thing), and the plan's `test_escaping_path_is_error` uses `./../x.md` for the real-escape case with a new `test_path_without_dot_slash_is_error`. Hardening beyond the plan (the tree is untrusted input): a `plugin.json` over 1 MiB is refused before `load_manifest` reads it, the validator's own re-read is size capped and catches `RecursionError`, and `validate_plugin_dir` wraps the whole analysis so any exception becomes `Import failed: <Type>: <msg>`; a path that exists but is not a directory reports `<path> is not a plugin or marketplace directory`.
+- Tasks 6 and 7 deviations: the zip goes through PR 6's `bundles.ensure_extracted` (which wraps PR 5's `safe_extract`: tree named `<stem>-<sha256[:12]>`, bound to the zip's sha256 by a record outside the tree, verified against the archive on every call, rebuilt on mismatch, superseded trees pruned) instead of the plan's own `.complete`-marker extraction, so a root-layout zip's tree is `<stem>-<12 hex>` and its manifest-less plugin name comes from the stem (`name_hint`); `test_zip_root_layout_named_after_stem` asserts that. `disabled_inline_names` honors PR 4's rule that an untrusted project can only switch a plugin OFF, so the plan test records trust for its project dir first. The fold lives in `inline.fold_inline` (discovery already has a stdlib `logger`; inline logs through loguru). Beyond the plan: an inline plugin's MCP servers (remote ones too) need `plugin_dangerous_allowed` because there is no install consent; the env list is capped at 16 entries; `/` and the home dir are refused; manifest names with separators, `@`, `:`, `..`, control or bidi characters are skipped; unreadable disable flags load nothing; an inline plugin never takes the id of an installed plugin with another name.
 
 ## Global Constraints
 
@@ -1004,7 +1005,7 @@ def extract_plugin_zip(zip_path: Path, *, cache_root: Path | None = None) -> Pat
 - Consumes: Task 6; `trust.record_plugin_trust`, `trust.plugin_dangerous_allowed` (existing); `discovery.enabled_plugin_mcp_servers(*, headless, active_ids)` (existing public name).
 - Produces: `discover_plugins(*, native_roots=None, claude_code_dir=None, enabled_state=None, inline_dirs: list[Path] | None = None) -> list[Plugin]` (keep every keyword PR 1 to 6 added). `inline_dirs=None` means `inline.plugin_dirs_from_env()`. After all other sources are merged into the `seen` dict and before the enabled-flag pass: `load_inline_plugins(inline_dirs, project_dir=cc_settings.default_project_dir(), enabled_state=enabled_state)`, then for each inline plugin delete every `seen` entry whose `Plugin.name` equals its name with `logger.info("--plugin-dir {}@inline replaces installed plugin {} for this session", name, pid)`, then `seen[ip.id] = ip`. Import `inline` and `cc_settings` inside the function. `reload_registry` and `/reload-plugins` are unchanged: they call `discover_plugins()` with defaults, which re-reads the env list and re-extracts a changed zip.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_inline_discovery.py
@@ -1109,10 +1110,10 @@ def test_inline_trust_is_keyed_by_content_hash(tmp_path, monkeypatch):
     assert discovery.enabled_plugin_mcp_servers(active_ids={"inline/foo"}) == {}
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_inline_discovery.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: discover_plugins() got an unexpected keyword argument 'inline_dirs'`.
-- [ ] **Step 3: Implement** the Produces above. Add `from loguru import logger` at module top. Update the module docstring with one sentence: `--plugin-dir` / `ZIRO_PLUGIN_DIRS` plugins load last for the session as `inline/<name>` and replace same-named plugins.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_inline_discovery.py tests/test_plugins_discovery.py tests/test_plugin_mcp_scope.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): --plugin-dir plugins replace same-named installs per session` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_inline_discovery.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: discover_plugins() got an unexpected keyword argument 'inline_dirs'`.
+- [x] **Step 3: Implement** the Produces above. Add `from loguru import logger` at module top. Update the module docstring with one sentence: `--plugin-dir` / `ZIRO_PLUGIN_DIRS` plugins load last for the session as `inline/<name>` and replace same-named plugins.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_inline_discovery.py tests/test_plugins_discovery.py tests/test_plugin_mcp_scope.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): --plugin-dir plugins replace same-named installs per session` (trailer).
 
 ### Task 8: `--plugin-dir` flag (trust through PR 2's `/plugins trust <id>`)
 
