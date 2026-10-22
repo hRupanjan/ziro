@@ -499,6 +499,19 @@ async def test_server_text_in_an_error_is_labelled_and_cannot_end_its_quotation(
         m.shutdown()
 
 
+async def test_a_method_the_server_lacks_is_reported_as_unsupported(tmp_path):
+    # live pyright answers -32601 to textDocument/implementation
+    f = tmp_path / "a.py"
+    f.write_text("x\n", encoding="utf-8")
+    m = _manager(tmp_path, fake_spec(tmp_path))
+    try:
+        with pytest.raises(LspUnavailable) as err:
+            await m.query(f, "textDocument/noSuchThing", {})
+        assert 'LSP server "fake" does not support this request (code -32601)' in str(err.value)
+    finally:
+        m.shutdown()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 @pytest.mark.parametrize("how", ["sigterm", "sighup", "chained", "ignored"])
 def test_a_fatal_signal_kills_the_servers_without_stealing_the_applications_handler(tmp_path, how):

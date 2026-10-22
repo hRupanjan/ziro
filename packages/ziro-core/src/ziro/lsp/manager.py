@@ -519,7 +519,8 @@ class LspManager:
             raise LspUnavailable(f'LSP server "{name}" did not answer {method} '
                                  f"within {srv.spec.config.request_timeout} ms") from exc
         except LspResponseError as exc:
-            raise LspUnavailable(f'LSP server "{name}" returned an error (code {exc.code}).{_detail(exc.message)}') from exc
+            what = "does not support this request" if exc.code == -32601 else "returned an error"  # pyright has no implementation
+            raise LspUnavailable(f'LSP server "{name}" {what} (code {exc.code}).{_detail(exc.message)}') from exc
         except LspClosedError as exc:
             raise LspUnavailable(f'LSP server "{name}" stopped.{_detail(exc)}') from exc
 
