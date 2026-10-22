@@ -851,7 +851,7 @@ def test_validate_does_not_build_the_registry(tmp_path):
   - `def disabled_inline_names(*, project_dir: Path | None, enabled_state: Mapping[str, bool]) -> set[str]` (Decision 15).
   - `def load_inline_plugins(paths: Sequence[Path], *, project_dir: Path | None, enabled_state: Mapping[str, bool], cache_root: Path | None = None) -> list[Plugin]` (Decisions 13 to 15; per path `try/except Exception` logs `logger.warning("--plugin-dir {}: {}", path, exc)` and continues; a name that is empty or matches `[\s/\\:@]` is logged and skipped; disabled names log `logger.info("--plugin-dir {}@inline is disabled by settings", name)`; duplicates log `logger.warning("--plugin-dir {}@inline is given twice; keeping {}", name, first_dir)`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_inline.py
@@ -965,8 +965,8 @@ def test_load_inline_plugins(tmp_path):
     assert "missing" in text
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_inline.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'inline' from 'ziro.plugins'`.
-- [ ] **Step 3: Implement** per Interfaces and Decisions 13 to 16. Zip core (PR 5's extractor validates every entry before writing anything):
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_inline.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'inline' from 'ziro.plugins'`.
+- [x] **Step 3: Implement** per Interfaces and Decisions 13 to 16. Zip core (PR 5's extractor validates every entry before writing anything):
 
 ```python
 def extract_plugin_zip(zip_path: Path, *, cache_root: Path | None = None) -> Path:
@@ -991,8 +991,8 @@ def extract_plugin_zip(zip_path: Path, *, cache_root: Path | None = None) -> Pat
 ```
 
   `_plugin_root(dest)`: `dest` when `_looks_like_plugin(dest)`; else the single non-dot subdirectory when there is exactly one and it looks like a plugin; else `InlinePluginError(f"{dest.name}: no plugin found in the archive")`. `disabled_inline_names` takes `load_cc_settings(project_dir).enabled_plugins` (PR 4 already merged user, project and local), keeps keys ending `@inline` whose value `is False`, then adds the Ziro-state keys. `load_inline_plugins` sets `plugin.id = f"{INLINE_MARKET}/{plugin.name}"` and `plugin.origin = "inline"`; it never writes any state file.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): session-only inline plugins from dirs and zips` (trailer).
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): session-only inline plugins from dirs and zips` (trailer).
 
 ### Task 7: Fold inline plugins into discovery
 

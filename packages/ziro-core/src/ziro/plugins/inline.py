@@ -1,0 +1,285 @@
+"""Session-only "inline" plugins (``--plugin-dir`` / ``ZIRO_PLUGIN_DIRS``, D23, D60, D64).
+
+An entry is a plugin directory or a ``.zip``; it loads for the session as
+``inline/<name>`` (``<name>@inline`` in settings keys and log lines) and replaces
+an installed plugin with the same manifest name. Nothing here writes a state file
+and nothing here trusts anything:
+
+* An inline plugin is NOT trusted by being named. It has a different id from any
+  installed plugin, so no trust record carries over; every code-running part is
+  gated by ``trust.plugin_dangerous_allowed("inline/<name>", <dir>)`` (content
+  hash, off under ``ZIRO_STRICT_SECURITY`` and in headless runs) like any other
+  plugin, and ``/plugins trust inline/<name>`` is how a user grants it (D65).
+* A ``.zip`` is UNTRUSTED input. It is extracted only through the PR 6 bundle
+  machinery (:func:`ziro.plugins.bundles.ensure_extracted`), which uses PR 5's
+  :func:`ziro.plugins.fetchers.safe_extract` (traversal, absolute names, links,
+  devices, bombs and caps, a corrupt archive is a ``FetchError``) into a
+  Ziro-owned cache dir, binds the tree to the sha256 of the zip through a record
+  OUTSIDE the tree, verifies the tree against the archive before every use and
+  rebuilds it on a mismatch. The cache is never the user's cwd.
+* The env list is bounded, and every entry is resolved and checked. A bad entry
+  is logged and skipped; nothing here raises out of discovery.
+
+Import-light (stdlib, loguru, ``ziro.plugins.*``); the heavy modules load inside
+the functions that need them. It logs through loguru and never prints.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import unicodedata
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from loguru import logger
+
+from ziro.plugins.text import printable_ascii
+
+if TYPE_CHECKING:  # pragma: no cover - only the types
+    from ziro.plugins.models import Plugin
+
+INLINE_MARKET = "inline"
+ENV_VAR = "ZIRO_PLUGIN_DIRS"
+
+# The most entries one session loads, and the longest entry that is looked at.
+MAX_INLINE_PATHS = 16
+MAX_PATH_CHARS = 4096
+MAX_NAME_CHARS = 100
+
+_BAD_NAME = re.compile(r"[\s/\\:@]")
+
+
+class InlinePluginError(ValueError):
+    """An inline entry cannot be loaded. The message is safe to show."""
+
+
+def _show(value: object) -> str:
+    """A path or message as a log fragment: ASCII only, no control characters, bounded."""
+    return printable_ascii(str(value))[:300]
+
+
+def plugin_dirs_from_env(environ: Mapping[str, str] | None = None) -> list[Path]:
+    """The ``ZIRO_PLUGIN_DIRS`` entries (split on ``os.pathsep``, stripped, empties dropped).
+
+    At most ``MAX_INLINE_PATHS`` are kept; an entry that is too long or holds a NUL
+    byte is skipped with a log line. The entries are NOT checked here."""
+    env = os.environ if environ is None else environ
+    out: list[Path] = []
+    for part in env.get(ENV_VAR, "").split(os.pathsep):
+        part = part.strip()
+        if not part:
+            continue
+        if len(out) >= MAX_INLINE_PATHS:
+            logger.warning("{} holds more than {} entries; the rest are ignored", ENV_VAR, MAX_INLINE_PATHS)
+            break
+        if len(part) > MAX_PATH_CHARS or "\0" in part:
+            logger.warning("{}: an entry is too long or holds a NUL byte and is skipped", ENV_VAR)
+            continue
+        try:
+            out.append(Path(part).expanduser())
+        except (RuntimeError, ValueError):
+            logger.warning("{}: {} cannot be expanded and is skipped", ENV_VAR, _show(part))
+    return out
+
+
+def _looks_like_plugin(d: Path) -> bool:
+    from ziro.plugins.discovery import _looks_like_plugin as looks
+
+    return looks(d)
+
+
+def _plugin_root(tree: Path) -> Path:
+    """The plugin inside an extracted tree: the tree itself, else its one non-dot,
+    non-link subdirectory, else an error."""
+    if _looks_like_plugin(tree):
+        return tree
+    try:
+        subs = [c for c in sorted(tree.iterdir())
+                if c.is_dir() and not c.is_symlink() and not c.name.startswith(".")]
+    except OSError as exc:
+        raise InlinePluginError(f"{_show(tree.name)}: {_show(exc)}") from exc
+    if len(subs) == 1 and _looks_like_plugin(subs[0]):
+        return subs[0]
+    raise InlinePluginError(f"{_show(tree.name)}: no plugin found in the archive")
+
+
+def extract_plugin_zip(zip_path: Path, *, cache_root: Path | None = None) -> Path:
+    """Extract an inline ``.zip`` once per content and return the plugin root inside.
+
+    The tree lands in ``<USER_ROOT>/plugins/.inline/<stem>-<sha256[:12]>/`` (the
+    leading dot keeps the native-root scan from listing it) through
+    :func:`ziro.plugins.bundles.ensure_extracted`: the tree is bound to the zip's
+    sha256 by a record outside the tree, checked against the archive on every
+    call and rebuilt when it does not match; an edited zip is a new tree (and the
+    superseded one is removed). Any failure is an ``InlinePluginError``."""
+    from ziro.core.paths import resolve_user_root
+    from ziro.plugins import bundles
+
+    base = cache_root if cache_root is not None else resolve_user_root() / "plugins" / ".inline"
+    try:
+        base = base.resolve()
+        base.mkdir(parents=True, exist_ok=True)
+        tree, error = bundles.ensure_extracted(base, zip_path)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise InlinePluginError(f"{_show(zip_path.name)}: {_show(exc)}") from exc
+    if tree is None:
+        raise InlinePluginError(f"{_show(zip_path.name)}: {_show(error)}")
+    return _plugin_root(tree)
+
+
+def _is_whole_machine(path: Path) -> bool:
+    """The filesystem root and the home dir are never a plugin (their ``bin`` or
+    ``skills`` entry would make the whole tree "plugin content")."""
+    try:
+        return path == Path(path.anchor) or path == Path.home().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _resolve_entry(path: Path) -> Path:
+    try:
+        return path.expanduser().resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        raise InlinePluginError(f"{_show(path)}: does not exist or cannot be resolved") from None
+
+
+def materialize_plugin_path(path: Path, *, cache_root: Path | None = None) -> Path:
+    """The plugin directory an entry names: a directory that looks like a plugin
+    (returned resolved), or the root of an extracted ``.zip`` (suffix matched
+    case-insensitively). Anything else is an ``InlinePluginError``."""
+    resolved = _resolve_entry(path)
+    if resolved.is_dir():
+        if _is_whole_machine(resolved) or not _looks_like_plugin(resolved):
+            raise InlinePluginError(f"{_show(path)}: not a plugin directory or .zip")
+        return resolved
+    if resolved.is_file() and resolved.suffix.lower() == ".zip":
+        return extract_plugin_zip(resolved, cache_root=cache_root)
+    raise InlinePluginError(f"{_show(path)}: not a plugin directory or .zip")
+
+
+def disabled_inline_names(*, project_dir: Path | None, enabled_state: Mapping[str, bool]) -> set[str]:
+    """The inline plugin names switched off: ``"<name>@inline": false`` in the CC
+    ``enabledPlugins`` (PR 4 merges user, project and local; an untrusted project may
+    only switch a plugin OFF), and ``<name>@inline`` / ``inline/<name>`` ``false`` in
+    Ziro's own state. Settings files are never parsed here (D77)."""
+    from ziro.plugins.cc_settings import load_cc_settings
+
+    suffix = f"@{INLINE_MARKET}"
+    off = {key.removesuffix(suffix) for key, value in load_cc_settings(project_dir).enabled_plugins.items()
+           if value is False and key.endswith(suffix)}
+    for key, value in enabled_state.items():
+        if value is not False:
+            continue
+        if key.endswith(suffix):
+            off.add(key.removesuffix(suffix))
+        elif key.startswith(f"{INLINE_MARKET}/"):
+            off.add(key.removeprefix(f"{INLINE_MARKET}/"))
+    return off
+
+
+def _name_problem(name: str) -> str | None:
+    """Why a plugin name cannot become the inline id ``inline/<name>`` (None: it can).
+
+    The id is a path component of state and data dirs and a key of the trust store,
+    so a name that could escape the namespace (a separator, ``..``), forge another
+    key (``@``, ``:``) or hide in a log (control and bidi characters) is refused."""
+    if not name or not name.strip():
+        return "the name is empty"
+    if name in {".", ".."} or _BAD_NAME.search(name):
+        return "the name holds a space, a separator, '@' or ':'"
+    if len(name) > MAX_NAME_CHARS:
+        return "the name is too long"
+    if any(unicodedata.category(ch).startswith("C") for ch in name):
+        return "the name holds a control or format character"
+    return None
+
+
+def _zip_name_hint(entry: Path, root: Path) -> str | None:
+    """The zip's stem for a manifest-less plugin that sits at the top of its extraction
+    (the tree is named ``<stem>-<12 hex>``, which must not become the plugin name)."""
+    if entry.suffix.lower() != ".zip":
+        return None
+    return entry.stem if re.fullmatch(re.escape(entry.stem) + r"-[0-9a-f]{12}", root.name) else None
+
+
+def load_inline_plugins(
+    paths: Sequence[Path],
+    *,
+    project_dir: Path | None,
+    enabled_state: Mapping[str, bool],
+    cache_root: Path | None = None,
+) -> list[Plugin]:
+    """The inline plugins for ``paths``, as ``inline/<name>`` with ``origin="inline"``.
+
+    Never raises and never writes a state file: a bad entry is logged and skipped,
+    a disabled name is skipped, a name given twice keeps the first. When the disable
+    flags cannot be read, NOTHING is loaded (fail closed)."""
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+    from ziro.plugins.models import PluginSource
+
+    entries = list(paths)
+    if not entries:
+        return []
+    if len(entries) > MAX_INLINE_PATHS:
+        logger.warning("--plugin-dir: more than {} entries; the rest are ignored", MAX_INLINE_PATHS)
+        entries = entries[:MAX_INLINE_PATHS]
+    try:
+        disabled = disabled_inline_names(project_dir=project_dir, enabled_state=enabled_state)
+    except Exception as exc:  # noqa: BLE001 - unreadable disable flags: load nothing rather than ignore a flag
+        logger.warning("--plugin-dir plugins are not loaded: the disable flags could not be read ({})", _show(exc))
+        return []
+
+    out: list[Plugin] = []
+    first_dir: dict[str, Path] = {}
+    for path in entries:
+        try:
+            root = materialize_plugin_path(path, cache_root=cache_root)
+            hint = _zip_name_hint(Path(path), root)
+            plugin = import_claude_code(
+                root, source=PluginSource(kind="local", locator=str(root)),
+                scope="user", origin="inline", name_hint=hint)
+            name = plugin.name
+            problem = _name_problem(name)
+            if problem is not None:
+                logger.warning("--plugin-dir {}: {}; it is skipped", _show(path), problem)
+                continue
+            if name in disabled:
+                logger.info("--plugin-dir {}@inline is disabled by settings", _show(name))
+                continue
+            if name in first_dir:
+                logger.warning("--plugin-dir {}@inline is given twice; keeping {}", _show(name), _show(first_dir[name]))
+                continue
+            plugin.id = f"{INLINE_MARKET}/{name}"
+            plugin.origin = "inline"
+            first_dir[name] = root
+            out.append(plugin)
+        except Exception as exc:  # noqa: BLE001 - one bad entry never sinks discovery
+            logger.warning("--plugin-dir {}: {}", _show(path), _show(exc))
+    return out
+
+
+def fold_inline(seen: dict[str, Plugin], inline_dirs: Sequence[Path] | None, enabled_state: Mapping[str, bool]) -> None:
+    """Add the inline plugins to the discovered ``seen`` map (``id`` -> plugin).
+
+    ``inline_dirs`` None reads ``ZIRO_PLUGIN_DIRS``. An inline plugin removes every
+    plugin with the same manifest name (logged) and takes ``inline/<name>``; one
+    that would land on the id of an installed plugin with ANOTHER name is skipped
+    (an installed id is never silently taken over). Without entries this is a no-op
+    that costs one env read."""
+    dirs = plugin_dirs_from_env() if inline_dirs is None else list(inline_dirs)
+    if not dirs:
+        return
+    from ziro.plugins.cc_settings import default_project_dir
+
+    for ip in load_inline_plugins(dirs, project_dir=default_project_dir(), enabled_state=enabled_state):
+        clash = seen.get(ip.id)
+        if clash is not None and clash.name != ip.name:
+            logger.warning("--plugin-dir {}@inline is skipped: {} is an installed plugin with another name",
+                           _show(ip.name), _show(ip.id))
+            continue
+        for pid in [pid for pid, p in seen.items() if p.name == ip.name]:
+            del seen[pid]
+            logger.info("--plugin-dir {}@inline replaces installed plugin {} for this session", _show(ip.name), _show(pid))
+        seen[ip.id] = ip
