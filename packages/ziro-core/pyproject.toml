@@ -46,6 +46,7 @@ dependencies = [
     "pillow>=12.0,<13",  # image dimensions for media stubs and token estimates (ziro.io.media)
     "ddgs>=9,<10",  # keyless DuckDuckGo backend for the native web_search tool
     "psutil~=7.0.0",  # cross-platform proc liveness + start-time (durable bg shells PID-reuse guard)
+    "lsprotocol~=2025.0.0",  # LSP types for the plugin LSP client (ziro.lsp, spec D57)
     "regex>=2024",
     "keyring>=25.6,<27",  # OS credential store for sensitive plugin userConfig values (spec D12)
 ]

@@ -65,6 +65,12 @@
 24. **Schemas and doctor:** no Ziro config model changes (plugin LSP config is not a Ziro config file), so `ziro schema --write` is not needed and `config_doctor/effects.py` is unchanged; `ziro schema --check` still runs as a gate.
 25. **Acceptance with a real server:** outside pytest only (Task 11), against a real `pyright-langserver` (`npm i -g pyright` allowed on the server), output recorded in the PR body. A full agent turn through the TUI with a trusted pyright-lsp plugin is a manual follow-up (it costs a model call).
 
+## Run notes
+
+- **PR 8 start commit:** `2f5819674bcff133183a6241857b421fde56950b` (tip of `feat/plugins-cc-7-validator`). All six consumed-name checks passed unchanged. `.nightly/baseline-failures.txt` exists and is empty (0 known failures; the two known flakes, `test_the_session_end_leaves_no_child_process` and `test_long_chain_with_missing_tail_is_fast`, are re-run alone when they fail).
+- **Commit trailer:** the operator's instruction for this run is `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`; it replaces the Opus line in Global Constraints.
+- **Task 1, URI helpers hardened (audit lesson: the LSP server is hostile input).** `uri_to_path` and `uri_key` take an optional keyword `root`; with it, a path that resolves (realpath) outside `root` is `None`. Without `root` the result is still `None` for: non-`file:` schemes, relative paths, `..` segments (also percent-encoded), NUL bytes, URIs over 32 KiB, malformed netlocs (`urlparse` `ValueError`), and a remote host on POSIX. The plan's `unquote` followed by `url2pathname` decoded twice (`%2520` became a space); the helper now decodes once and converts the Windows drive and UNC forms itself (`_local_path_text(uri, windows=...)`, testable on Linux). Decision 14's UNC prefix is kept on Windows only.
+
 ## Review Focus
 
 1. An untrusted plugin, a headless (unattended) run, `ZIRO_STRICT_SECURITY=1` and a thread-inactive plugin never yield a spec, so no process spawns. Test: Task 4 `test_lsp_servers_inert_until_trusted_and_never_headless_or_strict`.
@@ -87,7 +93,7 @@
 - Produces: `ziro.lsp.uris`: `path_to_uri(path: Path) -> str`, `uri_to_path(uri: str) -> Path | None`, `path_key(path: Path) -> str`, `uri_key(uri: str) -> str | None`. `ziro.lsp` package (docstring only in this task; exports land in Tasks 6, 7 and 9).
 - Consumes: nothing.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 # tests/test_lsp_uris.py
@@ -128,8 +134,8 @@ def test_lsprotocol_is_a_hard_dependency():
     assert types.TEXT_DOCUMENT_PUBLISH_DIAGNOSTICS == "textDocument/publishDiagnostics"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_lsp_uris.py -q -p no:cacheprovider`. Expected: FAIL at collection, `ModuleNotFoundError: No module named 'ziro.lsp'`.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_lsp_uris.py -q -p no:cacheprovider`. Expected: FAIL at collection, `ModuleNotFoundError: No module named 'ziro.lsp'`.
+- [x] **Step 3: Implement.**
   - In `packages/ziro-core/pyproject.toml` add to `dependencies`, after the `psutil` line: `"lsprotocol~=2025.0.0",  # LSP types for the plugin LSP client (ziro.lsp, spec D57)`. Run `uv lock` then `uv sync --all-packages --group evals`.
   - `ziro/lsp/__init__.py`: module docstring `"""Plugin LSP client (spec 8b, D57): servers declared by trusted, active plugins."""` and nothing else yet.
   - `ziro/lsp/uris.py`:
@@ -171,8 +177,8 @@ def uri_key(uri: str) -> str | None:
     return path_key(path) if path is not None else None
 ```
 
-- [ ] **Step 4: Run** the same command. Expected: PASS (one platform test skipped). Then `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `build(lsp): add lsprotocol dependency and ziro.lsp uri helpers` with `packages/ziro-core/pyproject.toml`, `uv.lock`, the new files and this plan (trailer).
+- [x] **Step 4: Run** the same command. Expected: PASS (one platform test skipped). Then `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `build(lsp): add lsprotocol dependency and ziro.lsp uri helpers` with `packages/ziro-core/pyproject.toml`, `uv.lock`, the new files and this plan (trailer).
 
 ### Task 2: JSON-RPC framing and connection
 
