@@ -122,9 +122,10 @@ def test_theme_and_output_style_commands_list_plugin_extras_only_when_trusted(sa
         return
     assert "style-plug:terse" in listed and "style-plug:ocean" in themes, themes
     tui.submit("/output-style style-plug:terse")
-    tui.wait_text("style-plug:terse", 30)
+    tui.wait_text("Output style set to style-plug:terse.")
     tui.submit("/theme style-plug:ocean")
-    tui.wait_text("ocean", 30)
+    tui.wait_text("Theme set to style-plug:ocean.")
+    tui.settle()
     tui.submit("hello")
     tui.wait_text("styled reply")
     assert tui.quit() == 0

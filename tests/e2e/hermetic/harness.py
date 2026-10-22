@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import select
 import shutil
 import signal
@@ -138,7 +139,7 @@ class Sandbox:
         if machine.is_dir():
             for f in machine.iterdir():
                 if f.is_file() and not (cache / f.name).exists():
-                    shutil.copyfile(f, cache / f.name)
+                    (cache / f.name).symlink_to(f)   # a link, not a copy: the file is 5 MB and every test would pay it
         # Fresh (24 h TTL) catalog caches: the live fetch is then never attempted.
         (self.ziro_home / "openai_model_catalog.json").write_text(json.dumps([MODEL_ID]), encoding="utf-8")
         (self.ziro_home / "model_catalog.json").write_text(json.dumps({MODEL_ID: {
@@ -502,6 +503,18 @@ class Tui:
     def submit(self, text: str) -> None:
         self._tt("submit", text)
 
+    def settle(self, timeout_s: float = CALL_TIMEOUT_S) -> None:
+        """Return once no activity spinner (a braille glyph) has been on screen for two reads in a row: a command
+        or a plugin hot-load that is still running QUEUES the next line instead of running it, so a test that
+        cannot name a result text waits for the UI to be idle."""
+        calm = 0
+        deadline = time.monotonic() + timeout_s
+        while calm < 2:
+            if time.monotonic() > deadline:
+                raise AssertionError("the TUI never went idle\n" + self.sb.diagnostics(self._screen_quiet()))
+            calm = calm + 1 if not _SPINNER.search(self.screen()) else 0
+            time.sleep(0.15)
+
     def type(self, text: str) -> None:
         """Type without Enter (a palette is filtered by what is typed)."""
         self._tt("type", text)
@@ -537,6 +550,9 @@ class Tui:
     def close(self) -> None:
         self._tt("close", check=False, timeout=30)
         self._tt("daemon", "stop", check=False, timeout=30)
+
+
+_SPINNER = re.compile("[\u2800-\u28ff]")
 
 
 def poll(cond: Callable[[], bool], what: str, *, timeout_s: float = CALL_TIMEOUT_S,

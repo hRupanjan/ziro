@@ -171,7 +171,7 @@ def test_repl_ctrl_c_at_the_prompt_exits_the_process(sandbox: Sandbox):
     repl.expect("You:")
     repl.send("\x03")
     repl.expect("Goodbye.")
-    assert repl.wait(10) == 0
+    assert repl.wait(5) == 0
 
 
 # ---- installs --------------------------------------------------------------------------------

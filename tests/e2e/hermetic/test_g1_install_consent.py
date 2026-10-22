@@ -82,11 +82,12 @@ def test_tui_install_confirm_safe_installs_with_dangerous_parts_inert_then_a_com
     tui.wait_text("/plugins cancel")
     tui.submit("/plugins confirm safe")
     tui.wait_text("dangerous parts inert)")
-    tui.wait_text("/plugins confirm safe…", gone=True)   # the commit worker is still busy: a command typed now is queued
+    tui.settle()                                         # the commit worker is still busy: a command typed now is queued
     poll(lambda: ID in plugin(sandbox, "list").stdout, "the ledger to list the plugin")
     assert trusted_ids(sandbox) == []
     tui.submit("/plugins reload")                         # see the xfail below: the TUI needs this to list the commands
     tui.wait_text("OK - 1 plugins")
+    tui.settle()
     tui.type("#cmd-agent:pla")
     tui.wait_text("A command without a shell block.")   # the palette lists it
     tui.submit("in zed")
@@ -128,7 +129,7 @@ def test_tui_install_confirm_lists_the_new_commands_without_a_reload(sandbox: Sa
     tui.submit("/plugins confirm safe")
     tui.wait_text("dangerous parts inert)")
     tui.type("#cmd-agent:pla")
-    tui.wait_text("A command without a shell block.", 10)
+    tui.wait_text("A command without a shell block.", 6)
 
 
 @requires_tui_test
@@ -143,4 +144,4 @@ def test_tui_command_typed_during_the_plugin_commit_runs_when_it_ends(sandbox: S
     tui.wait_text("/plugins cancel")
     tui.submit("/plugins confirm safe")
     tui.submit("/plugins reload")
-    tui.wait_text("OK - 1 plugins", 20)
+    tui.wait_text("OK - 1 plugins", 8)
