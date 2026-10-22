@@ -12,12 +12,18 @@ vendor name of its own.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from ziro.plugins import cc_settings
+from ziro.plugins.adapters.import_claude_code import import_claude_code
+from ziro.plugins.manifest import load_manifest
+from ziro.plugins.models import PluginOrigin, PluginSource
+from ziro.plugins.user_config import parse_user_config
 from ziro.plugins.vendor_policy import load_vendor_policy
 
 Level = Literal["error", "warning", "note"]
@@ -107,3 +113,149 @@ def check_name(name: str, *, what: str = "Plugin", reserved: bool = True) -> lis
         out.append(Finding("warning", f'{what} name "{name}" is not kebab-case '
                                       "(lowercase letters, digits and single hyphens)"))
     return out
+
+
+PLUGIN_JSON_AT_ROOT = "plugin.json at the plugin root is ignored; the manifest belongs in .claude-plugin/plugin.json"
+CLAUDE_MD_AT_ROOT = "CLAUDE.md at the plugin root is not loaded as project context"
+NO_MANIFEST = "No .claude-plugin/plugin.json: the plugin loads by its default layout and is named after its directory"
+
+KNOWN_MANIFEST_KEYS = frozenset({
+    "$schema", "name", "version", "description", "author", "homepage", "repository", "license",
+    "keywords", "displayName", "skills", "commands", "agents", "hooks", "mcpServers", "lspServers",
+    "outputStyles", "themes", "workflows", "userConfig", "channels", "dependencies", "defaultEnabled",
+    "settings", "experimental",
+})
+
+MAX_JSON_BYTES = 1024 * 1024  # a manifest or marketplace file is a few KB; more is not read
+
+_ERROR_MARKERS = ("path escapes plugin directory", "path not found", 'path must start with "./"',
+                  "path must be a string", "is not a valid URL",
+                  "has conflicting manifests", "headers are not supported")
+_WARNING_MARKERS = ("folder is ignored because the manifest sets", PLUGIN_JSON_AT_ROOT,
+                    "is shadowed by a skill of the same name")
+
+
+def classify_import_note(message: str, *, from_manifest: bool) -> Level:
+    """The level of a PR 1 to 6 import string: the loader dropped the thing (error), a
+    precedence or placement quirk (warning), or a Ziro support note (note)."""
+    if any(m in message for m in _ERROR_MARKERS):
+        return "error"
+    if any(m in message for m in _WARNING_MARKERS):
+        return "warning"
+    return "error" if from_manifest else "note"
+
+
+def read_json_capped(path: Path) -> tuple[object, str | None]:
+    """Read a JSON file as an untrusted input: size capped, never raises.
+
+    Returns ``(value, None)`` or ``(None, reason)``. A nesting that overflows the parser's
+    stack (RecursionError) is a reason, not a crash.
+    """
+    name = path.name
+    try:
+        if path.stat().st_size > MAX_JSON_BYTES:
+            return None, f"{name} is larger than {MAX_JSON_BYTES} bytes and is not read"
+        with path.open("rb") as fh:
+            raw = fh.read(MAX_JSON_BYTES + 1)
+        return json.loads(raw.decode("utf-8")), None
+    except json.JSONDecodeError as exc:
+        return None, f"{name} is not valid JSON: {exc.msg} at line {exc.lineno} column {exc.colno}"
+    except RecursionError:
+        return None, f"{name} is nested too deeply to read"
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return None, f"{name} could not be read: {type(exc).__name__}"
+
+
+def _origin_for(plugin_dir: Path) -> PluginOrigin:
+    """``claude-code`` for a tree inside the Claude Code config dir (honors CLAUDE_CONFIG_DIR,
+    D67/D85), so a bundle of that install is read against the Ziro data dir (D81), never ``~/.claude``."""
+    try:
+        if plugin_dir.resolve().is_relative_to(cc_settings.user_settings_dir().resolve()):
+            return "claude-code"
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return "marketplace"
+
+
+def _is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
+def _manifest_findings(raw: dict[str, object], report: ValidationReport) -> None:
+    for key in sorted(k for k in raw if k not in KNOWN_MANIFEST_KEYS):
+        report.add("warning", f'Unknown top-level field "{key}" in plugin.json')
+    name = raw.get("name")
+    if not isinstance(name, str) or not name.strip():
+        report.add("error", 'plugin.json: missing required field "name"')
+    for field_name in ("version", "description", "author"):
+        if not raw.get(field_name):
+            report.add("warning", f'plugin.json has no "{field_name}"')
+
+
+def validate_plugin_dir(plugin_dir: Path) -> ValidationReport:
+    """Validate one plugin directory. Pure and read-only; never raises."""
+    report = ValidationReport(kind="plugin", path=plugin_dir, name=plugin_dir.name)
+    try:
+        _validate_plugin_dir(plugin_dir, report)
+    except Exception as exc:  # noqa: BLE001 - hostile input must become a reported error
+        report.add("error", f"Import failed: {type(exc).__name__}: {exc}")
+    return report
+
+
+def _validate_plugin_dir(plugin_dir: Path, report: ValidationReport) -> None:
+    shown = plugin_dir.as_posix()
+    if not plugin_dir.exists():
+        report.add("error", f"{shown} does not exist")
+        return
+    if not plugin_dir.is_dir():
+        report.add("error", f"{shown} is not a plugin or marketplace directory")
+        return
+    manifest_path = plugin_dir / ".claude-plugin" / "plugin.json"
+    has_manifest = _is_file(manifest_path)
+    if has_manifest:
+        try:
+            too_big = manifest_path.stat().st_size > MAX_JSON_BYTES
+        except OSError:
+            too_big = False
+        if too_big:  # load_manifest reads without a cap, so an oversized file is refused first
+            report.add("error", f"plugin.json is larger than {MAX_JSON_BYTES} bytes and is not read")
+            return
+    manifest, merrs = load_manifest(plugin_dir)
+    raw: dict[str, object] | None = None
+    if not has_manifest:
+        report.add("note", NO_MANIFEST)
+    elif manifest is not None:
+        data, reason = read_json_capped(manifest_path)
+        if isinstance(data, dict):
+            raw = data
+            _manifest_findings(raw, report)
+        elif reason:
+            report.add("error", reason)
+    named = raw.get("name") if raw is not None else None
+    if isinstance(named, str) and named.strip():
+        report.name = named
+    if raw is None or named:  # a manifest without a name has its error already
+        for finding in check_name(report.name):
+            report.add(finding.level, finding.message)
+    if _is_file(plugin_dir / "plugin.json"):
+        report.add("warning", PLUGIN_JSON_AT_ROOT)
+    if _is_file(plugin_dir / "CLAUDE.md"):
+        report.add("warning", CLAUDE_MD_AT_ROOT)
+    if raw is not None and "userConfig" in raw:
+        for message in parse_user_config(raw["userConfig"])[1]:
+            report.add("error", message)
+    for message in merrs:
+        report.add(classify_import_note(message, from_manifest=True), message)
+    try:
+        plugin = import_claude_code(
+            plugin_dir, source=PluginSource(kind="local", locator=str(plugin_dir)), scope="user",
+            origin=_origin_for(plugin_dir),
+        )
+    except Exception as exc:  # noqa: BLE001 - the importer's failure is a finding
+        report.add("error", f"Import failed: {type(exc).__name__}: {exc}")
+        return
+    for message in plugin.import_errors:
+        report.add(classify_import_note(message, from_manifest=False), message)

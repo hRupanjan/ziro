@@ -20,6 +20,7 @@
 **Run notes:**
 - BASE DEVIATION: PR 7 is cut from `audit/plugins-cc-merged` (PR #159, the independent security-audit fixes on top of PR 6), NOT from `feat/plugins-cc-6-extras`: `git switch -c feat/plugins-cc-7-validator audit/plugins-cc-merged` (that branch is checked out in another worktree, so the new branch is cut from it instead). PR 7 start commit: `83c6484e4f46a7f83be08494212ba21f34efd1c0`. The `.nightly/baseline-failures.txt` baseline (empty) and `.nightly/scan-pr6.json` already existed.
 - Trailer on this run's commits: `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>` (the operator's instruction replaces the trailer named in Global Constraints).
+- Task 2 deviations: PR 1 reports a manifest path that does not start with `./` as `<key> path must start with "./": <rel>` (the loader drops it), so `classify_import_note` treats `path must start with "./"` and `path must be a string` as errors (Decision 2: the loader drops the thing), and the plan's `test_escaping_path_is_error` uses `./../x.md` for the real-escape case with a new `test_path_without_dot_slash_is_error`. Hardening beyond the plan (the tree is untrusted input): a `plugin.json` over 1 MiB is refused before `load_manifest` reads it, the validator's own re-read is size capped and catches `RecursionError`, and `validate_plugin_dir` wraps the whole analysis so any exception becomes `Import failed: <Type>: <msg>`; a path that exists but is not a directory reports `<path> is not a plugin or marketplace directory`.
 
 ## Global Constraints
 
@@ -218,7 +219,7 @@ def check_name(name: str, *, what: str = "Plugin", reserved: bool = True) -> lis
   - `def classify_import_note(message: str, *, from_manifest: bool) -> Level` (Decision 2).
   - `def validate_plugin_dir(plugin_dir: Path) -> ValidationReport`, in this order: (1) missing dir: `<path> does not exist`, return; (2) `manifest, merrs = load_manifest(plugin_dir)`; (3) when `.claude-plugin/plugin.json` is absent: note `NO_MANIFEST`; when it exists and `manifest is not None`: re-read it with `json.loads` into `raw: dict[str, object]` (skip if not a dict) and run unknown-key warnings (sorted), the missing-`name` error, and the three `plugin.json has no "<f>"` warnings (falsy value counts as missing); (4) `report.name` = the manifest `name` when it is a non-empty string, else the directory name; `check_name(report.name)` findings are added unless the manifest exists without a `name`; (5) root `plugin.json`: warning `PLUGIN_JSON_AT_ROOT`; root `CLAUDE.md`: warning `CLAUDE_MD_AT_ROOT`; (6) when `raw` has `userConfig`: every `parse_user_config` error string as an error; (7) every `merrs` string with `classify_import_note(m, from_manifest=True)`; (8) `plugin = import_claude_code(plugin_dir, source=PluginSource(kind="local", locator=str(plugin_dir)), scope="user", origin=_origin_for(plugin_dir))` inside `try/except Exception as exc` (error `Import failed: <exc>`), then every `plugin.import_errors` string with `from_manifest=False`. Task 3 adds the component checks after step 8. `_origin_for(plugin_dir) -> PluginOrigin`: `"claude-code"` when `plugin_dir.resolve()` lies inside `cc_settings.user_settings_dir().resolve()` (honors `CLAUDE_CONFIG_DIR`, D67/D85), else `"marketplace"`; so a bundle of a Claude Code install extracts under the Ziro data dir (D81), never inside `~/.claude`. `import_claude_code` is imported at module top of `validate.py` (a `ziro.plugins` module, import-light).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_validate_plugin.py
@@ -339,8 +340,8 @@ def test_classification_table():
     assert classify_import_note("anything else", from_manifest=True) == "error"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_validate_plugin.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'CLAUDE_MD_AT_ROOT' from 'ziro.plugins.validate'`.
-- [ ] **Step 3: Implement** the Interfaces above. Paths in messages use `Path.as_posix()`. `classify_import_note`:
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_validate_plugin.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'CLAUDE_MD_AT_ROOT' from 'ziro.plugins.validate'`.
+- [x] **Step 3: Implement** the Interfaces above. Paths in messages use `Path.as_posix()`. `classify_import_note`:
 
 ```python
 _ERROR_MARKERS = ("path escapes plugin directory", "path not found", "is not a valid URL",
@@ -357,8 +358,8 @@ def classify_import_note(message: str, *, from_manifest: bool) -> Level:
     return "error" if from_manifest else "note"
 ```
 
-- [ ] **Step 4: Run** the same command plus `uv run pytest tests/test_plugin_validate_names.py tests/test_plugins_import.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): validate plugin manifests, D61 and root CLAUDE.md` (trailer).
+- [x] **Step 4: Run** the same command plus `uv run pytest tests/test_plugin_validate_names.py tests/test_plugins_import.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): validate plugin manifests, D61 and root CLAUDE.md` (trailer).
 
 ### Task 3: Hook and MCP checks
 
