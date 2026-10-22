@@ -1,0 +1,202 @@
+"""Local plugin directories and marketplaces for the hermetic e2e tests, generated at test time.
+
+Each builder takes the directory to create the plugin under and returns the plugin dir. All of
+them are valid under `ziro plugin validate --strict` (pinned by `tests/test_e2e_hermetic_fixtures.py`).
+Python helpers run with `sys.executable`, so no interpreter other than the one running the tests is needed.
+"""
+from __future__ import annotations
+
+import json
+import stat
+import sys
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from tests.e2e.hermetic.harness import Sandbox
+from tests.plugin_fx import fake_bin
+
+FAKE_LSP = Path(__file__).resolve().parents[2] / "fixtures" / "lsp" / "fake_lsp_server.py"
+LEFT_PAD = "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"
+
+# A fake npm / bun. The install child's environment is scrubbed (HOME survives it), so the record
+# goes to $HOME/pm.jsonl: one JSON line per call with the argv and the files of the cwd.
+_FAKE_PM = r"""
+import json, os, pathlib, sys
+cwd = pathlib.Path.cwd()
+with open(pathlib.Path(os.environ["HOME"]) / "pm.jsonl", "a") as f:
+    f.write(json.dumps({"tool": TOOL, "argv": sys.argv[1:],
+                        "files": sorted(p.name for p in cwd.iterdir())}) + "\n")
+(cwd / "node_modules" / "left-pad").mkdir(parents=True)
+(cwd / "node_modules" / "left-pad" / "package.json").write_text("{}")
+"""
+
+
+def _write(path: Path, text: str, *, executable: bool = False) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    if executable:
+        path.chmod(path.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+    return path
+
+
+def _plugin(root: Path, name: str, **manifest: Any) -> Path:
+    d = root / name
+    _write(d / ".claude-plugin" / "plugin.json",
+           json.dumps({"name": name, "version": "1.0.0", "description": f"{name} (hermetic fixture)",
+                       "author": {"name": "hermetic"}, **manifest}))
+    return d
+
+
+def _script(path: Path, body: str) -> Path:
+    """An executable Python script (shebang = this interpreter)."""
+    return _write(path, f"#!{sys.executable}\n{body}", executable=True)
+
+
+# ---- the plugin kinds ---------------------------------------------------------------------
+
+def skills_plugin(root: Path, name: str = "skills-node", *, node: bool = True) -> Path:
+    """A benign skills-only plugin; with `node`, a package.json + package-lock.json (left-pad 1.3.0)
+    so the Node-packages gate has something to install."""
+    d = _plugin(root, name)
+    _write(d / "skills" / "greet" / "SKILL.md",
+           "---\nname: greet\ndescription: Say hello with the HERMETIC-GREETING phrase.\n---\n"
+           "When asked to greet, reply with HERMETIC-GREETING.\n")
+    if node:
+        _write(d / "package.json", json.dumps({"name": name, "version": "1.0.0", "dependencies": {"left-pad": "1.3.0"}}))
+        _write(d / "package-lock.json", json.dumps({
+            "name": name, "version": "1.0.0", "lockfileVersion": 3,
+            "packages": {"": {"name": name, "version": "1.0.0", "dependencies": {"left-pad": "1.3.0"}},
+                         "node_modules/left-pad": {"version": "1.3.0", "resolved": LEFT_PAD}}}))
+    return d
+
+
+def hooks_plugin(root: Path, name: str = "hooks-plug", *, marker: str = "hook-ran.txt") -> Path:
+    """A UserPromptSubmit command hook that appends the event name to `$CLAUDE_PROJECT_DIR/<marker>`."""
+    d = _plugin(root, name)
+    script = _script(d / "hooks" / "mark.py",
+                     "import os, pathlib, sys\n"
+                     f"p = pathlib.Path(os.environ['CLAUDE_PROJECT_DIR']) / {marker!r}\n"
+                     "p.open('a').write(os.environ.get('CLAUDE_PLUGIN_ROOT', '?').split('/')[-1] + ' ran\\n')\n")
+    _write(d / "hooks" / "hooks.json", json.dumps({"hooks": {"UserPromptSubmit": [
+        {"hooks": [{"type": "command", "command": f'"${{CLAUDE_PLUGIN_ROOT}}/hooks/{script.name}"'}]}]}}))
+    return d
+
+
+_MCP_SERVER = r'''
+import json, sys
+TOOLS = [{"name": "echo", "description": "Echo the text back.",
+          "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}]
+for line in sys.stdin:
+    try:
+        msg = json.loads(line)
+    except ValueError:
+        continue
+    mid, method = msg.get("id"), msg.get("method")
+    if mid is None:
+        continue                      # a notification
+    if method == "initialize":
+        res = {"protocolVersion": msg["params"].get("protocolVersion", "2024-11-05"),
+               "capabilities": {"tools": {}}, "serverInfo": {"name": "hermetic-echo", "version": "1"}}
+    elif method == "tools/list":
+        res = {"tools": TOOLS}
+    elif method == "tools/call":
+        text = (msg["params"].get("arguments") or {}).get("text", "")
+        res = {"content": [{"type": "text", "text": "echo: " + text}]}
+    else:
+        res = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\n")
+    sys.stdout.flush()
+'''
+
+
+def mcp_stdio_plugin(root: Path, name: str = "mcp-plug") -> Path:
+    """A plugin with a stdio MCP server (`echo` tool) written in plain Python."""
+    d = _plugin(root, name)
+    _write(d / "server.py", _MCP_SERVER)
+    _write(d / ".mcp.json", json.dumps({"mcpServers": {"echo": {
+        "command": sys.executable, "args": ["${CLAUDE_PLUGIN_ROOT}/server.py"]}}}))
+    return d
+
+
+def monitor_plugin(root: Path, name: str = "mon-plug", *, command: str | None = None) -> Path:
+    """A monitor that prints one line (`tick`) and then idles until it is killed."""
+    d = _plugin(root, name)
+    cmd = command or f"{sys.executable} -c \"import time; print('monitor-line-1', flush=True); time.sleep(3600)\""
+    _write(d / "monitors" / "monitors.json", json.dumps([{"name": "tick", "command": cmd, "when": "always"}]))
+    return d
+
+
+def lsp_plugin(root: Path, name: str = "lsp-plug") -> Path:
+    """A language-server plugin whose server is the repo's fake LSP (`tests/fixtures/lsp`), for `.py` files."""
+    d = _plugin(root, name)
+    _script(d / "bin" / "fake-lsp", FAKE_LSP.read_text(encoding="utf-8"))
+    _write(d / ".lsp.json", json.dumps({"fake": {
+        "command": "${CLAUDE_PLUGIN_ROOT}/bin/fake-lsp", "extensionToLanguage": {".py": "python"}}}))
+    return d
+
+
+def bundle_plugin(root: Path, name: str = "bundle-plug") -> Path:
+    """A plugin that ships an MCP bundle (`echo.mcpb`) whose server is the Python echo server."""
+    d = _plugin(root, name, mcpServers=["./echo.mcpb"])
+    manifest = {"manifest_version": "0.3", "name": "echo", "version": "1.0.0",
+                "server": {"type": "python", "entry_point": "server/main.py",
+                           "mcp_config": {"command": "${__dirname}/server/main.py"}}}
+    main = zipfile.ZipInfo("server/main.py")
+    main.external_attr = (stat.S_IFREG | 0o755) << 16  # the command must live inside the bundle: an executable script
+    with zipfile.ZipFile(d / "echo.mcpb", "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("manifest.json", json.dumps(manifest))
+        z.writestr(main, f"#!{sys.executable}\n{_MCP_SERVER}")
+    return d
+
+
+def style_plugin(root: Path, name: str = "style-plug") -> Path:
+    """An output style (`terse`) and a theme (`ocean`)."""
+    d = _plugin(root, name)
+    _write(d / "output-styles" / "terse.md",
+           "---\nname: terse\ndescription: Answer in as few words as possible.\n---\nAnswer tersely: STYLE-MARKER.\n")
+    _write(d / "themes" / "ocean.json",
+           json.dumps({"name": "Ocean", "base": "dark", "overrides": {"claude": "#00aaff"}}))
+    return d
+
+
+KINDS = {"skills": skills_plugin, "hooks": hooks_plugin, "mcp": mcp_stdio_plugin, "monitor": monitor_plugin,
+         "lsp": lsp_plugin, "bundle": bundle_plugin, "style": style_plugin}
+
+
+def marketplace(root: Path, name: str, plugin_dirs: list[Path]) -> Path:
+    """A local marketplace listing the given plugin dirs (relative sources). Add it with
+    `ziro plugin marketplace add <name> <dir>`."""
+    d = root / name
+    (d / ".claude-plugin").mkdir(parents=True)
+    entries = []
+    for p in plugin_dirs:
+        link = d / "plugins" / p.name
+        link.parent.mkdir(exist_ok=True)
+        _copy_tree(p, link)
+        entries.append({"name": p.name, "source": f"./plugins/{p.name}", "description": p.name})
+    _write(d / ".claude-plugin" / "marketplace.json",
+           json.dumps({"name": name, "owner": {"name": "hermetic"}, "plugins": entries}))
+    return d
+
+
+def _copy_tree(src: Path, dst: Path) -> None:
+    import shutil
+    shutil.copytree(src, dst)
+
+
+# ---- the fake package managers ----------------------------------------------------------------
+
+def fake_package_managers(sb: Sandbox) -> Path:
+    """Put a fake npm and bun first on the child's PATH; returns the record file they append to."""
+    for tool in ("npm", "bun"):
+        fake_bin(sb.bindir, tool, f"TOOL = {tool!r}\n" + _FAKE_PM)
+    return sb.home / "pm.jsonl"
+
+
+def pm_calls(sb: Sandbox) -> list[dict[str, Any]]:
+    """What the fake npm / bun recorded, in order."""
+    path = sb.home / "pm.jsonl"
+    if not path.is_file():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]

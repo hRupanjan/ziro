@@ -268,10 +268,12 @@ class ScriptedModel:
         assert not left, "scripted steps never reached:\n" + "\n".join(_describe(s) for s in left) \
             + "\n" + self.dump()
 
-    def assert_clean(self) -> None:
-        """No unscripted request and no request that tried to leave the machine."""
+    def assert_clean(self, allow_stray: tuple[str, ...] = ()) -> None:
+        """No unscripted request and no request that tried to leave the machine (a stray whose
+        path contains one of `allow_stray` is a known, refused probe and does not count)."""
         problems = [f"UNSCRIPTED {r.summary()}" for r in self.unscripted] \
-            + [f"STRAY {r.method} {r.path} {r.note}" for r in self.stray]
+            + [f"STRAY {r.method} {r.path} {r.note}" for r in self.stray
+               if not any(a in r.path for a in allow_stray)]
         assert not problems, "\n".join(problems) + "\n" + self.dump()
 
     def dump(self, *, bodies: bool = False) -> str:
