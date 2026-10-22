@@ -794,8 +794,8 @@ explicitly trusted** — the security spine.
   everywhere a source is stored (marketplace add, install, download) so it never reaches the registry, the
   ledger or a log, and any stored one is shown through `fetchers.redact`; downloads are https-only, DNS-pinned, max 5 redirects, never
   loopback/link-local/metadata (`classify_address`), archives bounded (entries, bytes, zip directory) and
-  extracted through `safe_extract` (a corrupt archive of any kind leaves as `FetchError`); `git-subdir` and `local` copy links as links and refuse one that
-  resolves outside the tree (`_refuse_escaping_links`); npm runs in an empty tmp cwd with empty user/global config and the
+  extracted through `safe_extract` (a corrupt archive of any kind leaves as `FetchError`); `installer._stage_spec` refuses a link that resolves outside the staged tree for EVERY source kind
+  (`fetchers.refuse_escaping_links`, after the strip; it runs once, so a new kind is covered); npm runs in an empty tmp cwd with empty user/global config and the
   registry forced, and refuses tarball-looking names. Every child runs in its own process group and a
   timeout kills the tree (`core/proctree.py::kill_tree`, the one helper, shared with shell and CC hooks; it
   only signals a group the child leads and never our own). A `command`
@@ -810,7 +810,7 @@ explicitly trusted** — the security spine.
   "the marketplace does not offer it"), in `ziro plugin list`, `ziro plugin info` and `/plugins`; installing
   the dependency later brings the plugin back on its own, with no reinstall.
 - **Trust hash** (`core/trust.py`, `TRUST_HASH_ALGO = 4`: every path and content is length-prefixed, so no two trees share a hash; a record of algorithm 3 (or older) is recomputed under ITS OWN framing and migrates only when that still matches) skips `.git/`, `.mcpb-cache/` (except top-level `.mcpb-cache/downloads/`,
-  which is hashed; a staged tree has every `.mcpb-cache` stripped, so a plugin cannot ship unhashed code there) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
+  which is hashed; a staged tree has every `.mcpb-cache`, `node_modules` and `.git` (any depth) stripped, so a plugin cannot ship unhashed code there; the walk does not even list the excluded root dirs) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
   or repairing packages never untrusts). An extracted `.mcpb`/`.dxt` bundle lives in that excluded cache, so it
   is bound to the consented ARCHIVE bytes: the ARCHIVE is the authority (`plugins/bundles.py`: the archive is
   re-hashed and the tree is compared with the files the archive holds, derived from the archive's own bytes),
@@ -833,7 +833,8 @@ explicitly trusted** — the security spine.
   an executable of a nested directory on the PATH and the consent has to cover it (D53). A tree holding a directory the walk cannot enter is never
   consented to and its hash folds that path in. The trust store is written under a file lock, atomically (`state/fileio.file_lock`; the lock file holds one byte, so the Windows `msvcrt` lock really engages; on POSIX a SYMLINK at the lock path is refused (`O_NOFOLLOW`) and the write is refused too, because a lock that acts on another file is not a lock; on Windows there is no `O_NOFOLLOW`, so the lock path is opened as it is and the write stays atomic). An algorithm-1 record (no marker: every file of the tree was hashed) migrates silently (also when the legacy and current hashes agree) only when the
   tree holds no symlink resolving outside the plugin root; otherwise the legacy comparison keeps
-  applying. An algorithm-2 record (the excluded names were skipped at any depth) migrates only when the tree holds nothing under a nested excluded directory: otherwise that content was never covered by the consent, so the hash changed and the plugin needs a new consent (the record is left in place, MARKED `needs_consent`, so `ziro plugin list` / `/plugins` show "pending consent" and the retrust hint; it is never silently re-trusted). A future-algorithm record is never rewritten. The marketplace entry is written into the tree
+  applying. A link resolving outside the root is folded into the algorithm-4 hash as its link TEXT (tag `O`), so such a link
+  can never join a consented tree; an algorithm-2/3 record of a tree holding one is marked `needs_consent`. An algorithm-2 record (the excluded names were skipped at any depth) migrates only when the tree holds nothing under a nested excluded directory: otherwise that content was never covered by the consent, so the hash changed and the plugin needs a new consent (the record is left in place, MARKED `needs_consent`, so `ziro plugin list` / `/plugins` show "pending consent" and the retrust hint; it is never silently re-trusted). A future-algorithm record is never rewritten. The marketplace entry is written into the tree
   as `.ziro-entry.json`, so the hash covers it, and the entry `source` is rewritten to the canonical `./`
   when it resolves to the marketplace root (`plugins/entry_source.py::source_resolves_to_root`, the one
   place that decides "is root"). K10: a root entry that lists `skills` loads only those, never the default
@@ -888,7 +889,7 @@ explicitly trusted** — the security spine.
   loguru records go to `<workspace data>/logs/plugin-autoupdate.log`, never stderr
   (`main._route_autoupdate_logging`).
 - **Node packages (D93)**: `plugins/node_deps.py` installs a Ziro-installed, trusted plugin's packages the
-  way Claude Code does, under strict rules. A `node_modules` (and `.mcpb-cache`) a plugin SHIPS is never kept: every staged
+  way Claude Code does, under strict rules. A `node_modules`, `.mcpb-cache` or `.git` a plugin SHIPS is never kept: every staged
   tree is stripped before hashing (fail-closed on an unreadable dir) and the packages are rebuilt from the
   hashed lockfile; the record of what Ziro installed lives in a Ziro-owned state file keyed by the install id
   (`<USER_ROOT>/node-deps.json`: the tree path plus the lockfile and `package.json` digests), NEVER in the

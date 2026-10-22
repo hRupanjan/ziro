@@ -360,10 +360,12 @@ def check_node_install(plugin_dir: Path) -> tuple[NodePlan | None, str]:
 # --- the shipped node_modules ------------------------------------------------
 
 # What a freshly fetched tree must not keep: the directories the trust hash
-# skips (D103) that a plugin can ship (a nested ``.git`` is not trackable).
-# Anything the plugin runs from there would be code nobody hashed. The runtime
-# writes its own ``.mcpb-cache`` only AFTER the commit.
-SHIPPED_UNHASHED: frozenset[str] = frozenset({"node_modules", ".mcpb-cache"})
+# skips (D103) that a plugin can ship. Anything the plugin runs from there would
+# be code nobody hashed (a shipped ``.git/run.sh`` included: nothing in the engine
+# reads an installed tree's ``.git``, and a git source has its version from
+# ``rev-parse`` before the strip). The runtime writes its own ``.mcpb-cache``
+# only AFTER the commit.
+SHIPPED_UNHASHED: frozenset[str] = frozenset({"node_modules", ".mcpb-cache", ".git"})
 
 
 def _is_marker_file(name: str) -> bool:

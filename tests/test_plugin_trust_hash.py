@@ -71,9 +71,9 @@ def test_lockfile_stays_hashed_next_to_the_excluded_packages(tmp_path):
     assert trust.plugin_content_hash(d) != h
 
 
-def test_symlink_out_of_the_plugin_tree_is_not_hashed(tmp_path):
-    """A symlink pointing outside the tree is skipped: the hash covers plugin
-    content only, never a file the tree merely points at."""
+def test_symlink_out_of_the_plugin_tree_is_hashed_by_its_link_text(tmp_path):
+    """A symlink pointing outside the tree: the hash never covers the file the tree merely
+    points at, but it covers the LINK, so such a link can never be added to a consented tree."""
     from ziro.core import trust
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -84,9 +84,13 @@ def test_symlink_out_of_the_plugin_tree_is_not_hashed(tmp_path):
         (d / "link.txt").symlink_to(outside / "secret.txt")
     except (OSError, NotImplementedError):
         return  # no symlink support on this platform
-    assert trust.plugin_content_hash(d) == h
+    with_link = trust.plugin_content_hash(d)
+    assert with_link != h
     (outside / "secret.txt").write_text("changed", encoding="utf-8")
-    assert trust.plugin_content_hash(d) == h
+    assert trust.plugin_content_hash(d) == with_link
+    (d / "link.txt").unlink()
+    (d / "link.txt").symlink_to(outside / "other.txt")
+    assert trust.plugin_content_hash(d) != with_link
 
 
 def test_legacy_record_migrates_silently(plugin_env):

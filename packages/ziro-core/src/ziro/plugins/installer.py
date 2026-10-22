@@ -587,9 +587,9 @@ def _stage_spec(
         _rmtree(staging, root=pdir)
         return InstallResult("error", "", None, f"fetch failed: {exc}", None)
 
-    # A node_modules or .mcpb-cache the PLUGIN ships is never kept (D93, D103):
-    # the trust hash excludes both, so a hashed hooks.json (or MCP server) could
-    # point at code the user never consented to. The packages Ziro installs are
+    # A node_modules, .mcpb-cache or .git the PLUGIN ships is never kept (D93, D103):
+    # the trust hash excludes all three at the root, so a hashed hooks.json (or MCP
+    # server) could point at code the user never consented to. The packages Ziro installs are
     # rebuilt from the hashed lockfile after the commit. The strip happens here,
     # in the one place every staged tree goes through (install, update, every
     # source).
@@ -600,6 +600,16 @@ def _stage_spec(
     except OSError as exc:
         _rmtree(staging, root=pdir)
         return InstallResult("error", "", None, f"the shipped node_modules could not be removed: {exc}", None)
+
+    # A link that resolves outside the staged tree is refused for EVERY source kind:
+    # the trust hash cannot cover what lives outside the tree, so a hashed hooks.json
+    # could run code that changes after the consent (a relative link that dangles in
+    # the staging dir resolves into the marketplace cache once the tree is moved).
+    try:
+        fetchers.refuse_escaping_links(staging, f"{spec.kind} source")
+    except fetchers.FetchError as exc:
+        _rmtree(staging, root=pdir)
+        return _fetch_error_result(exc, spec, approve_command)
 
     if entry is not None:
         try:
