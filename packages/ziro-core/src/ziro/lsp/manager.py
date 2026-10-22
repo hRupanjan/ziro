@@ -1,0 +1,468 @@
+"""LspManager: a session's plugin LSP servers on one dedicated loop thread
+(spec 8b, D57; section 14 names ensure_for, diagnostics_after_edit, shutdown).
+Coroutine methods are awaitable from any loop; configure/status/shutdown are sync.
+
+The servers are plugin-controlled processes and this thread must never disturb the TUI: it logs
+through loguru only (never stdout or stderr), no caller ever waits on it without a timeout (a stuck
+server cannot hang a tool call), and nothing here raises into a caller. One manager serves one
+session (one workspace); a server is keyed by (plugin id, server name), so a thread switch that
+resyncs the same specs never starts a second process. ``shutdown`` is idempotent and also runs at
+interpreter exit (``atexit``), the backstop for a session end that has no teardown seam."""
+
+from __future__ import annotations
+
+import asyncio
+import atexit
+import concurrent.futures
+import contextlib
+import threading
+from collections.abc import Coroutine, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TypeVar
+
+from loguru import logger
+
+from ziro.fs.models import FsConfig
+from ziro.lsp import LSP_THREAD_NAME
+from ziro.lsp import server as server_mod
+from ziro.lsp.config import LspServerSpec
+from ziro.lsp.format import format_diagnostics
+from ziro.lsp.jsonrpc import LspClosedError, LspResponseError, _clip
+from ziro.lsp.server import LspServer, RestartBudget
+from ziro.lsp.uris import path_key, path_to_uri, uri_key
+from ziro.plugins.text import printable_ascii
+
+T = TypeVar("T")
+Key = tuple[str, str]  # (plugin id, server name)
+
+DIAGNOSTICS_WAIT_S = 2.0
+MAX_SERVERS = 16  # servers one session runs; the rest of the specs are ignored
+MAX_CONCURRENT_STARTS = 4  # processes spawning at the same moment
+SHUTDOWN_CEILING_S = 20.0  # `shutdown()` never blocks longer than this, whatever the servers' timeouts
+_CALL_SLACK_S = 5.0  # added to a call's own bounds before the caller gives up on the loop thread
+_DRIFT_CHECK_S = 30.0  # the spawn-time check and the tree hash of one server at a sync
+
+
+class LspUnavailable(Exception):
+    """No server can answer; ``str(exc)`` is the tool's error text (no brackets)."""
+
+
+@dataclass(frozen=True)
+class LspServerStatus:
+    label: str
+    plugin_id: str
+    name: str
+    state: str
+    restarts: int
+    max_restarts: int
+    extensions: tuple[str, ...]
+    command: str
+    pid: int | None
+    last_error: str
+    stderr_tail: tuple[str, ...]
+
+
+def _on_loop_error(loop: asyncio.AbstractEventLoop, context: dict[str, object]) -> None:
+    """The default handler logs through stdlib logging, whose last-resort handler writes stderr."""
+    exc = context.get("exception")
+    logger.warning("LSP loop: {} {}", _clip(context.get("message")), type(exc).__name__ if exc else "")
+
+
+def _run_loop(loop: asyncio.AbstractEventLoop) -> None:
+    asyncio.set_event_loop(loop)
+    loop.set_exception_handler(_on_loop_error)
+    loop.run_forever()
+
+
+def _tree_hash(spec: LspServerSpec) -> str | None:
+    """The content hash of the spec's plugin tree now (None when it is not an installed plugin).
+    Compared at the next sync: a changed tree means the running process is stale."""
+    try:
+        from ziro.core.trust import plugin_content_hash
+        from ziro.plugins import discovery
+
+        plugin = next((p for p in discovery.get_registry().plugins() if p.id == spec.plugin_id), None)
+        base = discovery._plugin_dir(plugin) if plugin is not None else None
+        return plugin_content_hash(base) if base is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+class LspManager:
+    def __init__(self, *, workspace: Path, fs_cfg: FsConfig | None = None, headless: bool = False) -> None:
+        self._workspace = workspace
+        self._fs_cfg = fs_cfg or FsConfig()
+        self.headless = headless  # an unattended run starts no server (defense in depth; discovery agrees)
+        self._servers: dict[Key, LspServer] = {}  # spec order; mutated under the lock
+        self._retired: list[LspServer] = []  # replaced or removed, still being stopped
+        self._owner: dict[str, Key] = {}  # ".py" -> key; replaced wholesale, read cross-thread
+        self._hashes: dict[Key, str] = {}  # tree hash when the running process started (loop thread)
+        self._budget = RestartBudget()  # restarts the whole session may spend
+        self._starts = asyncio.Semaphore(MAX_CONCURRENT_STARTS)
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._lock = threading.RLock()
+        self._status: tuple[LspServerStatus, ...] = ()
+        self._closed = False
+
+    @property
+    def workspace(self) -> Path:
+        return self._workspace
+
+    # ---- loop thread plumbing ----
+    def _ensure_loop(self) -> asyncio.AbstractEventLoop:
+        with self._lock:
+            if self._closed:
+                raise LspUnavailable("LSP servers are shut down")
+            if self._loop is None:
+                loop = asyncio.new_event_loop()
+                thread = threading.Thread(target=_run_loop, args=(loop,), name=LSP_THREAD_NAME, daemon=True)
+                self._loop, self._thread = loop, thread
+                thread.start()
+                atexit.register(self.shutdown)  # the REPL has no teardown seam
+            return self._loop
+
+    def _submit(self, coro: Coroutine[object, object, T]) -> concurrent.futures.Future[T]:
+        try:
+            return asyncio.run_coroutine_threadsafe(coro, self._ensure_loop())
+        except (LspUnavailable, RuntimeError) as exc:  # closed or stopped loop
+            coro.close()
+            raise LspUnavailable("LSP servers are shut down") from exc
+
+    async def _call(self, coro: Coroutine[object, object, T], timeout: float) -> T:
+        """Run ``coro`` on the LSP thread and wait at most ``timeout`` seconds (the caller's own
+        cancellation, a `/stop`, cancels the LSP-side task too). The wait is the backstop for a
+        loop thread that is stuck; the server-side waits are bounded on their own."""
+        fut = self._submit(coro)
+        try:
+            return await asyncio.wait_for(asyncio.wrap_future(fut), timeout)
+        except asyncio.TimeoutError as exc:
+            raise LspUnavailable(f"the LSP thread did not answer within {timeout:.0f} s") from exc
+
+    def _startup_s(self, path: Path | None = None) -> float:
+        key = self._owner.get(path.suffix.lower()) if path is not None else None
+        srv = self._servers.get(key) if key is not None else None
+        return srv.spec.config.startup_timeout / 1000 if srv is not None else 30.0
+
+    # ---- configuration and status ----
+    def configure(self, specs: Sequence[LspServerSpec]) -> None:
+        """Replace the server set. An unchanged spec keeps its running server; a removed or changed
+        one stops in the background; a kept server is checked in the background against the
+        spawn-time trust check and its plugin tree hash and replaced when either moved. Returns at
+        once (it only swaps tables), never blocks on a server. Do not call it from the LSP thread."""
+        if self.headless:
+            specs = []
+        new: dict[Key, LspServerSpec] = {}
+        for spec in specs:
+            if len(new) >= MAX_SERVERS:
+                logger.warning("LSP: only {} servers per session are used", MAX_SERVERS)
+                break
+            new.setdefault((spec.plugin_id, spec.name), spec)  # a duplicate key: the first wins
+        retire: list[LspServer] = []
+        with self._lock:
+            if self._closed:
+                return
+            old = self._servers
+            for key, srv in old.items():
+                if new.get(key) != srv.spec:
+                    retire.append(srv)
+            self._servers = {key: (old[key] if key in old and old[key].spec == spec else
+                                   LspServer(spec, self._publish, headless=self.headless, budget=self._budget))
+                             for key, spec in new.items()}
+            self._hashes = {k: h for k, h in self._hashes.items() if k in self._servers}
+            owner: dict[str, Key] = {}
+            for key, spec in new.items():
+                if not spec.missing:
+                    for ext, _lang in spec.languages:
+                        owner.setdefault(ext.lower(), key)
+            self._owner = owner
+            live = [s for s in retire if s.state not in ("idle", "missing", "stopped", "failed")]
+            self._retired.extend(live)
+            kept = [k for k, s in self._servers.items() if s in old.values() and s.state in ("running", "crashed")]
+        self._publish()
+        if live or kept:
+            try:
+                self._submit(self._after_configure(live, kept))
+            except LspUnavailable:
+                pass
+
+    async def _after_configure(self, retired: list[LspServer], kept: list[Key]) -> None:
+        await asyncio.gather(*(self._stop_retired(s) for s in retired),
+                             *(self._revalidate(k) for k in kept), return_exceptions=True)
+
+    async def _stop_retired(self, srv: LspServer) -> None:
+        try:
+            await srv.stop()
+        finally:
+            with self._lock:
+                if srv in self._retired:
+                    self._retired.remove(srv)
+            self._publish()
+
+    def _drift(self, key: Key, spec: LspServerSpec) -> str | None:
+        """Why the running server is stale (runs in a thread): the plugin is no longer trusted,
+        installed or active at its current content, or its tree changed since the process started."""
+        refusal = server_mod.verify_spec_at_spawn(spec, headless=self.headless)
+        if refusal:
+            return refusal
+        base, now = self._hashes.get(key), _tree_hash(spec)
+        if base is not None and now is not None and base != now:
+            return "the plugin changed since the server started"
+        return None
+
+    async def _revalidate(self, key: Key) -> None:
+        srv = self._servers.get(key)
+        if srv is None:
+            return
+        try:
+            reason = await asyncio.wait_for(asyncio.to_thread(self._drift, key, srv.spec), _DRIFT_CHECK_S)
+        except Exception:  # noqa: BLE001 - a check that cannot finish leaves the server as it is
+            return
+        if not reason:
+            return
+        logger.info("LSP server '{}' is restarted: {}", srv.spec.label, printable_ascii(reason)[:200])
+        with self._lock:
+            if self._closed or self._servers.get(key) is not srv:
+                return
+            self._servers[key] = LspServer(srv.spec, self._publish, headless=self.headless, budget=self._budget)
+            self._retired.append(srv)
+            self._hashes.pop(key, None)
+        self._publish()
+        await self._stop_retired(srv)
+
+    def _publish(self) -> None:
+        with self._lock:
+            servers = list(self._servers.values())
+        snap = tuple(LspServerStatus(
+            label=s.spec.label, plugin_id=printable_ascii(s.spec.plugin_id), name=printable_ascii(s.spec.name),
+            state=s.state, restarts=s.restarts, max_restarts=s.spec.config.max_restarts,
+            extensions=tuple(e for e, _ in s.spec.languages), command=printable_ascii(s.spec.command)[:200],
+            pid=s.pid, last_error=s.last_error, stderr_tail=tuple(s.stderr_tail),
+        ) for s in servers)
+        with self._lock:
+            self._status = snap
+
+    def status(self) -> tuple[LspServerStatus, ...]:
+        with self._lock:
+            return self._status
+
+    def has_servers(self) -> bool:
+        return bool(self._owner) and not self._closed
+
+    def resolve(self, path: str) -> tuple[Path | None, str]:
+        from ziro.fs.scratch import is_scratch_uri
+        from ziro.fs.tools import resolve_project_path
+
+        if is_scratch_uri(path):
+            return None, "[refused: tmp:// files have no LSP server]"
+        return resolve_project_path(path, self._fs_cfg)
+
+    def _lookup(self, path: Path) -> tuple[Key, LspServer] | None:
+        key = self._owner.get(path.suffix.lower())
+        srv = self._servers.get(key) if key is not None else None
+        return (key, srv) if key is not None and srv is not None else None
+
+    def _server_for(self, path: Path) -> LspServer | None:
+        found = self._lookup(path)
+        return found[1] if found else None
+
+    async def _start(self, key: Key, srv: LspServer) -> bool:
+        """Start (or restart) a server within the session's spawn ceiling. Never raises."""
+        if srv.state not in ("idle", "crashed"):
+            return await srv.ensure_started()
+        async with self._starts:  # at most MAX_CONCURRENT_STARTS processes spawning at once
+            try:
+                digest = await asyncio.wait_for(asyncio.to_thread(_tree_hash, srv.spec), _DRIFT_CHECK_S)
+            except Exception:  # noqa: BLE001
+                digest = None
+            ok = await srv.ensure_started()
+        if ok:
+            if digest is not None:
+                self._hashes[key] = digest
+            else:
+                self._hashes.pop(key, None)
+        return ok
+
+    # ---- section 14 API ----
+    async def ensure_for(self, path: Path) -> bool:
+        if not self.has_servers():
+            return False
+        try:
+            return await self._call(self._ensure(path), self._startup_s(path) + _CALL_SLACK_S)
+        except Exception as exc:  # noqa: BLE001 - never raises into a caller
+            logger.debug("LSP ensure_for skipped: {}", _clip(repr(exc), 200))
+            return False
+
+    async def _ensure(self, path: Path) -> bool:
+        found = self._lookup(path)
+        ok = found is not None and await self._start(*found)
+        self._publish()
+        return ok
+
+    def prewarm(self, path: Path) -> None:
+        """Fire-and-forget start of the server that owns ``path`` (after a read). Never raises."""
+        srv = self._server_for(path)
+        if not self.has_servers() or srv is None or srv.state != "idle":
+            return
+        try:
+            self._submit(self._ensure(path)).add_done_callback(lambda f: f.cancelled() or f.exception())
+        except LspUnavailable:
+            pass
+
+    async def diagnostics_after_edit(self, path: Path) -> str:
+        """The framed diagnostics block of ``path`` after an edit, or "" (nothing to report, no
+        server, a server that did not answer in time). Never raises."""
+        if not self.has_servers():
+            return ""
+        try:
+            return await self._call(self._diagnostics(path),
+                                    self._startup_s(path) + DIAGNOSTICS_WAIT_S + _CALL_SLACK_S)
+        except Exception as exc:  # noqa: BLE001 - an LSP failure never fails the edit
+            logger.warning("LSP diagnostics for {} skipped: {}", _clip(str(path)), _clip(repr(exc), 200))
+            return ""
+
+    async def _diagnostics(self, path: Path) -> str:
+        found = self._lookup(path)
+        if found is None or not found[1].spec.config.diagnostics:
+            return ""
+        key, srv = found
+        if uri_key(path_to_uri(path), root=self._workspace) is None:
+            return ""  # outside the workspace: the server's answers for it are dropped anyway
+        if not await self._start(key, srv):
+            self._publish()
+            return ""
+        after = srv.publish_seq
+        try:
+            if await srv.sync_document(path, force_change=True) is None:
+                return ""
+            await srv.save(path)
+            diags = await srv.wait_diagnostics(path_key(path), after, DIAGNOSTICS_WAIT_S)
+        except LspClosedError:
+            return ""
+        finally:
+            self._publish()
+        return format_diagnostics(diags or (), path=path, workspace=self._workspace, label=srv.spec.label)
+
+    # ---- tool queries ----
+    async def query(self, path: Path, method: str, params: Mapping[str, object]) -> object:
+        if self._closed:
+            raise LspUnavailable("LSP servers are shut down")
+        srv = self._server_for(path)
+        bound = self._startup_s(path) + (srv.spec.config.request_timeout / 1000 if srv else 0) + _CALL_SLACK_S
+        try:
+            return await self._call(self._query(path, method, dict(params)), bound)
+        except LspUnavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the tool sees one error type
+            raise LspUnavailable(f"LSP request failed: {printable_ascii(repr(exc))[:200]}") from exc
+
+    async def _query(self, path: Path, method: str, params: dict[str, object]) -> object:
+        found = self._lookup(path)
+        if found is None:
+            raise LspUnavailable(f"no LSP server handles {printable_ascii(path.suffix or path.name)} files")
+        key, srv = found
+        name = printable_ascii(srv.spec.name)
+        if not await self._start(key, srv):
+            self._publish()
+            raise LspUnavailable(f'LSP server "{name}" could not start: {srv.last_error or srv.state}')
+        self._publish()
+        try:
+            await srv.sync_document(path, force_change=False)
+            return await srv.request(method, params)
+        except asyncio.TimeoutError as exc:
+            raise LspUnavailable(f'LSP server "{name}" did not answer {method} '
+                                 f"within {srv.spec.config.request_timeout} ms") from exc
+        except LspResponseError as exc:
+            raise LspUnavailable(f'LSP server "{name}" returned an error: {printable_ascii(exc.message)[:200]}') from exc
+        except LspClosedError as exc:
+            raise LspUnavailable(f'LSP server "{name}" stopped: {printable_ascii(str(exc))[:200]}') from exc
+
+    async def query_workspace(self, method: str, params: Mapping[str, object]) -> list[tuple[str, object]]:
+        if self._closed:
+            raise LspUnavailable("LSP servers are shut down")
+        servers = list(self._servers.values())
+        bound = max((s.spec.config.request_timeout / 1000 for s in servers), default=0) + 30.0 + _CALL_SLACK_S
+        try:
+            return await self._call(self._query_workspace(method, dict(params)), bound)
+        except LspUnavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise LspUnavailable(f"LSP request failed: {printable_ascii(repr(exc))[:200]}") from exc
+
+    async def _query_workspace(self, method: str, params: dict[str, object]) -> list[tuple[str, object]]:
+        items = list(self._servers.items())
+        running = [s for _, s in items if s.state == "running"]
+        if not running:
+            for key, s in items:
+                if s.spec.languages and await self._start(key, s):
+                    running = [s]
+                    break
+        self._publish()
+        if not running:
+            raise LspUnavailable("no LSP server could start")
+
+        async def one(s: LspServer) -> tuple[str, object]:
+            name = printable_ascii(s.spec.name)
+            try:
+                return name, await s.request(method, params)
+            except (asyncio.TimeoutError, LspResponseError, LspClosedError) as exc:
+                return name, LspUnavailable(f'LSP server "{name}" failed: {printable_ascii(str(exc))[:200] or "timeout"}')
+
+        return list(await asyncio.gather(*(one(s) for s in running)))
+
+    # ---- teardown ----
+    def shutdown(self) -> None:
+        """Stop every server (shutdown, exit, then the group kill), then the loop thread. Sync,
+        idempotent, bounded by ``SHUTDOWN_CEILING_S`` (a server still alive then is killed
+        outright). It blocks its caller: from an event loop use ``await asyncio.to_thread``."""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            loop, thread = self._loop, self._thread
+            servers = list(self._servers.values()) + list(self._retired)
+        self._owner = {}
+        with contextlib.suppress(Exception):
+            atexit.unregister(self.shutdown)
+        if loop is None or thread is None:
+            with self._lock:
+                self._servers = {}
+            self._publish()
+            return
+        if threading.current_thread() is thread:  # cannot wait for itself: kill, the loop ends with its thread
+            for s in servers:
+                s.kill_now()
+            return
+        longest = max((s.spec.config.shutdown_timeout for s in servers), default=0) / 1000
+        budget = min(SHUTDOWN_CEILING_S, 3 * longest + 3)
+        fut: concurrent.futures.Future[None] | None = None
+        try:
+            try:
+                fut = asyncio.run_coroutine_threadsafe(self._stop_all(), loop)
+                fut.result(timeout=budget)
+            except (Exception, asyncio.CancelledError) as exc:
+                if fut is not None:
+                    fut.cancel()
+                logger.warning("LSP shutdown incomplete: {}", _clip(repr(exc), 200))
+        finally:
+            for s in servers:
+                s.kill_now()  # a no-op for a server that stopped; the last resort for one that did not
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(loop.stop)
+            thread.join(timeout=2)
+            if thread.is_alive():
+                logger.warning("LSP thread did not end")
+            else:
+                loop.close()
+
+    async def _stop_all(self) -> None:
+        with self._lock:
+            servers = list(self._servers.values()) + list(self._retired)
+        await asyncio.gather(*(s.stop() for s in servers), return_exceptions=True)
+        self._publish()
+        stray = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+        for task in stray:
+            task.cancel()
+        await asyncio.gather(*stray, return_exceptions=True)
+        await asyncio.get_running_loop().shutdown_asyncgens()

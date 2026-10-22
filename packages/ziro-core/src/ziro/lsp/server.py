@@ -47,6 +47,9 @@ MAX_DOC_BYTES = 4 * 1024 * 1024  # a larger file is never sent
 MAX_OPEN_BYTES = 16 * 1024 * 1024  # characters of all open documents together
 MAX_DIAG_URIS = 256  # files whose diagnostics are remembered (least recently published goes first)
 MAX_DIAGS_PER_URI = 200  # entries kept per publish, sliced before cattrs structures them
+MAX_DIAG_BYTES = 4 * 1024 * 1024  # text of all remembered diagnostics together (least recently published goes first)
+MAX_DIAG_MESSAGE_CHARS = 1_000  # a longer message is cut when it is stored
+MAX_DIAG_FIELD_CHARS = 100  # `source` and `code`
 MAX_CONFIG_ITEMS = 1_000  # `workspace/configuration` items answered per request
 MAX_CONSECUTIVE_TIMEOUTS = 3  # requests in a row that time out before the server counts as hung
 STDERR_LINES = 20
@@ -111,6 +114,24 @@ class _Doc:
 
 def _digest(text: str) -> bytes:
     return hashlib.blake2b(text.encode("utf-8", "replace"), digest_size=16).digest()
+
+
+def _slim_diagnostic(raw: object) -> dict[str, object] | None:
+    """Only the fields the diagnostics block shows, clipped, so one publish cannot hold megabytes
+    (`relatedInformation`, `data`, `codeDescription` and the rest are dropped unread)."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("message"), str) or "range" not in raw:
+        return None
+    out: dict[str, object] = {"range": raw["range"], "message": raw["message"][:MAX_DIAG_MESSAGE_CHARS]}
+    severity, source, code = raw.get("severity"), raw.get("source"), raw.get("code")
+    if isinstance(severity, int) and not isinstance(severity, bool):
+        out["severity"] = severity
+    if isinstance(source, str):
+        out["source"] = source[:MAX_DIAG_FIELD_CHARS]
+    if isinstance(code, str):
+        out["code"] = code[:MAX_DIAG_FIELD_CHARS]
+    elif isinstance(code, int) and not isinstance(code, bool):
+        out["code"] = code
+    return out
 
 
 def _client_version() -> str:
@@ -214,6 +235,7 @@ class LspServer:
         self._docs: OrderedDict[str, _Doc] = OrderedDict()
         self._open_bytes = 0
         self._diags: OrderedDict[str, tuple[int, tuple[types.Diagnostic, ...]]] = OrderedDict()
+        self._diag_sizes: dict[str, int] = {}  # estimated text bytes per remembered URI
         self._seq = 0
         self._waiters: dict[str, list[asyncio.Future[None]]] = {}
         self._start_lock = asyncio.Lock()
@@ -262,6 +284,7 @@ class LspServer:
         self._set("starting")
         self._clear_docs()
         self._diags.clear()
+        self._diag_sizes.clear()
         self._timeouts = 0
         # right before every spawn (first start and each restart), without the discovery cache
         refusal = await asyncio.to_thread(verify_spec_at_spawn, self.spec, headless=self.headless)
@@ -408,24 +431,34 @@ class LspServer:
         uri, raw = params.get("uri"), params.get("diagnostics")
         if not isinstance(uri, str) or not isinstance(raw, list):
             return
-        key = uri_key(uri)
+        key = uri_key(uri, root=self.spec.workspace)
         if key is None:
-            return
+            return  # not a local file, or outside the workspace: dropped
         try:
             from lsprotocol import types
             from lsprotocol.converters import get_converter
 
-            # sliced first: cattrs took seconds to structure a 300,000 entry list
-            pub = get_converter().structure(
-                {"uri": uri, "diagnostics": raw[:MAX_DIAGS_PER_URI]}, types.PublishDiagnosticsParams)
+            converter = get_converter()
+            diags: list[types.Diagnostic] = []
+            for item in raw[:MAX_DIAGS_PER_URI]:  # sliced first: cattrs took seconds on 300,000 entries
+                slim = _slim_diagnostic(item)
+                if slim is None:
+                    continue
+                try:
+                    diags.append(converter.structure(slim, types.Diagnostic))
+                except Exception:  # noqa: BLE001 - one malformed entry does not drop the others
+                    continue
         except Exception as exc:  # noqa: BLE001
             logger.debug("LSP '{}' malformed diagnostics: {}", self.spec.label, _clip(repr(exc), 300))
             return
         self._seq += 1
-        self._diags[key] = (self._seq, tuple(pub.diagnostics))
+        self._diags[key] = (self._seq, tuple(diags))
         self._diags.move_to_end(key)
-        while len(self._diags) > MAX_DIAG_URIS:
-            self._diags.popitem(last=False)
+        self._diag_sizes[key] = sum(len(d.message) + len(d.source or "") + 100 for d in diags)
+        while len(self._diags) > 1 and (len(self._diags) > MAX_DIAG_URIS
+                                        or sum(self._diag_sizes.values()) > MAX_DIAG_BYTES):
+            old_key, _ = self._diags.popitem(last=False)
+            self._diag_sizes.pop(old_key, None)
         self._wake(key)
 
     async def _on_request(self, method: str, params: object) -> object:
@@ -539,6 +572,15 @@ class LspServer:
             raise
         self._timeouts = 0
         return result
+
+    def kill_now(self) -> None:
+        """Synchronously kill the whole process group: the last resort when a bounded `stop` did
+        not finish (the caller gave up waiting). Never raises."""
+        self._stopping = True
+        proc, _ = self._detach()
+        if proc is not None:
+            kill_tree(proc)
+        self.pid = None
 
     async def stop(self) -> None:
         """Shutdown, exit, then ALWAYS the group kill. Every wait is bounded; never raises."""

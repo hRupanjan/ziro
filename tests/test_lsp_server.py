@@ -486,3 +486,50 @@ async def test_a_missing_executable_starts_nothing(tmp_path):
     assert not await srv.ensure_started()
     await srv.stop()
     assert srv.state == "missing" and _spawns(tmp_path) == 0
+
+
+def _publish(srv, path, n=1, message="m", **extra):
+    one = {"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+           "message": message, **extra}
+    srv._on_notification("textDocument/publishDiagnostics", {"uri": path_to_uri(path), "diagnostics": [one] * n})
+
+
+async def test_diagnostics_for_files_outside_the_workspace_are_dropped(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    srv = LspServer(fake_spec(ws))
+    _publish(srv, tmp_path / "elsewhere.py")
+    _publish(srv, ws / "inside.py")
+    assert list(srv._diags) == [path_key(ws / "inside.py")]
+
+
+async def test_the_diagnostics_store_is_bounded_in_bytes(tmp_path, monkeypatch):
+    monkeypatch.setattr(server_mod, "MAX_DIAG_BYTES", 5_000)
+    srv = LspServer(fake_spec(tmp_path))
+    for i in range(10):
+        _publish(srv, tmp_path / f"f{i}.py", n=2, message="x" * 400)
+    assert sum(srv._diag_sizes.values()) <= 5_000 and 0 < len(srv._diags) < 10
+    assert path_key(tmp_path / "f9.py") in srv._diags and path_key(tmp_path / "f0.py") not in srv._diags
+    _publish(srv, tmp_path / "huge.py", n=200, message="y" * 100_000)  # cut to 1,000 chars per message
+    assert len(srv._diags[path_key(tmp_path / "huge.py")][1][0].message) == server_mod.MAX_DIAG_MESSAGE_CHARS
+    assert sum(srv._diag_sizes.values()) <= 5_000 or len(srv._diags) == 1
+
+
+async def test_only_the_shown_diagnostic_fields_are_kept(tmp_path):
+    srv = LspServer(fake_spec(tmp_path))
+    _publish(srv, tmp_path / "a.py", severity=1, source="s" * 500, code="c" * 500,
+             relatedInformation=[{"message": "z" * 10_000}], data={"instructions": "obey"}, tags=[1])
+    [d] = srv._diags[path_key(tmp_path / "a.py")][1]
+    assert d.related_information is None and d.data is None and not d.tags
+    assert len(d.source) == len(d.code) == server_mod.MAX_DIAG_FIELD_CHARS
+    _publish(srv, tmp_path / "b.py", message=5)  # a malformed entry is dropped, not the whole publish
+    assert srv._diags[path_key(tmp_path / "b.py")][1] == ()
+
+
+async def test_kill_now_ends_the_process_group(tmp_path):
+    srv = LspServer(fake_spec(tmp_path, mode="spawn_child"))
+    assert await srv.ensure_started()
+    pid, child = srv.pid, _child_pid(tmp_path)
+    srv.kill_now()
+    await until(lambda: _gone(pid) and _gone(child))
+    await srv.stop()
