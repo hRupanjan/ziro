@@ -686,7 +686,7 @@ _ENV_ALLOW = frozenset({
     "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMPUTERNAME", "OS", "HOMEDRIVE",
     "HOMEPATH", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",  # a hook behind a proxy or CA must still connect
-    "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+    "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",  # npm and node behind a TLS-inspecting proxy
 })
 _ENV_PREFIXES = ("LC_", "XDG_")
 
@@ -717,10 +717,6 @@ def hook_env(spec: HookSpec, ctx: HookContext) -> dict[str, str]:
     return env
 
 
-_TRUST_TTL = 30.0
-_trusted_until: dict[tuple[str, str, tuple[int, int]], float] = {}  # shortcut: a trusted verdict is reused 30 s so a tree hash is not paid per call
-
-
 def plugin_may_run(spec: HookSpec) -> bool:
     """Defence in depth: the owning plugin is trusted right now (``trust.plugin_dangerous_allowed``).
 
@@ -735,18 +731,11 @@ def plugin_may_run(spec: HookSpec) -> bool:
         from ziro.core import trust
         from ziro.plugins import discovery
 
-        if trust._strict_security():  # before the cache: strict set mid-session takes effect at once
-            return False
-        key = (spec.plugin_id, handler.plugin_root, trust.trust_revision())  # a grant or revoke misses the cache
-        if _trusted_until.get(key, 0.0) > time.monotonic():
-            return True
         entry = next((p.trust_entry for p in discovery._surface_plugins() if p.id == spec.plugin_id), None)
-        allowed = trust.plugin_dangerous_allowed(spec.plugin_id, Path(handler.plugin_root), entry=entry)
+        # the verdict cache is keyed by the tree signature, so an edited hook script is untrusted on the next run
+        return trust.plugin_dangerous_allowed(spec.plugin_id, Path(handler.plugin_root), entry=entry)
     except Exception:  # noqa: BLE001 - a trust lookup fails closed
         return False
-    if allowed:
-        _trusted_until[key] = time.monotonic() + _TRUST_TTL
-    return allowed
 
 
 _MAX_OUTPUT = 256 * 1024  # bytes kept per stream; a chattier hook is drained and the rest dropped

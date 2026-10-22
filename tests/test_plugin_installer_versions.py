@@ -168,7 +168,7 @@ def test_retrust_safe_only_keeps_it_untrusted_and_cancel_changes_nothing(acme):
     assert res.status == "safe_only"
     assert trust.is_plugin_trusted("acme/tools", Path(before["path"])) is False
     pending = installer.list_installed()["acme/tools"]
-    assert pending["pending_trust"] is True
+    assert pending["pending_trust"] is False and pending["consent"] == "safe_only"
     res = installer.retrust("acme/tools", consent=lambda m: "cancel")
     assert res.status == "cancelled"
     assert installer.list_installed()["acme/tools"] == pending

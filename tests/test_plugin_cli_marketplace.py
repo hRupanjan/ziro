@@ -160,7 +160,8 @@ def test_retrust_answers_a_pending_trust(acme, capsys, monkeypatch):
     installer._save_ledger(led)
     capsys.readouterr()
     assert run(["retrust", "risky@acme"]) == 0                  # no TTY: dangerous grants denied
-    assert installer.list_installed()["acme/risky"].get("pending_trust") is True
+    entry = installer.list_installed()["acme/risky"]
+    assert entry.get("pending_trust") is False and entry["consent"] == "safe_only"   # the answer is final, like a fresh --safe
     assert run(["retrust", "acme:risky", "--yes"]) == 0
     assert installer.list_installed()["acme/risky"]["pending_trust"] is False
     assert trust.is_plugin_trusted("acme/risky", installer.list_installed()["acme/risky"]["path"])

@@ -1325,12 +1325,14 @@ def _fetch_marketplace(spec: dict[str, object], dest: Path) -> bool:
     kind = str(spec.get("source", "")).strip().lower()
     raw_ref = spec.get("ref")
     ref = raw_ref if isinstance(raw_ref, str) and raw_ref else None
+    raw_sha = spec.get("sha")
+    sha = raw_sha if isinstance(raw_sha, str) and raw_sha else None  # the pinned commit the user consented to
     if kind == "github":
         url = fetchers.github_clone_url(str(spec.get("repo", "")))
-        fetchers.fetch(SourceSpec("git", url=url, ref=ref), dest)
+        fetchers.fetch(SourceSpec("git", url=url, ref=ref, sha=sha), dest)
         return True
     if kind == "git":
-        fetchers.fetch(SourceSpec("git", url=str(spec.get("url", "")), ref=ref), dest)
+        fetchers.fetch(SourceSpec("git", url=str(spec.get("url", "")), ref=ref, sha=sha), dest)
         return True
     if kind == "directory":
         fetchers.fetch(SourceSpec("local", path=str(spec.get("path", ""))), dest)
@@ -1340,7 +1342,9 @@ def _fetch_marketplace(spec: dict[str, object], dest: Path) -> bool:
         return True
     if kind == "url":
         # the guarded downloader (https only, every hop vetted, bounded)
-        fetchers.fetch_marketplace_json(str(spec.get("url", "")), dest)
+        raw_headers = spec.get("headers")
+        headers = {str(k): str(v) for k, v in raw_headers.items()} if isinstance(raw_headers, dict) else None
+        fetchers.fetch_marketplace_json(str(spec.get("url", "")), dest, headers=headers)
         return True
     return False
 

@@ -538,6 +538,9 @@ async def chat(
             finally:
                 stop.set()
                 producer.cancel()
+                from ziro.plugins.autoupdate import stop_auto_update
+
+                stop_auto_update()  # first: its npm/git child must not outlive the awaits below
                 # D56: the plugin monitors stop FIRST, before any long await: a
                 # slow teardown (an extraction drain, the session-end hook) must
                 # never leave a monitor process alive.
@@ -550,9 +553,6 @@ async def chat(
 
                 await drain_extractions()  # C4: no extraction task outlives the loop
                 await session.end_session()  # D104: teardown SessionEnd (reason other), bounded
-                from ziro.plugins.autoupdate import stop_auto_update
-
-                stop_auto_update()
                 _cancel_children()
                 print("\nGoodbye.")
 

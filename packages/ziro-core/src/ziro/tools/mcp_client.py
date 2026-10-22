@@ -253,7 +253,7 @@ async def _build_connection(cfg: dict[str, Any]) -> _MCPConnection:
         if isinstance(bundle, Mapping):
             # a bundled server: the extraction is verified again here, at the
             # seam that spawns the process
-            _verify_bundle_at_spawn(bundle)
+            await asyncio.to_thread(_verify_bundle_at_spawn, bundle)  # a full re-hash: off the graph loop
         # Pass the full current environment so the subprocess (e.g. npx) has
         # access to PATH, npm config, APPDATA, etc. — the MCP SDK's default
         # get_default_environment() strips too many vars and can cause process

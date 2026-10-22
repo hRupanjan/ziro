@@ -19,7 +19,6 @@ from ziro.hooks.models import HookEvent, HookSpec, hook_context
 def _env(tmp_path, monkeypatch):
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
-    cc._trusted_until.clear()
 
 
 @pytest.fixture
@@ -278,7 +277,6 @@ def test_untrusted_or_strict_http_hook_sends_nothing(plug, server, loopback_ok, 
     raw = {"type": "http", "url": url}
     assert not _fire(_spec(plug, HookEvent.pre_turn, "UserPromptSubmit", raw, trusted=False)).failed
     monkeypatch.setenv("ZIRO_STRICT_SECURITY", "1")
-    cc._trusted_until.clear()
     assert not _fire(_spec(plug, HookEvent.pre_turn, "UserPromptSubmit", raw)).failed
     assert hits == []
 
@@ -508,7 +506,6 @@ def test_prompt_hook_is_inert_when_untrusted_or_strict(plug, monkeypatch):
     build_callable(_spec(plug, HookEvent.post_turn, "Stop", raw, trusted=False))(
         hook_context(HookEvent.post_turn, {"configurable": {}}))
     monkeypatch.setenv("ZIRO_STRICT_SECURITY", "1")
-    cc._trusted_until.clear()
     build_callable(_spec(plug, HookEvent.post_turn, "Stop", raw))(
         hook_context(HookEvent.post_turn, {"configurable": {}}))
     assert calls == {}

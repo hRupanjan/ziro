@@ -548,18 +548,37 @@ def _git_config_file() -> str:
         return ""
     atexit.register(shutil.rmtree, folder, ignore_errors=True)
     path = Path(folder) / "gitconfig"
-    path.write_text("", encoding="utf-8")
+    # Written from here, never through ``git config --file``: a helper line can hold an inline token, and an
+    # argv entry is readable by every user in /proc/<pid>/cmdline.
+    lines: list[str] = []
     for record in filter(None, listed.split("\0")):
         key, _, value = record.partition("\n")
-        try:
-            subprocess.run(
-                ["git", "config", "--file", str(path), "--add", key, value],
-                stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=True,
-                env=_git_read_env(),
-            )
-        except (OSError, subprocess.SubprocessError):
-            continue
+        entry = _git_config_entry(key, value)
+        if entry:
+            lines.append(entry)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("".join(lines))
     return str(path)
+
+
+def _git_config_entry(key: str, value: str) -> str:
+    """One ``credential.*`` setting as git-config text ("" for a key that cannot be written safely).
+
+    The value is quoted (``\\``, ``"``, newline and tab escaped), so it cannot end its line and start another."""
+    section, _, rest = key.partition(".")
+    subsection, _, name = rest.rpartition(".")
+    if section.lower() != "credential" or not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*", name):
+        return ""
+    if "\n" in subsection or "\0" in subsection:
+        return ""
+
+    def quote(text: str) -> str:
+        return text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
+
+    head = f'[credential "{quote(subsection)}"]' if subsection else "[credential]"
+    return f'{head}\n\t{name} = "{quote(value)}"\n'
+
 
 
 @functools.lru_cache(maxsize=1)
@@ -788,8 +807,9 @@ _CRED_NAMES = (
 
 # A credential-named assignment anywhere in the text: ``?token=``, ``--api-key=``
 # or ``token=``. The name must start a word, so ``monkey=`` is not a match.
+# ``X-Amz-Signature=`` and ``X-Goog-Credential=`` (a presigned url) are credentials too.
 _CRED_PARAM_RE = re.compile(
-    r"(?i)(?:^|[\s\"'`?&;,(\[])(?P<name>(?:" + "|".join(_CRED_NAMES) + r")=)(?P<value>[^\s&]*)"
+    r"(?i)(?P<pre>^|[\s\"'`?&;,(\[])(?P<name>(?:x-(?:amz|goog)-)?(?:" + "|".join(_CRED_NAMES) + r")=)(?P<value>[^\s&]*)"
 )
 
 # A token-shaped value: a GitHub, GitLab or Slack personal access token.
@@ -920,7 +940,7 @@ def redact(text: str) -> str:
     a credential-named assignment, a token-shaped value and an authorization
     value."""
     out = _CRED_USERINFO_RE.sub(lambda m: f"{m.group('pre')}***@", text)
-    out = _CRED_PARAM_RE.sub(lambda m: f"{m.group('name')}***", out)
+    out = _CRED_PARAM_RE.sub(lambda m: f"{m.group('pre')}{m.group('name')}***", out)  # the separator stays
     out = _CRED_TOKEN_RE.sub("***", out)
     out = _CRED_AUTH_RE.sub(lambda m: re.sub(r"\s+\S+", " ***", m.group(0)), out)
     return out
@@ -1262,13 +1282,13 @@ def fetch(
     return hint
 
 
-def fetch_marketplace_json(url: str, dest_dir: Path) -> None:
+def fetch_marketplace_json(url: str, dest_dir: Path, *, headers: Mapping[str, str] | None = None) -> None:
     """Download a marketplace.json (D60: 5 MiB, 10 s) into ``dest_dir``.
 
     The file must be a JSON object; anything else is refused, so a hostile or
     broken url can never leave a half marketplace behind.
     """
-    data = download(url, max_bytes=MARKET_JSON_MAX_BYTES, timeout=MARKET_JSON_TIMEOUT_S)
+    data = download(url, headers=headers, max_bytes=MARKET_JSON_MAX_BYTES, timeout=MARKET_JSON_TIMEOUT_S)
     try:
         parsed = json.loads(data.decode("utf-8"))
     except (ValueError, UnicodeDecodeError, RecursionError):  # a deeply nested array

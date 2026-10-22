@@ -594,7 +594,10 @@ def plugin_palettes() -> dict[str, Palette]:
                 add_note(plugin, note)
             if palette is not None:
                 out[tid] = palette
-    if len(_PALETTE_CACHE) > 32:
+    # the key's first element is the registry: an entry of an older one would pin it (a /reload-plugins, an install)
+    for old_key in [k for k in _PALETTE_CACHE if k[0] is not key[0]]:
+        del _PALETTE_CACHE[old_key]
+    if len(_PALETTE_CACHE) > 16:
         _PALETTE_CACHE.clear()
     _PALETTE_CACHE[key] = out
     return dict(out)

@@ -772,16 +772,22 @@ def test_the_next_lockfile_is_used_when_the_manager_is_not_installed(pm, plugin_
     assert (d / "node_modules" / "left-pad").is_dir()
 
 
-def test_the_package_manager_stderr_is_logged(pm, plugin_env, caplog):
-    """The reason npm gave is logged (never printed)."""
+def test_the_package_manager_stderr_is_logged(pm, plugin_env):
+    """The reason npm gave is logged through loguru (never printed): the stdlib logger went nowhere."""
+    from loguru import logger
+
     from ziro.plugins import node_deps
+    records: list[str] = []
+    sink = logger.add(records.append, level="INFO", format="{message}")
     (pm / "pm-stderr").write_text("npm ERR! something went wrong", encoding="utf-8")
     (pm / "pm-fail").write_text("1", encoding="utf-8")
     d = _trusted(_npm_plugin(plugin_env / "err"))
-    with caplog.at_level("INFO", logger="ziro.plugins.node_deps"):
+    try:
         result = node_deps.install_node_deps("local/n", d)
+    finally:
+        logger.remove(sink)
     assert result == node_deps.NodeDepsResult("failed", "npm exited with code 3")
-    assert "something went wrong" in caplog.text
+    assert "something went wrong" in "".join(records)
 
 
 def test_a_forged_marker_inside_node_modules_is_not_trusted_and_the_tree_is_rebuilt(pm, plugin_env):

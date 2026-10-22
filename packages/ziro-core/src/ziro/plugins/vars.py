@@ -12,15 +12,15 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import logging
 import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+from loguru import logger
+
 from ziro.core.paths import resolve_user_root
 from ziro.core.readonly import is_read_only
 
-logger = logging.getLogger(__name__)
 
 _MAX_NAME = 100  # keeps the dir name far below NAME_MAX; a hash suffix keeps truncated ids distinct
 _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_.]*)\}")
@@ -131,7 +131,7 @@ def plugin_data_dir(plugin_id: str) -> Path:
     try:
         d.mkdir(parents=True, exist_ok=True)
     except OSError as exc:  # never let a data dir block discovery or a session start
-        logger.debug("plugin data dir %s not created: %s", d, exc)
+        logger.debug("plugin data dir {} not created: {}", d, exc)
     return d
 
 

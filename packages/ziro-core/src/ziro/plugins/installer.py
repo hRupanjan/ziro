@@ -38,7 +38,6 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
-import logging
 import os
 import re
 import shutil
@@ -49,6 +48,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Iterator, Literal
+
+from loguru import logger
 
 from ziro.core import trust
 from ziro.plugins import discovery, fetchers, vars
@@ -64,7 +65,6 @@ if TYPE_CHECKING:  # pragma: no cover - the import is only for the types
     from ziro.plugins.marketplace import PluginListing
     from ziro.plugins.models import Plugin
 
-logger = logging.getLogger(__name__)
 
 ConsentDecision = Literal["install", "safe_only", "cancel"]
 ConsentFn = Callable[[ConsentManifest], ConsentDecision]
@@ -1551,7 +1551,8 @@ def retrust(plugin_id: str, *, consent: ConsentFn, expected_hash: str | None = N
             headless: bool = False) -> InstallResult:
     """Consent to the INSTALLED tree again (no refetch): the answer to a
     "pending trust" update. ``install`` records the trust at the current hash
-    and clears the pending flag; ``safe_only`` keeps the plugin untrusted;
+    and clears the pending flag; ``safe_only`` revokes the trust, clears the pending flag and records the
+    ``safe_only`` consent (the plugin ends as a fresh safe_only install);
     ``cancel`` changes nothing. Never raises.
 
     The consent is bound to the tree the user was shown: ``InstallResult.content_hash``
@@ -1591,7 +1592,9 @@ def retrust(plugin_id: str, *, consent: ConsentFn, expected_hash: str | None = N
             trust.revoke_plugin_persona_consent(pid)
         except OSError:
             logger.debug("the plugin trust record could not be written")
-        _update_ledger(lambda data_: _set_flags(data_, pid, pending_trust=True, trusted=False))
+        # the user's answer is final, like a fresh safe_only install: no dangerous component runs (trust is
+        # revoked), nothing waits for a renewal, and the recorded consent is the one just given
+        _update_ledger(lambda data_: _set_flags(data_, pid, pending_trust=False, trusted=False, consent="safe_only"))
         return InstallResult("safe_only", pid, str(path), "", manifest)
     # A node_modules or .mcpb-cache the plugin SHIPS is never kept (D93): the
     # tree is stripped BEFORE the re-consent, so the consent covers the tree

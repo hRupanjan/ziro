@@ -215,6 +215,10 @@ def bin_path_is_safe(path: str) -> bool:
 
 def plugin_bin_dirs(configurable: Mapping[str, object]) -> list[str]:
     """D53: bin/ of every plugin active for this run AND trusted, registry order.
+
+    Every trusted tree costs a signature walk (20 to 40 ms), so a caller on the event loop runs this in a
+    thread (the shell tool does). It is NOT memoised: an edit inside a trusted tree must revoke the bin/
+    at once, and a signature-keyed memo would still have to walk the tree to know.
     Inert unless ``plugins_headless`` is explicitly False (fail-closed).
 
     A plugin whose update waits for a new consent (the install ledger's

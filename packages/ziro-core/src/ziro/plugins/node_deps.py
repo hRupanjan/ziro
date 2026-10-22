@@ -47,7 +47,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-import logging
 import os
 import re
 import shutil
@@ -60,11 +59,12 @@ from pathlib import Path
 from typing import Callable, Literal
 from urllib.parse import urlparse
 
+from loguru import logger
+
 from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree, track, untrack
 from ziro.plugins.fetchers import NPM_DEFAULT_REGISTRY, npm_isolated_env
 from ziro.state.fileio import file_lock
 
-logger = logging.getLogger(__name__)
 
 # How long a package manager may run (a frozen lockfile install is quick; a
 # hung registry is not).
@@ -696,13 +696,13 @@ def _remove_node_modules(plugin_id: str, root: Path) -> None:
 
 def _skip(reason: str) -> NodeDepsResult:
     """A skipped install (the reason is logged, never printed)."""
-    logger.info("the Node dependencies of a plugin were not installed: %s", reason)
+    logger.info("the Node dependencies of a plugin were not installed: {}", reason)
     return NodeDepsResult("skipped", reason)
 
 
 def _failed(reason: str) -> NodeDepsResult:
     """A failed install (the reason is logged, never printed)."""
-    logger.info("the Node dependencies of a plugin could not be installed: %s", reason)
+    logger.info("the Node dependencies of a plugin could not be installed: {}", reason)
     return NodeDepsResult("failed", reason)
 
 
@@ -777,7 +777,7 @@ def _log_stderr(manager: str, err: str) -> None:
     lines = [line.strip() for line in err.splitlines() if line.strip()]
     if not lines:
         return
-    logger.info("%s said: %s", manager, " | ".join(lines[-5:])[:500])
+    logger.info("{} said: {}", manager, " | ".join(lines[-5:])[:500])
 
 
 def consent_block(plugin_id: str, root: Path, *, headless: bool = False) -> str:
@@ -795,6 +795,11 @@ def consent_block(plugin_id: str, root: Path, *, headless: bool = False) -> str:
         return "blocked by strict security"
     if headless:
         return "not installed in a non-interactive run"
+    from ziro.plugins import marketplace
+
+    if marketplace.check_source_host({"source": "url", "url": DEFAULT_REGISTRY}):
+        # the registry is a host the install talks to: a host policy that covers it applies (like the npm source kind)
+        return "the npm registry is blocked by the marketplace policy"
     entry = installer.list_installed().get(plugin_id)
     if isinstance(entry, dict) and "consent" not in entry:
         # an entry written before the field existed: the one-time backfill (a no-op otherwise)

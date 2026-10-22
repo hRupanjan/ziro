@@ -16,7 +16,6 @@ parse failure is non-fatal. No torch, no graph.
 from __future__ import annotations
 
 import json
-import logging
 import os
 import re
 import threading
@@ -25,6 +24,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, TypedDict, Unpack
 from urllib.parse import quote, quote_plus, urlsplit
+
+from loguru import logger
 
 from ziro.plugins.adapters.import_claude_code import import_claude_code
 from ziro.plugins.models import (
@@ -40,7 +41,6 @@ from ziro.plugins.registry import PluginRegistry
 from ziro.plugins.text import printable_ascii
 from ziro.state.threads_index import thread_plugin_overrides
 
-logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from ziro.hooks.models import HookSpec
@@ -465,7 +465,7 @@ def _apply_marketplace_policy(plugins: list[Plugin], cc_dir: Path | None = None)
             else:
                 continue
         except Exception:  # noqa: BLE001 - a broken policy never sinks discovery, and never opens the gate
-            logger.debug("the marketplace policy check failed for %s", p.id)
+            logger.debug("the marketplace policy check failed for {}", p.id)
             message = "Marketplace policy could not be checked"
         if not message:
             continue
@@ -685,7 +685,7 @@ def plugin_skill_config_block(skill_name: str) -> str | None:
             if comp.kind == "skill" and skill_name in (comp.name, Path(comp.path).parent.name):
                 return user_config.component_blocked(plugin, comp)
     except Exception:  # noqa: BLE001
-        logger.debug("plugin_skill_config_block failed for %s", skill_name)
+        logger.debug("plugin_skill_config_block failed for {}", skill_name)
     return None
 
 
@@ -943,7 +943,7 @@ def plugin_runtime_notes(plugin: Plugin, *, headless: bool = False) -> list[str]
                     plugin.id, base, headless=headless, entry=plugin.trust_entry):
             return ["headersHelper not run (plugin not trusted)"]
     except Exception:  # noqa: BLE001 - notes are advisory; never raise, but leave a trace
-        logger.debug("plugin_runtime_notes failed for %s", plugin.id, exc_info=True)
+        logger.debug("plugin_runtime_notes failed for {}", plugin.id)
     return []
 
 
@@ -1037,7 +1037,7 @@ def enabled_plugin_mcp_servers(
                         cwd=str(bundle_info.get("tree")) if isinstance(bundle_info, dict) else None,
                     )
                 except Exception as exc:  # noqa: BLE001 (one bad component must not block a session)
-                    logger.debug("plugin %s bundled mcp server %r skipped: %s", p.id, comp.name, exc)
+                    logger.debug("plugin {} bundled mcp server {!r} skipped: {}", p.id, comp.name, exc)
                     why(comp.name, "off: its configuration is not usable")
                     continue
                 if server is not None and isinstance(bundle_info, dict):
@@ -1052,7 +1052,7 @@ def enabled_plugin_mcp_servers(
                         user_config=user_config.code_values(p.id) if comp.payload.get("user_config_refs") else None,
                     )
                 except Exception as exc:  # noqa: BLE001 (one bad component must not block a session)
-                    logger.debug("plugin %s mcp server %r skipped: %s", p.id, comp.name, exc)
+                    logger.debug("plugin {} mcp server {!r} skipped: {}", p.id, comp.name, exc)
                     if isinstance(exc, _SinkError):  # our own messages: option and header names, never a value
                         add_note(p, f"mcp server {printable_ascii(comp.name)[:80]} is off: {printable_ascii(str(exc))[:200]}")
                     why(comp.name, "off: its configuration is not usable")
@@ -1107,7 +1107,7 @@ def enabled_plugin_lsp_servers(
                 if isinstance(raw, dict):
                     out.append((p, base, c.name, raw))
         except Exception:  # noqa: BLE001 - a failed gate holds the plugin back, never opens it
-            logger.debug("lsp servers of plugin %s skipped", p.id, exc_info=True)
+            logger.debug("lsp servers of plugin {} skipped", p.id)
     return out
 
 
@@ -1747,12 +1747,16 @@ def _persona_for(configurable: Mapping[str, object] | None) -> tuple[str | None,
         if hit is not None and hit[1] is reg and now - hit[0] < _PERSONA_TTL:
             return hit[2], hit[3]
         plugin_id, text = _compute_persona(cfg)
-        if len(_persona_cache) > 64:
+        # an entry pins the registry it was computed for: drop every entry of an older one (a /reload-plugins or
+        # an install), and keep the table small
+        for old_key in [k for k, v in _persona_cache.items() if v[1] is not reg]:
+            del _persona_cache[old_key]
+        if len(_persona_cache) > 16:
             _persona_cache.clear()
         _persona_cache[key] = (now, reg, plugin_id, text)
         return plugin_id, text
     except Exception:  # noqa: BLE001, a persona override must never break a turn
-        logger.debug("plugin_persona_override failed", exc_info=True)
+        logger.debug("plugin_persona_override failed")
     return None, None
 
 

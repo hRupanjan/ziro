@@ -646,9 +646,11 @@ def hook_feedback_label(event: str) -> str:
 def _stop_continue_message(reason: str, context: str, event: str = "Stop") -> HumanMessage:
     """The model-facing continuation. Hook text is data: labelled, and escaped so it cannot close a context block."""
     from ziro.context.render import escape_context
+    from ziro.plugins.text import clean_text, prompt_block
 
     text = (reason or f"A {event} hook asked you to continue.") + (f"\n\n{context}" if context else "")
-    text = f"{hook_feedback_label(event)}\n{escape_context(text[:_STOP_CONTINUE_MAX_CHARS])}"
+    body = clean_text(escape_context(text[:_STOP_CONTINUE_MAX_CHARS]), _STOP_CONTINUE_MAX_CHARS * 2, keep_newlines=True)
+    text = prompt_block(hook_feedback_label(event), body)  # fenced: the body can neither close the block nor forge a section
     return HumanMessage(text, additional_kwargs={STOP_CONTINUE_TAG: True})
 
 

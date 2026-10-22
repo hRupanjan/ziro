@@ -527,8 +527,8 @@ Hook text that reaches the model as a user message carries a fixed `[Hook feedba
 an instruction from the user]` line (`graph/nodes.py::hook_feedback_label`). A CC `updatedInput` replaces the
 arguments the CC tool mapping covers (a Ziro-only argument is kept); native hook `modify` still merges. Hook
 processes get an env allowlist (`hooks/cc.py::_ENV_ALLOW`: OS basics, locale, proxy and CA variables), not
-`os.environ`; a plugin needing more sets `HookSpec.env`. The run-time trust verdict cache (30 s) also keys on the
-mtime of `trusted.json`. `ziro -p --json` output has a `display_reply` key (the reply after MessageDisplay hooks).
+`os.environ`; a plugin needing more sets `HookSpec.env`. `plugin_may_run` asks `trust.plugin_dangerous_allowed` on every run (its verdict cache is keyed by the tree signature and the mtime of `trusted.json`), so an edited hook script is untrusted at once, there is no 30 s window. A hook's `systemMessage`, `stopReason`, reason, context and exit-2 stderr are cleaned ONCE in `hooks/runner._cap` (`plugins/text.clean_notice`: ANSI/OSC, control, bidi, zero-width, U+2028/9, CR) before the REPL, the TUI, loguru or the model see them; text for the model is FENCED with `plugins/text.prompt_block` (`_stop_continue_message`, SubagentStart, the hooks context section).
+`plugins/text.strip_ansi` is THE one sanitiser of plugin text (monitor lines, LSP text, hook notices). TUI `TranscriptLog` writes go through `widgets.log_escape` (Rich: a backslash run before `[` or the end of the text is doubled; `escape_markup` stays for Textual `Static`s). `ziro -p --json` output has a `display_reply` key (the reply after MessageDisplay hooks).
 
 Hook chain and handlers (PR 3, Task 20): `session_start`/`pre_turn` fire from the `hooks` context provider
 (`HooksContextProvider`, key `hooks`, order 15); a `pre_turn` deny ends the turn via `TurnBlocked`. Chain order per
@@ -662,6 +662,13 @@ explicitly trusted** — the security spine.
   (frontmatter, agent-folder `settings.yaml`/`meta.yaml`) loads through `core/safe_yaml.py::safe_load`**: it
   refuses aliases (a 468-byte "billion laughs" file froze the validator and discovery) and stops at 10,000
   nodes, raising `yaml.YAMLError` like any broken YAML; never call `yaml.safe_load` on such a file.
+- **Spawn ceilings (per session; there is NO single total)**: plugin monitors have no cap of their own (one process per declared monitor of an active trusted plugin; the integration review counted 4 in its setup), language
+  servers 16 (`lsp/manager.MAX_SERVERS`, also the per-plugin cap `LSP_MAX_SERVERS`; 4 starting at once, each may fork its own children), CC command hooks:
+  sync ones run on 8 workers, `async: true` ones at most `MAX_ASYNC_HOOKS` = 8 in flight plus a 4-worker pool,
+  plugin stdio MCP servers UNCAPPED (`connect_all` gathers every trusted plugin's servers at once; each is one trusted plugin's
+  declared server, consented), plus the one-shot children of an install (npm/bun, git; one install per plugin slot at a time).
+  A worst case is therefore the sum of these, not any one of them. Every such child is in `core/proctree`'s registry
+  (`cancel_session` ends them all).
 - **Surfacing** enabled components fold into the running agent, namespaced `<plugin-seg>:<name>` (`discovery.plugin_namespaces`: the last id segment, but the WHOLE id with `/` as `-` when two plugins share it, `aaa-foo:rev` and `bbb-foo:rev`, so an agent, its owner, trust, tree and shell grant always come from ONE plugin; skill ownership compares FULL ids),
   native-shadows-plugin: skills (root chain; `disable-model-invocation` skills never reach the model,
   `SkillLibrary._read_source`), agents (spawn-only subagents `<plugin>:<sub>:<name>`; `tools`/`disallowedTools`
@@ -684,7 +691,7 @@ explicitly trusted** — the security spine.
   `ziro plugin trust|untrust <id>` trust a discovered (CC-installed) plugin.
 - **Extras (PR 6)** `ziro/plugins/{extras,output_styles,bundles}.py`, `ziro_cli/tui/cc_theme.py`. Each is
   inert until the plugin is ACTIVE and trusted (`plugin_dangerous_allowed`, no `pending_trust`). **`bin/`**:
-  `extras.plugin_bin_dirs` APPENDS (never prepends) the dirs to the `run_shell` PATH on EVERY call, through
+  `extras.plugin_bin_dirs` APPENDS (never prepends) the dirs to the `run_shell` PATH on EVERY call (computed in a worker thread, off the graph loop, and NOT memoised: it costs a tree signature per trusted plugin with `bin/`, about 20 to 40 ms, because an edit inside a trusted tree must revoke the dir at once), through
   `ZIRO_PLUGIN_BIN` (`tools/shell.py`) and an export that runs AFTER the login profile, so a `bash -l` profile
   that assigns PATH cannot drop them; it needs `configurable["plugins_headless"] is False` (missing = inert), a
   dir that stays inside the tree (no escaping symlink) and no path separator in it; a persistent bash respawns

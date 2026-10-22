@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 # C0, DEL and C1: ESC/CR/LF/BEL and friends would let a plugin repaint or forge lines.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -62,13 +63,48 @@ def theme_id(plugin_id: str, component_path: str) -> str:
     return f"{seg[:_THEME_PART_MAX]}:{theme_slug(stem)}"
 
 
-def strip_ansi(text: str) -> str:
-    """The text without its ANSI escape sequences and its control characters.
+# Dropped from a line of plugin text: format characters (bidi marks and overrides, zero-width, BOM),
+# surrogates and private use; the line and paragraph separators (U+2028/2029) become a space.
+_INVISIBLE = frozenset({"Cf", "Cs", "Co"})
+_LINE_SEPARATORS = frozenset({"Zl", "Zp"})
 
-    Unlike :func:`printable_ascii` the non-ASCII letters survive, so a
-    legitimate log line keeps its accents; only the sequences that could
-    repaint (or retitle) the terminal are removed."""
-    return _CONTROL_CHARS.sub("", _ANSI.sub("", text))
+
+def strip_ansi(text: str) -> str:
+    """The text without its ANSI escape sequences, its control characters, and the invisible
+    characters that can hide or forge text (bidi overrides, zero-width, U+2028/2029).
+
+    Unlike :func:`printable_ascii` the non-ASCII letters survive, so a legitimate log line keeps
+    its accents. THE one sanitiser of plugin text (monitor lines, LSP text, hook notices)."""
+    text = _CONTROL_CHARS.sub("", _ANSI.sub("", text))
+    if text.isascii():
+        return text
+    out = []
+    for c in text:
+        cat = unicodedata.category(c)
+        if cat in _LINE_SEPARATORS:
+            out.append(" ")
+        elif cat not in _INVISIBLE:
+            out.append(c)
+    return "".join(out)
+
+
+def clean_text(text: object, limit: int = 500, *, keep_newlines: bool = False) -> str:
+    """``text`` without ANSI sequences, control, bidi and invisible format characters. Whitespace
+    runs collapse to one space (newlines stay with ``keep_newlines``), cut at ``limit``. The input
+    is cut first (a hostile answer must not cost a pass over megabytes)."""
+    raw = strip_ansi(str(text)[: limit * 8 + 256])
+    kept = "".join(" " if c != "\n" and c != "\t" and unicodedata.category(c) == "Cc" else c for c in raw)
+    if keep_newlines:
+        kept = "\n".join(" ".join(line.split()) for line in kept.splitlines())
+    else:
+        kept = " ".join(kept.split())
+    return kept[:limit]
+
+
+def clean_notice(text: str) -> str:
+    """Plugin text bound for a terminal or a log (a hook's message, stop reason or stderr): no escape
+    sequence, no control or invisible character, no carriage return; lines and indentation stay."""
+    return strip_ansi(text.replace("\r\n", "\n").replace("\r", "\n"))
 
 
 def escape_headings(text: str) -> str:

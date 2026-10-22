@@ -20,7 +20,6 @@ needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash
 def _env(tmp_path, monkeypatch):
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
-    cc._trusted_until.clear()
 
 
 @pytest.fixture
@@ -256,7 +255,6 @@ def test_gate_uses_the_registry_trust_entry(tmp_path, plug, monkeypatch):
     reg = discovery.PluginRegistry()
     reg.add(Plugin(id="cc/p", name="p", trust_entry=entry))
     monkeypatch.setattr(discovery, "_REGISTRY", reg)
-    cc._trusted_until.clear()
     _pre_tool(spec)
     assert marker.exists()
 
