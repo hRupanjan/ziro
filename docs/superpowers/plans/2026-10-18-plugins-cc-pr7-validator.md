@@ -17,6 +17,10 @@
 - Baseline: `.nightly/baseline-failures.txt` from the runbook's "Setup (once)". If it is absent (a fresh server), create it exactly as that section does before Task 1. Record the "PR 7 start commit" (`git rev-parse HEAD`) in the run log `docs/superpowers/plans/2026-10-18-plugins-cc-log.md`.
 - Impact scan before: `.nightly/scan-pr6.json` (written by PR 6's gates). If it is absent, write it now from this branch tip: `python scripts/plugins_cc_scan.py --json > .nightly/scan-pr6.json` (the script's default root is the server's real `~/.claude/plugins`; this runs outside pytest).
 
+**Run notes:**
+- BASE DEVIATION: PR 7 is cut from `audit/plugins-cc-merged` (PR #159, the independent security-audit fixes on top of PR 6), NOT from `feat/plugins-cc-6-extras`: `git switch -c feat/plugins-cc-7-validator audit/plugins-cc-merged` (that branch is checked out in another worktree, so the new branch is cut from it instead). PR 7 start commit: `83c6484e4f46a7f83be08494212ba21f34efd1c0`. The `.nightly/baseline-failures.txt` baseline (empty) and `.nightly/scan-pr6.json` already existed.
+- Trailer on this run's commits: `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>` (the operator's instruction replaces the trailer named in Global Constraints).
+
 ## Global Constraints
 
 - No em-dashes in user-facing text (validator messages, CLI output, log lines, docstrings, help strings, AGENTS.md, the PR body).
@@ -82,7 +86,7 @@
   - `SUMMARY: dict[Result, str] = {"passed": "Validation passed", "passed_with_warnings": "Validation passed with warnings", "failed": "Validation failed"}`.
   - `def check_name(name: str, *, what: str = "Plugin", reserved: bool = True) -> list[Finding]` implementing Decision 6 with the Decision 3 strings (`what` replaces the leading `Plugin` in the empty, character and kebab messages; the reserved and "reads as" messages always say `Plugin name`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_validate_names.py
@@ -166,8 +170,8 @@ def test_rules_come_from_the_vendor_policy(monkeypatch):
     assert check_name("claude-code") == []          # nothing hardcoded in validate.py
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_validate_names.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.validate'`.
-- [ ] **Step 3: Implement** in `validate.py` (module docstring: what it validates, that it is standalone per D19, ASCII-only messages):
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_validate_names.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.validate'`.
+- [x] **Step 3: Implement** in `validate.py` (module docstring: what it validates, that it is standalone per D19, ASCII-only messages):
 
 ```python
 _SEP_RUN = re.compile(r"[\s_.\-]+")
@@ -198,8 +202,8 @@ def check_name(name: str, *, what: str = "Plugin", reserved: bool = True) -> lis
 ```
 
   Plus `Finding`, `ValidationReport`, `overall`, `SUMMARY` as in Interfaces (`_RANK = {"passed": 0, "passed_with_warnings": 1, "failed": 2}` for `overall`).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_validate_names.py tests/test_plugin_vendor_policy.py -q -p no:cacheprovider` (PR 5's `test_no_other_module_hardcodes_vendor_lists` must stay green with `validate.py` added). Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): validator report types and CC plugin name rules from the vendor policy (D102)` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_validate_names.py tests/test_plugin_vendor_policy.py -q -p no:cacheprovider` (PR 5's `test_no_other_module_hardcodes_vendor_lists` must stay green with `validate.py` added). Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): validator report types and CC plugin name rules from the vendor policy (D102)` (trailer).
 
 ### Task 2: Plugin directory checks (manifest level)
 
