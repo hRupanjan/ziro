@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 import json
 import sys
 import time
@@ -22,20 +21,20 @@ def _lsp_isolated_home(tmp_path, monkeypatch):
 
 
 def fake_spec(tmp_path: Path, *, mode: str = "", **cfg: object):
-    from ziro.plugins.models import Plugin
+    """A spec that runs the fake server with ``sys.executable``.
 
-    # dynamic import: ziro.lsp.config lands in Task 4 and mypy must stay green until then
-    build_spec = importlib.import_module("ziro.lsp.config").build_spec
+    Built directly, not through ``build_spec``: that refuses a command outside the plugin tree
+    (the fake lives in ``tests/``), and the policy is not what these tests exercise."""
+    from ziro.lsp.config import LspServerConfig, LspServerSpec
 
-    plug = tmp_path / "_plug"
-    plug.mkdir(exist_ok=True)
     raw: dict[str, object] = {
         "command": sys.executable, "args": [str(FAKE)], "extensionToLanguage": {".py": "python"},
         "env": {"FAKE_LSP_MODE": mode, "FAKE_LSP_LOG": str(tmp_path / "fake.log")}, **cfg}
-    plugin = Plugin(id="local/mp", name="mp", origin="marketplace")
-    spec, notes = build_spec(plugin, plug, "fake", raw, workspace=tmp_path)
-    assert spec is not None and not spec.missing, notes
-    return spec
+    config = LspServerConfig.model_validate(raw)
+    return LspServerSpec(
+        plugin_id="local/mp", name="fake", label="mp:fake", command=sys.executable,
+        argv=(sys.executable, *config.args), env=tuple(sorted(config.env.items())), workspace=tmp_path.resolve(),
+        languages=tuple((ext.lower(), lang) for ext, lang in config.extension_to_language.items()), config=config)
 
 
 def read_log(tmp_path: Path) -> list[dict]:

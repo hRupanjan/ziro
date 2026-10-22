@@ -295,7 +295,7 @@ def test_lsp_strict_key_set_d72(tmp_path):
                     'lspServers tp: transport must be "stdio" or "socket"', 'lspServers dg: diagnostics must be a boolean']
     m2 = {"name": "p", "lspServers": {"pyright": {"command": "pyright-langserver", "args": ["--stdio"], "extensionToLanguage": {".py": "python"}}}}
     py = _comps(tmp_path / "q", m2, kind="lsp_server")[0][0]
-    assert py.payload["origin"] == "plugin.json" and [(g.kind, g.detail) for g in py.grants] == [("process_spawn", "pyright-langserver --stdio")]
+    assert py.payload["origin"] == "plugin.json" and [(g.kind, g.detail) for g in py.grants] == [("process_spawn", "LSP server pyright: pyright-langserver --stdio")]
 
 
 def test_output_styles_default_and_replace(tmp_path):

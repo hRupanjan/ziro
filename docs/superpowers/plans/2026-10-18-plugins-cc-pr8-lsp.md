@@ -72,6 +72,7 @@
 - **Task 1, URI helpers hardened (audit lesson: the LSP server is hostile input).** `uri_to_path` and `uri_key` take an optional keyword `root`; with it, a path that resolves (realpath) outside `root` is `None`. Without `root` the result is still `None` for: non-`file:` schemes, relative paths, `..` segments (also percent-encoded), NUL bytes, URIs over 32 KiB, malformed netlocs (`urlparse` `ValueError`), and a remote host on POSIX. The plan's `unquote` followed by `url2pathname` decoded twice (`%2520` became a space); the helper now decodes once and converts the Windows drive and UNC forms itself (`_local_path_text(uri, windows=...)`, testable on Linux). Decision 14's UNC prefix is kept on Windows only.
 - **Task 2, JSON-RPC hardened beyond the plan's listing (same public interface).** `Content-Length` must be one plain decimal number of at most 12 digits (no sign, underscore, hex, non-ASCII digit, blank) and may appear once; the header size is re-checked after `readuntil` so a reader with a larger stream limit cannot widen the 64 KiB cap; `RecursionError` from deeply nested JSON is a protocol error; `drain()` is inside the request timeout (the plan awaited it outside, so a child that never reads stdin could hang a caller) and `notify` bounds its drain with `WRITE_TIMEOUT_S` (30 s, then the link is closed with `server stopped reading stdin`); `BrokenPipeError` on drain is `LspClosedError`; nothing is written once the link is closed (a dead pipe makes asyncio log to stderr); server-to-client requests in flight are capped at `MAX_SERVER_REQUESTS` (128, over it the link is closed); the read loop yields per message so a notification flood cannot starve the loop; a `method` that is not a string disconnects, a server request with a non-int/str id is ignored, a `bool` is never a response id; error text is cut at 500 chars; `encode_message` turns unserializable values, NaN and lone surrogates into `LspProtocolError`; any unexpected read-loop exception closes the link instead of leaving it half-open. `notify` gained an implicit bound only; its signature is unchanged.
 - **Task 3, fixture verified more than the plan asks.** Added tests for the canned answers, diagnostic severities and version, the `garbage_after_init`, `huge_header`, `crash_on_open`, `ignore_shutdown` and `hang_hover` modes, and every spawned fake is killed in a `finally`. `tests/lsp_support.py::fake_spec` imports `ziro.lsp.config` with `importlib.import_module` (the module lands in Task 4; a static import would add a mypy `import-not-found` error until then). Task 4 may switch it to a plain import.
+- **Task 4, config hardened (a plugin manifest describes a process to spawn).** Command policy (`_resolve_command`): argv only; a bare name is looked up on the INHERITED PATH only (empty and relative entries dropped, a plugin `env.PATH` never steers the lookup); a path is anchored at the plugin dir (never the cwd), `..` is refused, and the executable must resolve inside the plugin tree and outside the hash-excluded root dirs (`.git`, `.mcpb-cache`, `node_modules`, also through a symlink); an absolute path outside the tree is accepted only when its directory is a PATH entry. `${user_config.*}` is expanded BEFORE the check; a sensitive option is refused in `command`, `args` and `workspaceFolder` (env only). `spawn_env(spec)` (hook/monitor allowlist plus the plugin's env) is the environment Task 5 must use instead of `os.environ`. `workspaceFolder` must stay inside the session workspace. Extensions are normalised and bad ones dropped with a note; caps: 64 args / env entries / extensions, 4096 chars per argument (also in the manifest, so the consent shows everything), 16 servers per plugin. Ownership is by plugin id order (stable), labels never collide (`:` in a plugin id segment or server name becomes `-`; two plugins with one last id segment fall back to the full id). `enabled_plugin_lsp_servers` also honours `pending_trust` and passes the trust entry. The consent grant detail is `LSP server <name>: <command> <args> env: K=V ...` (`[dangerous]` loader variables case-insensitively, secret-named variables redacted), changed in `manifest.lsp_spawn_detail`. `tests/lsp_support.py::fake_spec` builds the spec directly (the fake lives outside any plugin tree).
 
 ## Review Focus
 
@@ -920,7 +921,7 @@ async def until(pred: Callable[[], bool], timeout: float = 5.0) -> None:
   - `build_spec(plugin: Plugin, plugin_dir: Path, name: str, raw: Mapping[str, object], *, workspace: Path) -> tuple[LspServerSpec | None, list[str]]`.
   - `plugin_lsp_servers(*, headless: bool, active_ids: set[str] | None, workspace: Path) -> list[LspServerSpec]`: calls `discovery.get_registry()`, builds every spec, applies ownership (decision 13), appends notes to `Plugin.import_errors` (deduplicated).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_lsp_config.py
@@ -1079,8 +1080,8 @@ def test_server_needing_a_missing_option_is_skipped_d73_d83(tmp_path, monkeypatc
     assert spec.argv[-2:] == ("--level=high", "--opt=")   # D83: a declared, unset optional key is ""
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_lsp_config.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.lsp.config'`.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_lsp_config.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.lsp.config'`.
+- [x] **Step 3: Implement.**
   - `ziro/plugins/discovery.py`, after `merge_plugin_mcp_servers`:
 
 ```python
@@ -1248,8 +1249,8 @@ def plugin_lsp_servers(
     return out
 ```
 
-- [ ] **Step 4: Run** `uv run pytest tests/test_lsp_config.py tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(lsp): plugin LSP server specs behind the trust gate, extension ownership notes` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_lsp_config.py tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(lsp): plugin LSP server specs behind the trust gate, extension ownership notes` (trailer).
 
 ### Task 5: `LspServer` lifecycle
 
@@ -1440,7 +1441,7 @@ from loguru import logger
 from lsprotocol import types
 from lsprotocol.converters import get_converter
 
-from ziro.lsp.config import LspServerSpec
+from ziro.lsp.config import LspServerSpec, spawn_env
 from ziro.lsp.jsonrpc import (
     HEADER_CAP,
     JsonRpcConnection,
@@ -1571,7 +1572,7 @@ class LspServer:
         self._docs.clear()
         self._diags.clear()
         try:
-            proc = await _spawn(self.spec.argv, self.spec.workspace, {**os.environ, **dict(self.spec.env)})
+            proc = await _spawn(self.spec.argv, self.spec.workspace, spawn_env(self.spec))
         except OSError as exc:
             self._crash(f"could not start: {exc}")
             return False

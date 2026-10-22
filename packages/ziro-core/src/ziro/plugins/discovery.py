@@ -1023,6 +1023,47 @@ def enabled_plugin_mcp_servers(
     return out
 
 
+def enabled_plugin_lsp_servers(
+    *, headless: bool = False, active_ids: set[str] | None = None,
+) -> list[tuple[Plugin, Path, str, dict]]:
+    """``(plugin, plugin_dir, server_name, raw_config)`` for the LSP servers of every
+    ACTIVE and TRUSTED plugin (PR 8). An LSP server always spawns a process, so it is
+    inert unless ``trust.plugin_dangerous_allowed`` (force-inert under
+    ZIRO_STRICT_SECURITY or an unattended run) and the plugin's update does not wait
+    for a new consent (``pending_trust``: the same hold-back output styles, monitors
+    and bundles use). Registry order; ``_REGISTRY`` None -> []. Never raises: a plugin
+    whose gate fails is held back."""
+    reg = _REGISTRY
+    if reg is None:
+        return []
+    from ziro.core import trust
+    from ziro.plugins import user_config
+
+    pool = _surface_plugins() if active_ids is not None else reg.enabled()
+    pending = _pending_trust_ids()
+    out: list[tuple[Plugin, Path, str, dict]] = []
+    for p in pool:
+        if active_ids is not None and p.id not in active_ids:
+            continue
+        comps = [c for c in p.components if c.kind == "lsp_server"]
+        if not comps or p.id in pending:
+            continue
+        try:
+            base = _plugin_dir(p)
+            if base is None or not trust.plugin_dangerous_allowed(
+                    p.id, base, headless=headless, entry=p.trust_entry):
+                continue
+            for c in comps:
+                if user_config.component_blocked(p, c):
+                    continue  # D73: a required option it references has no value
+                raw = c.payload.get("config")
+                if isinstance(raw, dict):
+                    out.append((p, base, c.name, raw))
+        except Exception:  # noqa: BLE001 - a failed gate holds the plugin back, never opens it
+            logger.debug("lsp servers of plugin %s skipped", p.id, exc_info=True)
+    return out
+
+
 def _pending_trust_ids() -> frozenset[str]:
     """The plugins whose last update waits for a new consent (the install ledger's
     ``pending_trust``): their MCP servers stay off until ``retrust``. Empty when

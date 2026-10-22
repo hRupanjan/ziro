@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from typing import cast
@@ -601,6 +602,13 @@ def _mcp_servers(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping
     return out + bundles
 
 
+# Caps on one LSP server entry: the consent shows every argument and variable, so a hostile file
+# cannot hide the tail of a command line in a huge one.
+LSP_MAX_ARGS = 64
+LSP_MAX_ENV = 64
+LSP_MAX_EXTENSIONS = 64
+LSP_MAX_ARG_CHARS = 4096
+
 LSP_KEYS: frozenset[str] = frozenset({
     "command", "args", "extensionToLanguage", "transport", "env", "initializationOptions", "settings",
     "workspaceFolder", "startupTimeout", "shutdownTimeout", "restartOnCrash", "maxRestarts", "requestTimeout",
@@ -618,11 +626,45 @@ def _lsp_problem(cfg: Mapping[str, JsonValue]) -> str | None:
     ext = cfg.get("extensionToLanguage")
     if not isinstance(ext, dict) or not ext:
         return 'missing "extensionToLanguage"'
+    if len(command) > LSP_MAX_ARG_CHARS or "\x00" in command:
+        return "command is too long or has a NUL character"
+    if len(ext) > LSP_MAX_EXTENSIONS:
+        return f"extensionToLanguage has more than {LSP_MAX_EXTENSIONS} entries"
+    args = cfg.get("args", [])
+    if not isinstance(args, list) or len(args) > LSP_MAX_ARGS or not all(
+            isinstance(a, str) and len(a) <= LSP_MAX_ARG_CHARS and "\x00" not in a for a in args):
+        return f"args must be a list of at most {LSP_MAX_ARGS} short strings"
+    env = cfg.get("env", {})
+    if not isinstance(env, dict) or len(env) > LSP_MAX_ENV or not all(
+            isinstance(v, str) and len(v) <= LSP_MAX_ARG_CHARS for v in env.values()):
+        return f"env must be an object of at most {LSP_MAX_ENV} short strings"
     if "transport" in cfg and cfg["transport"] not in ("stdio", "socket"):
         return 'transport must be "stdio" or "socket"'
     if "diagnostics" in cfg and not isinstance(cfg["diagnostics"], bool):
         return "diagnostics must be a boolean"
     return None
+
+
+_SECRET_ENV_RE = re.compile(r"token|secret|passw|credential|api[_-]?key|auth|private[_-]?key|session", re.IGNORECASE)
+
+
+def lsp_spawn_detail(name: str, cfg: Mapping[str, JsonValue]) -> str:
+    """The consent detail of an LSP server: the EXACT command line and environment it runs
+    (``${...}`` references stay references, so no option value is in it). A variable that can
+    make the process load other code is marked, and the value of a variable named like a
+    secret is redacted. The detail is bound to the plugin content hash (the config is a file
+    of the tree), so a new or changed server needs a new consent."""
+    from ziro.plugins.extras import _env_is_dangerous
+
+    args = cfg.get("args")
+    parts = [str(cfg.get("command") or ""), *(str(a) for a in (args if isinstance(args, list) else []))]
+    detail = f"LSP server {name}: {' '.join(parts)}"
+    env = cfg.get("env")
+    if isinstance(env, dict) and env:
+        shown = [f"{k}={'<redacted>' if _SECRET_ENV_RE.search(str(k)) else v}{' [dangerous]' if _env_is_dangerous(str(k)) else ''}"
+                 for k, v in sorted((str(k), v) for k, v in env.items())]
+        detail = f"{detail} env: {', '.join(shown)}"
+    return detail
 
 
 def _lsp_map(data: JsonValue) -> dict[str, dict]:
@@ -665,10 +707,8 @@ def _lsp_servers(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping
         if problem:
             errors.append(f"lspServers {name}: {problem}")
             continue
-        args = cfg.get("args", [])
-        spawn = " ".join([str(cfg["command"]), *(str(a) for a in (args if isinstance(args, list) else []))])
         out.append(PluginComponent(kind="lsp_server", name=name, path=origin, payload={"config": cfg, "origin": origin},
-                                   grants=[Grant(kind="process_spawn", detail=spawn)]))
+                                   grants=[Grant(kind="process_spawn", detail=lsp_spawn_detail(name, cfg))]))
     return out
 
 
