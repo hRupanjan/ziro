@@ -51,6 +51,11 @@ def test_a_symlinked_bundle_cache_is_never_written_through(tmp_path, monkeypatch
     (d / ".mcpb-cache").symlink_to(outside, target_is_directory=True)
     reg = PluginRegistry(); reg.add(p)
     monkeypatch.setattr(discovery, "_REGISTRY", reg)
+    # the link changes the trust hash (an out-of-tree link is hashed as its text): the old consent no longer holds
+    assert discovery.enabled_plugin_mcp_servers(active_ids={p.id}) == {}
+    assert _tree(outside) == set()
+    # a consent to the tree WITH the link must still never extract through it
+    trust.record_plugin_trust(p.id, d)
     assert discovery.enabled_plugin_mcp_servers(active_ids={p.id}) == {}
     assert _tree(outside) == set()
     assert any("link" in e for e in p.import_errors)
