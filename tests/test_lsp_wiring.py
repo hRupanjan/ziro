@@ -605,7 +605,8 @@ def test_chat_session_without_a_registry_or_fs_policy_skips_lsp(monkeypatch):
     from tests.test_commands import make_session
 
     monkeypatch.setattr("ziro.lsp.sync_session_lsp", lambda *a, **kw: pytest.fail("must not sync"))
-    s = make_session()                    # FakeProfile has no load_fs_config: fail closed, no manager
+    s = make_session()
+    monkeypatch.delattr(type(s.profile), "load_fs_config")   # a profile without load_fs_config: fail closed, no manager
     s._resync_plugin_lsp()
     s.tool_registry = _registry()
     s._resync_plugin_lsp()
