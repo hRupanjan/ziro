@@ -148,7 +148,7 @@ def extract_plugin_zip(zip_path: Path, *, cache_root: Path | None = None) -> Pat
     try:
         root = _plugin_root(tree, zip_path.name)
     except InlinePluginError:
-        bundles._remove_path(tree)  # a zip without a plugin leaves nothing behind
+        bundles.remove_extraction(tree)  # a zip without a plugin leaves nothing behind
         raise
     _sweep_stale(base, keep=tree)
     return root
@@ -171,7 +171,7 @@ def _sweep_stale(base: Path, *, keep: Path) -> None:
                 stamp = Path(entry.path + ".used")
                 last = (stamp if stamp.exists() else Path(entry.path)).stat().st_mtime
                 if now - last > STALE_EXTRACTION_SECONDS:
-                    bundles._remove_path(Path(entry.path))
+                    bundles.remove_extraction(Path(entry.path))
                     stamp.unlink(missing_ok=True)
     except OSError:
         logger.debug("the inline extraction cache could not be swept")
@@ -230,7 +230,7 @@ def disabled_inline_names(*, project_dir: Path | None, enabled_state: Mapping[st
     return off
 
 
-def _name_problem(name: str) -> str | None:
+def name_problem(name: str) -> str | None:
     """Why a plugin name cannot become the inline id ``inline/<name>`` (None: it can).
 
     The id is a path component of state and data dirs and a key of the trust store,
@@ -307,7 +307,7 @@ def load_inline_plugins(
                 root, source=PluginSource(kind="local", locator=str(root)),
                 scope="user", origin="inline", name_hint=hint)
             name = plugin.name
-            problem = _name_problem(name)
+            problem = name_problem(name)
             if problem is not None:
                 logger.warning("--plugin-dir {}: {}; it is skipped", _show(path), problem)
                 continue

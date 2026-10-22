@@ -301,3 +301,165 @@ def test_stale_zip_extractions_are_swept_and_the_one_in_use_is_kept(tmp_path):
     assert not old_tree.exists() and not stamp.exists()
     assert new_root.is_dir()
     assert inline.extract_plugin_zip(new, cache_root=cache) == new_root
+
+
+# === code review items ====================================================================================
+
+def test_validating_dot_from_inside_a_manifestless_plugin_is_clean(tmp_path, monkeypatch):
+    d = tmp_path / "nm"
+    (d / "skills" / "s").mkdir(parents=True)
+    (d / "skills" / "s" / "SKILL.md").write_text("---\nname: s\ndescription: d\n---\nb\n", encoding="utf-8")
+    monkeypatch.chdir(d)
+    (report,) = validate_path(Path("."))
+    assert report.errors == [] and report.name == "nm"
+    assert report.path == Path(".")
+
+
+@pytest.mark.parametrize("rel,body", [
+    ("hooks/hooks.json", "{not json"), (".mcp.json", "{not json"), (".lsp.json", "{not json")])
+def test_broken_component_json_is_an_error_with_and_without_strict(tmp_path, rel, body):
+    from ziro.plugins.validate import overall
+
+    d = _plugin(tmp_path, "good")
+    (d / rel).parent.mkdir(parents=True, exist_ok=True)
+    (d / rel).write_text(body, encoding="utf-8")
+    reports = validate_path(d)
+    assert any("not valid JSON" in m and rel in m for m in reports[0].errors), reports[0].findings
+    assert overall(reports) == "failed" and overall(reports, strict=True) == "failed"
+
+
+def test_an_inline_remote_mcp_server_is_a_visible_trust_gated_grant(tmp_path):
+    from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
+
+    d = _plugin(tmp_path / "dev")
+    (d / ".mcp.json").write_text(json.dumps({"mcpServers": {"rem": {"type": "http", "url": "https://example.com/mcp"}}}), encoding="utf-8")
+    _discover(tmp_path, inline_dirs=[d])
+    (plugin,) = discovery.get_registry().plugins()
+    text = render_consent_manifest(build_consent_manifest(plugin))
+    assert "safe to load" not in text and "remote_mcp" in text and "rem" in text
+    assert discovery.enabled_plugin_mcp_servers(active_ids={plugin.id}) == {}      # and discovery agrees
+    # an installed plugin's remote server stays ungated
+    installed = _discover(tmp_path, native_roots=[tmp_path / "native"])
+    assert installed is not None
+    from ziro.plugins.models import Plugin, PluginComponent
+    plain = Plugin(id="local/p", name="p", components=[PluginComponent(kind="mcp_server", name="rem", path=".mcp.json")])
+    assert "safe to load" in render_consent_manifest(build_consent_manifest(plain))
+
+
+def test_injected_discovery_roots_do_not_read_the_env_list(tmp_path, monkeypatch):
+    d = _plugin(tmp_path / "dev")
+    monkeypatch.setenv("ZIRO_PLUGIN_DIRS", str(d))
+    assert _discover(tmp_path).plugins() == []                          # injected roots: the env is not consulted
+    assert [p.name for p in _discover(tmp_path, inline_dirs=inline.plugin_dirs_from_env()).plugins()] == ["foo"]
+
+
+def test_the_test_harness_scrubs_the_plugin_env():
+    text = (Path(__file__).parent / "conftest.py").read_text(encoding="utf-8")
+    assert '"ZIRO_PLUGIN_DIRS"' in text and "monkeypatch.delenv" in text
+
+
+def test_plugin_dir_checks_that_its_target_looks_like_a_plugin(tmp_path):
+    from ziro_cli import main as M
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    note = tmp_path / "notes.txt"
+    note.write_text("x", encoding="utf-8")
+    empty_zip = _zip(tmp_path / "noplugin.zip", {"readme.txt": "x"})
+    for bad in (plain, note, empty_zip):
+        env: dict[str, str] = {}
+        err = M._apply_plugin_dirs([str(bad)], env)
+        assert err is not None and "is not a plugin folder or a .zip that holds one" in err, bad
+        assert env == {}
+    good_dir = _plugin(tmp_path, "g1")
+    nested = _zip(tmp_path / "nested.zip", {"p/.claude-plugin/plugin.json": "{}"})
+    flat = _zip(tmp_path / "flat.zip", {"skills/s/SKILL.md": "x"})
+    for good in (good_dir, nested, flat):
+        assert M._apply_plugin_dirs([str(good)], {}) is None, good
+
+
+def test_main_exits_2_for_a_target_that_is_no_plugin(tmp_path, monkeypatch, capsys):
+    from ziro_cli import main as M
+
+    monkeypatch.setattr(sys, "argv", ["ziro", "--plugin-dir", str(tmp_path), "-p", "hi"])
+    with pytest.raises(SystemExit) as e:
+        M.main()
+    assert e.value.code == 2 and "is not a plugin folder" in capsys.readouterr().err
+
+
+def test_the_validator_accepts_a_marketplace_up_to_the_runtime_cap(tmp_path):
+    from ziro.plugins import marketplace, validate
+
+    d = tmp_path / "m"
+    (d / ".claude-plugin").mkdir(parents=True)
+    plugins = [{"name": f"plugin-{i:05d}", "source": {"source": "github", "repo": f"o/r{i}"}, "description": "x" * 300}
+               for i in range(4000)]
+    f = d / ".claude-plugin" / "marketplace.json"
+    f.write_text(json.dumps({"name": "big", "owner": {"name": "o"}, "plugins": plugins}), encoding="utf-8")
+    assert 1024 * 1024 < f.stat().st_size < marketplace.MAX_MARKETPLACE_JSON_BYTES
+    assert validate.MARKETPLACE_LOCATIONS is marketplace.MARKETPLACE_JSON_LOCATIONS
+    (report,) = validate.validate_path(d)
+    assert not any("larger than" in m for m in report.errors), report.errors
+    f.write_bytes(f.read_bytes() + b" " * marketplace.MAX_MARKETPLACE_JSON_BYTES)
+    (report,) = validate.validate_path(d)
+    assert any("larger than" in m for m in report.errors)
+
+
+def test_a_git_install_never_takes_the_inline_namespace_from_the_repo_owner(tmp_path):
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+    from ziro.plugins.models import PluginSource
+
+    d = _plugin(tmp_path, "foo")
+    for owner in ("inline", "Inline", "skills-dir"):
+        plugin = import_claude_code(d, source=PluginSource(kind="git", locator=f"https://github.com/{owner}/foo.git"))
+        assert plugin.id == "local/foo"
+    assert import_claude_code(d, source=PluginSource(kind="git", locator="https://github.com/acme/foo.git")).id == "acme/foo"
+
+
+def test_a_zip_without_a_plugin_leaves_nothing_behind_and_names_the_zip(tmp_path):
+    z = _zip(tmp_path / "noplugin.zip", {"readme.txt": "x"})
+    cache = tmp_path / "c"
+    with pytest.raises(inline.InlinePluginError, match=r"noplugin\.zip: no plugin found"):
+        inline.extract_plugin_zip(z, cache_root=cache)
+    assert [p for p in cache.iterdir() if not p.name.endswith(".used")] == []
+    records = resolve_user_root() / "bundle-records.json"
+    assert not records.exists() or str(cache) not in records.read_text(encoding="utf-8")
+
+
+def test_every_manifest_key_the_loader_reads_is_a_known_top_level_key():
+    from ziro.plugins.manifest import COMPONENT_KEYS
+    from ziro.plugins.validate import KNOWN_MANIFEST_KEYS
+
+    assert set(COMPONENT_KEYS) <= KNOWN_MANIFEST_KEYS
+    assert {"themes", "monitors"} <= KNOWN_MANIFEST_KEYS
+
+
+def test_the_validator_flags_a_name_that_plugin_dir_would_refuse(tmp_path):
+    d = _plugin(tmp_path, "good")
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "a$b", "description": "d", "version": "1", "author": "x"}), encoding="utf-8")
+    (report,) = validate_path(d)
+    assert any('cannot be loaded with --plugin-dir' in m for m in report.warnings)
+
+
+def test_an_oversize_manifest_is_not_read_for_url_bundles(tmp_path):
+    d = tmp_path / "p"
+    (d / ".claude-plugin").mkdir(parents=True)
+    manifest = {"name": "p", "mcpServers": "https://example.com/s.mcpb", "pad": "x" * (2 * 1024 * 1024)}
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+    assert bundles.url_bundle_refs(d) == []
+
+
+def test_ziro_plugin_trust_says_why_an_inline_tree_cannot_be_trusted(tmp_path, monkeypatch, capsys):
+    import argparse
+
+    from ziro_cli.cli import plugin as plugin_cli
+
+    d = _plugin(tmp_path / "dev", hooks=True)
+    (d / "node_modules").mkdir()
+    (d / "node_modules" / "run.sh").write_text("echo hi\n", encoding="utf-8")
+    monkeypatch.setenv("ZIRO_PLUGIN_DIRS", str(d))
+    _discover(tmp_path, inline_dirs=[d])
+    pid = inline.inline_id("foo", d.resolve())
+    assert plugin_cli._trust(argparse.Namespace(id=pid, yes=True), True) == 1
+    assert "node_modules at the plugin root holds code the trust hash does not cover" in capsys.readouterr().out
+    assert not trust.is_plugin_trusted(pid, d.resolve())

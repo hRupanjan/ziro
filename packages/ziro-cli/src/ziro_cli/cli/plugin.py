@@ -503,6 +503,11 @@ def _trust(args: argparse.Namespace, trust_it: bool) -> int:
         if input("Trust this plugin? [y/N] ").strip().lower() not in ("y", "yes"):
             print("not trusted")
             return 1
+    unhashed = trust.unhashed_root_content(fresh.id, base)
+    if unhashed:
+        print(printable_ascii(f"cannot trust {plugin.id}: {', '.join(unhashed)} at the plugin root holds code "
+                              "the trust hash does not cover"))
+        return 1
     if not trust.record_plugin_trust(fresh.id, base, fresh.trust_entry, expected_hash=digest):
         print(printable_ascii(f"plugin changed on disk, run trust again: {plugin.id}"))
         return 1

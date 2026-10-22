@@ -26,8 +26,13 @@ from ziro.core.readonly import MAX_FILE_BYTES, UnsafeFile, read_capped, read_onl
 from ziro.plugins import cc_settings
 from ziro.plugins.adapters.import_claude_code import import_claude_code
 from ziro.plugins.bundles import bundle_ref
-from ziro.plugins.inline import SYNTHETIC_MARKETS
-from ziro.plugins.manifest import load_manifest
+from ziro.plugins.inline import SYNTHETIC_MARKETS, name_problem
+from ziro.plugins.manifest import COMPONENT_KEYS, load_manifest
+from ziro.plugins.marketplace import (
+    MARKETPLACE_JSON_LOCATIONS,
+    MAX_MARKETPLACE_JSON_BYTES,
+    MAX_RENAME_HOPS,
+)
 from ziro.plugins.models import PluginComponent, PluginOrigin, PluginSource
 from ziro.plugins.user_config import parse_user_config
 from ziro.plugins.text import printable_ascii
@@ -136,6 +141,9 @@ def check_name(name: str, *, what: str = "Plugin", reserved: bool = True) -> lis
                 out.append(Finding("error", f'Plugin name "{name}" is reserved: it passes as one of Anthropic\'s own'))
             elif verdict == "warning":
                 out.append(Finding("warning", f'Plugin name "{name}" reads as one of Anthropic\'s own'))
+    problem = name_problem(name) if what == "Plugin" and not _BAD_CHARS.search(name) else None
+    if problem:  # the one rule --plugin-dir applies, so a name it would skip is flagged here
+        out.append(Finding("warning", f'Plugin name "{name}" cannot be loaded with --plugin-dir: {problem}'))
     if not _KEBAB.match(name):
         out.append(Finding("warning", f'{what} name "{name}" is not kebab-case '
                                       "(lowercase letters, digits and single hyphens)"))
@@ -154,7 +162,7 @@ NO_MANIFEST = "No .claude-plugin/plugin.json: the plugin loads by its default la
 KNOWN_MANIFEST_KEYS = frozenset({
     "$schema", "name", "version", "description", "author", "homepage", "repository", "license",
     "keywords", "displayName", "skills", "commands", "agents", "hooks", "mcpServers", "lspServers",
-    "outputStyles", "themes", "workflows", "userConfig", "channels", "dependencies", "defaultEnabled",
+    "outputStyles", "themes", "monitors", "workflows", "userConfig", "channels", "dependencies", "defaultEnabled",
     "settings", "experimental",
 })
 
@@ -167,7 +175,8 @@ _ERROR_NOTES = re.compile(
     r"^\S+ path (escapes plugin directory|not found|must be a string|must start with \"\./\")"
     r"|^\.claude-plugin/plugin\.json path escapes plugin directory$"
     r"|^Plugin .* has conflicting manifests$|^ws server .*: headers are not supported$"
-    r"|^homepage is not a valid URL$", re.DOTALL)
+    r"|^homepage is not a valid URL$"
+    r"|^(hooks|mcpServers|lspServers|themes|monitors) file is not valid JSON: ", re.DOTALL)  # the whole file is dropped
 _WARNING_NOTES = re.compile(
     r"^Default \S+/ folder is ignored because the manifest sets "
     r"|^command .* is shadowed by a skill of the same name$"
@@ -187,7 +196,7 @@ def classify_import_note(message: str, *, from_manifest: bool) -> Level:
     return "error" if from_manifest else "note"
 
 
-def read_json_capped(path: Path) -> tuple[object, str | None]:
+def read_json_capped(path: Path, limit: int = MAX_JSON_BYTES) -> tuple[object, str | None]:
     """Read a JSON file as an untrusted input: size capped, never raises.
 
     Returns ``(value, None)`` or ``(None, reason)``. A nesting that overflows the parser's
@@ -195,7 +204,7 @@ def read_json_capped(path: Path) -> tuple[object, str | None]:
     """
     name = path.name
     try:
-        return json.loads(read_capped(path, MAX_JSON_BYTES).decode("utf-8")), None
+        return json.loads(read_capped(path, limit).decode("utf-8")), None
     except UnsafeFile as exc:  # too big, or a FIFO or device: refused before it can block
         return None, f"{exc} and is not read"
     except json.JSONDecodeError as exc:
@@ -235,9 +244,18 @@ def _manifest_findings(raw: dict[str, object], report: ValidationReport) -> None
             report.add("warning", f'plugin.json has no "{field_name}"')
 
 
+def _dir_name(path: Path) -> str:
+    """The name of a directory as typed or resolved: ``Path(".").name`` is empty, so a plugin
+    validated from inside itself would be called ``""``. The report keeps the path as typed."""
+    try:
+        return path.name or path.resolve().name or path.resolve().anchor
+    except (OSError, RuntimeError, ValueError):
+        return path.name
+
+
 def validate_plugin_dir(plugin_dir: Path) -> ValidationReport:
     """Validate one plugin directory. Pure and read-only; never raises."""
-    report = ValidationReport(kind="plugin", path=plugin_dir, name=plugin_dir.name)
+    report = ValidationReport(kind="plugin", path=plugin_dir, name=_dir_name(plugin_dir))
     with read_only() as too_big:  # nothing is created under the user root, no tree is hashed
         try:
             _validate_plugin_dir(plugin_dir, report)
@@ -435,7 +453,7 @@ def _check_skills(components: Sequence[PluginComponent], plugin_dir: Path, repor
         fm = comp.payload.get("frontmatter")
         if not isinstance(fm, Mapping):
             continue
-        folder = str(comp.payload.get("skill_id") or Path(comp.path).parent.name or plugin_dir.name)
+        folder = str(comp.payload.get("skill_id") or Path(comp.path).parent.name or _dir_name(plugin_dir))
         try:
             messages = validate_open_standard(fm)
         except Exception as exc:  # noqa: BLE001 - hostile frontmatter is a finding, not a crash
@@ -449,9 +467,7 @@ def _check_skills(components: Sequence[PluginComponent], plugin_dir: Path, repor
 
 # --- marketplace.json ------------------------------------------------------------------------
 
-MARKETPLACE_LOCATIONS: tuple[str, ...] = (
-    ".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json", "marketplace.json",
-)
+MARKETPLACE_LOCATIONS = MARKETPLACE_JSON_LOCATIONS  # the runtime's lookup order
 KNOWN_MARKETPLACE_KEYS = frozenset({
     "$schema", "name", "owner", "plugins", "description", "metadata", "version", "renames",
     "forceRemoveDeletedPlugins", "allowCrossMarketplaceDependenciesOn",
@@ -488,7 +504,6 @@ def _rename_resolves(start: str, renames: Mapping[str, object], names: set[str],
     Iterative and linear: ``memo`` caches per-key answers so a long hostile chain is walked once, and
     the walk stops after ``MAX_RENAME_HOPS`` (the hops the marketplace itself follows), which is
     "does not resolve" because the runtime would not get there either."""
-    from ziro.plugins.marketplace import MAX_RENAME_HOPS
 
     memo = {} if memo is None else memo
     seen: set[str] = set()
@@ -632,7 +647,7 @@ def _validate_marketplace(market_file: Path, market_dir: Path, report: Validatio
     if not _inside(market_file, market_dir):
         report.add("error", "marketplace.json is a symlink that leaves the directory and is not read")
         return
-    data, reason = read_json_capped(market_file)
+    data, reason = read_json_capped(market_file, MAX_MARKETPLACE_JSON_BYTES)  # the runtime reader's cap
     if reason:
         report.add("error", reason)
         return
@@ -720,22 +735,17 @@ def validate_path(path: Path) -> list[ValidationReport]:
         if market_file is not None:
             reports.append(validate_marketplace(market_file, market_dir=path))
         if not reports:
-            empty = ValidationReport(kind="plugin", path=path, name=path.name)
+            empty = ValidationReport(kind="plugin", path=path, name=_dir_name(path))
             empty.add("error", f"{path.as_posix()} is not a plugin or marketplace directory")
             return [empty]
         return reports
     except (OSError, ValueError) as exc:  # an unreadable or NUL-holding path is a finding, not a crash
-        report = ValidationReport(kind="plugin", path=path, name=path.name)
+        report = ValidationReport(kind="plugin", path=path, name=_dir_name(path))
         report.add("error", f"{path.as_posix()} could not be read: {type(exc).__name__}")
         return [report]
 
 
-def _safe(text: str) -> str:
-    """Plugin-provided text for a terminal or a JSON string: controls (ESC, CR, LF, BEL) dropped so
-    no ANSI sequence or forged line survives, non-ASCII escaped."""
-    from ziro.plugins.text import printable_ascii
-
-    return printable_ascii(text)
+_safe = printable_ascii  # plugin-provided text for a terminal or JSON: controls dropped, non-ASCII escaped
 
 
 def render_text(reports: Sequence[ValidationReport], *, strict: bool = False) -> str:

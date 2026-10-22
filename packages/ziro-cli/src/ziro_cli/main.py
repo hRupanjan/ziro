@@ -13,6 +13,8 @@ from rich.theme import Theme as RichTheme
 
 from ziro_cli.tui.theme import ASH, BONE, NEON, SLATE
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from langchain_core.messages import HumanMessage
 
     from ziro_cli.commands.session import ChatSession
@@ -978,6 +980,31 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _is_plugin_target(target: "Path") -> bool:
+    """A directory with a manifest or a standard component dir, or a ``.zip`` that holds one.
+
+    The zip check reads only the central directory (no extraction): a root-level or one-folder-deep
+    ``.claude-plugin/plugin.json`` or component marker."""
+    import zipfile
+
+    from ziro.plugins.discovery import _COMPONENT_MARKERS, _looks_like_plugin
+
+    if target.is_dir():
+        return _looks_like_plugin(target)
+    if target.suffix.lower() != ".zip":
+        return False
+    try:
+        with zipfile.ZipFile(target) as zf:
+            for name in zf.namelist()[:100_000]:
+                parts = name.strip("/").split("/")
+                for head in (parts, parts[1:]):  # at the root, or inside the one folder
+                    if head[:2] == [".claude-plugin", "plugin.json"] or (head and head[0] in _COMPONENT_MARKERS):
+                        return True
+    except (OSError, zipfile.BadZipFile, ValueError):
+        return False
+    return False
+
+
 def _apply_plugin_dirs(
     paths: list[str] | None, environ: MutableMapping[str, str] | None = None
 ) -> str | None:
@@ -1001,6 +1028,8 @@ def _apply_plugin_dirs(
         target = p.resolve()
         if os.pathsep in str(target):  # ZIRO_PLUGIN_DIRS is os.pathsep separated: it would split into other paths
             return f"error: --plugin-dir {raw} contains {os.pathsep!r} and cannot be passed through ZIRO_PLUGIN_DIRS"
+        if not _is_plugin_target(target):
+            return f"error: --plugin-dir {raw} is not a plugin folder or a .zip that holds one"
         resolved.append(str(target))
     existing = [s for s in env.get("ZIRO_PLUGIN_DIRS", "").split(os.pathsep) if s.strip()]
     env["ZIRO_PLUGIN_DIRS"] = os.pathsep.join(dict.fromkeys([*resolved, *existing]))

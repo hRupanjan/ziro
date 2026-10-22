@@ -252,6 +252,10 @@ def import_claude_code(
         parts = source.locator.rstrip("/").split("/")
         if len(parts) >= 2:
             owner = parts[-2]
+        from ziro.plugins.inline import SYNTHETIC_MARKETS
+
+        if owner.casefold() in SYNTHETIC_MARKETS:  # `inline/<name>` is a session plugin's id, never an install's
+            owner = "local"
     author, author_email, author_url = _author(m.author or e.get("author"))
     homepage = m.homepage or (str(e["homepage"]) if e.get("homepage") else "")
     # K10: a marketplace-root entry that lists skills loads ONLY those. The

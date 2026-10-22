@@ -89,6 +89,8 @@ def _neutralize_llm_env(monkeypatch):
         "ZIRO_LLM_PROVIDER",
         "ZIRO_REASONING_EFFORT",
         "OPENROUTER_REASONING_EFFORT",
+        "ZIRO_PLUGIN_PREFER_HTTPS",
+        "ZIRO_PLUGIN_DIRS",  # names plugin code to load: a developer's exported value must not reach a test
     ):
         monkeypatch.delenv(_var, raising=False)
 

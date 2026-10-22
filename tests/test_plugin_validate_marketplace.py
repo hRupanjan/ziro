@@ -127,7 +127,9 @@ def test_deeply_nested_json_is_an_error_not_a_crash(tmp_path):
 
 def test_huge_file_is_refused(tmp_path):
     f, d = _market(tmp_path, {"name": "m", "owner": OWNER, "plugins": []})
-    f.write_text('{"name": "' + "a" * (2 * 1024 * 1024) + '"}', encoding="utf-8")
+    from ziro.plugins.marketplace import MAX_MARKETPLACE_JSON_BYTES  # the runtime reader's cap
+
+    f.write_text('{"name": "' + "a" * MAX_MARKETPLACE_JSON_BYTES + '"}', encoding="utf-8")
     r = validate_marketplace(f, market_dir=d)
     assert r.result() == "failed" and "larger than" in r.errors[0]
 

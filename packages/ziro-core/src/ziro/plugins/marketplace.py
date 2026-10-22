@@ -70,7 +70,7 @@ if TYPE_CHECKING:
     from ziro.spec import PluginConfig
 
 _MARKETS_FILE = "marketplaces.json"
-_MARKETPLACE_JSON_LOCATIONS = (
+MARKETPLACE_JSON_LOCATIONS = (
     ".claude-plugin/marketplace.json",
     ".agents/plugins/marketplace.json",
     "marketplace.json",
@@ -1257,7 +1257,7 @@ def _market_staging(name: str) -> Path:
 
 
 def _find_marketplace_json(base: Path) -> Path | None:
-    for rel in _MARKETPLACE_JSON_LOCATIONS:
+    for rel in MARKETPLACE_JSON_LOCATIONS:
         p = base / rel
         if p.is_file():
             return p

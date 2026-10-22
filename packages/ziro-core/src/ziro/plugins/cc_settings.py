@@ -7,7 +7,6 @@ import json
 import os
 import posixpath
 import re
-import stat
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,6 +14,8 @@ from types import MappingProxyType
 from urllib.parse import urlsplit
 
 from loguru import logger
+
+from ziro.core.readonly import read_capped
 
 _ALIASES: dict[str, str] = {
     "extraKnownMarketplaces": "additionalMarketplaces",
@@ -82,14 +83,7 @@ def _read(path: Path, *, strict: bool = False) -> dict[str, object]:
     # OSError covers EACCES and a symlink loop. A missing file is empty either way; ``strict`` makes
     # every OTHER failure a ValueError, for a caller that must not mistake "unreadable" for "unset".
     try:
-        st = path.stat()
-        if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_BYTES:
-            raise ValueError("not a regular file or too large")
-        with path.open("rb") as f:
-            raw = f.read(_MAX_BYTES + 1)
-        if len(raw) > _MAX_BYTES:
-            raise ValueError("too large")
-        data = json.loads(raw.decode("utf-8"))
+        data = json.loads(read_capped(path, _MAX_BYTES).decode("utf-8"))
         if not isinstance(data, dict):
             raise ValueError("not a JSON object")
     except (FileNotFoundError, NotADirectoryError):

@@ -496,7 +496,9 @@ def discover_plugins(
         seen.setdefault(p.id, p)
     from ziro.plugins.inline import fold_inline
 
-    fold_inline(seen, inline_dirs, enabled_state, read_state=injected_state is None)
+    # Injected roots keep the real defaults out (like the skills dirs): the env list is read only when asked for.
+    fold_inline(seen, [] if explicit and inline_dirs is None else inline_dirs, enabled_state,
+                read_state=injected_state is None)
 
     plugins = list(seen.values())
     from ziro.plugins.cc_settings import cc_key

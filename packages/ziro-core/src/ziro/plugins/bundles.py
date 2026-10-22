@@ -104,6 +104,7 @@ __all__ = [
     "has_link_component",
     "read_archive_manifest",
     "read_bundle_manifest",
+    "remove_extraction",
     "required_keys",
     "safe_extract",
     "substitute",
@@ -496,8 +497,8 @@ def url_bundle_refs(plugin_dir: Path) -> list[str]:
     for name in (".claude-plugin/plugin.json", ".ziro-entry.json"):
         path = plugin_dir / name
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
+            raw = json.loads(read_text_capped(path))  # a freshly fetched tree is untrusted: capped, regular files only
+        except (OSError, ValueError, RecursionError, MemoryError):
             continue
         if not isinstance(raw, dict):
             continue
@@ -1074,6 +1075,12 @@ def _remove_path(path: Path) -> None:
             path.unlink(missing_ok=True)
     except OSError as exc:  # pragma: no cover - the caller checks the result anyway
         logger.debug("the bundle path {} could not be removed: {}", path, exc)
+
+
+def remove_extraction(tree: Path) -> None:
+    """Remove an extracted tree and drop its record (the record of a tree that is gone is pruned)."""
+    _remove_path(tree)
+    _update_records(lambda _records: None)
 
 
 def safe_extract(archive: Path, dest: Path) -> str | None:

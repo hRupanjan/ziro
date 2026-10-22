@@ -93,6 +93,16 @@ UI theme name for this launch, overriding the saved preference. Bundled themes a
 `ziro` (the default), `carbon`, `nord`, and `gruvbox`.
 </ParamField>
 
+<ParamField path="--plugin-dir" type="path">
+Load a plugin for this session only: a plugin folder, or a `.zip` that holds one.
+Repeatable. The plugin loads as `inline/<hash>/<name>`, replaces an installed plugin with
+the same name for the session, and is **not trusted**: its hooks, stdio and remote MCP
+servers stay off until you run `/plugins trust <id>`. A path that is not a plugin, or
+that holds a `:` (or `;` on Windows), is refused with exit code 2. The flag is read by the
+chat session only; `ziro plugin ...` honours the `ZIRO_PLUGIN_DIRS` variable instead. See
+[Try a plugin for one session](/guides/plugins#try-a-plugin-for-one-session).
+</ParamField>
+
 <ParamField path="--think" type="string">
 Seed the reasoning effort for this session: `high`, `medium`, `low`, or `off`.
 Change it live with `/think`.
