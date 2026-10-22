@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from ziro.plugins.validate import validate_marketplace
 
 OWNER = {"name": "o"}
@@ -168,3 +170,34 @@ def test_source_is_never_fetched(tmp_path, monkeypatch):
         {"name": "a", "source": "https://example.com/a.git"},
         {"name": "b", "source": {"source": "github", "repo": "o/r"}}]})
     assert r.errors == []
+
+
+def _codex_market(tmp_path: Path, data: dict) -> tuple[Path, Path]:
+    d = tmp_path / "codex"
+    (d / ".agents" / "plugins").mkdir(parents=True)
+    f = d / ".agents" / "plugins" / "marketplace.json"
+    f.write_text(json.dumps(data), encoding="utf-8")
+    return f, d
+
+
+def test_a_codex_marketplace_without_an_owner_is_a_warning_not_an_error(tmp_path):
+    """Acceptance (real plugins): `.agents/plugins/marketplace.json` is the Codex format, which has no
+    `owner`; Claude Code never reads it and Ziro's own loader accepts it, so it must not fail a plugin."""
+    f, d = _codex_market(tmp_path, {"name": "dev", "plugins": [{"name": "p", "source": {"source": "local", "path": "./"}}]})
+    r = validate_marketplace(f, market_dir=d)
+    assert r.errors == []
+    assert 'marketplace.json: "owner" should be an object with a "name" (this .agents/plugins file is not read by Claude Code)' in r.warnings
+
+
+def test_a_claude_marketplace_without_an_owner_is_still_an_error(tmp_path):
+    r = _v(tmp_path, {"name": "m", "plugins": []})
+    assert 'marketplace.json: "owner" must be an object with a "name"' in r.errors
+
+
+@pytest.mark.parametrize("path", ["./", ".", ""])
+def test_a_local_object_source_at_the_marketplace_root_is_not_a_warning(tmp_path, path):
+    """Acceptance (real plugins): `{"source": "local", "path": "./"}` is the marketplace dir itself, as the
+    string form `"./"` already was."""
+    r = _v(tmp_path, {"name": "m", "owner": OWNER, "plugins": [
+        {"name": "p", "source": {"source": "local", "path": path}}]})
+    assert r.errors == [] and r.warnings == []

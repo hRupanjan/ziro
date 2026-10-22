@@ -556,6 +556,8 @@ def _local_source_dir(label: str, index: int, src: object, market_dir: Path,
             report.add("error", f'{label}: source must not contain ".."')
             return None
         if kind == "local" and isinstance(path, str):
+            if path in ("", ".", "./"):
+                return market_dir  # the marketplace directory itself, as for the string form
             rel = path
     else:
         report.add("error", f'plugins[{index}]: "source" must be a string or an object')
@@ -646,7 +648,12 @@ def _validate_marketplace(market_file: Path, market_dir: Path, report: Validatio
         report.add("error", 'marketplace.json: "name" must be a string')
     owner = data.get("owner")
     if not (isinstance(owner, dict) and isinstance(owner.get("name"), str)):
-        report.add("error", 'marketplace.json: "owner" must be an object with a "name"')
+        if market_file.parent.parent.name == ".agents":
+            # the Codex format has no owner; Claude Code never reads this file and Ziro's loader accepts it
+            report.add("warning", 'marketplace.json: "owner" should be an object with a "name" '
+                                  "(this .agents/plugins file is not read by Claude Code)")
+        else:
+            report.add("error", 'marketplace.json: "owner" must be an object with a "name"')
     plugins = data.get("plugins")
     if not isinstance(plugins, list):
         report.add("error", 'marketplace.json: "plugins" must be a list')

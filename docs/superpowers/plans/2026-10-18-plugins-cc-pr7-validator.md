@@ -1255,7 +1255,7 @@ def _apply_plugin_dirs(
 **Interfaces:**
 - Consumes: Tasks 1 to 5 and the server's real `<CLAUDE_CONFIG_DIR or ~/.claude>/plugins/cache/` and `.../plugins/marketplaces/` (read-only; nothing here writes there: CC-dir plugins import as `claude-code`, whose bundle cache is the Ziro data dir, D81).
 
-- [ ] **Step 1: Run the CLI over every real target** and save the output. The validator imports plugins under the CC dir with `origin="claude-code"`, so bundle extraction goes to the Ziro data dir (D81) and nothing is written under `~/.claude`; `ZIRO_HOME` points at a throwaway dir so those writes stay out of the real Ziro home too:
+- [x] **Step 1: Run the CLI over every real target** and save the output. The validator imports plugins under the CC dir with `origin="claude-code"`, so bundle extraction goes to the Ziro data dir (D81) and nothing is written under `~/.claude`; `ZIRO_HOME` points at a throwaway dir so those writes stay out of the real Ziro home too:
 
 ```bash
 export ZIRO_HOME="$(mktemp -d)"
@@ -1313,12 +1313,12 @@ EOF
 ```
 
   Expected: no `CRASH` line (a crash is a bug: fix it as in Step 2). An empty or missing `~/.claude/plugins` prints no targets: record that in the PR body and the run log and skip to Step 3.
-- [ ] **Step 2: Triage every `FAILED` line.** For each error:
+- [x] **Step 2: Triage every `FAILED` line.** For each error:
   - A reserved-name error (Decision 18, D63) is the documented exception and the only allowed error class: list the plugin by name in the PR body, no change.
   - Any other error on a plugin under `cache/` (Claude Code loads it) or on a marketplace under `marketplaces/` (Claude Code reads it) is a validator bug. Reproduce the shape in a hand-built tmp fixture, add a failing test to the matching `tests/test_plugin_validate_*.py`, fix the rule (narrow the check, or move it to `warning` when Claude Code tolerates the shape at load), and re-run Step 1 until only reserved-name errors remain. When the cause is a PR 1 to 6 import string that Decision 2's table classifies as an error although Claude Code loads the plugin, move that exact substring to the warning markers, with a test.
   - Expected warnings (seen on a dev machine's installed set on 2026-10-18, so similar shapes are likely here): plugins without `version` or `author`; marketplace-entry fields (`category`, `source`, `strict`) or listing fields (`documentationUrl`, `icon`, `privacyPolicyUrl`, `supportUrl`, `termsOfServiceUrl`) at the top of `plugin.json`; D61 for plugins that ship a root `plugin.json` (the `dotnet-*` family); unquoted `${CLAUDE_PLUGIN_ROOT}` in a few shell-form hooks; plugins without any manifest (notes only); for `marketplaces/`, `http(s)` and `git-subdir` sources skipped, local `./...` sources present. Every warning text must be one of Decision 3's strings or a classified PR 1 to 6 string.
-- [ ] **Step 3: Smoke the real entry point once** on a hand-built dir (no dependency on `~/.claude`): create `/tmp/pr7-smoke/demo/.claude-plugin/plugin.json` with `{"name": "demo"}`, run `uv run ziro plugin validate /tmp/pr7-smoke/demo; echo "exit=$?"`. Expected: last line `Validation passed with warnings` (no `version`, `description`, `author`) and `exit=0`; with `--strict`, `Validation failed` and `exit=1`.
-- [ ] **Step 4: Commit** only when Step 2 changed code: `fix(plugins): validator rules match what Claude Code loads` with the regression tests (trailer), after `uv run pytest tests/test_plugin_validate_*.py -q -p no:cacheprovider` passes. Otherwise no commit; tick the boxes in Task 10's first commit.
+- [x] **Step 3: Smoke the real entry point once** on a hand-built dir (no dependency on `~/.claude`): create `/tmp/pr7-smoke/demo/.claude-plugin/plugin.json` with `{"name": "demo"}`, run `uv run ziro plugin validate /tmp/pr7-smoke/demo; echo "exit=$?"`. Expected: last line `Validation passed with warnings` (no `version`, `description`, `author`) and `exit=0`; with `--strict`, `Validation failed` and `exit=1`.
+- [x] **Step 4: Commit** only when Step 2 changed code: `fix(plugins): validator rules match what Claude Code loads` with the regression tests (trailer), after `uv run pytest tests/test_plugin_validate_*.py -q -p no:cacheprovider` passes. Otherwise no commit; tick the boxes in Task 10's first commit.
 
 ### Task 10: Gates, AGENTS.md, scan, push and PR
 
