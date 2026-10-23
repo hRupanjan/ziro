@@ -27,11 +27,8 @@ Tests skip (never fail) when `tui-test`, `node` or `uv` is missing.
 | Anything else that would leave the machine | | `HTTP(S)_PROXY` points at the scripted server with `NO_PROXY=127.0.0.1,localhost`: a request that would leave arrives as `CONNECT` / absolute-URI and is refused and recorded in `ScriptedModel.stray`; the harness fails the test on it |
 | Environment | the developer's shell | the child env is BUILT from a small allowlist (PATH, locale, uv cache, tmp), never copied: no key or `.env` value can reach it |
 
-Known refused probes (`harness.KNOWN_REFUSED_HOSTS`, not failures): `openaipublic.blob.core.windows.net`
-(tiktoken, cold cache only) and `openrouter.ai:443`. The latter is a PRODUCT BUG: `get_summary_llm`
-passes the unresolved `provider` (None) to `build_adapter`, so the background thread-title call of the
-REPL and the TUI goes to OpenRouter even when the agent runs on another provider. Remove the entry
-when that is fixed; the hermetic run will then fail on any regression.
+Known refused probe (`harness.KNOWN_REFUSED_HOSTS`, not a failure): `openaipublic.blob.core.windows.net`
+(tiktoken, cold cache only). Any other request that leaves the machine fails the test.
 
 ## Building blocks (`harness.py`, `conftest.py`, `plugin_fixtures.py`)
 

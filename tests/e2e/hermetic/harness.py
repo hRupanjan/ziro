@@ -50,10 +50,7 @@ EXIT_TIMEOUT_S = 40.0
 # Probes the product makes on a cold cache and survives when refused: the trap refuses them and the
 # test does not fail on them. tiktoken fetching its BPE file (the heuristic counter takes over) is
 # avoided anyway when the machine has a tiktoken cache to seed from (`Sandbox.seed`).
-# PRODUCT BUG (see .nightly/e2e-hermetic-stage1.md): `get_summary_llm` builds its adapter with the
-# unresolved provider, so the background thread-title call of the REPL and the TUI goes to OpenRouter
-# even when the agent runs on another provider. The trap refuses it and the product swallows the error.
-KNOWN_REFUSED_HOSTS = ("openaipublic.blob.core.windows.net", "openrouter.ai:443")
+KNOWN_REFUSED_HOSTS = ("openaipublic.blob.core.windows.net",)
 
 requires_tui_test = pytest.mark.skipif(
     shutil.which("tui-test") is None, reason="tui-test CLI not on PATH (hermetic TUI tests need it)")
