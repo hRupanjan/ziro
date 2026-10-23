@@ -118,11 +118,7 @@ def _repl_alive(sb: Sandbox):
     return repl, _all_alive(sb)
 
 
-@pytest.mark.parametrize("how", ["eof", "sigterm", pytest.param("sighup", marks=pytest.mark.xfail(strict=False, reason=(
-    "INTERMITTENT PRODUCT BUG (most full-suite runs under -n 4, never alone): after SIGHUP the REPL process "
-    "sometimes does not exit within 40 s and its monitor and language-server trees stay up; same symptom family "
-    "as the Ctrl-C-at-the-prompt hang below, root cause not isolated. Repro: --no-tui, a trusted monitor + LSP "
-    "plugin, one turn, kill -HUP the ziro pid, under load."))) ])
+@pytest.mark.parametrize("how", ["eof", "sigterm", "sighup"])
 def test_repl_exit_paths_leave_no_plugin_process_behind(sandbox: Sandbox, how: str):
     repl, pids = _repl_alive(sandbox)
     zpid = ziro_pid(sandbox)
@@ -141,36 +137,22 @@ def test_repl_quit_leaves_no_plugin_process_behind(sandbox: Sandbox):
     repl.sendline("/quit")
     repl.expect("Goodbye.", after=mark)
     _assert_all_gone(pids)                           # the plugin processes are gone as soon as the session says goodbye
-    try:
-        code = repl.wait(15)
-    except AssertionError:
-        repl.send("\r")                              # release the reader thread so the process can end
-        repl.wait()
-        pytest.xfail("PRODUCT BUG (intermittent, same root cause as the Ctrl-C hang below): `/quit` printed Goodbye "
-                     "but the process kept running until Enter. The input producer had already started another "
-                     "blocking read when the consumer handled /quit, and that non-daemon thread holds the "
-                     "interpreter open. Repro: --no-tui with a monitor plugin, /quit right after a turn, under load.")
+    code = repl.wait()
     assert code == 0, (code, repl.output[-1500:])
 
 
-@pytest.mark.xfail(strict=False, reason=(
-    "INTERMITTENT (1 run in 5): the plugin processes were still up after Ctrl-C at the prompt; cause not isolated."))
 def test_repl_ctrl_c_at_the_prompt_stops_the_plugin_processes(sandbox: Sandbox):
     repl, pids = _repl_alive(sandbox)
+    mark = repl.mark()
+    repl.sendline("/help")                           # queued behind the turn: its output means the turn is over (a Ctrl-C
+    repl.expect("List commands.", after=mark)        # while the turn still finishes only stops that turn, by design)
     mark = repl.mark()
     repl.send("\x03")
     repl.expect("Goodbye.", after=mark)
     _assert_all_gone(pids)
-    repl.send("\r")                                  # let the process finish (see the xfail below)
-    repl.wait()
+    assert repl.wait() == 0
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT BUG: Ctrl-C at the rich REPL prompt prints `Goodbye.` but the process keeps running until Enter is "
-    "pressed. The REPL reads the line with `asyncio.to_thread(repl_input.read_chat_line)`; after the "
-    "KeyboardInterrupt the executor thread is still blocked in input(), and the interpreter waits for it at exit. "
-    "Repro: `ziro --no-tui`, press Ctrl-C at `You:` (no plugin needed). Suggested fix: read in a daemon thread, or "
-    "`os._exit` after the teardown once `Goodbye.` is printed."))
 def test_repl_ctrl_c_at_the_prompt_exits_the_process(sandbox: Sandbox):
     sandbox.model.add(say("unused", times=None))
     repl = sandbox.repl()

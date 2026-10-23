@@ -25,6 +25,8 @@ instead of printing the value - the same rule the CLI prompt uses, see
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import copy
 import getpass
 import os
@@ -42,6 +44,26 @@ if TYPE_CHECKING:
     _Attrs = list[int | list[bytes | int]] | list[int | list[bytes]] | list[int | list[int]]
 
 CHAT_PROMPT = "[you]You:[/you] "
+
+_READERS: list[threading.Thread] = []  # the daemon reader threads (see ``aread_chat_line``)
+
+
+def exit_if_reader_blocked(code: int = 0) -> None:
+    """End the process when a chat read is still blocked in ``input()``, after the atexit hooks.
+
+    The read holds stdin's C-level FILE lock, which ``exit()`` needs to flush the C streams: a plain
+    return from ``main`` hangs there until Enter. Call it once the session is torn down (and asyncio's
+    executor joined, so a released prompt has restored the echo). A no-op when no read is blocked."""
+    if not any(t.is_alive() for t in _READERS):
+        return
+    import atexit
+
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(Exception):
+            stream.flush()
+    with contextlib.suppress(Exception):
+        atexit._run_exitfuncs()
+    os._exit(code)
 
 
 def can_hide_input() -> bool:
@@ -190,6 +212,42 @@ class ReplInput:
     def read_chat_line(self) -> str:
         """One line for the chat ("" when a waiting prompt took it)."""
         return self.read_line() or ""
+
+    async def aread_chat_line(self) -> str:
+        """``read_chat_line`` in a DAEMON thread. A read still blocked in ``input()`` when the session ends
+        (Ctrl-C at the prompt, ``/quit``) must not hold the exit: an executor thread is joined by
+        ``asyncio.run`` and at interpreter exit, so the process lived until Enter (see
+        :func:`exit_if_reader_blocked` for the C-level half)."""
+        loop = asyncio.get_running_loop()
+        done: asyncio.Future[str] = loop.create_future()
+
+        def settle(value: str | None, error: BaseException | None) -> None:
+            if done.cancelled():
+                return
+            if error is not None:
+                done.set_exception(error)
+            else:
+                done.set_result(value or "")
+
+        def run() -> None:
+            try:
+                value, error = self.read_chat_line(), None
+            except BaseException as exc:  # noqa: BLE001 - delivered to the awaiting producer
+                value, error = None, exc
+            with contextlib.suppress(RuntimeError):  # the loop is closed: the session is over
+                loop.call_soon_threadsafe(settle, value, error)
+
+        reader = threading.Thread(target=run, name="repl-input", daemon=True)
+        _READERS[:] = [t for t in _READERS if t.is_alive()] + [reader]
+        reader.start()
+        return await done
+
+    def close(self) -> None:
+        """The session is over: a command handler still waiting for an answer is released (it restores the
+        terminal echo itself, in its own ``finally``) instead of waiting for a reader that is abandoned."""
+        pending = self._current()
+        if pending is not None:
+            self._fail(pending, EOFError())
 
     def _read(self, prompt: str, *, secret: bool, armed: bool) -> str:
         if secret and not armed:

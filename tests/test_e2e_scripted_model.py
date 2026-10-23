@@ -137,6 +137,18 @@ def test_times_none_is_unlimited_and_fallback_answers_the_rest():
     m.assert_clean()
 
 
+def test_the_thread_title_call_is_answered_apart_and_is_not_a_chat_request():
+    from ziro.core.thread_titles import TITLE_PROMPT
+
+    with ScriptedModel([say("hello")]) as m:
+        status, body = _post(m, _user(TITLE_PROMPT.format(human="q", reply="a")))
+        reply = _post(m, _user("q"))
+    assert status == 200 and body["choices"][0]["message"]["content"] == "Scripted title"
+    assert reply[1]["choices"][0]["message"]["content"] == "hello"   # the title did not consume the step
+    assert [r.last_user_text for r in m.chat_requests] == ["q"]
+    m.assert_clean()
+
+
 def test_scripted_error_step_and_unreached_step_reporting():
     with ScriptedModel([fail(429, "slow down"), say("never")]) as m:
         status, out = _post(m, _user("q"))

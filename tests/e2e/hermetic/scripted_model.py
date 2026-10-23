@@ -23,6 +23,11 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+# The background thread-title call (`ziro.core.thread_titles.TITLE_PROMPT`) is housekeeping, not part of a
+# scenario: it is answered with a fixed title and kept out of `chat_requests`.
+TITLE_PREFIX = "Give this conversation a short title"
+TITLE_TEXT = "Scripted title"
+
 # How long a gated step waits for the test to open the gate before it gives up (a bug in the
 # test must not hang the child for minutes).
 GATE_TIMEOUT_S = 60.0
@@ -106,7 +111,7 @@ def fail(status: int, message: str, *, when: Match | None = None, times: int | N
 
 @dataclass
 class RecordedRequest:
-    """One request the server received (``kind`` is ``chat``, ``models``, ``stray`` or ``other``)."""
+    """One request the server received (``kind`` is ``chat``, ``title``, ``models``, ``stray`` or ``other``)."""
 
     index: int            # position among CHAT requests; -1 for the other kinds
     kind: str
@@ -385,8 +390,9 @@ def _make_handler(model: ScriptedModel) -> type[BaseHTTPRequestHandler]:
                 model._record("other", "POST", self.path, self._headers(), body)
                 self._error(404, f"scripted model has no POST {self.path}")
                 return
-            req = model._record("chat", "POST", self.path, self._headers(), body)
-            step = model._pick(req)
+            is_title = TITLE_PREFIX in RecordedRequest(-1, "chat", "POST", self.path, {}, body).last_user_text
+            req = model._record("title" if is_title else "chat", "POST", self.path, self._headers(), body)
+            step = Step(text=TITLE_TEXT) if is_title else model._pick(req)
             if step is None:
                 req.note = "UNSCRIPTED"
                 self._error(400, f"UNSCRIPTED REQUEST. {req.summary()}")

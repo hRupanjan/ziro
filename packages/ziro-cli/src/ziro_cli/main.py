@@ -324,15 +324,11 @@ async def chat(
                                 console.print(f"[dim]You (voice):[/dim] {line}")
                             else:
                                 # empty transcription (no speech / STT fail) → typed fallback
-                                line = (
-                                    await asyncio.to_thread(repl_input.read_chat_line)
-                                ) or ""
+                                line = await repl_input.aread_chat_line()
                         else:
                             # The ONE reader of the terminal: a waiting prompt (e.g.
                             # `/plugins config`) takes the line instead of the chat.
-                            line = (
-                                await asyncio.to_thread(repl_input.read_chat_line)
-                            ) or ""
+                            line = await repl_input.aread_chat_line()
                         line = line.strip()
                     except (EOFError, KeyboardInterrupt):
                         stop.set()
@@ -539,6 +535,7 @@ async def chat(
             finally:
                 stop.set()
                 producer.cancel()
+                repl_input.close()
                 from ziro.plugins.autoupdate import stop_auto_update
 
                 stop_auto_update()  # first: its npm/git child must not outlive the awaits below
@@ -1242,6 +1239,9 @@ def main() -> None:
         )
     except KeyboardInterrupt:
         pass
+    from ziro_cli.repl_input import exit_if_reader_blocked
+
+    exit_if_reader_blocked()  # Ctrl-C at the prompt or /quit left a read blocked in input(): see its docstring
 
 
 if __name__ == "__main__":
