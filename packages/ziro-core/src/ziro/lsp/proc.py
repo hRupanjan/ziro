@@ -8,6 +8,7 @@ from collections.abc import Sequence
 
 import psutil
 
+from ziro.core import winjob
 from ziro.core.proctree import kill_tree
 
 
@@ -35,6 +36,7 @@ def kill_server_now(proc: asyncio.subprocess.Process, known: Sequence[psutil.Pro
     ``PR_SET_CHILD_SUBREAPER``. Never raises."""
     kids = [*known, *tree_snapshot(proc)]
     kill_tree(proc)
+    winjob.terminate(proc.pid)  # Windows: the orphans of a leader that crashed first, and double-forked children
     for kid in kids:
         with contextlib.suppress(psutil.Error):
             if kid.is_running():

@@ -255,3 +255,53 @@ def test_sweep_orphans_never_raises_on_garbage():
 
     proctree.sweep_orphans({})
     proctree.sweep_orphans({-1: 0.0})
+
+
+# --- a job object ends the whole tree of a server, even one whose leader crashed first ---------------------
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="job objects are a Windows API")
+def test_a_job_terminates_the_orphan_of_a_leader_that_already_exited():
+    import time
+
+    import psutil
+
+    from ziro.core import winjob
+
+    py = getattr(sys, "_base_executable", sys.executable)  # not the venv launcher, which is a process of its own
+    code = (
+        "import subprocess, sys\n"
+        "sys.stdin.readline()\n"  # the test joins the job first
+        "d = subprocess.DEVNULL\n"
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdin=d, stdout=d, stderr=d)\n"
+        "print(c.pid, flush=True)\n"
+    )
+    leader = subprocess.Popen([py, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    child = 0
+    try:
+        assert winjob.adopt(leader.pid)
+        leader.stdin.write("go\n")
+        leader.stdin.flush()
+        child = int(leader.stdout.readline())
+        leader.wait(timeout=10)  # the leader is gone, its child is an orphan that taskkill /T cannot find
+        assert psutil.pid_exists(child)
+        winjob.terminate(leader.pid)
+        for _ in range(50):
+            if not psutil.pid_exists(child):
+                break
+            time.sleep(0.1)
+        assert not psutil.pid_exists(child)
+    finally:
+        leader.kill()
+        if child:
+            try:
+                psutil.Process(child).kill()
+            except psutil.Error:
+                pass
+
+
+def test_the_job_helpers_are_no_ops_for_an_unknown_pid():
+    from ziro.core import winjob
+
+    winjob.terminate(2**22 + 999)
+    assert winjob.adopt(2**22 + 999) is False

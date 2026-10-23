@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Literal
 
 from loguru import logger
 
+from ziro.core import winjob
 from ziro.lsp.config import LspServerSpec, spawn_env, verify_spec_at_spawn
 from ziro.lsp.jsonrpc import (
     HEADER_CAP,
@@ -193,9 +194,13 @@ def _section(settings: object, section: object) -> object:
 async def _spawn(argv: tuple[str, ...], cwd: Path, env: dict[str, str]) -> asyncio.subprocess.Process:
     pipe = asyncio.subprocess.PIPE  # never inherit stdio: an inherited stderr draws over the TUI
     if sys.platform == "win32":
-        return await asyncio.create_subprocess_exec(
+        # Created suspended and put into a job object before it runs: whatever the server starts then dies with
+        # it, even when the server crashed first or this process is killed (there is no process group to signal).
+        proc = await asyncio.create_subprocess_exec(
             *argv, stdin=pipe, stdout=pipe, stderr=pipe, cwd=str(cwd), env=env, limit=HEADER_CAP,
-            creationflags=_CREATE_NEW_PROCESS_GROUP | _CREATE_NO_WINDOW)
+            creationflags=_CREATE_NEW_PROCESS_GROUP | _CREATE_NO_WINDOW | winjob.CREATE_SUSPENDED)
+        winjob.adopt(proc.pid, resume=True)
+        return proc
     return await asyncio.create_subprocess_exec(
         *argv, stdin=pipe, stdout=pipe, stderr=pipe, cwd=str(cwd), env=env, limit=HEADER_CAP,
         start_new_session=True)  # its own session and group: stop kills the whole group
@@ -654,8 +659,10 @@ class LspServer:
             result = await conn.request(method, params, timeout_s=self.spec.config.request_timeout / 1000)
         except asyncio.TimeoutError:
             # parallel requests that time out together are one stall, not several: a timeout counts
-            # only when its request began after the previously counted one fired
-            if started > self._last_timeout_at:
+            # only when its request began after the previously counted one fired (or in the same clock tick:
+            # time.monotonic() ticks every ~16 ms on Windows, and a back-to-back request starts in the tick
+            # in which the previous one timed out)
+            if started >= self._last_timeout_at:
                 self._last_timeout_at = loop.time()
                 self._timeouts += 1
             if self._timeouts >= MAX_CONSECUTIVE_TIMEOUTS:
