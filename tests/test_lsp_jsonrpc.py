@@ -242,7 +242,7 @@ async def test_truncated_header_is_a_protocol_error():
     b"1" * 20_000 + b" ",
     b'{"jsonrpc": "1.0", "method": "x"}',
     b'{"jsonrpc": "2.0", "method": "x"',
-])
+], ids=["not-utf8", "bad-utf8-in-string", "deep-array", "deep-object", "huge-number", "bad-version", "truncated-json"])
 async def test_hostile_bodies_are_protocol_errors(body):
     with pytest.raises(LspProtocolError):
         await read_message(await _reader(_frame(body)))

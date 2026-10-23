@@ -62,6 +62,18 @@ def pytest_pyfunc_call(pyfuncitem):
     return None
 
 
+_MAX_NODEID_CHARS = 20_000
+
+
+def pytest_collection_finish(session):
+    """A node id lands in an environment variable (the deepeval plugin sets one per test), and Windows
+    refuses a value over 32767 characters: one parametrize over a 200k-char payload killed the whole
+    xdist run with an INTERNALERROR. Give a big payload a short ``ids=``."""
+    too_long = [i.nodeid[:120] for i in session.items if len(i.nodeid) > _MAX_NODEID_CHARS]
+    if too_long:
+        raise pytest.UsageError(f"test ids over {_MAX_NODEID_CHARS} chars (pass ids=): {too_long}")
+
+
 @pytest.fixture(autouse=True)
 def _snapshots_linux_only(request):
     """Textual SVG snapshots are platform-specific: font-metric rounding and the
