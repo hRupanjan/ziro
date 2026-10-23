@@ -469,6 +469,7 @@ async def chat(
                     task = asyncio.get_running_loop().create_task(maybe_title_thread(
                         session.thread_id, session.profile,
                         title_from_content(human.content), reply_text,
+                        provider=session.active_provider, model=session.active_model,
                     ))
                     _TITLE_TASKS.add(task)
                     task.add_done_callback(_TITLE_TASKS.discard)
@@ -1166,10 +1167,10 @@ def main() -> None:
             print("error: no user configured. Run 'ziro' once interactively "
                   "or pass --user", file=sys.stderr)
             sys.exit(1)
-        import os as _os
+        from ziro.core.config import missing_provider_key
 
-        if not _os.getenv("OPENROUTER_API_KEY"):
-            print("error: OPENROUTER_API_KEY is not configured. Run 'ziro' "
+        if key_env := missing_provider_key(args.agent):
+            print(f"error: {key_env} is not configured. Run 'ziro' "
                   "(or 'ziro setup') to set it", file=sys.stderr)
             sys.exit(1)
 

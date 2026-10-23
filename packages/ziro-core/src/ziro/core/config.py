@@ -69,6 +69,23 @@ def provider_api_key(provider: str) -> str:
     return os.getenv(entry["key"], "")
 
 
+def missing_provider_key(agent: str | None = None) -> str | None:
+    """Env var name of the key the headless run needs, or ``None`` when it is set.
+
+    The key is the one of the provider the run resolves to (the agent's pin, else the
+    global default), never a hardcoded OpenRouter one. An unknown agent falls back to
+    the default provider; ``print_once`` reports the bad agent name itself."""
+    from ziro.core.agent_profiles import get_agent_profile
+    from ziro.state.env_store import provider_env
+
+    try:
+        provider = get_agent_profile(agent).provider
+    except ValueError:
+        provider = None
+    provider = provider or get_default_provider()
+    return None if provider_api_key(provider) else provider_env(provider)["key"]
+
+
 def get_default_model(provider: str | None = None) -> str:
     """The CURRENT default model for ``provider`` (default: the global default
     provider) — re-read from os.environ so an in-session change takes effect.
@@ -601,13 +618,13 @@ def get_reflection_llm(
     precedence: ``cfg.reflect_model`` → ``model`` (the agent's ``meta.yaml``
     model) → ``OPENROUTER_MODEL``.
     """
-    from ziro.llm.model_tiers import resolve_model_token
     from ziro.llm.registry import build_adapter
 
+    # One resolution: the adapter, its credentials and the model all come from this pair.
     resolved_provider = provider or get_default_provider()
     return build_adapter(
-        provider,
-        model=resolve_model_token(cfg.reflect_model or model, resolved_provider) or OPENROUTER_MODEL,
+        resolved_provider,
+        model=compatible_model(cfg.reflect_model or model, resolved_provider),
         max_tokens=cfg.reflect_max_tokens,
         temperature=0.0,
         retry_cfg=retry_cfg,
@@ -665,13 +682,13 @@ def get_summary_llm(
     ``cfg.summary_model`` → ``model`` (the agent's ``meta.yaml`` model) →
     ``OPENROUTER_MODEL``.
     """
-    from ziro.llm.model_tiers import resolve_model_token
     from ziro.llm.registry import build_adapter
 
+    # One resolution: the adapter, its credentials and the model all come from this pair.
     resolved_provider = provider or get_default_provider()
     return build_adapter(
-        provider,
-        model=resolve_model_token(cfg.summary_model or model, resolved_provider) or OPENROUTER_MODEL,
+        resolved_provider,
+        model=compatible_model(cfg.summary_model or model, resolved_provider),
         max_tokens=cfg.summary_max_tokens,
         temperature=0.0,
         retry_cfg=retry_cfg,
