@@ -768,7 +768,8 @@ def _dispatch(args: argparse.Namespace) -> int:
 def main() -> None:
     from ziro.lsp.process import install_process_hooks
 
-    install_process_hooks()  # main thread: a SIGTERM/SIGHUP ends the install's npm/git children, as in the chat front ends
+    # main thread: a SIGTERM/SIGHUP ends the install's npm/git children and unwinds (scratch dirs are removed)
+    install_process_hooks(unwind=True)
     raise SystemExit(run(sys.argv[1:]))
 
 

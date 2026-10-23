@@ -213,12 +213,6 @@ def test_an_install_interrupted_by_sigterm_leaves_no_package_manager_and_no_half
     assert staging_leftovers(sandbox) == []
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT BUG: SIGTERM during `ziro plugin install` kills the process without unwinding, so the Node install's "
-    "scratch dir `<slot>/.node-install-*` stays on disk until the NEXT install sweeps it. "
-    "Repro: ziro plugin install <plugin with package.json + lockfile> --yes; kill -TERM <ziro pid> while npm runs. "
-    "Suggested fix: make the plugin CLI turn SIGTERM/SIGHUP into SystemExit (after proctree.cancel_session) so "
-    "the `finally` that removes the scratch dir runs."))
 def test_an_install_interrupted_by_sigterm_leaves_no_scratch_directory(sandbox: Sandbox):
     _interrupt_an_install(sandbox)
     assert staging_leftovers(sandbox) == []
