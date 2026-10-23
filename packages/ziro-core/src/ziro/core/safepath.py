@@ -6,7 +6,9 @@ caller imports the check from here and ``ziro.sources.base`` re-exports it.
 
 from __future__ import annotations
 
-__all__ = ["UnsafePathError", "check_rel_path", "windows_name_problem"]
+import os
+
+__all__ = ["UnsafePathError", "check_rel_path", "which_on_path", "windows_name_problem"]
 
 # Names Windows maps to a device (with or without an extension: ``nul.txt`` is still ``nul``).
 _WIN_DEVICES = frozenset({"con", "prn", "aux", "nul", "conin$", "conout$", *(f"com{i}" for i in range(1, 10)),
@@ -34,3 +36,23 @@ def check_rel_path(path: str) -> str:
     if not path or path.startswith("/") or "\\" in path or ":" in path or any(not p or p == ".." for p in path.split("/")):
         raise UnsafePathError(f"unsafe relative path: {path!r}")
     return path
+
+
+def which_on_path(name: str, *, windows: bool = os.name == "nt") -> str | None:
+    """``name`` as an executable in an absolute entry of PATH, or None.
+
+    ``shutil.which`` searches the current directory first on Windows, and the cwd is a checkout that may be
+    hostile (a planted ``npm.bat`` or ``node.exe``). An empty or relative PATH entry means the cwd as well,
+    so only absolute entries are looked at, and each candidate is joined to its own entry by hand."""
+    dirs = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d and os.path.isabs(d)]
+    names = [name]
+    if windows:
+        exts = [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e]
+        if not any(name.lower().endswith(e.lower()) for e in exts):
+            names = [name + e for e in exts]
+    for d in dirs:
+        for n in names:
+            found = os.path.join(d, n)
+            if os.path.isfile(found) and os.access(found, os.X_OK):
+                return found
+    return None

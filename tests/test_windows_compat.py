@@ -489,3 +489,46 @@ def test_the_enabled_state_survives_a_replace_in_flight(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Path, "read_text", flaky)
     assert discovery.load_enabled_state() == {"a/b": False}
+
+
+# --- a hostile checkout's node.exe / npm.bat must never be what an install runs -----------------------------
+
+
+def test_npm_cmd_never_picks_node_from_a_path_or_cwd_search(tmp_path, monkeypatch):
+    """Windows' shutil.which puts the cwd first, and the cwd is the user's (hostile) checkout: node is the
+    one beside the shim, and nothing else is looked up."""
+    from ziro.plugins.fetchers import FetchError, _npm_argv
+
+    npm_home = tmp_path / "npm"
+    npm_home.mkdir()
+    exe = _fake_npm_install(npm_home, with_cli=True)
+    evil = tmp_path / "repo"
+    evil.mkdir()
+    (evil / "node.exe").write_bytes(b"")
+    monkeypatch.chdir(evil)
+    monkeypatch.setenv("PATH", str(evil))
+    monkeypatch.setattr(shutil, "which", lambda cmd, *a, **k: os.path.join(".", cmd + ".EXE"))
+    argv = _npm_argv(exe, ["pack", "p@1"], windows=True)
+    assert argv[0] == str(npm_home / "node.exe")
+    (npm_home / "node.exe").unlink()  # no node beside the shim: the cwd's is not a substitute
+    assert _npm_argv(exe, ["pack", "p@1"], windows=True) == [exe, "pack", "p@1"]
+    with pytest.raises(FetchError):
+        _npm_argv(exe, ["pack", "p@^1"], windows=True)
+
+
+def test_which_on_path_looks_only_at_absolute_entries_and_never_the_cwd(tmp_path, monkeypatch):
+    from ziro.core.safepath import which_on_path
+
+    real, cwd = tmp_path / "bin", tmp_path / "cwd"
+    real.mkdir()
+    cwd.mkdir()
+    for d in (real, cwd):
+        (d / "npm.CMD").write_text("@echo off\r\n", encoding="utf-8")
+        (d / "npm.CMD").chmod(0o755)
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("PATHEXT", ".EXE;.CMD")
+    monkeypatch.setenv("PATH", os.pathsep.join(["", ".", "relative", str(real)]))
+    assert which_on_path("npm", windows=True) == str(real / "npm.CMD")
+    monkeypatch.setenv("PATH", os.pathsep.join(["", ".", "relative"]))
+    assert which_on_path("npm", windows=True) is None
+    assert which_on_path("npm", windows=False) is None  # no extension is appended off Windows

@@ -33,6 +33,7 @@ from ziro.core.cmdline import split_command
 from ziro.core.paths import WORKSPACE_ROOT, resolve_scratch_dir
 from ziro.core.proctree import kill_tree as _kill_tree
 from ziro.core.rmtree import remove_file
+from ziro.core.safepath import which_on_path
 from ziro.tools.shell_models import GateDecision, ShellConfig
 
 if TYPE_CHECKING:
@@ -207,7 +208,7 @@ def _npm_global_root() -> str | None:
     """``npm root -g``, or None without npm. Node never searches the global
     ``node_modules`` on its own, so a scratch script could not ``require`` a
     package the task installed with ``npm install -g``."""
-    npm = shutil.which("npm")
+    npm = which_on_path("npm")
     if npm is None:
         return None
     try:

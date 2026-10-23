@@ -63,6 +63,7 @@ from loguru import logger
 
 from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree, track, untrack
 from ziro.core.rmtree import rmtree as force_rmtree
+from ziro.core.safepath import which_on_path
 from ziro.plugins.fetchers import NPM_DEFAULT_REGISTRY, npm_isolated_env
 from ziro.state.fileio import file_lock
 
@@ -731,7 +732,7 @@ def _manager_on_path(root: Path, plan: NodePlan) -> tuple[NodePlan, str] | None:
         candidate, _ = _check_lockfiles(root, (name,))
         if candidate is None:
             continue
-        exe = shutil.which(candidate.manager)
+        exe = which_on_path(candidate.manager)
         if exe:
             return candidate, os.path.abspath(exe)
     return None
@@ -858,7 +859,7 @@ def _install_locked(plugin_id: str, root: Path, plan: NodePlan) -> NodeDepsResul
         # A node_modules Ziro did not install is removed: the packages are
         # rebuilt from the hashed lockfile.
         _remove_node_modules(plugin_id, root)
-        exe = shutil.which(plan.manager)
+        exe = which_on_path(plan.manager)
         if exe:
             # absolute: a relative PATH entry would be resolved against the
             # folder the install runs in.

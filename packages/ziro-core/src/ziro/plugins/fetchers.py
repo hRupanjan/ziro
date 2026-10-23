@@ -67,7 +67,7 @@ from ziro.core import winjob
 from ziro.core.cmdline import split_command
 from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree, track, untrack
 from ziro.core.rmtree import rmtree as force_rmtree
-from ziro.core.safepath import UnsafePathError, check_rel_path
+from ziro.core.safepath import UnsafePathError, check_rel_path, which_on_path
 from ziro.plugins.text import has_control, printable_ascii
 from ziro.webfetch.ssrf import classify_address
 
@@ -1103,8 +1103,10 @@ def _npm_argv(exe: str, args: list[str], *, windows: bool = os.name == "nt") -> 
         return [exe, *args]
     base = os.path.dirname(exe)
     cli = os.path.join(base, "node_modules", "npm", "bin", "npm-cli.js")
-    node = shutil.which("node", path=base) or shutil.which("node")
-    if node and os.path.isfile(cli):
+    # the node beside the shim, as the shim itself runs it (and so the npm-cli.js bundled with that node, on
+    # purpose): never a PATH or cwd search, the cwd is the user's checkout
+    node = os.path.join(base, "node.exe")
+    if os.path.isabs(base) and os.path.isfile(node) and os.path.isfile(cli):
         return [node, cli, *args]
     if any(_CMD_META.search(a) for a in args):
         raise FetchError("npm is a .cmd script here and cmd.exe would reinterpret the package specification")
@@ -1119,7 +1121,7 @@ def _fetch_npm(spec: SourceSpec, dest: Path) -> str:
     pack destination is a fresh directory and the tarball is unpacked into a
     fresh staging tree, so a failed pack leaves nothing behind.
     """
-    exe = shutil.which("npm")
+    exe = which_on_path("npm")
     if not exe:
         raise FetchError("npm not found on PATH")
     package = _npm_package(spec)
