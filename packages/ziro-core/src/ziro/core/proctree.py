@@ -60,18 +60,25 @@ def sweep_orphans(dead: dict[int, float]) -> None:
     try:
         import psutil
 
+        # psutil's own one-snapshot parent map (16 ms): process_iter(["ppid"]) takes seconds on Windows
+        ppid_map = getattr(psutil._psplatform, "ppid_map", None)  # type: ignore[attr-defined]
+        if ppid_map is None:
+            return
         me = os.getpid()
         for _ in range(3):
             found = False
-            for p in psutil.process_iter(["pid", "ppid", "create_time"]):
-                pid, ppid, started = p.info["pid"], p.info["ppid"], p.info["create_time"]
+            for pid, ppid in ppid_map().items():
                 parent_started = dead.get(ppid)
-                if parent_started is None or pid == me or pid in dead or started is None or started < parent_started:
+                if parent_started is None or pid == me or pid in dead:
                     continue
-                dead[pid] = started
-                found = True
                 try:
-                    p.kill()
+                    proc = psutil.Process(pid)
+                    started = proc.create_time()
+                    if started < parent_started:
+                        continue
+                    dead[pid] = started
+                    found = True
+                    proc.kill()
                 except psutil.Error:
                     pass
             if not found:
