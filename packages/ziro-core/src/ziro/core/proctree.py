@@ -33,40 +33,47 @@ class _Process(Protocol):
     def kill(self) -> None: ...
 
 
-def tree_pids(pid: int) -> set[int]:
-    """``pid`` and every descendant it has now (just ``pid`` when they cannot be listed). Never raises."""
-    found = {pid}
+def tree_pids(pid: int) -> dict[int, float]:
+    """``{pid: create time}`` of ``pid`` and every descendant it has now (just ``pid``, or nothing, when they
+    cannot be read). The create time tells a real child from a process that only inherited a recycled
+    parent id. Never raises."""
+    found: dict[int, float] = {}
     try:
         import psutil
 
-        found.update(c.pid for c in psutil.Process(pid).children(recursive=True))
+        root = psutil.Process(pid)
+        for p in (root, *root.children(recursive=True)):
+            found[p.pid] = p.create_time()
     except Exception:  # noqa: BLE001 - a process that is already gone has none
         pass
     return found
 
 
-def sweep_orphans(dead: set[int]) -> None:
-    """Kill the processes whose parent is one of the ``dead`` pids. Never raises.
+def sweep_orphans(dead: dict[int, float]) -> None:
+    """Kill the processes that are children of one of the ``dead`` processes. Never raises.
 
     ``taskkill /T`` walks a snapshot of the tree, so a child that its parent created while the kill ran
     survives it, and on Windows an orphan keeps its parent's id. A shell that had just started its command
-    (a monitor or a hook stopped at once) left that command running, holding its output files. ``dead`` grows
-    with every process killed here, so grandchildren are found too."""
+    (a monitor or hook stopped at once) left that command running, holding its output files. A candidate
+    counts only when it started AFTER its parent did, so a process that merely carries a recycled pid as its
+    parent id is never touched. ``dead`` grows with every process killed here, so grandchildren are found too."""
     try:
         import psutil
 
         me = os.getpid()
         for _ in range(3):
             found = False
-            for p in psutil.process_iter(["pid", "ppid"]):
-                pid, ppid = p.info["pid"], p.info["ppid"]
-                if ppid in dead and pid != me and pid not in dead:
-                    dead.add(pid)
-                    found = True
-                    try:
-                        p.kill()
-                    except psutil.Error:
-                        pass
+            for p in psutil.process_iter(["pid", "ppid", "create_time"]):
+                pid, ppid, started = p.info["pid"], p.info["ppid"], p.info["create_time"]
+                parent_started = dead.get(ppid)
+                if parent_started is None or pid == me or pid in dead or started is None or started < parent_started:
+                    continue
+                dead[pid] = started
+                found = True
+                try:
+                    p.kill()
+                except psutil.Error:
+                    pass
             if not found:
                 break
             time.sleep(0.05)

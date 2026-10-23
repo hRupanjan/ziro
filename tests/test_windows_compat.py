@@ -6,6 +6,7 @@ elsewhere and say so."""
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -199,7 +200,7 @@ def test_sweep_orphans_kills_a_child_whose_parent_is_already_gone():
         # the dead parent is not in the snapshot taskkill took; the sweep finds the child by its parent id
         ppid = psutil.Process(child).ppid()
         assert ppid != me
-        proctree.sweep_orphans({ppid})
+        proctree.sweep_orphans({ppid: 0.0})
         for _ in range(50):
             if not psutil.pid_exists(child):
                 break
@@ -214,14 +215,43 @@ def test_sweep_orphans_kills_a_child_whose_parent_is_already_gone():
             pass
 
 
-def test_tree_pids_of_a_missing_process_is_just_the_pid():
+def test_tree_pids_of_a_missing_process_is_empty():
     from ziro.core import proctree
 
-    assert proctree.tree_pids(2**22 + 12345) == {2**22 + 12345}
+    assert proctree.tree_pids(2**22 + 12345) == {}
+
+
+def test_tree_pids_records_the_create_time_of_the_process_and_its_children():
+    import os
+
+    from ziro.core import proctree
+
+    tree = proctree.tree_pids(os.getpid())
+    assert os.getpid() in tree and all(t > 0 for t in tree.values())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows keeps an orphan's parent id")
+def test_sweep_orphans_spares_a_process_that_started_before_its_recycled_parent():
+    """A process whose parent id was recycled for something newer is not that parent's child."""
+    import psutil
+
+    from ziro.core import proctree
+
+    d = subprocess.DEVNULL
+    victim = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=d, stdout=d, stderr=d)
+    try:
+        import time
+
+        proctree.sweep_orphans({os.getpid(): time.time() + 3600})  # "the parent" is newer than every child
+        time.sleep(0.2)
+        assert psutil.pid_exists(victim.pid) and victim.poll() is None
+    finally:
+        victim.kill()
+        victim.wait()
 
 
 def test_sweep_orphans_never_raises_on_garbage():
     from ziro.core import proctree
 
-    proctree.sweep_orphans(set())
-    proctree.sweep_orphans({-1})
+    proctree.sweep_orphans({})
+    proctree.sweep_orphans({-1: 0.0})
