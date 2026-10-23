@@ -18,6 +18,18 @@ from ziro.tools.shell_models import ShellConfig
 _PRINT_PATH = f'"{sys.executable}" -c "import os; print(os.environ[\'PATH\'])"'
 
 
+def _under_git(parts: list[str]) -> list[str]:
+    """PATH entries as the login profile wrote them. A native Windows child sees the Git root in front of
+    ``/usr/bin`` (and backslashes): strip it so both spellings compare equal."""
+    return [p.replace("\\", "/").rsplit("/Git", 1)[-1] if sys.platform == "win32" else p for p in parts]
+
+
+def _profile_won(parts: list[str]) -> bool:
+    """The first three PATH entries are the ones the login profile assigned (``/bin`` IS ``/usr/bin`` in Git for Windows)."""
+    head = _under_git(parts[:3])
+    return head[:2] == ["/usr/local/bin", "/usr/bin"] and head[2] in ("/bin", "/usr/bin")
+
+
 def _invoke(cfg: ShellConfig, command: str, configurable: dict[str, object]) -> str:
     run_shell = make_shell_tool(cfg)[0]
     msg = asyncio.run(run_shell.ainvoke(
@@ -102,7 +114,7 @@ def test_a_real_persistent_session_has_the_plugin_bin_on_its_path(trusted_bin, t
     printed = out.split("output:\n", 1)[1].strip().splitlines()[0]
     parts = printed.split(os.pathsep)
     # the login profile replaced the PATH, and the plugin dir is still on it
-    assert parts[:3] == ["/usr/local/bin", "/usr/bin", "/bin"]
+    assert _profile_won(parts)
     assert str(trusted_bin) in parts
 
 
@@ -149,6 +161,7 @@ def test_child_run_does_not_inherit_the_parent_path(trusted_bin, tmp_path):
     assert str(trusted_bin) not in out
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in launcher is /bin/true")
 def test_sandbox_mode_never_gets_plugin_bins(trusted_bin, tmp_path, monkeypatch):
     """Host paths do not exist inside the sandbox, so sandbox mode never gets them."""
     import ziro.plugins.extras as extras
@@ -185,7 +198,7 @@ def test_the_plugin_bin_survives_a_login_profile(trusted_bin, tmp_path, monkeypa
     printed = out.split("stdout:\n", 1)[1].strip().splitlines()[0]
     parts = printed.split(os.pathsep)
     # the profile won (the user's own entries are gone) ...
-    assert parts[:3] == ["/usr/local/bin", "/usr/bin", "/bin"]
+    assert _profile_won(parts)
     # ... and the plugin dir is still there, appended
     assert parts[-1] == str(trusted_bin)
 
@@ -268,6 +281,7 @@ def test_the_path_export_converts_a_windows_path():
     assert ";" not in cmd.split("export PATH=", 1)[1].split("; echo hi", 1)[0]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="host mode is cmd.exe there, which needs PATH and SystemRoot of its own")
 def test_the_plugin_dirs_are_never_the_only_path(trusted_bin, tmp_path):
     """PATH is not in env_passthrough: the OS default must still apply, so the
     plugin dirs are appended to it and never become the only search path."""

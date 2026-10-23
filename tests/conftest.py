@@ -143,6 +143,23 @@ def pytest_runtest_makereport(item, call):
 
 
 @pytest.fixture(autouse=True)
+def _home_is_userprofile_on_windows(monkeypatch):
+    """The tests isolate the home folder with ``monkeypatch.setenv("HOME", ...)``. ``os.path.expanduser`` and
+    ``Path.home`` read ``USERPROFILE`` on Windows and ignore ``HOME``, so on Windows those tests did not
+    isolate anything (and a ``~`` expanded to the real home). Setting ``HOME`` sets ``USERPROFILE`` too."""
+    if sys.platform != "win32":
+        return
+    real_setenv = pytest.MonkeyPatch.setenv
+
+    def setenv(self, name, value, prepend=None):
+        real_setenv(self, name, value, prepend)
+        if name == "HOME":
+            real_setenv(self, "USERPROFILE", value)
+
+    monkeypatch.setattr(pytest.MonkeyPatch, "setenv", setenv)
+
+
+@pytest.fixture(autouse=True)
 def _snapshots_linux_only(request):
     """Textual SVG snapshots are platform-specific: font-metric rounding and the
     Rich ``terminal-<id>`` content hash differ across OSes, so a baseline
