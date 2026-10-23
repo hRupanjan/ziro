@@ -622,3 +622,95 @@ def test_process_handle_reads_popen_and_asyncio_processes():
         get_extra_info=lambda name: types.SimpleNamespace(_handle=8)))
     assert winjob.process_handle(popen) == 7 and winjob.process_handle(aio) == 8
     assert winjob.process_handle(types.SimpleNamespace()) is None and winjob.process_handle(object()) is None
+
+
+# --- a Windows junction is a link: is_symlink() does not report it and copytree walks into it ---------------
+
+
+def _as_junctions(monkeypatch, *folders):
+    """Report ``folders`` as NTFS junctions (the reparse tag) the way os.lstat does on Windows."""
+    import types
+
+    from ziro.core import safepath
+
+    real = os.lstat
+    wanted = {os.path.normcase(str(f)) for f in folders}
+
+    def lstat(path):
+        st = real(path)
+        if os.path.normcase(str(path)) not in wanted:
+            return st
+        return types.SimpleNamespace(st_mode=st.st_mode, st_reparse_tag=safepath._IO_REPARSE_TAG_MOUNT_POINT)
+
+    monkeypatch.setattr(safepath, "_lstat", lstat)
+    monkeypatch.setattr(safepath, "_NT", True)
+
+
+def test_is_link_sees_a_junction_and_nothing_else_with_a_reparse_point(tmp_path, monkeypatch):
+    import stat
+    import types
+
+    from ziro.core import safepath
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert not safepath.is_link(plain) and not safepath.is_link(tmp_path / "missing")
+    _as_junctions(monkeypatch, plain)
+    assert safepath.is_link(plain)
+    # a OneDrive-style placeholder: a reparse point with another tag is an ordinary file
+    monkeypatch.setattr(safepath, "_lstat", lambda p: types.SimpleNamespace(st_mode=stat.S_IFREG, st_reparse_tag=0x9000001A))
+    assert not safepath.is_link(plain)
+    if hasattr(os, "symlink"):
+        monkeypatch.undo()
+        (tmp_path / "ln").symlink_to(plain)
+        assert safepath.is_link(tmp_path / "ln") and safepath.is_link(next(e for e in os.scandir(tmp_path) if e.name == "ln"))
+
+
+def test_a_local_source_never_copies_what_a_junction_points_at(tmp_path, monkeypatch):
+    from ziro.plugins.fetchers import SourceSpec, _fetch_local
+
+    secret = tmp_path / "secret"
+    secret.mkdir()
+    (secret / "id_rsa").write_text("private", encoding="utf-8")
+    src = tmp_path / "src"
+    (src / "data").mkdir(parents=True)
+    (src / "data" / "id_rsa").write_text("private", encoding="utf-8")  # what copytree would read through the junction
+    (src / "plugin.json").write_text("{}", encoding="utf-8")
+    _as_junctions(monkeypatch, src / "data")
+    dest = tmp_path / "dest"
+    _fetch_local(SourceSpec(kind="local", path=str(src)), dest)
+    assert (dest / "plugin.json").is_file() and not (dest / "data").exists()
+
+
+def test_a_root_node_modules_that_is_a_junction_is_listed_as_unhashed_content(tmp_path, monkeypatch):
+    from ziro.core import trust
+
+    (tmp_path / "node_modules").mkdir()  # empty: only a LINK is listed then
+    assert trust.unhashed_root_content("local/x", tmp_path) == []
+    _as_junctions(monkeypatch, tmp_path / "node_modules")
+    assert trust.unhashed_root_content("local/x", tmp_path) == ["node_modules"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="NTFS junctions")
+def test_a_real_junction_out_of_a_local_source_is_not_followed(tmp_path):
+    import _winapi
+
+    from ziro.core.safepath import is_link
+    from ziro.plugins.fetchers import SourceSpec, _fetch_local, refuse_escaping_links
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("x", encoding="utf-8")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "plugin.json").write_text("{}", encoding="utf-8")
+    _winapi.CreateJunction(str(outside), str(src / "data"))
+    assert is_link(src / "data") and not (src / "data").is_symlink()
+    dest = tmp_path / "dest"
+    _fetch_local(SourceSpec(kind="local", path=str(src)), dest)
+    assert not (dest / "data").exists()
+    from ziro.plugins.fetchers import FetchError
+
+    _winapi.CreateJunction(str(outside), str(dest / "data"))
+    with pytest.raises(FetchError):
+        refuse_escaping_links(dest, "local source")

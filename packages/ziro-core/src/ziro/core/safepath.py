@@ -7,8 +7,10 @@ caller imports the check from here and ``ziro.sources.base`` re-exports it.
 from __future__ import annotations
 
 import os
+import stat
+from typing import Any
 
-__all__ = ["UnsafePathError", "check_rel_path", "which_on_path", "windows_name_problem"]
+__all__ = ["UnsafePathError", "check_rel_path", "is_link", "which_on_path", "windows_name_problem"]
 
 # Names Windows maps to a device (with or without an extension: ``nul.txt`` is still ``nul``).
 _WIN_DEVICES = frozenset({"con", "prn", "aux", "nul", "conin$", "conout$", *(f"com{i}" for i in range(1, 10)),
@@ -56,3 +58,25 @@ def which_on_path(name: str, *, windows: bool = os.name == "nt") -> str | None:
             if os.path.isfile(found) and os.access(found, os.X_OK):
                 return found
     return None
+
+
+_IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003  # the stat module defines it on Windows only
+_NT = os.name == "nt"
+_lstat = os.lstat  # seams for the tests: a junction cannot be built off Windows
+
+
+def is_link(path: Any) -> bool:
+    """A symlink, or on Windows a junction (``is_symlink()`` is False for it, and ``copytree`` walks into it).
+
+    ``path`` is a path or a ``DirEntry``. Only the junction's own reparse tag counts, not every reparse point:
+    OneDrive placeholders and other cloud files carry one too and are ordinary files. Never raises."""
+    try:
+        entry = isinstance(getattr(path, "path", None), str)  # a DirEntry (or a proxy of one)
+        if entry and path.is_symlink():
+            return True
+        if entry and not _NT:  # no junctions: skip the extra stat
+            return False
+        st = _lstat(path.path if entry else path)
+        return stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) == _IO_REPARSE_TAG_MOUNT_POINT
+    except OSError:
+        return False

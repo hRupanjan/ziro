@@ -67,7 +67,7 @@ from ziro.core import winjob
 from ziro.core.cmdline import split_command
 from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree, track, untrack
 from ziro.core.rmtree import rmtree as force_rmtree
-from ziro.core.safepath import UnsafePathError, check_rel_path, which_on_path
+from ziro.core.safepath import UnsafePathError, check_rel_path, is_link, which_on_path
 from ziro.plugins.text import has_control, printable_ascii
 from ziro.webfetch.ssrf import classify_address
 
@@ -730,7 +730,7 @@ def refuse_escaping_links(dest: Path, what: str) -> None:
     """
     root = dest.resolve()
     for path in dest.rglob("*"):
-        if path.is_symlink():
+        if is_link(path):  # a junction too: Path.resolve() follows it, is_symlink() does not see it
             try:
                 inside = path.resolve().is_relative_to(root)
             except (OSError, RuntimeError):
@@ -744,7 +744,12 @@ def _fetch_local(spec: SourceSpec, dest: Path) -> str:
     src = Path(spec.path)
     if not src.is_dir():
         raise FetchError(f"local source not found: {_safe(spec.path)}")
-    shutil.copytree(src, dest, symlinks=True)
+    # copytree walks INTO a Windows junction (it is not a symlink to it): the target's files would arrive as
+    # ordinary plugin content, so a junction is left out
+    def junctions(folder: str, names: list[str]) -> set[str]:
+        return {n for n in names if is_link(os.path.join(folder, n)) and not os.path.islink(os.path.join(folder, n))}
+
+    shutil.copytree(src, dest, symlinks=True, ignore=junctions)
     refuse_escaping_links(dest, "local source")
     return ""
 
