@@ -344,22 +344,25 @@ _SLOT_OK = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")  # no leading dot, so nev
 MAX_SEGMENT_CHARS = 128  # a segment becomes a directory name: keep it inside every filesystem limit
 
 
-def _slot_error(slot: str) -> str:
+def _slot_error(slot: str, *, new: bool = False) -> str:
+    """Why ``slot`` is no install directory. ``new`` is a plugin being installed now: only then is a name Windows
+    cannot create refused. A tree that is already there (uninstall, cleanup) keeps working under any name."""
     if slot.casefold() in _RESERVED_SLOTS:  # case-insensitive filesystems: DATA is the data root
         return f"a plugin named '{slot}' cannot be installed: that name is reserved"
     if not _SLOT_OK.fullmatch(slot):
         return "plugin name is not a safe install directory name"
-    if windows_name_problem(slot):
+    if new and windows_name_problem(slot):
         return f"a plugin named '{slot}' cannot be installed: the name {windows_name_problem(slot)} on Windows"
     return ""
 
 
-def segment_error(name: str) -> str:
+def segment_error(name: str, *, new: bool = False) -> str:
     """Why ``name`` cannot be used as ONE install path segment ("" when it can).
 
     The PR 1 installer slot rules: one plain path segment (never ``.``/``..``, never a
     separator) and never a reserved name (``data``, ``.staging``, ``installed.json``).
-    A segment is also a directory name, so it stays short.
+    A segment is also a directory name, so it stays short. ``new`` (something is being added, not looked up)
+    also refuses a name Windows cannot create (``aux``, ``com1``, a trailing dot), on every OS.
     """
     if name.casefold() in _RESERVED_SLOTS:
         return "is a reserved install name"
@@ -367,7 +370,7 @@ def segment_error(name: str) -> str:
         return "is too long for an install name"
     if not _SLOT_OK.fullmatch(name):
         return "is not a safe install name"
-    if windows_name_problem(name):
+    if new and windows_name_problem(name):
         return f"is not a safe install name on Windows (it {windows_name_problem(name)})"
     return ""
 
@@ -698,7 +701,7 @@ def _stage_spec(
         pid = plugin.id
 
     slot = pid.rsplit("/", 1)[-1]
-    err = _slot_error(slot)
+    err = _slot_error(slot, new=True)
     if not err:
         owner = _slot_owner(slot, pid)
         if owner:
@@ -856,7 +859,7 @@ def _dest_error(dest: Path, pdir: Path, plugin_id: str) -> str:
     if target is None or base is None:
         return "install destination is not usable"
     for name in (target.name, target.parent.name):
-        err = _slot_error(name)
+        err = _slot_error(name, new=True)
         if err:
             return err
     versions = _resolved(base / VERSIONS_DIR)

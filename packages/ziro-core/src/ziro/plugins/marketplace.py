@@ -248,7 +248,7 @@ def _register_marketplace(name: str, source: str, spec: Mapping[str, object]) ->
         credential = fetchers.credential_refusal(source)
     if credential:
         raise MarketplaceRefused(credential)
-    problem = segment_error(name)
+    problem = segment_error(name, new=True)
     if problem:
         raise MarketplaceRefused(f'Marketplace name "{printable_ascii(name)}" {problem}')
     refusal = check_marketplace(name, spec)
@@ -1247,7 +1247,7 @@ def install_spec_error(spec: str) -> str:
         market, plugin = parts
         shown = printable_ascii(text)
         for part in (market, plugin):
-            problem = segment_error(part)
+            problem = segment_error(part, new=True)
             if problem:
                 return f'invalid install id "{shown}": "{printable_ascii(part)}" {problem}'
         if _vendor_plugin_name_reserved(plugin):

@@ -71,26 +71,36 @@ def test_a_quoted_one_word_command_runs_through_the_real_bash():
 
 
 @pytest.mark.parametrize("name", ["con", "NUL", "aux", "com1", "LPT9", "nul.txt", "foo.", "foo ", "con."])
-def test_windows_device_and_trailing_dot_names_are_not_install_names(name):
+def test_windows_device_and_trailing_dot_names_are_not_names_for_something_new(name):
     from ziro.plugins.installer import _slot_error, segment_error
 
-    assert segment_error(name) and _slot_error(name)
+    assert segment_error(name, new=True) and (name.endswith(" ") or _slot_error(name, new=True))
 
 
 @pytest.mark.parametrize("name", ["console", "common", "my-plugin", "a.b", "com10", "comma", "lpt"])
 def test_ordinary_names_stay_installable(name):
     from ziro.plugins.installer import _slot_error, segment_error
 
-    assert not segment_error(name) and not _slot_error(name)
+    assert not segment_error(name, new=True) and not _slot_error(name, new=True)
 
 
-@pytest.mark.parametrize("plugin_id", ["nul", "mk/con", "aux", "com3"])
-def test_a_data_dir_is_never_a_device_name(plugin_id):
+@pytest.mark.parametrize("name", ["aux", "nul", "com1", "foo."])
+def test_a_name_that_is_already_recorded_keeps_working_under_it(name, tmp_path):
+    """The rule is for what is added now. An existing install, marketplace or data folder with such a name
+    (valid on Linux) is still removed, looked up under its own key, listed and found."""
+    from ziro.plugins import installer
+    from ziro.plugins.marketplace import _record_key
     from ziro.plugins.vars import sanitize_plugin_id
 
-    name = sanitize_plugin_id(plugin_id)
-    assert name.split("-")[-1] not in ("nul", "aux") or name.startswith("_")
-    assert name.split(".", 1)[0].casefold() not in {"con", "prn", "aux", "nul", "com3"}
+    root = tmp_path / "plugins"
+    tree = root / name
+    tree.mkdir(parents=True)
+    assert not installer.segment_error(name) and not installer._slot_error(name)
+    assert installer._install_path_allowed(tree, root)
+    installer._rmtree_install(tree, root=root)
+    assert not tree.exists()
+    assert _record_key(name) == name
+    assert not sanitize_plugin_id(name).startswith("_")
 
 
 # --- the marketplace policy compared a Windows directory source with the wrong spelling ------------------
@@ -550,3 +560,13 @@ def test_sweep_orphans_spares_the_child_of_a_live_process_that_took_a_dead_ones_
     finally:
         victim.kill()
         victim.wait()
+
+
+def test_adding_a_marketplace_named_like_a_device_is_refused(tmp_path, monkeypatch):
+    from ziro.plugins import marketplace
+
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "ziro"))
+    src = tmp_path / "m"
+    src.mkdir()
+    with pytest.raises(marketplace.MarketplaceRefused, match="Windows"):
+        marketplace.add_marketplace("aux", str(src))
