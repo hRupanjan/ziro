@@ -13,6 +13,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from collections.abc import Iterator
 from pathlib import Path
@@ -46,6 +47,23 @@ def load_json(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def replace_file(src: str | Path, dst: str | Path, *, windows: bool = os.name == "nt") -> None:
+    """``os.replace`` that also works while another handle has ``dst`` open on Windows.
+
+    Windows refuses to replace a file that anything has open for reading (``PermissionError``, WinError 5):
+    a ledger or a config that a second thread or process read at that instant was not saved, and the install
+    that wrote it failed. A reader holds the file for microseconds, so wait for it (about a second at most)."""
+    attempts = 50 if windows else 1
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.02)
+
+
 def _atomic_write(path: Path, text: str, *, secret: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".")
@@ -57,7 +75,7 @@ def _atomic_write(path: Path, text: str, *, secret: bool = False) -> None:
                 os.chmod(tmp, 0o600)  # best-effort; no-op semantics on Windows
             except OSError:
                 pass
-        os.replace(tmp, path)
+        replace_file(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)

@@ -684,7 +684,7 @@ def test_the_package_manager_runs_with_a_scrubbed_environment(pm, plugin_env, mo
     env = json.loads((pm / "pm-env.json").read_text(encoding="utf-8"))
     assert "secret-value" not in json.dumps(env)
     assert not [k for k in env if k.startswith("ZIRO_")]
-    cfg = json.loads((pm / "pm-npmrc.json").read_text(encoding="utf-8"))
+    cfg = {k.lower(): v for k, v in json.loads((pm / "pm-npmrc.json").read_text(encoding="utf-8")).items()}  # Windows upper-cases names
     assert cfg["npm_config_userconfig"] == ""
     assert cfg["npm_config_globalconfig"] == ""
     assert cfg["npm_config_registry"] == node_deps.DEFAULT_REGISTRY

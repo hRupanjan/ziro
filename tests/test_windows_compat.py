@@ -317,3 +317,98 @@ def test_windows_has_no_forge_proof_change_stamp_so_the_signature_is_unreliable(
     (tmp_path / "f.txt").write_text("x", encoding="utf-8")
     assert trust._change_stamp_ns(tmp_path / "f.txt", (tmp_path / "f.txt").stat()) is None
     assert trust.tree_signature_state(tmp_path).reliable is False
+
+
+# --- npm.cmd is run through cmd.exe, which eats the caret of a version range -------------------------------
+
+
+def _fake_npm_install(tmp_path, *, with_cli):
+    (tmp_path / "npm.cmd").write_text("@echo off\r\n", encoding="utf-8")
+    (tmp_path / "node.exe").write_bytes(b"")
+    if with_cli:
+        cli = tmp_path / "node_modules" / "npm" / "bin"
+        cli.mkdir(parents=True)
+        (cli / "npm-cli.js").write_text("", encoding="utf-8")
+    return str(tmp_path / "npm.cmd")
+
+
+def test_npm_cmd_is_run_as_node_npm_cli_js_so_no_shell_reads_the_arguments(tmp_path, monkeypatch):
+    from ziro.plugins.fetchers import _npm_argv
+
+    exe = _fake_npm_install(tmp_path, with_cli=True)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    args = ["pack", "@acme/p@^1.0.0", "--registry", "https://npm.example/x?a=1&b=2"]
+    argv = _npm_argv(exe, args, windows=True)
+    assert argv[0].lower().endswith("node.exe") and argv[1].endswith("npm-cli.js") and argv[2:] == args
+
+
+def test_without_the_cli_script_an_argument_cmd_would_reinterpret_is_refused(tmp_path, monkeypatch):
+    from ziro.plugins.fetchers import FetchError, _npm_argv
+
+    exe = _fake_npm_install(tmp_path, with_cli=False)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert _npm_argv(exe, ["pack", "@acme/p@1.0.0"], windows=True) == [exe, "pack", "@acme/p@1.0.0"]
+    for bad in ("@acme/p@^1.0.0", "p@>=1", "https://r/x?a&b", "%PATH%", 'a"b'):
+        with pytest.raises(FetchError):
+            _npm_argv(exe, ["pack", bad], windows=True)
+
+
+def test_npm_is_untouched_off_windows_and_for_a_real_executable(tmp_path):
+    from ziro.plugins.fetchers import _npm_argv
+
+    assert _npm_argv("/usr/bin/npm", ["pack", "p@^1"], windows=False) == ["/usr/bin/npm", "pack", "p@^1"]
+    assert _npm_argv("C:/x/npm.exe", ["pack", "p@^1"], windows=True) == ["C:/x/npm.exe", "pack", "p@^1"]
+
+
+# --- os.replace is denied on Windows while anything has the destination open --------------------------------
+
+
+def test_replace_file_waits_out_a_reader_that_holds_the_destination(tmp_path, monkeypatch):
+    from ziro.state import fileio
+
+    real = os.replace
+    calls = []
+
+    def flaky(src, dst):
+        calls.append(1)
+        if len(calls) < 4:
+            raise PermissionError(13, "in use")
+        return real(src, dst)
+
+    monkeypatch.setattr(os, "replace", flaky)
+    src, dst = tmp_path / "new", tmp_path / "ledger.json"
+    src.write_text("1", encoding="utf-8")
+    dst.write_text("0", encoding="utf-8")
+    fileio.replace_file(src, dst, windows=True)
+    assert dst.read_text(encoding="utf-8") == "1" and len(calls) == 4
+
+
+def test_replace_file_does_not_wait_off_windows(tmp_path, monkeypatch):
+    from ziro.state import fileio
+
+    def deny(src, dst):
+        raise PermissionError(13, "no")
+
+    monkeypatch.setattr(os, "replace", deny)
+    with pytest.raises(PermissionError):
+        fileio.replace_file(tmp_path / "a", tmp_path / "b", windows=False)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="POSIX replaces an open file")
+def test_a_real_open_reader_does_not_make_an_atomic_write_fail(tmp_path):
+    import threading
+    import time
+
+    from ziro.state import fileio
+
+    path = tmp_path / "installed.json"
+    path.write_text("{}", encoding="utf-8")
+    reader = open(path, "rb")  # noqa: SIM115 - held on purpose
+
+    def release() -> None:
+        time.sleep(0.3)
+        reader.close()
+
+    threading.Thread(target=release).start()
+    fileio.atomic_write_text(path, '{"a": 1}')  # PermissionError (WinError 5) before the retry
+    assert path.read_text(encoding="utf-8") == '{"a": 1}'
