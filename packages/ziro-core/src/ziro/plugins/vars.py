@@ -20,6 +20,7 @@ from loguru import logger
 
 from ziro.core.paths import resolve_user_root
 from ziro.core.readonly import is_read_only
+from ziro.core.safepath import windows_name_problem
 
 
 _MAX_NAME = 100  # keeps the dir name far below NAME_MAX; a hash suffix keeps truncated ids distinct
@@ -33,6 +34,8 @@ _ID_MARKER = ".plugin-id"
 def sanitize_plugin_id(plugin_id: str) -> str:
     # "_" for an empty id so it never maps onto the shared data root
     name = re.sub(r"[^A-Za-z0-9_-]", "-", plugin_id) or "_"
+    if windows_name_problem(name):  # ``nul`` or ``com1`` cannot be a folder on Windows
+        name = f"_{name}"
     if len(name) > _MAX_NAME:
         name = f"{name[:_MAX_NAME]}-{hashlib.sha256(plugin_id.encode()).hexdigest()[:8]}"
     return name

@@ -64,3 +64,29 @@ def test_a_quoted_one_word_command_runs_through_the_real_bash():
 
     done = subprocess.run([*bash_prefix(), bash_arg('"true"')], capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, done.stderr
+
+
+# --- names Windows cannot use as a folder ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["con", "NUL", "aux", "com1", "LPT9", "nul.txt", "foo.", "foo ", "con."])
+def test_windows_device_and_trailing_dot_names_are_not_install_names(name):
+    from ziro.plugins.installer import _slot_error, segment_error
+
+    assert segment_error(name) and _slot_error(name)
+
+
+@pytest.mark.parametrize("name", ["console", "common", "my-plugin", "a.b", "com10", "comma", "lpt"])
+def test_ordinary_names_stay_installable(name):
+    from ziro.plugins.installer import _slot_error, segment_error
+
+    assert not segment_error(name) and not _slot_error(name)
+
+
+@pytest.mark.parametrize("plugin_id", ["nul", "mk/con", "aux", "com3"])
+def test_a_data_dir_is_never_a_device_name(plugin_id):
+    from ziro.plugins.vars import sanitize_plugin_id
+
+    name = sanitize_plugin_id(plugin_id)
+    assert name.split("-")[-1] not in ("nul", "aux") or name.startswith("_")
+    assert name.split(".", 1)[0].casefold() not in {"con", "prn", "aux", "nul", "com3"}

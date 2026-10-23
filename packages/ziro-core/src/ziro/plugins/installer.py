@@ -52,6 +52,7 @@ from typing import TYPE_CHECKING, Callable, Iterator, Literal
 from loguru import logger
 
 from ziro.core import trust
+from ziro.core.safepath import windows_name_problem
 from ziro.plugins import discovery, fetchers, vars
 from ziro.plugins.adapters.import_claude_code import import_claude_code
 from ziro.plugins.consent import ConsentManifest, build_consent_manifest
@@ -346,6 +347,8 @@ def _slot_error(slot: str) -> str:
         return f"a plugin named '{slot}' cannot be installed: that name is reserved"
     if not _SLOT_OK.fullmatch(slot):
         return "plugin name is not a safe install directory name"
+    if windows_name_problem(slot):
+        return f"a plugin named '{slot}' cannot be installed: the name {windows_name_problem(slot)} on Windows"
     return ""
 
 
@@ -362,6 +365,8 @@ def segment_error(name: str) -> str:
         return "is too long for an install name"
     if not _SLOT_OK.fullmatch(name):
         return "is not a safe install name"
+    if windows_name_problem(name):
+        return f"is not a safe install name on Windows (it {windows_name_problem(name)})"
     return ""
 
 
