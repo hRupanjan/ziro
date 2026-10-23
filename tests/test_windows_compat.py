@@ -90,3 +90,45 @@ def test_a_data_dir_is_never_a_device_name(plugin_id):
     name = sanitize_plugin_id(plugin_id)
     assert name.split("-")[-1] not in ("nul", "aux") or name.startswith("_")
     assert name.split(".", 1)[0].casefold() not in {"con", "prn", "aux", "nul", "com3"}
+
+
+# --- the marketplace policy compared a Windows directory source with the wrong spelling ------------------
+# Ziro stores a directory source with as_posix() ("C:/Users/x/market") while an admin types the policy entry
+# with backslashes: the block never matched and the marketplace was admitted.
+
+_SRC = {"source": "directory", "path": "C:/Users/x/Market"}
+
+
+@pytest.mark.parametrize("entry_path", [
+    r"C:\Users\x\Market", r"c:\users\X\market" + "\\", "C:/Users/x/Market/", "\\\\?\\C:\\Users\\x\\Market",
+])
+def test_a_blocklisted_windows_directory_matches_whatever_spelling_the_admin_typed(entry_path):
+    from ziro.plugins.cc_settings import _matches
+
+    assert _matches({"source": "directory", "path": entry_path}, _SRC, blocklist=True)
+
+
+def test_a_different_windows_directory_is_not_blocked():
+    from ziro.plugins.cc_settings import _matches
+
+    assert not _matches({"source": "directory", "path": r"C:\Users\x\Other"}, _SRC, blocklist=True)
+
+
+def test_an_allowlisted_windows_directory_matches_either_spelling():
+    from ziro.plugins.cc_settings import _matches
+
+    assert _matches({"source": "directory", "path": r"C:\Users\x\Market"}, _SRC, blocklist=False)
+
+
+@pytest.mark.parametrize("pattern", [r"^C:\\Users\\x\\", r"^C:/Users/x/", r"(?i)^c:[\\/]users"])
+def test_a_path_pattern_sees_both_spellings_of_a_windows_path(pattern):
+    from ziro.plugins.cc_settings import _matches
+
+    assert _matches({"source": "pathPattern", "pathPattern": pattern}, _SRC, blocklist=True)
+
+
+def test_posix_paths_are_still_case_sensitive():
+    from ziro.plugins.cc_settings import _matches
+
+    src = {"source": "directory", "path": "/home/x/Market"}
+    assert not _matches({"source": "directory", "path": "/home/x/market"}, src, blocklist=True)

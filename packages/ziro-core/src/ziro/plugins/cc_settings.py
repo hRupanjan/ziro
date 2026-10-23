@@ -252,6 +252,32 @@ def canonical_source(source: Mapping[str, object]) -> str | None:
     return _canon(source)
 
 
+_WIN_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|[\\/]{2})")  # a drive letter or a UNC prefix
+
+
+def path_key(path: str) -> str:
+    """One spelling per local path, for comparing a policy entry with a source.
+
+    A Windows path (a drive letter or a UNC prefix) is the same path with either separator, with the
+    extended-length prefix in front and in any letter case, so it is compared as lowercase ``/`` text.
+    Ziro stores a directory source with ``as_posix()``, while a policy entry is written the way the admin
+    typed the path: without this a blocked ``C:\\Users\\x\\market`` never matched ``C:/Users/x/market``
+    and the block was bypassed. Any other path is only normalised."""
+    if _WIN_PATH.match(path):
+        text = path.replace("\\", "/")
+        if text.startswith("//?/") and not text.startswith("//?/UNC/"):
+            text = text[4:]
+        return posixpath.normpath(text).casefold()
+    return posixpath.normpath(path)
+
+
+def _path_forms(text: str | None) -> list[str | None]:
+    """A source path as the spellings a ``pathPattern`` may have been written against."""
+    if text is not None and _WIN_PATH.match(text):
+        return [text, text.replace("/", "\\")]
+    return [text]
+
+
 def _search(pattern: object, text: str | None) -> bool | None:
     """``re.search`` of an untrusted policy pattern; None = undecidable (bad, too long or too slow)."""
     from ziro.hooks.cc import _REGEX_TIMEOUT, _compile_matcher
@@ -366,17 +392,21 @@ def _matches(entry: object, source: Mapping[str, object], *, blocklist: bool) ->
             return bad if None in hits else False
         raw = source.get("path")
         text = raw if src_kind in ("file", "directory") and isinstance(raw, str) else None
-        hit = _search(entry.get(kind), text)
-        return bad if hit is None else hit
+        hits = [_search(entry.get(kind), t) for t in _path_forms(text)]
+        if any(hits):
+            return True
+        return bad if None in hits else False
     if kind == "skills-dir":
         return src_kind == "skills-dir"
     if kind in ("file", "directory"):
         if not isinstance(path, str):
             return bad
         if blocklist:  # an entry that pins no ref blocks every ref: a pin must not evade the block
-            return (src_kind == kind and posixpath.normpath(str(source.get("path") or "")) == posixpath.normpath(path)
+            return (src_kind == kind and path_key(str(source.get("path") or "")) == path_key(path)
                     and (ref is None or source.get("ref") == ref))
-        return src_kind == kind and source.get("path") == path and source.get("ref") == ref
+        located = source.get("path")
+        return (src_kind == kind and isinstance(located, str) and path_key(located) == path_key(path)
+                and source.get("ref") == ref)
     if kind not in _KINDS:
         return False  # a kind Ziro does not know cannot match a source it does
     locator = entry.get("repo" if kind == "github" else "url")
