@@ -119,6 +119,16 @@ def _raised_in_the_tests(excinfo) -> bool:
     return os.path.abspath(str(excinfo.traceback[-1].path)).startswith(_TESTS_DIR)
 
 
+def _through_product_code(excinfo) -> bool:
+    """Whether any frame of the exception is in the engine or the CLI (a test that only calls ``Path.symlink_to``
+    passes through the standard library, which is fine)."""
+    import ziro
+    import ziro_cli
+
+    roots = tuple(os.path.dirname(os.path.abspath(m.__file__)) for m in (ziro, ziro_cli) if m.__file__)
+    return any(os.path.abspath(str(entry.path)).startswith(roots) for entry in excinfo.traceback)
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     """Creating a symlink on Windows needs Developer Mode or an elevated shell (WinError 1314). A test whose
@@ -130,7 +140,7 @@ def pytest_runtest_makereport(item, call):
     if sys.platform == "win32" and report.failed and call.excinfo is not None:
         exc = call.excinfo.value
         reason = None
-        if isinstance(exc, OSError) and getattr(exc, "winerror", 0) == 1314:
+        if isinstance(exc, OSError) and getattr(exc, "winerror", 0) == 1314 and not _through_product_code(call.excinfo):
             reason = "no symlink privilege (turn on Developer Mode)"
         elif (isinstance(exc, AttributeError) and _POSIX_ONLY_OS.search(str(exc))
               and _raised_in_the_tests(call.excinfo)):

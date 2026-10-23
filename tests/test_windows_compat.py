@@ -23,6 +23,8 @@ from ziro.tools.shell import bash_arg
     '"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh"',
     '"C:/tools/x.exe"',
     'x="y"',
+    "*.py",  # MSYS expands a bare glob itself when the parent is not an MSYS process
+    "ls",
 ])
 def test_bash_arg_makes_a_quote_without_whitespace_survive_list2cmdline_on_windows(command):
     """``list2cmdline`` wraps an argument only when it holds a space or a tab, and escapes a bare ``"`` as
@@ -33,7 +35,7 @@ def test_bash_arg_makes_a_quote_without_whitespace_survive_list2cmdline_on_windo
     assert line.startswith('bash -c "')  # the whole argument is inside one pair of quotes
 
 
-@pytest.mark.parametrize("command", ['echo "a b"', "ls", 'printf "%s"\t1', "", "echo hi"])
+@pytest.mark.parametrize("command", ['echo "a b"', 'printf "%s"\t1', "", "echo hi"])
 def test_bash_arg_leaves_everything_else_alone(command):
     assert bash_arg(command, windows=True) == command
 
@@ -714,3 +716,18 @@ def test_a_real_junction_out_of_a_local_source_is_not_followed(tmp_path):
     _winapi.CreateJunction(str(outside), str(dest / "data"))
     with pytest.raises(FetchError):
         refuse_escaping_links(dest, "local source")
+
+
+def test_a_symlink_privilege_error_from_product_code_is_not_skipped():
+    """conftest skips a test whose own fixture cannot build a link (WinError 1314), but an error that passed
+    through the engine is a product bug and stays a failure."""
+    import types
+
+    import ziro.core.safepath as product
+    from tests.conftest import _through_product_code
+
+    def frame(path):
+        return types.SimpleNamespace(path=path)
+
+    assert _through_product_code(types.SimpleNamespace(traceback=[frame(__file__), frame(product.__file__)]))
+    assert not _through_product_code(types.SimpleNamespace(traceback=[frame(__file__), frame(os.__file__)]))

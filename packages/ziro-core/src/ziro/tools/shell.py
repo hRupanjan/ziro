@@ -83,8 +83,9 @@ def bash_arg(command: str, *, windows: bool = os.name == "nt") -> str:
     runtime of Git Bash does not unescape that outside quotes, so ``"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh"``
     reached bash as an unbalanced quote (``unexpected EOF while looking for matching``) and a plugin
     hook, or a model command, that is one quoted word silently never ran. A trailing space makes
-    ``list2cmdline`` wrap the argument, and bash ignores it."""
-    if windows and '"' in command and " " not in command and "\t" not in command:
+    ``list2cmdline`` wrap the argument, and bash ignores it. Any one-word command gets it (``*.py`` is a glob
+    the MSYS runtime would expand itself when the argument is left bare)."""
+    if windows and command and " " not in command and "\t" not in command:
         return command + " "
     return command
 
