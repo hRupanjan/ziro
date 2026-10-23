@@ -2,6 +2,8 @@ import json
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from ziro_cli.cli.plugin import run
 
 GOOD = {"name": "good-plugin", "version": "1.0.0", "description": "d", "author": "a"}
