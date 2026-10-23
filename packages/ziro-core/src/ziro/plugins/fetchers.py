@@ -64,6 +64,7 @@ from typing import IO, TYPE_CHECKING, Callable, Literal, Mapping, NamedTuple, Se
 from urllib.parse import urljoin, urlparse, urlunparse
 
 from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree, track, untrack
+from ziro.core.rmtree import rmtree as force_rmtree
 from ziro.core.safepath import UnsafePathError, check_rel_path
 from ziro.plugins.text import has_control, printable_ascii
 from ziro.webfetch.ssrf import classify_address
@@ -546,7 +547,7 @@ def _git_config_file() -> str:
         folder = tempfile.mkdtemp(prefix="ziro-gitcfg-")
     except (OSError, subprocess.SubprocessError):
         return ""
-    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    atexit.register(force_rmtree, folder, ignore_errors=True)
     path = Path(folder) / "gitconfig"
     # Written from here, never through ``git config --file``: a helper line can hold an inline token, and an
     # argv entry is readable by every user in /proc/<pid>/cmdline.
@@ -598,7 +599,7 @@ def _legacy_git_home() -> tuple[str, str]:
     import atexit
 
     folder = Path(tempfile.mkdtemp(prefix="ziro-git-home-"))
-    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    atexit.register(force_rmtree, folder, ignore_errors=True)
     home = folder / "home"
     xdg = home / ".config"
     (xdg / "git").mkdir(parents=True, exist_ok=True)
@@ -711,8 +712,8 @@ def looks_git(source: str) -> bool:
 # --- fetching ----------------------------------------------------------------
 
 def rmtree(path: Path) -> None:
-    """Delete a tree Ziro created. Never raises."""
-    shutil.rmtree(path, ignore_errors=True)
+    """Delete a tree Ziro created. Never raises. Read-only files (a git clone's packs on Windows) go too."""
+    force_rmtree(path, ignore_errors=True)
 
 
 def refuse_escaping_links(dest: Path, what: str) -> None:
@@ -1846,15 +1847,15 @@ def safe_extract(archive: Path, dest: Path, *, strip_top: bool = True) -> None:
             _strip_single_top(dest)
     except FetchError:
         if created:
-            shutil.rmtree(dest, ignore_errors=True)
+            force_rmtree(dest, ignore_errors=True)
         raise
     except _ARCHIVE_ERRORS as exc:
         if created:
-            shutil.rmtree(dest, ignore_errors=True)
+            force_rmtree(dest, ignore_errors=True)
         raise FetchError(f"could not extract the archive: {_safe(str(exc))}") from None
     except Exception as exc:  # noqa: BLE001 - a corrupt archive is a FetchError, never a crash
         if created:
-            shutil.rmtree(dest, ignore_errors=True)
+            force_rmtree(dest, ignore_errors=True)
         raise FetchError(f"could not extract the archive: {_safe(str(exc))}") from None
 
 

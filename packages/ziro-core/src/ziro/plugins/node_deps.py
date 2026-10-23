@@ -62,6 +62,7 @@ from urllib.parse import urlparse
 from loguru import logger
 
 from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree, track, untrack
+from ziro.core.rmtree import rmtree as force_rmtree
 from ziro.plugins.fetchers import NPM_DEFAULT_REGISTRY, npm_isolated_env
 from ziro.state.fileio import file_lock
 
@@ -449,7 +450,7 @@ def _remove_children(directory: Path, kept: set[str]) -> None:
             if child.is_symlink() or not child.is_dir():
                 child.unlink()
             else:
-                shutil.rmtree(child, ignore_errors=True)
+                force_rmtree(child, ignore_errors=True)
                 if child.exists():
                     raise OSError(f"could not remove {child}")
         except OSError as exc:
@@ -520,7 +521,7 @@ def strip_node_modules(
                         # the kept subfolders) is removed.
                         _remove_children(path, kept)
                     else:
-                        shutil.rmtree(path, ignore_errors=True)
+                        force_rmtree(path, ignore_errors=True)
                         if path.exists():
                             raise OSError(f"could not remove {path}")
                 else:
@@ -689,7 +690,7 @@ def _remove_node_modules(plugin_id: str, root: Path) -> None:
         path.unlink()
         return
     if path.is_dir():
-        shutil.rmtree(path)
+        force_rmtree(path)
 
 
 # --- the install -------------------------------------------------------------
@@ -711,7 +712,7 @@ def _sweep_install_dirs(slot: Path) -> None:
     try:
         for entry in slot.iterdir():
             if entry.name.startswith(INSTALL_DIR_PREFIX) and entry.is_dir():
-                shutil.rmtree(entry, ignore_errors=True)
+                force_rmtree(entry, ignore_errors=True)
     except OSError:
         pass
 

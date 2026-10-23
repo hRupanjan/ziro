@@ -67,7 +67,6 @@ import itertools
 import json
 import os
 import re
-import shutil
 import sys
 import tarfile
 import zipfile
@@ -80,6 +79,7 @@ from urllib.parse import urlsplit
 from loguru import logger
 
 from ziro.core.readonly import is_read_only, read_text_capped
+from ziro.core.rmtree import rmtree as force_rmtree
 
 if TYPE_CHECKING:  # pragma: no cover - the models are only needed for the types
     from ziro.plugins.models import Plugin, PluginComponent
@@ -1055,7 +1055,7 @@ def _remove_path(path: Path) -> None:
     """Remove a file or a tree, ignoring what cannot be removed."""
     try:
         if path.is_dir() and not path.is_symlink():
-            shutil.rmtree(path, ignore_errors=True)
+            force_rmtree(path, ignore_errors=True)
         else:
             path.unlink(missing_ok=True)
     except OSError as exc:  # pragma: no cover - the caller checks the result anyway
@@ -1100,11 +1100,11 @@ def safe_extract(archive: Path, dest: Path) -> str | None:
     try:
         fetchers.safe_extract(archive, tmp, strip_top=False)
     except (fetchers.FetchError, OSError) as exc:
-        shutil.rmtree(tmp, ignore_errors=True)
+        force_rmtree(tmp, ignore_errors=True)
         return str(exc)
     entries, problems = _scan_tree(tmp)
     if problems:
-        shutil.rmtree(tmp, ignore_errors=True)
+        force_rmtree(tmp, ignore_errors=True)
         return f"the extracted bundle holds {problems[0]}"
     if dest.exists() or dest.is_symlink():
         # Something is already where the tree goes: it is removed, never
@@ -1113,7 +1113,7 @@ def safe_extract(archive: Path, dest: Path) -> str | None:
     try:
         tmp.replace(dest)
     except OSError as exc:
-        shutil.rmtree(tmp, ignore_errors=True)
+        force_rmtree(tmp, ignore_errors=True)
         return str(exc)
     _write_marker(dest, digest, entries)
     return None
