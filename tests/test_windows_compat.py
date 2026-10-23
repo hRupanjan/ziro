@@ -532,3 +532,21 @@ def test_which_on_path_looks_only_at_absolute_entries_and_never_the_cwd(tmp_path
     monkeypatch.setenv("PATH", os.pathsep.join(["", ".", "relative"]))
     assert which_on_path("npm", windows=True) is None
     assert which_on_path("npm", windows=False) is None  # no extension is appended off Windows
+
+
+def test_sweep_orphans_spares_the_child_of_a_live_process_that_took_a_dead_ones_pid():
+    """``taskkill`` frees a descendant's pid; an unrelated process may take it and start a child of its own.
+    That child started after the dead process did, but its parent is alive with another start time."""
+    import psutil
+
+    from ziro.core import proctree
+
+    d = subprocess.DEVNULL
+    victim = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=d, stdout=d, stderr=d)
+    try:
+        # this process plays the unrelated newcomer: the "dead" entry for its pid carries an older start time
+        proctree.sweep_orphans({os.getpid(): psutil.Process().create_time() - 1000})
+        assert victim.poll() is None and psutil.pid_exists(victim.pid)
+    finally:
+        victim.kill()
+        victim.wait()

@@ -56,7 +56,8 @@ def sweep_orphans(dead: dict[int, float]) -> None:
     survives it, and on Windows an orphan keeps its parent's id. A shell that had just started its command
     (a monitor or hook stopped at once) left that command running, holding its output files. A candidate
     counts only when it started AFTER its parent did, so a process that merely carries a recycled pid as its
-    parent id is never touched. ``dead`` grows with every process killed here, so grandchildren are found too."""
+    parent id is never touched, nor is the child of a LIVE process that took over a dead one's pid.
+    ``dead`` grows with every process killed here, so grandchildren are found too."""
     try:
         import psutil
 
@@ -75,6 +76,12 @@ def sweep_orphans(dead: dict[int, float]) -> None:
                     proc = psutil.Process(pid)
                     started = proc.create_time()
                     if started < parent_started:
+                        continue
+                    try:
+                        reused = abs(psutil.Process(ppid).create_time() - parent_started) > 0.001
+                    except psutil.Error:
+                        reused = False  # the parent is gone: this is its orphan
+                    if reused:  # a newer process took the dead one's pid, and this is ITS child
                         continue
                     dead[pid] = started
                     found = True
