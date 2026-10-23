@@ -64,3 +64,35 @@ def test_stripping_a_shipped_dot_git_from_a_staged_clone_succeeds(tmp_path):
     git = _git_like(tmp_path)
     removed = node_deps.strip_node_modules(tmp_path, frozenset({".git"}))
     assert removed == 1 and not git.exists()
+
+
+def test_unlock_never_touches_the_folder_above_the_tree(tmp_path):
+    above = tmp_path / "above"
+    tree = above / "tree"
+    tree.mkdir(parents=True)
+    (tree / "f").write_text("x", encoding="utf-8")
+    os.chmod(tree / "f", stat.S_IREAD)
+    os.chmod(above, stat.S_IREAD | stat.S_IEXEC)
+    before = stat.S_IMODE(os.lstat(above).st_mode)
+    try:
+        rmtree(tree, ignore_errors=True)
+        assert stat.S_IMODE(os.lstat(above).st_mode) == before
+    finally:
+        os.chmod(above, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+
+
+def test_unlock_does_not_follow_a_link_out_of_the_tree(tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep", encoding="utf-8")
+    os.chmod(outside, stat.S_IREAD)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    try:
+        (tree / "link").symlink_to(outside)
+    except OSError:
+        pytest.skip("no symlink privilege")
+    from ziro.core import rmtree as module
+
+    module._unlock(str(tree / "link"), str(tree))
+    assert not os.stat(outside).st_mode & stat.S_IWRITE  # the target keeps its read-only bit
+    os.chmod(outside, stat.S_IWRITE | stat.S_IREAD)
