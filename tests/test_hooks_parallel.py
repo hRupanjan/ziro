@@ -166,7 +166,7 @@ def test_parallel_step_has_one_bounded_deadline_for_a_hung_hook(monkeypatch):
 
 
 def _shell_spec(name, pidfile):
-    return HookSpec(name=name, event=HookEvent.pre_tool, shell=f"sh -c 'echo $$ > {pidfile}; exec sleep 30'",
+    return HookSpec(name=name, event=HookEvent.pre_tool, shell=f"sh -c 'echo $$ > {pidfile.as_posix()}; exec sleep 30'",
                     interpolate=False, timeout_s=60.0, parallel=True)
 
 

@@ -268,7 +268,7 @@ def test_shell_form_does_not_inject_through_a_hostile_project_dir(tmp_path, plug
     hostile.mkdir()
     out = tmp_path / "dir.txt"
     spec = _spec(plug, HookEvent.pre_tool, "PreToolUse",
-                 command={"command": f'cat > /dev/null; echo "${{CLAUDE_PROJECT_DIR}}/x" > {out}; echo \'{{}}\''})
+                 command={"command": f'cat > /dev/null; echo "${{CLAUDE_PROJECT_DIR}}/x" > \'{out.as_posix()}\'; echo \'{{}}\''})
     ctx = hook_context(HookEvent.pre_tool, {"configurable": {"workspace": str(hostile)}}, tool_name="x")
     assert build_callable(spec)(ctx).verb == "allow"
     assert out.read_text().strip() == f"{hostile}/x"

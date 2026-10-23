@@ -520,19 +520,23 @@ def test_http_post_refuses_a_non_http_scheme_at_call_time(url):
 def test_async_hooks_are_bounded_and_stopped_at_teardown(plug, tmp_path):
     import sys
 
-    marker = tmp_path / "started.txt"
+    marker = tmp_path / "started"
+    marker.mkdir()
     script = tmp_path / "sleepy.py"
-    script.write_text(f"import time\nopen(r'{marker}', 'a').write('x')\ntime.sleep(60)\n", encoding="utf-8")
+    # one file per process: two processes appending to one file overwrite each other on Windows
+    script.write_text(
+        f"import os, time\nopen(os.path.join(r'{marker}', str(os.getpid())), 'w').write('x')\ntime.sleep(60)\n",
+        encoding="utf-8")
     spec = _spec(plug, HookEvent.pre_turn, "UserPromptSubmit",
                  {"type": "command", "command": sys.executable, "args": [str(script)], "async": True})
     try:
         for _ in range(cc.MAX_ASYNC_HOOKS + 3):
             assert _fire(spec).verb == "allow"  # returns at once, the handler runs in the background
         deadline = time.monotonic() + 15
-        while (not marker.exists() or len(marker.read_text()) < cc.MAX_ASYNC_HOOKS) and time.monotonic() < deadline:
+        while len(list(marker.iterdir())) < cc.MAX_ASYNC_HOOKS and time.monotonic() < deadline:
             time.sleep(0.05)
         time.sleep(0.5)
-        assert len(marker.read_text()) == cc.MAX_ASYNC_HOOKS  # the firings beyond the bound were dropped
+        assert len(list(marker.iterdir())) == cc.MAX_ASYNC_HOOKS  # the firings beyond the bound were dropped
         assert not cc._ASYNC_SLOTS.acquire(blocking=False)  # every slot is held by a running handler
     finally:
         cc.stop_async_hooks()
