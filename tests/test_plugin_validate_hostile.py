@@ -156,6 +156,22 @@ def test_odd_frontmatter_does_not_abort_the_other_findings(tmp_path, home):
     assert any("unquoted" in w for w in r.warnings)
 
 
+def _remove_deep(top):
+    """Remove a tree thousands of levels deep without recursing. ``rm -rf`` is no help on Windows, and
+    there the extended-length prefix lifts the 260-character limit."""
+    prefix = "\\\\?\\" if os.name == "nt" else ""
+    path = prefix + str(top)
+    chain = [path]
+    while True:
+        with os.scandir(chain[-1]) as it:
+            kids = [e.path for e in it if e.is_dir(follow_symlinks=False)]
+        if not kids:
+            break
+        chain.append(kids[0])
+    for p in reversed(chain):
+        os.rmdir(p)
+
+
 def test_a_very_deep_directory_does_not_abort_the_analysis(tmp_path, home):
     d = _plugin(tmp_path)
     (d / "hooks").mkdir()
@@ -175,4 +191,4 @@ def test_a_very_deep_directory_does_not_abort_the_analysis(tmp_path, home):
     assert not any("Import failed" in e for e in r.errors), r.errors
     assert any("unquoted" in w for w in r.warnings)
     assert deep.is_dir()
-    os.system(f"rm -rf '{deep}'")  # shutil.rmtree recurses; pytest's own cleanup would fail on it
+    _remove_deep(deep)  # shutil.rmtree recurses; pytest's own cleanup would fail on it
