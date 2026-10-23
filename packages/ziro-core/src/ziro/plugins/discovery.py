@@ -85,7 +85,9 @@ def load_enabled_state(*, strict: bool = False) -> dict[str, bool]:
     (never raises). ``strict`` raises ``ValueError`` when the file EXISTS but is unreadable
     or malformed, for a caller that must not read that as "nothing is disabled"."""
     try:
-        data = json.loads(_state_path().read_text(encoding="utf-8"))
+        from ziro.state.fileio import read_text_retry
+
+        data = json.loads(read_text_retry(_state_path()))
         if not isinstance(data, dict):
             raise ValueError("not a JSON object")
     except FileNotFoundError:

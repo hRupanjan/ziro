@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -144,7 +145,11 @@ async def test_timeout_sends_cancel_request():
 async def test_caller_cancellation_sends_cancel_request():
     conn, _, pipe, _ = await _conn()
     t = asyncio.create_task(conn.request("slow", {}, timeout_s=5))
-    await asyncio.sleep(0.01)
+    deadline = time.monotonic() + 5
+    while not pipe.data and time.monotonic() < deadline:  # asyncio.sleep(0.01) returns at once on Windows: poll a real clock
+        await asyncio.sleep(0.01)
+    for _ in range(20):  # let the request finish its send: a cancel is only sent for a request the peer received
+        await asyncio.sleep(0)
     t.cancel()
     with pytest.raises(asyncio.CancelledError):
         await t
@@ -394,9 +399,8 @@ async def test_notification_flood_does_not_starve_the_loop():
             await asyncio.sleep(0)
 
     t = asyncio.create_task(ticker())
-    for _ in range(200):
-        if len(notes) == 2000:
-            break
+    deadline = time.monotonic() + 5  # a real clock: asyncio.sleep(0.01) is shorter than the Windows clock tick (16 ms)
+    while len(notes) < 2000 and time.monotonic() < deadline:
         await asyncio.sleep(0.01)
     t.cancel()
     assert len(notes) == 2000 and ticks > 100

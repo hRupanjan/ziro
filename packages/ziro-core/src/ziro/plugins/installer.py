@@ -169,7 +169,9 @@ def _ledger_path() -> Path:
 
 def _load_ledger() -> dict[str, dict]:
     try:
-        data = json.loads(_ledger_path().read_text(encoding="utf-8"))
+        from ziro.state.fileio import read_text_retry
+
+        data = json.loads(read_text_retry(_ledger_path()))
     except (OSError, ValueError):  # ValueError covers JSONDecodeError and UnicodeDecodeError
         return {}
     return data if isinstance(data, dict) else {}

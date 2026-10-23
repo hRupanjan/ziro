@@ -412,3 +412,80 @@ def test_a_real_open_reader_does_not_make_an_atomic_write_fail(tmp_path):
     threading.Thread(target=release).start()
     fileio.atomic_write_text(path, '{"a": 1}')  # PermissionError (WinError 5) before the retry
     assert path.read_text(encoding="utf-8") == '{"a": 1}'
+
+
+# --- a directory marketplace spelled with backslashes (a Claude Code settings file) is the registered one ----
+
+
+def test_a_backslash_directory_source_has_the_same_consent_key_as_its_as_posix_registration():
+    from ziro.plugins import marketplace
+
+    registered = {"source": "directory", "path": "C:/Users/x/Market"}
+    in_settings = {"source": "directory", "path": "C:" + "\\" + "Users" + "\\" + "x" + "\\" + "Market"}
+    assert marketplace.source_key(registered) == marketplace.source_key(in_settings)
+    assert marketplace.source_key(registered) != marketplace.source_key({"source": "directory", "path": "C:/Users/x/Other"})
+
+
+def test_a_posix_directory_source_key_is_unchanged():
+    """An existing record's key must not move: the case and the POSIX spelling are kept as they were."""
+    import hashlib
+
+    from ziro.plugins import marketplace
+
+    assert marketplace.source_key({"source": "directory", "path": "/home/x/m/../Market"}) == \
+        hashlib.sha256(b"directory:/home/x/Market").hexdigest()[:32]
+    assert marketplace.source_key({"source": "directory", "path": "C:/Users/X/Market"}) == \
+        hashlib.sha256(b"directory:C:/Users/X/Market").hexdigest()[:32]
+
+
+# --- a reader that hits the file while a writer replaces it read "nothing" -----------------------------------
+
+
+def test_read_text_retry_waits_for_the_replace_to_finish(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from ziro.state import fileio
+
+    f = tmp_path / "state.json"
+    f.write_text("{}", encoding="utf-8")
+    real = Path.read_text
+    calls = []
+
+    def flaky(self, *a, **k):
+        calls.append(1)
+        if len(calls) < 3:
+            raise PermissionError(13, "being replaced")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", flaky)
+    assert fileio.read_text_retry(f, windows=True) == "{}" and len(calls) == 3
+
+
+def test_read_text_retry_does_not_wait_for_a_missing_file(tmp_path):
+    from ziro.state import fileio
+
+    with pytest.raises(FileNotFoundError):
+        fileio.read_text_retry(tmp_path / "nope", windows=True)
+
+
+def test_the_enabled_state_survives_a_replace_in_flight(tmp_path, monkeypatch):
+    """A disabled plugin must not read as enabled because the file was being replaced."""
+    import json
+    from pathlib import Path
+
+    from ziro.plugins import discovery
+
+    state = tmp_path / "plugins_state.json"
+    state.write_text(json.dumps({"a/b": False}), encoding="utf-8")
+    monkeypatch.setattr(discovery, "_state_path", lambda: state)
+    real = Path.read_text
+    calls = []
+
+    def flaky(self, *a, **k):
+        calls.append(1)
+        if len(calls) < 3 and os.name == "nt":
+            raise PermissionError(13, "being replaced")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", flaky)
+    assert discovery.load_enabled_state() == {"a/b": False}

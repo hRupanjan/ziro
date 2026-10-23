@@ -692,6 +692,18 @@ def _record_key(name: str) -> str:
     return "#" + hashlib.sha256(name.encode("utf-8", "replace")).hexdigest()[:16]
 
 
+def _slashed(raw: str) -> str:
+    """A local path with forward slashes and no ``.``/``..``, the case kept.
+
+    A directory source is stored with ``as_posix()`` (``C:/x/m``) but a Claude Code settings file spells the
+    same folder with backslashes: with those the two canonical forms (and so the consent key and the
+    auto-update match) differed. The case is NOT folded: that would change the key under which an existing
+    record of a Windows directory marketplace is stored."""
+    from ziro.plugins.cc_settings import _WIN_PATH
+
+    return posixpath.normpath(raw.replace("\\", "/") if _WIN_PATH.match(raw) else raw)
+
+
 def _canonical_source(spec: Mapping[str, object]) -> str:
     """One canonical form per source (half of the consent key).
 
@@ -713,7 +725,7 @@ def _canonical_source(spec: Mapping[str, object]) -> str:
         return f"{kind}:{str(locator or '').strip().lower()}"
     if kind in ("directory", "file"):
         raw = str(spec.get("path") or "")
-        return f"{kind}:{posixpath.normpath(raw)}" if raw else f"{kind}:"
+        return f"{kind}:{_slashed(raw)}" if raw else f"{kind}:"
     return f"{kind}:"
 
 

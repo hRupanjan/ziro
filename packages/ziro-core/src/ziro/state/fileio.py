@@ -39,9 +39,26 @@ def monotonic_now() -> str:
     return stamp
 
 
+def read_text_retry(path: Path, *, windows: bool = os.name == "nt") -> str:
+    """``path.read_text(utf-8)`` that waits out a writer's ``os.replace`` on Windows.
+
+    While a file is being replaced a reader gets ``PermissionError`` for a moment. The callers read that as
+    "no file" and went on with an empty state: an empty enabled-state map reads as "every plugin is on", an
+    empty ledger as "nothing is installed". The replace takes microseconds, so wait for it (about a second)."""
+    attempts = 50 if windows else 1
+    for attempt in range(attempts):
+        try:
+            return path.read_text(encoding="utf-8")
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.02)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def load_json(path: Path) -> dict:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_text_retry(path))
     except Exception:  # noqa: BLE001 — missing / corrupt → empty
         return {}
     return data if isinstance(data, dict) else {}
