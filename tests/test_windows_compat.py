@@ -305,3 +305,15 @@ def test_the_job_helpers_are_no_ops_for_an_unknown_pid():
 
     winjob.terminate(2**22 + 999)
     assert winjob.adopt(2**22 + 999) is False
+
+
+# --- the trust-hash verdict cache is never served on Windows (documented, deliberate) ----------------------
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows rule")
+def test_windows_has_no_forge_proof_change_stamp_so_the_signature_is_unreliable(tmp_path):
+    from ziro.core import trust
+
+    (tmp_path / "f.txt").write_text("x", encoding="utf-8")
+    assert trust._change_stamp_ns(tmp_path / "f.txt", (tmp_path / "f.txt").stat()) is None
+    assert trust.tree_signature_state(tmp_path).reliable is False
