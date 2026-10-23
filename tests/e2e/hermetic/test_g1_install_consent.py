@@ -132,5 +132,6 @@ def test_tui_command_typed_during_the_plugin_commit_runs_when_it_ends(sandbox: S
     tui.submit(f"/plugins install {src}")
     tui.wait_text("/plugins cancel")
     tui.submit("/plugins confirm safe")
+    tui.wait_text("Message. Enter to send")             # the composer is empty again: the next line is a line of its own
     tui.submit("/plugins reload")
     tui.wait_text("OK - 1 plugins", 8)
