@@ -8,6 +8,7 @@ the tree writable) and tries again. It never follows a link and never touches an
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import stat
@@ -41,11 +42,37 @@ def _unlock(path: str, root: str) -> None:
         _owner_can_write(parent)
 
 
-def _retry(func: Callable[[str], object], path: str, root: str, ignore_errors: bool) -> None:
+_ONE_ARG_REMOVERS = (os.unlink, os.remove, os.rmdir)
+
+
+def _inside(path: str, root: str) -> bool:
+    return os.path.normcase(path) == os.path.normcase(root) or os.path.normcase(path).startswith(
+        os.path.normcase(root) + os.sep
+    )
+
+
+def _retry(
+    func: Callable[..., object], path: str, root: str, ignore_errors: bool, seen: set[str]
+) -> None:
+    """Retry what ``shutil`` could not do with ``path``. Only the one-argument removers are called again as they
+    were; a failure to open or list a folder (``os.open``, ``os.scandir``) makes the folder readable and removes
+    it again as a tree, once. Between the failure and the retry a folder on the way may have been swapped for a
+    link, so nothing is touched unless the parent still resolves inside the tree."""
+    real_root = os.path.realpath(root)
     for attempt in range(_RETRIES):
+        if path != root and not _inside(os.path.realpath(os.path.dirname(path)), real_root):
+            if ignore_errors:
+                return
+            raise PermissionError(errno.EACCES, "the folder was replaced while it was being removed", path)
         _unlock(path, root)
         try:
-            func(path)
+            if func in _ONE_ARG_REMOVERS:
+                func(path)
+            elif path in seen:
+                raise PermissionError(errno.EACCES, "the folder stays unreadable", path)
+            else:
+                seen.add(path)
+                _rmtree(path, ignore_errors, root, seen)
             return
         except FileNotFoundError:
             return
@@ -57,26 +84,29 @@ def _retry(func: Callable[[str], object], path: str, root: str, ignore_errors: b
             time.sleep(0.05 * (attempt + 1))
 
 
-def rmtree(path: str | Path, *, ignore_errors: bool = False) -> None:
-    """Remove a tree, read-only files included. With ``ignore_errors`` it keeps going past what it cannot remove."""
-    root = os.path.abspath(path)
+def _rmtree(path: str | Path, ignore_errors: bool, root: str, seen: set[str]) -> None:
     if sys.version_info >= (3, 12):
-        def onexc(func: Callable[[str], object], target: str, exc: BaseException) -> None:
+        def onexc(func: Callable[..., object], target: str, exc: BaseException) -> None:
             if isinstance(exc, PermissionError):
-                _retry(func, target, root, ignore_errors)
+                _retry(func, target, root, ignore_errors, seen)
             elif not ignore_errors and not isinstance(exc, FileNotFoundError):
                 raise exc
 
         shutil.rmtree(path, onexc=onexc)
     else:
-        def onerror(func: Callable[[str], object], target: str, info: tuple[object, BaseException, object]) -> None:
+        def onerror(func: Callable[..., object], target: str, info: tuple[object, BaseException, object]) -> None:
             exc = info[1]
             if isinstance(exc, PermissionError):
-                _retry(func, target, root, ignore_errors)
+                _retry(func, target, root, ignore_errors, seen)
             elif not ignore_errors and not isinstance(exc, FileNotFoundError):
                 raise exc
 
         shutil.rmtree(path, onerror=onerror)  # type: ignore[arg-type]  # the pre-3.12 signature
+
+
+def rmtree(path: str | Path, *, ignore_errors: bool = False) -> None:
+    """Remove a tree, read-only files included. With ``ignore_errors`` it keeps going past what it cannot remove."""
+    _rmtree(path, ignore_errors, os.path.abspath(path), set())
 
 
 def remove_file(path: str | Path, *, tries: int = 10, delay: float = 0.1) -> None:

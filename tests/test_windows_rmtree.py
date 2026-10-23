@@ -133,3 +133,50 @@ def test_remove_file_of_a_missing_file_is_quiet(tmp_path):
     from ziro.core.rmtree import remove_file
 
     remove_file(tmp_path / "nope")
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), reason="needs a mode that is enforced")
+@pytest.mark.parametrize("ignore_errors", [True, False])
+def test_an_unreadable_folder_is_made_readable_and_removed_never_a_type_error(tmp_path, ignore_errors):
+    """shutil reports a folder it cannot open with ``os.open``, which takes flags: calling it with the path
+    alone raised TypeError, which escapes ``ignore_errors`` and every ``except OSError`` around it."""
+    tree = tmp_path / "t"
+    (tree / "a" / "locked").mkdir(parents=True)
+    (tree / "a" / "locked" / "f.txt").write_text("x", encoding="utf-8")
+    os.chmod(tree / "a" / "locked", 0)
+    rmtree(tree, ignore_errors=ignore_errors)
+    assert not tree.exists()
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), reason="needs a mode that is enforced")
+def test_a_folder_that_stays_unreadable_is_ignored_or_raised_as_an_oserror(tmp_path, monkeypatch):
+    from ziro.core import rmtree as mod
+
+    tree = tmp_path / "t"
+    (tree / "locked").mkdir(parents=True)
+    os.chmod(tree / "locked", 0)
+    monkeypatch.setattr(mod, "_owner_can_write", lambda target: None)  # cannot chmod (not the owner)
+    rmtree(tree, ignore_errors=True)
+    assert (tree / "locked").exists()
+    with pytest.raises(OSError):
+        rmtree(tree)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs symlinks")
+def test_a_folder_swapped_for_a_link_between_failure_and_retry_is_not_followed(tmp_path):
+    from ziro.core import rmtree as mod
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "keep.txt"
+    victim.write_text("x", encoding="utf-8")
+    victim.chmod(stat.S_IREAD)
+    tree = tmp_path / "t"
+    (tree / "swapped").mkdir(parents=True)
+    swapped = str(tree / "swapped" / "keep.txt")
+    (tree / "swapped").rmdir()
+    os.symlink(outside, tree / "swapped")
+    mod._retry(os.unlink, swapped, str(tree), True, set())
+    assert victim.exists() and stat.S_IMODE(victim.stat().st_mode) == stat.S_IREAD
+    with pytest.raises(PermissionError):
+        mod._retry(os.unlink, swapped, str(tree), False, set())
