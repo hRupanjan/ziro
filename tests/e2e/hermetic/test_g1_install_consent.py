@@ -82,11 +82,8 @@ def test_tui_install_confirm_safe_installs_with_dangerous_parts_inert_then_a_com
     tui.wait_text("/plugins cancel")
     tui.submit("/plugins confirm safe")
     tui.wait_text("dangerous parts inert)")
-    tui.settle()                                         # the commit worker is still busy: a command typed now is queued
     poll(lambda: ID in plugin(sandbox, "list").stdout, "the ledger to list the plugin")
     assert trusted_ids(sandbox) == []
-    tui.submit("/plugins reload")                         # see the xfail below: the TUI needs this to list the commands
-    tui.wait_text("OK - 1 plugins")
     tui.settle()
     tui.type("#cmd-agent:pla")
     tui.wait_text("A command without a shell block.")   # the palette lists it
@@ -116,11 +113,6 @@ def test_tui_install_confirm_trusts_and_hot_loads(sandbox: Sandbox):
 
 
 @requires_tui_test
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT BUG: `/plugins confirm` in the TUI hot-loads skills and MCP but never re-registers the plugin `#` "
-    "commands (`builtins._plugin_hotload_coro` re-registers into `session.commands`, which the TUI's TurnRunner "
-    "does not have; the TUI only refreshes its palette on a toggle, a config save or `/plugins reload`). "
-    "Repro: /plugins install <dir with commands/>, /plugins confirm safe, type `#` : the new command is not listed."))
 def test_tui_install_confirm_lists_the_new_commands_without_a_reload(sandbox: Sandbox):
     src = commands_agents_plugin(sandbox.root / "src")
     tui = sandbox.tui()
@@ -128,15 +120,12 @@ def test_tui_install_confirm_lists_the_new_commands_without_a_reload(sandbox: Sa
     tui.wait_text("/plugins cancel")
     tui.submit("/plugins confirm safe")
     tui.wait_text("dangerous parts inert)")
+    tui.settle()                                         # the commit is done: the palette now has the commands
     tui.type("#cmd-agent:pla")
     tui.wait_text("A command without a shell block.", 6)
 
 
 @requires_tui_test
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT BUG: a command typed while `/plugins confirm` is still committing is shown as `queued (after current "
-    "turn)` and is never run once the commit ends (no model turn follows to drain the queue). "
-    "Repro: /plugins install <dir>, /plugins confirm safe, immediately /plugins reload: `OK - 1 plugins` never shows."))
 def test_tui_command_typed_during_the_plugin_commit_runs_when_it_ends(sandbox: Sandbox):
     src = commands_agents_plugin(sandbox.root / "src")
     tui = sandbox.tui()

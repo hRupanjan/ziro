@@ -4137,3 +4137,35 @@ async def test_message_display_content_with_markup_is_shown_literally():
         await app.workers.wait_for_complete()
         await pilot.pause()
         assert "[/nope]" in _transcript_text(app)
+
+
+async def test_a_line_typed_during_a_utility_command_runs_when_it_ends_and_the_palette_refreshes():
+    """`/plugins confirm` commits behind a utility worker: a line typed meanwhile is queued ("after current
+    turn") and must run when the worker ends (nothing else drains it), and the new plugin `#` commands must
+    reach the palette after the hot-load."""
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    refreshed: list[bool] = []
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._refresh_plugin_commands = lambda: refreshed.append(True)  # type: ignore[method-assign]
+        release = asyncio.Event()
+
+        async def _commit() -> None:
+            await release.wait()
+
+        app._run_utility(_commit(), "/plugins confirm")
+        assert app._busy is True
+        inp = app.query_one(ChatInput)
+        inp.value = "typed during the commit"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app._pending_input == ["typed during the commit"]
+        release.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        await app.workers.wait_for_complete()   # the drained turn
+        await pilot.pause()
+        assert [r.content for r in runner.runs] == ["typed during the commit"]
+        assert app._pending_input == []
+        assert refreshed == [True]
