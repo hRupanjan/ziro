@@ -939,9 +939,9 @@ def ensure_enabled_node_deps(stop: "threading.Event | None" = None) -> list[str]
     except Exception:  # noqa: BLE001 - a broken ledger never crashes a session
         return notices
     try:
-        state = discovery.load_enabled_state()
-    except Exception:  # noqa: BLE001
-        state = {}
+        state = discovery.load_enabled_state(strict=True)
+    except Exception:  # noqa: BLE001 - disable flags that cannot be read: install nothing for any plugin
+        return notices
     for plugin_id in sorted(ledger):
         if stop is not None and stop.is_set():
             break

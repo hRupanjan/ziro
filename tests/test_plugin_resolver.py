@@ -12,7 +12,7 @@ def _reg(*ids):
 
 def _patch(monkeypatch, reg, global_state, overrides):
     monkeypatch.setattr(disc, "_REGISTRY", reg)
-    monkeypatch.setattr(disc, "load_enabled_state", lambda: dict(global_state))
+    monkeypatch.setattr(disc, "load_enabled_state", lambda **_: dict(global_state))
     monkeypatch.setattr(disc, "thread_plugin_overrides", lambda tid: dict(overrides))
 
 

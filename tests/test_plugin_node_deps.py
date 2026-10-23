@@ -373,6 +373,15 @@ def test_a_headless_install_notes_the_reason_and_a_session_repairs_it(nodemarket
     assert node_deps.ensure_enabled_node_deps() == ["Plugin dependencies installed: n. Run /reload-plugins to apply"]
 
 
+def test_an_unreadable_state_file_installs_packages_for_no_plugin(nodemarket):
+    """A disable flag that cannot be read is not "nothing disabled": a disabled plugin gets no packages."""
+    from ziro.plugins import discovery, installer, node_deps
+    installer.install_from_arg("n@acme", consent=lambda m: "install", headless=True)
+    path = Path(installer.list_installed()["acme/n"]["path"])
+    discovery._state_path().write_text('{"acme/n": fal', encoding="utf-8")
+    assert node_deps.ensure_enabled_node_deps() == [] and not (path / "node_modules").exists()
+
+
 def test_a_pending_trust_update_gets_no_packages_until_the_renewal(nodemarket):
     from ziro.plugins import installer, node_deps
     installer.install_from_arg("n@acme", consent=lambda m: "install")

@@ -106,7 +106,7 @@ def test_as_runnable_is_hermetic_even_with_a_genuinely_active_plugin(monkeypatch
 
     disc._REGISTRY.add(Plugin(id="cc/x", name="x"))
     monkeypatch.setattr(disc, "thread_plugin_overrides", lambda tid: {})
-    monkeypatch.setattr(disc, "load_enabled_state", lambda: {})
+    monkeypatch.setattr(disc, "load_enabled_state", lambda **_: {})
 
     # Sanity: with no gate at all, this thread genuinely sees cc/x as active.
     assert disc.effective_active_ids("host-thread") == {"cc/x"}

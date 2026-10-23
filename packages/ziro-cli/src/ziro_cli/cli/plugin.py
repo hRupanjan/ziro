@@ -259,7 +259,11 @@ def _remove(args: argparse.Namespace) -> int:
 def _enable(args: argparse.Namespace, want: bool) -> int:
     from ziro.plugins import installer
 
-    ok = (installer.enable if want else installer.disable)(args.id)
+    try:
+        ok = (installer.enable if want else installer.disable)(args.id)
+    except OSError as exc:
+        print(printable_ascii(f"could not change {args.id}: {exc}"))
+        return 1
     print(printable_ascii(
         f"{'enabled' if want else 'disabled'} {args.id}" if ok else f"not installed: {args.id}"))
     if ok and want:
