@@ -51,8 +51,8 @@ _READERS: list[threading.Thread] = []  # the daemon reader threads (see ``aread_
 def exit_if_reader_blocked(code: int = 0) -> None:
     """End the process when a chat read is still blocked in ``input()``, after the atexit hooks.
 
-    The read holds stdin's C-level FILE lock, which ``exit()`` needs to flush the C streams: a plain
-    return from ``main`` hangs there until Enter. Call it once the session is torn down (and asyncio's
+    The blocked read holds the lock of ``sys.stdin``'s buffer, which interpreter finalization needs to
+    flush and close the standard streams: a plain return from ``main`` hangs there until Enter. Call it once the session is torn down (and asyncio's
     executor joined, so a released prompt has restored the echo). A no-op when no read is blocked."""
     if not any(t.is_alive() for t in _READERS):
         return
