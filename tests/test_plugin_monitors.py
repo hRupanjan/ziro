@@ -312,8 +312,9 @@ async def test_the_monitor_environment_is_scrubbed(tmp_path, monkeypatch):
         mgr.stop_all()
     assert "KEY=None" in text
     assert "ZIRO_SOME_SETTING" not in text
-    assert "ROOT=" + str(tmp_path / "mon") in text
-    assert "PROJ=" + str(tmp_path) in text
+    # the monitor runs through bash, which gets the forward-slash spelling of a Windows path
+    assert "ROOT=" + (tmp_path / "mon").as_posix() in text
+    assert "PROJ=" + tmp_path.as_posix() in text
     assert "OPT=None" in text
 
 

@@ -13,11 +13,12 @@ import os
 import signal
 import subprocess
 import threading
+import time
 from typing import Protocol
 
 __all__ = [
-    "CREATE_NEW_PROCESS_GROUP", "cancel_session", "cancelled", "kill_all", "kill_tree", "reset_cancel", "track",
-    "untrack",
+    "CREATE_NEW_PROCESS_GROUP", "cancel_session", "cancelled", "kill_all", "kill_tree", "reset_cancel", "sweep_orphans",
+    "track", "tree_pids", "untrack",
 ]
 
 CREATE_NEW_PROCESS_GROUP = 0x00000200
@@ -32,6 +33,47 @@ class _Process(Protocol):
     def kill(self) -> None: ...
 
 
+def tree_pids(pid: int) -> set[int]:
+    """``pid`` and every descendant it has now (just ``pid`` when they cannot be listed). Never raises."""
+    found = {pid}
+    try:
+        import psutil
+
+        found.update(c.pid for c in psutil.Process(pid).children(recursive=True))
+    except Exception:  # noqa: BLE001 - a process that is already gone has none
+        pass
+    return found
+
+
+def sweep_orphans(dead: set[int]) -> None:
+    """Kill the processes whose parent is one of the ``dead`` pids. Never raises.
+
+    ``taskkill /T`` walks a snapshot of the tree, so a child that its parent created while the kill ran
+    survives it, and on Windows an orphan keeps its parent's id. A shell that had just started its command
+    (a monitor or a hook stopped at once) left that command running, holding its output files. ``dead`` grows
+    with every process killed here, so grandchildren are found too."""
+    try:
+        import psutil
+
+        me = os.getpid()
+        for _ in range(3):
+            found = False
+            for p in psutil.process_iter(["pid", "ppid"]):
+                pid, ppid = p.info["pid"], p.info["ppid"]
+                if ppid in dead and pid != me and pid not in dead:
+                    dead.add(pid)
+                    found = True
+                    try:
+                        p.kill()
+                    except psutil.Error:
+                        pass
+            if not found:
+                break
+            time.sleep(0.05)
+    except Exception:  # noqa: BLE001 - best effort, the tree kill already ran
+        pass
+
+
 def kill_tree(proc: _Process) -> None:
     """Kill the process AND its children. Never raises.
 
@@ -43,7 +85,9 @@ def kill_tree(proc: _Process) -> None:
     """
     try:
         if os.name == "nt":
+            tree = tree_pids(proc.pid)
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+            sweep_orphans(tree)
         else:
             # POSIX-only; resolved dynamically so mypy on Windows doesn't flag the
             # platform-specific os/signal attributes that are absent there.

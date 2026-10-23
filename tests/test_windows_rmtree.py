@@ -96,3 +96,40 @@ def test_unlock_does_not_follow_a_link_out_of_the_tree(tmp_path):
     module._unlock(str(tree / "link"), str(tree))
     assert not os.stat(outside).st_mode & stat.S_IWRITE  # the target keeps its read-only bit
     os.chmod(outside, stat.S_IWRITE | stat.S_IREAD)
+
+
+def test_remove_file_waits_for_a_killed_process_to_let_go(tmp_path, monkeypatch):
+    """taskkill returns before the handles close: the first unlinks raise PermissionError (WinError 32)."""
+    from ziro.core.rmtree import remove_file
+
+    f = tmp_path / "mon_1.out"
+    f.write_text("x", encoding="utf-8")
+    real = Path.unlink
+    calls = []
+
+    def flaky(self, missing_ok=False):
+        calls.append(1)
+        if len(calls) < 3:
+            raise PermissionError(13, "in use")
+        return real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", flaky)
+    remove_file(f, delay=0.01)
+    assert not f.exists() and len(calls) == 3
+
+
+def test_remove_file_gives_up_with_the_error(tmp_path, monkeypatch):
+    from ziro.core.rmtree import remove_file
+
+    def never(self, missing_ok=False):
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(Path, "unlink", never)
+    with pytest.raises(PermissionError):
+        remove_file(tmp_path / "x", tries=2, delay=0.01)
+
+
+def test_remove_file_of_a_missing_file_is_quiet(tmp_path):
+    from ziro.core.rmtree import remove_file
+
+    remove_file(tmp_path / "nope")

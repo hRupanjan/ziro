@@ -174,3 +174,54 @@ def test_a_quoted_windows_helper_command_round_trips_through_createprocess_quoti
 
     argv = split_windows(r'"C:\Program Files\x.exe" "a b" c')
     assert split_windows(subprocess.list2cmdline(argv)) == argv
+
+
+# --- a child created while taskkill /T walked its snapshot of the tree survived ---------------------------
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows keeps an orphan's parent id")
+def test_sweep_orphans_kills_a_child_whose_parent_is_already_gone():
+    import psutil
+
+    from ziro.core import proctree
+
+    code = (
+        "import subprocess, sys; "
+        "d = subprocess.DEVNULL; "
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdin=d, stdout=d, stderr=d); "
+        "print(c.pid, flush=True)"
+    )
+    parent = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+    child = int(parent.stdout.strip())
+    try:
+        assert psutil.pid_exists(child)  # the parent exited, the child lives on
+        me = psutil.Process().pid
+        # the dead parent is not in the snapshot taskkill took; the sweep finds the child by its parent id
+        ppid = psutil.Process(child).ppid()
+        assert ppid != me
+        proctree.sweep_orphans({ppid})
+        for _ in range(50):
+            if not psutil.pid_exists(child):
+                break
+            import time
+
+            time.sleep(0.1)
+        assert not psutil.pid_exists(child)
+    finally:
+        try:
+            psutil.Process(child).kill()
+        except psutil.Error:
+            pass
+
+
+def test_tree_pids_of_a_missing_process_is_just_the_pid():
+    from ziro.core import proctree
+
+    assert proctree.tree_pids(2**22 + 12345) == {2**22 + 12345}
+
+
+def test_sweep_orphans_never_raises_on_garbage():
+    from ziro.core import proctree
+
+    proctree.sweep_orphans(set())
+    proctree.sweep_orphans({-1})

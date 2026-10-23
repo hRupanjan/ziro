@@ -32,6 +32,7 @@ from ziro.core.background import resolve_background
 from ziro.core.cmdline import split_command
 from ziro.core.paths import WORKSPACE_ROOT, resolve_scratch_dir
 from ziro.core.proctree import kill_tree as _kill_tree
+from ziro.core.rmtree import remove_file
 from ziro.tools.shell_models import GateDecision, ShellConfig
 
 if TYPE_CHECKING:
@@ -1159,7 +1160,7 @@ def make_shell_tool(cfg: ShellConfig):
         for f in (bg.out_file, bg.err_file):
             if f is not None:
                 try:
-                    Path(f).unlink(missing_ok=True)
+                    remove_file(f)
                 except Exception:  # noqa: BLE001
                     pass
 

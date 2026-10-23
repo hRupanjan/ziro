@@ -97,6 +97,7 @@ from typing import IO, TYPE_CHECKING, NamedTuple
 
 from loguru import logger
 
+from ziro.core.rmtree import remove_file
 from ziro.plugins.models import Plugin, PluginComponent
 from ziro.plugins.text import strip_ansi
 
@@ -1477,7 +1478,7 @@ def _remove_monitor_files(shell: "BackgroundShell") -> None:
             if path is None:
                 continue
             try:
-                Path(path).unlink(missing_ok=True)
+                remove_file(path)  # the killed tree may hold the file for a moment on Windows
             except Exception:  # noqa: BLE001
                 pass
         bg_dir = getattr(shell, "_bg_dir", None)

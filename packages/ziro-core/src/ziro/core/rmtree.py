@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-__all__ = ["rmtree"]
+__all__ = ["remove_file", "rmtree"]
 
 _RETRIES = 3  # a scanner or an indexer may hold a file for a moment (WinError 32)
 
@@ -77,3 +77,21 @@ def rmtree(path: str | Path, *, ignore_errors: bool = False) -> None:
                 raise exc
 
         shutil.rmtree(path, onerror=onerror)  # type: ignore[arg-type]  # the pre-3.12 signature
+
+
+def remove_file(path: str | Path, *, tries: int = 10, delay: float = 0.1) -> None:
+    """Unlink a file, waiting for a process that was just killed to let go of it.
+
+    Windows refuses to delete a file another process still has open, and ``taskkill`` returns before the
+    handles of the killed tree are closed: the output files of a stopped monitor were left behind
+    (``unlink`` raised ``PermissionError``, which the callers swallow). Missing is fine; the last error is raised."""
+    target = Path(path)
+    for attempt in range(tries):
+        try:
+            target.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if attempt == tries - 1:
+                raise
+            _owner_can_write(str(target))
+            time.sleep(delay)
