@@ -72,6 +72,20 @@ def _resolve_bash(cfg: ShellConfig) -> list[str]:
     )
 
 
+def bash_arg(command: str, *, windows: bool = os.name == "nt") -> str:
+    """The command as the ONE argv element after ``bash -c``, safe to hand to ``CreateProcess``.
+
+    Python turns an argv list into a Windows command line with ``list2cmdline``, which quotes an
+    argument only when it holds a space or a tab; otherwise each ``"`` becomes a bare ``\\"``. The MSYS
+    runtime of Git Bash does not unescape that outside quotes, so ``"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh"``
+    reached bash as an unbalanced quote (``unexpected EOF while looking for matching``) and a plugin
+    hook, or a model command, that is one quoted word silently never ran. A trailing space makes
+    ``list2cmdline`` wrap the argument, and bash ignores it."""
+    if windows and '"' in command and " " not in command and "\t" not in command:
+        return command + " "
+    return command
+
+
 def _to_bash_path(p: str) -> str:
     """Convert a host path to a bash-usable path. On Windows, ``C:\\a\\b`` becomes
     the MSYS/Git-Bash form ``/c/a/b`` (backslashes → forward slashes, drive letter
@@ -967,7 +981,7 @@ async def spawn_with_config(
         # F27: hand the command verbatim to bash (Git Bash / WSL on Windows) so
         # quoting + heredocs behave identically on every OS.
         return await asyncio.create_subprocess_exec(
-            *_resolve_bash(cfg), _plugin_path_command(cfg, env, command), **kwargs
+            *_resolve_bash(cfg), bash_arg(_plugin_path_command(cfg, env, command)), **kwargs
         )
     # interpreter == "host": legacy host default shell (cmd.exe / /bin/sh).
     if cfg.use_shell:

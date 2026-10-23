@@ -799,8 +799,10 @@ def _command_argv(spec: HookSpec, ctx: HookContext, h: CcHandler) -> list[str] |
         command = expand(h.command)
         return [shutil.which(command) or command, *(expand(a) for a in h.args)]
     if h.shell != "powershell":
+        from ziro.tools.shell import bash_arg
+
         try:
-            return [*bash_prefix(), h.command]
+            return [*bash_prefix(), bash_arg(h.command)]
         except RuntimeError:
             if h.shell == "bash" or os.name != "nt":
                 return None
