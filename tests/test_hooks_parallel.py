@@ -186,7 +186,7 @@ async def test_cancelling_a_parallel_step_kills_native_shell_hooks(tmp_path):
     ctx = hook_context(HookEvent.pre_tool, {"configurable": {"thread_id": "t"}}, tool_name="run_shell",
                        qualified_name="shell:run_shell", tool_args={"command": "ls"})
     task = asyncio.create_task(runner.arun(HookEvent.pre_tool, ctx))
-    for _ in range(100):
+    for _ in range(400):  # Git Bash takes a few seconds to start under a loaded machine
         if all(p.exists() and p.read_text().strip() for p in pids):
             break
         await asyncio.sleep(0.05)
