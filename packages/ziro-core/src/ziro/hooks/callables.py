@@ -10,9 +10,9 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import shlex
 from typing import Any, Callable, NamedTuple
 
-from ziro.core.cmdline import split_command
 from ziro.hooks.cc import CcHookResult, _cancelled, bash_prefix, cc_decision, cc_stdin, hook_env, run_bounded, run_cc_hook
 from ziro.hooks.models import HookContext, HookDecision, HookSpec, coerce_decision
 
@@ -76,7 +76,7 @@ def _shell_argv(spec: HookSpec, cmd: str) -> list[str]:
         from ziro.tools.shell_models import ShellConfig
 
         return [*bash_prefix(), bash_arg(cmd)] if spec.plugin_id else [*_resolve_bash(ShellConfig()), bash_arg(cmd)]
-    return split_command(cmd)
+    return shlex.split(cmd)  # POSIX quoting: native hook configs are written (and tested) that way
 
 
 class _Done(NamedTuple):
