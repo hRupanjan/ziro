@@ -97,6 +97,8 @@ def test_a_name_that_is_already_recorded_keeps_working_under_it(name, tmp_path):
     root = tmp_path / "plugins"
     tree = root / name
     tree.mkdir(parents=True)
+    if not any(root.iterdir()):  # Windows: mkdir "nul" is a no-op on the device, exists() is true forever
+        pytest.skip("the file system cannot hold a folder with this name")
     assert not installer.segment_error(name) and not installer._slot_error(name)
     assert installer._install_path_allowed(tree, root)
     installer._rmtree_install(tree, root=root)
