@@ -29,6 +29,7 @@ from langchain_core.tools import InjectedToolArg, tool
 from loguru import logger
 
 from ziro.core.background import resolve_background
+from ziro.core.cmdline import split_command
 from ziro.core.paths import WORKSPACE_ROOT, resolve_scratch_dir
 from ziro.core.proctree import kill_tree as _kill_tree
 from ziro.tools.shell_models import GateDecision, ShellConfig
@@ -849,7 +850,7 @@ class ShellGate:
         argv: list[str] = []
         if cfg.mode == "host" and cfg.interpreter == "host" and not cfg.use_shell:
             try:
-                argv = shlex.split(command, posix=(os.name != "nt"))
+                argv = split_command(command)
             except ValueError as exc:
                 return GateDecision(allow=False, reason=f"unparseable command: {exc}")
             if not argv:

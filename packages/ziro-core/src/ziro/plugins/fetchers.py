@@ -63,6 +63,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Callable, Literal, Mapping, NamedTuple, Sequence, cast
 from urllib.parse import urljoin, urlparse, urlunparse
 
+from ziro.core.cmdline import split_command
 from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree, track, untrack
 from ziro.core.rmtree import rmtree as force_rmtree
 from ziro.core.safepath import UnsafePathError, check_rel_path
@@ -263,7 +264,7 @@ def _argv_text(cmd: str | Sequence[str]) -> str:
     argv: list[str] | None = None
     if isinstance(cmd, str):
         try:
-            argv = shlex.split(cmd)
+            argv = split_command(cmd)
         except ValueError:
             argv = None
     else:
@@ -1138,7 +1139,7 @@ def _command_argv(spec: SourceSpec) -> list[str]:
     broken = False
     if isinstance(spec.command, str):
         try:
-            argv = shlex.split(spec.command)
+            argv = split_command(spec.command)
         except ValueError:
             broken = True
     else:
@@ -1182,7 +1183,7 @@ def _run_headers_helper(cmd: str, cwd: Path | None) -> dict[str, str]:
     argv: list[str] = []
     broken = False
     try:
-        argv = shlex.split(cmd)
+        argv = split_command(cmd)
     except ValueError:
         broken = True
     if broken or not argv:

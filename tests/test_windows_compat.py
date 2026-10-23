@@ -132,3 +132,45 @@ def test_posix_paths_are_still_case_sensitive():
 
     src = {"source": "directory", "path": "/home/x/Market"}
     assert not _matches({"source": "directory", "path": "/home/x/market"}, src, blocklist=True)
+
+
+# --- a command string is split by the platform's rules ----------------------------------------------------
+# shlex.split ate the backslashes of C:\tools\x.exe, and posix=False kept the quote characters in the tokens:
+# a quoted headersHelper / hook / marketplace command failed to start with [WinError 2].
+
+
+@pytest.mark.parametrize("command,expected", [
+    (r'"C:\Program Files\Python\python.exe" "C:\work dir\helper.py"', [r"C:\Program Files\Python\python.exe", r"C:\work dir\helper.py"]),
+    (r"C:\tools\gen.exe --out C:\build\x", [r"C:\tools\gen.exe", "--out", r"C:\build\x"]),
+    (r'tool --name="a b" plain', ["tool", "--name=a b", "plain"]),
+    (r'tool "a\"b" c', ["tool", 'a"b', "c"]),
+    (r'tool "dir\\" next', ["tool", "dir" + "\\", "next"]),
+    ('tool ""  x', ["tool", "", "x"]),
+    ("a\tb   c", ["a", "b", "c"]),
+    ("", []),
+])
+def test_split_command_follows_the_windows_command_line_rules(command, expected):
+    from ziro.core.cmdline import split_command
+
+    assert split_command(command, windows=True) == expected
+
+
+def test_split_command_rejects_an_unclosed_quote_on_windows():
+    from ziro.core.cmdline import split_command
+
+    with pytest.raises(ValueError):
+        split_command('tool "unclosed', windows=True)
+
+
+def test_split_command_is_shlex_off_windows():
+    from ziro.core.cmdline import split_command
+
+    assert split_command("sh -c 'echo a b'", windows=False) == ["sh", "-c", "echo a b"]
+
+
+def test_a_quoted_windows_helper_command_round_trips_through_createprocess_quoting():
+    """What the splitter returns, ``list2cmdline`` turns back into an equivalent command line."""
+    from ziro.core.cmdline import split_windows
+
+    argv = split_windows(r'"C:\Program Files\x.exe" "a b" c')
+    assert split_windows(subprocess.list2cmdline(argv)) == argv
