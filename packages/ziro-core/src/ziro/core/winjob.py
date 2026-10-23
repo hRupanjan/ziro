@@ -15,7 +15,7 @@ from __future__ import annotations
 import sys
 import threading
 
-__all__ = ["CREATE_SUSPENDED", "adopt", "terminate"]
+__all__ = ["CREATE_SUSPENDED", "adopt", "process_handle", "terminate"]
 
 CREATE_SUSPENDED = 0x00000004
 
@@ -30,6 +30,8 @@ _PROCESS_SUSPEND_RESUME = 0x0800
 
 
 def _create_job() -> int | None:
+    if sys.platform != "win32":  # also tells mypy the ctypes.WinDLL calls below are Windows-only
+        return None
     import ctypes
     from ctypes import wintypes
 
@@ -70,7 +72,22 @@ def _create_job() -> int | None:
     return int(job)
 
 
-def _assign_and_resume(job: int, pid: int, *, resume: bool) -> bool:
+def process_handle(proc: object) -> int | None:
+    """The handle a ``subprocess.Popen`` or an asyncio process already holds for its child (full access, so no
+    ``OpenProcess`` can be refused), or None. Never raises."""
+    handle = getattr(proc, "_handle", None)
+    if handle is None:
+        transport = getattr(proc, "_transport", None)
+        handle = getattr(transport.get_extra_info("subprocess"), "_handle", None) if transport else None
+    try:
+        return int(handle) if handle is not None else None
+    except Exception:  # noqa: BLE001 - a handle that cannot be read is the old path
+        return None
+
+
+def _assign_and_resume(job: int, pid: int, *, resume: bool, handle: int | None = None) -> bool:
+    if sys.platform != "win32":
+        return False
     import ctypes
     from ctypes import wintypes
 
@@ -79,34 +96,43 @@ def _assign_and_resume(job: int, pid: int, *, resume: bool) -> bool:
     k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     k32.CloseHandle.argtypes = [wintypes.HANDLE]
-    handle = k32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE | _PROCESS_SUSPEND_RESUME, False, pid)
-    if not handle:
-        return False
+    opened = handle is None
+    h = handle or k32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE | _PROCESS_SUSPEND_RESUME, False, pid)
+    joined = False
+    resume_h = h
     try:
-        joined = bool(k32.AssignProcessToJobObject(job, handle))
+        if h:
+            joined = bool(k32.AssignProcessToJobObject(job, h))
     finally:
-        if resume:  # always: a suspended process that is never resumed hangs its caller
-            ntdll = ctypes.WinDLL("ntdll")
-            ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
-            ntdll.NtResumeProcess(handle)
-        k32.CloseHandle(handle)
+        if resume:  # always, even when the full open was refused: a suspended process that is never resumed hangs its caller
+            if not resume_h:
+                resume_h = k32.OpenProcess(_PROCESS_SUSPEND_RESUME, False, pid)
+            if resume_h:
+                ntdll = ctypes.WinDLL("ntdll")
+                ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+                ntdll.NtResumeProcess(resume_h)
+                if resume_h is not h:
+                    k32.CloseHandle(resume_h)
+        if opened and h:
+            k32.CloseHandle(h)
     return joined
 
 
-def adopt(pid: int, *, resume: bool = False) -> bool:
+def adopt(pid: int, *, resume: bool = False, handle: int | None = None) -> bool:
     """Put ``pid`` (and so everything it starts) into a job that is killed with it. ``resume`` resumes a process
-    that was created ``CREATE_SUSPENDED``, whether or not it could join. True when it joined."""
+    that was created ``CREATE_SUSPENDED``, whether or not it could join. True when it joined. ``handle`` is the one
+    the launcher holds (see ``process_handle``): it is used instead of opening the pid again."""
     if sys.platform != "win32":
         return False
     job: int | None = None
     try:
         job = _create_job()
-        joined = job is not None and _assign_and_resume(job, pid, resume=resume)
+        joined = job is not None and _assign_and_resume(job, pid, resume=resume, handle=handle)
     except Exception:  # noqa: BLE001 - no job object is the old behaviour, never an error
         joined = False
         if resume:
             try:
-                _assign_and_resume(0, pid, resume=True)
+                _assign_and_resume(0, pid, resume=True, handle=handle)
             except Exception:  # noqa: BLE001
                 pass
     if not joined:
@@ -119,6 +145,8 @@ def adopt(pid: int, *, resume: bool = False) -> bool:
 
 
 def _close(job: int) -> None:
+    if sys.platform != "win32":
+        return
     import ctypes
     from ctypes import wintypes
 

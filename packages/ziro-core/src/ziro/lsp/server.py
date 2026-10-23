@@ -199,7 +199,7 @@ async def _spawn(argv: tuple[str, ...], cwd: Path, env: dict[str, str]) -> async
         proc = await asyncio.create_subprocess_exec(
             *argv, stdin=pipe, stdout=pipe, stderr=pipe, cwd=str(cwd), env=env, limit=HEADER_CAP,
             creationflags=_CREATE_NEW_PROCESS_GROUP | _CREATE_NO_WINDOW | winjob.CREATE_SUSPENDED)
-        winjob.adopt(proc.pid, resume=True)
+        winjob.adopt(proc.pid, resume=True, handle=winjob.process_handle(proc))
         return proc
     return await asyncio.create_subprocess_exec(
         *argv, stdin=pipe, stdout=pipe, stderr=pipe, cwd=str(cwd), env=env, limit=HEADER_CAP,

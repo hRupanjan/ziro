@@ -364,7 +364,7 @@ def _run_bounded(
         # Raised outside the except block: the original error never becomes
         # this exception's context.
         raise FetchError("the command could not be started")
-    winjob.adopt(proc.pid, resume=True)  # no-op off Windows
+    winjob.adopt(proc.pid, resume=True, handle=winjob.process_handle(proc))  # no-op off Windows
     track(proc)  # the session's teardown (a hangup, a quit) ends it with the rest of the children
     out = bytearray()
     stdout = proc.stdout

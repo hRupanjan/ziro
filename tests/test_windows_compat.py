@@ -570,3 +570,55 @@ def test_adding_a_marketplace_named_like_a_device_is_refused(tmp_path, monkeypat
     src.mkdir()
     with pytest.raises(marketplace.MarketplaceRefused, match="Windows"):
         marketplace.add_marketplace("aux", str(src))
+
+
+# --- a process created suspended is always resumed, even when it cannot be opened for the job ---------------
+
+
+class _FakeWin32:
+    """Stands in for kernel32/ntdll so the Windows branch of winjob runs on any OS."""
+
+    def __init__(self, monkeypatch, *, refuse_full_open):
+        import ctypes
+        import types
+        from unittest import mock
+
+        from ziro.core import winjob
+
+        self.resumed, self.closed, self.assigned = [], [], []
+        k32, ntdll = mock.MagicMock(), mock.MagicMock()
+        k32.OpenProcess.side_effect = lambda access, inherit, pid: (
+            0 if refuse_full_open and access != winjob._PROCESS_SUSPEND_RESUME else 99)
+        k32.AssignProcessToJobObject.side_effect = lambda job, h: self.assigned.append(h) or 1
+        k32.CloseHandle.side_effect = self.closed.append
+        ntdll.NtResumeProcess.side_effect = self.resumed.append
+        monkeypatch.setattr(ctypes, "WinDLL", lambda name, **kw: k32 if name == "kernel32" else ntdll, raising=False)
+        monkeypatch.setattr(winjob, "sys", types.SimpleNamespace(platform="win32"))
+
+
+def test_a_suspended_process_is_resumed_even_when_the_full_open_is_refused(monkeypatch):
+    from ziro.core import winjob
+
+    fake = _FakeWin32(monkeypatch, refuse_full_open=True)
+    assert winjob._assign_and_resume(5, 1234, resume=True) is False
+    assert fake.resumed == [99] and 99 in fake.closed  # resumed through a resume-only handle, then closed
+
+
+def test_the_handle_the_launcher_holds_is_used_instead_of_opening_the_pid(monkeypatch):
+    from ziro.core import winjob
+
+    fake = _FakeWin32(monkeypatch, refuse_full_open=True)
+    assert winjob._assign_and_resume(5, 1234, resume=True, handle=42) is True
+    assert fake.assigned == [42] and fake.resumed == [42] and fake.closed == []  # not ours to close
+
+
+def test_process_handle_reads_popen_and_asyncio_processes():
+    import types
+
+    from ziro.core import winjob
+
+    popen = types.SimpleNamespace(_handle=7)
+    aio = types.SimpleNamespace(_transport=types.SimpleNamespace(
+        get_extra_info=lambda name: types.SimpleNamespace(_handle=8)))
+    assert winjob.process_handle(popen) == 7 and winjob.process_handle(aio) == 8
+    assert winjob.process_handle(types.SimpleNamespace()) is None and winjob.process_handle(object()) is None
