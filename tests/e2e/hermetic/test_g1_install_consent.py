@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import pytest
 
-from tests.e2e.hermetic.harness import Sandbox, poll, requires_tui_test, requires_ziro_bin
+from tests.e2e.hermetic.harness import _SPINNER, Sandbox, poll, requires_tui_test, requires_ziro_bin
 from tests.e2e.hermetic.helpers import assert_plain, install, plugin, staging_leftovers, trusted_ids
-from tests.e2e.hermetic.plugin_fixtures import commands_agents_plugin, skills_plugin
+from tests.e2e.hermetic.plugin_fixtures import commands_agents_plugin, skills_plugin, slow_package_managers
 from tests.e2e.hermetic.scripted_model import Match, say
 
 pytestmark = requires_ziro_bin
@@ -127,11 +127,13 @@ def test_tui_install_confirm_lists_the_new_commands_without_a_reload(sandbox: Sa
 
 @requires_tui_test
 def test_tui_command_typed_during_the_plugin_commit_runs_when_it_ends(sandbox: Sandbox):
-    src = commands_agents_plugin(sandbox.root / "src")
+    slow_package_managers(sandbox, delay_s=6.0)          # the commit (the Node install) stays busy long enough to type into
+    src = skills_plugin(sandbox.root / "src")
     tui = sandbox.tui()
     tui.submit(f"/plugins install {src}")
-    tui.wait_text("/plugins cancel")
-    tui.submit("/plugins confirm safe")
-    tui.wait_text("Message. Enter to send")             # the composer is empty again: the next line is a line of its own
-    tui.submit("/plugins reload")
-    tui.wait_text("OK - 1 plugins", 8)
+    tui.wait_text("/plugins confirm to install")
+    tui.submit("/plugins confirm")
+    poll(lambda: _SPINNER.search(tui.screen()) is not None, "the commit to be running")
+    tui.submit("/plugins reload")                         # queued behind the commit, then run when it ends
+    tui.wait_text("queued (after current turn)")
+    tui.wait_text("OK - 1 plugins", 60)
