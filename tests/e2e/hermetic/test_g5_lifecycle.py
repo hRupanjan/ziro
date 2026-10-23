@@ -164,29 +164,35 @@ def test_repl_ctrl_c_at_the_prompt_exits_the_process(sandbox: Sandbox):
 
 # ---- installs --------------------------------------------------------------------------------
 
-def _interrupt_an_install(sandbox: Sandbox):
-    """Start `ziro plugin install` of a Node plugin whose package manager hangs, SIGTERM ziro once it runs."""
+SIGNALS = ["sigterm", "sighup"]
+
+
+def _interrupt_an_install(sandbox: Sandbox, how: str = "sigterm"):
+    """Start `ziro plugin install` of a Node plugin whose package manager hangs, signal ziro once it runs."""
     slow_package_managers(sandbox, delay_s=3600)
     src = skills_plugin(sandbox.root / "src")
     p = sandbox.pty("plugin", "install", str(src), "--yes")
     poll(lambda: any(e["ev"] == "start" for e in timeline(sandbox)), "the package manager to start")
     npm_pid = next(e["pid"] for e in timeline(sandbox) if e["ev"] == "start")
-    os.kill(ziro_pid(sandbox, "install"), signal.SIGTERM)
+    os.kill(ziro_pid(sandbox, "install"), signal.SIGTERM if how == "sigterm" else signal.SIGHUP)
     p.wait()
     return src, npm_pid
 
 
-def test_an_install_interrupted_by_sigterm_leaves_no_package_manager_and_no_half_installed_plugin(sandbox: Sandbox):
-    src, npm_pid = _interrupt_an_install(sandbox)
+@pytest.mark.parametrize("how", SIGNALS)
+def test_an_install_interrupted_by_a_signal_leaves_no_package_manager_and_no_half_installed_plugin(
+        sandbox: Sandbox, how: str):
+    src, npm_pid = _interrupt_an_install(sandbox, how)
     poll(lambda: _gone(npm_pid), "the package manager child to be gone", timeout_s=20)
     assert not [d for d in staging_leftovers(sandbox) if ".staging-" in d], "an interrupted install left a staging dir"
+    assert staging_leftovers(sandbox) == [], "an interrupted install left a scratch dir"   # the signal unwinds: `finally` ran
     listed = plugin(sandbox, "list").stdout
     if "skills-node" in listed:                      # either not installed at all, or a complete tree
         trees = [t for t in sandbox.ziro_home.glob("plugins/.versions/skills-node/*") if not t.name.startswith(".")]
         assert len(trees) == 1, sorted(str(t) for t in sandbox.ziro_home.rglob("*") if "skills-node" in t.name)
         tree = trees[0]
         assert (tree / ".claude-plugin" / "plugin.json").is_file() and (tree / "skills" / "greet" / "SKILL.md").is_file()
-    # the next install works and sweeps whatever was left
+    # the next install works
     for tool in ("npm", "bun"):
         sandbox.bindir.joinpath(tool).unlink()
     fake_package_managers(sandbox)
@@ -195,9 +201,33 @@ def test_an_install_interrupted_by_sigterm_leaves_no_package_manager_and_no_half
     assert staging_leftovers(sandbox) == []
 
 
-def test_an_install_interrupted_by_sigterm_leaves_no_scratch_directory(sandbox: Sandbox):
-    _interrupt_an_install(sandbox)
+def test_a_strict_install_never_runs_a_package_manager(sandbox: Sandbox):
+    """Strict security: the Node install is skipped, so there is no child to interrupt and no scratch dir."""
+    fake_package_managers(sandbox)
+    src = skills_plugin(sandbox.root / "src")
+    r = sandbox.run("plugin", "install", str(src), "--yes", env=sandbox.env(ZIRO_STRICT_SECURITY="1"))
+    assert r.returncode == 0, r.stderr[-1500:]
+    assert not [e for e in timeline(sandbox) if e["ev"] == "start"], "strict security ran a package manager"
     assert staging_leftovers(sandbox) == []
+
+
+@pytest.mark.parametrize("how", SIGNALS)
+def test_a_headless_run_killed_mid_turn_leaves_no_plugin_process_behind(sandbox: Sandbox, how: str):
+    """`-p` with a language server (and its child) started by the turn's own tool call, then SIGTERM/SIGHUP while
+    the model holds its next reply: the servers die with the run and nothing is printed."""
+    install(sandbox, lsp_plugin(sandbox.root / "src", log=sandbox.root / "lsp.log", mode="spawn_child"), "--yes")
+    gate = threading.Event()
+    sandbox.model.add(call("write_file", {"path": "app.py", "content": "x = 1\n"}, when=Match(last_user="go")),
+                      say("never", when=Match(tool_result="app.py"), gate=gate))
+    p = sandbox.pty(*sandbox.chat_args(), "-p", "go", "--mode", "auto")
+    poll(lambda: len(descendants(sandbox)) == 2, "the language server and its child to be running", timeout_s=60)
+    pids = descendants(sandbox)
+    os.kill(ziro_pid(sandbox), signal.SIGTERM if how == "sigterm" else signal.SIGHUP)
+    code = p.wait()
+    gate.set()
+    assert code in (143, 129, -signal.SIGTERM, -signal.SIGHUP), (code, p.output[-1500:])
+    assert "never" not in p.output
+    _assert_all_gone(pids)
 
 
 def test_two_concurrent_installs_of_one_plugin_serialise(sandbox: Sandbox):
