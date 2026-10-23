@@ -77,6 +77,21 @@ def _all_alive(sb: Sandbox) -> list[int]:
     return pids
 
 
+def _wait_idle(pid: int) -> None:
+    """The process has used no CPU for 0.5 s: its turn is over and it waits at the prompt (nothing else shows it)."""
+    proc = psutil.Process(pid)
+    last = [sum(proc.cpu_times()[:2])]
+
+    def idle() -> bool:
+        now = sum(proc.cpu_times()[:2])
+        quiet = now - last[0] < 0.03
+        last[0] = now
+        return quiet
+
+    for _ in range(2):                               # two quiet windows in a row
+        poll(idle, "ziro to be idle at the prompt", timeout_s=60, interval_s=0.5)
+
+
 def _assert_all_gone(pids: list[int], zpid: int | None = None) -> None:
     poll(lambda: all(_gone(p) for p in pids), "every plugin process to be gone", timeout_s=20)
     if zpid is not None:
@@ -144,8 +159,9 @@ def test_repl_quit_leaves_no_plugin_process_behind(sandbox: Sandbox):
 def test_repl_ctrl_c_at_the_prompt_stops_the_plugin_processes(sandbox: Sandbox):
     repl, pids = _repl_alive(sandbox)
     mark = repl.mark()
-    repl.sendline("/help")                           # queued behind the turn: its output means the turn is over (a Ctrl-C
-    repl.expect("List commands.", after=mark)        # while the turn still finishes only stops that turn, by design)
+    repl.sendline("/help")                           # queued behind the turn: its last line means the turn is over
+    repl.expect("Plugin commands:", after=mark)      # (a Ctrl-C while a turn runs only stops that turn, by design)
+    _wait_idle(ziro_pid(sandbox))
     mark = repl.mark()
     repl.send("\x03")
     repl.expect("Goodbye.", after=mark)
