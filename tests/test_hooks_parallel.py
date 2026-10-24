@@ -1,5 +1,6 @@
 """D100: hooks marked parallel run as one concurrent group; unmarked hooks keep the sequential chain."""
 import sys
+import threading
 import time
 
 from ziro.hooks import Hook, HookRegistry, HookRunner
@@ -21,9 +22,11 @@ def _run(specs, event=HookEvent.pre_tool, code_hooks=(), **kw):
     return runner.run(event, ctx)
 
 
-def _sleep_ctx(text):
+def _meet_ctx(text, barrier):
+    """Returns `text` only once the other hook is inside too: the barrier opens when both run at the same time.
+    A serial run never opens it, so the first hook fails after the ceiling (the wait is only a failure's cost)."""
     def fn(ctx):
-        time.sleep(0.5)
+        barrier.wait(10)
         return HookDecision(context=text)
     return fn
 
@@ -47,9 +50,9 @@ def test_merge_parallel_rules():
 
 
 def test_parallel_native_hooks_run_concurrently_and_contexts_concat():
-    t0 = time.monotonic()
-    out = _run([_py("a", _sleep_ctx("A"), parallel=True), _py("b", _sleep_ctx("B"), parallel=True)])
-    assert time.monotonic() - t0 < 0.9 and out.context_text == "A\n\nB"
+    both = threading.Barrier(2)
+    out = _run([_py("a", _meet_ctx("A", both), parallel=True), _py("b", _meet_ctx("B", both), parallel=True)])
+    assert out.context_text == "A\n\nB"
 
 
 def test_parallel_group_any_deny_wins_and_stops_chain():
@@ -64,12 +67,17 @@ def test_parallel_group_any_deny_wins_and_stops_chain():
 
 
 def test_parallel_group_last_modify_wins_not_folded():
+    second_done = threading.Event()
+
     def slow_first(ctx):
-        time.sleep(0.3)
+        second_done.wait(10)   # the first hook finishes AFTER the second one, whatever the scheduling
         return HookDecision(verb="modify", payload={"tool_args": {"a": 1}})
 
-    specs = [_py("first", slow_first, parallel=True),
-             _py("second", lambda ctx: HookDecision(verb="modify", payload={"tool_args": {"b": 2}}), parallel=True)]
+    def second(ctx):
+        second_done.set()
+        return HookDecision(verb="modify", payload={"tool_args": {"b": 2}})
+
+    specs = [_py("first", slow_first, parallel=True), _py("second", second, parallel=True)]
     args = _run(specs).context.tool_args
     assert args == {"command": "ls", "b": 2}
 
@@ -107,17 +115,11 @@ def test_unmarked_hooks_keep_sequential_folding_and_first_deny():
 
 
 def test_parallel_code_hooks_merge():
-    def slow(text):
-        def fn(ctx):
-            time.sleep(0.5)
-            return HookDecision(context=text)
-        return fn
-
-    hooks = (Hook(HookEvent.pre_tool, fn=slow("C1"), parallel=True),
-             Hook(HookEvent.pre_tool, fn=slow("C2"), parallel=True))
-    t0 = time.monotonic()
+    both = threading.Barrier(2)
+    hooks = (Hook(HookEvent.pre_tool, fn=_meet_ctx("C1", both), parallel=True),
+             Hook(HookEvent.pre_tool, fn=_meet_ctx("C2", both), parallel=True))
     out = _run([], code_hooks=hooks)
-    assert time.monotonic() - t0 < 0.9 and out.context_text == "C1\n\nC2"
+    assert out.context_text == "C1\n\nC2"
 
 
 def test_parallel_is_in_the_hooks_schema_and_yaml():
@@ -139,14 +141,17 @@ def test_parallel_hook_that_raises_follows_its_on_error_and_deny_still_wins():
 
 
 def test_parallel_hooks_get_isolated_tool_args():
+    mutated = threading.Event()
+
     def mutate(ctx):
         ctx.tool_args["command"] = "mutated"
+        mutated.set()
         return HookDecision()
 
     seen: list[str] = []
 
     def peek(ctx):
-        time.sleep(0.2)
+        mutated.wait(10)   # look only after the other hook changed ITS copy
         seen.append(ctx.tool_args["command"])
         return HookDecision()
 

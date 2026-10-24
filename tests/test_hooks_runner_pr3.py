@@ -45,11 +45,18 @@ def _native(name, event, fn, **kw):
 
 
 def test_cc_group_runs_concurrently_and_contexts_concat_in_order(tmp_path):
-    a = _cc("a", "UserPromptSubmit", HookEvent.pre_turn, "import time; time.sleep(0.6); print('A')\n", tmp_path)
-    b = _cc("b", "UserPromptSubmit", HookEvent.pre_turn, "import time; time.sleep(0.6); print('B')\n", tmp_path)
-    t0 = time.monotonic()
-    out = _runner([a, b]).run(HookEvent.pre_turn, _ctx())
-    assert time.monotonic() - t0 < 1.5 and out.context_text == "A\n\nB"
+    # Each hook leaves a marker, then waits for the other one's before it prints its letter. Both letters
+    # appear only if the two ran at the same time; a serial run makes the first hook give up and print
+    # "alone". No clock decides it, so a slow runner cannot fail it (the 20 s only bounds a failure).
+    def barrier(me, other, letter):
+        return ("import os, time\n"
+                f"open(r'{tmp_path / me}', 'w').close()\n"
+                "end = time.monotonic() + 20\n"
+                f"while not os.path.exists(r'{tmp_path / other}') and time.monotonic() < end: time.sleep(0.01)\n"
+                f"print('{letter}' if os.path.exists(r'{tmp_path / other}') else '{letter}-alone')\n")
+    a = _cc("a", "UserPromptSubmit", HookEvent.pre_turn, barrier("a.up", "b.up", "A"), tmp_path)
+    b = _cc("b", "UserPromptSubmit", HookEvent.pre_turn, barrier("b.up", "a.up", "B"), tmp_path)
+    assert _runner([a, b]).run(HookEvent.pre_turn, _ctx()).context_text == "A\n\nB"
 
 
 def test_merge_follows_declaration_order_not_finish_order(tmp_path):

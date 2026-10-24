@@ -139,6 +139,19 @@ async def test_per_turn_override_fires_no_switch_event():
     assert seen == []
 
 
+async def _until_queued(pop, thread_id: str) -> str:
+    """The text a hook queued for the thread. The hook runs on a worker and queues its text after it returned,
+    so the text is awaited, not guessed with a pause; the bound only matters on a failure."""
+    import asyncio
+
+    for _ in range(1500):
+        text = pop(thread_id)
+        if text:
+            return text
+        await asyncio.sleep(0.02)
+    return ""
+
+
 async def test_resume_switch_queues_context_for_the_thread():
     import asyncio
 
@@ -148,12 +161,8 @@ async def test_resume_switch_queues_context_for_the_thread():
     seen.clear()
     r, _ = _stub("_rec")
     fire_resume_switch(r._hook_runner, r._config, "t9", model_switch_data("m/a", "m/b", "m/b", "resume", []))
-    for _ in range(100):
-        if seen:
-            break
-        await asyncio.sleep(0.02)
-    await asyncio.sleep(0.05)
-    assert seen[0][1]["source"] == "resume" and pop_pending_context("t9") == "switched note"
+    queued = await _until_queued(pop_pending_context, "t9")
+    assert seen[0][1]["source"] == "resume" and queued == "switched note"
 
 
 async def test_repl_session_refusal_leaves_model_unchanged():
@@ -187,14 +196,10 @@ async def test_switch_thread_fires_resume_only_when_the_pair_changed(monkeypatch
     monkeypatch.setattr(runner_mod, "resolve_workspace_root", lambda: None)
     monkeypatch.setattr("ziro.state.threads_index.thread_llm", lambda t: (None, None))
     r.switch_thread("t2")
-    for _ in range(100):
-        if seen:
-            break
-        await asyncio.sleep(0.02)
-    await asyncio.sleep(0.05)
+    queued = await _until_queued(pop_pending_context, "t2")
     assert [(e, d["source"], d["from_model"], d["to_model"]) for e, d in seen] == [
         ("post_model_switch", "resume", "m/a", "m/b")]
-    assert pop_pending_context("t2") == "switched note"
+    assert queued == "switched note"
     seen.clear()
     r.switch_thread("t3")  # same pair now: nothing to announce
     await asyncio.sleep(0.2)
