@@ -30,6 +30,7 @@ from collections.abc import Mapping
 import yaml
 
 if TYPE_CHECKING:
+    from ziro.memory.scopes import AgentMemory
     from ziro.agents_md import AgentsMdConfig
     from ziro.clarify.models import ClarifyConfig
     from ziro.compaction.models import CompactionConfig
@@ -170,6 +171,19 @@ class AgentProfile:
     skills: list[str] = field(default_factory=list)
     omit_agents_md: bool = False
     definition: "AgentDefinition | None" = None
+    plugin_owner: str | None = None
+    plugin_dir: Path | None = None
+    plugin_entry: dict[str, object] | None = None  # CC marketplace entry bound into plugin trust
+    plugin_tools: tuple[str, ...] | None = None
+    disallowed_tools: tuple[str, ...] = ()
+    max_turns: int | None = None
+    preload_skills: tuple[str, ...] = ()
+    force_background: bool = False
+    color: str | None = None
+    agent_shell: bool = False
+    auto_compact_window: int | None = None
+    agent_memory: "AgentMemory | None" = None
+    _trusted: bool | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         from ziro.memory.scopes import check_reserved
@@ -355,6 +369,18 @@ class AgentProfile:
         frontmatter via ``tools`` (qualified names and/or ``ns:*``) and/or
         ``namespaces`` (bare namespace names); both feed ``core_tools`` and are
         expanded against the registry at bind time. Otherwise the ``tools`` section."""
+        if self.plugin_owner is not None:
+            from ziro.plugins.tool_map import INHERIT_CORE
+
+            core: list[str] = []
+            if self.plugin_trusted():
+                core = list(self.plugin_tools) if self.plugin_tools is not None else list(INHERIT_CORE)
+                if self.agent_memory:
+                    core.append("memory:*")
+            plugin_raw: dict[str, object] = {"core_tools": core}
+            if self.max_turns is not None:
+                plugin_raw["hard_tool_round_budget"] = self.max_turns
+            return validate_lenient(ToolPolicy, plugin_raw, source=f"plugin agent {self.agent_id}")
         if self.definition is not None or self.agent_md_path is not None:
             from ziro.core.agent_md import parse_agent_md
 
@@ -376,6 +402,23 @@ class AgentProfile:
 
         return self._cfg("tools", "tool_policy.yaml", load_tool_policy)
 
+    def plugin_trusted(self) -> bool:
+        if self.plugin_owner is None or self.plugin_dir is None:
+            return False
+        if self._trusted is None:
+            try:
+                from ziro.core import trust
+
+                self._trusted = trust.plugin_dangerous_allowed(
+                    self.plugin_owner, self.plugin_dir, entry=self.plugin_entry)
+            except Exception:  # noqa: BLE001 - a trust lookup fails closed
+                self._trusted = False
+        return self._trusted
+
+    @property
+    def inherit_tools(self) -> bool:
+        return self.plugin_owner is not None and self.plugin_tools is None and self.plugin_trusted()
+
     def load_mcp_config(self) -> "McpSelector":
         from ziro.core.config import load_mcp_config
 
@@ -395,7 +438,10 @@ class AgentProfile:
     def load_compaction_config(self) -> "CompactionConfig":
         from ziro.core.config import load_compaction_config
 
-        return self._cfg("compaction", "compaction_policy.yaml", load_compaction_config)
+        cfg = self._cfg("compaction", "compaction_policy.yaml", load_compaction_config)
+        if self.auto_compact_window is not None:  # D99: may only lower the model's window
+            cfg = cfg.model_copy(update={"window_cap": self.auto_compact_window})
+        return cfg
 
     def load_attachment_config(self) -> "AttachmentConfig":
         from ziro.core.config import load_attachment_config
@@ -410,7 +456,10 @@ class AgentProfile:
     def load_permissions(self) -> "PermissionPolicy":
         from ziro.core.config import load_permissions_policy
 
-        return self._cfg("permissions", "permissions.yaml", load_permissions_policy)
+        policy = self._cfg("permissions", "permissions.yaml", load_permissions_policy)
+        if self.agent_shell:  # D94: lifts only the child's own default deny; the parent verdict still runs first
+            policy = policy.model_copy(update={"allow": [*policy.allow, "shell:*"]})
+        return policy
 
     def load_modes_config(self) -> "ModesConfig":
         from ziro.core.config import load_modes_config
@@ -741,8 +790,18 @@ def subagent_profile(
     *,
     agent_md_path: Path | None = None,
     definition: "AgentDefinition | None" = None,
+    origin: "Origin | None" = None,
 ) -> AgentProfile:
     """Build a spawn-only profile from text metadata or a disk definition."""
+    if origin == "plugin":
+        from ziro.plugins.agents import plugin_agent_profile
+
+        return plugin_agent_profile(
+            agent_id,
+            frontmatter,
+            agent_md_path=agent_md_path,
+            definition=definition,
+        )
     return AgentProfile(
         agent_id=agent_id,
         name=_fm_str(frontmatter, "name") or agent_id,

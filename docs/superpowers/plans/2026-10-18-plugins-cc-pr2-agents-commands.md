@@ -112,7 +112,7 @@
   - `cc_tool_input(ziro_name: str, args: Mapping[str, object]) -> dict[str, object]` and `ziro_tool_args(cc_name: str, tool_input: Mapping[str, object]) -> dict[str, object]` (decision 3; `ziro_tool_args` picks the first Ziro tool in table order whose CC name matches).
 - Consumes: nothing.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_tool_map.py
@@ -174,10 +174,10 @@ def test_tool_input_roundtrip():
     assert cc_tool_input("github:list_issues", {"q": 1}) == {"q": 1}
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_tool_map.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.tool_map'`.
-- [ ] **Step 3: Implement** the interfaces above. Module docstring names D6 and says the table is fail closed. Argument tables are a private `_ARGS: dict[str, tuple[str, dict[str, str]]]` (Ziro qname -> (CC name, ziro arg -> CC arg)); value transforms for `output_mode` and `count`/`replace_all` are two small private functions. Only stdlib imports.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): CC tool name and tool input map` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_tool_map.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.tool_map'`.
+- [x] **Step 3: Implement** the interfaces above. Module docstring names D6 and says the table is fail closed. Argument tables are a private `_ARGS: dict[str, tuple[str, dict[str, str]]]` (Ziro qname -> (CC name, ziro arg -> CC arg)); value transforms for `output_mode` and `count`/`replace_all` are two small private functions. Only stdlib imports.
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): CC tool name and tool input map` (trailer).
 
 ### Task 2: `ziro/plugins/model_map.py` and the `xhigh`/`max` levels
 
@@ -190,7 +190,7 @@ def test_tool_input_roundtrip():
 - Produces: `cc_model_to_token(value: str | None) -> str | None` (decision 11); `cc_effort_to_ziro(value: str | None) -> str | None` (decision 12, one to one); `VALID_REASONING_EFFORTS` with `xhigh` and `max` (D88). Module-level `_ALIAS: dict[str, str] = {"opus": "planning", "fable": "planning", "sonnet": "execution", "haiku": "fast_execution"}` and an import-time `assert set(_ALIAS.values()) <= set(MODEL_TIERS)` replaced by an explicit `if ...: raise RuntimeError("model_map alias names an unknown tier")` (asserts vanish under `-O`).
 - Consumes: `ziro.llm.model_tiers.TIER_TOKENS` (inverted to tier -> token), `ziro.state.env_store.MODEL_TIERS`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_model_map.py
@@ -238,10 +238,10 @@ def test_effort_values_are_valid_ziro_efforts():
         assert cc_effort_to_ziro(v) in VALID_REASONING_EFFORTS
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_model_map.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError`.
-- [ ] **Step 3: Implement.** Lowercase and strip; `re.sub(r"\[[^\]]*\]$", "", v)`; exact alias; else when `v.startswith("claude-")`, the first family in `("opus", "fable", "sonnet", "haiku")` present in `v.split("-")`. Effort: `v in ("low", "medium", "high", "xhigh", "max")` returns `v`. Extend `VALID_REASONING_EFFORTS` in `ziro/core/config.py`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_model_map.py tests/test_config.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): CC model alias and one-to-one effort map onto Ziro tiers and levels` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_model_map.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError`.
+- [x] **Step 3: Implement.** Lowercase and strip; `re.sub(r"\[[^\]]*\]$", "", v)`; exact alias; else when `v.startswith("claude-")`, the first family in `("opus", "fable", "sonnet", "haiku")` present in `v.split("-")`. Effort: `v in ("low", "medium", "high", "xhigh", "max")` returns `v`. Extend `VALID_REASONING_EFFORTS` in `ziro/core/config.py`.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_model_map.py tests/test_config.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): CC model alias and one-to-one effort map onto Ziro tiers and levels` (trailer).
 
 ### Task 2b: Effort support per adapter, downgrade and runtime fallback (D88)
 
@@ -253,7 +253,7 @@ def test_effort_values_are_valid_ziro_efforts():
 - Produces: `LLMAdapter.supported_efforts(model: str) -> frozenset[str]` (classmethod, every adapter, decision 33); `ziro.llm.registry.EFFORT_ORDER: tuple[str, ...]`; `@dataclass(frozen=True) class AdapterBuild: provider: str | None; model: str; max_tokens: int | None; reasoning_effort: str | None; temperature: float | None; retry_cfg: RetryConfig | None`; `clamp_effort(effort: str | None, supported: frozenset[str], *, provider: str, model: str) -> str | None`; `lower_effort_adapter(adapter: LLMAdapter, thread: str | None = None) -> LLMAdapter | None`; `ziro.llm.capabilities.effort_rejected(model: str, provider: str | None, level: str) -> bool` (`(None, provider_name(provider), model, f"effort:{level}") in _REJECTED`).
 - Consumes: Task 2 `VALID_REASONING_EFFORTS`; existing `mark_rejected`, `reset_rejections`, `_is_bad_request`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_llm_effort_support.py
@@ -384,10 +384,10 @@ def test_think_accepts_xhigh_and_max(monkeypatch):
     assert s.pending_coro == "max" and not any("Unknown effort" in line for line in out)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_llm_effort_support.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'EFFORT_ORDER' from 'ziro.llm.registry'`.
-- [ ] **Step 3: Implement** decision 33 and the interfaces above (`registry.py` gains `from loguru import logger` at module top; loguru is import-light). `lower_effort_adapter` is looked up as `ziro.llm.registry.lower_effort_adapter` at call time inside `agent_node` (function-local `from ziro.llm import registry as _llm_registry`), so the test's patch reaches it. The effort branch re-sends `[system] + clean_messages` once with `_llm_box[0].bind_tools(tools)`; `pre_model` is not fired again (same model round, as the media resend). Set the two `reasoning_effort` descriptions of decision 35, then `uv run ziro schema --write` and include the regenerated schema files in the commit.
-- [ ] **Step 4: Run** `uv run pytest tests/test_llm_effort_support.py tests/test_media_filter.py tests/test_llm_adapter.py tests/test_anthropic_adapter.py tests/test_anthropic_adapter_base_url.py tests/test_openai_adapter.py tests/test_openai_provider.py tests/test_custom_providers.py tests/test_nodes.py tests/test_commands.py tests/test_config_schemas.py -q -p no:cacheprovider`. Expected: PASS. `uv run ziro schema --check` exits 0. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(llm): xhigh and max effort, per-adapter support, logged downgrade and one-level fallback (D88)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_llm_effort_support.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'EFFORT_ORDER' from 'ziro.llm.registry'`.
+- [x] **Step 3: Implement** decision 33 and the interfaces above (`registry.py` gains `from loguru import logger` at module top; loguru is import-light). `lower_effort_adapter` is looked up as `ziro.llm.registry.lower_effort_adapter` at call time inside `agent_node` (function-local `from ziro.llm import registry as _llm_registry`), so the test's patch reaches it. The effort branch re-sends `[system] + clean_messages` once with `_llm_box[0].bind_tools(tools)`; `pre_model` is not fired again (same model round, as the media resend). Set the two `reasoning_effort` descriptions of decision 35, then `uv run ziro schema --write` and include the regenerated schema files in the commit.
+- [x] **Step 4: Run** `uv run pytest tests/test_llm_effort_support.py tests/test_media_filter.py tests/test_llm_adapter.py tests/test_anthropic_adapter.py tests/test_anthropic_adapter_base_url.py tests/test_openai_adapter.py tests/test_openai_provider.py tests/test_custom_providers.py tests/test_nodes.py tests/test_commands.py tests/test_config_schemas.py -q -p no:cacheprovider`. Expected: PASS. `uv run ziro schema --check` exits 0. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(llm): xhigh and max effort, per-adapter support, logged downgrade and one-level fallback (D88)` (trailer).
 
 ### Task 3: One frontmatter parser in `ziro/skills/frontmatter.py` (D86), re-exported as `ziro.plugins.frontmatter`
 
@@ -408,7 +408,7 @@ def test_think_accepts_xhigh_and_max(monkeypatch):
   - `substitute_arguments(body: str, args: str, *, names: Sequence[str]) -> str` (decision 22) and the private `_substitute(body: str, args: str, parts: Sequence[str], *, names: Sequence[str], quote: Callable[[str], str] | None) -> tuple[str, bool]` (returns the text and whether any argument placeholder was consumed) which Task 8 reuses.
 - Consumes: nothing.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_frontmatter.py
@@ -566,10 +566,10 @@ def test_cc_extension_and_unknown_keys_never_warn():
                                    "user-invocable": False, "whatever": 1}) == []
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_frontmatter.py tests/test_skill_frontmatter_standard.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.frontmatter'` and `ImportError: cannot import name 'parse_skill_frontmatter' from 'ziro.skills.frontmatter'`.
-- [ ] **Step 3: Implement.** Everything goes into `ziro/skills/frontmatter.py`; `ziro/plugins/frontmatter.py` only re-exports. One regex, one `re.sub` callback: `_PLACEHOLDER = re.compile(r"\\\$|\$ARGUMENTS\[(\d+)\]|\$ARGUMENTS(?![A-Za-z0-9_\[])|\$(\d+)|\$([A-Za-z_][A-Za-z0-9_]*)")`. Group 0 `\$` -> `$` (not consumed); `[N]`/`$N` -> `parts[N]` or `""` (consumed); `$ARGUMENTS` -> `args` (consumed); `$name` -> `parts[names.index(name)]` or `""` when `name in names` (consumed), else the match unchanged. `quote`, when given, is applied to every substituted value. `substitute_arguments` = `_substitute(...)` plus the append rule. No imports beyond stdlib, pydantic and yaml.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_frontmatter.py tests/test_skill_frontmatter_standard.py tests/test_skill_frontmatter_split.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(skills): one skill, command and agent frontmatter parser with Agent Skills checks and argument substitution (D86)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_frontmatter.py tests/test_skill_frontmatter_standard.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.frontmatter'` and `ImportError: cannot import name 'parse_skill_frontmatter' from 'ziro.skills.frontmatter'`.
+- [x] **Step 3: Implement.** Everything goes into `ziro/skills/frontmatter.py`; `ziro/plugins/frontmatter.py` only re-exports. One regex, one `re.sub` callback: `_PLACEHOLDER = re.compile(r"\\\$|\$ARGUMENTS\[(\d+)\]|\$ARGUMENTS(?![A-Za-z0-9_\[])|\$(\d+)|\$([A-Za-z_][A-Za-z0-9_]*)")`. Group 0 `\$` -> `$` (not consumed); `[N]`/`$N` -> `parts[N]` or `""` (consumed); `$ARGUMENTS` -> `args` (consumed); `$name` -> `parts[names.index(name)]` or `""` when `name in names` (consumed), else the match unchanged. `quote`, when given, is applied to every substituted value. `substitute_arguments` = `_substitute(...)` plus the append rule. No imports beyond stdlib, pydantic and yaml.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_frontmatter.py tests/test_skill_frontmatter_standard.py tests/test_skill_frontmatter_split.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(skills): one skill, command and agent frontmatter parser with Agent Skills checks and argument substitution (D86)` (trailer).
 
 ### Task 4: Import post-step `apply_frontmatter`
 
@@ -581,7 +581,7 @@ def test_cc_extension_and_unknown_keys_never_warn():
 - Produces: `apply_frontmatter(plugin: Plugin, plugin_dir: Path) -> None` (decision 18, 9, 16, 17). Payload keys added: `payload["frontmatter"]: dict[str, object]` (skill, command), `payload["hooks"]: dict[str, list[dict[str, object]]]` (skill, command; `{}` when none). Grants added (each only if an identical `(kind, detail)` is not already present): `permission_widen` detail `allowed-tools: <raw names joined by ", ">`; `shell_exec` detail `skill uses !bash` for a skill whose body has a shell block; `permission_widen` for agents per decision 9 (detail lists the mapped names from `cc_to_ziro`); `permission_widen` detail `agent <name> can use shell under the parent's rules when plugin_config.yaml agent_shell lists this plugin` for every agent whose mapped tools include `shell:run_shell` or that inherits (D94, decision 34). Notes appended to `plugin.import_errors` once each.
 - Consumes: Task 1 `cc_to_ziro`, Task 3 parsers, PR 1 `ziro.skills.frontmatter.read_frontmatter`, PR 1 `Plugin.import_errors`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_frontmatter_import.py
@@ -655,10 +655,10 @@ def test_idempotent(tmp_path):
     assert (list(p.import_errors), [list(c.grants) for c in p.components]) == before
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_frontmatter_import.py -q -p no:cacheprovider`. Expected: FAIL, `KeyError: 'frontmatter'`.
-- [ ] **Step 3: Implement** `apply_frontmatter`. Shell-block detection uses `"!`" in body or "```!" in body` on `payload["body"]` (skills). Frontmatter source order: existing `payload["frontmatter"]` dict; else `read_frontmatter(plugin_dir / comp.path)[0]` when `comp.path` ends in `.md` and the file exists; else `{k: v for k, v in {"description": payload.get("description"), "argument-hint": payload.get("argument_hint"), "model": payload.get("model"), "allowed-tools": payload.get("allowed_tools")}.items() if v}`. Agents read `payload["frontmatter"]` (set by the importer today). Wrap each component in `try/except Exception` with `logger.warning`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_frontmatter_import.py tests/test_plugins_import.py tests/test_plugin_trust_consent.py tests/test_plugin_installer.py -q -p no:cacheprovider`. Expected: PASS (no installer test fixture has agents, verified 2026-10-18, so decision 9's new grant changes no existing expectation).
-- [ ] **Step 5: Commit** `feat(plugins): store skill and command frontmatter, consent grants and import notes` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_frontmatter_import.py -q -p no:cacheprovider`. Expected: FAIL, `KeyError: 'frontmatter'`.
+- [x] **Step 3: Implement** `apply_frontmatter`. Shell-block detection uses `"!`" in body or "```!" in body` on `payload["body"]` (skills). Frontmatter source order: existing `payload["frontmatter"]` dict; else `read_frontmatter(plugin_dir / comp.path)[0]` when `comp.path` ends in `.md` and the file exists; else `{k: v for k, v in {"description": payload.get("description"), "argument-hint": payload.get("argument_hint"), "model": payload.get("model"), "allowed-tools": payload.get("allowed_tools")}.items() if v}`. Agents read `payload["frontmatter"]` (set by the importer today). Wrap each component in `try/except Exception` with `logger.warning`.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_frontmatter_import.py tests/test_plugins_import.py tests/test_plugin_trust_consent.py tests/test_plugin_installer.py -q -p no:cacheprovider`. Expected: PASS (no installer test fixture has agents, verified 2026-10-18, so decision 9's new grant changes no existing expectation).
+- [x] **Step 5: Commit** `feat(plugins): store skill and command frontmatter, consent grants and import notes` (trailer).
 
 ### Task 5: Plugin agent profiles (A1 parse, A2, A3, A4)
 
@@ -677,7 +677,7 @@ def test_idempotent(tmp_path):
   - `ziro.plugins.agents.plugin_agent_profile(agent_id: str, frontmatter: Mapping[str, object], *, agent_md_path: Path | None, definition: AgentDefinition | None) -> AgentProfile` built from `parse_agent_frontmatter`: `name = fm.name or agent_id`, `description = fm.description or f"Agent from {seg} plugin"`, `enabled = bool(frontmatter.get("enabled", True))`, `model = cc_model_to_token(fm.model)`, `provider = None`, `reasoning_effort = cc_effort_to_ziro(fm.effort)`, `skills = []`, `omit_agents_md = fm.omit_claude_md`, `plugin_owner = owner or seg`, `plugin_dir = base`, `plugin_tools = None if fm.tools is None else tuple(_own_mcp(cc_to_ziro(fm.tools)))`, `disallowed_tools = tuple(_own_mcp(cc_to_ziro(fm.disallowed_tools)))`, `max_turns`, `preload_skills = fm.skills`, `force_background = fm.background`, `color = fm.color`. `seg = agent_id.split(":", 1)[0]`; `owner = discovery.plugin_subagent_owners().get(agent_id)`; the plugin is the `discovery._surface_plugins()` entry with that id; `base = discovery._plugin_dir(plugin)`; its MCP server names drive `_own_mcp` (decision 1). Any lookup failure leaves `plugin_dir=None` (untrusted, toolless).
 - Consumes: Tasks 1 to 3; `discovery.plugin_subagent_owners`, `_surface_plugins`, `_plugin_dir`; `trust.plugin_dangerous_allowed`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_agent_profile.py
@@ -796,10 +796,10 @@ def test_native_agent_md_unchanged():
     assert (p.model, p.skills, p.plugin_owner, p.inherit_tools) == ("sonnet", ["s"], None, False)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_agent_profile.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'AgentProfile' object has no attribute 'plugin_tools'`. (`test_plugin_root_expanded_in_persona` covers A4 on PR 1's expansion and may already pass; `test_native_agent_md_unchanged` already passes except for the new attributes.)
-- [ ] **Step 3: Implement** the interfaces above. `test_plugin_root_expanded_in_persona` relies on PR 1 Decision 13: `SubagentLibrary.profile` builds the expanded `AgentDefinition` for a plugin-origin entry and passes it as `definition=`; `plugin_agent_profile` keeps that `definition` (and `agent_md_path`) on the profile unchanged, so `load_agent_config()` returns the expanded body.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_agent_profile.py tests/test_plugin_agents.py tests/test_subagent_md.py tests/test_subagent_library.py tests/test_subagent_sources.py tests/test_plugin_subagent_gate.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(subagents): plugin agent tools, model, effort and frontmatter fields (trust-gated)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_agent_profile.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'AgentProfile' object has no attribute 'plugin_tools'`. (`test_plugin_root_expanded_in_persona` covers A4 on PR 1's expansion and may already pass; `test_native_agent_md_unchanged` already passes except for the new attributes.)
+- [x] **Step 3: Implement** the interfaces above. `test_plugin_root_expanded_in_persona` relies on PR 1 Decision 13: `SubagentLibrary.profile` builds the expanded `AgentDefinition` for a plugin-origin entry and passes it as `definition=`; `plugin_agent_profile` keeps that `definition` (and `agent_md_path`) on the profile unchanged, so `load_agent_config()` returns the expanded body.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_agent_profile.py tests/test_plugin_agents.py tests/test_subagent_md.py tests/test_subagent_library.py tests/test_subagent_sources.py tests/test_plugin_subagent_gate.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(subagents): plugin agent tools, model, effort and frontmatter fields (trust-gated)` (trailer).
 
 ### Task 6: Spawn path: inherit, exclude, headless, cache key, preload, forced background
 
@@ -818,7 +818,7 @@ def test_native_agent_md_unchanged():
   - `_enumerate_children`: a profile with `inherit_tools` renders `"<id>: <desc> [tools: inherited from parent]"`.
 - Consumes: Task 5.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_agent_spawn.py
@@ -1068,10 +1068,10 @@ async def test_run_subagent_copies_plugins_headless(monkeypatch):
         assert fake.calls[0][1]["configurable"]["plugins_headless"] is expected
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_agent_spawn.py tests/test_plugins_headless_key.py tests/test_subagents.py::test_run_subagent_copies_plugins_headless -q -p no:cacheprovider`. Expected: FAIL, `TypeError: resolve_child_allowed() got an unexpected keyword argument 'inherit'` and `KeyError: 'plugins_headless'` from the three config-key tests.
-- [ ] **Step 3: Implement** the interfaces above. `get_child_graph` keeps its second positional parameter `parent_rights` (tests elsewhere monkeypatch it as `fake(agent_id, parent_rights, **kw)`).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_agent_spawn.py tests/test_plugins_headless_key.py tests/test_runner.py tests/test_subagents.py tests/test_spawn_ceiling.py tests/test_background_subagents.py tests/test_subagent_failover.py tests/test_subagent_model_policy.py tests/test_queue.py tests/test_tui_background_subagents.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(subagents): inherited and excluded plugin agent rights, plugins_headless run-config key, trust-aware child cache` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_agent_spawn.py tests/test_plugins_headless_key.py tests/test_subagents.py::test_run_subagent_copies_plugins_headless -q -p no:cacheprovider`. Expected: FAIL, `TypeError: resolve_child_allowed() got an unexpected keyword argument 'inherit'` and `KeyError: 'plugins_headless'` from the three config-key tests.
+- [x] **Step 3: Implement** the interfaces above. `get_child_graph` keeps its second positional parameter `parent_rights` (tests elsewhere monkeypatch it as `fake(agent_id, parent_rights, **kw)`).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_agent_spawn.py tests/test_plugins_headless_key.py tests/test_runner.py tests/test_subagents.py tests/test_spawn_ceiling.py tests/test_background_subagents.py tests/test_subagent_failover.py tests/test_subagent_model_policy.py tests/test_queue.py tests/test_tui_background_subagents.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(subagents): inherited and excluded plugin agent rights, plugins_headless run-config key, trust-aware child cache` (trailer).
 
 ### Task 6b: `plugin_config.yaml` `agent_shell` (D94)
 
@@ -1083,7 +1083,7 @@ async def test_run_subagent_copies_plugins_headless(monkeypatch):
 - Produces: `PluginConfig.agent_shell`, `PluginsSection.agent_shell` (D94, decision 34); `ziro.plugins.agents.agent_shell_allowed(plugin_id: str, gate: PluginConfig | None) -> bool`; `AgentProfile.agent_shell: bool`; `get_child_graph(..., agent_shell: bool = False)`.
 - Consumes: Tasks 4 (the consent grant), 5, 6.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_agent_shell.py
@@ -1188,10 +1188,10 @@ async def test_agent_shell_untrusted_or_headless_gets_no_shell_allow(shell_env, 
     assert seen[-1][1] == set() and seen[-1][0].agent_shell is False and _verdict(seen[-1][0]) == "deny"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_agent_shell.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: PluginConfig.__init__() got an unexpected keyword argument 'agent_shell'` (the config test) and `ImportError: cannot import name 'agent_shell_allowed'`.
-- [ ] **Step 3: Implement** the interfaces above and decision 34. Then `uv run ziro schema --write` and include the regenerated schema files in the commit.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_agent_shell.py tests/test_plugin_agent_spawn.py tests/test_plugin_config_gate.py tests/test_plugin_config_seams.py tests/test_spawn_ceiling.py tests/test_subagents.py tests/test_config_schemas.py -q -p no:cacheprovider`. Expected: PASS. `uv run ziro schema --check` exits 0. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): plugin_config.yaml agent_shell lets trusted plugin agents use the parent's shell rules (D94)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_agent_shell.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: PluginConfig.__init__() got an unexpected keyword argument 'agent_shell'` (the config test) and `ImportError: cannot import name 'agent_shell_allowed'`.
+- [x] **Step 3: Implement** the interfaces above and decision 34. Then `uv run ziro schema --write` and include the regenerated schema files in the commit.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_agent_shell.py tests/test_plugin_agent_spawn.py tests/test_plugin_config_gate.py tests/test_plugin_config_seams.py tests/test_spawn_ceiling.py tests/test_subagents.py tests/test_config_schemas.py -q -p no:cacheprovider`. Expected: PASS. `uv run ziro schema --check` exits 0. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): plugin_config.yaml agent_shell lets trusted plugin agents use the parent's shell rules (D94)` (trailer).
 
 ### Task 6c: Plugin agent `autoCompactWindow` and `memory` (D99)
 
@@ -1209,7 +1209,7 @@ async def test_agent_shell_untrusted_or_headless_gets_no_shell_allow(shell_env, 
   - Run-config key `configurable["agent_memory"]: AgentMemory`, set only by `run_subagent` for a child whose profile has `agent_memory`.
 - Consumes: Task 3 (`AgentFrontmatter.auto_compact_window`, `.memory`), Task 5 (`plugin_agent_profile`, plugin branch of `load_tool_policy`), Task 6 (`run_subagent`), Task 6b (`AgentProfile.agent_shell`, field order).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_agent_memory_window.py
@@ -1319,10 +1319,10 @@ async def test_run_subagent_threads_agent_memory(tmp_path, monkeypatch):
         assert ("memory:save_memory" in allowed) is (expected is not None)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_agent_memory_window.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'cc_memory_scope' from 'ziro.plugins.agents'` and `AttributeError: 'AgentProfile' object has no attribute 'auto_compact_window'`; `test_agent_memory_key_limits_scopes_to_the_agent` fails on the `agent_memory` assertions (scopes unchanged).
-- [ ] **Step 3: Implement** the interfaces above and decision 36. `resolve_scopes` reads the key once: `agent_memory = configurable.get("agent_memory")`; when it is `"user"` or `"project"`, return `[s for s in [Scope("agent", agent_id, user_id, None if agent_memory == "user" else workspace)] if cfg.scopes is None or s.kind in cfg.scopes]` after the existing `check_reserved`. Keep `ziro/memory/scopes.py` import-light (`typing.Literal` only).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_agent_memory_window.py tests/test_plugin_agent_profile.py tests/test_plugin_agent_spawn.py tests/test_plugin_agent_shell.py tests/test_subagents.py tests/test_compaction*.py tests/test_memory*.py tests/test_onboarding_threads_index.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(subagents): plugin agent autoCompactWindow and agent-scoped memory (D99)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_agent_memory_window.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'cc_memory_scope' from 'ziro.plugins.agents'` and `AttributeError: 'AgentProfile' object has no attribute 'auto_compact_window'`; `test_agent_memory_key_limits_scopes_to_the_agent` fails on the `agent_memory` assertions (scopes unchanged).
+- [x] **Step 3: Implement** the interfaces above and decision 36. `resolve_scopes` reads the key once: `agent_memory = configurable.get("agent_memory")`; when it is `"user"` or `"project"`, return `[s for s in [Scope("agent", agent_id, user_id, None if agent_memory == "user" else workspace)] if cfg.scopes is None or s.kind in cfg.scopes]` after the existing `check_reserved`. Keep `ziro/memory/scopes.py` import-light (`typing.Literal` only).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_agent_memory_window.py tests/test_plugin_agent_profile.py tests/test_plugin_agent_spawn.py tests/test_plugin_agent_shell.py tests/test_subagents.py tests/test_compaction*.py tests/test_memory*.py tests/test_onboarding_threads_index.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(subagents): plugin agent autoCompactWindow and agent-scoped memory (D99)` (trailer).
 
 ### Task 7: Native and plugin skills through the one parser: `disable-model-invocation`, `when_to_use`, `${CLAUDE_SKILL_DIR}` (D86)
 
@@ -1334,7 +1334,7 @@ async def test_run_subagent_threads_agent_memory(tmp_path, monkeypatch):
 - Produces: `_read_source` computes `sfm = parse_skill_frontmatter(split_frontmatter(text)[0])` for every source (native roots, bundled `ziro/skills/*`, plugin skills through `ZiroDefaults`: decision 31); a `disable_model_invocation` skill is skipped before the `seen` counter; `name = sfm.name or skill_id`; `description = sfm.catalog_description()`. `ZiroDefaults.read(path)`: when `path` starts with `skills/` and `self.skill_origin(<skill id>)[0] == "plugin"`, the text (after PR 1's expansion) gets `.replace("${CLAUDE_SKILL_DIR}", self._skill_dir(skill_id).resolve().as_posix())` (PR 1's `_skill_dir`, so single-skill dirs and a root `SKILL.md` resolve to their own dir).
 - Consumes: Task 3.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_skill_frontmatter_library.py
@@ -1413,10 +1413,10 @@ def test_plugin_skill_dir_expanded_on_read(tmp_path, monkeypatch):
     assert (d / "skills" / "x").resolve().as_posix() + "/s.py" in text
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_skill_frontmatter_library.py -q -p no:cacheprovider`. Expected: FAIL (`hidden` in catalog; description `Does A.`; literal `${CLAUDE_SKILL_DIR}`).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_skill_frontmatter_library.py tests/test_skills_loader.py tests/test_skills_snapshot.py tests/test_plugin_skill_scope.py tests/test_ziro_defaults.py tests/test_subagent_sources.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(skills): native and plugin skills through the one frontmatter parser; hide disable-model-invocation skills from the model, when_to_use in the catalog (D86)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_skill_frontmatter_library.py -q -p no:cacheprovider`. Expected: FAIL (`hidden` in catalog; description `Does A.`; literal `${CLAUDE_SKILL_DIR}`).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_skill_frontmatter_library.py tests/test_skills_loader.py tests/test_skills_snapshot.py tests/test_plugin_skill_scope.py tests/test_ziro_defaults.py tests/test_subagent_sources.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(skills): native and plugin skills through the one frontmatter parser; hide disable-model-invocation skills from the model, when_to_use in the catalog (D86)` (trailer).
 
 ### Task 8: `ziro/plugins/invocables.py` (the `#` entries and rendering)
 
@@ -1438,7 +1438,7 @@ def test_plugin_skill_dir_expanded_on_read(tmp_path, monkeypatch):
   - `component_detail_lines(plugin: Plugin) -> list[str]` for `/plugins info` (used in Task 13): for each skill/command with `allowed-tools`, `#<name>: allowed-tools <raw> -> <mapped> (recorded for consent, never auto-approved)`; for each inline skill/command setting any of `model`, `effort`, `disallowed-tools`, the decision 25 line (D87: skill `#<name>: model, effort and disallowed-tools apply to the turn it starts from #; ignored when the model loads it`, command `#<name>: model, effort and disallowed-tools apply to the turn it starts from #`); for each `context: fork` entry `#<name>: runs as a subagent (<agent or "generic child">, background <true|false>)`, and for each `context: fork` skill also `#<name>: context: fork applies only when run from #` (D69); for each agent `agent <id>: tools <mapped or "inherited from parent">, needs trust`, and for each agent whose mapped tools include `shell:run_shell` or that inherits, also the decision 29 line (D70).
 - Consumes: Tasks 1, 2 (`cc_model_to_token`, `cc_effort_to_ziro` for `turn_overrides`), 3, 4; PR 1 `expand_plugin_vars`; `discovery._strip_shell_blocks`, `_surface_plugins`, `_plugin_dir`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_invocables.py
@@ -1540,10 +1540,10 @@ def test_turn_overrides_d87(tmp_path):
 
 The PowerShell expectation is `shlex.quote("Get-Item 'it''s'")`; compute it in the test as `"pwsh -NoProfile -NonInteractive -Command " + shlex.quote("Get-Item 'it''s'")` instead of the literal if the literal is hard to read.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_invocables.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.invocables'`.
-- [ ] **Step 3: Implement.** Block regex `re.compile(r"```!(.*?)```|!`([^`]*)`", re.DOTALL)`; a fenced command is `group(1).strip("\n")`. Escape sentinel `"\x00"` for `\$`, restored to `$` in text and commands at the end. Inline (`inline`) runs on each non-block segment after `_substitute`. `${CLAUDE_PLUGIN_ROOT}` comes from PR 1's `expand_plugin_vars` (PR 1 Decision 16: `plugin_root.as_posix()`, not resolved).
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): # palette entries for plugin skills and commands, CC naming and rendering` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_invocables.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.invocables'`.
+- [x] **Step 3: Implement.** Block regex `re.compile(r"```!(.*?)```|!`([^`]*)`", re.DOTALL)`; a fenced command is `group(1).strip("\n")`. Escape sentinel `"\x00"` for `\$`, restored to `$` in text and commands at the end. Inline (`inline`) runs on each non-block segment after `_substitute`. `${CLAUDE_PLUGIN_ROOT}` comes from PR 1's `expand_plugin_vars` (PR 1 Decision 16: `plugin_root.as_posix()`, not resolved).
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): # palette entries for plugin skills and commands, CC naming and rendering` (trailer).
 
 ### Task 9: CLI: register invocables under `#`, argument hint, `pending_macro`
 
@@ -1559,7 +1559,7 @@ The PowerShell expectation is `shlex.quote("Get-Item 'it''s'")`; compute it in t
   - `CommandSuggestions._compute_plugin`: `label = f"{short} {cmd.argument_hint}".rstrip()`; row `(f"{label:<20} {cmd.help}", f"#{cmd.name} ")`.
 - Consumes: Task 8.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Rewrite the head of `tests/test_prompt_macros.py` (D95, decision 22). The import block becomes `from ziro_cli.commands.prompt_macros import _inline_files, make_prompt_command, register_plugin_prompt_commands` plus `from ziro.skills.frontmatter import substitute_arguments`, and the seven interpolation tests become (names kept, positional numbering now 0-based):
 
@@ -1703,10 +1703,10 @@ async def test_plugin_skill_listed_under_hash_with_hint_and_gated(tmp_path: Path
     assert s.pending_human is None and printed
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_prompt_macros.py tests/test_plugin_hash_palette.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError: cannot import name 'make_invocable_command'`; the plugin macro renders `$0` literally and `expand_template` still exists; `ImportError: cannot import name 'TURN_OVERRIDES_KEY'`; the skill is not registered). The seven rewritten interpolation tests already pass (they no longer touch `expand_template`).
-- [ ] **Step 3: Implement** the interfaces above; `grep -rn "expand_template" packages` must print nothing afterwards (the only test mention is the absence check). Keep `register_plugin_prompt_commands`'s existing clash rule (`registry.get(name) is not None` -> skip) and its blanket `except Exception: return 0` around discovery.
-- [ ] **Step 4: Run** `uv run pytest tests/test_prompt_macros.py tests/test_plugin_hash_palette.py tests/test_plugin_macro_gate.py tests/test_plugins_discovery.py tests/test_plugin_config_seams.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k "plugin or palette or hash or macro"`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(cli): plugin skills and commands under #, argument hints, one 0-based argument standard (D95)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_prompt_macros.py tests/test_plugin_hash_palette.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError: cannot import name 'make_invocable_command'`; the plugin macro renders `$0` literally and `expand_template` still exists; `ImportError: cannot import name 'TURN_OVERRIDES_KEY'`; the skill is not registered). The seven rewritten interpolation tests already pass (they no longer touch `expand_template`).
+- [x] **Step 3: Implement** the interfaces above; `grep -rn "expand_template" packages` must print nothing afterwards (the only test mention is the absence check). Keep `register_plugin_prompt_commands`'s existing clash rule (`registry.get(name) is not None` -> skip) and its blanket `except Exception: return 0` around discovery.
+- [x] **Step 4: Run** `uv run pytest tests/test_prompt_macros.py tests/test_plugin_hash_palette.py tests/test_plugin_macro_gate.py tests/test_plugins_discovery.py tests/test_plugin_config_seams.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k "plugin or palette or hash or macro"`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(cli): plugin skills and commands under #, argument hints, one 0-based argument standard (D95)` (trailer).
 
 ### Task 9b: `#` runs apply `model`, `effort` and `disallowed-tools` to the turn (D87)
 
@@ -1722,7 +1722,7 @@ async def test_plugin_skill_listed_under_hash_with_hint_and_gated(tmp_path: Path
   - `dynamic_tool_node`: after `qname` is resolved and before the F06 gate, a call whose `qname` is in the same `excluded` set gets `ToolMessage("Tool '<name>' is disallowed for this turn by the skill that started it.", tool_call_id=call_id, status="error")` and `continue`.
 - Consumes: Task 8 `turn_overrides`, Task 9 `TURN_OVERRIDES_KEY`; `ziro.llm.model_tiers.resolve_model_token`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_turn_overrides.py
@@ -1849,10 +1849,10 @@ async def test_tool_node_refuses_excluded_call():
     assert msg.status == "error" and "disallowed for this turn" in msg.content
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_turn_overrides.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'TurnRunner' object has no attribute '_turn_overrides'`, `AttributeError: 'ChatSession' object has no attribute 'turn_overrides'`, and the two node tests fail on their assertions (the excluded tool is still bound and runs).
-- [ ] **Step 3: Implement** the interfaces above (`tests/test_session_coupling.py` must still pass).
-- [ ] **Step 4: Run** `uv run pytest tests/test_turn_overrides.py tests/test_runner.py tests/test_session_coupling.py tests/test_provider_model_coupling.py tests/test_nodes.py tests/test_prompt_macros.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(runtime): # skill runs apply model, effort and disallowed-tools to the turn they start (D87)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_turn_overrides.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'TurnRunner' object has no attribute '_turn_overrides'`, `AttributeError: 'ChatSession' object has no attribute 'turn_overrides'`, and the two node tests fail on their assertions (the excluded tool is still bound and runs).
+- [x] **Step 3: Implement** the interfaces above (`tests/test_session_coupling.py` must still pass).
+- [x] **Step 4: Run** `uv run pytest tests/test_turn_overrides.py tests/test_runner.py tests/test_session_coupling.py tests/test_provider_model_coupling.py tests/test_nodes.py tests/test_prompt_macros.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(runtime): # skill runs apply model, effort and disallowed-tools to the turn they start (D87)` (trailer).
 
 ### Task 10: `ziro/plugins/shell_blocks.py` and the `plugin command` chip
 
@@ -1872,7 +1872,7 @@ async def test_tool_node_refuses_excluded_call():
   - `async def run_shell_blocks(commands: Sequence[str], *, plugin_id: str, session: MacroSession, approve: ApproveFn, submit: SubmitFn) -> list[str]`: per block `block_verdict` (module-level lookup so tests can patch), `deny` -> `MacroAborted(f"shell step {i} is not permitted by policy ({reason})")`, `ask` -> `approve(shell_request(...))`, any answer but `allow` -> `MacroAborted(f"shell step {i} was not approved")`, then `await submit(run_block(session, command))`. `i` is 1-based.
 - Consumes: `ziro.permissions.mode.apply_mode`/`resolve_spec`, `ziro.permissions.git.classify_git`/`script_reader`/`branch_checker`, `ziro.permissions.store.load_durable_grants`, `ziro.permissions.gate.redact_args`, `ziro.subagents.ceiling.DEFAULT_MUTATING_GLOBS`, `ziro.graph.interrupts` types (all imported inside functions except types under `TYPE_CHECKING`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_shell_blocks.py
@@ -1973,10 +1973,10 @@ async def test_no_shell_tool_aborts():
 
 In `tests/test_tui.py`, next to `test_approval_modal_button_dismisses_with_response`, add `test_approval_modal_shows_plugin_command_chip`: push `ApprovalModal(InterruptRequest(kind=InterruptKind.TOOL_PERMISSION, reason="r", payload={"tool": "shell:run_shell", "chip": "plugin command", "plugin_id": "local/mp"}, options=["allow", "deny"], default_action="deny"))` the same way, then assert `"PLUGIN COMMAND" in str(app.screen.query_one("#chip").render())`; a second request without `chip` has no `#chip` (`len(app.screen.query("#chip")) == 0`).
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_shell_blocks.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k chip`. Expected: FAIL, `ModuleNotFoundError` and no `#chip`.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** both commands plus `uv run pytest tests/test_tui_snapshots.py -q -p no:cacheprovider -k approval_modal` (Linux; must pass unchanged). Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): trusted shell blocks through shell:run_shell with a plugin command approval chip` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_shell_blocks.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k chip`. Expected: FAIL, `ModuleNotFoundError` and no `#chip`.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** both commands plus `uv run pytest tests/test_tui_snapshots.py -q -p no:cacheprovider -k approval_modal` (Linux; must pass unchanged). Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): trusted shell blocks through shell:run_shell with a plugin command approval chip` (trailer).
 
 ### Task 11: `ziro/subagents/fork.py` (`context: fork`)
 
@@ -1993,7 +1993,7 @@ In `tests/test_tui.py`, next to `test_approval_modal_button_dismisses_with_respo
   - `def render_fork_result(name: str, outcome: ForkOutcome) -> str`: `f"Result of #{name}:\n" + ziro.subagents.tool._render(outcome.result)`.
 - Consumes: Tasks 5, 6, 8, 10 (`MacroAborted`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_skill_fork.py
@@ -2116,10 +2116,10 @@ async def test_missing_spawn_context_aborts(tmp_path):
                              parent_profile=_Parent(SpawnPolicy()), state={})
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_skill_fork.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.subagents.fork'`.
-- [ ] **Step 3: Implement** the interfaces above. The extended allowlist is `policy.model_copy(update={"allowed_children": [*policy.allowed_children, FORK_AGENT_ID]})` only when the generic child is used and `allowed_children` is non-empty.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_skill_fork.py tests/test_subagents.py tests/test_background_subagents.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(subagents): run context: fork plugin skills through the spawn path` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_skill_fork.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.subagents.fork'`.
+- [x] **Step 3: Implement** the interfaces above. The extended allowlist is `policy.model_copy(update={"allowed_children": [*policy.allowed_children, FORK_AGENT_ID]})` only when the generic child is used and `allowed_children` is non-empty.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_skill_fork.py tests/test_subagents.py tests/test_background_subagents.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(subagents): run context: fork plugin skills through the spawn path` (trailer).
 
 ### Task 12: Front-end wiring (TUI and REPL)
 
@@ -2135,7 +2135,7 @@ async def test_missing_spawn_context_aborts(tmp_path):
   - REPL `_process`: `macro = getattr(session, "pending_macro", None)`; when set: `session.pending_macro = None`, `human = await finish_pending_macro(session, macro, approve=lambda req: asyncio.to_thread(render_interactive, req, console), submit=_inline, notify=lambda s: console.print(f"[yellow]{rich.markup.escape(s)}[/yellow]"))` (`_inline` is a local `async def _inline(c): return await c`); `None` -> `return False`; else continue with `human` exactly like the `pending_human` path.
 - Consumes: Tasks 8 (`turn_overrides`), 9, 9b, 10, 11.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_macro_runner.py
@@ -2204,10 +2204,10 @@ In `tests/test_tui.py` add, beside `test_prompt_macro_command_expands_and_runs_t
 - `test_trusted_shell_block_approved_runs_turn_with_output`: register `make_invocable_command(PluginInvocable(..., body="X !`date`", ...))` with `trust.plugin_dangerous_allowed` monkeypatched to `True`, `discovery.effective_active_ids` to `{"local/mp"}`, `ziro.plugins.shell_blocks.block_verdict` to an async function returning `PermissionDecision(action="ask", reason="r")`, `ziro.plugins.shell_blocks.run_block` to an async function returning `"at @home"`. Type `#mp:x` + Enter, wait for the modal (`isinstance(app.screen, ApprovalModal)` within 10 pauses), press `#opt-allow`, `await app.workers.wait_for_complete()`. Assert `runner.runs[0].content == r"X at \@home"`.
 - `test_trusted_shell_block_denied_starts_no_turn`: same, press `#opt-deny`; assert `runner.runs == []` and `"aborted" in` the joined transcript lines.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_macro_runner.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k shell_block`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro_cli.commands.macro_runner'`.
-- [ ] **Step 3: Implement** the interfaces above. `finish_pending_macro` looks up `shell_blocks.run_shell_blocks` and `fork.run_skill_fork` through their modules at call time (the tests patch module attributes).
-- [ ] **Step 4: Run** `uv run pytest tests/test_macro_runner.py tests/test_tui.py tests/test_repl_banner.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(cli): run plugin shell steps and forked skills before the turn in TUI and REPL` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_macro_runner.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k shell_block`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro_cli.commands.macro_runner'`.
+- [x] **Step 3: Implement** the interfaces above. `finish_pending_macro` looks up `shell_blocks.run_shell_blocks` and `fork.run_skill_fork` through their modules at call time (the tests patch module attributes).
+- [x] **Step 4: Run** `uv run pytest tests/test_macro_runner.py tests/test_tui.py tests/test_repl_banner.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(cli): run plugin shell steps and forked skills before the turn in TUI and REPL` (trailer).
 
 ### Task 13: `/plugins info` details, trusting discovered plugins, colour badge
 
@@ -2222,7 +2222,7 @@ In `tests/test_tui.py` add, beside `test_prompt_macro_command_expands_and_runs_t
   - `subagent_badge(color)`: `""` for `None`/unknown, else `f"[{rich}]●[/{rich}] "` with decision 14's Rich names. `_handle_subagent_done` looks the colour up with `getattr(getattr(self.runner.profile, "subagent_library", None), "profile", None)` inside `try/except Exception` and writes `f"[dim]⤷ [/dim]{badge}[dim]{notice}[/dim]"` when a badge exists, else the current line unchanged.
 - Consumes: Task 8 `component_detail_lines`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_info_trust.py
@@ -2315,10 +2315,10 @@ def test_subagent_badge():
     assert subagent_badge("magenta") == "" and subagent_badge(None) == ""
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_info_trust.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError: cannot import name '_plugins_trust'`).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_info_trust.py tests/test_plugin_cli.py tests/test_plugins_command_thread_scope.py tests/test_plugin_panel.py tests/test_tui_background_subagents.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(plugins): /plugins info component details, trust for discovered plugins, agent colour badge` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_info_trust.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError: cannot import name '_plugins_trust'`).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_info_trust.py tests/test_plugin_cli.py tests/test_plugins_command_thread_scope.py tests/test_plugin_panel.py tests/test_tui_background_subagents.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(plugins): /plugins info component details, trust for discovered plugins, agent colour badge` (trailer).
 
 ### Task 14: Gates, AGENTS.md, acceptance against the real install, push, PR
 
@@ -2326,17 +2326,17 @@ def test_subagent_badge():
 - Modify: `AGENTS.md` ("Plugins" section only), this plan file (ticks).
 - Scratch (untracked, `.nightly/`): `pr2-scan-after.json`, `pr2-accept.txt`, `pr2-body.md`.
 
-- [ ] **Step 1: Full suite.** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr2-suite.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr2-suite.log | sed 's/ - .*//' | sort > .nightly/pr2-failures.txt`; `comm -13 .nightly/baseline-failures.txt .nightly/pr2-failures.txt` prints nothing. Record the passed/failed/skipped counts from the summary line.
-- [ ] **Step 2: Types.** `uv run mypy .` -> `Success: no issues found`; `git diff <PR 2 start commit> -- packages | grep -nE "^\+.*\bAny\b"` prints nothing.
-- [ ] **Step 3: Schemas.** `uv run ziro schema --check` exits 0 (Tasks 2b and 6b already ran `--write` and committed the regenerated files; if `--check` fails here, run `uv run ziro schema --write`, confirm `git diff --stat apps/web/public/schemas` touches only the `reasoning_effort` descriptions and `agent_shell`, and commit it with this task). `uv run pytest tests/test_config_schemas.py -q -p no:cacheprovider` passes.
-- [ ] **Step 4: AGENTS.md.** In "## Plugins - Track J", replace the "Surfacing" bullet's agents/commands wording and add one bullet, keeping the file's terse style and no em-dashes:
+- [x] **Step 1: Full suite.** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr2-suite.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr2-suite.log | sed 's/ - .*//' | sort > .nightly/pr2-failures.txt`; `comm -13 .nightly/baseline-failures.txt .nightly/pr2-failures.txt` prints nothing. Record the passed/failed/skipped counts from the summary line.
+- [x] **Step 2: Types.** `uv run mypy .` -> `Success: no issues found`; `git diff <PR 2 start commit> -- packages | grep -nE "^\+.*\bAny\b"` prints nothing.
+- [x] **Step 3: Schemas.** `uv run ziro schema --check` exits 0 (Tasks 2b and 6b already ran `--write` and committed the regenerated files; if `--check` fails here, run `uv run ziro schema --write`, confirm `git diff --stat apps/web/public/schemas` touches only the `reasoning_effort` descriptions and `agent_shell`, and commit it with this task). `uv run pytest tests/test_config_schemas.py -q -p no:cacheprovider` passes.
+- [x] **Step 4: AGENTS.md.** In "## Plugins - Track J", replace the "Surfacing" bullet's agents/commands wording and add one bullet, keeping the file's terse style and no em-dashes:
   - Surfacing: skills (root chain; `disable-model-invocation` skills never reach the model, `SkillLibrary._read_source`), agents (spawn-only subagents `<plugin>:<sub>:<name>`; `tools`/`disallowedTools` map through `plugins/tool_map.py::CC_TOOL_MAP`, no `tools` inherits the parent's rights, both only when the plugin is trusted; capped by `resolve_child_allowed` then `ceiling_withheld`; `model`/`effort` map to tiers in `plugins/model_map.py`; `autoCompactWindow` becomes the child's `CompactionConfig.model_context_window` and `memory: user|project|local` gives a trusted child `memory:*` (within parent rights) on its own agent scope only via `configurable["agent_memory"]` read by `memory/scopes.py::resolve_scopes` (`local` acts as `project`, D99); runs whose config has no `plugins_headless: False` (queue jobs) spawn them toolless), skills and commands under `#` (`plugins/invocables.py`, CC naming, skill wins a clash, one argument standard `$ARGUMENTS`/`$N` 0-based/`$name` everywhere through `skills/frontmatter.py::substitute_arguments` (D95; there is no `$1`-first `expand_template` any more), `context: fork` via `subagents/fork.py`; an inline `#` run applies the entry's `model`/`effort`/`disallowed-tools` to that turn via `additional_kwargs["ziro_turn_overrides"]`, `TurnRunner._turn_overrides` and `ChatSession.turn_overrides`, `configurable["turn_exclude_tools"]` (D87)).
   - New bullet "Plugin shell steps": trusted `!` blocks run UI-side before the turn through the agent's own `shell:run_shell` and F06 verdict (`plugins/shell_blocks.py`), `ask` shows `ApprovalModal` with the `plugin command` chip, output `@` escaped; untrusted blocks are stripped. `/plugins trust|untrust <id>` and `ziro plugin trust|untrust <id>` trust a discovered (CC-installed) plugin.
   - New bullet "Frontmatter (D86)": one parser `ziro/skills/frontmatter.py` (re-exported as `ziro.plugins.frontmatter`) for Ziro's own skills, plugin skills and plugin commands: Agent Skills core (`name`, `description`, `license`, `compatibility`, `metadata`, `allowed-tools`), CC extensions, unknown keys ignored, both `allowed-tools` forms; it never rejects, `validate_open_standard` returns the warnings (PR 7). Native skills gain `disable-model-invocation` and `when_to_use`. `plugins/frontmatter.py::apply_frontmatter` runs at import (skill `hooks` stored as `payload["hooks"]`, registered by PR 3).
   - New bullet "Effort (D88)": levels `off`, `low`, `medium`, `high`, `xhigh`, `max` (`core/config.py::VALID_REASONING_EFFORTS`); each adapter's `supported_efforts(model)` and `llm/registry.py::clamp_effort` lower an unsupported level (logged once); a provider 400 naming effort or reasoning marks the level rejected (`mark_rejected`, kind `effort:<level>`) and `agent_node` retries one level lower via `lower_effort_adapter`.
   Also add, in the same section, the D70 limitation with its D94 opt-in: `Plugin agents get shell only through Ziro's native subagent rules (resolve_child_allowed, the spawn ceiling, the child's own permission policy); where a native child is denied shell, a plugin child is too, unless the parent agent's plugin_config.yaml agent_shell lists the plugin (ids or "*", trusted plugins only, recorded as a permission_widen grant): then the child's own default shell deny is lifted and the parent's shell verdict decides, so a parent that asks before shell still withholds it`, and the D66 key: `configurable["plugins_headless"]` (missing means headless) is the one source of "no human can answer" for plugin trust.
   Run `uv run pytest tests/test_agents_md.py tests/test_agents_md_injection.py -q -p no:cacheprovider`.
-- [ ] **Step 5: Acceptance against the server's real install (outside pytest, read-only).**
+- [x] **Step 5: Acceptance against the server's real install (outside pytest, read-only).**
   - `python scripts/plugins_cc_scan.py --json > .nightly/pr2-scan-after.json`; `diff .nightly/pr2-scan-before.json .nightly/pr2-scan-after.json` is empty (the scan counts plugin files, which this PR does not touch; record the `agent_tools_fm`, `agent_model_alias`, `cmd_allowed_tools`, `total` counts as the affected population).
   - `uv run ziro plugin list` and `uv run ziro plugin info <id>` for one plugin with agents (`claude-plugins-official/feature-dev` when installed; else the first id listed whose `info` shows `Agents`): the output shows `agent ...: tools ...` lines and `permission_widen`.
   - Run this read-only script and save its output to `.nightly/pr2-accept.txt`:
@@ -2370,6 +2370,6 @@ PY
 
     Expected: `disable-model-invocation skills leaked to catalog 0`; `agents with mapped tools` at least the scan's `agent_tools_fm` plugin count; no traceback.
   - Optional live-model check (manual, marked optional in the PR body, never part of the gates): in the TUI on the server, `/plugins trust <feature-dev id>`, then ask the agent to spawn `feature-dev:code-explorer` on a small question and confirm in `/tasks` or the transcript that the child used `read_file`/`grep`.
-- [ ] **Step 6: Commit** `docs(agents): plugins section for agent tools, # skills and shell steps` (trailer) with AGENTS.md and this plan file.
-- [ ] **Step 7: Push and open the PR.** `git push -u origin feat/plugins-cc-2-agents-commands`. Write `.nightly/pr2-body.md` with: a summary paragraph; "Decisions implemented" listing D6, D7, D8, D11, D32, D33, D34, D35 (parse and store only; registration in PR 3), D36, D37, D38, D39 (consumed from PR 1), D40, D41 (as amended by D88: one to one), D65 (trust command), D66 (`plugins_headless` key), D69 (fork only from `#`), D70 (shell limitation, extended by D94), D76 (`LSP` to `lsp:*`), D86 (one frontmatter parser, `validate_open_standard` for PR 7), D87 (`#` turn overrides), D88 (`xhigh`/`max`, `supported_efforts`, downgrade, one-level fallback), D94 (`agent_shell`), D95 (one 0-based argument standard, `expand_template` removed; replaces D71), D99 (agent `autoCompactWindow` and `memory` mapped; amends D40), D104 (accepted consequences: the `#` override rebuilds the graph for the turn and restores it; effort support is a static per-provider table plus the learned fallback; PR 7 owns the name-versus-folder warning), each with one line on where; "Decisions made where the spec was open" (this plan's list, numbered); "Known gaps" (model-loaded `context: fork` skills run inline, D69; model-loaded skills ignore `model`/`effort`/`disallowed-tools`, D87; D70: plugin agents' own F06 policy is the library default, so a mapped `Bash` still meets `dangerous_default_deny` in the child unless the parent's `plugin_config.yaml` `agent_shell` lists the plugin (D94) or a `permissions.yaml` exists for that id; `dispatch_subagents` ignores agent `background`; Ctrl+T still cycles off, low, medium, high only; `supported_efforts` is a static per-provider table, refined at runtime only by rejections; agent `memory: local` shares the `project` agent layer, since Ziro memory has no local-only layer, D99; agent `isolation` stays an import note); "Scan before/after" (the two JSON count blocks, identical, plus `.nightly/pr2-accept.txt` verbatim); "Tests" (the Step 1 counts, new test files); "Manual follow-ups" (the optional live check; PR 3 registers `payload["hooks"]` skill hooks with `once`; PR 3 maps hook matchers with `ziro_to_cc`, which returns `Agent` not `Task`; PR 7 reports `ziro.skills.frontmatter.validate_open_standard(fm)` results as validator warnings and owns the name-versus-folder warning (D86)). End the body with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Then `gh pr create --base feat/plugins-cc-1-manifest --head feat/plugins-cc-2-agents-commands --title "feat(plugins): CC parity PR 2, agent tools, # skills and commands, shell steps" --body-file .nightly/pr2-body.md`. `gh` auth is the operator's precondition (runbook, D84); never construct a token. Never merge, never force-push, never push to `feat/plugins-cc-parity`.
-- [ ] **Step 8:** Append the PR 2 entry to the run log (tasks, commits, decisions list, deviations, gate results, PR URL) and commit it on this branch with `docs(nightly): plugins-cc PR 2 log` (trailer); `git push`.
+- [x] **Step 6: Commit** `docs(agents): plugins section for agent tools, # skills and shell steps` (trailer) with AGENTS.md and this plan file.
+- [x] **Step 7: Push and open the PR.** `git push -u origin feat/plugins-cc-2-agents-commands`. Write `.nightly/pr2-body.md` with: a summary paragraph; "Decisions implemented" listing D6, D7, D8, D11, D32, D33, D34, D35 (parse and store only; registration in PR 3), D36, D37, D38, D39 (consumed from PR 1), D40, D41 (as amended by D88: one to one), D65 (trust command), D66 (`plugins_headless` key), D69 (fork only from `#`), D70 (shell limitation, extended by D94), D76 (`LSP` to `lsp:*`), D86 (one frontmatter parser, `validate_open_standard` for PR 7), D87 (`#` turn overrides), D88 (`xhigh`/`max`, `supported_efforts`, downgrade, one-level fallback), D94 (`agent_shell`), D95 (one 0-based argument standard, `expand_template` removed; replaces D71), D99 (agent `autoCompactWindow` and `memory` mapped; amends D40), D104 (accepted consequences: the `#` override rebuilds the graph for the turn and restores it; effort support is a static per-provider table plus the learned fallback; PR 7 owns the name-versus-folder warning), each with one line on where; "Decisions made where the spec was open" (this plan's list, numbered); "Known gaps" (model-loaded `context: fork` skills run inline, D69; model-loaded skills ignore `model`/`effort`/`disallowed-tools`, D87; D70: plugin agents' own F06 policy is the library default, so a mapped `Bash` still meets `dangerous_default_deny` in the child unless the parent's `plugin_config.yaml` `agent_shell` lists the plugin (D94) or a `permissions.yaml` exists for that id; `dispatch_subagents` ignores agent `background`; Ctrl+T still cycles off, low, medium, high only; `supported_efforts` is a static per-provider table, refined at runtime only by rejections; agent `memory: local` shares the `project` agent layer, since Ziro memory has no local-only layer, D99; agent `isolation` stays an import note); "Scan before/after" (the two JSON count blocks, identical, plus `.nightly/pr2-accept.txt` verbatim); "Tests" (the Step 1 counts, new test files); "Manual follow-ups" (the optional live check; PR 3 registers `payload["hooks"]` skill hooks with `once`; PR 3 maps hook matchers with `ziro_to_cc`, which returns `Agent` not `Task`; PR 7 reports `ziro.skills.frontmatter.validate_open_standard(fm)` results as validator warnings and owns the name-versus-folder warning (D86)). End the body with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Then `gh pr create --base feat/plugins-cc-1-manifest --head feat/plugins-cc-2-agents-commands --title "feat(plugins): CC parity PR 2, agent tools, # skills and commands, shell steps" --body-file .nightly/pr2-body.md`. `gh` auth is the operator's precondition (runbook, D84); never construct a token. Never merge, never force-push, never push to `feat/plugins-cc-parity`.
+- [x] **Step 8:** Append the PR 2 entry to the run log (tasks, commits, decisions list, deviations, gate results, PR URL) and commit it on this branch with `docs(nightly): plugins-cc PR 2 log` (trailer); `git push`.

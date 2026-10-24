@@ -412,6 +412,8 @@ def test_make_config_shape():
         # plugin-config (Task 7b): FakeProfile has no load_plugin_config, so
         # ChatSession.__post_init__ resolves plugin_gate to None (no gating).
         "plugin_gate": None,
+        # PR 2 Task 6 (D66): the REPL is interactive, so plugin shell/tools are not inert.
+        "plugins_headless": False,
     }
     assert "callbacks" not in cfg  # no langfuse handler attached
 

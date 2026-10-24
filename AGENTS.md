@@ -596,10 +596,44 @@ explicitly trusted** — the security spine.
   delegates to it); `tool_list` parses `allowed-tools`/`tools` in both the Agent Skills space form and the
   CC comma or list forms. Never add a second YAML splitter.
 - **Surfacing** enabled components fold into the running agent, namespaced `<plugin-seg>:<name>`,
-  native-shadows-plugin: skills (root chain), agents (spawn-only subagents), commands (prompt-macros
-  `ziro_cli/commands/prompt_macros.py`, `$ARGUMENTS`/`$1..9`/`@file`; `!bash` filtered), MCP
-  (`merge_plugin_mcp_servers`; http/sse safe, stdio inert unless trusted), hooks (CC→ziro event map, gated
+  native-shadows-plugin: skills (root chain; `disable-model-invocation` skills never reach the model,
+  `SkillLibrary._read_source`), agents (spawn-only subagents `<plugin>:<sub>:<name>`; `tools`/`disallowedTools`
+  map through `plugins/tool_map.py::CC_TOOL_MAP`, no `tools` inherits the parent's rights, both only when the
+  plugin is trusted; capped by `resolve_child_allowed` then `ceiling_withheld`; `model`/`effort` map to tiers
+  in `plugins/model_map.py`; `autoCompactWindow` becomes the child's `CompactionConfig.model_context_window`
+  and `memory: user|project|local` gives a trusted child `memory:*` (within parent rights) on its own agent
+  scope only via `configurable["agent_memory"]` read by `memory/scopes.py::resolve_scopes` (`local` acts as
+  `project`, D99); runs whose config has no `plugins_headless: False` (queue jobs) spawn them toolless),
+  skills and commands under `#` (`plugins/invocables.py`, CC naming, skill wins a clash, one argument standard
+  `$ARGUMENTS`/`$N` 0-based/`$name` everywhere through `skills/frontmatter.py::substitute_arguments` (D95; there
+  is no `$1`-first `expand_template` any more), `context: fork` via `subagents/fork.py`; an inline `#` run
+  applies the entry's `model`/`effort`/`disallowed-tools` to that turn via `additional_kwargs["ziro_turn_overrides"]`,
+  `TurnRunner._turn_overrides` and `ChatSession.turn_overrides`, `configurable["turn_exclude_tools"]` (D87)),
+  MCP (`merge_plugin_mcp_servers`; http/sse safe, stdio inert unless trusted), hooks (CC→ziro event map, gated
   at fold time in `graph.py::_fold_plugin_hooks`).
+- **Plugin shell steps**: trusted `!` blocks run UI-side before the turn through the agent's own
+  `shell:run_shell` and F06 verdict (`plugins/shell_blocks.py`), `ask` shows `ApprovalModal` with the
+  `plugin command` chip, output `@` escaped; untrusted blocks are stripped. `/plugins trust|untrust <id>` and
+  `ziro plugin trust|untrust <id>` trust a discovered (CC-installed) plugin.
+- **Frontmatter (D86)**: one parser `ziro/skills/frontmatter.py` (re-exported as `ziro.plugins.frontmatter`)
+  for Ziro's own skills, plugin skills and plugin commands: Agent Skills core (`name`, `description`,
+  `license`, `compatibility`, `metadata`, `allowed-tools`), CC extensions, unknown keys ignored, both
+  `allowed-tools` forms; it never rejects, `validate_open_standard` returns the warnings (PR 7). Native skills
+  gain `disable-model-invocation` and `when_to_use`. `plugins/frontmatter.py::apply_frontmatter` runs at import
+  (skill `hooks` stored as `payload["hooks"]`, registered by PR 3).
+- **Effort (D88)**: levels `off`, `low`, `medium`, `high`, `xhigh`, `max` (`core/config.py::VALID_REASONING_EFFORTS`);
+  each adapter's `supported_efforts(model)` and `llm/registry.py::clamp_effort` lower an unsupported level
+  (logged once); a provider 400 naming effort or reasoning marks the level rejected (`mark_rejected`, kind
+  `effort:<level>`) and `agent_node` retries one level lower via `lower_effort_adapter`.
+- **Plugin agents and shell (D70, D94)**: plugin agents get shell only through Ziro's native subagent rules
+  (`resolve_child_allowed`, the spawn ceiling, the child's own permission policy); where a native child is
+  denied shell, a plugin child is too, unless the parent agent's `plugin_config.yaml` `agent_shell` lists the
+  plugin (ids or `"*"`, trusted plugins only, recorded as a `permission_widen` grant): then the child's own
+  default shell deny is lifted and the parent's shell verdict decides, so a parent that asks before shell
+  still withholds it. `configurable["plugins_headless"]` (missing means headless) is the one source of "no
+  human can answer" for plugin trust (D66). A plugin agent's narrowed tool set does not confine its own
+  children: descendants take their rights from the parent core plus their own state (ceilings, exclusions,
+  memory narrowing and headless still propagate).
 - **Trust** `ziro/core/trust.py` — keyed `plugin_id + content-hash` (file edit → hash drift → auto-revoke).
   Gate `plugin_dangerous_allowed(...)` **force-inert under `ZIRO_STRICT_SECURITY` or an unattended
   queue job** (fail-closed); a `-p` run honors recorded trust like the TUI (`TurnRunner._plugins_headless`). `consent.py` manifest.

@@ -14,12 +14,15 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Awaitable
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, cast
 
 from langchain_core.runnables import RunnableConfig
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from langchain_core.callbacks import BaseCallbackHandler
     from langchain_core.language_models import BaseChatModel
     from langchain_core.messages import HumanMessage
@@ -29,11 +32,13 @@ if TYPE_CHECKING:
 
     from ziro_cli.commands.registry import CommandRegistry
     from ziro.core.agent_profiles import AgentProfile
+    from ziro.plugins.invocables import PendingMacro
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
     from ziro.io.attachments import AttachmentConfig
     from ziro.modes.models import ModesConfig
     from ziro.spec import PluginConfig
+    from ziro.subagents.orchestrator import SpawnContext
     from ziro.tools.mcp_manager import McpManager
     from ziro.tools.registry import ToolRegistry
     from ziro.voice.pipeline import VoiceSession
@@ -89,6 +94,7 @@ class ChatSession:
     # F18: live MCP connection manager (owns sessions; a /mcp command + the F17
     # panel drive it). Rebuilt on /agent; preserved across /model.
     mcp_manager: "McpManager | None" = None
+    spawn_ctx: "SpawnContext | None" = None
     graph: "CompiledStateGraph | None" = None
     config: RunnableConfig = field(default_factory=_empty_config)
     attach_cfg: "AttachmentConfig | None" = None
@@ -120,9 +126,13 @@ class ChatSession:
     # human message). `@path` references are expanded in the graph, not here.
     pending_coro: "Awaitable[None] | None" = None
     pending_human: "HumanMessage | None" = None
+    # a # run with trusted shell blocks or `context: fork`: the front-end finishes it
+    pending_macro: "PendingMacro | None" = None
     # F34.3: a staged (fetched, not-yet-committed) plugin install awaiting a
     # /plugins confirm|cancel decision (surface-agnostic consent, no blocking).
     pending_plugin_install: "Any" = None
+    # `/plugins trust <id>` step one: (plugin id, content hash) whose grants were shown
+    pending_plugin_trust: tuple[str, str] | None = None
 
     # The turn task currently in flight (the REPL loop runs each turn as a task and
     # parks it here so /stop can cancel it mid-flight). None between turns.
@@ -176,6 +186,10 @@ class ChatSession:
             pass
 
     # ---- turn control ----
+
+    def _plugins_headless(self) -> bool:
+        """The REPL is attended (the config says ``plugins_headless: False``), so trust may be recorded."""
+        return False
 
     def request_stop(self) -> bool:
         """Cancel the in-flight turn, if any. Returns True if a live turn was
@@ -280,6 +294,8 @@ class ChatSession:
                 # the thread's active plugin set through (active_ids_from_configurable).
                 # None ⇒ no gating (today's behavior).
                 "plugin_gate": self.plugin_gate,
+                # The REPL is an interactive session: trusted plugin agents keep tools.
+                "plugins_headless": False,
             },
         }
         if self.langfuse_handler is not None:
@@ -331,6 +347,7 @@ class ChatSession:
             memory_write_kinds=profile_write_kinds(self.profile),
             ceiling=build_spawn_ceiling(self.profile),
         )
+        self.spawn_ctx = spawn_ctx
         register_subagent_tools(self.tool_registry, spawn_ctx, self.profile)
         self.graph = build_graph(
             self.llm, self.store, self.checkpointer,
@@ -480,6 +497,41 @@ class ChatSession:
         self._last_flavour = await apply_flavour(manifest, self, manager, mode="auto")
         return self._last_flavour
 
+    @asynccontextmanager
+    async def turn_overrides(self, overrides: "Mapping[str, object] | None") -> AsyncIterator[None]:
+        """D87, REPL twin of ``TurnRunner._turn_overrides``: a ``#`` run's model,
+        effort and disallowed-tools apply to the turn it starts, then restore. The
+        model pins to the active provider (one pair); tools are only ever removed;
+        ``set_thread_llm`` is never called, so the thread's own choice is untouched."""
+        if not overrides:
+            yield
+            return
+        from ziro.core.config import get_default_model
+        from ziro.llm.model_tiers import resolve_model_token
+
+        saved = (self.llm, self.active_model, self.reasoning_effort)
+        model, effort, exclude = (overrides.get(k) for k in ("model", "effort", "exclude_tools"))
+        rebuilt = bool(model or effort)
+        try:
+            if effort:
+                self.reasoning_effort = str(effort)
+            if rebuilt:
+                current = self.active_model or self.profile.model or get_default_model()
+                target = (resolve_model_token(str(model), self.active_provider) if model and self.active_provider else None) or current
+                self._build_override_llm(target, self.active_provider)
+                self.active_model = target
+                self._bind_graph()
+            if exclude:
+                self.config["configurable"]["turn_exclude_tools"] = list(cast("list[str]", exclude))
+            yield
+        finally:
+            try:
+                self.llm, self.active_model, self.reasoning_effort = saved
+                if rebuilt:
+                    self._bind_graph()
+            finally:
+                self.config["configurable"].pop("turn_exclude_tools", None)
+
     def switch_thread(self, thread_id: str) -> None:
         """/thread <id>: resume/switch a thread — restore its stored (provider,
         model) choice AND rebind the llm/graph to it when the pair actually
@@ -496,6 +548,8 @@ class ChatSession:
         prev = (self.active_provider, self.active_model)
         self._close_bash_session()
         self.thread_id = thread_id
+        self.pending_macro = None  # a queued macro belongs to the thread it was typed in
+        self.pending_plugin_trust = None
         stored_provider, stored_model = thread_llm(thread_id)
         if stored_model:
             provider = (stored_provider or provider_of_model(stored_model)
@@ -548,6 +602,8 @@ class ChatSession:
         history for the new turns; old checkpoints remain resumable by id)."""
         self._close_bash_session()
         self.thread_id = _new_thread_id()
+        self.pending_macro = None
+        self.pending_plugin_trust = None
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self.config = self._make_config()
 
@@ -579,6 +635,8 @@ class ChatSession:
         self._close_bash_session()
         self.user_id = user_id
         self.thread_id = _new_thread_id()
+        self.pending_macro = None
+        self.pending_plugin_trust = None
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self.config = self._make_config()
 

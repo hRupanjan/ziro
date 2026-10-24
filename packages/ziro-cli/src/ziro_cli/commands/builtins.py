@@ -538,11 +538,11 @@ def _model(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
-_EFFORTS = ("high", "medium", "low", "off")
+_EFFORTS = ("high", "medium", "low", "off", "xhigh", "max")
 
 
 def _think(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    """/think <high|medium|low|off>: set the live reasoning effort and rebuild the
+    """/think <high|medium|low|off|xhigh|max>: set the live reasoning effort and rebuild the
     bound LLM + graph (mirrors /model — queues pending_coro for the loop). Bare
     /think prints the current value. Warns (does not block) on a model that cannot
     reason (F15)."""
@@ -550,7 +550,7 @@ def _think(session: ChatSession, arg: str, console: Console) -> CommandResult:
         console.print(
             f"[dim]Current reasoning effort: "
             f"{session.reasoning_effort or 'env default'}. "
-            f"Use /think <high|medium|low|off>.[/dim]"
+            f"Use /think <high|medium|low|off|xhigh|max>.[/dim]"
         )
         return CommandResult()
     effort = arg.strip().lower()
@@ -737,7 +737,10 @@ def _skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
     REPL surface (the TUI opens a popup instead — see ZiroTUI.action_open_skills).
     Reads the on-disk skills library directly, so it is honest regardless of whether
     the vector index has been built. No graph/model call."""
+    from rich.markup import escape
+
     from ziro.core.skills_catalog import list_skills, skill_source_tag
+    from ziro.plugins.text import printable_ascii
 
     # A scoped subagent persona limits which skills it can see; the top-level agent
     # is unscoped (sees the whole library). profile.skills is empty for top-level.
@@ -752,7 +755,7 @@ def _skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
         console.print(f"  [cyan]{label}[/cyan]  [dim]· {skill_source_tag(sk)}[/dim]")
         if sk.description:
             desc = sk.description if len(sk.description) <= 100 else sk.description[:97] + "…"
-            console.print(f"    [dim]{desc}[/dim]")
+            console.print(f"    [dim]{escape(printable_ascii(desc))}[/dim]")
     return CommandResult()
 
 
@@ -1264,13 +1267,68 @@ def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandR
     m = build_consent_manifest(plugin)
     m = dataclasses.replace(m, notes=[*m.notes, *discovery.plugin_runtime_notes(plugin)])
     console.print(escape(render_consent_manifest(m)))
+    from ziro.plugins.invocables import component_detail_lines
+
+    for line in component_detail_lines(plugin):
+        console.print(f"[dim]{_safe(line)}[/dim]")
     base = discovery._plugin_dir(plugin)
     if base is not None and plugin.components:
-        trusted = trust.is_plugin_trusted(plugin.id, base)
+        trusted = trust.is_plugin_trusted(plugin.id, base, plugin.trust_entry)
         if any(g.kind in {"shell_exec", "process_spawn", "permission_widen"}
                for c in plugin.components for g in c.grants):
             console.print(
                 f"[dim]trust: {'trusted' if trusted else 'UNTRUSTED (dangerous parts inert)'}[/dim]")
+    return CommandResult()
+
+
+def _plugins_trust(session: ChatSession, rest: str, console: Console, trust_it: bool) -> CommandResult:
+    """/plugins trust|untrust <id>: record or revoke trust for a discovered plugin of any
+    origin. Trust takes two commands: the first shows every grant and records nothing, the
+    repeat (same id, same content) records it. An unattended session never records."""
+    from ziro.core import trust
+    from ziro.plugins import discovery
+    from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
+
+    plugin = next((p for p in discovery.get_registry().plugins() if p.id == rest), None)
+    if plugin is None:
+        console.print(f"[yellow]No such plugin: {_safe(rest)}[/yellow]")
+        return CommandResult()
+    pid = _safe(plugin.id)
+    base = discovery._plugin_dir(plugin)
+    if base is None:
+        console.print(f"[yellow]Plugin {pid} has no directory on disk.[/yellow]")
+        return CommandResult()
+    if not trust_it:
+        trust.revoke_plugin_trust(plugin.id)
+        console.print(f"[green]untrusted[/green] {pid}")
+    else:
+        headless = getattr(session, "_plugins_headless", None)
+        if callable(headless) and headless():
+            console.print("[yellow]Trust cannot be recorded in an unattended session.[/yellow]")
+            return CommandResult()
+        cand = discovery.fresh_trust_candidate(plugin.id)  # consent and hash come from one fresh read
+        if cand is None:
+            session.pending_plugin_trust = None
+            console.print(f"[yellow]plugin changed on disk, run trust again: {pid}[/yellow]")
+            return CommandResult()
+        fresh, base, digest = cand
+        staged = getattr(session, "pending_plugin_trust", None)
+        if staged != (fresh.id, digest):
+            if staged is not None and staged[0] == fresh.id:
+                console.print("[yellow]The plugin changed since its grants were shown.[/yellow]")
+            console.print(escape(render_consent_manifest(build_consent_manifest(fresh))))
+            session.pending_plugin_trust = (fresh.id, digest)
+            console.print(f"[dim]Nothing trusted yet. Run /plugins trust {pid} again to trust exactly this.[/dim]")
+            return CommandResult()
+        session.pending_plugin_trust = None
+        if not trust.record_plugin_trust(fresh.id, base, fresh.trust_entry, expected_hash=digest):
+            console.print(f"[yellow]plugin changed on disk, run trust again: {pid}[/yellow]")
+            return CommandResult()
+        console.print(f"[green]trusted[/green] {pid}")
+        if trust._strict_security():
+            console.print("[dim]ZIRO_STRICT_SECURITY is set: dangerous parts stay inert.[/dim]")
+    if hasattr(session, "pending_coro"):
+        session.pending_coro = _plugin_hotload_coro(session, console)
     return CommandResult()
 
 
@@ -1350,6 +1408,11 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
         return _plugins_marketplace(session, rest, console)
     if sub == "install":
         return _plugins_install(session, rest, console)
+    if sub == "untrust" and not rest:
+        console.print("[yellow]Usage: /plugins untrust <id>[/yellow]")
+        return CommandResult()
+    if sub == "untrust" or (sub == "trust" and rest.lower() not in ("", "safe", "safe-only", "safeonly")):
+        return _plugins_trust(session, rest, console, sub == "trust")
     if sub in ("confirm", "trust", "yes"):
         return _plugins_confirm(session, rest, console)
     if sub == "cancel":
@@ -1443,8 +1506,8 @@ def register_builtins(registry: CommandRegistry) -> None:
                 usage="/settings", category="config")
     )
     registry.register(
-        Command("think", "Set reasoning effort (high|medium|low|off).", _think,
-                usage="/think <high|medium|low|off>", category="config")
+        Command("think", "Set reasoning effort (high|medium|low|off|xhigh|max).", _think,
+                usage="/think <high|medium|low|off|xhigh|max>", category="config")
     )
     registry.register(
         Command("mode", "Show / switch the agent's execution mode.", _mode,

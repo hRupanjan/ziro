@@ -82,10 +82,24 @@ class _SnapRunner:
     async def get_state_messages(self) -> list:
         return []
 
+    def switch_effort(self, effort: str) -> str:
+        self.reasoning_effort = effort
+        return effort
+
 
 def snap_app_factory(runner: Any | None = None) -> ZiroTUI:
     """A ZiroTUI wired to a deterministic runner, carbon theme pinned."""
     return ZiroTUI(cast("TurnRunner", runner or _SnapRunner()), initial_theme="carbon")
+
+
+def test_ctrl_t_cycle_stays_at_supported_cycle_and_recovers_from_max():
+    assert ZiroTUI._THINK_CYCLE == ("off", "low", "medium", "high")
+    runner = _SnapRunner(reasoning_effort="max")
+    app = snap_app_factory(runner)
+    switched: list[str] = []
+    app._switch = lambda coro, label, clear: switched.append(label)  # type: ignore[method-assign]
+    app.action_cycle_think()
+    assert switched == ["reasoning → low"]
 
 
 def test_idle_ui(snap_compare):

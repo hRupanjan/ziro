@@ -304,6 +304,18 @@
           "default": 0.75,
           "title": "Trigger Pct",
           "type": "number"
+        },
+        "window_cap": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Cap"
         }
       },
       "title": "CompactionConfig",
@@ -1310,7 +1322,7 @@
             }
           ],
           "default": null,
-          "description": "high, medium, low or \"off\". Quote \"off\": bare off is YAML false and reads as unset. Unset uses the environment default.",
+          "description": "high, medium, low, xhigh, max or \"off\". Quote \"off\": bare off is YAML false and reads as unset. Unset uses the environment default.",
           "title": "Reasoning Effort"
         },
         "retry": {
@@ -1716,6 +1728,21 @@
     "PluginsSection": {
       "additionalProperties": false,
       "properties": {
+        "agent_shell": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Plugin ids, or \"*\", whose agents may use shell under the parent's shell rules. Trusted plugins only; a parent that asks before shell still withholds it.",
+          "title": "Agent Shell"
+        },
         "allow": {
           "anyOf": [
             {

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from ziro.sources import ProfileLike
 
 RESERVED_SEGMENTS: frozenset[str] = frozenset({"_user", "_ws"})
+AgentMemory = Literal["user", "project"]
 
 
 def check_reserved(name: str, what: str) -> None:
@@ -29,7 +30,7 @@ def agent_scope(configurable: Mapping[str, object], fallback_agent_id: str = "de
     check_reserved(agent_id, "agent or flavour id")
     workspace_value = configurable.get("workspace")
     workspace = workspace_value if isinstance(workspace_value, str) and workspace_value else None
-    return Scope("agent", agent_id, user_id, workspace)
+    return Scope("agent", agent_id, user_id, None if configurable.get("agent_memory") == "user" else workspace)
 
 
 def resolve_scopes(config: RunnableConfig, profile: ProfileLike, cfg: MemoryConfig) -> list[Scope]:
@@ -43,6 +44,7 @@ def resolve_scopes(config: RunnableConfig, profile: ProfileLike, cfg: MemoryConf
     workspace_value = configurable.get("workspace")
     workspace = workspace_value if isinstance(workspace_value, str) and workspace_value else None
 
+    agent_memory = configurable.get("agent_memory")
     scopes = [Scope("user", user_id, user_id)]
     if workspace is not None and cfg.project_memory_enabled:
         scopes.append(Scope("project", workspace_key(Path(workspace)), user_id, workspace))
@@ -50,8 +52,11 @@ def resolve_scopes(config: RunnableConfig, profile: ProfileLike, cfg: MemoryConf
     if not isinstance(agent_id, str):
         agent_id = profile.agent_id
     check_reserved(agent_id, "agent or flavour id")
-    scopes.append(Scope("agent", agent_id, user_id, workspace))
+    if agent_memory in ("user", "project"):  # D99: a plugin agent sees only its own agent scope
+        scopes = [Scope("agent", agent_id, user_id, None if agent_memory == "user" else workspace)]
+    else:
+        scopes.append(Scope("agent", agent_id, user_id, workspace))
     return [scope for scope in scopes if cfg.scopes is None or scope.kind in cfg.scopes]
 
 
-__all__ = ["RESERVED_SEGMENTS", "agent_scope", "check_reserved", "resolve_scopes"]
+__all__ = ["RESERVED_SEGMENTS", "AgentMemory", "agent_scope", "check_reserved", "resolve_scopes"]

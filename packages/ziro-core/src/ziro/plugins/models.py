@@ -68,6 +68,8 @@ class Plugin(BaseModel):
     has_bin: bool = False
     import_errors: list[str] = Field(default_factory=list)  # visible import notes
     origin: PluginOrigin = "marketplace"
+    # the CC marketplace entry (lives outside the plugin tree), bound into the trust hash
+    trust_entry: dict[str, object] | None = Field(default=None, exclude=True)
 
 
 class Marketplace(BaseModel):

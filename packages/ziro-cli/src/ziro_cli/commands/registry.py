@@ -49,6 +49,7 @@ class Command:
     # Literal (not plain str) so a typo like source="pluging" is a type error, not a
     # command silently dispatchable under BOTH / and # with no redirect.
     source: Literal["builtin", "plugin"] = "builtin"  # core (via /) | plugin (via #)
+    argument_hint: str = ""         # plugin skill/command `argument-hint`, shown in the # palette
 
 
 # /help renders sections in this order; unknown categories sort last.

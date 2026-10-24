@@ -83,7 +83,7 @@ class MetaConfig(BaseModel):
     )
     reasoning_effort: _OptionalText = Field(
         default=None,
-        description='high, medium, low or "off". Quote "off": bare off is YAML false and '
+        description='high, medium, low, xhigh, max or "off". Quote "off": bare off is YAML false and '
         "reads as unset. Unset uses the environment default.",
     )
     retry: RetryConfig | None = Field(

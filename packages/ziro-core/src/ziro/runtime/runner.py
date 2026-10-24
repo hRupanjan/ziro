@@ -26,6 +26,8 @@ from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from langchain_core.callbacks import BaseCallbackHandler
     from langchain_core.language_models import BaseChatModel
     from langchain_core.messages import HumanMessage
@@ -34,9 +36,11 @@ if TYPE_CHECKING:
     from langgraph.store.base import BaseStore
 
     from ziro.core.agent_profiles import AgentProfile
+    from ziro.plugins.invocables import PendingMacro
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
     from ziro.modes.models import ModesConfig
+    from ziro.subagents.orchestrator import SpawnContext
     from ziro.tools.registry import ToolRegistry
 
 from ziro.graph.graph import build_graph
@@ -46,7 +50,7 @@ from ziro.graph.interrupts import (
     InterruptResponse,
     render_non_interactive,
 )
-from ziro.graph.state import collect_turn_reply, extract_text
+from ziro.graph.state import TURN_OVERRIDES_KEY, collect_turn_reply, extract_text
 from ziro.io.attachments import build_turn
 from ziro.core.agent_profiles import select_profile
 from ziro.core.config import get_agent_llm, get_langfuse_handler
@@ -302,6 +306,7 @@ class TurnRunner:
         # The live tool registry (local + MCP + F09 subagents). Kept so a /model or
         # /think switch can rebind the graph WITHOUT tearing down + reconnecting MCP.
         self._registry: "ToolRegistry | None" = None
+        self.spawn_ctx: "SpawnContext | None" = None
         # F18: the live MCP connection manager (owns sessions; F17 panel drives it).
         self.mcp_manager: "McpManager | None" = None
         # F25: the in-flight background MCP connect task (interactive paint-before-MCP).
@@ -313,8 +318,10 @@ class TurnRunner:
         # F33.3: a prompt-macro command queues its expanded turn here (mirrors
         # ChatSession.pending_human); the TUI drives it after the command runs.
         self.pending_human: "HumanMessage | None" = None
+        self.pending_macro: "PendingMacro | None" = None
         # F34.3: a staged plugin install awaiting /plugins confirm|cancel.
         self.pending_plugin_install: object | None = None
+        self.pending_plugin_trust: tuple[str, str] | None = None
         self._last_flavour: "ApplyFlavourResult | None" = None
         # Phase 2: a front-end (the TUI) sets this to be notified when a background
         # subagent finishes. None ⇒ poll-only (headless / REPL). Late-settable: the
@@ -366,6 +373,8 @@ class TurnRunner:
                 # the thread's active plugin set through (active_ids_from_configurable).
                 # None ⇒ no gating (today's behavior).
                 "plugin_gate": self.plugin_gate,
+                # D66: True keeps plugin agents toolless in spawned children (queue jobs).
+                "plugins_headless": self._plugins_headless(),
             },
         }
         # Modes (Spec B): the interactive path OMITS "mode" so the live gate
@@ -673,6 +682,7 @@ class TurnRunner:
             memory_write_kinds=profile_write_kinds(self.profile),
             ceiling=build_spawn_ceiling(self.profile),
         )
+        self.spawn_ctx = spawn_ctx
         register_subagent_tools(self._registry, spawn_ctx, self.profile)
         self.graph = build_graph(
             llm, self._store, self._checkpointer,
@@ -851,6 +861,39 @@ class TurnRunner:
         self.reasoning_effort = effort
         self._rebuild_graph()
 
+    @asynccontextmanager
+    async def _turn_overrides(self, overrides: "Mapping[str, object] | None") -> AsyncIterator[None]:
+        """D87: apply a ``#`` run's model, effort and disallowed-tools to the turn
+        it starts, then restore. Light rebuild only (no MCP reconnect) and nothing
+        persisted to the thread. The model pins to the ACTIVE provider (one pair);
+        ``exclude_tools`` only ever removes tools, it never adds any."""
+        if not overrides:
+            yield
+            return
+        from ziro.llm.model_tiers import resolve_model_token
+
+        saved = (self.model_override, self.provider_override, self.reasoning_effort)
+        model, effort, exclude = (overrides.get(k) for k in ("model", "effort", "exclude_tools"))
+        rebuilt = bool(model or effort)
+        try:
+            if model:
+                self.provider_override = self.active_provider
+                self.model_override = resolve_model_token(str(model), self.active_provider) or self.model_override
+            if effort:
+                self.reasoning_effort = str(effort)
+            if rebuilt:
+                self._rebuild_graph()
+            if exclude:
+                self._config["configurable"]["turn_exclude_tools"] = list(cast("list[str]", exclude))
+            yield
+        finally:
+            try:
+                self.model_override, self.provider_override, self.reasoning_effort = saved
+                if rebuilt:
+                    self._rebuild_graph()
+            finally:
+                self._config["configurable"].pop("turn_exclude_tools", None)
+
     def switch_thread(self, thread_id: str) -> None:
         """/thread <id>: swap the thread id and restore that thread's stored
         (provider, model) choice (the checkpointer resumes content by id). Same
@@ -861,6 +904,8 @@ class TurnRunner:
         prev = (self.active_provider, self.active_model)
         self._close_bash_session()  # must precede the reassign — it reads thread_id
         self.thread_id = thread_id
+        self.pending_macro = None  # a queued macro belongs to the thread it was typed in
+        self.pending_plugin_trust = None
         # Scratchpad (Task 15): an in-chat /thread <id> is always resuming an
         # EXISTING thread (the "start fresh" case is /thread new → new_thread(),
         # a separate method that never calls this).
@@ -954,6 +999,8 @@ class TurnRunner:
         """/clear: start a fresh thread on the same agent/model."""
         self._close_bash_session()  # must precede the reassign — it reads thread_id
         self.thread_id = uuid.uuid4().hex
+        self.pending_macro = None
+        self.pending_plugin_trust = None
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self._config = self._build_config()
 
@@ -1077,33 +1124,34 @@ class TurnRunner:
         interrupt_log: list[dict] = []
         result: dict = {}
         await self._await_mcp()
-        for _ in range(MAX_INTERRUPT_ROUNDS):
-            try:
-                result = await self._invoke(invoke_input, on_event)
-            except GraphRecursionError:
-                # F27: the graph hit the super-step bound (a stuck loop). Surface the
-                # partial work + a readable notice instead of an opaque crash.
-                result = await self._recursion_limited_result()
-                break
-            interrupts = result.get("__interrupt__")
-            if not interrupts:
-                break
-            resume_map = {}
-            for intr in interrupts:
-                req = InterruptRequest(**intr.value)
-                resp = renderer(req)
-                if hasattr(resp, "__await__"):  # async TUI modal
-                    resp = await resp  # type: ignore[misc]
-                interrupt_log.append(
-                    {
-                        "kind": req.kind.value,
-                        "reason": req.reason,
-                        "action": resp.action,
-                        "source": resp.source,
-                    }
-                )
-                resume_map[intr.id] = resp.model_dump()
-            invoke_input = Command(resume=resume_map)
+        async with self._turn_overrides(getattr(human, "additional_kwargs", {}).get(TURN_OVERRIDES_KEY)):
+            for _ in range(MAX_INTERRUPT_ROUNDS):
+                try:
+                    result = await self._invoke(invoke_input, on_event)
+                except GraphRecursionError:
+                    # F27: the graph hit the super-step bound (a stuck loop). Surface the
+                    # partial work + a readable notice instead of an opaque crash.
+                    result = await self._recursion_limited_result()
+                    break
+                interrupts = result.get("__interrupt__")
+                if not interrupts:
+                    break
+                resume_map = {}
+                for intr in interrupts:
+                    req = InterruptRequest(**intr.value)
+                    resp = renderer(req)
+                    if hasattr(resp, "__await__"):  # async TUI modal
+                        resp = await resp  # type: ignore[misc]
+                    interrupt_log.append(
+                        {
+                            "kind": req.kind.value,
+                            "reason": req.reason,
+                            "action": resp.action,
+                            "source": resp.source,
+                        }
+                    )
+                    resume_map[intr.id] = resp.model_dump()
+                invoke_input = Command(resume=resume_map)
 
         messages = result["messages"]
         blocked = result.get("guardrail_blocked", False)

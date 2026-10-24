@@ -46,7 +46,8 @@ OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_REASONING_EFFORT = os.getenv("OPENROUTER_REASONING_EFFORT", "")
 # A small whitelist so a typo'd /think value can't reach the provider. Empty / "off"
 # both mean "no reasoning"; the rest are OpenRouter's effort levels.
-VALID_REASONING_EFFORTS = ("high", "medium", "low", "off", "")
+# D88: unsupported levels are lowered during adapter construction.
+VALID_REASONING_EFFORTS = ("high", "medium", "low", "off", "xhigh", "max", "")
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 USE_PRODUCTION = bool(DATABASE_URL)
 
@@ -438,11 +439,15 @@ def load_plugin_config(
             "ignoring %s: %s; disabling all plugins for this agent until it is fixed", path, exc
         )
         return PluginConfig(enabled=False)
+    globs = [entry for entry in sec.agent_shell if "*" in entry and entry != "*"]
+    if globs:
+        logger.warning("plugin_config.yaml agent_shell takes exact plugin ids or \"*\"; no match for %s", globs)
     return PluginConfig(
         enabled=sec.enabled,
         allow=tuple(sec.allow),
         deny=tuple(sec.deny),
         preapproved_marketplaces=tuple(sec.preapproved_marketplaces),
+        agent_shell=tuple(sec.agent_shell),
     )
 
 

@@ -17,6 +17,10 @@ from ziro.context import ContextPin
 # stops early.
 STEP_LIMIT_NOTICE_PREFIX = "ziro-step-limit-"
 
+# HumanMessage.additional_kwargs key carrying a `#` run's per-turn model, effort and
+# disallowed-tools overrides (ziro.plugins.invocables.turn_overrides).
+TURN_OVERRIDES_KEY = "ziro_turn_overrides"
+
 
 def is_step_limit_notice(message: object) -> bool:
     return str(getattr(message, "id", "") or "").startswith(STEP_LIMIT_NOTICE_PREFIX)

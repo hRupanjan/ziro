@@ -74,6 +74,7 @@ class PluginConfig:
     allow: tuple[str, ...] = ()
     deny: tuple[str, ...] = ()
     preapproved_marketplaces: tuple[str, ...] = ()
+    agent_shell: tuple[str, ...] = ()
 
 
 def _none_is_empty(value: object) -> object:
@@ -106,6 +107,11 @@ class PluginsSection(BaseModel):
     preapproved_marketplaces: _GlobList = Field(
         default_factory=list,
         description="Marketplace URLs registered as fetch origins. Consent and trust still apply.",
+    )
+    agent_shell: _GlobList = Field(
+        default_factory=list,
+        description='Plugin ids, or "*", whose agents may use shell under the parent\'s shell rules. '
+        "Trusted plugins only; a parent that asks before shell still withholds it.",
     )
 
 

@@ -217,10 +217,10 @@ class SubagentLibrary:
                 from ziro.plugins.discovery import expand_plugin_agent_body
 
                 definition = AgentDefinition(frontmatter, expand_plugin_agent_body(agent_id, body), meta.source_id)
-                return subagent_profile(agent_id, frontmatter, agent_md_path=path, definition=definition)
-            return subagent_profile(agent_id, frontmatter, agent_md_path=path)
+                return subagent_profile(agent_id, frontmatter, agent_md_path=path, definition=definition, origin=meta.origin)
+            return subagent_profile(agent_id, frontmatter, agent_md_path=path, origin=meta.origin)
         definition = AgentDefinition(frontmatter, body, meta.source_id)
-        return subagent_profile(agent_id, frontmatter, definition=definition)
+        return subagent_profile(agent_id, frontmatter, definition=definition, origin=meta.origin)
 
     def profiles(self, include_disabled: bool = True) -> list[ProfileLike]:
         return [self.profile(meta.agent_id) for meta in self.catalog(include_disabled) if include_disabled or meta.enabled]

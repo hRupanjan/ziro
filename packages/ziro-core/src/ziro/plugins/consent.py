@@ -53,6 +53,7 @@ class GrantSummary:
     kind: str
     count: int
     detail: str  # a representative detail (first seen) for the manifest line
+    details: tuple[str, ...] = ()  # every distinct detail, in first-seen order
 
 
 @dataclass(frozen=True)
@@ -84,15 +85,17 @@ def build_consent_manifest(plugin: Plugin) -> ConsentManifest:
     """Summarize what installing/trusting ``plugin`` authorizes."""
     counts: "Counter[str]" = Counter(comp.kind for comp in plugin.components)
     grouped: "Counter[str]" = Counter()
-    first_detail: dict[str, str] = {}
+    distinct: dict[str, list[str]] = {}
     for comp in plugin.components:
         for g in comp.grants:
             if g.kind not in DANGEROUS_GRANT_KINDS:
                 continue
             grouped[g.kind] += 1
-            first_detail.setdefault(g.kind, g.detail)
+            seen = distinct.setdefault(g.kind, [])
+            if g.detail and g.detail not in seen:
+                seen.append(g.detail)
     dangerous = [
-        GrantSummary(kind=k, count=grouped[k], detail=first_detail.get(k, ""))
+        GrantSummary(kind=k, count=grouped[k], detail=distinct[k][0] if distinct[k] else "", details=tuple(distinct[k]))
         # stable order: by kind name so the manifest is deterministic
         for k in sorted(grouped)
     ]
@@ -135,6 +138,10 @@ def render_consent_manifest(manifest: ConsentManifest) -> str:
         lines.append("  ! Grants needing trust:")
         for g in manifest.dangerous_grants:
             blurb = _GRANT_BLURB.get(g.kind, g.kind)
+            if g.kind == "permission_widen":
+                lines.append(f"     {g.kind:<16} x{g.count}  {blurb}")
+                lines.extend(f"       - {printable_ascii(d)}" for d in g.details)
+                continue
             detail = f" ({printable_ascii(g.detail)})" if g.detail else ""
             lines.append(f"     {g.kind:<16} x{g.count}  {blurb}{detail}")
     else:

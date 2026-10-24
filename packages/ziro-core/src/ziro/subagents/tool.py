@@ -59,17 +59,24 @@ def _enumerate_children(
     from ziro.subagents.orchestrator import _spawnable_profiles
 
     lines = []
+    verdicts: dict[tuple[object, object], bool | None] = {}  # one tree hash per plugin, not per agent
     for p in _spawnable_profiles(subagents):
         if p.agent_id in policy.denylist:
             continue
         if policy.allowed_children and p.agent_id not in policy.allowed_children:
             continue
+        owner = getattr(p, "plugin_owner", None)
+        key = (owner, getattr(p, "plugin_dir", None))
+        if owner is not None and key in verdicts:
+            setattr(p, "_trusted", verdicts[key])  # noqa: B010 - the profile caches its verdict here
         # Name the child's tools: a description alone let the parent send local
         # file reads to scout (web-only), which could not do them.
         try:
             declared = list(p.load_tool_policy().core_tools)
         except Exception:  # noqa: BLE001 -- a malformed child file must not hide the menu
             declared = []
+        if owner is not None:
+            verdicts.setdefault(key, getattr(p, "_trusted", None))
         tools: list[str] = []
         for entry in declared:
             label = entry.split(":")[-1]
@@ -88,7 +95,10 @@ def _enumerate_children(
                 ):
                     label = f"{label} (withheld)"
             tools.append(label)
-        suffix = f" [tools: {', '.join(tools)}]" if tools else ""
+        if getattr(p, "inherit_tools", False):
+            suffix = " [tools: inherited from parent]"
+        else:
+            suffix = f" [tools: {', '.join(tools)}]" if tools else ""
         lines.append(f"{p.agent_id}: {p.description or p.name}{suffix}")
     return "; ".join(lines) if lines else "(none configured)"
 
@@ -172,7 +182,14 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         # Headless has no event loop after turn end, so a detached child would
         # have nothing to poll. Headless is therefore always `never`.
         interactive = bool(configurable.get("interactive"))
-        detach = interactive and resolve_background(policy.background, background)
+        # A plugin agent with `background: true` asks to detach; `never` and headless still win.
+        try:
+            from ziro.subagents.orchestrator import _child_profile
+
+            forced = bool(getattr(_child_profile(agent_id, spawn_ctx.subagents), "force_background", False))
+        except Exception:  # noqa: BLE001 - an unknown child must not break the spawn
+            forced = False
+        detach = interactive and resolve_background(policy.background, background or forced)
 
         if detach and count_background_subagents(thread_id) >= max_background:
             return Command(update={"messages": [ToolMessage(

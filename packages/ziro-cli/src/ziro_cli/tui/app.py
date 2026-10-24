@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from langchain_core.messages import HumanMessage
     from textual.timer import Timer
 
+    from ziro.plugins.invocables import PendingMacro
     from ziro.runtime.runner import TurnResult, TurnRunner
     from ziro_cli.commands.registry import Command, CommandRegistry
     from ziro_cli.tui.path_index import PathIndex
@@ -101,6 +102,18 @@ _QUIT_DOUBLE_TAP_SECONDS = 1.0  # Ctrl+C must be pressed twice within this windo
 _MODE_BADGE_COLOR_SLOTS = {
     "steel": "secondary", "amber": "primary", "red": "error", "muted": "muted",
 }
+
+
+# Claude Code subagent colours -> Rich names (decision 14); anything else shows no dot.
+_SUBAGENT_RICH_COLOR = {
+    "red": "red", "blue": "blue", "green": "green", "yellow": "yellow",
+    "purple": "purple", "orange": "orange1", "pink": "pink1", "cyan": "cyan",
+}
+
+
+def subagent_badge(color: str | None) -> str:
+    rich = _SUBAGENT_RICH_COLOR.get(color or "")
+    return f"[{rich}]●[/{rich}] " if rich else ""
 
 
 class ZiroTUI(App):
@@ -623,8 +636,17 @@ class ZiroTUI(App):
         from ziro.runtime.runner import subagent_done_notice
 
         notice = subagent_done_notice(msg.run_id, msg.agent_id, msg.status)
+        from ziro.plugins.text import printable_ascii
+
+        shown = markup_escape(printable_ascii(notice))  # the agent id is plugin-controlled
         try:
-            self.query_one(TranscriptLog).write(f"[dim]⤷ {notice}[/dim]")
+            color = getattr(self.runner.profile.subagent_library.profile(msg.agent_id), "color", None)
+        except Exception:  # noqa: BLE001 a colour lookup never blocks the notice
+            color = None
+        badge = subagent_badge(color)
+        line = f"[dim]⤷ [/dim]{badge}[dim]{shown}[/dim]" if badge else f"[dim]⤷ {shown}[/dim]"
+        try:
+            self.query_one(TranscriptLog).write(line)
         except Exception:  # noqa: BLE001 — transcript not mounted
             pass
         # ponytail: notice-only parks nothing into model context — the spawn
@@ -1395,7 +1417,7 @@ class ZiroTUI(App):
         """Run one input line: a slash-command, or a model turn. ``await_turn=False``
         schedules the turn in the exclusive worker (live input, non-blocking);
         ``await_turn=True`` awaits it to completion (so a queued drain runs in order)."""
-        if text[:1] in ("/", "#") and await self._handle_command(text):
+        if text[:1] in ("/", "#") and await self._handle_command(text, await_turn=await_turn):
             return  # command consumed it; no model turn
         if self.runner is None:  # safety — only reached when build_ready (runner set)
             return
@@ -1426,7 +1448,7 @@ class ZiroTUI(App):
         for text in pending:
             await self._dispatch_line(text, await_turn=True)
 
-    async def _handle_command(self, text: str) -> bool:
+    async def _handle_command(self, text: str, *, await_turn: bool = False) -> bool:
         """Execute a slash/hash command in the TUI. Returns True if handled (no
         model turn). Returns False to fall through to a normal turn (e.g. an unknown '#…' line that is really a message)."""
         trigger = text[0]
@@ -1436,7 +1458,7 @@ class ZiroTUI(App):
         log = self.query_one(TranscriptLog)
 
         if trigger == "#":
-            return self._handle_plugin_command(name, arg, log)
+            return await self._handle_plugin_command(name, arg, log, await_turn=await_turn)
 
         if name in ("quit", "exit", "q"):
             self.exit()
@@ -1665,12 +1687,12 @@ class ZiroTUI(App):
             # add/remove <id> — unchanged: falls through to the shared registry
             # handler (_capability in ziro_cli/commands/builtins.py) below.
         if name == "think":
-            efforts = ("high", "medium", "low", "off")
+            efforts = ("high", "medium", "low", "off", "xhigh", "max")
             if not arg:
                 log.write(
                     f"[dim]Current reasoning effort: "
                     f"{self.runner.reasoning_effort or 'default'}. "
-                    f"Type /think <high|medium|low|off> (or Ctrl+T to cycle).[/dim]"
+                    f"Type /think <high|medium|low|off|xhigh|max> (or Ctrl+T to cycle).[/dim]"
                 )
                 return True
             effort = arg.strip().lower()
@@ -1880,7 +1902,9 @@ class ZiroTUI(App):
         log.write(f"[yellow]Unknown command: /{name}. Type /help.[/yellow]")
         return True
 
-    def _handle_plugin_command(self, name: str, arg: str, log: TranscriptLog) -> bool:
+    async def _handle_plugin_command(
+        self, name: str, arg: str, log: TranscriptLog, *, await_turn: bool = False
+    ) -> bool:
         """Run a '#' plugin command. A name that isn't a plugin command falls
         through (return False) so a message that merely starts with '#' reaches
         the agent as text; a core command typed under '#' gets a redirect hint."""
@@ -1890,10 +1914,17 @@ class ZiroTUI(App):
         if cmd.source != "plugin":
             log.write(f"[dim]#{name} is a core command: use /{name}.[/dim]")
             return True
-        self._run_registry_command(cmd, arg, log)
+        job = self._run_registry_command(cmd, arg, log)
+        if job is not None:
+            if await_turn:  # the queue drain runs lines in order, so it waits for the macro
+                await job
+            else:
+                self.run_worker(job, exclusive=True)
         return True
 
-    def _run_registry_command(self, cmd: "Command", arg: str, log: TranscriptLog) -> None:
+    def _run_registry_command(
+        self, cmd: "Command", arg: str, log: TranscriptLog
+    ) -> "Coroutine[Any, Any, None] | None":
         """Run a shared CommandRegistry command (e.g. /capability add) against the
         live runner (which duck-types as the ChatSession the handlers expect),
         rendering its output into the transcript. A handler that queues an async
@@ -1905,7 +1936,7 @@ class ZiroTUI(App):
             cmd.handler(self.runner, arg, console)  # type: ignore[arg-type]
         except Exception as exc:  # noqa: BLE001 — a bad command must not wedge the UI
             log.write(f"[bold red]/{cmd.name} failed:[/bold red] {exc}")
-            return
+            return None
         # Modes (Spec B): /mode's handler calls runner.set_mode() synchronously (no
         # pending_coro — same reason Shift+Tab's action_cycle_mode doesn't rebuild
         # anything) but that means nothing else here would repaint the footer badge.
@@ -1956,6 +1987,51 @@ class ZiroTUI(App):
             else:
                 log.add_user(f"/{cmd.name} {arg}".strip())
             self._start_turn(human)
+            return None
+        # A macro with trusted shell blocks or `context: fork` is finished off the
+        # input path (approvals, the fork run), then drives its turn if it makes one.
+        macro = getattr(self.runner, "pending_macro", None)
+        if macro is not None:
+            from ziro_cli.commands.prompt_macros import plugin_command_label
+
+            self.runner.pending_macro = None
+            log.write(f"[dim]{markup_escape(plugin_command_label(cmd.name, arg))}[/dim]")
+            return self._run_macro(macro, log)
+        return None
+
+    async def _run_macro(self, macro: "PendingMacro", log: TranscriptLog) -> None:
+        from ziro_cli.commands.macro_runner import finish_pending_macro
+
+        assert self.runner is not None
+
+        def notify(s: str) -> None:
+            log.write(f"[yellow]{markup_escape(s)}[/yellow]")
+
+        # The macro phase (shell steps, a blocking fork) counts as a running turn so /stop
+        # can cancel it and a line typed meanwhile is queued, not cancelling it.
+        self._busy = True
+        self._turn_active = True
+        self.query_one(WorkingIndicator).start("Running plugin command…  ·  Ctrl+S to stop")
+        self.post_message(BusyChanged(busy=True, turn_active=True))
+        human = None
+        try:
+            human = await finish_pending_macro(
+                self.runner, macro, approve=self._approve, submit=self._submit, notify=notify,
+            )
+        except asyncio.CancelledError:
+            log.write("[dim]■ stopped[/dim]")
+        finally:
+            self._busy = False
+            self._turn_active = False
+            self.post_message(BusyChanged(busy=False, turn_active=False))
+            self._close_approval_modal()
+        if human is not None:
+            await self._drive(human)
+        else:  # no turn follows, so replay what arrived meanwhile here
+            if self._build_ready and self._pending_input:
+                self.call_after_refresh(self._drain_pending)
+            if self._pending_subagent_events:
+                self.call_after_refresh(self._drain_subagent_events)
 
     _VOICE_ON_MSG = (
         "[green]Voice ON.[/green] [dim]Ctrl+R to start/stop recording "

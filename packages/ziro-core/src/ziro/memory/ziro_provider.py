@@ -48,13 +48,14 @@ _NamespacedRecord = tuple[Item, MemoryRecord, int]
 def agent_layers(scope: Scope, cfg: MemoryConfig) -> list[tuple[str, ...]]:
     if scope.kind != "agent":
         return []
+    label = scope.id.replace(".", "_")  # langgraph rejects "." in a namespace label
     if scope.workspace is None:
-        return [("memory", scope.user_id, scope.id)]
+        return [("memory", scope.user_id, label)]
     keys = [key.replace(".", "_") for key in workspace_layer_keys(Path(scope.workspace))]
-    layers: list[tuple[str, ...]] = [("memory", scope.user_id, "_ws", keys[0], scope.id)]
+    layers: list[tuple[str, ...]] = [("memory", scope.user_id, "_ws", keys[0], label)]
     if len(keys) > 1 and cfg.inherit_from_parent:
-        layers.append(("memory", scope.user_id, "_ws", keys[1], scope.id))
-    layers.append(("memory", scope.user_id, scope.id))
+        layers.append(("memory", scope.user_id, "_ws", keys[1], label))
+    layers.append(("memory", scope.user_id, label))
     return layers
 
 

@@ -33,6 +33,7 @@ class SkillMeta:
     origin: str
     plugin: str | None
     path: Path | None
+    hidden: bool = False  # holds its id against lower-priority sources, never shown to the model
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,7 @@ class SkillLibrary:
                             rebuilt = True
                 for skill_id, entry in entries.items():
                     merged.setdefault(skill_id, entry)
+            merged = {key: value for key, value in merged.items() if not value[0].hidden}
             if rebuilt or force or not hasattr(root, "_merged"):
                 root._merged = merged
                 root._index = None
@@ -121,33 +123,40 @@ class SkillLibrary:
         return rebuilt or force or first_build
 
     def _read_source(self, source: Source, diagnostics: list[Diagnostic]) -> dict[str, tuple[SkillMeta, str, Source]]:
-        from ziro.core.agent_md import parse_agent_md_text
+        from ziro.skills.frontmatter import parse_skill_frontmatter, split_frontmatter
 
         entries: dict[str, tuple[SkillMeta, str, Source]] = {}
-        seen = 0
+        seen = hidden_seen = 0
         for path in source.files("skills/"):
             parts = path.split("/")
             if len(parts) != 3 or parts[0] != "skills" or parts[2] != "SKILL.md" or not safe_id(parts[1]):
                 continue
             skill_id = parts[1]
-            if seen >= self.max_entries:
+            if seen >= self.max_entries or hidden_seen >= self.max_entries * 4:  # hidden skills get a larger cap
                 diagnostics.append(Diagnostic(source.id, path, f"skipped after max_entries={self.max_entries}"))
                 continue
-            seen += 1
             try:
                 text = source.read(path)
             except Exception as exc:
                 raise RuntimeError(f"could not read {path}: {exc}") from exc
-            frontmatter, _ = parse_agent_md_text(text)
-            name = str(frontmatter.get("name") or skill_id)
-            description = str(frontmatter.get("description") or "").strip()
+            frontmatter = split_frontmatter(text)[0]
+            sfm = parse_skill_frontmatter(frontmatter)
+            hidden = sfm.disable_model_invocation  # never reaches the model; still runs from `#`
+            seen += not hidden
+            hidden_seen += hidden
+            name = sfm.name or skill_id
+            description = str(frontmatter.get("description") or "").strip()  # native behavior, uncapped
             origin, plugin = ("host", None)
             skill_origin = getattr(source, "skill_origin", None)
             if callable(skill_origin):
                 origin, plugin = skill_origin(skill_id)
+            if sfm.when_to_use:
+                # D33: a plugin skill's description + when_to_use share one 1,536 character cap
+                joined = f"{description} {sfm.when_to_use if plugin else sfm.when_to_use[:1536]}".strip()
+                description = joined[:1536] if plugin else joined
             local_path = getattr(source, "local_path", None)
             disk_path = local_path(path) if callable(local_path) else None
-            entries[skill_id] = (SkillMeta(skill_id, name, description, source.id, origin, plugin, disk_path), text, source)
+            entries[skill_id] = (SkillMeta(skill_id, name, description, source.id, origin, plugin, disk_path, hidden), text, source)
         return entries
 
     def _visible(self) -> dict[str, tuple[SkillMeta, str, Source]]:

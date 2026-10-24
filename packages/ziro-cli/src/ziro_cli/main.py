@@ -2,7 +2,7 @@ import argparse
 import asyncio
 import threading
 import uuid
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 from rich.console import Console, Group
 from rich.markdown import Markdown
@@ -11,6 +11,11 @@ from rich.text import Text
 from rich.theme import Theme as RichTheme
 
 from ziro_cli.tui.theme import ASH, BONE, NEON, SLATE
+if TYPE_CHECKING:
+    from langchain_core.messages import HumanMessage
+
+    from ziro_cli.commands.session import ChatSession
+
 # F26: the rest of the app surface (commands/session/graph/memory) pulls in the graph
 # stack (torch). It is used only by the REPL ``chat`` and is imported lazily there, so
 # ``import ziro_cli.main`` stays torch-free and the TUI shell (``_launch_tui``) can paint
@@ -85,6 +90,29 @@ def _resolve_headless_flavour(flag: str | None, user_id: str) -> str | None:
     except Exception:  # noqa: BLE001 — a broken flavour layer must not kill headless
         return None
     return names[0] if len(names) == 1 else None
+
+
+async def _take_pending_turn(session: "ChatSession", console: Console) -> "HumanMessage | None":
+    """The turn a handled command queued: a macro (it wins over ``pending_human``) finished
+    first, else the plain human message. ``None`` when nothing was queued or the macro aborted."""
+    import rich.markup
+
+    from ziro.graph.interrupts import render_interactive
+    from ziro_cli.commands.macro_runner import finish_pending_macro
+
+    async def _inline(c):  # type: ignore[no-untyped-def]
+        return await c
+
+    macro, session.pending_macro = session.pending_macro, None
+    human, session.pending_human = session.pending_human, None
+    if macro is None:
+        return human
+    return await finish_pending_macro(
+        session, macro,
+        approve=lambda req: asyncio.to_thread(render_interactive, req, console),
+        submit=_inline,
+        notify=lambda s: console.print(f"[yellow]{rich.markup.escape(s)}[/yellow]"),
+    )
 
 
 async def chat(
@@ -265,10 +293,9 @@ async def chat(
                             console.print(f"[red]{exc}[/red]")
                         return False
                     # a prompt macro queued a turn to send; fall through to invoke it.
-                    if session.pending_human is None:
+                    human = await _take_pending_turn(session, console)
+                    if human is None:
                         return False
-                    human = session.pending_human
-                    session.pending_human = None
                 else:
                     if user_input.startswith("/"):
                         name = user_input[1:].split(" ", 1)[0]
@@ -291,39 +318,44 @@ async def chat(
                 # rendering the tail, render each request, and resume the SAME thread.
                 invoke_input: "dict | Command" = {"messages": [human], "turn_notices": []}
                 assert session.graph is not None  # built by rebuild_for_agent at startup
-                while True:
-                    try:
-                        result = await session.graph.ainvoke(invoke_input, config=session.config)
-                    except GraphRecursionError:
-                        # F27: stuck loop hit the super-step bound — surface partial
-                        # work + a readable notice instead of an opaque traceback.
-                        from langchain_core.messages import AIMessage
+                from ziro.graph.state import TURN_OVERRIDES_KEY
 
-                        snap = await session.graph.aget_state(session.config)
-                        partial = list((snap.values or {}).get("messages", []))
-                        result = {
-                            "messages": [
-                                *partial,
-                                AIMessage(
-                                    content=(
-                                        "I stopped because I hit the step limit for "
-                                        "this turn without finishing: likely repeating "
-                                        "an approach that wasn't working. Let me know if "
-                                        "you'd like me to continue differently."
-                                    )
-                                ),
-                            ]
-                        }
-                        break
-                    interrupts = result.get("__interrupt__")
-                    if not interrupts:
-                        break
-                    resume_map = {}
-                    for intr in interrupts:
-                        req = InterruptRequest(**intr.value)
-                        resp = render_interactive(req, console)
-                        resume_map[intr.id] = resp.model_dump()
-                    invoke_input = Command(resume=resume_map)
+                async with session.turn_overrides(
+                    getattr(human, "additional_kwargs", {}).get(TURN_OVERRIDES_KEY)
+                ):
+                    while True:
+                        try:
+                            result = await session.graph.ainvoke(invoke_input, config=session.config)
+                        except GraphRecursionError:
+                            # F27: stuck loop hit the super-step bound — surface partial
+                            # work + a readable notice instead of an opaque traceback.
+                            from langchain_core.messages import AIMessage
+
+                            snap = await session.graph.aget_state(session.config)
+                            partial = list((snap.values or {}).get("messages", []))
+                            result = {
+                                "messages": [
+                                    *partial,
+                                    AIMessage(
+                                        content=(
+                                            "I stopped because I hit the step limit for "
+                                            "this turn without finishing: likely repeating "
+                                            "an approach that wasn't working. Let me know if "
+                                            "you'd like me to continue differently."
+                                        )
+                                    ),
+                                ]
+                            }
+                            break
+                        interrupts = result.get("__interrupt__")
+                        if not interrupts:
+                            break
+                        resume_map = {}
+                        for intr in interrupts:
+                            req = InterruptRequest(**intr.value)
+                            resp = render_interactive(req, console)
+                            resume_map[intr.id] = resp.model_dump()
+                        invoke_input = Command(resume=resume_map)
 
                 # On a guardrail block the last message is the sole refusal; surface
                 # it verbatim. Otherwise assemble the whole turn so answer text the
@@ -738,7 +770,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="UI theme name (overrides the saved preference for this launch).",
     )
     parser.add_argument(
-        "--think", default=None, choices=["high", "medium", "low", "off"],
+        "--think", default=None, choices=["high", "medium", "low", "off", "xhigh", "max"],
         help="Seed the reasoning effort for this session (F15; /think to change live).",
     )
     parser.add_argument(

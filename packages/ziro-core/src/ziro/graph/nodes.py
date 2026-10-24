@@ -270,6 +270,8 @@ def make_agent_node(
 
         runner = HookRunner(HookRegistry({}))
 
+    _llm_box = [llm]
+
     # Compute once at build; registry is stable after graph construction.
     try:
         _all_deferred = registry.get(
@@ -302,6 +304,11 @@ def make_agent_node(
         already_bound = {t.name for t in core_tools + meta_tools}
         active = [t for t in active if t.name not in already_bound]
         tools = core_tools + meta_tools + active
+
+        # D87: a `#` run's disallowed-tools only ever remove tools from this turn.
+        excluded = set(registry.expand(list(cfg["turn_exclude_tools"]))) if cfg.get("turn_exclude_tools") else set()
+        if excluded:
+            tools = [t for t in tools if (registry.resolve_qualified_name(t.name) or t.name) not in excluded]
 
         # Per-turn tool-round budget (tool_policy.yaml). Hard first: at/above the
         # hard budget, offer NO tools so the reply cannot contain tool_calls →
@@ -342,7 +349,7 @@ def make_agent_node(
         # ``llm`` is an LLMAdapter — already retry-wrapped at construction (see
         # ziro.llm.providers.openrouter.adapter.OpenrouterAdapter.build). bind_tools
         # re-applies that same retry policy to the tool-bound runnable.
-        llm_with_tools = llm.bind_tools(tools)
+        llm_with_tools = _llm_box[0].bind_tools(tools)
 
         namespaces = sorted({d.namespace for d in registry.all_descriptors()})
         namespace_str = ", ".join(namespaces) if namespaces else "none registered"
@@ -444,25 +451,37 @@ def make_agent_node(
             try:
                 response = llm_with_tools.invoke([system] + clean_messages, config)
             except Exception as exc:
-                # Unknown capability was permissive; the provider said no. Remember
-                # it for this thread and resend the same turn with media stubbed.
-                # The resend is part of the same model round: pre_model fired
-                # once above and post_model fires once below, on its response.
-                from langchain_core.exceptions import ContextOverflowError
+                lowered = None
+                if _is_bad_request(exc) and "effort" in str(exc).lower():
+                    from ziro.llm import registry as _llm_registry
 
-                if isinstance(exc, ContextOverflowError) or not (sent_kinds and _is_bad_request(exc)):
-                    raise  # overflow is a size problem, not a media rejection
-                logger.warning("provider rejected media {}: {}", sorted(sent_kinds), exc)
-                if model:
-                    mark_rejected(model, provider, sent_kinds, thread_id)
-                clean_messages, sent_kinds, _ = prepare_for_model(
-                    raw_messages, model, provider, force_stub=True, thread=thread_id
-                )
-                rejected_note = "model rejected media; sent as text"
-                if rejected_note not in seen:
-                    seen.add(rejected_note)
-                    media_notices.append(rejected_note)
-                response = llm_with_tools.invoke([system] + clean_messages, config)
+                    lowered = _llm_registry.lower_effort_adapter(
+                        _llm_box[0], thread_id
+                    )
+                if lowered is not None:
+                    _llm_box[0] = lowered
+                    llm_with_tools = _llm_box[0].bind_tools(tools)
+                    response = llm_with_tools.invoke([system] + clean_messages, config)
+                else:
+                    # Unknown capability was permissive; the provider said no. Remember
+                    # it for this thread and resend the same turn with media stubbed.
+                    # The resend is part of the same model round: pre_model fired
+                    # once above and post_model fires once below, on its response.
+                    from langchain_core.exceptions import ContextOverflowError
+
+                    if isinstance(exc, ContextOverflowError) or not (sent_kinds and _is_bad_request(exc)):
+                        raise  # overflow is a size problem, not a media rejection
+                    logger.warning("provider rejected media {}: {}", sorted(sent_kinds), exc)
+                    if model:
+                        mark_rejected(model, provider, sent_kinds, thread_id)
+                    clean_messages, sent_kinds, _ = prepare_for_model(
+                        raw_messages, model, provider, force_stub=True, thread=thread_id
+                    )
+                    rejected_note = "model rejected media; sent as text"
+                    if rejected_note not in seen:
+                        seen.add(rejected_note)
+                        media_notices.append(rejected_note)
+                    response = llm_with_tools.invoke([system] + clean_messages, config)
             runner.run(
                 HookEvent.post_model, _hook_ctx(HookEvent.post_model, tool_result=response)
             )
@@ -670,6 +689,7 @@ def make_dynamic_tool_node(
         # F06: fetch durable allow-always grants once per turn (one store.search),
         # not per call. Skipped entirely when the gate is off.
         cfg = config["configurable"]
+        excluded = set(registry.expand(list(cfg["turn_exclude_tools"]))) if cfg.get("turn_exclude_tools") else set()
         perm_user = cfg.get("user_id", "default")
         perm_agent = cfg.get("agent_id", "default")
         durable_grants: set[str] = set()
@@ -716,6 +736,16 @@ def make_dynamic_tool_node(
                 or name
             )
             tool_source = registry.source_of(qname)
+
+            if qname in excluded:  # D87: checked before the F06 gate, never widens it
+                out_messages.append(
+                    ToolMessage(
+                        f"Tool '{name}' is disallowed for this turn by the skill that started it.",
+                        tool_call_id=call_id,
+                        status="error",
+                    )
+                )
+                continue
 
             # ── F06 permission gate (resolve qualified name, then allow/deny/ask) ──
             if _perm_policy is not None:
