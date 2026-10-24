@@ -47,7 +47,9 @@ def read_capped(path: Path, limit: int = MAX_FILE_BYTES) -> bytes:
 
     The file is opened non-blocking and checked with ``fstat`` on the open descriptor, so a FIFO
     never hangs the caller and there is no stat-then-open race."""
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+    # O_NONBLOCK / O_CLOEXEC do not exist on Windows (no FIFOs there; the fstat check below still applies).
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(path, flags)
     with os.fdopen(fd, "rb") as fh:
         if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
             raise UnsafeFile(f"{path.name} is not a regular file")
