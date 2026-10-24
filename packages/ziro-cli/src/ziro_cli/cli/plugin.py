@@ -487,6 +487,7 @@ def _trust(args: argparse.Namespace, trust_it: bool) -> int:
         return 1
     if not trust_it:
         trust.revoke_plugin_trust(plugin.id)
+        trust.revoke_plugin_persona_consent(plugin.id)  # an untrusted plugin keeps no persona either
         print(printable_ascii(f"untrusted {plugin.id}"))
         return 0
     cand = discovery.fresh_trust_candidate(plugin.id)  # consent and hash come from one fresh read

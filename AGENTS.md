@@ -683,13 +683,13 @@ explicitly trusted** — the security spine.
   that assigns PATH cannot drop them; it needs `configurable["plugins_headless"] is False` (missing = inert), a
   dir that stays inside the tree (no escaping symlink) and no path separator in it; a persistent bash respawns
   when the set changes. **Output styles** `<plugin>:<name>`: a consent-gated prompt grant (`prompt_grant`, bound
-  to the content hash), main agent prompt only, the body FENCED as plugin text (`text.prompt_block`);
+  to the content hash), main agent prompt only, the body FENCED as plugin text (`text.prompt_block`) and re-read from the style file after the trust check (never the import snapshot);
   precedence `force-for-plugin` > `-p --output-style` > `/output-style` (per workspace, `ui_prefs.json`). **Themes**
   `<plugin>:<slug>` (built by `text.theme_id`, the one function behind `/theme` and the info block) are read-only data palettes (hex colours only, known keys only); a WCAG AA contrast guard
   (4.5:1 text, 3:1 borders) falls back per slot until every approval, consent and error pair passes, and
   `/theme` and the `/settings` list build their names from one `discover_palettes()` snapshot (`theme_choices(palettes)`) (the REPL re-applies it after `/plugins`).
   **Bundles** `.mcpb`/`.dxt` extract (zip-slip and size caps) to `<plugin>/.mcpb-cache/` (Claude Code installs:
-  `<USER_ROOT>/plugins/data/<id>/mcpb-cache/`); the archive binding, env consent and url-bundle rules are under
+  `<USER_ROOT>/plugins/data/<id>/mcpb-cache/`) ONLY once the plugin is trusted (run-time `bundle_runtime_config`; the import reads `manifest.json` straight from the zip for the consent and extracts nothing; a cache dir that is a link is refused, and a local archive under a root `node_modules`/`.git`/`.mcpb-cache` or behind a symlink is "not found", because the trust hash would not cover its bytes); the archive binding, env consent and url-bundle rules are under
   "Trust hash" and "Bundle consent". **Info block**: `/plugins info` and `ziro plugin info` list each extra with its state as the RUNTIME sees it
   (the same functions that launch: thread override, policy gate, headless flag, cached trust verdict; the archive digest is
   memoized per path, size, mtime and inode, and a tree that has to be rebuilt IS rebuilt, under the bundle lock) and the real reason when one would not start (missing archive, blocked, option unset,
@@ -722,7 +722,7 @@ explicitly trusted** — the security spine.
   file at 8 MiB, the pending lines at 1,000 per thread; every line is SANITIZED (no ANSI, no control
   characters) and reaches the model FENCED as plugin data (never an instruction). **One per session**: the
   "already started" mark and the spawn ceiling belong to the manager, so a thread switch never starts a second
-  copy and an exited monitor frees its slot. The lines follow the session's CURRENT thread
+  copy and an exited monitor frees its slot (its process GROUP is killed too: a child the command backgrounded does not outlive it, `BackgroundShell.kill_leftovers`). The `${CLAUDE_PLUGIN_ROOT}`/`${CLAUDE_PLUGIN_DATA}`/`${CLAUDE_PROJECT_DIR}` paths are quoted for the quote context they land in (`monitors._quote_path`: plain paths as they are, otherwise single-, double- or no-quote style; a path with special characters inside `$(..)`, backticks, `<<` or `$'..'` refuses the monitor). The lines follow the session's CURRENT thread
   (`manager.switch_thread`, called by `TurnRunner.switch_thread`/`new_thread` and
   `ChatSession.switch_thread`/`clear_thread`): the model of the active thread reads them and the REPL prints
   them there; a `/clear` drops the lines the cleared conversation had not read but keeps the processes (D101).
@@ -775,7 +775,9 @@ explicitly trusted** — the security spine.
   (`builtins._commit_in_thread`), and the dependency staging after a commit is a worker job too;
   `_LogConsole.print` posts
   non-UI-thread writes to the UI thread. `update` never pre-revokes trust and never re-enables a disabled
-  plugin; `retrust` re-consents an installed tree. A cancelled install, update or retrust exits 2 in the CLI.
+  plugin; `retrust` re-consents an installed tree and is BOUND to the tree shown: the dry run returns its
+  `content_hash`, `/plugins confirm` passes it as `expected_hash` (a newer version refuses), and the tree is
+  re-checked after the consent returns; `/plugins confirm safe` never runs a pending command source. A cancelled install, update or retrust exits 2 in the CLI.
   A plugin command is a UTILITY op, not a session switch: the TUI runs it through `_run_utility` (no
   "Switching ..." notice, the transcript is not cleared).
   TUI `PluginPanel`.
@@ -794,8 +796,8 @@ explicitly trusted** — the security spine.
   everywhere a source is stored (marketplace add, install, download) so it never reaches the registry, the
   ledger or a log, and any stored one is shown through `fetchers.redact`; downloads are https-only, DNS-pinned, max 5 redirects, never
   loopback/link-local/metadata (`classify_address`), archives bounded (entries, bytes, zip directory) and
-  extracted through `safe_extract` (a corrupt archive of any kind leaves as `FetchError`); `git-subdir` and `local` copy links as links and refuse one that
-  resolves outside the tree (`_refuse_escaping_links`); npm runs in an empty tmp cwd with empty user/global config and the
+  extracted through `safe_extract` (a corrupt archive of any kind leaves as `FetchError`); `installer._stage_spec` refuses a link that resolves outside the staged tree for EVERY source kind
+  (`fetchers.refuse_escaping_links`, after the strip; it runs once, so a new kind is covered); npm runs in an empty tmp cwd with empty user/global config and the
   registry forced, and refuses tarball-looking names. Every child runs in its own process group and a
   timeout kills the tree (`core/proctree.py::kill_tree`, the one helper, shared with shell and CC hooks; it
   only signals a group the child leads and never our own). A `command`
@@ -810,15 +812,15 @@ explicitly trusted** — the security spine.
   "the marketplace does not offer it"), in `ziro plugin list`, `ziro plugin info` and `/plugins`; installing
   the dependency later brings the plugin back on its own, with no reinstall.
 - **Trust hash** (`core/trust.py`, `TRUST_HASH_ALGO = 4`: every path and content is length-prefixed, so no two trees share a hash; a record of algorithm 3 (or older) is recomputed under ITS OWN framing and migrates only when that still matches) skips `.git/`, `.mcpb-cache/` (except top-level `.mcpb-cache/downloads/`,
-  which is hashed; a staged tree has every `.mcpb-cache` stripped, so a plugin cannot ship unhashed code there) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
+  which is hashed; a staged tree has every `.mcpb-cache`, `node_modules` and `.git` (any depth) stripped, so a plugin cannot ship unhashed code there; the walk does not even list the excluded root dirs) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
   or repairing packages never untrusts). An extracted `.mcpb`/`.dxt` bundle lives in that excluded cache, so it
   is bound to the consented ARCHIVE bytes: the ARCHIVE is the authority (`plugins/bundles.py`: the archive is
   re-hashed and the tree is compared with the files the archive holds, derived from the archive's own bytes),
   and the record OUTSIDE the plugin tree (`<USER_ROOT>/bundle-records.json`, keyed by the install's cache dir,
   the archive's sha256 AND the plugin's content hash, holding the path of the tree it vouches for) is only a
   CACHE: a record that was planted together with a tree never makes that tree pass, because the tree is
-  compared with the archive and never with the record. Before every use (the import, the run-time resolution
-  and the MCP launch alike) the tree is verified, and a mismatch (a planted tree, an edited file, an archive
+  compared with the archive and never with the record. Before every use (the run-time resolution
+  and the MCP launch alike; the import extracts nothing) the tree is verified, and a mismatch (a planted tree, an edited file, an archive
   that was touched after the extraction) is removed and rebuilt from the archive; the check, the delete and the extraction run under a cross-process
   lock keyed by the cache dir (`state/fileio.file_lock`), the archive digest is memoized per (path, size, mtime_ns, inode)
   except at the launch seam (`verify_at_spawn` hashes for real), and the record file never decides what is deleted (only
@@ -833,7 +835,8 @@ explicitly trusted** — the security spine.
   an executable of a nested directory on the PATH and the consent has to cover it (D53). A tree holding a directory the walk cannot enter is never
   consented to and its hash folds that path in. The trust store is written under a file lock, atomically (`state/fileio.file_lock`; the lock file holds one byte, so the Windows `msvcrt` lock really engages; on POSIX a SYMLINK at the lock path is refused (`O_NOFOLLOW`) and the write is refused too, because a lock that acts on another file is not a lock; on Windows there is no `O_NOFOLLOW`, so the lock path is opened as it is and the write stays atomic). An algorithm-1 record (no marker: every file of the tree was hashed) migrates silently (also when the legacy and current hashes agree) only when the
   tree holds no symlink resolving outside the plugin root; otherwise the legacy comparison keeps
-  applying. An algorithm-2 record (the excluded names were skipped at any depth) migrates only when the tree holds nothing under a nested excluded directory: otherwise that content was never covered by the consent, so the hash changed and the plugin needs a new consent (the record is left in place, MARKED `needs_consent`, so `ziro plugin list` / `/plugins` show "pending consent" and the retrust hint; it is never silently re-trusted). A future-algorithm record is never rewritten. The marketplace entry is written into the tree
+  applying. A link resolving outside the root is folded into the algorithm-4 hash as its link TEXT (tag `O`), so such a link
+  can never join a consented tree (also a root `.mcpb-cache` that is a link: the old consent stops matching and the extraction still refuses it; the number stays 4 because algorithm 4 was introduced in this same stack, and an algorithm-4 record of such a tree simply mismatches, so it re-consents); an algorithm-2/3 record of a tree holding one is marked `needs_consent`. An algorithm-2 record (the excluded names were skipped at any depth) migrates only when the tree holds nothing under a nested excluded directory: otherwise that content was never covered by the consent, so the hash changed and the plugin needs a new consent (the record is left in place, MARKED `needs_consent`, so `ziro plugin list` / `/plugins` show "pending consent" and the retrust hint; it is never silently re-trusted). A future-algorithm record is never rewritten. The marketplace entry is written into the tree
   as `.ziro-entry.json`, so the hash covers it, and the entry `source` is rewritten to the canonical `./`
   when it resolves to the marketplace root (`plugins/entry_source.py::source_resolves_to_root`, the one
   place that decides "is root"). K10: a root entry that lists `skills` loads only those, never the default
@@ -868,7 +871,11 @@ explicitly trusted** — the security spine.
   update, auto-update, search/refresh (a refused marketplace is never fetched) and session start
   (`cc_settings.marketplace_allowed`; `discovery.policy_blocked_pairs()` is the one set the activation and
   the notices read). An unpinned blocklist entry blocks every ref/path of that repo (a pinned one only its
-  own); the allowlist stays exact. The entry's own source is checked against the blocklist only. The ledger
+  own); the allowlist stays exact. The entry's own source is checked against the blocklist only, for EVERY kind (`marketplace.spec_refusal`):
+  an `archive` as its url (`_canon` folds the GitHub archive, `codeload`, `api` tarball and `ssh.github.com`
+  spellings into `github.com/<owner>/<repo>`) plus its host, an `npm` entry as its registry host, a `command`
+  is refused while any policy is set (no policy can read what a command fetches). Entry git sources are
+  `https`/`ssh` only. The ledger
   records `market_source`, so re-pointing a marketplace does not un-block an installed plugin; untrusted
   project settings contribute nothing to either list. `extraKnownMarketplaces` are offered once per source
   (`marketplace_prompts.json`, keyed by name plus canonical source, global across projects; a refusal is
@@ -888,7 +895,7 @@ explicitly trusted** — the security spine.
   loguru records go to `<workspace data>/logs/plugin-autoupdate.log`, never stderr
   (`main._route_autoupdate_logging`).
 - **Node packages (D93)**: `plugins/node_deps.py` installs a Ziro-installed, trusted plugin's packages the
-  way Claude Code does, under strict rules. A `node_modules` (and `.mcpb-cache`) a plugin SHIPS is never kept: every staged
+  way Claude Code does, under strict rules. A `node_modules`, `.mcpb-cache` or `.git` a plugin SHIPS is never kept: every staged
   tree is stripped before hashing (fail-closed on an unreadable dir) and the packages are rebuilt from the
   hashed lockfile; the record of what Ziro installed lives in a Ziro-owned state file keyed by the install id
   (`<USER_ROOT>/node-deps.json`: the tree path plus the lockfile and `package.json` digests), NEVER in the
@@ -928,8 +935,11 @@ explicitly trusted** — the security spine.
 - **SDK hermetic**: `create_agent` surfaces zero plugins by default; opt in
   `plugins=True|["cc/x"]|PluginConfig`. Docs: `docs/superpowers/specs/2026-07-1{0,4}-*.md`.
 - **User config (PR 4)** `plugins/user_config.py`: strict `userConfig` schema; non-sensitive values in
-  `<USER_ROOT>/plugins/config.json`, sensitive ONLY in the OS credential store via `keyring` (no backend =
-  refuse, never plaintext); CC `pluginConfigs` from `~/.claude/settings.json` (user file only,
+  `<USER_ROOT>/plugins/config.json`, sensitive ONLY in the OS credential store via `keyring` (no backend, or a plaintext/file one
+  such as `keyrings.alt` or priority < 1 = refuse, never plaintext). The `$sensitive_set` marker in `config.json` is
+  AUTHORITATIVE: a secret it does not list is never read; `unset` with the marker set and no store raises;
+  `installer.remove` (without `--keep-data`) deletes the secrets and the options (`forget_plugin`); a
+  `config.json` that is not JSON is kept as `config.json.bad`. `untrust` also revokes the persona consent. CC `pluginConfigs` from `~/.claude/settings.json` (user file only,
   `$CLAUDE_CONFIG_DIR` honored, as it is for the CC plugin and skills dirs) are defaults.
   `${user_config.KEY}` expands in MCP config and exec-form hook args (all values) and in Markdown
   (sensitive becomes `<sensitive:KEY>`); refused at import in shell-form hooks, monitors, `headersHelper`.

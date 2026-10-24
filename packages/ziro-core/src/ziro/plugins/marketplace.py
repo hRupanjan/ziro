@@ -534,16 +534,49 @@ def source_dict_for_spec(spec: SourceSpec, name: str = "") -> dict[str, object]:
 
     A ``git-subdir`` source is checked as its repository: the blocklist matches
     a git url, and the subdirectory must not make a blocked repository look
-    like another one."""
+    like another one. An ``archive`` is checked as its url (the policy
+    canonicalises a GitHub archive path to the repository) and an ``npm``
+    package as its registry url; a ``command`` has no source the policy can
+    read (see :func:`spec_refusal`)."""
     out: dict[str, object] = {}
     if spec.kind in ("git", "git-subdir"):
         out = {"source": "git", "url": spec.url}
+    elif spec.kind == "archive":
+        out = {"source": "url", "url": spec.url}
+    elif spec.kind == "npm":
+        out = {"source": "url", "url": spec.registry or fetchers.NPM_DEFAULT_REGISTRY}
     elif spec.kind == "local":
         resolved = _resolve_path(Path(spec.path)) if spec.path else None
         out = {"source": "directory", "path": resolved.as_posix() if resolved is not None else spec.path}
     if name:
         out["name"] = name
     return out
+
+
+def policy_active() -> bool:
+    """True when a blocklist or an allowlist is in force."""
+    policy = _market_policy()
+    return bool(policy.blocked_marketplaces) or policy.strict_known_marketplaces is not None
+
+
+def spec_refusal(spec: SourceSpec, name: str, *, allowlist: bool) -> str | None:
+    """The policy refusal for the source a spec fetches, or ``None``. Covers every kind: a repository, an
+    archive url, an npm registry host and (fail closed) a ``command``, which can fetch anything, so no
+    policy can be evaluated for it."""
+    if spec.kind == "command":
+        if policy_active():
+            return (f'Plugin source "{printable_ascii(fetchers.redact(name))[:120]}" runs a command, which the marketplace '
+                    "policy cannot check, so it is not allowed while a marketplace policy is set")
+        return None
+    source = source_dict_for_spec(spec, name)
+    if not source.get("source"):
+        return None
+    if spec.kind == "npm":
+        return check_source_host(source)  # a registry url has no repository path to canonicalise: judge its host
+    refusal = check_source(source, allowlist=allowlist)
+    if refusal is None and spec.kind == "archive":
+        refusal = check_source_host(source)  # a blocked url also blocks its host
+    return refusal
 
 
 # --- the Claude Code extra known marketplaces (D24, D58) ----------------------
@@ -1368,7 +1401,7 @@ def _read_marketplace_json(path: Path) -> dict | None:
     try:
         # json.loads raises ValueError (JSONDecodeError) and UnicodeDecodeError alike
         data = json.loads(raw.decode("utf-8"))
-    except ValueError:
+    except (ValueError, RecursionError):  # a deeply nested file must not abort a search of every marketplace
         return None
     return data if isinstance(data, dict) else None
 
@@ -1692,12 +1725,12 @@ def _dict_source_spec(
     return unsupported()
 
 
-_REMOTE_GIT_SCHEMES = frozenset({"https", "http", "ssh", "git"})
+_REMOTE_GIT_SCHEMES = frozenset({"https", "ssh"})  # a plaintext transport lets the network swap the plugin before the consent hash
 _SCHEME_PREFIX = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+:")
 
 
 def _remote_git_url(text: str) -> str | None:
-    """``text`` when it is a real remote git url (``https``/``http``/``ssh``/``git``
+    """``text`` when it is a real remote git url (``https``/``ssh``
     or ``git@host:path``) the fetcher accepts; None for a path, ``file:`` or
     anything else. A marketplace entry never reaches a local repo through this."""
     url = text.strip()

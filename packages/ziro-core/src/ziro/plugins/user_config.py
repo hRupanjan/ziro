@@ -180,6 +180,9 @@ def parse_user_config(raw: object) -> tuple[dict[str, UserConfigOption], list[st
             errors.append(f'userConfig key "{_clean(key)}" is not a valid identifier')
         elif not isinstance(spec, dict):
             errors.append(f"userConfig.{key} must be an object")
+        elif any(k.upper() == key.upper() for k in schema):
+            # CLAUDE_PLUGIN_OPTION_<KEY> upper-cases the key: two keys would share one variable
+            errors.append(f'userConfig key "{key}" differs from an earlier key only by case')
         else:
             try:
                 schema[key] = UserConfigOption.model_validate(spec)
@@ -352,19 +355,43 @@ def _locked() -> Iterator[None]:
         if sys.platform == "win32":
             import msvcrt
 
-            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # raises OSError after about 10 s of contention
         else:
             import fcntl
 
             fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        os.close(fd)
+        raise UserConfigError("plugin options could not be saved: the option store is busy") from None
+    try:
         yield
     finally:
+        if sys.platform == "win32":
+            import msvcrt
+
+            with contextlib.suppress(OSError):
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
         os.close(fd)  # closing releases the lock
+
+
+def _quarantine_bad_store() -> None:
+    """A config.json that is not JSON is moved to config.json.bad before a save replaces it, so the
+    options and ``$sensitive_set`` markers it held can still be recovered by hand."""
+    path = _config_path()
+    try:
+        json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        with contextlib.suppress(OSError):
+            os.replace(path, path.with_name("config.json.bad"))
+    except OSError:
+        pass  # missing: nothing to keep; unreadable: _load_store raises
 
 
 def _update_store(change: Callable[[dict[str, dict[str, object]]], bool]) -> None:
     """Re-read the store under the lock, apply ``change`` (True = modified), save atomically."""
     with _locked():
+        _quarantine_bad_store()
         store = _load_store()
         if change(store):
             _save_store(store)
@@ -388,6 +415,8 @@ def _schema(plugin: object) -> dict[str, UserConfigOption]:
 
 
 def keyring_available() -> bool:
+    """True only for a real OS credential store. A plaintext or file backend (``keyrings.alt``, or one an
+    environment variable selects) does not count: "never plaintext" must hold on a headless box too."""
     try:
         import keyring
         from keyring.backends import chainer, fail, null
@@ -395,9 +424,18 @@ def keyring_available() -> bool:
         backend = keyring.get_keyring()
         if isinstance(backend, fail.Keyring | null.Keyring):
             return False
-        return not (isinstance(backend, chainer.ChainerBackend) and not list(backend.backends))
+        if isinstance(backend, chainer.ChainerBackend):
+            # set_password goes to the first child that accepts it
+            children = list(backend.backends)
+            if not children:
+                return False
+            backend = children[0]
+        return not (type(backend).__module__.startswith("keyrings.alt") or backend.priority < 1)
     except Exception:  # noqa: BLE001, no usable backend is the answer, not an error
         return False
+
+
+NO_CREDENTIAL_STORE = "No OS credential store is available"
 
 
 def _secret_name(plugin_id: str, key: str) -> str:
@@ -420,18 +458,22 @@ def _values(plugin: object, *, include_sensitive: bool, peek: bool = False) -> d
 
     The marker is a claim, not a fact: a secret deleted outside Ziro still reads
     ``<set>`` and satisfies ``missing_required`` until the option is re-saved. That is
-    the accepted cost of showing the state without reading the keyring."""
+    the accepted cost of showing the state without reading the keyring. It is also
+    the only thing that lets a secret be read at all."""
     pid: str = getattr(plugin, "id", "")
     schema = _schema(plugin)
     stored = _load_store().get(pid, {})
     cc = cc_settings.load_cc_settings(cc_settings.default_project_dir()).plugin_configs.get(cc_settings.cc_key(pid), {})
     held = stored.get(_SET_MARK)
-    have_keyring = include_sensitive and not peek and any(o.sensitive for o in schema.values()) and keyring_available()
+    held_keys = held if isinstance(held, list) else []
+    have_keyring = include_sensitive and not peek and any(k in held_keys for k, o in schema.items() if o.sensitive) \
+        and keyring_available()
     out: dict[str, str] = {}
     for key, opt in schema.items():
         if opt.sensitive:
-            secret = _secret_get(pid, key) if have_keyring else None
-            if peek and include_sensitive and isinstance(held, list) and key in held:
+            # the marker is authoritative: a secret it does not list (removed, unset, stale) is never read
+            secret = _secret_get(pid, key) if have_keyring and key in held_keys else None
+            if peek and include_sensitive and key in held_keys:
                 out[key] = "<set>"
             elif secret is not None:
                 out[key] = secret
@@ -477,7 +519,8 @@ def set_value(plugin_id: str, key: str, value: str) -> None:
     if opt.sensitive:
         if not keyring_available():
             raise UserConfigError(
-                f"No OS credential store is available, so {key} was not saved. Sensitive values are never written to disk."
+                f"{NO_CREDENTIAL_STORE}, so {key} was not saved. Sensitive values are never written to disk"
+                " (a plaintext or file backend does not count)."
             )
         failure = ""
         try:
@@ -523,6 +566,10 @@ def unset_value(plugin_id: str, key: str) -> None:
                     keyring.delete_password(KEYRING_SERVICE, name)
             except Exception as exc:  # noqa: BLE001
                 failure = type(exc).__name__
+        elif key in _held_keys(plugin_id):
+            # The secret cannot be deleted without a store: say so and keep the marker, instead of
+            # reporting an unset that the next session with a store would undo.
+            raise UserConfigError(f"{NO_CREDENTIAL_STORE}, so {key} could not be removed.")
         if failure:
             raise UserConfigError(f"The OS credential store refused to remove {key}: {failure}")
         _update_store(lambda store: plugin_id in store and _mark_held(store, plugin_id, key, held=False))
@@ -533,6 +580,29 @@ def unset_value(plugin_id: str, key: str) -> None:
         return entry.pop(key, _MISSING) is not _MISSING
 
     _update_store(change)
+
+
+def _held_keys(plugin_id: str) -> list[object]:
+    held = _load_store().get(plugin_id, {}).get(_SET_MARK)
+    return held if isinstance(held, list) else []
+
+
+def forget_plugin(plugin_id: str) -> None:
+    """A removed plugin leaves no options and no secrets behind (a plugin later installed under the same
+    id must not inherit them). Never raises: a store that cannot be read or a keyring that refuses is logged."""
+    try:
+        held = [k for k in _held_keys(plugin_id) if isinstance(k, str)]
+        if held and keyring_available():
+            import keyring
+
+            for key in held:
+                try:
+                    keyring.delete_password(KEYRING_SERVICE, _secret_name(plugin_id, key))
+                except Exception:  # noqa: BLE001, an absent entry or a refusal: the marker goes either way
+                    logger.warning("plugin option {} could not be deleted from the credential store", key)
+        _update_store(lambda store: store.pop(plugin_id, None) is not None)
+    except Exception:  # noqa: BLE001
+        logger.debug("the plugin options could not be removed")
 
 
 _MISSING = object()
@@ -606,10 +676,13 @@ def code_values(plugin_id: str) -> CodeValues:
 
 
 def argv_values(plugin_id: str) -> dict[str, str]:
-    """The code view minus sensitive options: an argv entry shows in ``ps``, so a secret never goes there."""
+    """The code view minus sensitive options: an argv entry shows in ``ps``, so a secret never goes there.
+    Sensitive options are not even read (a hook run would otherwise read the keyring just to drop them)."""
     plugin = _plugin(plugin_id)
-    sensitive = {k for k, o in _schema(plugin).items() if o.sensitive}
-    return {k: v for k, v in code_values(plugin_id).items() if k not in sensitive}
+    if plugin is None:
+        return {}
+    values = _values(plugin, include_sensitive=False)
+    return {k: values.get(k, "") for k, o in _schema(plugin).items() if not o.sensitive}
 
 
 def sensitive_ref(plugin_id: str, text: str) -> str | None:
@@ -649,9 +722,10 @@ def component_blocked(plugin: Plugin, comp: PluginComponent) -> str | None:
         kind = comp.kind.replace("_", " ")
         return (f"{kind} {printable_ascii(comp.name)[:80]} is off: "
                 "plugin options could not be read")
-    except Exception:  # noqa: BLE001, an advisory check must never break discovery
+    except Exception:  # noqa: BLE001, a failed check never breaks discovery, and never lets a component run
         logger.debug("component_blocked failed for {}", getattr(plugin, "id", "?"))
-        return None
+        kind = comp.kind.replace("_", " ")
+        return f"{kind} {printable_ascii(comp.name)[:80]} is off: its plugin options could not be checked"
 
 
 def blocked_components(plugin: Plugin) -> list[str]:
@@ -686,8 +760,8 @@ def hooks_blocked(plugin_id: str) -> bool:
                                      _cc_settings_stamp())
     except OSError:
         stamp = (discovery._REGISTRY, None)
-    except Exception:  # noqa: BLE001
-        return False
+    except Exception:  # noqa: BLE001, a gate that cannot be evaluated stays closed
+        return True
     now = time.monotonic()
     hit = _hooks_blocked_cache.get(plugin_id)
     if hit is not None and hit[1] == stamp and now - hit[0] < _HOOKS_TTL:
@@ -704,8 +778,8 @@ def hooks_blocked(plugin_id: str) -> bool:
                 # OFF. Running it without the options it needs is the fail-open
                 # direction of a configuration gate.
                 blocked = True
-    except Exception:  # noqa: BLE001
-        return False
+    except Exception:  # noqa: BLE001, a gate that cannot be evaluated stays closed
+        return True
     _hooks_blocked_cache[plugin_id] = (now, stamp, blocked)
     return blocked
 

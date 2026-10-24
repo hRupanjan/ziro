@@ -102,6 +102,9 @@ class InstallResult:
     command: str | None = None
     # The notes the resolution produced (a rename notice, a skipped entry...).
     notes: list[str] = field(default_factory=list)
+    # A retrust's dry run: the content hash of the tree whose grants it showed, so the
+    # confirm can refuse a tree that changed since (``retrust(expected_hash=...)``).
+    content_hash: str = ""
 
 
 @dataclass
@@ -327,7 +330,7 @@ MAX_SEGMENT_CHARS = 128  # a segment becomes a directory name: keep it inside ev
 
 
 def _slot_error(slot: str) -> str:
-    if slot in _RESERVED_SLOTS:
+    if slot.casefold() in _RESERVED_SLOTS:  # case-insensitive filesystems: DATA is the data root
         return f"a plugin named '{slot}' cannot be installed: that name is reserved"
     if not _SLOT_OK.fullmatch(slot):
         return "plugin name is not a safe install directory name"
@@ -341,7 +344,7 @@ def segment_error(name: str) -> str:
     separator) and never a reserved name (``data``, ``.staging``, ``installed.json``).
     A segment is also a directory name, so it stays short.
     """
-    if name in _RESERVED_SLOTS:
+    if name.casefold() in _RESERVED_SLOTS:
         return "is a reserved install name"
     if len(name) > MAX_SEGMENT_CHARS:
         return "is too long for an install name"
@@ -358,12 +361,17 @@ def _resolved(path: Path) -> Path | None:
         return None
 
 
+def _same_path(a: Path, b: Path) -> bool:
+    """Equal paths, compared case-insensitively too: on macOS and Windows ``DATA`` is the data root."""
+    return a == b or str(a).casefold() == str(b).casefold()
+
+
 def _rmtree(path: Path, *, root: Path | None = None) -> None:
     # Only ever delete a strict child of the plugins dir, never the plugins root, the user
     # root or the shared data root (which holds every plugin's data).
     pdir = (root or _plugins_dir("user")).resolve()
     target = path.resolve()
-    if target.parent != pdir or target == vars.data_root().resolve():
+    if target.parent != pdir or _same_path(target, vars.data_root().resolve()):
         return
     fetchers.rmtree(path)
 
@@ -381,7 +389,7 @@ def _install_path_allowed(path: Path, root: Path) -> bool:
     if target is None or base is None or target == base:
         return False
     data_root = _resolved(vars.data_root())
-    if data_root is not None and target == data_root:
+    if data_root is not None and _same_path(target, data_root):
         return False
     if target.parent == base:
         # <root>/<slot> (the legacy layout); a reserved or dotted name (.versions,
@@ -466,15 +474,11 @@ def _policy_refusal(
     from ziro.plugins import marketplace
 
     try:
-        source = marketplace.source_dict_for_spec(spec, display_source or spec.display())
+        name = display_source or spec.display()
         if market:
             refusal = marketplace.check_marketplace(market)
-            if refusal or not source.get("source"):
-                return refusal or ""
-            return marketplace.check_source(source, allowlist=False) or ""
-        if not source.get("source"):
-            return ""
-        return marketplace.check_source(source) or ""
+            return refusal or marketplace.spec_refusal(spec, name, allowlist=False) or ""
+        return marketplace.spec_refusal(spec, name, allowlist=True) or ""
     except Exception:  # noqa: BLE001 - a policy check must never raise
         logger.debug("the marketplace policy check failed")
         return marketplace.not_allowed_message(market or display_source)
@@ -499,11 +503,10 @@ def installed_policy_refusal(entry: dict) -> str:
             raw = entry.get("spec")
             if refusal or not isinstance(raw, dict):
                 return refusal or ""
-            source = marketplace.source_dict_for_spec(SourceSpec.from_json(raw), market)
-            return (marketplace.check_source(source, allowlist=False) if source.get("source") else None) or ""
+            return marketplace.spec_refusal(SourceSpec.from_json(raw), market, allowlist=False) or ""
         source_text = str(entry.get("source") or "")
         spec = SourceSpec("git", url=source_text) if _looks_git(source_text) else SourceSpec("local", path=source_text)
-        return marketplace.check_source(marketplace.source_dict_for_spec(spec, source_text)) or ""
+        return marketplace.spec_refusal(spec, source_text, allowlist=True) or ""
     except Exception:  # noqa: BLE001 - a policy check must never raise
         logger.debug("the marketplace policy check failed")
         return marketplace.not_allowed_message(str(market or entry.get("source") or ""))
@@ -587,9 +590,9 @@ def _stage_spec(
         _rmtree(staging, root=pdir)
         return InstallResult("error", "", None, f"fetch failed: {exc}", None)
 
-    # A node_modules or .mcpb-cache the PLUGIN ships is never kept (D93, D103):
-    # the trust hash excludes both, so a hashed hooks.json (or MCP server) could
-    # point at code the user never consented to. The packages Ziro installs are
+    # A node_modules, .mcpb-cache or .git the PLUGIN ships is never kept (D93, D103):
+    # the trust hash excludes all three at the root, so a hashed hooks.json (or MCP
+    # server) could point at code the user never consented to. The packages Ziro installs are
     # rebuilt from the hashed lockfile after the commit. The strip happens here,
     # in the one place every staged tree goes through (install, update, every
     # source).
@@ -600,6 +603,16 @@ def _stage_spec(
     except OSError as exc:
         _rmtree(staging, root=pdir)
         return InstallResult("error", "", None, f"the shipped node_modules could not be removed: {exc}", None)
+
+    # A link that resolves outside the staged tree is refused for EVERY source kind:
+    # the trust hash cannot cover what lives outside the tree, so a hashed hooks.json
+    # could run code that changes after the consent (a relative link that dangles in
+    # the staging dir resolves into the marketplace cache once the tree is moved).
+    try:
+        fetchers.refuse_escaping_links(staging, f"{spec.kind} source")
+    except fetchers.FetchError as exc:
+        _rmtree(staging, root=pdir)
+        return _fetch_error_result(exc, spec, approve_command)
 
     if entry is not None:
         try:
@@ -1505,11 +1518,16 @@ def is_older(new: str, old: str) -> bool:
         return False
 
 
-def retrust(plugin_id: str, *, consent: ConsentFn) -> InstallResult:
+def retrust(plugin_id: str, *, consent: ConsentFn, expected_hash: str | None = None) -> InstallResult:
     """Consent to the INSTALLED tree again (no refetch): the answer to a
     "pending trust" update. ``install`` records the trust at the current hash
     and clears the pending flag; ``safe_only`` keeps the plugin untrusted;
-    ``cancel`` changes nothing. Never raises."""
+    ``cancel`` changes nothing. Never raises.
+
+    The consent is bound to the tree the user was shown: ``InstallResult.content_hash``
+    carries its hash, ``expected_hash`` (a confirm that follows a dry run) refuses a
+    tree that differs (the auto-update thread can commit a newer version in between),
+    and the tree is checked again after the consent returns, before anything is recorded."""
     pid = normalize_plugin_id(plugin_id)
     entry = _load_ledger().get(pid)
     if not isinstance(entry, dict):
@@ -1531,12 +1549,20 @@ def retrust(plugin_id: str, *, consent: ConsentFn) -> InstallResult:
     except Exception as exc:  # noqa: BLE001
         return InstallResult("error", pid, None, f"import failed: {exc}", None)
     manifest = dataclasses.replace(build_consent_manifest(plugin), plugin_id=pid)
+    seen = trust.plugin_content_hash(path)
+    changed = InstallResult("error", pid, str(path),
+                            "the plugin changed since its grants were shown, run retrust again", manifest)
+    if expected_hash is not None and seen != expected_hash:
+        return changed
     try:
         decision = consent(manifest)
     except Exception:  # noqa: BLE001 - a failing prompt is a refusal
         decision = "cancel"
     if decision not in ("install", "safe_only"):  # cancel, and anything unknown
-        return InstallResult("cancelled", pid, str(path), "cancelled", manifest)
+        return InstallResult("cancelled", pid, str(path), "cancelled", manifest, content_hash=seen)
+    now = _load_ledger().get(pid)
+    if not isinstance(now, dict) or now.get("path") != raw_path or trust.plugin_content_hash(path) != seen:
+        return changed  # the tree (or the version the ledger points at) moved while the user decided
     if decision == "safe_only":
         try:
             trust.revoke_plugin_trust(pid)
@@ -1782,6 +1808,10 @@ def remove(plugin_id: str, *, keep_data: bool = False) -> bool:
         trust.revoke_plugin_persona_consent(plugin_id)
     except OSError:
         logger.debug("the plugin trust record could not be removed")
+    if not keep_data:
+        from ziro.plugins import user_config
+
+        user_config.forget_plugin(plugin_id)  # stored secrets and options must not outlive the plugin
     try:
         discovery.reload_registry()
     except Exception:  # noqa: BLE001 - a scan failure never fails the removal

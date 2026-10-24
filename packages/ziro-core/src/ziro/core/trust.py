@@ -306,19 +306,49 @@ def _update_hash(h: _Hasher, rel: str, data: bytes | None, *, tag: bytes = b"F")
         h.update(b"D" + len(data).to_bytes(8, "big") + data)
 
 
-def _iter_plugin_entries(base: Path) -> Iterator[tuple[Path, Path]]:
-    """Every entry under ``base`` with its path relative to ``base``.
+def _pruned_children(rel: Path, entries: list[os.DirEntry[str]]) -> list[os.DirEntry[str]]:
+    """The children the current algorithm hashes: under an excluded directory at the ROOT of the tree
+    nothing is entered (a 20k-file ``node_modules`` costs seconds to list), but the bundle cache's
+    download folder."""
+    if not rel.parts:
+        return entries
+    if len(rel.parts) == 1 and rel.parts[0] in HASH_EXCLUDED_DIRS:
+        return [e for e in entries if rel.parts[0] == HASH_INCLUDED_PATHS[0] and e.name == HASH_INCLUDED_PATHS[1]]
+    return entries
+
+
+def _iter_plugin_entries(base: Path, *, prune: bool = False) -> Iterator[tuple[Path, Path]]:
+    """Every entry under ``base`` with its path relative to ``base``, in path order (a directory's
+    content follows the directory, the order ``sorted(base.rglob("*"))`` gave).
 
     Symlinked directories are not descended into (the walk the previous
-    algorithm made)."""
+    algorithm made). ``prune`` leaves the excluded root directories unlisted
+    (only the current algorithm may: the legacy one covers every file)."""
     if not base.is_dir():
         return
-    for f in sorted(base.rglob("*")):
+
+    def children(directory: Path) -> Iterator[os.DirEntry[str]]:
         try:
-            rel = f.relative_to(base)
-        except ValueError:  # pragma: no cover - rglob never leaves base
+            with os.scandir(directory) as it:
+                entries = sorted(it, key=lambda e: e.name.lower() if os.name == "nt" else e.name)
+        except OSError:  # a directory the walk cannot enter (see _unreadable_dirs)
+            return iter(())
+        return iter(_pruned_children(directory.relative_to(base), entries) if prune else entries)
+
+    stack = [children(base)]
+    while stack:
+        entry = next(stack[-1], None)
+        if entry is None:
+            stack.pop()
             continue
-        yield f, rel
+        path = Path(entry.path)
+        yield path, path.relative_to(base)
+        try:
+            descend = entry.is_dir(follow_symlinks=False)
+        except OSError:
+            descend = False
+        if descend:
+            stack.append(children(path))
 
 
 def _relative_posix(path: Path, base: Path) -> str:
@@ -349,7 +379,7 @@ def _unreadable_dirs(base: Path) -> list[str]:
         except OSError:
             found.append(_relative_posix(current, base))
             continue
-        for entry in entries:
+        for entry in _pruned_children(current.relative_to(base), entries):
             try:
                 if entry.is_dir(follow_symlinks=False):
                     stack.append(Path(entry.path))
@@ -366,7 +396,8 @@ def _plugin_hashes(plugin_dir: Path, *, read_all: bool, framed: bool = True) -> 
     One walk of the tree, one read per file: the current algorithm hashes the
     plugin content only (the excluded directories at the root of the tree and
     the files that resolve outside the root are skipped), the legacy algorithm
-    covers every file of the tree.
+    covers every file of the tree. A link that resolves outside the root is folded in
+    as its link text (a distinct tag), so it can never be added to a consented tree unseen.
 
     ``read_all`` decides what is read: the current algorithm reads only the
     files it hashes, the legacy one reads every file (the targets of the
@@ -394,11 +425,19 @@ def _plugin_hashes(plugin_dir: Path, *, read_all: bool, framed: bool = True) -> 
     out_of_tree = False
     algo2_gap = False
     fold = _update_hash if framed else _update_hash_unframed
-    for f, rel in _iter_plugin_entries(base):
+    for f, rel in _iter_plugin_entries(base, prune=not read_all):
         if f.is_symlink():
             resolved = _resolve(f)
             if resolved is not None and not resolved.is_relative_to(base):
                 out_of_tree = True
+                if framed:
+                    # The target lives outside the tree, so its bytes cannot be hashed. The link text is:
+                    # a tree that holds such a link never matches a record of a tree that did not.
+                    try:
+                        target: bytes | None = os.readlink(f).encode("utf-8", "surrogateescape")
+                    except OSError:
+                        target = None
+                    _update_hash(current, rel.as_posix(), target, tag=b"O")
         if not f.is_file():
             continue
         outside = not _inside(base, f)
@@ -820,8 +859,13 @@ def _legacy_record_state(plugin_id: str, rec: Mapping[str, object], plugin_dir: 
         return True
     # algorithms 2 and 3: recompute under the OLD framing; only a tree that still
     # matches it migrates (a changed tree needs a new consent)
-    current, _legacy, _out, algo2_gap = _plugin_hashes(plugin_dir, read_all=False, framed=False)
+    current, _legacy, out_of_tree, algo2_gap = _plugin_hashes(plugin_dir, read_all=False, framed=False)
     if rec.get("hash") == _bind_entry(current, entry):
+        if out_of_tree:
+            # the old hash skipped a link that leaves the tree: the consent never covered what it
+            # points at, and migrating would only fold the link text in without a new consent
+            _mark_needs_consent(plugin_id, persona=persona)
+            return False
         # Algorithm 2: the tree holds nothing under a nested excluded directory,
         # so the current algorithm covers exactly what the old one did.
         _migrate_record(plugin_id, plugin_dir, entry, persona=persona)

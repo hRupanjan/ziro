@@ -47,7 +47,7 @@ def test_a_dict_git_source_must_be_a_remote_url(base, src):
 
 
 @pytest.mark.parametrize("url", [
-    "https://git.example/x.git", "ssh://git@host/x.git", "git@github.com:o/r.git", "git://host/x",
+    "https://git.example/x.git", "ssh://git@host/x.git", "git@github.com:o/r.git",
 ])
 def test_a_remote_git_url_stays_a_git_source(base, url):
     from ziro.plugins import marketplace

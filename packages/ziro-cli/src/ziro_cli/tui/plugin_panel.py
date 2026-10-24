@@ -384,7 +384,9 @@ class PluginConfigModal(ModalScreen[bool]):
         if opt.options:
             parts.append("options: " + ", ".join(printable_ascii(o) for o in opt.options))
         if opt.sensitive:
-            parts.append("set" if current.get(key) else "not set")
+            have = current.get(key)
+            # a manifest default is in use, but the user stored nothing (same wording as the CLI prompt)
+            parts.append("not set" if not have else "default" if opt.default is not None and have == uc.render(opt.default) else "set")
         elif opt.default is not None:
             parts.append("default: " + printable_ascii(uc.render(opt.default)))
         return escape_markup(" · ".join(parts))

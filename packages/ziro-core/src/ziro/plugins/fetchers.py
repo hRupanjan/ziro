@@ -686,7 +686,7 @@ def rmtree(path: Path) -> None:
     shutil.rmtree(path, ignore_errors=True)
 
 
-def _refuse_escaping_links(dest: Path, what: str) -> None:
+def refuse_escaping_links(dest: Path, what: str) -> None:
     """Refuse a tree that holds a link resolving outside it (the tree is removed).
 
     Links are copied as links (never followed): one that points out of the
@@ -709,7 +709,7 @@ def _fetch_local(spec: SourceSpec, dest: Path) -> str:
     if not src.is_dir():
         raise FetchError(f"local source not found: {_safe(spec.path)}")
     shutil.copytree(src, dest, symlinks=True)
-    _refuse_escaping_links(dest, "local source")
+    refuse_escaping_links(dest, "local source")
     return ""
 
 
@@ -756,7 +756,7 @@ def _fetch_git_subdir(spec: SourceSpec, dest: Path) -> str:
         if not sub.is_dir() or not sub.is_relative_to(root):
             raise FetchError(f"git-subdir path not found: {_safe(spec.path)}")
         shutil.copytree(sub, dest, symlinks=True, ignore=shutil.ignore_patterns(".git"))
-        _refuse_escaping_links(dest, "git-subdir source")
+        refuse_escaping_links(dest, "git-subdir source")
     return sha
 
 

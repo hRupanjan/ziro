@@ -172,7 +172,7 @@ def test_pending_trust_shown_and_answered_by_retrust(acme):
     b._plugins(s, "", c)
     assert "update pending trust" in c.text()
     b._plugins(s, "retrust acme/tools", c)
-    assert s.pending_plugin_retrust == "acme/tools"
+    assert s.pending_plugin_retrust[0] == "acme/tools" and s.pending_plugin_retrust[1]
     assert installer.list_installed()["acme/tools"]["pending_trust"] is True   # nothing recorded yet
     b._plugins(s, "confirm", c)
     _drain(s)

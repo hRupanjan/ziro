@@ -54,6 +54,14 @@ _SCHEDULED = False
 _THREAD: threading.Thread | None = None
 
 
+def _traffic_disabled_by_env() -> bool:
+    """A Claude Code switch that forbids background network traffic is set. Ziro's own
+    ``ZIRO_DISABLE_PLUGIN_AUTOUPDATE`` stops the update pass only: the local repair of an installed
+    plugin's packages is deliberately exempt from it."""
+    return not os.environ.get("FORCE_AUTOUPDATE_PLUGINS") and any(
+        os.environ.get(name) for name in _OFF_SWITCHES if name != "ZIRO_DISABLE_PLUGIN_AUTOUPDATE")
+
+
 def updates_disabled_by_env() -> bool:
     """Whether an environment switch turns the update off (D59)."""
     if os.environ.get("FORCE_AUTOUPDATE_PLUGINS"):
@@ -284,6 +292,8 @@ def _worker() -> None:
         installer.cleanup_orphans()
     except Exception as exc:  # noqa: BLE001
         logger.info("plugin orphan cleanup failed: {}", type(exc).__name__)
+    if _traffic_disabled_by_env():
+        return  # the repair below talks to the package registry: Claude Code's traffic switches stop it too
     try:
         from ziro.plugins import node_deps
 

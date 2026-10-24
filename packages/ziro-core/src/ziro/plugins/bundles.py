@@ -99,6 +99,8 @@ __all__ = [
     "is_bundle_url",
     "is_url",
     "plugin_binding",
+    "has_link_component",
+    "read_archive_manifest",
     "read_bundle_manifest",
     "required_keys",
     "safe_extract",
@@ -230,14 +232,32 @@ def archive_path(plugin_dir: Path, ref: str, cache: Path) -> Path | None:
     if is_url(ref):
         digest = hashlib.sha256(ref.encode()).hexdigest()[:16]
         return cache / "downloads" / f"{digest}{_url_suffix(ref)}"
+    from ziro.core.trust import HASH_EXCLUDED_DIRS, HASH_INCLUDED_PATHS
+
     try:
         root = plugin_dir.resolve()
-        candidate = (plugin_dir / ref).resolve()
+        # lexical, not resolved: a link must not hide where the file really is
+        candidate = Path(os.path.normpath(root / ref))
+        rel = candidate.relative_to(root)
     except (OSError, RuntimeError, ValueError):
         return None
-    if not candidate.is_relative_to(root):
+    # The consent covers the HASHED tree only: a file under a root dir the trust
+    # hash skips (node_modules, .git, .mcpb-cache) or behind a link (the hash walk
+    # does not descend into a symlinked dir) could be swapped after the consent.
+    if not rel.parts or has_link_component(root, candidate):
+        return None
+    if rel.parts[0] in HASH_EXCLUDED_DIRS and rel.parts[: len(HASH_INCLUDED_PATHS)] != HASH_INCLUDED_PATHS:
         return None
     return candidate
+
+
+def has_link_component(root: Path, path: Path) -> bool:
+    """Whether ``path`` (below ``root``) is, or sits under, a symlink."""
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError:
+        return True
+    return any((root.joinpath(*parts[: i + 1])).is_symlink() for i in range(len(parts)))
 
 
 def _archive_sha256(archive: Path) -> str:
@@ -594,8 +614,12 @@ def _file_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _scan_tree(root: Path) -> tuple[list[_FileEntry], list[str]]:
+def _scan_tree(root: Path, declared: frozenset[str] | None = None) -> tuple[list[_FileEntry], list[str]]:
     """The regular files of a tree and the problems it holds.
+
+    With ``declared`` (the paths the archive holds) only those files are
+    digested: a file the server wrote next to its code is listed with an empty
+    digest, so a big log or database costs a stat, not a read.
 
     The walk is iterative (a deep tree cannot raise a ``RecursionError``) and
     it never follows a symlink: a symlink, a hard link and a device file are
@@ -634,7 +658,8 @@ def _scan_tree(root: Path) -> tuple[list[_FileEntry], list[str]]:
                 rel = path.relative_to(base).as_posix()
                 if rel == _MARKER_NAME:
                     continue
-                entries.append(_FileEntry(rel, info.st_size, _file_digest(path)))
+                digest = _file_digest(path) if declared is None or rel in declared else ""
+                entries.append(_FileEntry(rel, info.st_size, digest))
             except (OSError, ValueError) as exc:
                 problems.append(f"a file could not be read: {exc}")
     entries.sort(key=lambda entry: entry.path)
@@ -958,7 +983,7 @@ def _tree_is_verified(
     manifest = _archive_manifest(archive, digest)
     if manifest is None:
         return False
-    entries, problems = _scan_tree(dest)
+    entries, problems = _scan_tree(dest, frozenset(entry.path for entry in manifest))
     if problems:
         return False
     actual = {entry.path: entry for entry in entries}
@@ -1069,7 +1094,7 @@ def safe_extract(archive: Path, dest: Path) -> str | None:
     except Exception as exc:  # noqa: BLE001 - an unreadable archive is an error text
         return str(exc)
     tmp = dest.with_name(f"{dest.name}.tmp-{os.getpid()}-{next(_TMP_COUNTER)}")
-    shutil.rmtree(tmp, ignore_errors=True)
+    _remove_path(tmp)  # a planted link at the temp name is unlinked, never followed
     try:
         fetchers.safe_extract(archive, tmp, strip_top=False)
     except (fetchers.FetchError, OSError) as exc:
@@ -1134,6 +1159,12 @@ def ensure_extracted(
 
     The error text or ``None`` is returned.
     """
+    try:
+        # A cache that is (or sits behind) a link would send the extraction anywhere.
+        if cache.resolve() != cache.parent.resolve() / cache.name:
+            return None, "the bundle cache is a link"
+    except (OSError, RuntimeError, ValueError):
+        return None, "the bundle cache could not be resolved"
     try:
         with _extraction_lock(cache):
             return _ensure_extracted_locked(cache, archive, binding, fresh)
@@ -1234,6 +1265,31 @@ def read_bundle_manifest(root: Path) -> tuple[dict[str, object] | None, str | No
     except (OSError, ValueError, RecursionError) as exc:
         logger.debug("the bundle manifest of {} could not be read: {}", root, exc)
         return None, "manifest.json is missing or has no name"
+    return _checked_manifest(raw)
+
+
+def read_archive_manifest(archive: Path) -> tuple[dict[str, object] | None, str | None]:
+    """The ``manifest.json`` read straight from the archive, nothing extracted.
+
+    The import-time pass needs the server config for the consent, but a tree is
+    only extracted after the consent (see :func:`ensure_extracted`)."""
+    try:
+        with zipfile.ZipFile(archive) as zf:
+            info = zf.getinfo("manifest.json")
+            if info.file_size > MAX_MANIFEST_BYTES:
+                raise OSError("the manifest is too large")
+            with zf.open(info) as fh:
+                data = fh.read(MAX_MANIFEST_BYTES + 1)
+        if len(data) > MAX_MANIFEST_BYTES:
+            raise OSError("the manifest is too large")
+        raw = json.loads(data.decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001 - an unreadable archive is an error text
+        logger.debug("the bundle manifest of {} could not be read: {}", archive, exc)
+        return None, "manifest.json is missing or has no name"
+    return _checked_manifest(raw)
+
+
+def _checked_manifest(raw: object) -> tuple[dict[str, object] | None, str | None]:
     if not isinstance(raw, dict):
         return None, "manifest.json is missing or has no name"
     if _depth(raw) > MAX_MANIFEST_DEPTH:
