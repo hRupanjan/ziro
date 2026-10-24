@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import signal
@@ -30,7 +31,11 @@ def _alive(pid: int) -> bool:
         return False
     try:  # a zombie is gone for our purposes
         return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
-    except OSError:
+    except OSError:  # no /proc, or the process was reaped between the two reads
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
         return True
 
 
@@ -81,30 +86,43 @@ def test_a_hangup_kills_the_plugin_children_of_a_session(tmp_path):
     """SIGHUP used to kill only the language servers: an npm/git/hook child in its own session lived on."""
     pidfile = tmp_path / "child.pid"
     script = textwrap.dedent(f"""
-        import sys, threading, time
+        import os, signal, sys, threading, time
         from pathlib import Path
         from ziro.lsp.process import install_process_hooks
         from ziro.plugins import fetchers
+        # a launcher (nohup, some CI wrappers) may leave SIGHUP ignored; a real hangup is not, and an ignored one
+        # would let the sleeper run out its 47 s and the test pass without proving anything
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
         install_process_hooks()
         threading.Timer(0.5, lambda: None).start()
-        import subprocess
-        real = subprocess.Popen
-        def spy(*a, **k):
-            p = real(*a, **k)
-            Path({str(pidfile)!r}).write_text(str(p.pid))
-            return p
-        subprocess.Popen = spy
+        real_track = fetchers.track
+        def spy(proc):
+            ok = real_track(proc)
+            # told to the test only once the session's registry holds the child, and in one piece (never half a number)
+            Path({str(pidfile) + ".part"!r}).write_text(str(proc.pid))
+            os.replace({str(pidfile) + ".part"!r}, {str(pidfile)!r})
+            return ok
+        fetchers.track = spy
         fetchers._run_bounded(["sleep", "47"], cwd=None, timeout=60)
     """)
     proc = subprocess.Popen([sys.executable, "-c", script], start_new_session=True)
-    end = time.monotonic() + 15
-    while not pidfile.exists() and time.monotonic() < end:
-        time.sleep(0.05)
-    child = int(pidfile.read_text())
-    assert _alive(child)
-    proc.send_signal(signal.SIGHUP)
-    proc.wait(timeout=15)
-    assert _wait_gone(child), "the sleep child outlived the hangup"
+    child = 0
+    try:
+        end = time.monotonic() + 90   # a loaded machine needs a while to import the package; only a failure waits this long
+        while not pidfile.exists() and proc.poll() is None and time.monotonic() < end:
+            time.sleep(0.05)
+        assert pidfile.exists(), "the helper never started its child"
+        child = int(pidfile.read_text())
+        assert _alive(child)
+        proc.send_signal(signal.SIGHUP)
+        proc.wait(timeout=60)
+        assert _wait_gone(child, 30), "the sleep child outlived the hangup"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        if child:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(child, signal.SIGKILL)   # a failed run must not leave its sleeper behind
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
