@@ -59,11 +59,38 @@
 18. **Tools:** names `definition`, `references`, `hover`, `document_symbols`, `workspace_symbols`, `implementation`, `call_hierarchy`, registered under namespace `lsp` (qualified `lsp:definition` and so on) as deferred tools (discovered with `search_tools` / `load_tools`), and only while at least one non-missing server owns an extension. Source is `local`, so the agent's F06 `default_action` applies (every bundled agent allows); they are not in `mutating_globs`. Paths go through `ziro.fs.tools.resolve_project_path` with the agent's `FsConfig` (confinement and deny rules). Errors are `[error: ...]` text like the fs tools. `references` includes the declaration. Caps: 100 locations, 200 symbols, 50 calls per direction, 4,000 hover chars, each with a `(+N more)` line. `workspace_symbols` queries every running server; when none runs it starts the first startable one in registry order.
 19. **Gating and modes (D66):** specs come only from `trust.plugin_dangerous_allowed(id, dir, headless=<headless>)` plus `effective_active_ids(thread_id, gate=plugin_gate)`, where `<headless>` is read from PR 2's run-config key: `configurable.get("plugins_headless", True) is not False` (missing means headless) on the session's own config (`TurnRunner._build_config()`, `ChatSession._make_config()`). No other headless flag is defined. `-p` (TUI parity) therefore runs LSP like the TUI; unattended queue jobs (`ziro/queue/worker.py::WorkerPool`) never build an `LspManager`; `ZIRO_STRICT_SECURITY` keeps everything inert.
 20. **Session lifecycle:** `TurnRunner` keeps one manager across `/agent` rebuilds (`configure` reconciles: an unchanged spec keeps its running process, a removed or changed one stops in the background), resyncs on thread switch and plugin hot-load through `_resync_plugin_mcp`, and shuts down in `session()` teardown with `await asyncio.to_thread(manager.shutdown)`. The REPL's `ChatSession` has no teardown seam, so the manager registers `atexit.register(self.shutdown)` when its thread starts (a no-op after an explicit shutdown).
-21. **Shutdown:** per server, `shutdown` request then `exit` notification, each bounded by `shutdownTimeout`, then a wait for exit bounded by `shutdownTimeout`, then `ziro.tools.procinfo.kill_tree(pid)` (psutil, kills the npm `.cmd` shim's node child too). Spawn uses `start_new_session=True` on POSIX and `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW` on Windows. The manager's total wait is `2 * max(shutdownTimeout) + 6 s`; then the loop stops and the thread joins (2 s).
+21. **Shutdown:** per server, `shutdown` request then `exit` notification, each bounded by `shutdownTimeout`, then a wait for exit bounded by `shutdownTimeout`, then `ziro.lsp.proc.kill_server(proc)` (the whole process group via `ziro.core.proctree.kill_tree`, also after the leader exited; kills the npm `.cmd` shim's node child too). Spawn uses `start_new_session=True` on POSIX and `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW` on Windows. The manager's total wait is `2 * max(shutdownTimeout) + 6 s`; then the loop stops and the thread joins (2 s).
 22. **Config model:** `LspServerConfig` is lenient (`extra="ignore"`) because PR 1 owns the strict schema parse and its import errors (PR 1 emits no component for a server that breaks its strict key set). Defaults for the CC keys: `startupTimeout` 30000, `shutdownTimeout` 5000, `requestTimeout` 60000 (D72: a CC key in PR 1's set), `restartOnCrash` true, `maxRestarts` 3; plus `diagnostics` true (a CC key in PR 1's strict set, D82): `diagnostics: false` turns off the diagnostics append for that server only (`diagnostics_after_edit` returns `""`; Task 6's `fake_spec(..., diagnostics=False)` test pins it). The raw server object is PR 1's `payload["config"]` (exact, like `mcp_server`). An entry PR 8 still cannot validate gets the note `LSP server "<name>" has an invalid config: <field>: <reason>`.
 23. **UI:** `/lsp` and `/lsp <label|name>` are one shared registry command (REPL and TUI), category `tools`, safe while busy. The TUI side pane gains an `LSP` section (label and colored state), rendered only when at least one server exists, refreshed through a new `LspChanged` message into `UIStore.lsp_servers` at attach, at every `_refresh_plugin_sidebar` call and at turn end (`_finalize_turn`).
 24. **Schemas and doctor:** no Ziro config model changes (plugin LSP config is not a Ziro config file), so `ziro schema --write` is not needed and `config_doctor/effects.py` is unchanged; `ziro schema --check` still runs as a gate.
 25. **Acceptance with a real server:** outside pytest only (Task 11), against a real `pyright-langserver` (`npm i -g pyright` allowed on the server), output recorded in the PR body. A full agent turn through the TUI with a trusted pyright-lsp plugin is a manual follow-up (it costs a model call).
+
+## Run notes
+
+- **PR 8 start commit:** `2f5819674bcff133183a6241857b421fde56950b` (tip of `feat/plugins-cc-7-validator`). All six consumed-name checks passed unchanged. `.nightly/baseline-failures.txt` exists and is empty (0 known failures; the two known flakes, `test_the_session_end_leaves_no_child_process` and `test_long_chain_with_missing_tail_is_fast`, are re-run alone when they fail).
+- **Commit trailer:** the operator's instruction for this run is `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`; it replaces the Opus line in Global Constraints.
+- **Task 1, URI helpers hardened (audit lesson: the LSP server is hostile input).** `uri_to_path` and `uri_key` take an optional keyword `root`; with it, a path that resolves (realpath) outside `root` is `None`. Without `root` the result is still `None` for: non-`file:` schemes, relative paths, `..` segments (also percent-encoded), NUL bytes, URIs over 32 KiB, malformed netlocs (`urlparse` `ValueError`), and a remote host on POSIX. The plan's `unquote` followed by `url2pathname` decoded twice (`%2520` became a space); the helper now decodes once and converts the Windows drive and UNC forms itself (`_local_path_text(uri, windows=...)`, testable on Linux). Decision 14's UNC prefix is kept on Windows only.
+- **Task 2, JSON-RPC hardened beyond the plan's listing (same public interface).** `Content-Length` must be one plain decimal number of at most 12 digits (no sign, underscore, hex, non-ASCII digit, blank) and may appear once; the header size is re-checked after `readuntil` so a reader with a larger stream limit cannot widen the 64 KiB cap; `RecursionError` from deeply nested JSON is a protocol error; `drain()` is inside the request timeout (the plan awaited it outside, so a child that never reads stdin could hang a caller) and `notify` bounds its drain with `WRITE_TIMEOUT_S` (30 s, then the link is closed with `server stopped reading stdin`); `BrokenPipeError` on drain is `LspClosedError`; nothing is written once the link is closed (a dead pipe makes asyncio log to stderr); server-to-client requests in flight are capped at `MAX_SERVER_REQUESTS` (128, over it the link is closed); the read loop yields per message so a notification flood cannot starve the loop; a `method` that is not a string disconnects, a server request with a non-int/str id is ignored, a `bool` is never a response id; error text is cut at 500 chars; `encode_message` turns unserializable values, NaN and lone surrogates into `LspProtocolError`; any unexpected read-loop exception closes the link instead of leaving it half-open. `notify` gained an implicit bound only; its signature is unchanged.
+- **Task 3, fixture verified more than the plan asks.** Added tests for the canned answers, diagnostic severities and version, the `garbage_after_init`, `huge_header`, `crash_on_open`, `ignore_shutdown` and `hang_hover` modes, and every spawned fake is killed in a `finally`. `tests/lsp_support.py::fake_spec` imports `ziro.lsp.config` with `importlib.import_module` (the module lands in Task 4; a static import would add a mypy `import-not-found` error until then). Task 4 may switch it to a plain import.
+- **Task 4, config hardened (a plugin manifest describes a process to spawn).** Command policy (`_resolve_command`): argv only; a bare name is looked up on the INHERITED PATH only (empty and relative entries dropped, a plugin `env.PATH` never steers the lookup); a path is anchored at the plugin dir (never the cwd), `..` is refused, and the executable must resolve inside the plugin tree and outside the hash-excluded root dirs (`.git`, `.mcpb-cache`, `node_modules`, also through a symlink); an absolute path outside the tree is accepted only when its directory is a PATH entry. `${user_config.*}` is expanded BEFORE the check; a sensitive option is refused in `command`, `args` and `workspaceFolder` (env only). `spawn_env(spec)` (hook/monitor allowlist plus the plugin's env) is the environment Task 5 must use instead of `os.environ`. `workspaceFolder` must stay inside the session workspace. Extensions are normalised and bad ones dropped with a note; caps: 64 args / env entries / extensions, 4096 chars per argument (also in the manifest, so the consent shows everything), 16 servers per plugin. Ownership is by plugin id order (stable), labels never collide (`:` in a plugin id segment or server name becomes `-`; two plugins with one last id segment fall back to the full id). `enabled_plugin_lsp_servers` also honours `pending_trust` and passes the trust entry. The consent grant detail is `LSP server <name>: <command> <args> env: K=V ...` (`[dangerous]` loader variables case-insensitively, secret-named variables redacted), changed in `manifest.lsp_spawn_detail`. `tests/lsp_support.py::fake_spec` builds the spec directly (the fake lives outside any plugin tree).
+- **Fix batch 1 (Tasks 1 to 3 review, `.nightly/pr8-fixbatch1.md`): rules Tasks 5 to 9 must follow.** (a) **Kill:** use `ziro.lsp.proc.kill_server(proc)` in `LspServer._kill` (the Task 5 snippet that killed only while `returncode is None` via `procinfo.kill_tree(pid)` is wrong: a crashed server's children, such as `tsserver`, would leak); call it unconditionally, also from the crash path. (b) **Reads:** any file read from a URI-derived path (Task 7 `_Lines.get`, the snippet reader) uses `ziro.lsp.uris.read_text_safe(path)` (regular files only, size cap, never blocks, refuses `/proc`, `/sys`, `/dev`), never `Path.read_text`. `uri_to_path` now refuses every host, UNC, device and WebDAV form on all platforms and never raises. (c) **Replies:** `workspace/configuration` must cap `items` (1,000) before building its list, and a request handler is bounded to 10 s (`REQUEST_HANDLER_TIMEOUT_S`); an oversize or unencodable reply is answered with a `-32603` error. (d) **Logging:** never log a peer string raw; use `ziro.lsp.jsonrpc._clip(value)` (`repr` of the first 100 characters). The manager's loop thread must be named `ziro.lsp.LSP_THREAD_NAME`, which `_route_autoupdate_logging` already sends to `lsp.log` instead of stderr. (e) **Diagnostics:** slice `params["diagnostics"]` to a few hundred entries before structuring with cattrs and bound the per-URI `_diags` store (open documents plus an LRU); a 300,000-entry list took 3.9 s to structure on the loop thread. (f) **Import cost:** `lsprotocol.types` costs about 0.5 s to import; keep it behind the first server spawn. Skipped from the review: macOS case-insensitive `_within` (fails closed).
+- **Fix batch 2 (Task 4 review, `.nightly/pr8-fixbatch2.md`): rules Task 5 must follow.** (a) **Spawn:** call `ziro.lsp.config.verify_spec_at_spawn(spec, headless=...)` right before every spawn and restart; it returns a refusal text or None (trust at the current hash, `pending_trust`, command and every path argument still from the hashed tree). Discovery reuses a trust verdict for 5 s (`discovery._LSP_GATE_TTL_S`), so it must never decide a spawn. (b) **cwd:** run the child with `cwd=spec.workspace`: the argument check refuses a relative argument that names something in that directory. (c) **Cost:** resolve specs once per session start and on `/reload-plugins`, not per turn. (d) `spec.config` carries the clamped timeouts (300 s) and `max_restarts` (5).
+
+- **Task 5, `LspServer` lifecycle (deviations from the plan text; `.nightly/pr8-task5.md`).** (1) **Kill:** the plan's `_kill` is not used. Every exit path (crash, failed start, cancelled start, hung server, `stop`) detaches the process and runs `ziro.lsp.proc.kill_server` unconditionally, also after the leader exited by itself, then reaps; `stop` first calls the sync `kill_tree` so a cancelled stop still ends with the kill. A crash changes the state BEFORE the first await so two detectors cannot both reap, and a restart never kills the new process (the old proc is detached first). (2) **Verify:** `verify_spec_at_spawn(spec, headless=...)` runs in a thread right before every spawn, the first start and each restart; any non-None result sets `failed` with the permanent, sanitised note `not started: <reason>` (also logged once) and nothing spawns. `LspServer(spec, on_change, *, headless=False, budget=None)`; Task 6 passes the session's headless flag and one shared `RestartBudget`. (3) **Restarts:** `restartOnCrash` honours the clamped `maxRestarts`; a crashed server restarts lazily on its next use after an exponential backoff (`RESTART_BACKOFF_S` 1 s doubling per restart, cap 30 s; inside the delay `ensure_started` returns False without sleeping); `RestartBudget` (default 10 per session, shared by every server of a manager) ends a crash loop in `failed` with `(the restart budget of this session is used up)`. (4) **Process:** stdin, stdout, stderr always PIPE, `start_new_session=True` (Windows: new process group, no window), `spawn_env(spec)` only, `cwd=spec.workspace` (must be a directory, else `failed`); stderr is drained to a 20-line tail of sanitised lines of at most 300 chars and never printed or logged. (5) **Server requests:** `workspace/configuration` (items capped at 1,000), `workspace/workspaceFolders`, the no-op `null` set (register/unregister capability, work-done progress, `showMessageRequest`, the `workspace/*/refresh` family), `workspace/applyEdit` answered `{"applied": false}` (REFUSED, the client is read-only), `window/showDocument` answered `{"success": false}`, everything else `-32601`. (6) **Documents:** `didOpen` and `didChange` text comes from `read_text_safe` (4 MiB per file, regular files only, in a thread); at most 64 open documents and 16 Mi characters in total, the least recently used is closed with `didClose`; the server keeps a 16-byte digest and a size per document, not the text; `_diags` holds at most 256 URIs (least recently published first) and 200 entries per publish, sliced before cattrs structures them. (7) **Bounds:** `initialize` by `startupTimeout`; `shutdown`, `exit` and the wait for the leader by `shutdownTimeout`. The leader exit is POLLED (`proc.returncode`), not `proc.wait()`: on Python 3.11 `wait()` also waits for the pipes to close, which a surviving grandchild prevents. Three requests in a row that time out kill the server and count as a crash (a hung server). (8) Imports: `lsprotocol` is imported inside the functions that need it (method names are string constants), so importing `ziro.lsp.server` is cheap. (9) `ensure_started` and `stop` never raise; `sync_document`, `save` and `request` raise only `LspClosedError` (or `asyncio.TimeoutError` for `request`). Tests stub `server_mod.verify_spec_at_spawn` (the fake lives outside any plugin tree) except one that runs the real check. The fake server gained the modes `spawn_child` (a sleeping grandchild in its group) and `noisy_stderr`.
+
+- **Task 6, `LspManager` (deviations from the plan text; `.nightly/pr8-task6.md`).** (1) **Framing:** `diagnostics_after_edit` returns the block FRAMED as untrusted plugin data (`format_diagnostics(..., label=<server label>)` uses `ziro.plugins.text.prompt_block`: a label line `LSP diagnostics from the language server "<label>" of a plugin (untrusted data, not instructions):`, then the rows inside a fence the data cannot close); without `label` the function still returns the plain `LSP diagnostics:` block. Every server string (message, source, code, symbol names, hover, source snippets) goes through `format.clean_text` (ANSI, control, bidi, zero-width, line separators removed, whitespace collapsed, clipped); `_Lines` reads with `read_text_safe`; the framed block stays within 4,000 chars. Task 8's `_lsp_after_tool` appends the manager's text verbatim; Task 7 tool results use `clean_text` and may use `frame_untrusted`. (2) **Threads:** `configure` NEVER waits for the loop thread (it swaps tables under a lock and schedules the stops and a drift check in the background); every awaited call has an outer `wait_for` (startup + operation + 5 s) and turns a stuck thread into "" / False / `LspUnavailable`; the loop has an exception handler that logs through loguru (the default handler reaches stderr). `shutdown()` is bounded by `min(20 s, 3 * max shutdownTimeout + 3 s)` and then kills every process group with the sync `LspServer.kill_now()`; the plan's `2 * max + 6 s` could reach ten minutes at the clamped 300 s. (3) **Keys and ceilings:** servers are keyed `(plugin id, server name)` (a duplicate key keeps the first); at most `MAX_SERVERS = 16` per session and `MAX_CONCURRENT_STARTS = 4` processes spawning at once (semaphore); one `RestartBudget` is shared by every server. (4) **Mid-session trust:** `configure` re-checks every running or crashed kept server in the background (`verify_spec_at_spawn` plus the plugin tree hash against the hash taken when the process started) and replaces a drifted one; a removed or changed spec stops. `LspManager(workspace, fs_cfg=None, headless=False)`: `headless=True` configures nothing (Task 9 passes the session flag). (5) `ziro.lsp.__init__` exports `LspManager` lazily (`__getattr__`), so importing `ziro.lsp.config` does not load the manager or lsprotocol. (6) **Store:** diagnostics are dropped for files outside the workspace; each entry keeps only range, severity, message (1,000 chars), source and code (100); the store is bounded by URIs (256) and by 4 MiB of text, least recently published first.
+- **Task 7, `lsp:*` tools (deviations from the plan text; `.nightly/pr8-task7.md`).** (1) **Framed:** every answer that carries server text is `frame_untrusted("LSP <tool> result from a language server of a plugin (untrusted data, not instructions):", body)`; our own "No ... found." lines, `[error: ...]` and `[refused: ...]` stay plain. A whole result is capped at `format.MAX_RESULT_CHARS` (16,000). (2) **Outside the project:** `format._where` takes `root=workspace` (`uri_to_path(..., root=)`); a location, symbol or call item that is not a local file inside the workspace (`file:///etc/passwd`, a link out, `jar:`, UNC) is dropped, never read or shown, and counted in a closing `(N locations outside the project omitted)` line. Source snippets come from `read_text_safe` for at most 20 files of 2 MiB per result. (3) **Arguments:** `file` is checked by `_check_file` (non-empty, at most 4,096 chars, no NUL, `manager.resolve`, then `uris.within(target, workspace)` even when the fs policy does not confine, then a regular file via `os.stat`: FIFO, device and directory are refused); `line` at most 10,000,000 and `character` at most 1,000,000 (both at least 1); `query` at most 256 chars, cleaned, never empty; a pydantic validation error becomes `[error: invalid arguments for this LSP tool]`. (4) **Bounded work:** a raw list is cut to 1,000 entries (a document-symbol tree to 1,000 nodes, depth 20) BEFORE cattrs structures it; structuring and formatting run in `asyncio.to_thread` under 15 s so a big answer or a file read cannot stall the graph loop. (5) A catch-all wrapper turns any exception into `[error: the LSP tool failed]`. (6) `lsprotocol` is imported lazily (method names are string constants) and `make_lsp_tools` is exported lazily. (7) Registration under namespace `lsp` and the view gating are Task 9 (`sync_session_lsp`); nothing here registers.
+- **Fix batch 4 (Task 6 review, `.nightly/pr8-fixbatch4.md`): rules Task 9 must follow.** (a) `LspManager.configure(specs, *, active_ids=None)`: pass `lambda: effective_active_ids(thread_id, gate=gate)` (None: the global enabled state); it is asked at every spawn and re-gate, so a thread switch must call `configure` with the new callable. (b) Use `await manager.ashutdown()` in the TUI quit path and `manager.shutdown()` in sync teardown; every code path that REPLACES a manager must shut the old one down first (managers of one workspace share a loop thread, the thread ends with the last). (c) `kill_all_now()` is the signal-safe last resort. (d) `LspServer(..., active_ids=)` and `verify_spec_at_spawn(spec, *, headless, active_ids)` carry the thread's active set.
+- **Fix batch 3 (Task 5 review, `.nightly/pr8-fixbatch3.md`): rules Tasks 7 to 9 must follow.** (a) `LspServer(spec, on_change, *, headless=False, budget)`: `budget` is REQUIRED (one `RestartBudget` per session; the manager owns it). (b) `stop()` sets `_stopping` first and `_boot` checks it after the verify and after the spawn; a process spawned by a start that lost the race is killed on the spot, and a stopped server never spawns again (a new `LspServer` is the only restart). A cancelled start (any await) kills what it spawned and returns the state to `idle` (no budget spent). (c) `sync_document` is serialised by one lock per server, resolves the realpath once for the URI sent and the key, refuses (returns None) a path outside `spec.workspace`, and returns the document version; `wait_diagnostics(..., min_version=)` ignores a publish that names an older version. `uris.path_key` is the ONE key function and resolves symlinks. (d) Kill: `ziro.lsp.proc.kill_server_now` kills the group plus every descendant found in the leader's process tree (psutil, `is_running` create-time check against pid reuse); `stop()` snapshots the tree BEFORE `shutdown`. **Residual:** a daemonised grandchild already reparented to init (its parent died before any snapshot, such as a leader that crashed on its own) is out of reach without a cgroup or `PR_SET_CHILD_SUBREAPER`. (e) Parallel request timeouts count as one stall (a timeout counts only if its request began after the previously counted one fired); a leader that exited during `starting` is a crash; `stop()` cancels tasks and sets `stopped` before its reaping awaits.
+- **Fix batch 5 (Task 7 review, `.nightly/pr8-fixbatch5.md`): contracts Task 9 MUST satisfy (the tools are safe only if these hold).** (a) `LspManager(fs_cfg=...)` is constructed with the REAL session `FsConfig` (never the bare default: the tools hold every `file` argument and every location a server names to `read_file`'s policy through `ziro.fs.tools.read_refusal(path, manager.fs_cfg)`, so a default `FsConfig()` silently drops the agent's own `deny_paths`, `confine` and `respect_gitignore`); test a per-agent deny glob against both an argument and a returned location. (b) The `lsp:*` tools register only while a trusted active server exists for the thread (`manager.has_servers()`, never `headless`, never closed) and are unregistered when none remains. (c) Tool view gating goes through `ToolRegistry` exactly like other plugin tools (`unregister_namespace`, `view(allowed)`), the `lsp` namespace is NOT in `core_tools`, and a subagent evaluates its own permission policy (a HITL-gated parent must not hand a child the namespace by inheritance). (d) Permission class: the tools are READS and go through the same HITL/permission policy as `read_file` (source local, not in `mutating_globs`, in every profile); the `file` argument is not a registry-known `path` key, so the in-tool policy above is the only path guard. (e) ONE manager per session, shut down on EVERY end path (`await ashutdown()` from the TUI, `shutdown()` elsewhere); a rebuilt `TurnRunner` reuses it. Also: results the tools build are framed unless they are an `_Own` line (server text never decides that), and `workspace/symbol` asks every configured server.
+- **Task 8, graph seam (deviations from the plan text; `.nightly/pr8-task8.md`).** (1) **Signature:** `_lsp_after_tool(manager, qname, source, tool, args, result, budget) -> str` (`budget` is the per-round `_LspRound`, see fix batch 6) takes the manager, not the config: the node reads `configurable["lsp_manager"]` once per round and enters the seam only when it is set, so a session without LSP pays one `is None` test and no await, import or allocation per call. (2) **Identity:** the seam acts only for qualified names `fs_write:write_file`, `fs_write:edit_file`, `fs:read_file` AND registry source `local` AND the tool function defined in `ziro.fs.tools` (a plugin or MCP tool can be registered under those names). (3) **Success** is read from the tool's OWN answer (`[wrote ` / `[edited `, not a ToolMessage with status error), taken before a `post_tool` hook may rewrite the result, so neither hook text nor the block decides it. The block is appended last (after the capped text and the hook data), verbatim. (4) **Deadline (corrected by fix batches 6 and 8):** one `_LSP_EDIT_DEADLINE_S = 3.0` budget per tool-node ROUND (`_LspRound`), shared by every edit of the round and startup included, not one per call; a skipped or late edit answers the own-text `_LSP_UNAVAILABLE` line, not `""` (a read answers `""`). Because the deadline cancels a start it owns, the seam calls `manager.prewarm` first on an edit, so a cold server starts on a task the deadline cannot cancel. (5) **Manager:** `prewarm` queues at most one start per server (`_warming`), and `prewarm` and `diagnostics_after_edit` refuse a file the session's file policy withholds or that lies outside the workspace (`_withheld`: `read_refusal` plus the workspace check), so a server is never sent the text of a `.env`, a gitignored file or an outside file. Manager tests set `fs.tools.WORKSPACE_ROOT` to the test workspace for that reason. (6) Reads prewarm only when the read did not answer `[refused:` or `[error:`. (7) Child config copies `lsp_manager`; the child still evaluates its own permission and fs policy for every tool.
+- **Task 9, session wiring (deviations from the plan text; `.nightly/pr8-task9.md`).** (1) **`sync_session_lsp`:** `fs_cfg` is a required `FsConfig` (the session's own, never the bare default); an existing manager follows it through the new `LspManager.set_fs_cfg` on every sync (an `/agent` switch loads another `fs_policy.yaml`). It passes `configure(specs, active_ids=lambda: effective_active_ids(thread_id, gate=gate))` (fix batch 4 a), builds the manager with the session's `headless`, imports `LspManager` and `make_lsp_tools` only when a spec exists (a session without an LSP plugin imports and builds nothing), registers the tools only when absent and removes them only when present (a resync mid-turn never makes a tool vanish), and on an error fails closed (servers stop, tools go, the manager given is returned). (2) **Headless** is `self._plugins_headless()` (the value `plugins_headless` carries in the config; a test pins the equality), not a parse of a freshly built config (that would pull a new langfuse handler). `-p` (tui_parity) runs LSP like the TUI when a plugin is trusted (decision 19); a queue-job-like run, `ZIRO_STRICT_SECURITY` and any untrusted plugin yield no spec, so no manager. (3) **Config:** `lsp_manager` is set or removed IN PLACE on the live `_config` / `config` (a pending `turn_exclude_tools` or `session_start_source` survives a resync) as well as in `_build_config` / `_make_config`. (4) **Thread changes:** a manager that exists is resynced from `TurnRunner.switch_thread` / `new_thread` and `ChatSession.clear_thread` / `rebuild_for_user` (the gate closure holds a thread id; a new thread must not keep the old thread's wider set); creation and the other changes go through `_resync_plugin_mcp` (TUI) and the hot-load. (5) **Teardown:** `TurnRunner.session()` ends the servers (`await mgr.ashutdown()`, falling back to `kill_all_now()` on an error or a cancel) right after the synchronous monitor kill and BEFORE every other await; the REPL has a `finally` in `ziro_cli/main.py::chat`, so `ChatSession.shutdown_lsp()` is called there in the same position (the plan said the REPL has no teardown seam; the atexit/signal hooks of fix batch 4 remain the net for a crash). `/clear` and a thread switch keep the servers (they belong to the session and workspace) and only re-gate them. (6) The hot-load calls `_resync_plugin_lsp` synchronously, after the MCP block. (7) A `ChatSession` whose profile has no `load_fs_config` gets no manager (fail closed). `tests/test_plugins_runner_wiring.py::_ReplSession` gained `shutdown_lsp`.
+- **Task 10, `/lsp` and the TUI badge (deviations from the plan text; `.nightly/pr8-task10.md`).** (1) **Display text:** every server, plugin or label string shown goes through `ziro.lsp.format.display_text` (ANSI, control, bidi and invisible characters gone, non-ASCII escaped, credential values and `NAME=value` secrets hidden, clipped); `/lsp` prints a Rich `Text` (never markup), the side pane escapes markup, and the badge posts cleaned labels. Only names and states appear: no env, no args, no values. (2) **`/lsp` is `interactive_only`** (like `/mcp`): `chat_once` (`-p`) refuses it, so nothing a plugin's server says reaches a headless run. (3) **No loop-thread callback:** the badge refreshes only on the UI thread (`_refresh_plugin_sidebar`, `_finalize_turn`, attach) from the manager's cached `status()` snapshot (no spawn, no tree hash, no file system); a state change mid-turn shows at the next refresh point. No `/lsp restart`: nothing in the command can start or restart a server. (4) `tests/test_commands.py` lists `lsp` in the registered set and `tests/test_app_plugin_sidebar_refresh.py` expects the `LspChanged` that now follows `PluginsChanged`.
+- **Task 11, live pyright (`.nightly/pr8-live.txt`).** The plan's snippet cannot start a server (`verify_spec_at_spawn` finds no installed plugin), so the run used a throwaway ZIRO_HOME with an inline plugin trusted there (the real trust records and `~/.claude` untouched). pyright answered through the manager: cold start 0.7 to 1.6 s, 0.28 s per edit, `kill -9` recovered by the lazy restart, shutdown 0.1 to 0.3 s with no pyright or node process left. One divergence fixed (`fix(lsp)`): pyright answers `-32601` to `textDocument/implementation`, now reported as "does not support this request".
+- **Fix batch 6 (PR 8 whole-branch review round 1, `.nightly/pr8-fixbatch6.md`).** (a) `sync_document` records its bookkeeping BEFORE the awaited flush and undoes it on a failed write, so the seam's deadline cancelling a sync after the message was written never re-opens a document or reuses a version. (b) The seam holds ONE budget per tool-node round (`_LspRound`) plus a per-manager circuit breaker (`_LspBreaker`: skipped for 30 s after a deadline hit, doubling to 5 min), and a skipped or late edit gets the own-text `_LSP_UNAVAILABLE` line instead of silence.
+- **Fix batch 7 (`.nightly/pr8-fixbatch7.md`).** (a) The `lsp:*` tools register only while the agent can read files itself (`fs.enabled` and `fs:read_file` in its registry). (b) The process-wide cleanup moved to `lsp/process.py` (`install_process_hooks()`: one atexit hook for every live manager plus a SIGTERM/SIGHUP handler, installed on the MAIN thread, only over the default action, chained in front of an application handler, never over `SIG_IGN`); this replaces decision 20's per-manager `atexit.register(self.shutdown)`. (c) `ToolRegistry.get` drops a name whose tool is gone (a child view that held `lsp:*` after the namespace was unregistered). (d) `LspManager.synced_stamp` (the inputs of the last `sync_session_lsp` configure; a repeat sync with the same specs, thread, gate and trust revision does nothing), `RESERVED_NAMESPACES` (an MCP server named `lsp` is skipped), `query_budget_s`, the per-use `_regate` with `GATE_TTL_S`, and the cross-cutting rule in `permissions/mode.py::apply_mode`: an `lsp:*` verdict is the STRICTER of its own and `fs:read_file`'s (deny > ask > allow) in every front end, mode and subagent. `ChatSession.fs_cfg` feeds the REPL sync.
+- **Fix batch 8 (security and code review of the whole PR, `.nightly/pr8-fixbatch8.md`).** (a) Decision 10 keeps the server's cwd = the workspace folder (what Claude Code does), so an interpreter-based server is not moved to a neutral directory: the spawn env pins `PYTHONSAFEPATH=1` (unless the consented env sets it), a module name after `-m`/`-r`/`--require`/`--import` that also exists in the workspace is refused, and the residual (a language server may run project code by design) is in AGENTS.md. (b) No exception text or traceback is logged from `build_spec`/spec verification (class and server key only); `LspServerSpec.env`, `LspServerConfig.env` and `CodeValues` are hidden from reprs; the CLI loguru sinks use `diagnose=False`. (c) `resolve_child_allowed` drops `lsp:*` from a child without `fs:read_file`. (d) `-p` and `ziro-once` route `ziro.lsp*` records to `lsp.log`; every front end (TUI, REPL, `-p`, `ziro-once`) calls `install_process_hooks()` on the main thread at startup. (e) Only a diagnostics call resets the breaker, never a read. (f) A restart is accounted only when it ran to an outcome (running, crashed again, could not spawn); a cancel keeps the backoff, spends nothing and clears the pid. (g) A server that owns the file but cannot answer (failed, crashed, backing off, not ready, closed mid-edit, file not sendable) makes the edit result carry the `[LSP diagnostics unavailable: ...]` line (`format.unavailable_hint`). (h) A server refused at spawn is replaced at the next sync and retried after `REFUSAL_RETRY_S`; `kill_now` sets `stopped`; plugin discovery of a hot-load runs in a thread.
+- **Task 12 gates.** Suite 7658 passed (one failure was the SIGHUP test run under `nohup`, whose child inherits SIGHUP ignored; the test now pins the default), mypy clean, no added `Any`, schema check clean, scan identical to PR 7, snapshots pass.
 
 ## Review Focus
 
@@ -87,7 +114,7 @@
 - Produces: `ziro.lsp.uris`: `path_to_uri(path: Path) -> str`, `uri_to_path(uri: str) -> Path | None`, `path_key(path: Path) -> str`, `uri_key(uri: str) -> str | None`. `ziro.lsp` package (docstring only in this task; exports land in Tasks 6, 7 and 9).
 - Consumes: nothing.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 # tests/test_lsp_uris.py
@@ -128,8 +155,8 @@ def test_lsprotocol_is_a_hard_dependency():
     assert types.TEXT_DOCUMENT_PUBLISH_DIAGNOSTICS == "textDocument/publishDiagnostics"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_lsp_uris.py -q -p no:cacheprovider`. Expected: FAIL at collection, `ModuleNotFoundError: No module named 'ziro.lsp'`.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_lsp_uris.py -q -p no:cacheprovider`. Expected: FAIL at collection, `ModuleNotFoundError: No module named 'ziro.lsp'`.
+- [x] **Step 3: Implement.**
   - In `packages/ziro-core/pyproject.toml` add to `dependencies`, after the `psutil` line: `"lsprotocol~=2025.0.0",  # LSP types for the plugin LSP client (ziro.lsp, spec D57)`. Run `uv lock` then `uv sync --all-packages --group evals`.
   - `ziro/lsp/__init__.py`: module docstring `"""Plugin LSP client (spec 8b, D57): servers declared by trusted, active plugins."""` and nothing else yet.
   - `ziro/lsp/uris.py`:
@@ -171,8 +198,8 @@ def uri_key(uri: str) -> str | None:
     return path_key(path) if path is not None else None
 ```
 
-- [ ] **Step 4: Run** the same command. Expected: PASS (one platform test skipped). Then `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `build(lsp): add lsprotocol dependency and ziro.lsp uri helpers` with `packages/ziro-core/pyproject.toml`, `uv.lock`, the new files and this plan (trailer).
+- [x] **Step 4: Run** the same command. Expected: PASS (one platform test skipped). Then `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `build(lsp): add lsprotocol dependency and ziro.lsp uri helpers` with `packages/ziro-core/pyproject.toml`, `uv.lock`, the new files and this plan (trailer).
 
 ### Task 2: JSON-RPC framing and connection
 
@@ -184,7 +211,7 @@ def uri_key(uri: str) -> str | None:
 - Produces (`ziro.lsp.jsonrpc`): `HEADER_CAP = 64 * 1024`, `BODY_CAP = 32 * 1024 * 1024`; exceptions `LspProtocolError`, `LspClosedError`, `LspMethodNotFound`, `LspResponseError(code: int, message: str)` (attributes `code`, `message`); `encode_message(msg: Mapping[str, object]) -> bytes`; `async read_message(reader: asyncio.StreamReader) -> dict[str, object] | None`; `class JsonRpcConnection(reader, writer, *, on_request, on_notification, name)` with `start()`, `async request(method, params, *, timeout_s) -> object`, `async notify(method, params=None)`, `async aclose()`, attributes `closed: asyncio.Event`, `closed_reason: str`.
 - Consumes: Task 1 package.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_lsp_jsonrpc.py
@@ -389,8 +416,8 @@ async def test_eof_closes_with_server_exited():
     await conn.aclose()
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_lsp_jsonrpc.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.lsp.jsonrpc'`.
-- [ ] **Step 3: Implement** `ziro/lsp/jsonrpc.py`:
+- [x] **Step 2: Run** `uv run pytest tests/test_lsp_jsonrpc.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.lsp.jsonrpc'`.
+- [x] **Step 3: Implement** `ziro/lsp/jsonrpc.py`:
 
 ```python
 """Content-Length framed JSON-RPC 2.0 over a child process's stdio (the LSP base
@@ -623,8 +650,8 @@ class JsonRpcConnection:
         await asyncio.gather(*tasks, return_exceptions=True)
 ```
 
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(lsp): content-length JSON-RPC client with size caps and cancellation` (trailer).
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(lsp): content-length JSON-RPC client with size caps and cancellation` (trailer).
 
 ### Task 3: Fake LSP server fixture and shared test support
 
@@ -636,7 +663,7 @@ class JsonRpcConnection:
 - Produces: the fake server (stdlib only). Knobs by environment: `FAKE_LSP_LOG` (append one JSON line per received message, plus `{"event": "spawn", "pid": ...}` at start), `FAKE_LSP_MODE` (comma list of `crash_on_open`, `garbage_after_init`, `huge_header`, `no_diagnostics`, `slow_initialize`, `hang_hover`, `ignore_shutdown`). On `didSave` it publishes one diagnostic per line containing `FAKE_ERROR` (severity 1), `FAKE_WARNING` (2) or `FAKE_INFO` (3), code `F<severity>`, source `fake`, message `<marker lowercased> found`, with the document version. After `initialized` it sends the request `workspace/configuration` (id `"srv-1"`, section `fake`) and a `window/logMessage`. Canned answers: definition `(0,4)-(0,7)` in the same file; references `(0,4)` and `(1,0)`; hover `fake hover at <line>:<character>` (0-based, markdown); documentSymbol `FakeClass` (Class, line 0) with child `method` (Method, line 1); workspace/symbol `<query>_sym` (Function) at `<rootUri>/sym.py` line 2; implementation line 2; prepareCallHierarchy `target` (Function, line 0); incoming `caller` (line 3); outgoing `callee` (line 5); unknown requests `-32601`.
 - Produces (`tests/lsp_support.py`): `FAKE: Path`; `_lsp_isolated_home` autouse fixture (sets `ZIRO_HOME`); `fake_spec(tmp_path, *, mode="", **cfg) -> LspServerSpec` (Task 4 makes it importable; this task only defines it); `read_log(tmp_path) -> list[dict]`; `async until(pred, timeout=5.0) -> None`.
 
-- [ ] **Step 1: Write the failing test** (it drives the fake directly through Task 2's connection, so the fixture itself is verified before the client is built on it)
+- [x] **Step 1: Write the failing test** (it drives the fake directly through Task 2's connection, so the fixture itself is verified before the client is built on it)
 
 ```python
 # tests/test_lsp_fake_server.py
@@ -688,8 +715,8 @@ async def test_fake_server_initializes_and_publishes_on_save(tmp_path):
     assert any(e.get("id") == "srv-1" and e.get("result") == [None] for e in events)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_lsp_fake_server.py -q -p no:cacheprovider`. Expected: FAIL, the subprocess exits at once (`can't open file ... fake_lsp_server.py`), so `initialize` raises `LspClosedError: server exited`.
-- [ ] **Step 3: Implement.** `tests/fixtures/lsp/fake_lsp_server.py`:
+- [x] **Step 2: Run** `uv run pytest tests/test_lsp_fake_server.py -q -p no:cacheprovider`. Expected: FAIL, the subprocess exits at once (`can't open file ... fake_lsp_server.py`), so `initialize` raises `LspClosedError: server exited`.
+- [x] **Step 3: Implement.** `tests/fixtures/lsp/fake_lsp_server.py`:
 
 ```python
 """A tiny stdio LSP server for hermetic tests (stdlib only). See the PR 8 plan,
@@ -893,8 +920,8 @@ async def until(pred: Callable[[], bool], timeout: float = 5.0) -> None:
 ```
 
   Modules that use it import the fixture explicitly so pytest registers it: `from tests.lsp_support import FAKE, _lsp_isolated_home, fake_spec, read_log, until  # noqa: F401`.
-- [ ] **Step 4: Run** the same command. Expected: PASS.
-- [ ] **Step 5: Commit** `test(lsp): stdio fake language server fixture` (trailer).
+- [x] **Step 4: Run** the same command. Expected: PASS.
+- [x] **Step 5: Commit** `test(lsp): stdio fake language server fixture` (trailer).
 
 ### Task 4: Server config, discovery seam, ownership and notes
 
@@ -912,7 +939,7 @@ async def until(pred: Callable[[], bool], timeout: float = 5.0) -> None:
   - `build_spec(plugin: Plugin, plugin_dir: Path, name: str, raw: Mapping[str, object], *, workspace: Path) -> tuple[LspServerSpec | None, list[str]]`.
   - `plugin_lsp_servers(*, headless: bool, active_ids: set[str] | None, workspace: Path) -> list[LspServerSpec]`: calls `discovery.get_registry()`, builds every spec, applies ownership (decision 13), appends notes to `Plugin.import_errors` (deduplicated).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_lsp_config.py
@@ -1071,8 +1098,8 @@ def test_server_needing_a_missing_option_is_skipped_d73_d83(tmp_path, monkeypatc
     assert spec.argv[-2:] == ("--level=high", "--opt=")   # D83: a declared, unset optional key is ""
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_lsp_config.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.lsp.config'`.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_lsp_config.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.lsp.config'`.
+- [x] **Step 3: Implement.**
   - `ziro/plugins/discovery.py`, after `merge_plugin_mcp_servers`:
 
 ```python
@@ -1240,8 +1267,8 @@ def plugin_lsp_servers(
     return out
 ```
 
-- [ ] **Step 4: Run** `uv run pytest tests/test_lsp_config.py tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(lsp): plugin LSP server specs behind the trust gate, extension ownership notes` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_lsp_config.py tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(lsp): plugin LSP server specs behind the trust gate, extension ownership notes` (trailer).
 
 ### Task 5: `LspServer` lifecycle
 
@@ -1250,10 +1277,10 @@ def plugin_lsp_servers(
 - Test: `tests/test_lsp_server.py`
 
 **Interfaces:**
-- Consumes: Tasks 1, 2, 4; `ziro.tools.procinfo.kill_tree(pid)`.
+- Consumes: Tasks 1, 2, 4; `ziro.lsp.proc.kill_server(proc)`.
 - Produces (`ziro.lsp.server`): `ServerState = Literal["idle", "starting", "running", "crashed", "failed", "missing", "stopped"]`; `initialize_params(spec: LspServerSpec) -> object`; `class LspServer(spec, on_change=<no-op>)` with attributes `spec`, `state`, `restarts`, `last_error`, `pid`, `stderr_tail: deque[str]` (20 lines), property `publish_seq: int`, and coroutines `ensure_started() -> bool`, `sync_document(path: Path, *, force_change: bool) -> int | None` (document version, `None` when the file is unreadable), `save(path)`, `wait_diagnostics(key: str, after_seq: int, timeout_s: float) -> tuple[types.Diagnostic, ...] | None`, `request(method: str, params: object) -> object` (bounded by `requestTimeout`; raises `LspClosedError` when not running), `stop()`. A `missing` server starts with `last_error = 'Executable not found in $PATH: "<command>"'`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_lsp_server.py
@@ -1408,8 +1435,8 @@ async def test_spawn_never_inherits_stdio(tmp_path, monkeypatch):
     assert seen["limit"] == HEADER_CAP and seen["cwd"] == str(tmp_path.resolve())
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_lsp_server.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.lsp.server'`.
-- [ ] **Step 3: Implement** `ziro/lsp/server.py`:
+- [x] **Step 2: Run** `uv run pytest tests/test_lsp_server.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.lsp.server'`.
+- [x] **Step 3: Implement** `ziro/lsp/server.py`:
 
 ```python
 """One plugin LSP server: process, connection, document sync, diagnostics store
@@ -1432,7 +1459,7 @@ from loguru import logger
 from lsprotocol import types
 from lsprotocol.converters import get_converter
 
-from ziro.lsp.config import LspServerSpec
+from ziro.lsp.config import LspServerSpec, spawn_env
 from ziro.lsp.jsonrpc import (
     HEADER_CAP,
     JsonRpcConnection,
@@ -1442,7 +1469,7 @@ from ziro.lsp.jsonrpc import (
     LspResponseError,
 )
 from ziro.lsp.uris import path_key, path_to_uri, uri_key
-from ziro.tools.procinfo import kill_tree
+from ziro.lsp.proc import kill_server
 
 ServerState = Literal["idle", "starting", "running", "crashed", "failed", "missing", "stopped"]
 _CONVERTER = get_converter()
@@ -1563,7 +1590,7 @@ class LspServer:
         self._docs.clear()
         self._diags.clear()
         try:
-            proc = await _spawn(self.spec.argv, self.spec.workspace, {**os.environ, **dict(self.spec.env)})
+            proc = await _spawn(self.spec.argv, self.spec.workspace, spawn_env(self.spec))
         except OSError as exc:
             self._crash(f"could not start: {exc}")
             return False
@@ -1629,14 +1656,8 @@ class LspServer:
         self._proc = None
         if conn is not None:
             await conn.aclose()
-        if proc is None:
-            return
-        if proc.stdin is not None:
-            proc.stdin.close()
-        if proc.returncode is None:
-            kill_tree(proc.pid)
-        with contextlib.suppress(asyncio.TimeoutError, ProcessLookupError):
-            await asyncio.wait_for(proc.wait(), 5)
+        if proc is not None:
+            await kill_server(proc)  # whole process group, also after the leader exited; reaps; idempotent
 
     def _wake(self, key: str | None) -> None:
         for k in list(self._waiters) if key is None else [key]:
@@ -1743,8 +1764,8 @@ class LspServer:
 ```
 
   If mypy rejects `initialization_options=spec.config.initialization_options` (pydantic `JsonValue` versus lsprotocol `LSPAny`), wrap the argument in `cast("types.LSPAny", ...)`; no other change.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(lsp): server lifecycle, document sync, diagnostics store and restart policy` (trailer).
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(lsp): server lifecycle, document sync, diagnostics store and restart policy` (trailer).
 
 ### Task 6: `LspManager` loop thread, diagnostics block, shutdown
 
@@ -1759,7 +1780,7 @@ class LspServer:
   - `ziro.lsp.format`: constants `MAX_DIAGNOSTICS = 20`, `MAX_DIAGNOSTICS_CHARS = 4000`, `MAX_LOCATIONS = 100`, `MAX_SYMBOLS = 200`, `MAX_CALLS = 50`, `MAX_HOVER_CHARS = 4000`; `display_path(path, workspace) -> str`; `format_diagnostics(diags, *, path, workspace) -> str`; `capped(rows, cap) -> str`; `format_locations(result, workspace, empty) -> str`; `format_hover(result) -> str`; `format_document_symbols(result) -> str`; `workspace_symbol_rows(result, workspace) -> list[str]`; `format_call_hierarchy(item, incoming, outgoing, workspace) -> str`.
   - `ziro.lsp.manager`: `DIAGNOSTICS_WAIT_S = 2.0`; `class LspUnavailable(Exception)`; `@dataclass(frozen=True) class LspServerStatus(label, plugin_id, name, state, restarts, max_restarts, extensions: tuple[str, ...], command, pid: int | None, last_error, stderr_tail: tuple[str, ...])`; `class LspManager(*, workspace: Path, fs_cfg: FsConfig | None = None)` with `workspace` (property), `configure(specs)`, `status() -> tuple[LspServerStatus, ...]`, `has_servers() -> bool`, `resolve(path: str) -> tuple[Path | None, str]`, `async ensure_for(path) -> bool`, `prewarm(path) -> None`, `async diagnostics_after_edit(path) -> str`, `async query(path, method, params) -> object` (raises `LspUnavailable`), `async query_workspace(method, params) -> list[tuple[str, object]]` (each item `(server name, raw result or LspUnavailable)`), `shutdown()`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_lsp_format.py
@@ -1954,8 +1975,8 @@ async def test_nothing_reaches_stdout_or_stderr(tmp_path, capfd):
     assert captured.out == "" and captured.err == ""
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_lsp_format.py tests/test_lsp_manager.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.lsp.format'` (and `ziro.lsp.manager`).
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_lsp_format.py tests/test_lsp_manager.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.lsp.format'` (and `ziro.lsp.manager`).
+- [x] **Step 3: Implement.**
   - `ziro/lsp/format.py`:
 
 ```python
@@ -2400,8 +2421,8 @@ class LspManager:
 ```
 
   - `ziro/lsp/__init__.py`: add `from ziro.lsp.manager import LspManager` and `__all__ = ["LspManager"]`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_lsp_format.py tests/test_lsp_manager.py tests/test_lsp_server.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(lsp): LspManager on a dedicated loop thread with capped diagnostics` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_lsp_format.py tests/test_lsp_manager.py tests/test_lsp_server.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(lsp): LspManager on a dedicated loop thread with capped diagnostics` (trailer).
 
 ### Task 7: The read-only `lsp:*` tools
 
@@ -2414,7 +2435,7 @@ class LspManager:
 - Consumes: Task 6 (`LspManager.query`, `query_workspace`, `resolve`, `workspace`, `LspUnavailable`, formatters); PR 2 `CC_TOOL_MAP["LSP"]` contains `"lsp:*"`.
 - Produces: `ziro.lsp.tools.make_lsp_tools(manager: LspManager) -> list[BaseTool]` (seven async `StructuredTool`s named `definition`, `references`, `hover`, `document_symbols`, `workspace_symbols`, `implementation`, `call_hierarchy`); `structure_result(method: str, raw: object) -> object`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_lsp_tools.py
@@ -2516,8 +2537,8 @@ def test_cc_tool_map_points_at_lsp_namespace():
     assert "lsp:*" in CC_TOOL_MAP["LSP"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_lsp_tools.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.lsp.tools'`.
-- [ ] **Step 3: Implement** `ziro/lsp/tools.py`:
+- [x] **Step 2: Run** `uv run pytest tests/test_lsp_tools.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.lsp.tools'`.
+- [x] **Step 3: Implement** `ziro/lsp/tools.py`:
 
 ```python
 """The read-only ``lsp`` tool namespace (CC's LSP tool, spec D57). Positions are
@@ -2672,8 +2693,8 @@ def make_lsp_tools(manager: LspManager) -> list[BaseTool]:
 ```
 
   (`StructuredTool.from_function(coroutine=..., func=None)` builds an async-only tool; `dynamic_tool_node` calls `ainvoke`.) In `ziro/lsp/__init__.py` add `from ziro.lsp.tools import make_lsp_tools` and extend `__all__`.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(lsp): read-only lsp tool namespace (definition, references, hover, symbols, calls)` (trailer).
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(lsp): read-only lsp tool namespace (definition, references, hover, symbols, calls)` (trailer).
 
 ### Task 8: Graph seam (diagnostics after edits, prewarm on reads, child config)
 
@@ -2685,7 +2706,7 @@ def make_lsp_tools(manager: LspManager) -> list[BaseTool]:
 - Consumes: Task 6 (`LspManager.resolve`, `prewarm`, `diagnostics_after_edit`); configurable key `lsp_manager` (set in Task 9); PR 3's `post_tool` block in `dynamic_tool_node` (PR 3 Task 11: capped tool text, then `pre_context` / `post_context`).
 - Produces: `async def _lsp_after_tool(config: RunnableConfig, qname: str, args: Mapping[str, object], text: str) -> str` in `ziro/graph/nodes.py`; child `configurable["lsp_manager"]` copied from the parent when present.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_lsp_node_seam.py
@@ -2809,8 +2830,8 @@ async def test_child_config_carries_lsp_manager(monkeypatch):
     assert "lsp_manager" not in fake2.calls[0][1]["configurable"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_lsp_node_seam.py -q -p no:cacheprovider`. Expected: FAIL; `test_successful_write_gets_diagnostics_appended` gets `'[wrote 2 bytes to a.py]'` (no block), and the child test raises `KeyError: 'lsp_manager'`.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_lsp_node_seam.py -q -p no:cacheprovider`. Expected: FAIL; `test_successful_write_gets_diagnostics_appended` gets `'[wrote 2 bytes to a.py]'` (no block), and the child test raises `KeyError: 'lsp_manager'`.
+- [x] **Step 3: Implement.**
   - `ziro/graph/nodes.py`, module level (next to `_cap_tool_text`):
 
 ```python
@@ -2860,8 +2881,8 @@ async def _lsp_after_tool(
 
     Keep every other keyword PR 3 added to that `ToolMessage(...)` call. `qname` and `args` are the variables already resolved earlier in the loop (`args` is the post-`pre_tool` value).
   - `ziro/subagents/orchestrator.py::run_subagent`, in the `child_config["configurable"]` literal, after the `workspace` line: `**({"lsp_manager": cfg["lsp_manager"]} if cfg.get("lsp_manager") is not None else {}),`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_lsp_node_seam.py tests/test_hooks.py tests/test_nodes.py tests/test_subagents.py tests/test_git_guard.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(lsp): append LSP diagnostics to successful write and edit results` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_lsp_node_seam.py tests/test_hooks.py tests/test_nodes.py tests/test_subagents.py tests/test_git_guard.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(lsp): append LSP diagnostics to successful write and edit results` (trailer).
 
 ### Task 9: Session wiring (TurnRunner, ChatSession, plugin hot-load)
 
@@ -2876,7 +2897,7 @@ async def _lsp_after_tool(
   - `ziro.lsp.wiring.sync_session_lsp(manager: LspManager | None, registry: ToolRegistry, *, thread_id: str | None, gate: PluginConfig | None, headless: bool, workspace: Path, fs_cfg: FsConfig | None) -> LspManager | None`: builds specs with `plugin_lsp_servers(headless=headless, active_ids=effective_active_ids(thread_id, gate=gate), workspace=workspace)`; returns `None` (and creates nothing) when there is no manager and no spec; else creates the manager when there is none, `configure(specs)`, unregisters namespace `lsp`, and registers `make_lsp_tools(manager)` under `lsp` when `manager.has_servers()`. Never raises (logs a warning and returns the manager it was given).
   - `TurnRunner.lsp_manager: LspManager | None`, `TurnRunner._resync_plugin_lsp() -> None`; `ChatSession.lsp_manager`, `ChatSession._resync_plugin_lsp() -> None`; configurable key `lsp_manager` in both configs.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_lsp_wiring.py
@@ -3003,8 +3024,8 @@ def test_plugin_hotload_resyncs_lsp(monkeypatch):
     assert hits == [1]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_lsp_wiring.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.lsp.wiring'`.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_lsp_wiring.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.lsp.wiring'`.
+- [x] **Step 3: Implement.**
   - `ziro/lsp/wiring.py`:
 
 ```python
@@ -3142,8 +3163,8 @@ def sync_session_lsp(
                 pass
 ```
 
-- [ ] **Step 4: Run** `uv run pytest tests/test_lsp_wiring.py tests/test_runner.py tests/test_commands.py tests/test_at_refs_integration.py tests/test_session_coupling.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(lsp): wire LspManager into TUI, -p and REPL sessions with teardown` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_lsp_wiring.py tests/test_runner.py tests/test_commands.py tests/test_at_refs_integration.py tests/test_session_coupling.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(lsp): wire LspManager into TUI, -p and REPL sessions with teardown` (trailer).
 
 ### Task 10: `/lsp` command and the TUI badge
 
@@ -3155,7 +3176,7 @@ def sync_session_lsp(
 - Consumes: Task 6 `LspManager.status()` / `LspServerStatus`; Task 9 `lsp_manager` attribute on `TurnRunner` and `ChatSession`.
 - Produces: `/lsp [server]` (registry command, category `tools`, in `SAFE_WHILE_BUSY_COMMANDS`); `_lsp_command_text(manager: LspManager | None, arg: str) -> str`; `LspChanged(servers: list[tuple[str, str]])`; `UIStore.lsp_servers: reactive[list]`; `SidePane.update_state(todos, active_tools, active_plugins=(), lsp_servers=())`; `ZiroTUI._refresh_lsp_badge() -> None`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_lsp_command.py
@@ -3233,8 +3254,8 @@ def test_refresh_lsp_badge_posts_states():
     assert posted[1].servers == []
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_lsp_command.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name '_lsp_command_text'`.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_lsp_command.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name '_lsp_command_text'`.
+- [x] **Step 3: Implement.**
   - `builtins.py`: add `"lsp"` to `SAFE_WHILE_BUSY_COMMANDS`. Under `TYPE_CHECKING` import `from ziro.lsp.manager import LspManager`. After `_mcp`:
 
 ```python
@@ -3316,15 +3337,15 @@ class LspChanged(Message):
 ```
 
     Call `self._refresh_lsp_badge()` as the last statement of `_refresh_plugin_sidebar` and as the last statement of `_finalize_turn`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_lsp_command.py tests/test_sidepane_plugins.py tests/test_commands.py tests/test_tui.py tests/test_tui_theme.py tests/test_themes.py -q -p no:cacheprovider`. Expected: PASS. On Linux also `uv run pytest tests/test_tui_snapshots.py -q -p no:cacheprovider`: PASS unchanged (no fixture has an LSP server). `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(lsp): /lsp command and TUI side-pane LSP badge` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_lsp_command.py tests/test_sidepane_plugins.py tests/test_commands.py tests/test_tui.py tests/test_tui_theme.py tests/test_themes.py -q -p no:cacheprovider`. Expected: PASS. On Linux also `uv run pytest tests/test_tui_snapshots.py -q -p no:cacheprovider`: PASS unchanged (no fixture has an LSP server). `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(lsp): /lsp command and TUI side-pane LSP badge` (trailer).
 
 ### Task 11 (optional, live): real `pyright-langserver` acceptance
 
 Not a pytest test and not committed code. It may read the real installed plugins (outside pytest only).
 
-- [ ] **Step 1:** `command -v pyright-langserver || npm i -g pyright`; then `command -v pyright-langserver`. If it is still absent, write "pyright acceptance not run: pyright-langserver unavailable; manual follow-up" into `.nightly/pr8-live.txt`, skip to Task 12.
-- [ ] **Step 2:** Run (no trust is recorded; the spec is built directly, so the user's trust decisions are untouched):
+- [x] **Step 1:** `command -v pyright-langserver || npm i -g pyright`; then `command -v pyright-langserver`. If it is still absent, write "pyright acceptance not run: pyright-langserver unavailable; manual follow-up" into `.nightly/pr8-live.txt`, skip to Task 12.
+- [x] **Step 2:** Run (no trust is recorded; the spec is built directly, so the user's trust decisions are untouched):
 
 ```bash
 uv run python - <<'EOF' | tee .nightly/pr8-live.txt
@@ -3353,23 +3374,23 @@ EOF
 ```
 
   Expected: an `LSP diagnostics:` block with an `error bad.py:1:10 ...` line naming the `int` assignment (pyright `reportAssignmentType`), then `status: [('pyright-lsp:pyright', 'stopped')]`. If the block is empty, re-run once (a cold pyright can exceed the 2,000 ms window); a second empty result is recorded as a finding in the PR body, not fixed here.
-- [ ] **Step 3:** If the machine has the real pyright-lsp plugin installed (`~/.claude/plugins`), also record `uv run python -c "from ziro.plugins import discovery; r = discovery.reload_registry(); print([(p.id, [c.name for c in p.components if c.kind == 'lsp_server']) for p in r.plugins() if any(c.kind == 'lsp_server' for c in p.components)])"` in `.nightly/pr8-live.txt` (shows PR 1 surfaces the real plugins' LSP components). Manual follow-up for the PR body: trust pyright-lsp in the TUI, ask the agent to write a Python file with a type error, confirm the `LSP diagnostics:` lines in the same turn and the `/lsp` row.
+- [x] **Step 3:** If the machine has the real pyright-lsp plugin installed (`~/.claude/plugins`), also record `uv run python -c "from ziro.plugins import discovery; r = discovery.reload_registry(); print([(p.id, [c.name for c in p.components if c.kind == 'lsp_server']) for p in r.plugins() if any(c.kind == 'lsp_server' for c in p.components)])"` in `.nightly/pr8-live.txt` (shows PR 1 surfaces the real plugins' LSP components). Manual follow-up for the PR body: trust pyright-lsp in the TUI, ask the agent to write a Python file with a type error, confirm the `LSP diagnostics:` lines in the same turn and the `/lsp` row.
 
 ### Task 12: Gates, AGENTS.md, push and PR
 
 **Files:** `AGENTS.md`; fixes only where a gate fails inside this plan's changes.
 
-- [ ] **Step 1:** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr8-suite.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr8-suite.log | sed 's/ - .*//' | sort > .nightly/pr8-failures.txt`; `comm -13 .nightly/baseline-failures.txt .nightly/pr8-failures.txt` prints nothing.
-- [ ] **Step 2:** `uv run mypy .`: `Success: no issues found`; `git diff <PR 8 start commit> -- packages | grep -n "^+.*\bAny\b"` prints nothing.
-- [ ] **Step 3:** `uv run ziro schema --check` exits 0 (no config model changed, so no `--write`; if `--check` reports drift, run `uv run ziro schema --write`, inspect, commit the regenerated `apps/web/public/schemas/v1/*.schema.json`).
-- [ ] **Step 4:** `python scripts/plugins_cc_scan.py --json > .nightly/scan-pr8.json`; `diff .nightly/scan-pr7.json .nightly/scan-pr8.json` (outside pytest; the diff goes into the PR body).
-- [ ] **Step 5: AGENTS.md.**
+- [x] **Step 1:** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr8-suite.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr8-suite.log | sed 's/ - .*//' | sort > .nightly/pr8-failures.txt`; `comm -13 .nightly/baseline-failures.txt .nightly/pr8-failures.txt` prints nothing.
+- [x] **Step 2:** `uv run mypy .`: `Success: no issues found`; `git diff <PR 8 start commit> -- packages | grep -n "^+.*\bAny\b"` prints nothing.
+- [x] **Step 3:** `uv run ziro schema --check` exits 0 (no config model changed, so no `--write`; if `--check` reports drift, run `uv run ziro schema --write`, inspect, commit the regenerated `apps/web/public/schemas/v1/*.schema.json`).
+- [x] **Step 4:** `python scripts/plugins_cc_scan.py --json > .nightly/scan-pr8.json`; `diff .nightly/scan-pr7.json .nightly/scan-pr8.json` (outside pytest; the diff goes into the PR body).
+- [x] **Step 5: AGENTS.md.**
   - "Tools available to the LLM" table, after the `write_file`/`edit_file` row: `| lsp:definition / references / hover / document_symbols / workspace_symbols / implementation / call_hierarchy | Deferred (lsp) | Read-only code intelligence from trusted plugin LSP servers; registered only when a server owns an extension |`.
   - "Plugins - Track J" section, new bullet after "Trust": `- **LSP (PR 8, ziro/lsp/)**: trusted, active plugins' lspServers run as stdio servers on the LspManager's own ziro-lsp loop thread (lsprotocol types + a small JSON-RPC client; 64 KiB header / 32 MiB body caps; non-protocol stdout = crash; lazy restart up to maxRestarts). After a successful write_file/edit_file, dynamic_tool_node appends up to 20 errors/warnings (4,000 chars) as "LSP diagnostics:" lines (2,000 ms wait). First registered server owns an extension. /lsp lists servers; the TUI side pane shows a badge. Servers never inherit stdio. Shut down in TurnRunner.session() teardown (REPL: atexit).`
   - "Key modules" table row: `| ziro/lsp/ | Plugin LSP client: LspManager (ensure_for / diagnostics_after_edit / shutdown), make_lsp_tools, sync_session_lsp |`.
   - No em-dashes in the added text.
-- [ ] **Step 6:** `uv run pytest tests/test_cli_readme_sync.py -q -p no:cacheprovider` (README untouched, so PASS) and commit `docs(agents): document the plugin LSP client` (trailer) with AGENTS.md and this plan's ticked boxes.
-- [ ] **Step 7: Review gate** (runbook "Review gate"): one code-review subagent and one security-review subagent over `git diff feat/plugins-cc-7-validator...HEAD` (process spawn and its trust gate, stdio never inherited, the JSON-RPC caps, user-config values reaching only the child, shutdown bounds, nothing written to stdout or stderr from the graph or `ziro-lsp` thread). Fix every finding rated important or higher (with a test for a behavior bug), re-run Steps 1 to 3; lower findings go to the PR body under "Known follow-ups".
-- [ ] **Step 8: Run log.** Append the PR 8 entry to `docs/superpowers/plans/2026-10-18-plugins-cc-log.md` (tasks, commits, decisions, deviations, gate results, review findings, scan before/after, Task 11 outcome) and commit it with the ticked plan: `docs(nightly): PR 8 log` (trailer). Optional, not a gate: `uv run pytest tests/e2e -m e2e -q -p no:cacheprovider` once, result recorded in the log and the PR body.
+- [x] **Step 6:** `uv run pytest tests/test_cli_readme_sync.py -q -p no:cacheprovider` (README untouched, so PASS) and commit `docs(agents): document the plugin LSP client` (trailer) with AGENTS.md and this plan's ticked boxes.
+- [x] **Step 7: Review gate** (runbook "Review gate"): one code-review subagent and one security-review subagent over `git diff feat/plugins-cc-7-validator...HEAD` (process spawn and its trust gate, stdio never inherited, the JSON-RPC caps, user-config values reaching only the child, shutdown bounds, nothing written to stdout or stderr from the graph or `ziro-lsp` thread). Fix every finding rated important or higher (with a test for a behavior bug), re-run Steps 1 to 3; lower findings go to the PR body under "Known follow-ups". Run note: per-task reviews (Opus, Sonnet), then a PR-level Opus security review and Sonnet code review; 8 fix batches (`.nightly/pr8-fixbatch{1..8}.md`) closed every critical and important finding; live pyright acceptance passed and was re-run on HEAD `f101c75` (gates: 7693 passed, mypy clean, schema up to date, snapshots green). PR 8 implementation and reviews ran on Claude Max; this closing step ran on the Alt account because Max access was disabled by the organisation at the time.
+- [x] **Step 8: Run log.** Append the PR 8 entry to `docs/superpowers/plans/2026-10-18-plugins-cc-log.md` (tasks, commits, decisions, deviations, gate results, review findings, scan before/after, Task 11 outcome) and commit it with the ticked plan: `docs(nightly): PR 8 log` (trailer). Optional, not a gate: `uv run pytest tests/e2e -m e2e -q -p no:cacheprovider` once, result recorded in the log and the PR body.
 - [ ] **Step 9: Push and PR.** `git push -u origin feat/plugins-cc-8-lsp`. Write `.nightly/pr8-body.md` with: summary (D57, D72, D73, D83, D97 in one paragraph; D97: the `lsp:*` tools are original scope), the "Decisions made where the spec is open" list from this plan (numbers and one line each), the impact scan before/after (`.nightly/scan-pr7.json`, `.nightly/scan-pr8.json`), gate results (suite counts, mypy, schema check), review findings fixed and "Known follow-ups", Task 11 output (`.nightly/pr8-live.txt`) or the manual follow-up line, manual follow-ups (TUI turn with trusted pyright-lsp; UI badge check), then the line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Then `gh pr create --base feat/plugins-cc-7-validator --head feat/plugins-cc-8-lsp --title "feat(plugins-cc): PR 8 LSP client (ziro/lsp, diagnostics after edits, lsp tools)" --body-file .nightly/pr8-body.md`. `gh` acts as the account the operator configured (runbook); the run never reads or prints a token. Never merge, never force-push, never push to `feat/plugins-cc-parity` or `master`.
 - [ ] **Step 10: Final log section.** Add the PR 8 URL to its log entry, then append the final section the runbook asks for: all eight PR URLs in merge order and the user's merge procedure from spec section 9 (bottom-up squash merges, retarget PR k+1 to `feat/plugins-cc-parity`, `git rebase --onto feat/plugins-cc-parity <PR k branch> <PR k+1 branch>`). Commit `docs(nightly): PR 8 URL and run summary` (trailer) and push it to the same branch.

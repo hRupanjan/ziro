@@ -52,6 +52,7 @@ from ziro_cli.tui.messages import (
     BusyChanged,
     ModeChanged,
     MonitorOutput,
+    LspChanged,
     PluginsChanged,
     SessionSwitched,
     StartupTicked,
@@ -730,6 +731,9 @@ class ZiroTUI(App):
 
     def on_plugins_changed(self, msg: PluginsChanged) -> None:
         self.store.active_plugins = msg.active_plugins
+
+    def on_lsp_changed(self, msg: LspChanged) -> None:
+        self.store.lsp_servers = msg.servers
 
     def on_subagent_done(self, msg: SubagentDone) -> None:
         """A background subagent finished (Phase 2). Delivered immediately when
@@ -1506,6 +1510,22 @@ class ZiroTUI(App):
         except Exception:  # noqa: BLE001
             labels = []
         self.post_message(PluginsChanged(active_plugins=labels))
+        self._refresh_lsp_badge()
+
+    def _refresh_lsp_badge(self) -> None:
+        """Post the plugin LSP servers' states to the store (SidePane badge). Runs on the UI thread at the
+        refresh points only (never from the LSP loop thread) and reads the manager's cached snapshot: no
+        spawn, no tree hash. Best-effort, never breaks the UI."""
+        servers: list[tuple[str, str]] = []
+        try:
+            mgr = getattr(self.runner, "lsp_manager", None)
+            if mgr is not None:
+                from ziro.lsp.format import display_text
+
+                servers = [(display_text(s.label, 80), display_text(s.state, 20)) for s in mgr.status()[:16]]
+        except Exception:  # noqa: BLE001
+            servers = []
+        self.post_message(LspChanged(servers=servers))
 
     async def _apply_plugin_toggle(self, plugin_id: str, enable: bool) -> None:
         """Toggle a plugin FOR THE CURRENT THREAD: write a thread override, reconcile
@@ -3440,6 +3460,7 @@ class ZiroTUI(App):
 
         for n in autoupdate.drain_notices():
             self.notify(n, timeout=15, markup=False)
+        self._refresh_lsp_badge()
 
     def _set_phase(self, label: str) -> None:
         try:

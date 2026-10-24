@@ -669,6 +669,9 @@ class CodeValues(dict[str, str]):
 
     holds_secrets = True
 
+    def __repr__(self) -> str:  # a traceback or a log line that shows this object never shows a secret
+        return f"CodeValues(<{len(self)} values hidden>)"
+
 
 def code_values(plugin_id: str) -> CodeValues:
     """The CODE view: a sensitive option carries the REAL value. Only for a sink

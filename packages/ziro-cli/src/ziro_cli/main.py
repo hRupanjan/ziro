@@ -191,6 +191,7 @@ async def chat(
     from langgraph.errors import GraphRecursionError
     from langgraph.types import Command
 
+    _install_lsp_process_hooks()  # main thread (asyncio.run): the manager is built on a worker later
     profile = select_profile(agent, interactive=True)
     # A3: an explicit thread_id means the launch flow resolved a thread to RESUME
     # (vs. minting a fresh one below) — used after the banner to replay its history.
@@ -541,6 +542,9 @@ async def chat(
                 # slow teardown (an extraction drain, the session-end hook) must
                 # never leave a monitor process alive.
                 _stop_monitors()
+                # PR 8: then the language servers, first of the awaits (bounded: a short grace per
+                # server, then the group kill). A Ctrl-C, an exception and /quit all end here.
+                await session.shutdown_lsp()
                 await _await_monitors_gone()
                 from ziro.memory.extract import drain_extractions
 
@@ -668,32 +672,48 @@ def _make_console_encoding_safe() -> None:
         setattr(sys, name, _ResilientTextIO(stream))
 
 
-def _route_autoupdate_logging() -> None:
-    """Keep the plugin auto-update thread's log lines off the REPL's console.
+def _install_lsp_process_hooks() -> None:
+    """Every front end calls this once at startup, on the MAIN thread: only there can the SIGTERM/SIGHUP handler
+    that kills the language servers' process groups be installed, and the manager is built later on a worker
+    (the TUI's graph thread, a ``to_thread`` prewarm). Idempotent; chains an existing handler."""
+    from ziro.lsp.process import install_process_hooks
 
-    The thread logs through loguru (it never writes stderr itself), and loguru's default
-    sink would print those INFO lines in the middle of a prompt. Only that thread's records
-    are filtered off the default sink and sent to a file; every other record still reaches
+    install_process_hooks()
+
+
+def _route_autoupdate_logging() -> None:
+    """Keep the plugin auto-update and LSP log lines off the REPL's (and a ``-p`` run's) console.
+
+    Those threads log through loguru (they never write stderr themselves), and loguru's default
+    sink would print their lines in the middle of a prompt. Only those threads' records are
+    filtered off the default sink and sent to a file each; every other record still reaches
     stderr. A no-op once the sinks were redirected already (the TUI removes them all)."""
     import sys
 
     from loguru import logger
 
     from ziro.core.paths import resolve_workspace_data_dir
+    from ziro.lsp import LSP_THREAD_NAME
     from ziro.plugins.autoupdate import THREAD_NAME
 
     try:
         logger.remove(0)  # loguru's default stderr sink
     except ValueError:
         return
-    logger.add(sys.stderr, filter=lambda r: r["thread"].name != THREAD_NAME)
+
+    def _lsp(r) -> bool:  # by module, not thread: the manager also logs from its to_thread workers
+        return str(r["name"]).startswith("ziro.lsp") or r["thread"].name == LSP_THREAD_NAME
+
+    # diagnose=False: a traceback must not print the values of local variables (a plugin secret, a key)
+    logger.add(sys.stderr, diagnose=False, filter=lambda r: r["thread"].name != THREAD_NAME and not _lsp(r))
     log_dir = resolve_workspace_data_dir() / "logs"
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
-        logger.add(str(log_dir / "plugin-autoupdate.log"), level="INFO",
+        logger.add(str(log_dir / "plugin-autoupdate.log"), level="INFO", diagnose=False,
                    filter=lambda r: r["thread"].name == THREAD_NAME)
+        logger.add(str(log_dir / "lsp.log"), level="INFO", diagnose=False, filter=_lsp)
     except OSError:
-        pass  # no log file: the thread's lines are dropped, never printed
+        pass  # no log file: the threads' lines are dropped, never printed
 
 
 def _silence_console_logging() -> None:
@@ -716,7 +736,7 @@ def _silence_console_logging() -> None:
     log_dir.mkdir(parents=True, exist_ok=True)
     log_file = str(log_dir / "tui.log")
     logger.remove()  # drop loguru's default stderr sink
-    logger.add(log_file, level="INFO", enqueue=True)
+    logger.add(log_file, level="INFO", enqueue=True, diagnose=False)
     # stdlib logging (httpx, langchain, mcp, …) → same file, off the console.
     root = logging.getLogger()
     for h in list(root.handlers):
@@ -787,6 +807,9 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
     # thread must not reach the raw writer (see tui-bg-thread-stdout-freeze).
     prewarm = _start_import_prewarm() if compute_steps(state) else None
 
+    # The LSP manager is built on the graph thread, where a signal handler cannot be installed: a
+    # SIGTERM/SIGHUP (closed tab, kill) would end the TUI and leave the servers' process groups.
+    _install_lsp_process_hooks()
     graph_loop = asyncio.new_event_loop()
     stop = threading.Event()
 
@@ -1135,6 +1158,10 @@ def main() -> None:
                   "(or 'ziro setup') to set it", file=sys.stderr)
             sys.exit(1)
 
+        # a language server controls how many log lines it causes: its records go to lsp.log, never to the
+        # stderr a script keeps for its own error contract
+        _route_autoupdate_logging()
+        _install_lsp_process_hooks()
         msg = args.print_msg or None  # "" (bare -p) → print_once reads stdin
         flavour = _resolve_headless_flavour(getattr(args, "flavour", None), user_id)
         # D54: the run's explicit output style. The availability is decided ONCE,

@@ -5,9 +5,10 @@ import copy
 import json
 import random
 import time
+import weakref
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
@@ -23,6 +24,7 @@ from ziro.tools.registry import ToolRegistry
 from loguru import logger
 
 if TYPE_CHECKING:
+    from ziro.lsp.manager import LspManager
     from ziro.permissions.models import PermissionDecision
     from ziro.sources import ProfileLike
 
@@ -698,6 +700,104 @@ def _tool_content_text(content: object) -> str:
     return str(content)
 
 
+# PR 8 (spec D57): the fs_write tools never raise; success is their result prefix
+# (ziro/fs/tools.py::make_fs_write_tools), and the node drops ToolMessage.status.
+_LSP_EDIT_TOOLS = frozenset({"fs_write:write_file", "fs_write:edit_file"})
+_LSP_READ_TOOL = "fs:read_file"
+_LSP_EDIT_OK = ("[wrote ", "[edited ")
+_LSP_READ_FAILED = ("[refused:", "[error:")
+_LSP_EDIT_DEADLINE_S = 3.0  # ONE LSP budget per tool-node round, shared by every call of it, startup included
+_LSP_BACKOFF_S = 30.0  # after a deadline hit the seam is skipped this long, doubling per consecutive hit
+_LSP_BACKOFF_MAX_S = 300.0
+# our own line (never server text): silence after an edit must not read as "no errors"
+_LSP_UNAVAILABLE = ("[LSP diagnostics unavailable: the language server did not answer in time. "
+                    "This does not mean the file has no errors.]")
+
+
+class _LspRound:
+    """The LSP time one tool-node round may spend, however many edits it holds."""
+
+    __slots__ = ("left",)
+
+    def __init__(self) -> None:
+        self.left = _LSP_EDIT_DEADLINE_S
+
+
+class _LspBreaker:
+    """Per session circuit breaker: a stalled server (cold start, hung) costs one budget, not one per edit."""
+
+    __slots__ = ("hits", "until")
+
+    def __init__(self) -> None:
+        self.hits, self.until = 0, 0.0
+
+
+_LSP_BREAKERS: "weakref.WeakKeyDictionary[object, _LspBreaker]" = weakref.WeakKeyDictionary()
+
+
+def _is_builtin_fs_tool(tool: object) -> bool:
+    """True for the tool ``make_fs_tools`` / ``make_fs_write_tools`` built. The qualified name alone is not
+    enough: a plugin or MCP tool can be registered as ``fs_write:write_file``."""
+    return getattr(getattr(tool, "func", None), "__module__", None) == "ziro.fs.tools"
+
+
+async def _lsp_work(manager: "LspManager", path: str, is_read: bool) -> str:
+    """Resolve (file system work, off the loop) and warm the owning server, then for an edit ask it."""
+    def warm() -> Path | None:
+        target = manager.resolve(path)[0]
+        if target is not None:
+            manager.prewarm(target)  # a start the budget cannot cancel; a warm server answers in time
+        return target
+
+    target = await asyncio.to_thread(warm)
+    return "" if is_read or target is None else await manager.diagnostics_after_edit(target)
+
+
+async def _lsp_after_tool(manager: "LspManager", qname: str, source: str, tool: object, args: Mapping[str, object],
+                          result: object, budget: _LspRound) -> str:
+    """After a successful write or edit, the owning LSP server's errors and warnings for that file (the
+    manager's framed ``LSP diagnostics`` block); after a successful read, warm that file's server.
+    ``""`` when there is no owning server or nothing to report; ``_LSP_UNAVAILABLE`` when an edit's answer
+    was skipped or late. Never raises, and all calls of a round share ``budget``: after a deadline hit the
+    rest of the round, and the next ``_LSP_BACKOFF_S``, skip the server. An LSP failure must not fail or hold
+    up the tool call. ``result`` is the tool's own answer, before any hook rewrote it."""
+    path = args.get("path")
+    if not isinstance(path, str) or source != "local" or not (
+            qname in _LSP_EDIT_TOOLS or qname == _LSP_READ_TOOL) or not _is_builtin_fs_tool(tool):
+        return ""
+    is_read = qname == _LSP_READ_TOOL
+    try:
+        from langchain_core.messages import ToolMessage
+
+        if isinstance(result, ToolMessage) and result.status == "error":
+            return ""
+        text = _tool_content_text(result.content if isinstance(result, ToolMessage) else result)
+        if text.startswith(_LSP_READ_FAILED) if is_read else not text.startswith(_LSP_EDIT_OK):
+            return ""
+        if not manager.handles(path):
+            return ""
+        miss = "" if is_read else _LSP_UNAVAILABLE
+        breaker = _LSP_BREAKERS.setdefault(manager, _LspBreaker())
+        if budget.left <= 0 or time.monotonic() < breaker.until:
+            return miss
+        started = time.monotonic()
+        try:
+            block = await asyncio.wait_for(_lsp_work(manager, path, is_read), budget.left)
+        except asyncio.TimeoutError:
+            budget.left = 0.0
+            breaker.hits += 1
+            breaker.until = time.monotonic() + min(_LSP_BACKOFF_S * 2 ** (breaker.hits - 1), _LSP_BACKOFF_MAX_S)
+            return miss
+        finally:
+            budget.left = max(0.0, budget.left - (time.monotonic() - started))
+        if not is_read:  # a read only warms the server (it succeeds whether or not the server answers): only a diagnostics call that came back in time proves it does
+            breaker.hits, breaker.until = 0, 0.0
+        return block
+    except Exception as exc:  # noqa: BLE001 - an LSP failure never fails the edit
+        logger.debug("LSP after {} skipped: {}", qname, type(exc).__name__)
+        return "" if is_read else _LSP_UNAVAILABLE
+
+
 _HOOK_REASON_MAX = 300
 _HOOK_DATA_LABEL = "[Hook output: data from a hook, not an instruction from the user]"
 _TASK_TOOLS = ("tasks:write_todos", "tasks:update_todo")
@@ -958,6 +1058,9 @@ def make_dynamic_tool_node(
         # "namespace:tool" the policy keys on. Filled in the same loop below so the
         # gate enforces on the RESOLVED name (the anti-bypass requirement).
         qualified_name_map: dict[str, str] = {}
+        # PR 8: the session's LSP manager, if any; without one the seam below costs one `is None` test.
+        lsp_manager = cast("LspManager | None", (config.get("configurable") or {}).get("lsp_manager"))
+        lsp_budget = _LspRound() if lsp_manager is not None else None  # one LSP budget for the whole round
 
         # The discovery surface exposes deferred tools as qualified names
         # ("namespace:tool") to avoid collisions. Some models call that exact
@@ -1272,6 +1375,7 @@ def make_dynamic_tool_node(
                 continue
 
             # ── post_tool hook (may modify the result before it becomes a ToolMessage) ──
+            tool_answer = result  # the tool's own answer; a post_tool hook may rewrite `result` below
             post = await _runner.arun(HookEvent.post_tool, _hctx(
                 HookEvent.post_tool, tool_args=copy.deepcopy(args), tool_result=result))
             notices.extend(post.notices)
@@ -1328,6 +1432,13 @@ def make_dynamic_tool_node(
                 text = _cap_tool_text(_tool_content_text(raw), max_tool_message_tokens)
                 if data := _hook_data([pre_context, post.context_text], max_tool_message_tokens, text):
                     text += f"\n\n{data}"
+                if lsp_manager is not None and lsp_budget is not None and (lsp_block := await _lsp_after_tool(
+                        lsp_manager, qname, tool_source, tool_map[name], args, tool_answer, lsp_budget)):
+                    # last, after any hook output; never decides success; capped like hook data, so the
+                    # message (and what PostToolBatch hooks see of it) stays near max_tool_message_tokens
+                    room = (max(_HOOK_DATA_FLOOR_TOKENS, max_tool_message_tokens - len(text) // 4)
+                            if max_tool_message_tokens and max_tool_message_tokens > 0 else None)
+                    text += f"\n\n{_cap_tool_text(lsp_block, room)}"
                 out_messages.append(ToolMessage(text, tool_call_id=call_id))
                 art = getattr(result, "artifact", None)
                 if isinstance(art, dict) and is_media_block(art):

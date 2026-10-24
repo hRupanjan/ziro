@@ -97,6 +97,7 @@ header shows the current effort, and Ctrl+T cycles it.
 | `/voice [on\|off]` | None | Toggle push-to-talk voice I/O. Requires the `voice` section enabled. |
 | `@path` | None | Not a command: reference a file, folder, or image inline in your message. See [File references](/interfaces/file-references). |
 | `/mcp [server]` | None | Show MCP server status. In the TUI this opens the control panel. |
+| `/lsp [server]` | None | Show the language servers of trusted, active plugins (state, restarts, files). Reads the cached status only and starts nothing. |
 | `/capability [list\|add <id>\|remove <id>]` | `/cap` | List, add, or remove a capability. |
 | `/skills` | None | Show the skills the agent can reach, tagged by source. |
 | `/reload-skills` | None | Re-index skills across the project and global roots. |
@@ -159,7 +160,7 @@ behind the model:
 
 ```text
 /mcp  /skills  /help  /settings  /thread  /threads  /resume
-/user  /voice  /agent  /model  /capability  /new  /sidebar
+/user  /voice  /agent  /model  /capability  /new  /sidebar  /lsp
 ```
 
 The **popup** opens immediately. Any **mutation** it commits (switching thread or
@@ -208,7 +209,7 @@ around.
 | Rich REPL | All except TUI-only popups | Interactive commands render as numbered prompts. |
 | `chat_once` | Recognition plus the `/agent`, `/model`, and `/thread` prefixes | Shares the same registry. |
 
-Commands marked interactive-only (`/new`, `/voice`, `/mcp`, `/skills`,
+Commands marked interactive-only (`/new`, `/voice`, `/mcp`, `/lsp`, `/skills`,
 `/memory`, `/scratch`, `/sidebar`) are not available in a headless run, because
 there is no session to mutate.
 

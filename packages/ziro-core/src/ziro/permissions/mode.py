@@ -26,9 +26,33 @@ from ziro.permissions.policy import _matches, evaluate
 _PASSTHROUGH = ModeSpec(name="normal", preset="passthrough")
 
 
+# A language server reads workspace source on the model's behalf, so an ``lsp:*`` call is
+# never more permitted than ``read_file`` (deny > ask > allow).
+_READ_QNAME = "fs:read_file"
+_STRICTNESS = {"allow": 0, "ask": 1, "deny": 2}
+
+
 def apply_mode(policy: PermissionPolicy, mode: ModeSpec, qname: str, source: str,
                thread_grants: set[str], durable_grants: set[str],
                mutating_globs: tuple[str, ...]) -> PermissionDecision:
+    """The mode-overlaid F06 verdict. An ``lsp:*`` call is the stricter of its own
+    verdict and ``fs:read_file``'s, so denying file reads also denies the language
+    server's view of them (every front-end, mode and subagent goes through here)."""
+    own = _apply_mode(policy, mode, qname, source, thread_grants, durable_grants, mutating_globs)
+    if not qname.startswith("lsp:") or own.action == "deny":
+        return own
+    read = _apply_mode(policy, mode, _READ_QNAME, "local", thread_grants, durable_grants, mutating_globs)
+    if read.action == "ask" and (qname in thread_grants or qname in durable_grants):
+        return own  # the user already approved this very tool
+    if _STRICTNESS[read.action] > _STRICTNESS[own.action]:
+        return PermissionDecision(action=read.action, reason=f"{read.reason} (file reads: {_READ_QNAME})",
+                                  scope=read.scope, matched_pattern=read.matched_pattern)
+    return own
+
+
+def _apply_mode(policy: PermissionPolicy, mode: ModeSpec, qname: str, source: str,
+                thread_grants: set[str], durable_grants: set[str],
+                mutating_globs: tuple[str, ...]) -> PermissionDecision:
     mutating = any(fnmatch.fnmatchcase(qname, g) for g in mutating_globs)
 
     if _matches(qname, mode.deny):

@@ -228,6 +228,10 @@ def main() -> None:
               "(or 'ziro setup') to set it", file=sys.stderr)
         raise SystemExit(1)
 
+    from ziro_cli.main import _install_lsp_process_hooks, _route_autoupdate_logging
+
+    _route_autoupdate_logging()  # a language server's log lines never reach this run's stderr
+    _install_lsp_process_hooks()  # main thread: the servers' process groups die with a SIGTERM/SIGHUP
     try:
         if args.status is not None:
             output = asyncio.run(status(user_id=user_id, job_id=args.status))

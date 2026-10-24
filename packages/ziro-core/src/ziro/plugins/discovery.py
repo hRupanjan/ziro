@@ -1023,6 +1023,75 @@ def enabled_plugin_mcp_servers(
     return out
 
 
+def enabled_plugin_lsp_servers(
+    *, headless: bool = False, active_ids: set[str] | None = None,
+) -> list[tuple[Plugin, Path, str, dict]]:
+    """``(plugin, plugin_dir, server_name, raw_config)`` for the LSP servers of every
+    ACTIVE and TRUSTED plugin (PR 8). An LSP server always spawns a process, so it is
+    inert unless ``trust.plugin_dangerous_allowed`` (force-inert under
+    ZIRO_STRICT_SECURITY or an unattended run) and the plugin's update does not wait
+    for a new consent (``pending_trust``: the same hold-back output styles, monitors
+    and bundles use). Registry order; ``_REGISTRY`` None -> []. Never raises: a plugin
+    whose gate fails is held back."""
+    reg = _REGISTRY
+    if reg is None:
+        return []
+    from ziro.core import trust
+    from ziro.plugins import user_config
+
+    pool = _surface_plugins() if active_ids is not None else reg.enabled()
+    pending: frozenset[str] | None = None  # the ledger is read once, and only for a plugin with LSP servers
+    gate_now = time.monotonic()
+    out: list[tuple[Plugin, Path, str, dict]] = []
+    for p in pool:
+        if active_ids is not None and p.id not in active_ids:
+            continue
+        comps = [c for c in p.components if c.kind == "lsp_server"]
+        if not comps:
+            continue
+        try:
+            if headless or trust.strict_security():
+                continue
+            if pending is None:
+                pending = _pending_trust_ids()
+            if p.id in pending:
+                continue
+            base = _plugin_dir(p)
+            if base is None or not _lsp_gate(p, base, gate_now):
+                continue
+            for c in comps:
+                if user_config.component_blocked(p, c):
+                    continue  # D73: a required option it references has no value
+                raw = c.payload.get("config")
+                if isinstance(raw, dict):
+                    out.append((p, base, c.name, raw))
+        except Exception:  # noqa: BLE001 - a failed gate holds the plugin back, never opens it
+            logger.debug("lsp servers of plugin %s skipped", p.id, exc_info=True)
+    return out
+
+
+_LSP_GATE_TTL_S = 5.0  # how long discovery reuses a trust verdict instead of walking the tree again
+_lsp_gate_memo: dict[tuple[object, ...], tuple[bool, float]] = {}
+
+
+def _lsp_gate(p: Plugin, base: Path, now: float) -> bool:
+    """The trust verdict for a plugin's LSP servers, reused for a few seconds (keyed by the plugin, its
+    tree, the bound entry and the trust revision, so a grant or revoke misses it). The walk of the tree
+    costs tens of milliseconds, too much for every call; ``lsp.config.verify_spec_at_spawn`` asks again,
+    uncached, right before a process starts, so this window never decides a spawn."""
+    from ziro.core import trust
+
+    key = (p.id, str(base), trust.trust_revision(), trust._entry_key(p.trust_entry))
+    hit = _lsp_gate_memo.get(key)
+    if hit is not None and now - hit[1] < _LSP_GATE_TTL_S:
+        return hit[0]
+    verdict = trust.plugin_dangerous_allowed(p.id, base, entry=p.trust_entry)
+    if len(_lsp_gate_memo) > 256:
+        _lsp_gate_memo.clear()
+    _lsp_gate_memo[key] = (verdict, now)
+    return verdict
+
+
 def _pending_trust_ids() -> frozenset[str]:
     """The plugins whose last update waits for a new consent (the install ledger's
     ``pending_trust``): their MCP servers stay off until ``retrust``. Empty when

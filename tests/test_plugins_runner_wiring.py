@@ -139,6 +139,7 @@ class _ReplSession:
     def reset_langfuse(self): return None
 
     async def end_session(self): self.ended = True
+    async def shutdown_lsp(self): return None
 
     def turn_overrides(self, _o): return _Async()
 
@@ -227,6 +228,49 @@ def test_the_auto_update_thread_never_writes_stderr_in_the_repl(tmp_path):
     assert "from the update thread" in log.read_text(encoding="utf-8")
 
 
+def test_the_lsp_thread_never_writes_stderr_in_the_repl(tmp_path):
+    """The LSP loop thread logs through loguru too: its records go to lsp.log, never the console."""
+    code = (
+        "import threading\n"
+        "from loguru import logger\n"
+        "from ziro_cli.main import _route_autoupdate_logging\n"
+        "from ziro.lsp import LSP_THREAD_NAME\n"
+        "_route_autoupdate_logging()\n"
+        "t = threading.Thread(target=lambda: logger.warning('from the lsp thread'), name=LSP_THREAD_NAME)\n"
+        "t.start(); t.join()\n"
+        "logger.warning('from anywhere else')\n"
+    )
+    import os
+    env = {**os.environ, "ZIRO_WORKSPACE": str(tmp_path / "ws"), "ZIRO_HOME": str(tmp_path / "home")}
+    (tmp_path / "ws").mkdir()
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert "from the lsp thread" not in done.stderr and done.stdout == ""
+    assert "from anywhere else" in done.stderr
+    assert "from the lsp thread" in next((tmp_path / "ws").rglob("lsp.log")).read_text(encoding="utf-8")
+
+
+def test_an_lsp_module_never_writes_stderr_from_any_worker_thread_in_the_repl(tmp_path):
+    """The manager also logs from `asyncio.to_thread` workers (`asyncio_N`): filtered by module, not thread name."""
+    code = (
+        "import threading\n"
+        "from loguru import logger\n"
+        "from ziro_cli.main import _route_autoupdate_logging\n"
+        "_route_autoupdate_logging()\n"
+        "lsp = logger.patch(lambda r: r.update(name='ziro.lsp.config'))\n"
+        "t = threading.Thread(target=lambda: lsp.warning('from a lsp worker'), name='asyncio_0')\n"
+        "t.start(); t.join()\n"
+        "logger.warning('from anywhere else')\n"
+    )
+    import os
+    env = {**os.environ, "ZIRO_WORKSPACE": str(tmp_path / "ws"), "ZIRO_HOME": str(tmp_path / "home")}
+    (tmp_path / "ws").mkdir()
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert "from a lsp worker" not in done.stderr and "from anywhere else" in done.stderr
+    assert "from a lsp worker" in next((tmp_path / "ws").rglob("lsp.log")).read_text(encoding="utf-8")
+
+
 def test_stop_auto_update_ends_the_wait_without_blocking(monkeypatch):
     from ziro.plugins import autoupdate
     autoupdate._reset_for_tests()
@@ -277,3 +321,33 @@ async def test_the_repl_survives_a_command_that_raises(monkeypatch, spy, capsys)
     out = capsys.readouterr().out
     assert "/boom failed" in out and "registry is a directory" in out
     assert "hi there" in out                       # the next line still ran a turn
+
+
+def test_a_language_servers_log_lines_never_reach_the_stderr_of_a_print_run(tmp_path):
+    """`-p` keeps stderr for its own error contract: an `ziro.lsp*` record (a server floods `window/logMessage`,
+    each one a log line) goes to lsp.log, every other record still reaches stderr."""
+    code = (
+        "import sys\n"
+        "sys.argv = ['ziro', '-p', 'hi', '--user', 'u']\n"
+        "import ziro_cli.main as m\n"
+        "import ziro.runtime.runner as r\n"
+        "async def fake(**kw):\n"
+        "    from loguru import logger\n"
+        "    lsp = logger.patch(lambda rec: rec.update(name='ziro.lsp.server'))\n"
+        "    for _ in range(3):\n"
+        "        lsp.warning('from lsp server')\n"
+        "    logger.warning('from anywhere else')\n"
+        "    return {'reply': 'ok', 'display_reply': 'ok'}\n"
+        "r.print_once = fake\n"
+        "m.main()\n"
+    )
+    import os
+
+    env = {**os.environ, "ZIRO_WORKSPACE": str(tmp_path / "ws"), "ZIRO_HOME": str(tmp_path / "home"),
+           "OPENROUTER_API_KEY": "k"}
+    (tmp_path / "ws").mkdir()
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert "from lsp server" not in done.stderr and "ok" in done.stdout
+    assert "from anywhere else" in done.stderr
+    assert "from lsp server" in next((tmp_path / "ws").rglob("lsp.log")).read_text(encoding="utf-8")

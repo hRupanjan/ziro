@@ -74,6 +74,15 @@ class PluginsChanged(Message):
         super().__init__()
 
 
+class LspChanged(Message):
+    """Plugin LSP server states changed (pushed at attach, plugin refresh points
+    and turn end, from the UI thread; never from the LSP thread)."""
+
+    def __init__(self, *, servers: list[tuple[str, str]]) -> None:
+        self.servers = servers
+        super().__init__()
+
+
 class SubagentDone(Message):
     """A background subagent finished. Posted (thread-safe) from the detached
     run's done-callback via the runner's sink; the App's handler surfaces a
