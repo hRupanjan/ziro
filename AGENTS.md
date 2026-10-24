@@ -579,9 +579,22 @@ install (git/local/marketplace) → manage. Driven from `/plugins` (alias `/plug
 (`ziro_cli/cli/plugin.py`). Dangerous third-party code (shell hooks, stdio-MCP subprocesses) is **inert until
 explicitly trusted** — the security spine.
 
-- **Model + CC import** `models.py` + `adapters/import_claude_code.py` (parses `.claude-plugin/plugin.json`
-  + skills/agents/commands/`hooks/hooks.json`/`.mcp.json`, extracts `Grant`s). `registry.py`
-  `PluginRegistry`. Marketplace registry `<USER_ROOT>/marketplaces.json` (`marketplace.py`).
+- **Model + CC import** `models.py` + `manifest.py` (pure: `load_manifest`, `resolve_path`,
+  `resolve_components`; every manifest key incl. `lspServers`/`outputStyles`/`experimental.themes`/
+  `experimental.monitors`/`workflows`, nested `agents/`+`commands/` as `a:b`, single-skill dirs and a root
+  `SKILL.md` via `discovery.enabled_plugin_skill_dirs()`, CC marketplace entry `strict` merge) +
+  `adapters/import_claude_code.py` (thin caller). Import never raises: rejects land in
+  `Plugin.import_errors`, shown by `/plugins info` and `ziro plugin info`. `vars.py::expand_plugin_vars`
+  fills `${CLAUDE_PLUGIN_ROOT}`/`${CLAUDE_PLUGIN_DATA}`/`${CLAUDE_PROJECT_DIR}` only at plugin read sites
+  (`ZiroDefaults.read` for plugin `SKILL.md`, `SubagentLibrary.profile`, command templates, MCP config),
+  never native ones; data dir `<USER_ROOT>/plugins/data/<id>`. Discovery also reads `<name>@skills-dir`
+  plugins (`skills-dir/<name>`) from `.claude/skills` and `.ziro/skills`. Plugin http/sse `headersHelper`
+  runs only when trusted (`mcp_client._run_headers_helper`, fails closed); `ws` with headers is refused.
+  `registry.py` `PluginRegistry`. Marketplace registry `<USER_ROOT>/marketplaces.json` (`marketplace.py`).
+- **One frontmatter splitter** (D86): `ziro/skills/frontmatter.py::split_frontmatter` / `read_frontmatter`
+  serve native skills, plugin skills, commands and agents (`core/agent_md.py::parse_agent_md_text`
+  delegates to it); `tool_list` parses `allowed-tools`/`tools` in both the Agent Skills space form and the
+  CC comma or list forms. Never add a second YAML splitter.
 - **Surfacing** enabled components fold into the running agent, namespaced `<plugin-seg>:<name>`,
   native-shadows-plugin: skills (root chain), agents (spawn-only subagents), commands (prompt-macros
   `ziro_cli/commands/prompt_macros.py`, `$ARGUMENTS`/`$1..9`/`@file`; `!bash` filtered), MCP

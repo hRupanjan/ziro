@@ -1,0 +1,80 @@
+"""Path variables for plugin text and the Ziro-owned plugin data dir.
+
+Three tokens carry a path: ``${CLAUDE_PLUGIN_ROOT}`` (the plugin tree),
+``${CLAUDE_PLUGIN_DATA}`` (a per-plugin dir under the user root that survives
+updates) and ``${CLAUDE_PROJECT_DIR}`` (the workspace). ``${user_config.KEY}``
+and caller-supplied ``extra`` names expand too. Any other ``${NAME}`` stays as
+written (process env is never expanded into plugin text). Paths render with
+forward slashes on every OS.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import re
+from collections.abc import Mapping
+from pathlib import Path
+
+from ziro.core.paths import resolve_user_root
+
+logger = logging.getLogger(__name__)
+
+_MAX_NAME = 100  # keeps the dir name far below NAME_MAX; a hash suffix keeps truncated ids distinct
+_VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_.]*)\}")
+
+
+def sanitize_plugin_id(plugin_id: str) -> str:
+    # "_" for an empty id so it never maps onto the shared data root
+    name = re.sub(r"[^A-Za-z0-9_-]", "-", plugin_id) or "_"
+    if len(name) > _MAX_NAME:
+        name = f"{name[:_MAX_NAME]}-{hashlib.sha256(plugin_id.encode()).hexdigest()[:8]}"
+    return name
+
+
+def data_root() -> Path:
+    return resolve_user_root() / "plugins" / "data"
+
+
+def _data_dir_path(plugin_id: str) -> Path:
+    return data_root() / sanitize_plugin_id(plugin_id)
+
+
+def plugin_data_dir(plugin_id: str) -> Path:
+    d = _data_dir_path(plugin_id)
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:  # never let a data dir block discovery or a session start
+        logger.debug("plugin data dir %s not created: %s", d, exc)
+    return d
+
+
+def expand_plugin_vars(
+    text: str,
+    *,
+    plugin_root: Path,
+    plugin_id: str,
+    project_dir: Path | None,
+    user_config: Mapping[str, str] | None = None,
+    allow_sensitive: bool = False,
+    extra: Mapping[str, str] | None = None,
+) -> str:
+    """``allow_sensitive`` is part of the contract; callers pass only values they may expand."""
+    if "${" not in text:
+        return text
+
+    def sub(m: re.Match[str]) -> str:
+        name = m.group(1)
+        if name == "CLAUDE_PLUGIN_ROOT":
+            return plugin_root.as_posix()
+        if name == "CLAUDE_PLUGIN_DATA":
+            return plugin_data_dir(plugin_id).as_posix()
+        if name == "CLAUDE_PROJECT_DIR" and project_dir is not None:
+            return project_dir.as_posix()
+        if user_config and name.startswith("user_config.") and name[12:] in user_config:
+            return user_config[name[12:]]
+        if extra and name in extra:
+            return extra[name]
+        return m.group(0)
+
+    return _VAR.sub(sub, text)

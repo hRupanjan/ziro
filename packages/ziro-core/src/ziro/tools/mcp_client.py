@@ -17,7 +17,12 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import os
+import re
+import shlex
+import subprocess
+from collections.abc import Mapping
 from loguru import logger
 from typing import TYPE_CHECKING, Any, TextIO, Union, cast
 
@@ -112,12 +117,76 @@ def _ensure_stdio_errlog() -> None:
     _STDIO_ERRLOG_BOUND = True
 
 
+class HeadersHelperError(ValueError):
+    """A plugin ``headersHelper`` failed. Messages never carry the helper's output."""
+
+
+_HELPER_TIMEOUT_S = 10.0
+_HELPER_MAX_OUTPUT = 1_000_000  # chars of stdout; more fails closed
+# Names stripped from the helper's environment so it cannot read the user's secrets.
+_SECRET_ENV = re.compile(r"TOKEN|SECRET|PASSWORD|KEY|AUTH", re.IGNORECASE)
+
+
+def _helper_env(cfg: Mapping[str, object]) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not _SECRET_ENV.search(k) and k != "ANTHROPIC_CUSTOM_HEADERS"}
+    env["CLAUDE_CODE_MCP_SERVER_NAME"] = str(cfg.get("headers_helper_server", ""))
+    env["CLAUDE_CODE_MCP_SERVER_URL"] = str(cfg.get("url", ""))
+    env["CLAUDE_PLUGIN_ROOT"] = str(cfg.get("headers_helper_cwd", ""))
+    return env
+
+
+async def _run_headers_helper(cfg: Mapping[str, object]) -> dict[str, str]:
+    """Run a trusted plugin's ``headersHelper`` and return the headers it prints.
+
+    The caller (discovery) only sets ``headers_helper`` for a trusted plugin. No shell:
+    the command is split into an argv list (POSIX) or handed to CreateProcess (Windows).
+    stdout and stderr are captured and never logged: they carry secrets.
+    """
+    cmd = str(cfg["headers_helper"])
+    cwd = cfg.get("headers_helper_cwd")
+    # Errors are raised after leaving each ``except`` so ``__context__`` stays None: the
+    # caught exceptions (TimeoutExpired, UnicodeDecodeError, JSONDecodeError) hold the output.
+    err = ""
+    proc: subprocess.CompletedProcess[str] | None = None
+    try:
+        argv: str | list[str] = cmd if os.name == "nt" else shlex.split(cmd)
+        if not argv or not argv[0]:
+            err = "headersHelper failed to start: empty command"
+        else:
+            proc = await asyncio.to_thread(
+                subprocess.run, argv, shell=False, cwd=str(cwd) if cwd else None, env=_helper_env(cfg),
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                timeout=_HELPER_TIMEOUT_S,
+            )
+    except subprocess.TimeoutExpired:
+        err = f"headersHelper timed out after {_HELPER_TIMEOUT_S:g}s"
+    except (OSError, ValueError) as exc:
+        err = f"headersHelper failed to start: {exc}"
+    if proc is None:
+        raise HeadersHelperError(err)
+    if proc.returncode != 0:
+        raise HeadersHelperError(f"headersHelper exited with code {proc.returncode}")
+    out: object = None
+    bad = len(proc.stdout) > _HELPER_MAX_OUTPUT
+    if not bad:
+        try:
+            out = json.loads(proc.stdout)
+        except ValueError:
+            bad = True
+    if bad:
+        raise HeadersHelperError("headersHelper output is not valid JSON")
+    if not isinstance(out, dict) or not all(isinstance(v, str) for v in out.values()):
+        raise HeadersHelperError("headersHelper must print a JSON object of string values")
+    return {str(k): v for k, v in out.items()}
+
+
 async def _build_connection(cfg: dict[str, Any]) -> _MCPConnection:
     """Convert one mcp_servers.yaml server entry to a langchain-mcp-adapters connection dict.
 
     Async because an OAuth-protected server may need to acquire a token (cache hit,
     refresh, or a one-time interactive/device-code flow) before the connection dict
-    can be built.
+    can be built. A plugin server's ``headers_helper`` (trusted plugins only) is run
+    on every build, so a reconnect gets fresh headers; its headers override static ones.
     """
     transport = cfg.get("transport", "stdio")
     conn: _MCPConnection
@@ -154,9 +223,16 @@ async def _build_connection(cfg: dict[str, Any]) -> _MCPConnection:
     else:
         raise ValueError(f"Unknown MCP transport: {transport!r}")
 
+    helper_auth = False
+    if str(cfg.get("headers_helper") or "").strip() and transport in ("sse", "streamable_http"):
+        extra = await _run_headers_helper(cfg)
+        conn_h = cast(dict[str, Any], conn)
+        conn_h["headers"] = {**(conn_h.get("headers") or {}), **extra}
+        helper_auth = any(k.lower() == "authorization" for k in extra)
+
     # --- F18 OAuth overlay (sse / streamable_http only) ----------------------
     auth = cfg.get("auth")
-    if isinstance(auth, dict) and auth.get("type") == "oauth":
+    if isinstance(auth, dict) and auth.get("type") == "oauth" and not helper_auth:
         if transport not in ("sse", "streamable_http"):
             raise ValueError(
                 f"OAuth is only supported on sse/streamable_http, not {transport!r}"

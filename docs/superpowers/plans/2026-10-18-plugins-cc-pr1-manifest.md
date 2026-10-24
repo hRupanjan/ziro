@@ -35,7 +35,7 @@
 5. **`strict: false` conflict test** (D62, D68): a conflict exists only when the manifest declares at least one entry component key and some key's value differs from the entry's. Claude Code writes the entry into the cached `plugin.json` for `strict: false` plugins (the official `pyright-lsp`, `typescript-lsp` and `csharp-lsp` installs: cached manifest `lspServers` equals entry `lspServers`, plus `strict`, `source`, `category` copied in), so an equal copy is not a conflict. On conflict the plugin loads no components and gets `Plugin <name> has conflicting manifests`.
 6. **Entry component keys** are `skills`, `commands`, `agents`, `hooks`, `mcpServers`, `lspServers`, `outputStyles`. With `strict` true or unset, entry paths append after the manifest's for every key; for the replacing keys (`commands`, `agents`, `outputStyles`) a key set in the manifest or the entry ignores the default folder; entry `hooks` must be an inline event map and replaces, per event, every hook already collected for that event; a path or list there gets `hooks not yet supported in a marketplace entry`. Entry paths resolve against the plugin dir (the install path is the entry source root). Metadata: entry wins `displayName` and `defaultEnabled`, manifest wins `version`, `name`, `description`, `author`, `homepage`.
 7. **Path rule messages.** Spec 3.2 names two messages; a missing `./` prefix gets a third: `<key> path must start with "./": <rel>`. A non-string path: `<key> path must be a string`. Trailing slashes are stripped before `check_rel_path` (langchain-skills ships `"./config/skills/"`, desktop-commander `"./skills/"`); `"."` and `"./"` mean the plugin root and are accepted for `skills` only.
-8. **Other note wordings** (no spec wording exists): `plugin.json is not valid JSON`, `plugin.json must be a JSON object`, `plugin.json is invalid: <pydantic msg>`, `skills path must be a directory: <rel>`, `agents path must be a .md file: <rel>`, `skill "<id>" is declared more than once; the first is used`, `commands.<name>: set exactly one of "source" or "content"`, `commands entries must be paths or an object map`, `hooks file has no "hooks" object: <rel>`, `hooks file is not valid JSON: <rel>`, `mcpServers file has no servers: <rel>`, `mcpServers file is not valid JSON: <rel>`, `MCP bundles are not supported yet: <value>`, `mcpServers <name>: headersHelper cannot use ${user_config.*}`, `lspServers <name>: missing "command"`, `lspServers <name>: missing "extensionToLanguage"`, `lspServers <name>: unknown key "<key>"`, `lspServers <name>: transport must be "stdio" or "socket"`, `lspServers <name>: diagnostics must be a boolean`, `lspServers file is not valid JSON: <rel>`, `themes file is not valid JSON: <rel>`, `monitors file is not valid JSON: <rel>`, `monitor entry <i> has no "command"`, `headersHelper not run (plugin not trusted)`. Spec-given wordings are used verbatim: `<key> path escapes plugin directory: <rel>`, `<key> path not found: <rel>`, `Default <folder>/ folder is ignored because the manifest sets "<key>"`, `homepage is not a valid URL`, `ws server <name>: headers are not supported`, `workflows are not supported in Ziro`, `plugin.json at the plugin root is ignored; the manifest belongs in .claude-plugin/plugin.json`, `Plugin <name> has conflicting manifests`, `hooks not yet supported in a marketplace entry`.
+8. **Other note wordings** (no spec wording exists): `plugin.json is not valid JSON`, `plugin.json must be a JSON object`, `settings.json is not valid JSON`, `settings.json must be a JSON object`, `plugin.json is invalid: <pydantic msg>`, `skills path must be a directory: <rel>`, `agents path must be a .md file: <rel>`, `skill "<id>" is declared more than once; the first is used`, `commands.<name>: set exactly one of "source" or "content"`, `commands entries must be paths or an object map`, `hooks file has no "hooks" object: <rel>`, `hooks file is not valid JSON: <rel>`, `mcpServers file has no servers: <rel>`, `mcpServers file is not valid JSON: <rel>`, `MCP bundles are not supported yet: <value>`, `mcpServers <name>: headersHelper cannot use ${user_config.*}`, `lspServers <name>: missing "command"`, `lspServers <name>: missing "extensionToLanguage"`, `lspServers <name>: unknown key "<key>"`, `lspServers <name>: transport must be "stdio" or "socket"`, `lspServers <name>: diagnostics must be a boolean`, `lspServers file is not valid JSON: <rel>`, `themes file is not valid JSON: <rel>`, `monitors file is not valid JSON: <rel>`, `monitor entry <i> has no "command"`, `headersHelper not run (plugin not trusted)`. Spec-given wordings are used verbatim: `<key> path escapes plugin directory: <rel>`, `<key> path not found: <rel>`, `Default <folder>/ folder is ignored because the manifest sets "<key>"`, `homepage is not a valid URL`, `ws server <name>: headers are not supported`, `workflows are not supported in Ziro`, `plugin.json at the plugin root is ignored; the manifest belongs in .claude-plugin/plugin.json`, `Plugin <name> has conflicting manifests`, `hooks not yet supported in a marketplace entry`.
 9. **Invalid `.claude-plugin/plugin.json`** (bad JSON, non-object, failed validation) is treated as "no manifest" plus a note; the plugin still loads its default layout (import never raises; the existing list-shaped test keeps passing).
 10. **Skill ids.** A skill under a multi-skill root keeps today's id (its dir name). A single-skill dir (a declared dir holding `SKILL.md`) uses its dir name. The plugin root as a skill (X7, or `skills: "."` with a root `SKILL.md`) uses frontmatter `name` when `safe_id` accepts it, else the plugin name (CC cache dirs are named after the version, so the dir name is useless there). Component `name` stays frontmatter `name or id`, as today. Payload gains `skill_id`, `single` (private keys) next to the spec's `root` (plugin-relative posix dir) and `origin`.
 11. **Single-skill dirs** surface only through `discovery.enabled_plugin_skill_dirs() -> dict[str, Path]` (new), consulted by `ZiroDefaults` after every root (roots win an id clash). The skills loader needs no change: `skills/loader.py` builds its index through `default_skill_library()` (a `SkillLibrary` over `ZiroDefaults`), and its own scanners (`collect_skill_documents`, `_indexed_files`) serve only tests and `skills_fingerprint` of plain roots. `ZiroDefaults.version()` hashes the single dirs' `SKILL.md` stats itself. A root-`SKILL.md` skill's reference files are the whole plugin tree minus dot dirs and `SKIP_DIRS` (CC semantics: the skill dir is the plugin root).
@@ -47,7 +47,7 @@
 17. **Data dir lifecycle:** `plugin_data_dir` always `mkdir(parents=True, exist_ok=True)`; "lazy" means it is only called when a text contains `${CLAUDE_PLUGIN_DATA}` or a stdio plugin MCP server is translated (its env gets `CLAUDE_PLUGIN_DATA`). `installer.remove(plugin_id, *, keep_data=False)` deletes it; `ziro plugin remove --keep-data` keeps it. CC-installed plugins are not in Ziro's ledger, so their data dir is never removed by Ziro.
 18. **Stdio env export:** the translated server's `env` is the plugin's `env` (values expanded) with `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA` set last (Ziro's values win), both posix. Hooks are not touched (V4 is PR 3).
 19. **`headersHelper` is a plugin-only runtime key, not a config-model field.** Plugin servers reach `McpManager` as plain dicts from `merge_plugin_mcp_servers` and are never validated by `tools/mcp_models.py`, so the dict carries `headers_helper` (expanded command), `headers_helper_cwd` (plugin root) and `headers_helper_server` (the CC server name). No schema change, no `ziro schema --write`. A user's own `mcp_servers.yaml` gains nothing. The helper keys are present only when the plugin is trusted for the run (`plugin_dangerous_allowed`); otherwise the server connects with static headers and `/plugins info` shows `headersHelper not run (plugin not trusted)` (computed at render time by `discovery.plugin_runtime_notes`, because trust is a runtime fact, not an import fact). The mcp component carries a `shell_exec` grant `headersHelper: <cmd[:60]>`.
-20. **Helper execution:** `subprocess.run(cmd, shell=True, cwd=plugin_root, stdin=DEVNULL, capture_output=True, text=True, timeout=10)` inside `asyncio.to_thread`. Env: `os.environ` minus every name matching `TOKEN|SECRET|PASSWORD|KEY|AUTH` (case-insensitive) and `ANTHROPIC_CUSTOM_HEADERS`, plus `CLAUDE_CODE_MCP_SERVER_NAME`, `CLAUDE_CODE_MCP_SERVER_URL`, `CLAUDE_PLUGIN_ROOT`. Timeout, start failure, non-zero exit, invalid JSON, or a non-object / non-string value raises `HeadersHelperError(ValueError)`: `build_mcp_tools` skips the server (it catches `ValueError`), `McpManager._connect_locked` marks it `error`. Never connects without the helper's headers. Helper headers override static headers of the same name; an `Authorization` from the helper (case-insensitive) skips the OAuth overlay.
+20. **Helper execution:** `subprocess.run(argv, shell=False, cwd=plugin_root, stdin=DEVNULL, capture_output=True, text=True, timeout=10)` inside `asyncio.to_thread`; `argv` is `shlex.split(cmd)` on POSIX and the raw command line on Windows, so shell syntax (`$VAR`, pipes, `~`) does not work. Env: `os.environ` minus every name matching `TOKEN|SECRET|PASSWORD|KEY|AUTH` (case-insensitive) and `ANTHROPIC_CUSTOM_HEADERS`, plus `CLAUDE_CODE_MCP_SERVER_NAME`, `CLAUDE_CODE_MCP_SERVER_URL`, `CLAUDE_PLUGIN_ROOT`. Timeout, start failure, non-zero exit, invalid JSON, or a non-object / non-string value raises `HeadersHelperError(ValueError)`: `build_mcp_tools` skips the server (it catches `ValueError`), `McpManager._connect_locked` marks it `error`. Never connects without the helper's headers. Helper headers override static headers of the same name; an `Authorization` from the helper (case-insensitive) skips the OAuth overlay.
 21. **D52 (401/403 retry)** needs no new code path: `McpManager._wrap_reconnect` already reconnects once and retries the call on any raised exception, and `_connect_locked` calls `_build_connection`, which re-runs the helper. An HTTP 401/403 from a streamable_http or sse transport raises (it is not tool content), so it takes that path. Task 15 pins it with a test (helper run twice, call succeeds on the second token).
 22. **`ws`:** `type: "ws"` maps to `{"transport": "websocket", "url": ...}`. `ws` with `headers` or `headersHelper` is refused at import (`ws server <name>: headers are not supported`, component not emitted). No live websocket round-trip test: D22 records the live check of 2026-10-18; Task 14 unit-tests the mapping through `_build_connection`.
 23. **Hook payload** keeps `cc_event`, `matcher`, `command`, `type` and adds `hook_type` (= `type`), `args` (list when exec form, else `None`), `timeout`, `shell`, `origin` (the plugin-relative JSON path, `plugin.json` for manifest inline, `marketplace.json` for entry inline) and `handler` (a plain-dict copy of the raw CC handler object, every key kept, so PR 3 builds its `CcHandler` from `payload["handler"]` with no re-parse). `enabled_plugin_hook_specs` is unchanged (PR 3).
@@ -78,10 +78,10 @@
 
 **Files:** none tracked. Writes `.nightly/pr1-before.json`, `.nightly/pr1-scan-before.json`, `.nightly/baseline-failures.txt` (untracked; `.nightly/` is added to `.git/info/exclude`).
 
-- [ ] **Step 1:** `git switch feat/plugins-cc-parity && git status --short` prints nothing (stop otherwise). `git switch -c feat/plugins-cc-1-manifest`.
-- [ ] **Step 2:** `mkdir -p .nightly && grep -qx ".nightly/" .git/info/exclude 2>/dev/null || echo ".nightly/" >> "$(git rev-parse --git-common-dir)/info/exclude"`. Record the start commit: `git rev-parse HEAD > .nightly/pr1-start.txt`.
-- [ ] **Step 3:** Scan baseline against the server's real install (read-only, outside pytest): `python scripts/plugins_cc_scan.py --json > .nightly/pr1-scan-before.json` (default root `~/.claude/plugins`, or `$CLAUDE_CONFIG_DIR/plugins` when that is set, D85). If that root's `installed_plugins.json` does not exist, write `no CC install on this server` to `.nightly/pr1-scan-before.json`, skip Step 4, and the PR body says the acceptance relied on the unit tests only. The scan counts features plugins USE (reading plugin files), so its numbers are identical after this PR; it is the usage baseline, Step 4's import counts are the effect.
-- [ ] **Step 4:** Import baseline. Write the read-only measurement script `.nightly/pr1_import_counts.py` (untracked, reused in Task 18; the same call works before and after this PR because explicit `claude_code_dir` keeps `skills_dirs` empty, Decision 2):
+- [x] **Step 1:** `git switch feat/plugins-cc-parity && git status --short` prints nothing (stop otherwise). `git switch -c feat/plugins-cc-1-manifest`.
+- [x] **Step 2:** `mkdir -p .nightly && grep -qx ".nightly/" .git/info/exclude 2>/dev/null || echo ".nightly/" >> "$(git rev-parse --git-common-dir)/info/exclude"`. Record the start commit: `git rev-parse HEAD > .nightly/pr1-start.txt`.
+- [x] **Step 3:** Scan baseline against the server's real install (read-only, outside pytest): `python scripts/plugins_cc_scan.py --json > .nightly/pr1-scan-before.json` (default root `~/.claude/plugins`, or `$CLAUDE_CONFIG_DIR/plugins` when that is set, D85). If that root's `installed_plugins.json` does not exist, write `no CC install on this server` to `.nightly/pr1-scan-before.json`, skip Step 4, and the PR body says the acceptance relied on the unit tests only. The scan counts features plugins USE (reading plugin files), so its numbers are identical after this PR; it is the usage baseline, Step 4's import counts are the effect.
+- [x] **Step 4:** Import baseline. Write the read-only measurement script `.nightly/pr1_import_counts.py` (untracked, reused in Task 18; the same call works before and after this PR because explicit `claude_code_dir` keeps `skills_dirs` empty, Decision 2):
 
 ```python
 # .nightly/pr1_import_counts.py: read-only; ZIRO_HOME points at a throwaway dir
@@ -106,7 +106,7 @@ json.dump({
 ```
 
   Run `ZIRO_HOME="$(mktemp -d)" uv run python .nightly/pr1_import_counts.py > .nightly/pr1-before.json`. Record `plugins`, `with_components`, `components` and `author_dict_repr` for the PR body.
-- [ ] **Step 5:** Test baseline: `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr1-baseline.log; grep -E "^(FAILED|ERROR) " .nightly/pr1-baseline.log | sed 's/ - .*//' | sort > .nightly/baseline-failures.txt`. `uv run mypy .` must print `Success`. Nothing to commit.
+- [x] **Step 5:** Test baseline: `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr1-baseline.log; grep -E "^(FAILED|ERROR) " .nightly/pr1-baseline.log | sed 's/ - .*//' | sort > .nightly/baseline-failures.txt`. `uv run mypy .` must print `Success`. Nothing to commit.
 
 ### Task 2: `Plugin` / `PluginComponent` model and consent labels
 
@@ -121,7 +121,7 @@ json.dump({
   - `Plugin` new fields (all defaulted, existing fields unchanged): `display_name: str = ""`, `author_email: str = ""`, `author_url: str = ""`, `license: str = ""`, `keywords: list[str] = Field(default_factory=list)`, `repository: str = ""`, `default_enabled: bool = True`, `settings: dict[str, str] = Field(default_factory=dict)`, `has_bin: bool = False`, `import_errors: list[str] = Field(default_factory=list)`, `origin: PluginOrigin = "marketplace"`.
   - `ConsentManifest.notes: list[str] = field(default_factory=list)`; `build_consent_manifest` fills it from `plugin.import_errors`; `render_consent_manifest` appends, after the counts line, `"  Notes:"` and one `"     - <note>"` line per note when `notes` is non-empty (no output change otherwise). `_KIND_LABEL` adds `lsp_server: "LSP"`, `output_style: "Output styles"`, `monitor: "Monitors"`, `theme: "Themes"`, `workflow: "Workflows"`; the render order tuple becomes `("skill", "agent", "command", "hook", "mcp_server", "lsp_server", "output_style", "monitor", "theme", "workflow")`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugins_models.py (append)
@@ -173,10 +173,10 @@ def test_consent_without_notes_is_unchanged():
     assert "Notes:" not in render_consent_manifest(build_consent_manifest(Plugin(id="m/x", name="x")))
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugins_models.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'Plugin' object has no attribute 'display_name'` and a `ValidationError` for `kind="lsp_server"`.
-- [ ] **Step 3: Implement** the interfaces above. Keep `id` as the namespacing key; do not touch `Grant`, `PluginSource`, `Marketplace`.
-- [ ] **Step 4: Run** the same command plus `tests/test_plugins_registry.py tests/test_plugin_panel.py`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): extend Plugin model with metadata, origin and new component kinds` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugins_models.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'Plugin' object has no attribute 'display_name'` and a `ValidationError` for `kind="lsp_server"`.
+- [x] **Step 3: Implement** the interfaces above. Keep `id` as the namespacing key; do not touch `Grant`, `PluginSource`, `Marketplace`.
+- [x] **Step 4: Run** the same command plus `tests/test_plugins_registry.py tests/test_plugin_panel.py`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): extend Plugin model with metadata, origin and new component kinds` (trailer).
 
 ### Task 3: `plugins/vars.py` and the plugin data dir
 
@@ -193,7 +193,7 @@ def test_consent_without_notes_is_unchanged():
   - `installer.remove(plugin_id: str, *, keep_data: bool = False) -> bool`: after the existing tree removal, `if not keep_data: d = vars._data_dir_path(plugin_id); if d.is_dir(): _rmtree(d)`.
   - CLI: `ziro plugin remove <id> [--keep-data]` (split `remove` out of the `("remove", "enable", "disable", "info")` loop in `build_parser`; `_remove` passes `keep_data=args.keep_data`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_vars.py
@@ -257,10 +257,10 @@ def test_cli_remove_keep_data_flag():
 
 The patched names are the installer's real ones (verified 2026-10-18): `installer._load_ledger`, `installer._save_ledger`, and the module import `from ziro.plugins import discovery` (so `installer.discovery.reload_registry`).
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_vars.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.vars'`.
-- [ ] **Step 3: Implement** the interfaces above. Module docstring: what the three tokens mean, that unknown tokens stay, that paths are posix.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_vars.py tests/test_plugin_installer.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): path variable expansion and Ziro-owned plugin data dir` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_vars.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.vars'`.
+- [x] **Step 3: Implement** the interfaces above. Module docstring: what the three tokens mean, that unknown tokens stay, that paths are posix.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_vars.py tests/test_plugin_installer.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): path variable expansion and Ziro-owned plugin data dir` (trailer).
 
 ### Task 3b: One frontmatter splitter, `ziro/skills/frontmatter.py` (D86, Decision 34)
 
@@ -276,7 +276,7 @@ The patched names are the installer's real ones (verified 2026-10-18): `installe
   - `tool_list(value: object) -> tuple[str, ...] | None`: `None` gives `None`; a `str` is split on commas and whitespace outside parentheses (`"Read Write Bash(git add:*, git status)"` gives `("Read", "Write", "Bash(git add:*, git status)")`, `"Glob, Grep"` gives `("Glob", "Grep")`); a `list` gives its `str` items stripped, empty ones dropped; anything else gives `()`.
 - Consumes: nothing.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_skill_frontmatter_split.py
@@ -322,10 +322,10 @@ def test_tool_list_both_standards():
     assert tool_list("") == () and tool_list([]) == () and tool_list(5) == () and tool_list(None) is None
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_skill_frontmatter_split.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.skills.frontmatter'`.
-- [ ] **Step 3: Implement** the interfaces above. `tool_list` uses one regex over a string: `re.findall(r"[^\s,(]+(?:\([^)]*\))?", value)`. `ziro/skills/frontmatter.py` must not import `ziro.sources`, `ziro.plugins` or langchain (the skills loader and `manifest.py` import it).
-- [ ] **Step 4: Run** `uv run pytest tests/test_skill_frontmatter_split.py tests/test_subagent_md.py tests/test_skills_loader.py tests/test_subagent_library.py tests/test_ziro_defaults.py -q -p no:cacheprovider`. Expected: PASS (native agents and skills unchanged: `parse_agent_md_text` semantics are the splitter's). `uv run mypy .`: `Success`.
-- [ ] **Step 5: Real-install difference count** (read-only, outside pytest; skip with `no CC install on this server` as in Task 1): run this and record its one output line in the run log for the PR body:
+- [x] **Step 2: Run** `uv run pytest tests/test_skill_frontmatter_split.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.skills.frontmatter'`.
+- [x] **Step 3: Implement** the interfaces above. `tool_list` uses one regex over a string: `re.findall(r"[^\s,(]+(?:\([^)]*\))?", value)`. `ziro/skills/frontmatter.py` must not import `ziro.sources`, `ziro.plugins` or langchain (the skills loader and `manifest.py` import it).
+- [x] **Step 4: Run** `uv run pytest tests/test_skill_frontmatter_split.py tests/test_subagent_md.py tests/test_skills_loader.py tests/test_subagent_library.py tests/test_ziro_defaults.py -q -p no:cacheprovider`. Expected: PASS (native agents and skills unchanged: `parse_agent_md_text` semantics are the splitter's). `uv run mypy .`: `Success`.
+- [x] **Step 5: Real-install difference count** (read-only, outside pytest; skip with `no CC install on this server` as in Task 1): run this and record its one output line in the run log for the PR body:
 
 ```bash
 uv run python - <<'PY'
@@ -357,7 +357,7 @@ print("frontmatter splitter differences on the install:", diff)
 PY
 ```
 
-- [ ] **Step 6: Commit** `feat(skills): one frontmatter splitter for skills, commands and agents (D86)` (trailer).
+- [x] **Step 6: Commit** `feat(skills): one frontmatter splitter for skills, commands and agents (D86)` (trailer).
 
 ### Task 4: `manifest.py` core: `RawManifest`, `load_manifest`, `resolve_path`
 
@@ -374,7 +374,7 @@ PY
   - `resolve_path(plugin_dir: Path, rel: str, *, key: str, errors: list[str]) -> Path | None` (Decision 7): non-`str` -> note, `None`. `rel in (".", "./")`: `plugin_dir` when `key == "skills"`, else the `./` note. No `./` prefix -> note. `rest = rel[2:].rstrip("/")`; empty -> `plugin_dir` for `skills`, else not-found note. `from ziro.sources.base import UnsafePathError, check_rel_path` (function-local); `check_rel_path(rest)` raising -> escapes note. `target = plugin_dir / rest`; `target.resolve()` not `is_relative_to(plugin_dir.resolve())` -> escapes note; `not target.exists()` -> not-found note. Return `target` (unresolved, so `relative_to(plugin_dir)` works for component paths). Catch `OSError` from `resolve()` as escapes.
   - Private helpers used by later tasks: `_as_list(value: JsonValue) -> list[JsonValue]` (`None` -> `[]`, list -> itself, else `[value]`); `_read_frontmatter = read_frontmatter` (module-level alias of Task 3b's `ziro.skills.frontmatter.read_frontmatter`, Decision 34; the old private copy in `adapters/import_claude_code.py` is deleted in Task 10, which re-exports this alias for any old import); `_rel(plugin_dir: Path, p: Path) -> str` = `p.relative_to(plugin_dir).as_posix()`; `_walk_md(d: Path, suffix: str) -> list[Path]` = sorted `d.rglob(f"*{suffix}")` filtered to files whose relative parts never start with `.`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_manifest.py
@@ -454,10 +454,10 @@ def test_resolve_path_missing_and_non_string(tmp_path):
     assert errs == ["agents path not found: ./nope.md", "agents path must be a string"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.manifest'`.
-- [ ] **Step 3: Implement** the interfaces above. `resolve_components` is a stub raising `NotImplementedError` until Task 5 (no caller yet).
-- [ ] **Step 4: Run** the same command. Expected: PASS (the symlink test skips on Windows without the privilege). `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): manifest loader and path rules` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.manifest'`.
+- [x] **Step 3: Implement** the interfaces above. `resolve_components` is a stub raising `NotImplementedError` until Task 5 (no caller yet).
+- [x] **Step 4: Run** the same command. Expected: PASS (the symlink test skips on Windows without the privilege). `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): manifest loader and path rules` (trailer).
 
 ### Task 5: Skill resolution (M1 skills, X7, single-skill dirs)
 
@@ -526,7 +526,7 @@ def _skills(plugin_dir: Path, view: Mapping[str, JsonValue], extra: Mapping[str,
 
 (`Path(".").as_posix()` is `"."`, so `_rel(plugin_dir, plugin_dir)` already yields `"."`; the `or "."` is a guard.) Add `skill id is not usable: <id>` to the Decision 8 list of notes in the code docstring.
 
-- [ ] **Step 1: Write the failing tests** (append)
+- [x] **Step 1: Write the failing tests** (append)
 
 ```python
 from ziro.plugins.manifest import resolve_components
@@ -591,10 +591,10 @@ def test_duplicate_skill_id_first_wins(tmp_path):
     assert errs == ['skill "a" is declared more than once; the first is used']
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL, `NotImplementedError` from the `resolve_components` stub.
-- [ ] **Step 3: Implement** `resolve_components` (skills only so far) and `_skills` as above.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): manifest skills key, single-skill dirs and root SKILL.md` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL, `NotImplementedError` from the `resolve_components` stub.
+- [x] **Step 3: Implement** `resolve_components` (skills only so far) and `_skills` as above.
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): manifest skills key, single-skill dirs and root SKILL.md` (trailer).
 
 ### Task 6: Agents and commands (M1, M4, D37, D39, default-folder notes)
 
@@ -609,7 +609,7 @@ def test_duplicate_skill_id_first_wins(tmp_path):
   - `_commands(plugin_dir, view, extra, errors)`: value list `_as_list(view.get("commands")) + _as_list(extra.get("commands"))`, where a `dict` value is an object map. When the key is set anywhere: strings go through `resolve_path(key="commands")`; a file -> one command named `p.stem`; a dir -> `_walk_md(p, ".md")` named `":".join([*rel.parent.parts, md.stem])` relative to `p`; an object map -> per `name, spec`: `spec` must be a dict with exactly one of `source` / `content` (else `commands.<name>: set exactly one of "source" or "content"`); `source` -> `resolve_path(key="commands")` + `_read_frontmatter`; `content` -> `fm = {}`, `body = str(content)`; any other list item type -> `commands entries must be paths or an object map`. Then `_default_ignored(plugin_dir, "commands", "commands", declared_paths, errors)`. Else default: `_walk_md(plugin_dir / "commands", ".md")` with subfolder names. Every command payload: `{"description": str(spec.get("description") or fm.get("description") or ""), "template": body, "argument_hint": str(spec.get("argumentHint") or fm.get("argument-hint") or ""), "model": str(spec.get("model") or fm.get("model") or ""), "allowed_tools": _allowed_tools(spec.get("allowedTools") or fm.get("allowed-tools")), "disable_model_invocation": fm.get("disable-model-invocation") is True, "origin": ...}` (`spec = {}` for file commands); `path` = the file's plugin-relative posix path, or `"plugin.json"` for a `content` command. Grants: `Grant(kind="shell_exec", detail="command uses !bash")` when `"!`" in body or "```!" in body` (today's rule, moved).
   - `_allowed_tools(value: object) -> list[str]`: `list(tool_list(value) or ())` (Task 3b, D86: space-separated, comma-separated and YAML list forms).
 
-- [ ] **Step 1: Write the failing tests** (append)
+- [x] **Step 1: Write the failing tests** (append)
 
 ```python
 def _comps(root, manifest=None, name="demo", kind=None):
@@ -673,10 +673,10 @@ def test_command_allowed_tools_space_separated_d86(tmp_path):
     assert c.payload["allowed_tools"] == ["Read", "Write", "Bash(git add:*)"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL, the new tests find no `agent`/`command` components (`ValueError: not enough values to unpack` and assertion errors).
-- [ ] **Step 3: Implement** `_agents`, `_commands`, `_default_ignored`, `_allowed_tools`; append both to `resolve_components`.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): manifest agents and commands, nested naming, object-map commands` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL, the new tests find no `agent`/`command` components (`ValueError: not enough values to unpack` and assertion errors).
+- [x] **Step 3: Implement** `_agents`, `_commands`, `_default_ignored`, `_allowed_tools`; append both to `resolve_components`.
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): manifest agents and commands, nested naming, object-map commands` (trailer).
 
 ### Task 7: Hooks and MCP servers (M1, M3, D22 refusal, `headersHelper` parse, bundles)
 
@@ -692,7 +692,7 @@ def test_command_allowed_tools_space_separated_d86(tmp_path):
   - `_server_map(data: JsonValue, *, inline: bool) -> dict[str, dict] | None`: `mcpServers` wrapper dict when present; else for `inline` every dict value; else (a file) the flat map only when every value is a dict holding `command` or `url` (M3); else `None`.
   - `_mcp_servers(plugin_dir, view, extra, errors)`: ordered `servers: dict[str, tuple[dict, str]]` (cfg, origin). `.mcp.json` first (origin `.mcp.json`; bad JSON -> `mcpServers file is not valid JSON: .mcp.json`; no map -> nothing). Then items of `_as_list(view.get("mcpServers")) + _as_list(extra.get("mcpServers"))`: a `str` ending in `.mcpb` or `.dxt` or starting with `https://` -> the bundle component of Decision 32 (collected in a separate list, appended after the servers) plus `MCP bundles are not supported yet: <value>`; another `str` -> `resolve_path(key="mcpServers")` + `_load_json` + `_server_map(inline=False)` (origin = rel posix; none -> `mcpServers file has no servers: <rel>`); a `dict` -> `_server_map(inline=True)`, origin `plugin.json` (from `view`) or `marketplace.json` (from `extra`). Later name replaces earlier. Then per `(name, (cfg, origin))`: `type = str(cfg.get("type", "")).lower()`; if `type == "ws"` and (`cfg.get("headers")` or `cfg.get("headersHelper")`) -> `ws server {name}: headers are not supported`, skip; if `isinstance(cfg.get("headersHelper"), str)` and `"${user_config." in cfg["headersHelper"]` -> `mcpServers {name}: headersHelper cannot use ${{user_config.*}}`, skip; grants: `process_spawn` with today's `spawn` detail when `cfg.get("command")`, plus `Grant(kind="shell_exec", detail=f"headersHelper: {helper[:60]}")` when a helper string is set. Component `kind="mcp_server", name=name, path=origin, payload={"config": cfg, "origin": origin}`.
 
-- [ ] **Step 1: Write the failing tests** (append)
+- [x] **Step 1: Write the failing tests** (append)
 
 ```python
 def test_caveman_inline_manifest_hooks(tmp_path):
@@ -746,10 +746,10 @@ def test_ws_with_headers_refused_and_helper_grant(tmp_path):
     assert [(g.kind, g.detail) for g in h.grants] == [("shell_exec", "headersHelper: ${CLAUDE_PLUGIN_ROOT}/auth.sh")]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL, no `hook` / `mcp_server` components yet.
-- [ ] **Step 3: Implement** the helpers; append `_hooks` and `_mcp_servers` to `resolve_components`.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): manifest hooks and mcpServers, flat .mcp.json, ws header refusal` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL, no `hook` / `mcp_server` components yet.
+- [x] **Step 3: Implement** the helpers; append `_hooks` and `_mcp_servers` to `resolve_components`.
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): manifest hooks and mcpServers, flat .mcp.json, ws header refusal` (trailer).
 
 ### Task 8: LSP servers, output styles, themes, monitors, workflows (parse only)
 
@@ -766,7 +766,7 @@ def test_ws_with_headers_refused_and_helper_grant(tmp_path):
   - `_workflows(plugin_dir, view, errors)`: key `workflows` set: paths (file or dir -> `_walk_md(d, ".js")`) via `resolve_path(key="workflows")`, then `_default_ignored(plugin_dir, "workflows", "workflows", declared, errors)`; else default `_walk_md(plugin_dir / "workflows", ".js")`. Component `kind="workflow", name=md.stem, path=rel, payload={"origin": ...}`. If any workflow component exists, append `workflows are not supported in Ziro` once.
 - Append all five to `resolve_components` after `_mcp_servers`.
 
-- [ ] **Step 1: Write the failing tests** (append)
+- [x] **Step 1: Write the failing tests** (append)
 
 ```python
 def test_lsp_servers_inline_and_file(tmp_path):
@@ -816,10 +816,10 @@ def test_experimental_monitors_inline(tmp_path):
     assert [(m.name, m.payload["origin"]) for m in mons] == [("monitor-0", "plugin.json")] and errs == []
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL on the five new tests with assertion errors (no `lsp_server`, `output_style`, `theme`, `monitor` or `workflow` components yet, so the lists are empty).
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): parse lspServers, output styles, themes, monitors and workflows` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL on the five new tests with assertion errors (no `lsp_server`, `output_style`, `theme`, `monitor` or `workflow` components yet, so the lists are empty).
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): parse lspServers, output styles, themes, monitors and workflows` (trailer).
 
 ### Task 9: Marketplace entry merge (D62, spec 3.4 `strict`)
 
@@ -851,7 +851,7 @@ def _entry_views(manifest, entry, *, plugin_name, errors):
 
 `resolve_components` calls it first; `None` returns `([], errors)`. `entry` values are typed `object`; cast with `cast(JsonValue, ...)` where needed for mypy.
 
-- [ ] **Step 1: Write the failing tests** (append)
+- [x] **Step 1: Write the failing tests** (append)
 
 ```python
 def _resolve(root, entry, manifest=None, name="sci"):
@@ -907,10 +907,10 @@ def test_entry_hooks_path_is_refused(tmp_path):
     assert errs == ["hooks not yet supported in a marketplace entry"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL (entry ignored: scientific test finds no skills, conflict test gets components).
-- [ ] **Step 3: Implement** `_entry_views` and thread `view`/`extra` from it into every resolver.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): marketplace entry as manifest with strict rules (D62)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: FAIL (entry ignored: scientific test finds no skills, conflict test gets components).
+- [x] **Step 3: Implement** `_entry_views` and thread `view`/`extra` from it into every resolver.
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): marketplace entry as manifest with strict rules (D62)` (trailer).
 
 ### Task 10: `import_claude_code` becomes a thin caller (M2, G10, D61, origin)
 
@@ -930,7 +930,7 @@ def test_entry_hooks_path_is_refused(tmp_path):
   - `has_bin = (plugin_dir / "bin").is_dir()`; `import_errors = errors`; `origin = origin`.
   - The module docstring says it is a thin caller over `ziro.plugins.manifest`.
 
-- [ ] **Step 1: Write the failing tests** (append)
+- [x] **Step 1: Write the failing tests** (append)
 
 ```python
 def _mk(root: Path, files: dict[str, object]) -> Path:
@@ -1001,10 +1001,10 @@ def test_name_hint_beats_dir_name_without_manifest(tmp_path):
     assert import_claude_code(_mk(tmp_path / "1.2.0", {"SKILL.md": "x"}), name_hint="cool").name == "cool"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugins_import.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: import_claude_code() got an unexpected keyword argument 'name_hint'` and `AttributeError` on `author_email`.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugins_import.py tests/test_plugin_manifest.py tests/test_plugins_registry.py tests/test_plugin_installer.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider`. Expected: PASS (the existing fixture `tests/fixtures/cc_plugin` still yields 1 skill, 1 agent, 1 command, 1 mcp_server, at least 1 hook). `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `refactor(plugins): import_claude_code delegates to manifest, full metadata` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugins_import.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: import_claude_code() got an unexpected keyword argument 'name_hint'` and `AttributeError` on `author_email`.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/test_plugins_import.py tests/test_plugin_manifest.py tests/test_plugins_registry.py tests/test_plugin_installer.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider`. Expected: PASS (the existing fixture `tests/fixtures/cc_plugin` still yields 1 skill, 1 agent, 1 command, 1 mcp_server, at least 1 hook). `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `refactor(plugins): import_claude_code delegates to manifest, full metadata` (trailer).
 
 ### Task 11: Discovery: relative `installPath`, marketplace entry, `<name>@skills-dir`
 
@@ -1022,7 +1022,7 @@ def test_name_hint_beats_dir_name_without_manifest(tmp_path):
   - `_discover_skills_dirs(dirs: list[tuple[Path, str]]) -> list[Plugin]`: for each existing dir, each sorted child dir not starting with `.` that holds `.claude-plugin/plugin.json`: `import_claude_code(child, source=PluginSource(kind="local", locator=str(child)), scope=scope, origin="skills-dir")`, `plugin.id = f"skills-dir/{plugin.name}"`; one bad plugin never sinks the scan (`except Exception: continue`, as `_discover_native`).
   - `discover_plugins(*, native_roots=None, claude_code_dir=None, enabled_state=None, skills_dirs: list[Path] | None = None)`: `explicit = native_roots is not None or claude_code_dir is not None` is computed first; `skill_roots_ = [(Path(d), "user") for d in skills_dirs] if skills_dirs is not None else ([] if explicit else _default_skills_dirs())`; order of `seen.setdefault`: native, CC, skills-dir.
 
-- [ ] **Step 1: Write the failing tests** (append)
+- [x] **Step 1: Write the failing tests** (append)
 
 ```python
 def _cc_tree(cc: Path, key: str, rel_install: str, files: dict[str, object], market_entry: dict | None = None) -> Path:
@@ -1104,10 +1104,10 @@ def test_native_root_skill_md_marker(tmp_path):
 
 Add `import pytest` at the top of `tests/test_plugins_discovery.py` (the file does not import it today).
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: FAIL (`TypeError: ... unexpected keyword argument 'skills_dirs'`, the relative-path test finds no plugin).
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugins_discovery.py tests/test_plugin_installer.py tests/test_plugin_agents.py tests/test_plugin_hooks.py tests/test_prompt_macros.py tests/test_skills_catalog.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): discovery reads CC marketplace entries, relative installPath, skills-dir plugins` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: FAIL (`TypeError: ... unexpected keyword argument 'skills_dirs'`, the relative-path test finds no plugin).
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/test_plugins_discovery.py tests/test_plugin_installer.py tests/test_plugin_agents.py tests/test_plugin_hooks.py tests/test_prompt_macros.py tests/test_skills_catalog.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): discovery reads CC marketplace entries, relative installPath, skills-dir plugins` (trailer).
 
 ### Task 12: Skill surfacing from components and the single-skill map
 
@@ -1148,7 +1148,7 @@ Add `import pytest` at the top of `tests/test_plugins_discovery.py` (the file do
 
     `skill_origin`: `d = self._skill_dir(skill_id)`; `None` -> `("workspace", None)`; `d.parent == BUNDLED_SKILLS_DIR` -> bundled; plugin when `d.parent in discovery.enabled_plugin_skill_roots()` or `self._skill_dirs().get(skill_id) == d` (owner segment as today); else workspace. `files`: `selected: dict[str, Path]` maps id to the skill DIR (roots first, then `_skill_dirs()` entries not already selected); walking emits `"skills/" + skill_id + "/" + (Path(current) / name).relative_to(skill_dir).as_posix()`. `local_path`: `skill_dir = self._skill_dir(parts[1])`, `candidate = skill_dir.joinpath(*parts[2:])`, escape check against `skill_dir.resolve(strict=True)`. `version`: after the existing hashing, `for sid, d in sorted(self._skill_dirs().items()):` stat `d / "SKILL.md"` and `h.update(f"{sid}\0{d}\0{st.st_size}\0{st.st_mtime_ns}\0".encode())` (skip `OSError`).
 
-- [ ] **Step 1: Write the failing tests** (append to `tests/test_ziro_defaults.py`)
+- [x] **Step 1: Write the failing tests** (append to `tests/test_ziro_defaults.py`)
 
 ```python
 import json
@@ -1232,10 +1232,10 @@ def test_manifest_skill_root_derived_from_components(tmp_path, monkeypatch):
 
 (`check_rel_path` already rejects `..`, so `test_single_dir_local_path_cannot_escape` asserts the `UnsafePathError` from that check; the resolve-based check covers a symlink inside the skill dir.)
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_ziro_defaults.py -q -p no:cacheprovider`. Expected: FAIL (`ask` not in the catalog, `AttributeError: module 'ziro.plugins.discovery' has no attribute 'enabled_plugin_skill_dirs'`).
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/test_ziro_defaults.py tests/test_plugin_skill_scope.py tests/test_plugins_discovery.py tests/test_skills_catalog_sources.py tests/test_skill_tools_late_binding.py tests/test_skills_loader.py tests/test_skills_catalog.py tests/test_rag_tools.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): surface manifest skill roots and single-skill dirs through ZiroDefaults` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_ziro_defaults.py -q -p no:cacheprovider`. Expected: FAIL (`ask` not in the catalog, `AttributeError: module 'ziro.plugins.discovery' has no attribute 'enabled_plugin_skill_dirs'`).
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/test_ziro_defaults.py tests/test_plugin_skill_scope.py tests/test_plugins_discovery.py tests/test_skills_catalog_sources.py tests/test_skill_tools_late_binding.py tests/test_skills_loader.py tests/test_skills_catalog.py tests/test_rag_tools.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): surface manifest skill roots and single-skill dirs through ZiroDefaults` (trailer).
 
 ### Task 13: Variable expansion at the Markdown read sites (V1)
 
@@ -1251,7 +1251,7 @@ def test_manifest_skill_root_derived_from_components(tmp_path, monkeypatch):
   - `ZiroDefaults.read(path)`: after reading, when `parts[0] == "skills" and len(parts) == 3 and parts[2] == "SKILL.md"`, `text = self._expand_plugin_skill(parts[1], text)`, where `_expand_plugin_skill` returns `text` unless `self.plugins`, `"${" in text`, `self.skill_origin(skill_id)[0] == "plugin"` and an owner exists in `discovery.plugin_skill_owners()`; then `discovery.expand_for_plugin(text, owner)`; any exception -> `text`.
   - `SubagentLibrary.profile`: the `if path is not None:` branch becomes Decision 13 (plugin-origin entries build an expanded `AgentDefinition`; native entries unchanged).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_vars_read_sites.py
@@ -1320,10 +1320,10 @@ def test_plugin_command_template_expanded(tmp_path, monkeypatch):
 ```
 
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_vars_read_sites.py -q -p no:cacheprovider`. Expected: FAIL, the literal `${CLAUDE_PLUGIN_ROOT}` is returned.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_vars_read_sites.py tests/test_ziro_defaults.py tests/test_subagent_sources.py tests/test_plugin_agents.py tests/test_prompt_macros.py tests/test_plugin_macro_gate.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): expand plugin path variables in skill, agent and command bodies` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_vars_read_sites.py -q -p no:cacheprovider`. Expected: FAIL, the literal `${CLAUDE_PLUGIN_ROOT}` is returned.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_vars_read_sites.py tests/test_ziro_defaults.py tests/test_subagent_sources.py tests/test_plugin_agents.py tests/test_prompt_macros.py tests/test_plugin_macro_gate.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): expand plugin path variables in skill, agent and command bodies` (trailer).
 
 ### Task 14: MCP translation: variables, headers, `ws`, helper gating (V2, D22, V5 surface side)
 
@@ -1337,7 +1337,7 @@ def test_plugin_command_template_expanded(tmp_path, monkeypatch):
   - `enabled_plugin_mcp_servers`: for each component, `cfg = comp.payload.get("config", {})`; `has_helper = isinstance(cfg.get("headersHelper"), str) and bool(cfg["headersHelper"].strip())`; `allow_helper = has_helper and trust.plugin_dangerous_allowed(p.id, base, headless=headless)`; `server = _cc_mcp_to_server(cfg, name=comp.name, plugin_root=base, plugin_id=p.id, allow_helper=allow_helper)`; the `process_spawn` gate is unchanged.
   - `plugin_runtime_notes(plugin: Plugin, *, headless: bool = False) -> list[str]`: `["headersHelper not run (plugin not trusted)"]` when any mcp component has a helper and `not trust.plugin_dangerous_allowed(plugin.id, base, headless=headless)`; else `[]`. Never raises (no dir -> `[]`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_mcp_translate.py
@@ -1403,10 +1403,10 @@ def test_helper_only_when_trusted(tmp_path, monkeypatch):
     assert "headers_helper" not in disc.enabled_plugin_mcp_servers(active_ids={"mk/api"})["api:api"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_mcp_translate.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: _cc_mcp_to_server() got an unexpected keyword argument 'name'` and `AttributeError: ... 'plugin_runtime_notes'`. (`test_ws_connection_dict_builds` passes already; it pins that the existing websocket branch needs no change.)
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_mcp_translate.py tests/test_plugin_mcp_scope.py tests/test_plugins_discovery.py tests/test_runner_thread_plugin_mcp.py tests/test_session_thread_plugin_mcp.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): expand variables and carry headers in plugin MCP servers, map ws` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_mcp_translate.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: _cc_mcp_to_server() got an unexpected keyword argument 'name'` and `AttributeError: ... 'plugin_runtime_notes'`. (`test_ws_connection_dict_builds` passes already; it pins that the existing websocket branch needs no change.)
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_mcp_translate.py tests/test_plugin_mcp_scope.py tests/test_plugins_discovery.py tests/test_runner_thread_plugin_mcp.py tests/test_session_thread_plugin_mcp.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): expand variables and carry headers in plugin MCP servers, map ws` (trailer).
 
 ### Task 15: `headersHelper` runtime and the 401/403 retry (V5, D31, D52)
 
@@ -1421,7 +1421,7 @@ def test_helper_only_when_trusted(tmp_path, monkeypatch):
   - `_build_connection`: after the sse / streamable_http dicts are built and before the OAuth overlay, `if cfg.get("headers_helper") and transport in ("sse", "streamable_http"):` merge `await _run_headers_helper(cfg)` over `conn["headers"]` and set `helper_auth = any(k.lower() == "authorization" for k in extra)`; the OAuth block runs only when `not helper_auth`. Docstring adds one sentence on the helper.
   - No change to `mcp_manager.py` (Decision 21).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_mcp_headers_helper.py
@@ -1539,10 +1539,10 @@ def test_auth_failure_reruns_helper_and_retries_once_d52(tmp_path, monkeypatch):
     assert calls["helper"] == 2 and seen == ["Bearer t1", "Bearer t2"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_mcp_headers_helper.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'HeadersHelperError'`.
-- [ ] **Step 3: Implement.** Imports added to `mcp_client.py`: `json`, `re`, `subprocess`, `from collections.abc import Mapping`. Run the subprocess with `asyncio.to_thread`; never log `proc.stdout` or `proc.stderr`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_mcp_headers_helper.py tests/test_mcp_client.py tests/test_mcp_manager.py tests/test_mcp_oauth.py tests/test_mcp_loader.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(mcp): run trusted plugin headersHelper at connect, fail closed (D31, D52)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_mcp_headers_helper.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'HeadersHelperError'`.
+- [x] **Step 3: Implement.** Imports added to `mcp_client.py`: `json`, `re`, `subprocess`, `from collections.abc import Mapping`. Run the subprocess with `asyncio.to_thread`; never log `proc.stdout` or `proc.stderr`.
+- [x] **Step 4: Run** `uv run pytest tests/test_mcp_headers_helper.py tests/test_mcp_client.py tests/test_mcp_manager.py tests/test_mcp_oauth.py tests/test_mcp_loader.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(mcp): run trusted plugin headersHelper at connect, fail closed (D31, D52)` (trailer).
 
 ### Task 16: Notes and display names in the UI and CLI (M2, M6)
 
@@ -1556,7 +1556,7 @@ def test_auth_failure_reruns_helper_and_retries_once_d52(tmp_path, monkeypatch):
   - `_list`: line `f"  {state} {label}{version}  {comp}"` where `label = f"{p.id} ({p.display_name})" if p.display_name and p.display_name != p.name else p.id`.
   - `PluginPanel._row_cells`: first cell uses the same `label` rule; `abbr` adds `"lsp_server": "lsp", "output_style": "sty", "monitor": "mon", "theme": "thm", "workflow": "wf"`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_info_notes.py
@@ -1612,10 +1612,10 @@ def test_slash_info_prints_notes(tmp_path, monkeypatch):
 
 If `_plugins_info` dereferences `session` attributes, pass a `types.SimpleNamespace()` instead of `object()`; it reads none today.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_info_notes.py -q -p no:cacheprovider`. Expected: FAIL (no notes printed, no display name in `list`).
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_info_notes.py tests/test_plugin_cli.py tests/test_plugin_panel.py tests/test_plugin_panel_thread_state.py tests/test_plugins_command_thread_scope.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): show import notes and display names in /plugins info, ziro plugin, panel` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_info_notes.py -q -p no:cacheprovider`. Expected: FAIL (no notes printed, no display name in `list`).
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_info_notes.py tests/test_plugin_cli.py tests/test_plugin_panel.py tests/test_plugin_panel_thread_state.py tests/test_plugins_command_thread_scope.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): show import notes and display names in /plugins info, ziro plugin, panel` (trailer).
 
 ### Task 17: Real-plugin shapes, end to end through discovery (hermetic)
 
@@ -1626,7 +1626,7 @@ If `_plugins_info` dereferences `session` attributes, pass a `types.SimpleNamesp
 - Consumes: `discovery.discover_plugins(native_roots=[], claude_code_dir=<tmp cc dir>, enabled_state={}, skills_dirs=[])` and everything from Tasks 4 to 15.
 - Each fixture copies the SHAPE (file layout, manifest keys, entry keys) of a real plugin, with stub bodies: scientific-skills (no manifest, `strict: false` entry with a `skills` list), dotnet (root `plugin.json`, default `skills/`), mattpocock-skills (manifest list of single-skill dirs under category folders, undeclared siblings, author object), caveman (inline manifest hooks, no `hooks/`), ponytail (manifest `hooks` path to a non-default file), playwright (flat `.mcp.json`), telegram (`${CLAUDE_PLUGIN_ROOT}` in stdio args), desktop-commander (`displayName`, `skills: "./skills/"`, inline `mcpServers`), pyright-lsp (`strict: false` entry plus the CC-written copy in `plugin.json`), open-code-review (`commands: "./commands"`).
 
-- [ ] **Step 1: Write the test**
+- [x] **Step 1: Write the test**
 
 ```python
 # tests/test_plugin_cc_shapes.py
@@ -1768,8 +1768,8 @@ def test_manifest_commands_dir(plugins):
     assert _ids(p, "command") == ["delegate-review", "review"] and p.import_errors == []
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_cc_shapes.py -q -p no:cacheprovider`. Expected: PASS (every rule it exercises landed in Tasks 4 to 15). A failure here is a bug in those tasks: fix the code, never the shape.
-- [ ] **Step 3: Commit** `test(plugins): real plugin shapes end to end through discovery` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_cc_shapes.py -q -p no:cacheprovider`. Expected: PASS (every rule it exercises landed in Tasks 4 to 15). A failure here is a bug in those tasks: fix the code, never the shape.
+- [x] **Step 3: Commit** `test(plugins): real plugin shapes end to end through discovery` (trailer).
 
 ### Task 18: Gates, AGENTS.md, push and PR
 
@@ -1777,11 +1777,11 @@ def test_manifest_commands_dir(plugins):
 - Modify: `AGENTS.md` ("Plugins" section only), this plan (ticks)
 - Writes (untracked): `.nightly/pr1-body.md`
 
-- [ ] **Step 1:** Full suite: `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr1-final.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr1-final.log | sed 's/ - .*//' | sort > .nightly/pr1-final-failures.txt; comm -13 .nightly/baseline-failures.txt .nightly/pr1-final-failures.txt` prints nothing. Record the passed/failed/skipped counts from the summary line.
-- [ ] **Step 2:** `uv run mypy .` prints `Success: no issues found`; `git diff "$(cat .nightly/pr1-start.txt)" -- packages | grep -n "^+.*\bAny\b"` shows no new declared `Any`.
-- [ ] **Step 3:** `uv run ziro schema --check` exits 0 (no config model changed: Decision 19). Do not run `--write`.
-- [ ] **Step 4:** `grep -rn "$(printf '\342\200\224')" packages/ziro-core/src/ziro/plugins packages/ziro-core/src/ziro/skills/frontmatter.py packages/ziro-core/src/ziro/tools/mcp_client.py tests/test_plugin_*.py tests/test_skill_frontmatter_split.py tests/test_mcp_headers_helper.py docs/superpowers/plans/2026-10-18-plugins-cc-pr1-manifest.md` prints nothing (no em-dashes added).
-- [ ] **Step 4a: Acceptance against the server's real install** (read-only, outside pytest; skip with the note `no CC install on this server` when Task 1 Step 3 found none):
+- [x] **Step 1:** Full suite: `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr1-final.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr1-final.log | sed 's/ - .*//' | sort > .nightly/pr1-final-failures.txt; comm -13 .nightly/baseline-failures.txt .nightly/pr1-final-failures.txt` prints nothing. Record the passed/failed/skipped counts from the summary line.
+- [x] **Step 2:** `uv run mypy .` prints `Success: no issues found`; `git diff "$(cat .nightly/pr1-start.txt)" -- packages | grep -n "^+.*\bAny\b"` shows no new declared `Any`.
+- [x] **Step 3:** `uv run ziro schema --check` exits 0 (no config model changed: Decision 19). Do not run `--write`.
+- [x] **Step 4:** `grep -rn "$(printf '\342\200\224')" packages/ziro-core/src/ziro/plugins packages/ziro-core/src/ziro/skills/frontmatter.py packages/ziro-core/src/ziro/tools/mcp_client.py tests/test_plugin_*.py tests/test_skill_frontmatter_split.py tests/test_mcp_headers_helper.py docs/superpowers/plans/2026-10-18-plugins-cc-pr1-manifest.md` prints nothing (no em-dashes added).
+- [x] **Step 4a: Acceptance against the server's real install** (read-only, outside pytest; skip with the note `no CC install on this server` when Task 1 Step 3 found none):
   - `python scripts/plugins_cc_scan.py --json > .nightly/pr1-scan-after.json` and `diff .nightly/pr1-scan-before.json .nightly/pr1-scan-after.json` prints nothing (the scan counts usage, not Ziro's import).
   - `ZIRO_HOME="$(mktemp -d)" uv run python .nightly/pr1_import_counts.py > .nightly/pr1-after.json`. Expected versus `.nightly/pr1-before.json`: `author_dict_repr` is 0; `components.skill`, `components.hook` and `components.mcp_server` do not drop; `lsp_server` appears when the scan's `manifest.lspServers` is non-zero; no plugin loses a component kind it had before (compare `per_plugin[*].kinds`; a drop is a bug unless its `notes` explain it, for example `Plugin <name> has conflicting manifests`).
   - Per shape, check in `per_plugin` of `pr1-after.json` (and with `ZIRO_HOME="$(mktemp -d)" uv run ziro plugin info <id>` for the notes block) whichever of these are installed; for each one that is not installed write `not installed, covered by tests/test_plugin_cc_shapes.py::<test>` in the PR body:
@@ -1793,7 +1793,7 @@ def test_manifest_commands_dir(plugins):
     - `claude-plugins-official/pyright-lsp` (and typescript-lsp, csharp-lsp): one `lsp_server`, no conflict note (`test_lsp_copy_is_not_a_conflict`).
     - `open-code-review/open-code-review`: two commands, no notes (`test_manifest_commands_dir`).
   - Every note in `pr1-after.json` is ASCII and worded as Decision 8 lists. Paste the before/after headline numbers and the per-shape results into the PR body.
-- [ ] **Step 5: AGENTS.md.** In "Plugins - Track J", replace the first bullet ("Model + CC import ...") with:
+- [x] **Step 5: AGENTS.md.** In "Plugins - Track J", replace the first bullet ("Model + CC import ...") with:
 
 ```markdown
 - **Model + CC import** `models.py` + `manifest.py` (pure: `load_manifest`, `resolve_path`,
@@ -1815,8 +1815,8 @@ def test_manifest_commands_dir(plugins):
 ```
 
   Keep the rest of the section. No em-dashes.
-- [ ] **Step 6: Commit** `docs(agents): plugins manifest parser, path variables and headersHelper` (trailer, includes this plan's ticks).
-- [ ] **Step 7: PR body** `.nightly/pr1-body.md`:
+- [x] **Step 6: Commit** `docs(agents): plugins manifest parser, path variables and headersHelper` (trailer, includes this plan's ticks).
+- [x] **Step 7: PR body** `.nightly/pr1-body.md`:
 
 ```markdown
 ## Summary
@@ -1852,4 +1852,4 @@ Per shape: <one line per shape from Task 18 Step 4a: verified on the install, or
 ```
 
   Fill the placeholders with the recorded values (no placeholder text left).
-- [ ] **Step 8: Push and open the PR.** `git push -u origin feat/plugins-cc-1-manifest`, then `gh pr create --repo hRupanjan/ziro --base feat/plugins-cc-parity --head feat/plugins-cc-1-manifest --title "feat(plugins-cc): manifest parser, path variables, headersHelper (PR 1 of 8)" --body-file .nightly/pr1-body.md`. Never merge, never push to `feat/plugins-cc-parity`, never force-push.
+- [x] **Step 8: Push and open the PR.** `git push -u origin feat/plugins-cc-1-manifest`, then `gh pr create --repo hRupanjan/ziro --base feat/plugins-cc-parity --head feat/plugins-cc-1-manifest --title "feat(plugins-cc): manifest parser, path variables, headersHelper (PR 1 of 8)" --body-file .nightly/pr1-body.md`. Never merge, never push to `feat/plugins-cc-parity`, never force-push.

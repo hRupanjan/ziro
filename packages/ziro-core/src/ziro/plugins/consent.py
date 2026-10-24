@@ -18,6 +18,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from ziro.plugins.models import Plugin
+from ziro.plugins.text import printable_ascii
 
 # Grant kinds that require trust before their components may activate.
 DANGEROUS_GRANT_KINDS: frozenset[str] = frozenset(
@@ -38,7 +39,13 @@ _KIND_LABEL: dict[str, str] = {
     "command": "Commands",
     "hook": "Hooks",
     "mcp_server": "MCP",
+    "lsp_server": "LSP",
+    "output_style": "Output styles",
+    "monitor": "Monitors",
+    "theme": "Themes",
+    "workflow": "Workflows",
 }
+_KIND_ORDER = tuple(_KIND_LABEL)
 
 
 @dataclass(frozen=True)
@@ -57,6 +64,7 @@ class ConsentManifest:
     locator: str | None
     component_counts: dict[str, int]
     dangerous_grants: list[GrantSummary] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
 
     @property
     def has_dangerous(self) -> bool:
@@ -98,31 +106,36 @@ def build_consent_manifest(plugin: Plugin) -> ConsentManifest:
         locator=locator,
         component_counts=dict(counts),
         dangerous_grants=dangerous,
+        notes=list(plugin.import_errors),
     )
 
 
 def render_consent_manifest(manifest: ConsentManifest) -> str:
     """Render the manifest as an ASCII block (matches the F34 design spec)."""
-    head = manifest.plugin_id
+    # plugin-controlled text: printable ASCII only, so it cannot forge lines or repaint
+    head = printable_ascii(manifest.plugin_id)
     if manifest.ref:
-        head += f" @ {manifest.ref}"
+        head += f" @ {printable_ascii(manifest.ref)}"
     if manifest.locator:
-        head += f"  ({manifest.locator})"
+        head += f"  ({printable_ascii(manifest.locator)})"
     lines = [f"Plugin: {head}"]
 
     parts = [
         f"{_KIND_LABEL.get(kind, kind)} {manifest.component_counts[kind]}"
-        for kind in ("skill", "agent", "command", "hook", "mcp_server")
+        for kind in _KIND_ORDER
         if manifest.component_counts.get(kind)
     ]
     if parts:
         lines.append("  " + " . ".join(parts))
+    if manifest.notes:
+        lines.append("  Notes:")
+        lines.extend(f"     - {printable_ascii(n)}" for n in manifest.notes)
 
     if manifest.dangerous_grants:
         lines.append("  ! Grants needing trust:")
         for g in manifest.dangerous_grants:
             blurb = _GRANT_BLURB.get(g.kind, g.kind)
-            detail = f" ({g.detail})" if g.detail else ""
+            detail = f" ({printable_ascii(g.detail)})" if g.detail else ""
             lines.append(f"     {g.kind:<16} x{g.count}  {blurb}{detail}")
     else:
         lines.append("  (no trust-gated grants; safe to load)")

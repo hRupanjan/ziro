@@ -15,6 +15,7 @@ parse failure is non-fatal. No torch, no graph.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -24,11 +25,16 @@ from ziro.plugins.models import Plugin, PluginSource
 from ziro.plugins.registry import PluginRegistry
 from ziro.state.threads_index import thread_plugin_overrides
 
+logger = logging.getLogger(__name__)
+
 if TYPE_CHECKING:
     from ziro.spec import PluginConfig
 
 _STATE_FILE = "plugins_state.json"
-_COMPONENT_MARKERS = ("skills", "agents", "commands", "hooks", ".mcp.json")
+_COMPONENT_MARKERS = (
+    "skills", "agents", "commands", "hooks", ".mcp.json", ".lsp.json", "SKILL.md",
+    "output-styles", "monitors", "themes", "workflows", "bin",
+)
 
 
 # --- enabled-state ledger ---------------------------------------------------
@@ -88,10 +94,24 @@ def _discover_native(root: Path) -> list[Plugin]:
             continue
         try:
             out.append(import_claude_code(
-                d, source=PluginSource(kind="local", locator=str(d)), scope="user"))
+                d, source=PluginSource(kind="local", locator=str(d)), scope="user",
+                origin="marketplace"))
         except Exception:  # noqa: BLE001 — one bad plugin never sinks discovery
             continue
     return out
+
+
+def _load_marketplace_plugins(path: Path) -> list[dict] | None:
+    """The dict items of a ``marketplace.json`` ``plugins`` list, or ``None`` when the
+    file is absent, unreadable, not an object, or has no ``plugins`` list (never raises)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    items = data.get("plugins") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return None
+    return [i for i in items if isinstance(i, dict)]
 
 
 def _discover_claude_code(cc_dir: Path) -> list[Plugin]:
@@ -100,12 +120,13 @@ def _discover_claude_code(cc_dir: Path) -> list[Plugin]:
     manifest = cc_dir / "installed_plugins.json"
     try:
         data = json.loads(manifest.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # ValueError covers JSONDecodeError and UnicodeDecodeError
         return []
     plugins_map = data.get("plugins") if isinstance(data, dict) else None
     if not isinstance(plugins_map, dict):
         return []
     out: list[Plugin] = []
+    markets: dict[str, list[dict] | None] = {}
     for key, records in plugins_map.items():
         if not isinstance(records, list) or not records:
             continue
@@ -116,19 +137,69 @@ def _discover_claude_code(cc_dir: Path) -> list[Plugin]:
         if not isinstance(install_path, str):
             continue
         pdir = Path(install_path)
+        if not pdir.is_absolute():
+            pdir = (cc_dir / pdir).resolve()
         if not pdir.is_dir():
             continue
         pname, _, market = str(key).partition("@")
+        entry: dict | None = None
+        # market comes from a JSON key: keep the marketplace.json read inside cc_dir.
+        if market and market not in (".", "..") and "/" not in market and "\\" not in market:
+            if market not in markets:
+                markets[market] = _load_marketplace_plugins(
+                    cc_dir / "marketplaces" / market / ".claude-plugin" / "marketplace.json")
+            entry = next((i for i in markets[market] or [] if i.get("name") == pname), None)
         scope: str = str(rec["scope"]) if rec.get("scope") in ("user", "project") else "user"
         try:
             # locator is the on-disk install path (so F33 can find the plugin's
             # skills/agents dirs); the marketplace key survives in the id below.
             plugin = import_claude_code(
-                pdir, source=PluginSource(kind="marketplace", locator=str(pdir)), scope=scope)
+                pdir, source=PluginSource(kind="marketplace", locator=str(pdir)), scope=scope,
+                entry=entry, name_hint=pname or None, origin="claude-code")
         except Exception:  # noqa: BLE001 — skip a plugin that fails to parse
             continue
         plugin.id = f"{market or 'cc'}/{pname or plugin.name}"
         out.append(plugin)
+    return out
+
+
+def _default_skills_dirs() -> list[tuple[Path, str]]:
+    """The D60 skills-dir roots, project first so a project copy wins the id."""
+    from ziro.core.paths import resolve_user_root, resolve_workspace_root
+
+    ws = resolve_workspace_root()
+    dirs = [ws / ".claude" / "skills", ws / ".ziro" / "skills",
+            Path.home() / ".claude" / "skills", resolve_user_root() / "skills"]
+    seen: set[Path] = set()
+    out: list[tuple[Path, str]] = []
+    for d in dirs:
+        key = d.resolve()
+        if key not in seen:
+            seen.add(key)
+            out.append((d, "user"))
+    return out
+
+
+def _discover_skills_dirs(dirs: list[tuple[Path, str]]) -> list[Plugin]:
+    """``<name>@skills-dir`` plugins: direct children of a skills dir holding
+    ``.claude-plugin/plugin.json`` (D60). Plain skill dirs are not plugins."""
+    out: list[Plugin] = []
+    for root, scope in dirs:
+        try:
+            children = sorted(c for c in root.iterdir() if c.is_dir() and not c.name.startswith("."))
+        except OSError:
+            continue
+        for child in children:
+            try:
+                if not (child / ".claude-plugin" / "plugin.json").is_file():
+                    continue
+                plugin = import_claude_code(
+                    child, source=PluginSource(kind="local", locator=str(child)),
+                    scope=scope, origin="skills-dir")
+            except Exception:  # noqa: BLE001 - one bad plugin never sinks discovery
+                continue
+            plugin.id = f"skills-dir/{plugin.name}"
+            out.append(plugin)
     return out
 
 
@@ -137,11 +208,16 @@ def discover_plugins(
     native_roots: list[Path] | None = None,
     claude_code_dir: Path | None = None,
     enabled_state: dict[str, bool] | None = None,
+    skills_dirs: list[Path] | None = None,
 ) -> list[Plugin]:
     """All plugins found on disk, deduped by id (native shadows CC, most-specific
     native root wins), enabled flag applied, sorted by id. Args are injectable so
     the defaults (config layers + ``~/.claude/plugins`` + the state ledger) can be
-    overridden in tests."""
+    overridden in tests. Any injected native/CC root keeps the real skills dirs out
+    unless ``skills_dirs`` is passed too."""
+    explicit = native_roots is not None or claude_code_dir is not None
+    skill_roots = ([(Path(d), "user") for d in skills_dirs] if skills_dirs is not None
+                   else [] if explicit else _default_skills_dirs())
     if native_roots is None:
         native_roots = _native_plugin_roots()
     if claude_code_dir is None:
@@ -154,6 +230,8 @@ def discover_plugins(
         for p in _discover_native(Path(root)):
             seen.setdefault(p.id, p)
     for p in _discover_claude_code(Path(claude_code_dir)):
+        seen.setdefault(p.id, p)
+    for p in _discover_skills_dirs(skill_roots):
         seen.setdefault(p.id, p)
 
     plugins = list(seen.values())
@@ -193,31 +271,61 @@ def _plugin_dir(plugin: Plugin) -> Path | None:
     return d if d.is_dir() else None
 
 
+def _skill_entries(p: Plugin) -> list[tuple[str, Path, bool]]:
+    """``(skill_id, skill dir, single)`` for each skill component of ``p`` (``[]`` without a dir)."""
+    base = _plugin_dir(p)
+    if base is None:
+        return []
+    out: list[tuple[str, Path, bool]] = []
+    for comp in p.components:
+        if comp.kind != "skill":
+            continue
+        rel = Path(comp.path)
+        sid = str(comp.payload.get("skill_id") or rel.parent.name)
+        d = base / rel.parent
+        try:
+            inside = d.resolve().is_relative_to(base.resolve())
+        except (OSError, ValueError, RuntimeError):  # symlink loop, NUL byte: unusable, never raise
+            inside = False
+        if inside:
+            out.append((sid, d, bool(comp.payload.get("single", False))))
+    return out
+
+
 def enabled_plugin_skill_roots() -> list[Path]:
-    """The ``skills/`` dirs of every INSTALLED plugin (the union — activation is
-    gated per-thread at search time, F-thread-plugins). Registry order; ``_REGISTRY``
-    None → []."""
+    """The skill roots (parents of multi-skill dirs) of every INSTALLED plugin (the
+    union, activation is gated per-thread at search time, F-thread-plugins).
+    Registry order, deduped; ``_REGISTRY`` None -> []."""
     out: list[Path] = []
     for p in _surface_plugins():
-        base = _plugin_dir(p)
-        if base is not None and (base / "skills").is_dir():
-            out.append(base / "skills")
+        for _, d, single in _skill_entries(p):
+            if not single and d.parent not in out:
+                out.append(d.parent)
+    return out
+
+
+def enabled_plugin_skill_dirs() -> dict[str, Path]:
+    """``{skill_id: dir}`` for single-skill dirs (a declared dir holding ``SKILL.md``,
+    or the plugin root). First plugin wins. ``_REGISTRY`` None -> {}."""
+    out: dict[str, Path] = {}
+    for p in _surface_plugins():
+        for sid, d, single in _skill_entries(p):
+            if single:
+                out.setdefault(sid, d)
     return out
 
 
 def plugin_skill_owners() -> dict[str, str]:
-    """``{skill_name: plugin_id}`` for every installed plugin's ``skills/<name>/``
-    dir — used to gate skill search by the thread's active set. Native skills are
-    absent from this map (always allowed). Registry order; later wins a name clash."""
+    """``{skill_id: plugin_id}`` for every installed plugin's skills (multi and single),
+    used to gate skill search by the thread's active set. Native skills are absent
+    from this map (always allowed). Same precedence as the reader (``ZiroDefaults._skill_dir``):
+    roots before single dirs, registry order, first wins an id clash."""
     out: dict[str, str] = {}
-    for p in _surface_plugins():
-        base = _plugin_dir(p)
-        skills_dir = base / "skills" if base is not None else None
-        if skills_dir is None or not skills_dir.is_dir():
-            continue
-        for child in skills_dir.iterdir():
-            if child.is_dir() and not child.name.startswith("."):
-                out[child.name] = p.id
+    for want_single in (False, True):
+        for p in _surface_plugins():
+            for sid, _, single in _skill_entries(p):
+                if single == want_single:
+                    out.setdefault(sid, p.id)
     return out
 
 
@@ -262,6 +370,28 @@ def plugin_subagent_owners() -> dict[str, str]:
     return out
 
 
+def expand_for_plugin(text: str, plugin_id: str) -> str:
+    """Expand ``${CLAUDE_PLUGIN_ROOT}`` and friends in plugin-origin Markdown. Never raises."""
+    if "${" not in text:
+        return text
+    try:
+        from ziro.core.paths import resolve_workspace_root
+        from ziro.plugins.vars import expand_plugin_vars
+
+        plugin = next((p for p in _surface_plugins() if p.id == plugin_id), None)
+        base = _plugin_dir(plugin) if plugin is not None else None
+        if base is None:
+            return text
+        return expand_plugin_vars(text, plugin_root=base, plugin_id=plugin_id, project_dir=resolve_workspace_root())
+    except Exception:
+        return text
+
+
+def expand_plugin_agent_body(agent_id: str, body: str) -> str:
+    owner = plugin_subagent_owners().get(agent_id)
+    return expand_for_plugin(body, owner) if owner else body
+
+
 _FENCED_BANG = re.compile(r"```!.*?```", re.DOTALL)   # a ```! … ``` execution block
 _INLINE_BANG = re.compile(r"!`[^`]*`")                # inline !`command`
 
@@ -286,31 +416,81 @@ def enabled_plugin_command_specs() -> list[tuple[str, str, str, str]]:
         for comp in p.components:
             if comp.kind != "command":
                 continue
-            template = _strip_shell_blocks(str(comp.payload.get("template", "")))
+            template = expand_for_plugin(_strip_shell_blocks(str(comp.payload.get("template", ""))), p.id)
             description = str(comp.payload.get("description", ""))
             out.append((f"{ns}:{comp.name.lower()}", template, description, p.id))
     return out
 
 
-def _cc_mcp_to_server(cfg: dict) -> dict | None:
+def _cc_mcp_to_server(
+    cfg: dict, *, name: str, plugin_root: Path, plugin_id: str, allow_helper: bool = False,
+) -> dict | None:
     """Translate a Claude-Code ``.mcp.json`` server entry into a ziro
-    ``mcp_servers.yaml`` server config (the shape ``McpManager`` consumes). Returns
-    None for an entry that names neither a command (stdio) nor a url (http/sse)."""
+    ``mcp_servers.yaml`` server config (the shape ``McpManager`` consumes), expanding
+    plugin path variables. Returns None for an entry that names neither a command
+    (stdio) nor a url, and for ``ws`` with headers. ``allow_helper`` (the caller's
+    trust verdict) carries ``headersHelper`` as ``headers_helper*`` runtime keys."""
     if not isinstance(cfg, dict):
         return None
+    from ziro.core.paths import resolve_workspace_root
+    from ziro.plugins.vars import expand_plugin_vars, plugin_data_dir
+
+    project_dir = resolve_workspace_root()
+
+    def _x(v: str) -> str:
+        return expand_plugin_vars(v, plugin_root=plugin_root, plugin_id=plugin_id, project_dir=project_dir)
+
     if cfg.get("command"):
-        server: dict = {"transport": "stdio", "command": cfg["command"],
-                        "args": cfg.get("args", []) if isinstance(cfg.get("args"), list) else []}
-        if isinstance(cfg.get("env"), dict):
-            server["env"] = cfg["env"]
-        return server
+        args = cfg.get("args")
+        env = cfg.get("env")
+        return {
+            "transport": "stdio",
+            "command": _x(str(cfg["command"])),
+            "args": [_x(str(a)) for a in args] if isinstance(args, list) else [],
+            "env": {
+                **({str(k): _x(str(v)) for k, v in env.items()} if isinstance(env, dict) else {}),
+                "CLAUDE_PLUGIN_ROOT": plugin_root.as_posix(),
+                "CLAUDE_PLUGIN_DATA": plugin_data_dir(plugin_id).as_posix(),
+            },
+        }
     url = cfg.get("url")
-    if url:
-        # CC marks streamable-http as type "http"; anything else with a url we treat
-        # as sse only when explicitly typed, else default to streamable_http.
-        transport = "sse" if str(cfg.get("type", "")).lower() == "sse" else "streamable_http"
-        return {"transport": transport, "url": url}
-    return None
+    if not (isinstance(url, str) and url):
+        return None
+    t = str(cfg.get("type", "")).lower()
+    raw_headers = cfg.get("headers")
+    headers = {str(k): _x(str(v)) for k, v in raw_headers.items()} if isinstance(raw_headers, dict) else {}
+    helper = cfg.get("headersHelper")
+    if t == "ws":
+        return None if headers or helper else {"transport": "websocket", "url": _x(url)}
+    server: dict = {"transport": "sse" if t == "sse" else "streamable_http", "url": _x(url)}
+    if headers:
+        server["headers"] = headers
+    if allow_helper and isinstance(helper, str) and helper.strip():
+        server["headers_helper"] = _x(helper)
+        server["headers_helper_cwd"] = str(plugin_root)
+        server["headers_helper_server"] = name
+    return server
+
+
+def _has_helper(cfg: object) -> bool:
+    helper = cfg.get("headersHelper") if isinstance(cfg, dict) else None
+    return isinstance(helper, str) and bool(helper.strip())
+
+
+def plugin_runtime_notes(plugin: Plugin, *, headless: bool = False) -> list[str]:
+    """Notes that depend on trust at run time (not on the import). Never raises."""
+    try:
+        base = _plugin_dir(plugin)
+        if base is None:
+            return []
+        from ziro.core import trust
+
+        if any(c.kind == "mcp_server" and _has_helper(c.payload.get("config")) for c in plugin.components) \
+                and not trust.plugin_dangerous_allowed(plugin.id, base, headless=headless):
+            return ["headersHelper not run (plugin not trusted)"]
+    except Exception:  # noqa: BLE001 - notes are advisory; never raise, but leave a trace
+        logger.debug("plugin_runtime_notes failed for %s", plugin.id, exc_info=True)
+    return []
 
 
 def enabled_plugin_mcp_servers(
@@ -318,8 +498,8 @@ def enabled_plugin_mcp_servers(
 ) -> dict[str, dict]:
     """``{<plugin>:<server>: server_config}`` for plugins' ``.mcp.json``. When
     ``active_ids`` is given, only those plugin ids surface (thread-scoped); None keeps
-    the legacy global ``reg.enabled()`` behavior. http/sse always safe; stdio inert
-    unless trusted. ``_REGISTRY`` None → {}."""
+    the legacy global ``reg.enabled()`` behavior. http/sse always safe; stdio and
+    ``headersHelper`` inert unless trusted. ``_REGISTRY`` None → {}."""
     reg = _REGISTRY
     if reg is None:
         return {}
@@ -334,14 +514,25 @@ def enabled_plugin_mcp_servers(
         if base is None:
             continue
         ns = p.id.rsplit("/", 1)[-1]
+        trusted: bool | None = None  # computed on first need, once per plugin
         for comp in p.components:
             if comp.kind != "mcp_server":
                 continue
-            server = _cc_mcp_to_server(comp.payload.get("config", {}))
-            if server is None:
-                continue
+            cfg = comp.payload.get("config", {})
             dangerous = any(g.kind == "process_spawn" for g in comp.grants)
-            if dangerous and not trust.plugin_dangerous_allowed(p.id, base, headless=headless):
+            if trusted is None and (dangerous or _has_helper(cfg)):
+                trusted = trust.plugin_dangerous_allowed(p.id, base, headless=headless)
+            if dangerous and not trusted:  # before translating: it mkdirs the plugin data dir
+                continue
+            try:
+                server = _cc_mcp_to_server(
+                    cfg, name=comp.name, plugin_root=base, plugin_id=p.id,
+                    allow_helper=bool(trusted) and _has_helper(cfg),
+                )
+            except Exception as exc:  # noqa: BLE001 (one bad component must not block a session)
+                logger.debug("plugin %s mcp server %r skipped: %s", p.id, comp.name, exc)
+                continue
+            if server is None:
                 continue
             out[f"{ns}:{comp.name}"] = server
     return out

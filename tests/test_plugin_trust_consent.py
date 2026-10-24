@@ -165,3 +165,55 @@ def test_render_consent_manifest_ascii_only():
     assert "acme/git-tools" in text
     assert "shell_exec" in text and "process_spawn" in text
     assert "Skills 2" in text
+
+
+def test_consent_renders_notes_and_new_kinds():
+    from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
+    from ziro.plugins.models import Plugin, PluginComponent
+
+    p = Plugin(id="m/x", name="x", import_errors=["agents path not found: ./a.md"],
+               components=[PluginComponent(kind="lsp_server", name="py", path="plugin.json")])
+    text = render_consent_manifest(build_consent_manifest(p))
+    assert "LSP 1" in text
+    assert "  Notes:\n     - agents path not found: ./a.md" in text
+
+
+def test_consent_without_notes_is_unchanged():
+    from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
+    from ziro.plugins.models import Plugin
+
+    assert "Notes:" not in render_consent_manifest(build_consent_manifest(Plugin(id="m/x", name="x")))
+
+
+def test_printable_ascii_drops_controls_and_escapes_non_ascii():
+    from ziro.plugins.text import printable_ascii
+
+    assert printable_ascii("a\x1b[2Jb\rc\nd\te\x7f\x9bf") == "a[2Jbcdef"
+    assert printable_ascii("café ‮") == "caf\\xe9 \\u202e"
+    assert printable_ascii("plain ASCII ok") == "plain ASCII ok"
+
+
+def test_render_consent_manifest_cannot_forge_lines():
+    from ziro.plugins.consent import ConsentManifest, GrantSummary, render_consent_manifest
+
+    m = ConsentManifest(
+        plugin_id="a/b\nPlugin: forged", name="b", version="", ref="v\x1b[31m", locator="/x\ry",
+        component_counts={}, notes=["n\nPlugin: forged\x1b[2J‮"],
+        dangerous_grants=[GrantSummary(kind="shell_exec", count=1, detail="d\nforged")],
+    )
+    out = render_consent_manifest(m)
+    assert not any(c in out for c in "\x1b\r‮")
+    assert [ln for ln in out.split("\n") if ln.startswith("Plugin:")] == [out.split("\n")[0]]
+
+
+def test_consent_counts_line_order_and_label_coverage():
+    import typing
+
+    from ziro.plugins.consent import _KIND_LABEL, build_consent_manifest, render_consent_manifest
+    from ziro.plugins.models import ComponentKind, Plugin, PluginComponent
+
+    assert set(typing.get_args(ComponentKind)) == set(_KIND_LABEL)
+    kinds = ["workflow", "theme", "monitor", "output_style", "lsp_server", "mcp_server", "hook", "command", "agent", "skill"]
+    p = Plugin(id="m/x", name="x", components=[PluginComponent(kind=k, name=k, path="p") for k in kinds])
+    assert "  Skills 1 . Agents 1 . Commands 1 . Hooks 1 . MCP 1 . LSP 1 . Output styles 1 . Monitors 1 . Themes 1 . Workflows 1" \
+        in render_consent_manifest(build_consent_manifest(p))

@@ -20,13 +20,17 @@ from __future__ import annotations
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
+from rich.markup import escape
 from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Static
 
+from ziro.plugins.text import printable_ascii
+
 from ziro_cli.tui.theme import active
+from ziro_cli.tui.widgets import escape_markup
 
 if TYPE_CHECKING:
     from ziro.plugins.models import Plugin
@@ -119,13 +123,15 @@ class PluginPanel(ModalScreen[None]):
         for c in p.components:
             counts[c.kind] = counts.get(c.kind, 0) + 1
             grants.update(g.kind for g in c.grants)
-        abbr = {"skill": "sk", "agent": "ag", "command": "cmd", "hook": "hk", "mcp_server": "mcp"}
+        abbr = {"skill": "sk", "agent": "ag", "command": "cmd", "hook": "hk", "mcp_server": "mcp",
+                "lsp_server": "lsp", "output_style": "sty", "monitor": "mon", "theme": "thm", "workflow": "wf"}
         comp = " ".join(f"{abbr.get(k, k)}{v}" for k, v in sorted(counts.items())) or "-"
 
         dangerous = grants & _DANGEROUS
         grant_cell = f"[{pal.error}]! {' '.join(sorted(dangerous))}[/{pal.error}]" if dangerous else "-"
         trust_cell = self._trust_cell(p, bool(dangerous))
-        return (p.id, state, comp, grant_cell, trust_cell)
+        label = f"{p.id} ({p.display_name})" if p.display_name and p.display_name != p.name else p.id
+        return (escape(printable_ascii(label)), state, comp, grant_cell, trust_cell)
 
     def _trust_cell(self, p: "Plugin", dangerous: bool) -> str:
         if not dangerous:
@@ -158,7 +164,7 @@ class PluginPanel(ModalScreen[None]):
             return
         ver = f" v{p.version}" if p.version else ""
         extra = f": {p.description}" if p.description else ""
-        detail.update(f"[dim]{p.id}{ver}{extra}[/dim]")
+        detail.update(f"[dim]{escape_markup(printable_ascii(f'{p.id}{ver}{extra}'))}[/dim]")
 
     # ---- actions ---------------------------------------------------------
 
@@ -187,7 +193,8 @@ class PluginPanel(ModalScreen[None]):
         except Exception as exc:  # noqa: BLE001 — never wedge the panel
             self.app.bell()
             self.query_one("#plugin-detail", Static).update(
-                f"[{active().error}]toggle failed:[/{active().error}] {exc}")
+                f"[{active().error}]toggle failed:[/{active().error}] "
+                f"{escape_markup(printable_ascii(str(exc)))}")
         finally:
             self._busy.discard(plugin_id)
             self._render_table()
@@ -226,18 +233,24 @@ class PluginInfoModal(ModalScreen[None]):
         self._plugin = plugin
 
     def compose(self) -> ComposeResult:
+        import dataclasses
+
+        from ziro.plugins import discovery
         from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
 
         p = self._plugin
-        manifest = render_consent_manifest(build_consent_manifest(p))
+        m = build_consent_manifest(p)
+        m = dataclasses.replace(m, notes=[*m.notes, *discovery.plugin_runtime_notes(p)])
+        manifest = escape_markup(render_consent_manifest(m))
         with Vertical(id="plugin-info"):
-            yield Static(p.id, id="plugin-info-title", classes="modal-title")
+            yield Static(escape_markup(printable_ascii(p.id)), id="plugin-info-title", classes="modal-title")
             with VerticalScroll(id="plugin-info-list"):
                 yield Static(manifest, classes="tool-entry")
                 for c in p.components:
                     grants = " ".join(g.kind for g in c.grants)
                     tail = f"  [dim]! {grants}[/dim]" if grants else ""
-                    yield Static(f"[dim]{c.kind}[/dim]  {c.name}{tail}", classes="tool-entry")
+                    name = escape_markup(printable_ascii(c.name))
+                    yield Static(f"[dim]{c.kind}[/dim]  {name}{tail}", classes="tool-entry")
             yield Static("↑↓ · PgUp/PgDn  scroll      Esc  back", classes="modal-hint")
             with Horizontal(classes="modal-actions"):
                 yield Button("Back", id="plugin-info-close", variant="primary")

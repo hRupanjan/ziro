@@ -1,13 +1,15 @@
 import ziro.plugins.discovery as disc
-from ziro.plugins.models import Plugin, PluginSource
+from ziro.plugins.models import Plugin, PluginComponent, PluginSource
 from ziro.plugins.registry import PluginRegistry
 
 
 def _plugin_with_skill(tmp_path, pid, skill_name):
     root = tmp_path / pid.replace("/", "_")
     (root / "skills" / skill_name).mkdir(parents=True)
+    (root / "skills" / skill_name / "SKILL.md").write_text("x", encoding="utf-8")
     return Plugin(id=pid, name=pid.rsplit("/", 1)[-1],
-                  source=PluginSource(kind="local", locator=str(root)))
+                  source=PluginSource(kind="local", locator=str(root)),
+                  components=[PluginComponent(kind="skill", name=skill_name, path=f"skills/{skill_name}/SKILL.md")])
 
 
 def test_plugin_skill_owners_maps_name_to_id(tmp_path, monkeypatch):
