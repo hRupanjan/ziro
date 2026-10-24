@@ -15,6 +15,7 @@ SECTION_TITLES: dict[str, str] = {
     "memory": "Memory",
     "todos": "Current task plan",
     "hooks": "Hook context",
+    "monitors": "Plugin monitors",
 }
 
 

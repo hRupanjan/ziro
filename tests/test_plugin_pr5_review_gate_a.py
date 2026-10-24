@@ -168,7 +168,7 @@ def test_a_legacy_record_of_a_tree_with_nothing_excluded_is_migrated(plugin_env)
     from ziro.core import trust
 
     d = plugin_tree(plugin_env / "p", "p")
-    assert trust._legacy_plugin_content_hash(d) == trust.plugin_content_hash(d)   # the common tree
+    assert trust._legacy_plugin_content_hash(d) == trust._algo3_content_hash(d)   # the common tree
     path = trust._trust_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"version": 1, "trusted": {}, "plugins": {

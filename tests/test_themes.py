@@ -100,6 +100,26 @@ def test_to_textual_theme_names_and_colors_a_palette():
     assert t.background == "#2E3440"
 
 
+def test_the_textual_theme_cache_follows_the_palette_content():
+    """A plugin theme keeps its id across a reload, so the cache must be keyed
+    by the COLOURS and not by the name: a reloaded theme must not keep the old
+    ones."""
+    from dataclasses import replace
+
+    from ziro_cli.tui.theme import BUILTIN_ZIRO
+
+    first = replace(BUILTIN_ZIRO, name="tp:ocean", primary="#00aaff")
+    second = replace(first, primary="#ff7a45")
+
+    t1 = to_textual_theme(first)
+    t2 = to_textual_theme(second)
+    assert t1 is not t2
+    assert t2.primary == "#ff7a45"
+    assert t2.name == "ziro-tp:ocean"
+    # the same content still maps to the same object
+    assert to_textual_theme(first) is t1
+
+
 def test_to_rich_theme_has_speaker_styles():
     rt = to_rich_theme(BUILTIN_CARBON)
     assert "you" in rt.styles

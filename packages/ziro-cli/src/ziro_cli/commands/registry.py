@@ -95,7 +95,6 @@ def group_plugin_commands(
 # NOTE: "flavour" was a real command in flavour-core (Phase C) but was removed —
 # a flavour is chosen once at launch and cannot be switched mid-chat.
 RETIRED_COMMANDS: dict[str, str] = {
-    "theme": "moved into /settings",
     "flavour": "removed: a flavour is chosen once at launch",
 }
 

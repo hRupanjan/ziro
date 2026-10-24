@@ -392,6 +392,12 @@ def make_agent_node(
         if custom:
             prompt = prompt + "\n\n## Additional Instructions\n" + custom
 
+        # D54: the selected (or plugin-forced) output style. output_style_section
+        # returns "" for subagents, with no plugin styles, and on any error.
+        from ziro.plugins.output_styles import output_style_section
+
+        prompt = prompt + output_style_section(cfg)
+
         # Skill scope (subagent-only): when the orchestrator set a `scoped_skills`
         # allowlist for this child, name them so the model knows its surface. No-op
         # for the top-level loop, which never sets the scope.

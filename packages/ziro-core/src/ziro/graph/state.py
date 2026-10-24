@@ -94,7 +94,16 @@ REF_EXPAND = "ziro_ref_expand"  # AI tool-call message that reads @refs before t
 CONTEXT_TAG = "ziro_context"
 HOOK_BLOCK_TAG = "ziro_hook_block"  # AI refusal a UserPromptSubmit hook produced; the turn ends there
 STOP_CONTINUE_TAG = "ziro_stop_continue"  # human-role message a Stop hook injected to keep the turn going
-_SYNTHETIC_HUMAN_TAGS = ("reprompt_nudge", "budget_nudge", MEDIA_FOLLOWUP, REF_INLINE, CONTEXT_TAG, STOP_CONTINUE_TAG)
+MONITOR_WAKE = "ziro_monitor_wake"  # human-role message a plugin monitor wake injected (D101)
+_SYNTHETIC_HUMAN_TAGS = (
+    "reprompt_nudge",
+    "budget_nudge",
+    MEDIA_FOLLOWUP,
+    REF_INLINE,
+    CONTEXT_TAG,
+    STOP_CONTINUE_TAG,
+    MONITOR_WAKE,
+)
 
 
 def is_synthetic_human(m: object) -> bool:
@@ -110,13 +119,21 @@ def is_turn_start(messages: list[BaseMessage]) -> bool:
     """True when no real AI reply exists since the last real user message.
 
     AIMessages tagged REF_EXPAND (the @ref pre-read) do not count, so pre_turn
-    still fires on turns that begin with a ref expansion."""
+    still fires on turns that begin with a ref expansion.
+
+    A MONITOR WAKE (D101) counts as a turn start even though its message is
+    synthetic: the wake IS a turn (the model is called), so the context must
+    refresh - that is how the model reads the monitor output."""
     for i in range(len(messages) - 1, -1, -1):
         m = messages[i]
-        if m.type == "human" and not is_synthetic_human(m):
-            return not any(
-                x.type == "ai" and not x.additional_kwargs.get(REF_EXPAND) for x in messages[i + 1 :]
-            )
+        if m.type == "human":
+            ak = getattr(m, "additional_kwargs", None) or {}
+            if ak.get(MONITOR_WAKE):
+                return True
+            if not is_synthetic_human(m):
+                return not any(
+                    x.type == "ai" and not x.additional_kwargs.get(REF_EXPAND) for x in messages[i + 1 :]
+                )
     return False
 
 

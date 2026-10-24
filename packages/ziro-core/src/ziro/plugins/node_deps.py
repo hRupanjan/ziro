@@ -402,12 +402,67 @@ def holds_shipped_cache(tree: Path) -> bool:
     return False
 
 
-def strip_node_modules(tree: Path, names: frozenset[str] = frozenset({"node_modules"})) -> int:
+def _kept_children(directory: Path, root: Path, keep: frozenset[str]) -> set[str]:
+    """The names of the children of ``directory`` that the strip keeps.
+
+    A kept path is relative to the root of the tree (posix), so
+    ``{".mcpb-cache/downloads"}`` keeps the download folder of the bundle
+    cache when the cache itself is stripped.
+    """
+    if not keep:
+        return set()
+    kept: set[str] = set()
+    try:
+        rel = directory.resolve().relative_to(root.resolve())
+    except (OSError, RuntimeError, ValueError):
+        return kept
+    try:
+        children = list(directory.iterdir())
+    except OSError:
+        return kept
+    for child in children:
+        child_rel = (rel / child.name).as_posix()
+        if child_rel in keep:
+            kept.add(child.name)
+    return kept
+
+
+def _remove_children(directory: Path, kept: set[str]) -> None:
+    """Remove everything in ``directory`` but the kept children."""
+    try:
+        children = list(directory.iterdir())
+    except OSError as exc:
+        raise OSError(f"could not read {directory}") from exc
+    for child in children:
+        if child.name in kept:
+            continue
+        try:
+            if child.is_symlink() or not child.is_dir():
+                child.unlink()
+            else:
+                shutil.rmtree(child, ignore_errors=True)
+                if child.exists():
+                    raise OSError(f"could not remove {child}")
+        except OSError as exc:
+            raise OSError(f"could not remove {child}") from exc
+
+
+def strip_node_modules(
+    tree: Path,
+    names: frozenset[str] = frozenset({"node_modules"}),
+    *,
+    keep: frozenset[str] = frozenset(),
+) -> int:
     """Remove every ``node_modules`` directory (and symlink) from a tree.
 
     ``names`` widens the set of removed names: a freshly fetched tree also loses
     a shipped ``.mcpb-cache`` (see :data:`SHIPPED_UNHASHED`), the other directory
     the trust hash skips that a plugin can choose to ship.
+
+    ``keep`` names the RELATIVE paths (posix, from the root of the tree) that
+    survive the strip: the download folder of the bundle cache is plugin
+    CONTENT (the trust hash covers it), so a re-consent must not remove it (the
+    extracted trees next to it are cache, and they are built again on demand).
 
     A plugin that SHIPS its packages is never trusted with them: the trust
     hash excludes ``node_modules`` (D103), so a hashed ``hooks.json`` or MCP
@@ -450,9 +505,15 @@ def strip_node_modules(tree: Path, names: frozenset[str] = frozenset({"node_modu
                 if entry.is_symlink():
                     path.unlink()
                 elif entry.is_dir(follow_symlinks=False):
-                    shutil.rmtree(path, ignore_errors=True)
-                    if path.exists():
-                        raise OSError(f"could not remove {path}")
+                    kept = _kept_children(path, root, keep)
+                    if kept:
+                        # the folder survives: only what it holds (apart from
+                        # the kept subfolders) is removed.
+                        _remove_children(path, kept)
+                    else:
+                        shutil.rmtree(path, ignore_errors=True)
+                        if path.exists():
+                            raise OSError(f"could not remove {path}")
                 else:
                     path.unlink()
             except OSError as exc:

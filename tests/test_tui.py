@@ -72,6 +72,7 @@ class _FakeProfile:
 class _FakeHuman:
     def __init__(self, text: str) -> None:
         self.content = text
+        self.additional_kwargs: dict = {}
 
 
 @dataclass
@@ -167,9 +168,21 @@ class _FakeRunner:
             return True
         return False
 
-    def make_human(self, text: str, attach: Any, *, outside_media: bool = False) -> tuple[_FakeHuman, list]:
+    def make_human(
+        self,
+        text: str,
+        attach: Any,
+        *,
+        outside_media: bool = False,
+        parse_refs: bool = True,
+        synthetic_tag: str | None = None,
+    ) -> tuple[_FakeHuman, list]:
         self.outside_media = outside_media
-        return _FakeHuman(text), []
+        self.parse_refs = parse_refs
+        human = _FakeHuman(text)
+        if synthetic_tag:
+            human.additional_kwargs[synthetic_tag] = True
+        return human, []
 
     async def run_turn(self, human, *, renderer, on_event=None) -> TurnResult:
         self.runs.append(human)
@@ -831,6 +844,67 @@ async def test_queued_input_drains_after_turn():
         assert len(runner.runs) == 2
         assert runner.runs[0].content == "trigger turn"
         assert runner.runs[1].content == "queued msg"
+
+
+async def test_a_raising_queue_item_keeps_the_items_behind_it():
+    """A queued item that raises never loses the items behind it.
+
+    The drain runs the lines the user typed, then the re-invokes, then the
+    wakes: a slash command that raises must not drop the lines queued behind
+    it. The remainder goes back into the queue and runs in the next drain.
+    The failure never leaves the worker: a worker that raises ends the
+    Textual application, and the requeued items would be dropped with it.
+    """
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    ran: list[str] = []
+
+    async def _dispatch(text: str, *, await_turn: bool = False) -> None:
+        if text == "boom":
+            raise RuntimeError("the slash command failed")
+        ran.append(text)
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._dispatch_line = _dispatch  # type: ignore[method-assign]
+        await app._drain_seq(["boom", "behind"])  # the failure never leaves the worker
+        # the item behind the failing one is queued again, not lost
+        assert "behind" in app._pending_input
+        for _ in range(10):
+            await pilot.pause()
+            await asyncio.sleep(0.05)
+        assert ran == ["behind"], "the line behind the failing one was lost"
+        assert app.is_running, "the app died with the failing queue item"
+
+
+async def test_a_raising_queue_item_does_not_end_the_real_tui():
+    """The requeue survives an exception in the REAL TUI.
+
+    The drain runs in a Textual worker, and a worker that raises ends the
+    application (``exit_on_error`` is the default), so the items the requeue
+    put back would be dropped with it. The failure is caught inside the
+    worker: the app lives and the items behind the failing one still run.
+    """
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    ran: list[str] = []
+
+    async def _dispatch(text: str, *, await_turn: bool = False) -> None:
+        if text == "boom":
+            raise RuntimeError("the slash command failed")
+        ran.append(text)
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._dispatch_line = _dispatch  # type: ignore[method-assign]
+        app._pending_input.append("boom")
+        app._pending_input.append("behind")
+        app._drain_pending()
+        for _ in range(20):
+            await pilot.pause()
+            await asyncio.sleep(0.05)
+        assert app.is_running, "the app died with the failing queue item"
+        assert ran == ["behind"], "the line behind the failing one was lost"
 
 
 async def test_scroll_binding_disabled_under_modal():
@@ -1925,7 +1999,7 @@ async def test_stop_is_a_noop_when_idle():
 
 
 async def test_tui_thread_new_and_retired_hints():
-    """/thread new starts a fresh thread; /clear starts a fresh conversation (D96); /theme is consumed with a one-line redirect hint instead of falling through to "Unknown command"."""
+    """/thread new starts a fresh thread; /clear starts a fresh conversation (D96); /theme lists the themes (D91)."""
     runner = _FakeRunner()
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
@@ -1946,9 +2020,8 @@ async def test_tui_thread_new_and_retired_hints():
         assert runner.clear_conversation_calls == 1 and runner.new_thread_calls == 1
         assert "fresh conversation" in _transcript_text(app).lower()
 
-        handled = await app._handle_command("/theme")
-        assert handled is True
-        assert "moved into /settings" in _transcript_text(app)
+        assert await app._handle_command("/theme") is True
+        assert "Themes (-> = active):" in _transcript_text(app)
 
 
 async def test_tui_compact_writes_notices():
@@ -2015,6 +2088,29 @@ async def test_tui_compact_failure_resets_busy():
         assert await app._handle_command("/compact") is True
         await app.workers.wait_for_complete()
         assert app._busy is False and "compact failed" in _transcript_text(app)
+
+
+async def test_tui_theme_command_applies_and_repaints(monkeypatch, tmp_path):
+    """D91: /theme <name> in the TUI applies the palette live, persists it and
+    posts ThemeChanged so the store-bound widgets repaint."""
+    from ziro.core import ui_prefs
+    import ziro_cli.tui.theme as theme_mod
+
+    monkeypatch.setattr(ui_prefs, "PREFS_PATH", tmp_path / "ui_prefs.json")
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        try:
+            assert await app._handle_command("/theme carbon") is True
+            await pilot.pause()
+            await pilot.pause()
+            assert theme_mod.active().name == "carbon" and app.store.theme == "carbon"
+            assert ui_prefs.get_theme_pref() == "carbon"
+            assert await app._handle_command("/theme") is True
+            assert "-> carbon" in _transcript_text(app)
+        finally:
+            theme_mod.set_active("ziro")
 
 
 async def test_settings_theme_edit_posts_theme_changed():

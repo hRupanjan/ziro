@@ -202,7 +202,7 @@ def _canon(source: Mapping[str, object]) -> str | None:
             parts = urlsplit(text)
             if parts.scheme not in _SCHEMES or not parts.hostname:
                 return None
-            host, path = parts.hostname.removeprefix("www."), parts.path
+            host, path = _norm_host(parts.hostname).removeprefix("www."), parts.path
         else:
             return None
     except ValueError:
@@ -244,6 +244,74 @@ def _search(pattern: object, text: str | None) -> bool | None:
         return None
 
 
+def _norm_host(host: str) -> str:
+    """One spelling per host: lowercase, no trailing dot (``evil.com.`` is the
+    same site as ``evil.com``) and IDNA/punycode for a unicode name."""
+    host = host.strip().lower().rstrip(".")
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:  # not a valid IDNA name: keep the lowercase text
+        return host
+
+
+def _host_forms(url: object) -> tuple[str, ...]:
+    """The normalised host of a url: the spelling given, with ``www.`` and
+    without it (the canonicaliser drops ``www.``, a ``hostPattern`` may name
+    it). ``www.evil.com`` and ``evil.com`` are one site, so the policy judges
+    every form and neither spelling evades it. Empty when the url has no host."""
+    if not isinstance(url, str) or not url.strip():
+        return ()
+    try:
+        host = _norm_host(urlsplit(url.strip()).hostname or "")
+    except ValueError:
+        return ()
+    if not host:
+        return ()
+    bare = host.removeprefix("www.")
+    return tuple(dict.fromkeys((host, f"www.{bare}", bare)))
+
+
+def _host_of(url: object) -> str:
+    """The host of a url ("" when it has none), normalised and without ``www.``,
+    so every spelling of one host compares equal."""
+    forms = _host_forms(url)
+    return forms[0].removeprefix("www.") if forms else ""
+
+
+def source_host_blocked(source: Mapping[str, object], settings: CCSettings) -> bool:
+    """Whether a blocked entry names the HOST of this source.
+
+    A blocked ``url`` entry names ONE url, but the assets of a plugin are
+    served from the same host by other paths (``/x.mcpb`` next to
+    ``/marketplace``), so the block covers the HOST: a url of a blocked host
+    is refused. A ``hostPattern`` entry matches the host of any url of that
+    host, with or without ``www.`` and a trailing dot. Fails closed: an entry
+    that cannot be evaluated blocks."""
+    try:
+        forms = _host_forms(source.get("url"))
+        if not forms:
+            return False
+        host = forms[0].removeprefix("www.")
+        for entry in settings.blocked_marketplaces:
+            if not isinstance(entry, Mapping):
+                continue
+            kind = entry.get("source")
+            if kind == "hostPattern":
+                for form in forms:
+                    hit = _search(entry.get("hostPattern"), form)
+                    if hit is None or hit:
+                        return True
+                continue
+            if kind != "url":
+                continue
+            if _host_of(entry.get("url")) == host:
+                return True
+        return False
+    except Exception:  # noqa: BLE001 - a policy check never raises
+        logger.debug("the host policy check failed closed")
+        return True
+
+
 def _valid_source(source: Mapping[str, object]) -> bool:
     kind = source.get("source")
     field_ = {"github": "repo", "git": "url", "url": "url", "file": "path", "directory": "path"}.get(str(kind))
@@ -265,10 +333,16 @@ def _matches(entry: object, source: Mapping[str, object], *, blocklist: bool) ->
     if kind in ("hostPattern", "pathPattern"):
         if kind == "hostPattern":
             canon = _canon(source)
-            text = urlsplit(canon).hostname if canon is not None else None
-        else:
-            raw = source.get("path")
-            text = raw if src_kind in ("file", "directory") and isinstance(raw, str) else None
+            canon_host = urlsplit(canon).hostname if canon is not None else None
+            # the canonical host has no ``www.``; a pattern may name it, so the
+            # source's own spelling is judged too
+            texts = [canon_host, *(f for f in _host_forms(source.get("url")) if f != canon_host)]
+            hits = [_search(entry.get(kind), t) for t in texts]
+            if any(hits):
+                return True
+            return bad if None in hits else False
+        raw = source.get("path")
+        text = raw if src_kind in ("file", "directory") and isinstance(raw, str) else None
         hit = _search(entry.get(kind), text)
         return bad if hit is None else hit
     if kind == "skills-dir":

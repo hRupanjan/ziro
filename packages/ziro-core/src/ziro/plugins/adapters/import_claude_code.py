@@ -4,6 +4,11 @@ A thin caller over ``ziro.plugins.manifest``, which owns every parsing rule: thi
 module only maps the manifest, the marketplace entry and the components onto
 ``Plugin``. Pure (filesystem read + parse only), never raises; every rejected
 piece is a string in ``Plugin.import_errors``.
+
+``Plugin.has_bin`` is read from the literal ``bin/`` directory name. On a
+case-insensitive filesystem (Windows, macOS) a plugin shipping ``Bin`` gets the
+grant and the runtime resolves the same directory, while on Linux the name is
+invisible to both; the consent text always says ``bin/``.
 """
 
 from __future__ import annotations
@@ -299,6 +304,11 @@ def import_claude_code(
     from ziro.plugins.frontmatter import apply_frontmatter
 
     apply_frontmatter(plugin, plugin_dir)
+    # X6: the bundles of the plugin are extracted and translated here (the
+    # consent manifest and the MCP surfacing read the result).
+    from ziro.plugins.extras import apply_extras
+
+    apply_extras(plugin_dir, plugin)
     if origin != "claude-code":  # D93: a Claude Code install already has its packages
         # the data dir is keyed by the id the plugin is installed under (the
         # ledger id), which is the id the runtime hands to the plugin.

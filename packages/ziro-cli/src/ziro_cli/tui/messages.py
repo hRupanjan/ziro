@@ -84,3 +84,12 @@ class SubagentDone(Message):
         self.agent_id = agent_id
         self.status = status
         super().__init__()
+
+
+class MonitorOutput(Message):
+    """One line printed by a plugin monitor (D56). Posted thread-safe from the
+    graph loop through the MonitorManager display sink."""
+
+    def __init__(self, *, line: str) -> None:
+        self.line = line
+        super().__init__()

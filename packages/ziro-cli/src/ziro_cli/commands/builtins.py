@@ -645,6 +645,93 @@ def _mode(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
+def _theme(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/theme [name]: list the UI themes or switch to one (D91).
+
+    Bare /theme lists every theme Ziro knows (built-in, bundled, project, home
+    and the plugin themes), marking the active one; a name applies the palette
+    live and persists it, so the next session starts with it. The names and
+    the labels are plugin data, so they are made safe (``_safe``): a theme
+    name can never forge markup or carry an escape sequence into the
+    transcript. Duck-types over ChatSession (REPL) and TurnRunner (TUI): both
+    dispatch the same handler, and the TUI applies the palette to the running
+    app itself."""
+    from rich.console import Console as RichConsole
+
+    from ziro.core.ui_prefs import set_theme_pref
+    from ziro_cli.tui.theme import active, discover_palettes, set_active, theme_choices, to_rich_theme
+
+    name = arg.strip()
+    # ONE discovery: the list and the palette come from the SAME snapshot, so
+    # a theme that vanishes in between (a plugin uninstalled, a tree edited,
+    # a trust record broken) can never raise - it is simply not in the map.
+    palettes = discover_palettes()
+    if not name:
+        current = active().name
+        console.print("Themes (-> = active):")
+        for theme_name, label in theme_choices(palettes):
+            marker = "->" if theme_name == current else "  "
+            console.print(f"  {marker} {_safe(theme_name)}  {_safe(label)}")
+        return CommandResult()
+    palette = palettes.get(name)
+    if palette is None:
+        console.print(f"[yellow]Unknown theme: {_safe(name)}. Type /theme to list.[/yellow]")
+        return CommandResult()
+    set_active(palette)
+    set_theme_pref(name)
+    if isinstance(console, RichConsole):
+        # The REPL's live swap (the TUI's console is not a Rich Console: the
+        # TUI applies the palette to the running app instead).
+        console.push_theme(to_rich_theme(active()))
+    console.print(f"[green]Theme set to {_safe(name)}.[/green]")
+    return CommandResult()
+
+
+def _output_style(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/output-style [name]: list or pick this workspace's output style (D54).
+
+    Bare /output-style lists ``default`` (Ziro's normal replies) plus the plugin
+    styles that are available to this thread, marking the one selected for this
+    workspace; a name picks it (and ``default`` clears the selection). The
+    selection is per workspace (a linked worktree is its own workspace) and
+    persists through the prefs file, so it applies to the next model call of
+    this and every later session in the same workspace (nothing is rebuilt).
+    Duck-types over ChatSession (REPL) and TurnRunner (TUI): both expose
+    ``config``, and the run config carries the thread's workspace and its
+    active plugin set."""
+    from ziro.core.paths import resolve_workspace_root
+    from ziro.core.ui_prefs import get_output_style_pref, set_output_style_pref
+    from ziro.plugins.discovery import active_ids_from_configurable
+    from ziro.plugins.output_styles import DEFAULT_STYLE, list_output_styles
+
+    configurable = dict(session.config.get("configurable") or {})
+    ws = Path(str(configurable.get("workspace") or resolve_workspace_root()))
+    styles = list_output_styles(active_ids_from_configurable(configurable))
+    forced = next((s for s in styles if s.force_for_plugin), None)
+    if not arg.strip():
+        current = get_output_style_pref(ws) or DEFAULT_STYLE
+        lines = ["Output styles (* = selected for this workspace):",
+                 f"  {'*' if current == DEFAULT_STYLE else ' '} default  Ziro's normal replies"]
+        # The id and the description are plugin-controlled: escape them so a
+        # plugin can never forge markup in this listing.
+        lines += [f"  {'*' if s.id == current else ' '} {_safe(s.id)}  {_safe(s.description)}"
+                  for s in styles]
+        if forced is not None:
+            lines.append(f"In effect: {_safe(forced.id)} (forced by its plugin while it is active)")
+        console.print("\n".join(lines))
+        return CommandResult()
+    name = arg.strip()
+    if name != DEFAULT_STYLE and name not in {s.id for s in styles}:
+        valid = ", ".join(["default", *(_safe(s.id) for s in styles)])
+        console.print(f"[yellow]Unknown output style: {_safe(name)}. Choose one of: {valid}.[/yellow]")
+        return CommandResult()
+    set_output_style_pref(ws, None if name == DEFAULT_STYLE else name)
+    console.print(f"[green]Output style set to {_safe(name)}.[/green]")
+    if forced is not None and forced.id != name:
+        console.print(f"[yellow]{_safe(forced.id)} stays in effect while its plugin is active.[/yellow]")
+    return CommandResult()
+
+
 def _settings(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """REPL /settings: numbered sections over input(); persists via env_store,
     then queues the safe live rebinds (key/model → llm rebuild; langfuse →
@@ -1175,6 +1262,10 @@ def _render_plugin_list(console: Console) -> None:
             line += f"  [yellow]! {', '.join(sorted(grants))}[/yellow]"
         if (ledger.get(p.id) or {}).get("pending_trust"):
             line += "  [yellow]update pending trust[/yellow]"
+        if discovery.plugin_needs_consent(p.id):
+            # the tree holds content its consent never covered: the plugin needs
+            # a new consent (like PR 5's pending trust)
+            line += "  [yellow]pending consent[/yellow]"
         console.print(line)
         # a plugin whose dependency is missing stays off: say why, and how to fix it
         for note in discovery.dependency_status_lines(p, known):
@@ -1523,6 +1614,7 @@ def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandR
     if plugin is None:
         console.print(f"[yellow]No such plugin: {_safe(rest)}[/yellow]")
         return CommandResult()
+    _note_theme_problems()
     m = build_consent_manifest(plugin)
     m = dataclasses.replace(m, notes=[*m.notes, *discovery.plugin_runtime_notes(plugin)])
     console.print(escape(render_consent_manifest(m)))
@@ -1547,8 +1639,29 @@ def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandR
                for c in plugin.components for g in c.grants):
             console.print(
                 f"[dim]trust: {'trusted' if trusted else 'UNTRUSTED (dangerous parts inert)'}[/dim]")
+    from ziro.plugins.extras import extras_lines
+    from ziro_cli.commands.prompt_macros import _session_gate
+
+    # the session's own thread, policy gate and headless flag: the block says
+    # "active" only for what THIS session would run
+    for line in extras_lines(
+        plugin, headless=_unattended(session),
+        thread_id=getattr(session, "thread_id", None), gate=_session_gate(session),
+    ):
+        console.print(_safe(line))
     _print_active_persona(session, plugin, console)
     return CommandResult()
+
+
+def _note_theme_problems() -> None:
+    """Run the theme pass so its notes land in ``Plugin.import_errors`` before the
+    notes are listed. Never raises: an advisory pass must not break the view."""
+    try:
+        from ziro_cli.tui.cc_theme import plugin_palettes
+
+        plugin_palettes()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _print_active_persona(session: ChatSession, plugin: "Plugin", console: Console) -> None:
@@ -1896,6 +2009,17 @@ def _plugins_extra_marketplaces(session: ChatSession, console: Console, *, accep
 
 
 def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/plugins and /plugin: run the command, then re-resolve the active theme.
+
+    An update, a removal or a reload of the plugin that owns the active theme
+    replaces its palette; the TUI re-applies the theme after every plugin
+    command, and so does the REPL (not only after ``/reload-plugins``)."""
+    result = _plugins_run(session, arg, console)
+    _reapply_active_theme(console)
+    return result
+
+
+def _plugins_run(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/plugins — the single plugin command (alias /plugin).
 
     - ``/plugins`` (or ``list``) — installed plugins: id, version, component counts,
@@ -1994,8 +2118,35 @@ def _reload_plugins(session: ChatSession, arg: str, console: Console) -> Command
         return CommandResult()
     n_enabled = sum(1 for p in plugins if p.enabled)
     console.print(f"[green]OK - {len(plugins)} plugins ({n_enabled} enabled).[/green]")
+    # D91: a plugin theme is replaced by the reload (the registry is rebuilt),
+    # so the REPL follows the new palette - exactly like the TUI does.
+    _reapply_active_theme(console)
     session.pending_coro = _plugin_hotload_coro(session, console)
     return CommandResult()
+
+
+def _reapply_active_theme(console: Console) -> None:
+    """Re-resolve the active palette after a plugin reload.
+
+    The palette object of a plugin theme is replaced when the registry is
+    rebuilt, so the colours that are painted are refreshed. A theme that is
+    gone leaves the active palette alone. Never raises: a repaint must not fail
+    a plugin command."""
+    from rich.console import Console as RichConsole
+
+    from ziro_cli.tui.theme import active, refresh_active, to_rich_theme
+
+    try:
+        before = active()
+        palette = refresh_active()
+        if palette == before:
+            return
+        if isinstance(console, RichConsole):
+            console.push_theme(to_rich_theme(palette))
+    except Exception:  # noqa: BLE001 - a broken plugin theme never breaks the UI
+        from loguru import logger
+
+        logger.debug("the active theme could not be re-applied", exc_info=True)
 
 
 def register_builtins(registry: CommandRegistry) -> None:
@@ -2037,12 +2188,20 @@ def register_builtins(registry: CommandRegistry) -> None:
                 usage="/settings", category="config")
     )
     registry.register(
+        Command("theme", "List or switch the UI theme (built-in and plugin themes).", _theme,
+                usage="/theme [name]", interactive_only=True, category="config")
+    )
+    registry.register(
         Command("think", "Set reasoning effort (high|medium|low|off|xhigh|max).", _think,
                 usage="/think <high|medium|low|off|xhigh|max>", category="config")
     )
     registry.register(
         Command("mode", "Show / switch the agent's execution mode.", _mode,
                 usage="/mode [name]", interactive_only=True, category="config")
+    )
+    registry.register(
+        Command("output-style", "Show / pick the output style for this workspace.", _output_style,
+                usage="/output-style [name]", interactive_only=True, category="config")
     )
     registry.register(
         Command("voice", "Toggle push-to-talk voice I/O.", _voice,

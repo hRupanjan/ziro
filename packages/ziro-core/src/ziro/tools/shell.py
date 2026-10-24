@@ -22,7 +22,7 @@ import shlex
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
@@ -32,6 +32,10 @@ from ziro.core.background import resolve_background
 from ziro.core.paths import WORKSPACE_ROOT, resolve_scratch_dir
 from ziro.core.proctree import kill_tree as _kill_tree
 from ziro.tools.shell_models import GateDecision, ShellConfig
+
+if TYPE_CHECKING:
+    from ziro.modes.models import ModeSpec
+    from ziro.permissions.models import PermissionPolicy
 
 # F27: Git Bash install locations probed on Windows when interpreter=="bash" and no
 # explicit bash_path is set. First hit wins; WSL is the final fallback.
@@ -100,6 +104,88 @@ def _scrub_env(passthrough: list[str]) -> dict:
     return {k: os.environ[k] for k in passthrough if k in os.environ}
 
 
+# D53: the env var that carries the plugin ``bin/`` dirs of one shell call. The
+# dirs travel in their OWN var (not in PATH) because the command extends the
+# PATH it really has: a login shell (``bash -lc``) sources the user's profile,
+# which may REPLACE the inherited PATH and drop the dirs.
+PLUGIN_BIN_ENV = "ZIRO_PLUGIN_BIN"
+
+
+def _path_export(cfg: ShellConfig) -> bool:
+    """Whether the command runs through a POSIX shell that can extend its own PATH.
+
+    ``bash -lc`` is a LOGIN shell: it sources ``/etc/profile`` and the user's
+    ``~/.profile``, and a profile that ASSIGNS PATH replaces the inherited value,
+    so a plugin ``bin/`` that was only in the environment would be dropped (the
+    model then gets "command not found" for every plugin tool). The dirs are
+    therefore appended inside the command, after the profile ran.
+
+    That holds on WINDOWS too: the default interpreter there is still bash (Git
+    Bash / MSYS, resolved by ``_resolve_bash``), and it is a login shell with
+    exactly the same profile problem. The export is POSIX (``export PATH=...``
+    with ``:`` as the separator), so the Windows paths are converted to their
+    bash form (``C:\\x`` -> ``/c/x``) on the way in.
+
+    cmd.exe and PowerShell cannot ``export`` and a direct exec has no shell at
+    all: those paths carry the dirs in the environment instead (see ``_prep``)."""
+    if cfg.mode == "sandbox":
+        return False
+    if cfg.interpreter == "bash":
+        return True
+    if os.name == "nt":
+        return False
+    return cfg.use_shell  # host mode with a real shell (/bin/sh)
+
+
+def _with_plugin_path(env: dict, command: str) -> str:
+    """The command, prefixed with the PATH export that offers the plugin dirs.
+
+    The dirs are APPENDED, so a plugin binary can never shadow a system command.
+    The prefix is Ziro's own text: the gate, the denylist and the audit see the
+    raw command."""
+    quoted = _quoted_plugin_bins(env)
+    if not quoted:
+        return command
+    return f'export PATH="$PATH"{quoted}; {command}'
+
+
+def _quoted_plugin_bins(env: dict) -> str:
+    """The plugin dirs of this call, as quoted shell words for the PATH export.
+
+    A plugin directory name is plugin-controlled, so it is quoted like any other
+    shell word: a name with a space or a metacharacter must not become syntax.
+    Each dir is a separate word after the closing quote of ``"$PATH"``, so the
+    quotes are shell syntax and never part of the PATH value."""
+    raw = env.get(PLUGIN_BIN_ENV)
+    if not isinstance(raw, str) or not raw:
+        return ""
+    return _quote_bin_dirs(raw)
+
+
+def _quote_bin_dirs(raw: str) -> str:
+    """The dirs of a joined ``PLUGIN_BIN_ENV`` value, quoted as PATH words.
+
+    The env var holds NATIVE paths joined with the native separator, but the
+    export is POSIX: on Windows the dirs are converted to their bash form
+    (``C:\\x`` -> ``/c/x``) and separated by ``:`` (the PATH separator bash
+    reads). A plugin directory name is plugin-controlled, so it is quoted like
+    any other shell word."""
+    parts = [part for part in raw.split(os.pathsep) if part]
+    if os.name == "nt":
+        parts = [_to_bash_path(part) for part in parts]
+    return "".join(
+        f":{shlex.quote(part)}" for part in parts
+    )
+
+
+def _plugin_path_command(cfg: ShellConfig, env: dict, command: str) -> str:
+    """The command as it reaches the shell: the PATH export, when the shell can
+    run one (see ``_path_export``)."""
+    if not _path_export(cfg):
+        return command
+    return _with_plugin_path(env, command)
+
+
 @functools.lru_cache(maxsize=1)
 def _npm_global_root() -> str | None:
     """``npm root -g``, or None without npm. Node never searches the global
@@ -118,19 +204,40 @@ def _npm_global_root() -> str | None:
     return root if out.returncode == 0 and root else None
 
 
-def _tail_file(path: "Path | None", offset: int) -> tuple[str, int]:
+def _tail_file(path: "Path | None", offset: int, max_bytes: int | None = None) -> tuple[str, int]:
     """Read ``path`` from ``offset`` to EOF; return (decoded_text, new_offset).
     Used by both a live file-mode BackgroundShell and a reattached one to read the
-    output a redirected child writes. Missing/unreadable file → ("", offset)."""
+    output a redirected child writes. Missing/unreadable file → ("", offset).
+
+    ``max_bytes`` bounds the READ at the source: at most that many bytes are
+    read and the offset advances by what was actually read, so the rest of the
+    delta is left for the next read. A flooding producer therefore never moves
+    its whole output into the heap at once."""
+    data, new_offset = _tail_bytes(path, offset, max_bytes)
+    return data.decode("utf-8", "replace").replace("\r\n", "\n"), new_offset
+
+
+def _tail_bytes(path: "Path | None", offset: int, max_bytes: int | None = None) -> tuple[bytes, int]:
+    """The raw bytes of ``_tail_file`` (no decoding): ``(data, new_offset)``."""
     if path is None or not Path(path).exists():
-        return "", offset
+        return b"", offset
     try:
         with open(path, "rb") as f:
             f.seek(offset)
-            data = f.read()
+            data = f.read() if max_bytes is None else f.read(max_bytes)
     except Exception:  # noqa: BLE001
-        return "", offset
-    return data.decode("utf-8", "replace").replace("\r\n", "\n"), offset + len(data)
+        return b"", offset
+    return data, offset + len(data)
+
+
+def _has_more_bytes(path: "Path | None", offset: int) -> bool:
+    """Whether the file holds more bytes after ``offset``."""
+    if path is None:
+        return False
+    try:
+        return Path(path).stat().st_size > offset
+    except OSError:
+        return False
 
 
 # F27 Phase 4: unique end-of-command marker. bash echoes it with the exit code so
@@ -162,6 +269,12 @@ class PersistentBashSession:
         self._timeout = timeout_s
         self._proc: asyncio.subprocess.Process | None = None
         self._lock = asyncio.Lock()
+        # What the session was spawned with: the inherited PATH and the plugin
+        # bin/ dirs (D53). A login profile may REPLACE the inherited PATH, so
+        # the plugin bin/ dirs are appended inside the session (after the
+        # profile ran), not in the environment.
+        self._base_path = env.get("PATH")
+        self._plugin_bins = env.get(PLUGIN_BIN_ENV)
 
     async def _ensure(self) -> asyncio.subprocess.Process:
         if self._proc is not None and self._proc.returncode is None:
@@ -185,7 +298,22 @@ class PersistentBashSession:
         # Drain any interactive/login banner + job-control warnings emitted before the
         # first real command by running a no-op through the same protocol.
         await self._run_locked(":")
+        # The login profile has run by now, and it may have REPLACED the PATH: the
+        # plugin bin/ dirs are appended here (after the profile), so they are on
+        # the PATH of every later command of this session.
+        await self._run_locked(self._path_command())
         return self._proc
+
+    def _path_command(self) -> str:
+        """The one command that fixes the session's PATH.
+
+        The plugin dirs are appended to whatever PATH the login profile left, so
+        they are on the PATH of every later command of this session."""
+        bins = self._plugin_bins
+        quoted = _quote_bin_dirs(bins) if isinstance(bins, str) else ""
+        if quoted:
+            return f'export PATH="$PATH"{quoted}'
+        return ":"
 
     async def _run_locked(self, command: str) -> tuple[str, int]:
         proc = self._proc
@@ -241,6 +369,16 @@ class PersistentBashSession:
                 # on the next call; re-raise so the cancel/timeout still aborts the turn.
                 self.close()
                 raise
+
+    def matches(self, env: dict) -> bool:
+        """Whether this session still runs with the environment this call wants.
+
+        The login profile is a host constant, so the two things that can change
+        between calls are the inherited PATH and the plugin bin/ set (D53)."""
+        return (
+            self._base_path == env.get("PATH")
+            and self._plugin_bins == env.get(PLUGIN_BIN_ENV)
+        )
 
     def close(self) -> None:
         if self._proc is not None and self._proc.returncode is None:
@@ -390,10 +528,19 @@ class BackgroundShell:
         return out_s, err_s
 
     async def read_new(self, max_bytes: int) -> tuple[str, str, bool, int | None]:
-        """Return (new_stdout, new_stderr, running, exit_code) since the last read."""
+        """Return (new_stdout, new_stderr, running, exit_code) since the last read.
+
+        The READ is bounded at the source: at most ``max_bytes`` bytes are read
+        from the offset and the offset advances by what was actually read, so a
+        flooding producer never moves its whole output into the heap. The rest
+        is left for the next read (the caller is told that more is pending)."""
+        more = False
         if self._file_mode:
-            out_txt, self._out_read = _tail_file(self.out_file, self._out_read)
-            err_txt, self._err_read = _tail_file(self.err_file, self._err_read)
+            out_txt, self._out_read = _tail_file(self.out_file, self._out_read, max_bytes)
+            err_txt, self._err_read = _tail_file(self.err_file, self._err_read, max_bytes)
+            more = _has_more_bytes(self.out_file, self._out_read) or _has_more_bytes(
+                self.err_file, self._err_read
+            )
         else:
             async with self._lock:
                 out = bytes(self._out[self._out_read :])
@@ -404,8 +551,23 @@ class BackgroundShell:
             err_txt = err.decode("utf-8", "replace").replace("\r\n", "\n")
         out_s, _ = _cap_shell_output(out_txt, max_bytes)
         err_s, _ = _cap_shell_output(err_txt, max_bytes)
+        if more:
+            out_s += (
+                f"\n[...more output pending: the delta is read in {max_bytes}-byte chunks]"
+            )
         code = None if self.running else self._proc.returncode
         return out_s, err_s, self.running, code
+
+    async def read_new_raw(self, max_bytes: int) -> tuple[bytes, bytes, bool, int | None]:
+        """``read_new`` for a machine reader (the plugin monitors): the raw bytes
+        of the file-mode streams, bounded the same way, with NO human-facing
+        footer and no decoding. A multi-byte character cut by the bound is the
+        reader's to finish (an incremental decoder), and the caller reads again
+        until nothing is left."""
+        out, self._out_read = _tail_bytes(self.out_file, self._out_read, max_bytes)
+        err, self._err_read = _tail_bytes(self.err_file, self._err_read, max_bytes)
+        code = None if self.running else self._proc.returncode
+        return out, err, self.running, code
 
     def close(self) -> None:
         """Kill the process + cancel tasks. The done-callback then deletes the meta
@@ -485,10 +647,18 @@ class ReattachedBackgroundShell:
         return self.pid is not None and is_alive(self.pid, self._identity)
 
     async def read_new(self, max_bytes: int) -> tuple[str, str, bool, int | None]:
-        out_txt, self._out_read = _tail_file(self._out_file, self._out_read)
-        err_txt, self._err_read = _tail_file(self._err_file, self._err_read)
+        more = False
+        out_txt, self._out_read = _tail_file(self._out_file, self._out_read, max_bytes)
+        err_txt, self._err_read = _tail_file(self._err_file, self._err_read, max_bytes)
+        more = _has_more_bytes(self._out_file, self._out_read) or _has_more_bytes(
+            self._err_file, self._err_read
+        )
         out_s, _ = _cap_shell_output(out_txt, max_bytes)
         err_s, _ = _cap_shell_output(err_txt, max_bytes)
+        if more:
+            out_s += (
+                f"\n[...more output pending: the delta is read in {max_bytes}-byte chunks]"
+            )
         running = self.running
         code = None if running else self._exit_code
         return out_s, err_s, running, code
@@ -696,6 +866,114 @@ class ShellGate:
         return GateDecision(allow=True, resolved_cwd=str(target), argv=argv)
 
 
+# The qualified name of the shell tool: the F06 permission globs are written
+# against it (``shell:run_shell``).
+SHELL_QNAME = "shell:run_shell"
+
+
+def evaluate_shell_command(
+    command: str,
+    cfg: ShellConfig,
+    *,
+    cwd: str | None = None,
+    scratch_root: Path | str | None = None,
+    gate: ShellGate | None = None,
+    permission_policy: "PermissionPolicy | None" = None,
+    mode_spec: "ModeSpec | None" = None,
+    mutating_globs: tuple[str, ...] = ("fs_write:*", "shell:*"),
+) -> tuple[GateDecision, str]:
+    """The verdict of the shell chain, exactly as ``run_shell`` sees it.
+
+    The chain is the F06 permission verdict (deny / ask / allow) and then the
+    ``ShellGate`` backstop (the non-removable ``DEFAULT_DENY``, the per-agent
+    denylist, the optional allowlist and the cwd confinement). ``run_shell``
+    itself is gated by F06 in the tool node (the ``pre_tool`` hook), so the
+    permission part is optional here: a caller that has no policy (the tool
+    node gates the call before it reaches the tool) passes none.
+
+    Returns ``(decision, permission_action)``: the action is ``"allow"``,
+    ``"ask"``, ``"deny"`` or ``"none"`` (no policy was consulted). A ``deny``
+    verdict stops the chain: the command never reaches the gate.
+    """
+    action = "none"
+    if permission_policy is not None:
+        if mode_spec is not None:
+            from ziro.permissions.mode import apply_mode
+
+            pd = apply_mode(
+                permission_policy, mode_spec, SHELL_QNAME, "local", set(), set(),
+                tuple(mutating_globs),
+            )
+        else:
+            from ziro.permissions.policy import evaluate
+
+            pd = evaluate(permission_policy, SHELL_QNAME, "local", set(), set())
+        action = pd.action
+        if pd.action == "deny":
+            return (
+                GateDecision(
+                    allow=False,
+                    reason=f"the agent's permission policy denies it: {pd.reason}",
+                ),
+                action,
+            )
+    verdict = (gate or ShellGate(cfg)).check(command, cwd, scratch_root=scratch_root)
+    return verdict, action
+
+
+async def spawn_with_config(
+    cfg: ShellConfig, command: str, *, root: Path, cwd: str | None, argv: list[str],
+    env: dict, scratch: str = "", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    stdin=None,
+):
+    """Start ``command`` the way ``cfg`` says: inside the sandbox launcher, through
+    bash, through the host shell, or as a bare exec of ``argv``.
+
+    The one spawn seam of the shell: ``run_shell`` and the plugin monitors both go
+    through it, so a monitor can never run on the host when the agent's shell
+    config sends its commands into a sandbox."""
+    kwargs: dict = dict(cwd=cwd, env=env, stdout=stdout, stderr=stderr)
+    if stdin is not None:
+        kwargs["stdin"] = stdin
+    if os.name != "nt":
+        kwargs["start_new_session"] = True  # own process group → killpg
+    else:
+        kwargs["creationflags"] = 0x00000200  # CREATE_NEW_PROCESS_GROUP
+
+    if cfg.mode == "sandbox":
+        assert cfg.sandbox_launcher is not None  # validator guarantees this
+        # posix=(os.name != "nt") so a Windows launcher / interpolated workdir
+        # with backslashes isn't mangled by POSIX escape handling.
+        launcher = shlex.split(
+            cfg.sandbox_launcher.format(
+                workdir=root,
+                cwd=cwd,
+                image=cfg.sandbox_image,
+                scratch=scratch,
+            ),
+            posix=(os.name != "nt"),
+        )
+        # F27: run a real bash INSIDE the sandbox so pipes/redirects/heredocs are
+        # interpreted (previously the argv was split and shell features were lost).
+        return await asyncio.create_subprocess_exec(
+            *launcher, "bash", "-lc", command, **kwargs
+        )
+    if cfg.interpreter == "bash":
+        # F27: hand the command verbatim to bash (Git Bash / WSL on Windows) so
+        # quoting + heredocs behave identically on every OS.
+        return await asyncio.create_subprocess_exec(
+            *_resolve_bash(cfg), _plugin_path_command(cfg, env, command), **kwargs
+        )
+    # interpreter == "host": legacy host default shell (cmd.exe / /bin/sh).
+    if cfg.use_shell:
+        return await asyncio.create_subprocess_shell(
+            _plugin_path_command(cfg, env, command),
+            executable=cfg.shell_executable,
+            **kwargs,
+        )
+    return await asyncio.create_subprocess_exec(*argv, **kwargs)
+
+
 def make_shell_tool(cfg: ShellConfig):
     """Build the async ``run_shell`` deferred tool bound to ``cfg``."""
     gate = ShellGate(cfg)
@@ -708,47 +986,10 @@ def make_shell_tool(cfg: ShellConfig):
         # stderr so the child writes to disk directly (inherited fds). It then
         # survives our death (a PIPE child would get SIGPIPE on its next write
         # once our read end closes).
-        kwargs: dict = dict(
-            cwd=decision.resolved_cwd,
-            env=env,
-            stdout=stdout,
-            stderr=stderr,
+        return await spawn_with_config(
+            cfg, command, root=gate.root, cwd=decision.resolved_cwd, argv=decision.argv,
+            env=env, scratch=scratch, stdout=stdout, stderr=stderr,
         )
-        if os.name != "nt":
-            kwargs["start_new_session"] = True  # own process group → killpg
-        else:
-            kwargs["creationflags"] = 0x00000200  # CREATE_NEW_PROCESS_GROUP
-
-        if cfg.mode == "sandbox":
-            assert cfg.sandbox_launcher is not None  # validator guarantees this
-            # posix=(os.name != "nt") so a Windows launcher / interpolated workdir
-            # with backslashes isn't mangled by POSIX escape handling.
-            launcher = shlex.split(
-                cfg.sandbox_launcher.format(
-                    workdir=gate.root,
-                    cwd=decision.resolved_cwd,
-                    image=cfg.sandbox_image,
-                    scratch=scratch,
-                ),
-                posix=(os.name != "nt"),
-            )
-            # F27: run a real bash INSIDE the sandbox so pipes/redirects/heredocs are
-            # interpreted (previously the argv was split and shell features were lost).
-            return await asyncio.create_subprocess_exec(
-                *launcher, "bash", "-lc", command, **kwargs
-            )
-        if cfg.interpreter == "bash":
-            # F27: hand the command verbatim to bash (Git Bash / WSL on Windows) so
-            # quoting + heredocs behave identically on every OS.
-            return await asyncio.create_subprocess_exec(
-                *_resolve_bash(cfg), command, **kwargs
-            )
-        # interpreter == "host": legacy host default shell (cmd.exe / /bin/sh).
-        if cfg.use_shell:
-            return await asyncio.create_subprocess_shell(
-                command, executable=cfg.shell_executable, **kwargs
-            )
-        return await asyncio.create_subprocess_exec(*decision.argv, **kwargs)
 
     def _prep(
         config: RunnableConfig, command: str, cwd: str | None
@@ -767,7 +1008,9 @@ def make_shell_tool(cfg: ShellConfig):
             scratch_dir = resolve_scratch_dir(tid, Path(ws) if ws else None)
             scratch_dir.mkdir(parents=True, exist_ok=True)
 
-        decision = gate.check(command, cwd, scratch_root=scratch_dir)
+        decision, _action = evaluate_shell_command(
+            command, cfg, cwd=cwd, scratch_root=scratch_dir, gate=gate
+        )
         if not decision.allow:
             logger.warning(
                 "run_shell blocked: {} | command={!r}", decision.reason, command
@@ -792,6 +1035,31 @@ def make_shell_tool(cfg: ShellConfig):
             env["NODE_PATH"] = os.pathsep.join(
                 p for p in (env.get("NODE_PATH"), npm_root) if p
             )
+        # D53: a trusted, active plugin's bin/ goes AFTER the user's entries, so a
+        # plugin cannot shadow a system command. The dirs travel in their own env
+        # var and the COMMAND appends them to the PATH the shell really has (a
+        # login profile may replace the inherited PATH, which would drop them).
+        # Host paths do not exist inside a sandbox, so sandbox mode never gets them.
+        if cfg.mode != "sandbox":
+            from ziro.plugins.extras import plugin_bin_dirs
+
+            bins = plugin_bin_dirs(configurable)
+            if bins:
+                env[PLUGIN_BIN_ENV] = os.pathsep.join(bins)
+                if not _path_export(cfg):
+                    # No shell to run the PATH export (cmd.exe, or a direct exec):
+                    # the environment carries the dirs, appended to the user's PATH.
+                    base_path = env.get("PATH")
+                    if base_path:
+                        env["PATH"] = os.pathsep.join([base_path, *bins])
+                    else:
+                        # PATH is not in env_passthrough: leave PATH unset so the
+                        # OS default still applies. The plugin dirs must never
+                        # become the ONLY PATH the child has.
+                        logger.debug(
+                            "the plugin bin/ dirs are not on the PATH: this call "
+                            "runs no shell and PATH is not in env_passthrough"
+                        )
         return decision, env, scratch_dir, None
 
     async def _register(
@@ -940,6 +1208,14 @@ def make_shell_tool(cfg: ShellConfig):
             and cfg.mode == "host"
         ):
             sess = _SESSIONS.get(thread_id)
+            if sess is not None and not sess.matches(env):
+                # The plugin bin/ set (or the inherited PATH) changed; a live bash
+                # keeps the PATH it was spawned with. ponytail: the fresh session
+                # drops cd/exports; an in-session `export PATH=` would keep them but
+                # fights venvs.
+                sess.close()
+                _SESSIONS.pop(thread_id, None)
+                sess = None
             if sess is None:
                 try:
                     sess = PersistentBashSession(

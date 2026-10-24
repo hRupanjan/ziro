@@ -29,6 +29,11 @@ ENTRY_COMPONENT_KEYS: tuple[str, ...] = (
 
 _ROOT_MANIFEST_NOTE = "plugin.json at the plugin root is ignored; the manifest belongs in .claude-plugin/plugin.json"
 
+# D55: a theme file is DATA (a palette of colours), but it is still a file the
+# plugin controls. A theme bigger than this is refused before it is parsed: the
+# parse is what would cost the memory.
+MAX_THEME_BYTES = 64 * 1024
+
 _read_frontmatter = read_frontmatter
 
 
@@ -691,6 +696,15 @@ def _themes(plugin_dir: Path, view: Mapping[str, JsonValue], errors: list[str]) 
     out: list[PluginComponent] = []
     for p in files:
         rel = _rel(plugin_dir, p)
+        # D55: a theme is DATA, but it is still a file the plugin controls: a
+        # huge one is refused before it is parsed (the parse is what would cost
+        # the memory).
+        try:
+            if p.stat().st_size > MAX_THEME_BYTES:
+                errors.append(f"themes file is too large: {rel}")
+                continue
+        except OSError:  # the file vanished between the scan and the read
+            continue
         data, ok = _load_json(p)
         if not ok:
             errors.append(f"themes file is not valid JSON: {rel}")

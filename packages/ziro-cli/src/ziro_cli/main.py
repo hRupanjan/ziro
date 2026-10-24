@@ -71,6 +71,50 @@ def _resolve_initial_theme(flag: str | None) -> str:
     return flag or get_theme_pref() or "ziro"
 
 
+def _initial_theme_state(flag: str | None) -> tuple[str, bool]:
+    """The startup theme and whether it still has to be applied later.
+
+    A PLUGIN theme (``<plugin>:<slug>``) cannot resolve before the plugin
+    registry exists, and the registry is only built by the engine build - so
+    the palette is applied after that build (like the TUI's ``attach_runner``).
+    The second value is True when the theme is still pending."""
+    from ziro_cli.tui.theme import set_active
+
+    theme_name = _resolve_initial_theme(flag)
+    try:
+        set_active(theme_name)
+    except Exception:  # noqa: BLE001 — unknown saved/flagged theme → ziro
+        set_active("ziro")
+        return theme_name, True
+    return theme_name, False
+
+
+def _apply_startup_theme(console: Console, theme_name: str) -> bool:
+    """Apply the startup theme NOW that the plugin registry exists (D91).
+
+    A PLUGIN theme (``<plugin>:<slug>``) cannot resolve before the engine
+    build created the registry, so the REPL applies it here - exactly like the
+    TUI's ``attach_runner`` does. Returns True when the theme was applied; a
+    theme that is really gone (its plugin was removed, or the name is a typo)
+    falls back to the default and the user is told why."""
+    from rich.markup import escape
+
+    from ziro_cli.tui.theme import active, set_active, to_rich_theme
+
+    try:
+        set_active(theme_name)
+    except Exception:  # noqa: BLE001 — an unknown theme is not fatal
+        console.print(
+            f'[yellow]Theme "{escape(theme_name)}" is not available; using "ziro".[/yellow]'
+        )
+        return False
+    # The console was built with the default palette: the new one is pushed on
+    # top of it, so the themed styles (you, agent, meta, wordmark, rule.line)
+    # follow the plugin palette.
+    console.push_theme(to_rich_theme(active()))
+    return True
+
+
 def _resolve_headless_flavour(flag: str | None, user_id: str) -> str | None:
     """Headless (-p / chat_once) flavour resolution — never prompts: --flavour
     flag > the user's remembered last_flavour > the sole configured flavour
@@ -126,7 +170,7 @@ async def chat(
     flavour: str | None = None,
     mode: str | None = None,
 ) -> None:
-    from ziro_cli.tui.theme import active, set_active, to_rich_theme
+    from ziro_cli.tui.theme import active, to_rich_theme
     # F26: lazy (pull the graph stack / torch) — keeps `import ziro_cli.main` torch-free.
     from ziro_cli.commands.builtins import _print_resume_history, is_stop_command, register_builtins
     from ziro_cli.commands.registry import CommandRegistry
@@ -151,10 +195,11 @@ async def chat(
     thread_id = thread_id or uuid.uuid4().hex
     langfuse_handler = get_langfuse_handler()
     # Resolve the startup theme (flag > saved pref > ziro) before building the console.
-    try:
-        set_active(_resolve_initial_theme(theme))
-    except Exception:  # noqa: BLE001 — unknown saved/flagged theme → ziro
-        set_active("ziro")
+    # A PLUGIN theme cannot resolve yet: the plugin registry is only built by
+    # the engine build below. The palette is applied after that build (like the
+    # TUI's attach_runner), so the "not available" note is only printed when
+    # the theme really is unavailable.
+    theme_name, theme_pending = _initial_theme_state(theme)
     # Make console writes UTF-8/encoding-safe before the themed banner emits box-drawing
     # (the accent rule) — a legacy Windows cp1252 console would otherwise crash on it.
     _make_console_encoding_safe()
@@ -194,6 +239,12 @@ async def chat(
                 session.reasoning_effort = think
             await session.rebuild_for_agent(profile.agent_id)
             session.switch_thread(thread_id)
+            # D91: the plugin registry exists now (the engine build created
+            # it), so a saved PLUGIN theme resolves. The palette is applied
+            # here - like the TUI's attach_runner - and the "not available"
+            # note is only printed when the theme really is unavailable.
+            if theme_pending:
+                _apply_startup_theme(console, theme_name)
 
             # Modes (Spec B): --mode seeds this thread's mode AFTER the build (so
             # modes_config is loaded) via set_mode — same persisted-state path as
@@ -420,6 +471,12 @@ async def chat(
                 except Exception:  # noqa: BLE001 — titling must never break a turn
                     pass
 
+                # D56: the plugin monitors' lines, printed dim before the reply.
+                # The REPL has no sink: the lines wait in the manager's display
+                # buffer, and this is the ONE place that drains it - on the main
+                # loop, between the prompts (never from a background thread).
+                _print_monitor_lines(console, session.thread_id)
+
                 console.print("\n[agent]Agent:[/agent]")
                 for n in result.get("turn_notices") or []:
                     console.print(n, style="dim", markup=False)
@@ -477,6 +534,11 @@ async def chat(
             finally:
                 stop.set()
                 producer.cancel()
+                # D56: the plugin monitors stop FIRST, before any long await: a
+                # slow teardown (an extraction drain, the session-end hook) must
+                # never leave a monitor process alive.
+                _stop_monitors()
+                await _await_monitors_gone()
                 from ziro.memory.extract import drain_extractions
 
                 await drain_extractions()  # C4: no extraction task outlives the loop
@@ -485,6 +547,53 @@ async def chat(
 
                 stop_auto_update()
                 print("\nGoodbye.")
+
+
+def _stop_monitors() -> None:
+    """D56: the REPL's session end stops every plugin monitor.
+
+    Every monitor process is killed as a tree, so no child outlives the REPL
+    (a normal exit, a Ctrl-C or a crash). Never raises."""
+    try:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        get_monitor_manager().stop_all()
+    except Exception:  # noqa: BLE001 - teardown must never raise
+        pass
+
+
+async def _await_monitors_gone(timeout_s: float = 5.0) -> None:
+    """Wait (bounded) until the stopped monitor processes are really gone.
+
+    The kill is a SIGKILL and returns at once; the OS may need a moment to
+    reap the child. The wait is bounded, so a stuck process never hangs the
+    teardown. Never raises."""
+    try:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        await get_monitor_manager().wait_gone(timeout_s)
+    except Exception:  # noqa: BLE001 - teardown must never raise
+        pass
+
+
+def _print_monitor_lines(console: Console, thread_id: str) -> None:
+    """D56: the REPL's ONE place that shows the plugin monitors' lines.
+
+    The REPL has no sink (the TUI has one), so the lines wait in the engine's
+    display buffer and are printed here: on the main loop, between the prompts
+    (never from a background thread - a background stdout write froze the TUI
+    once). The lines are printed with the markup OFF (a monitor line is
+    third-party text) and dimmed like every other notice. The buffer is drained
+    PER THREAD, so one thread's plugin output is never shown under another.
+
+    Never raises: a monitor line must never break a reply."""
+    try:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        for line in get_monitor_manager().drain_display(thread_id):
+            console.print(line, style="dim", markup=False)
+    except Exception:  # noqa: BLE001 - a monitor line must never break a turn
+        pass
 
 
 def _silence_ml_output() -> None:
@@ -690,6 +799,7 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
                 runner = TurnRunner(
                     user_id, agent=agent_id, thread_id=thread_id, interactive=True,
                     reasoning_effort=getattr(args, "think", None), flavour=flavour_id,
+                    monitors=True,  # D56: the TUI is an interactive session: plugin monitors run here
                 )
                 async with runner.session():  # build graph; keep store/cp open
                     # Modes (Spec B): --mode seeds THIS thread's mode after the
@@ -855,6 +965,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Execution mode to run in (agent-defined; Spec B). Empty = the "
              "agent's default / the thread's stored mode. /mode to change live.",
     )
+    parser.add_argument(
+        "--output-style", dest="output_style", default=None,
+        help="With -p: the output style for this run (a plugin style id, or "
+             "'default' for none).",
+    )
     return parser
 
 
@@ -928,7 +1043,11 @@ def main() -> None:
 
     # 1) HEADLESS — the -p path (back-compat with chat_once's JSON contract).
     if args.print_msg is not None:
-        from ziro.runtime.runner import EXIT_STEP_LIMIT, print_once
+        from ziro.runtime.runner import (
+            EXIT_STEP_LIMIT,
+            OutputStyleUnavailable,
+            print_once,
+        )
         from ziro.state.env_store import load_env_layers
         from ziro.state.users import last_user
 
@@ -950,6 +1069,12 @@ def main() -> None:
 
         msg = args.print_msg or None  # "" (bare -p) → print_once reads stdin
         flavour = _resolve_headless_flavour(getattr(args, "flavour", None), user_id)
+        # D54: the run's explicit output style. The availability is decided ONCE,
+        # inside print_once, against the run's own config (the same answer the
+        # runtime resolution gives): a style this run cannot apply is refused
+        # with a non-zero exit, so the run never silently continues without the
+        # style the caller asked for.
+        style_arg = getattr(args, "output_style", None)
         try:
             out = asyncio.run(print_once(
                 user_id=user_id, message=msg, thread_id=args.thread,
@@ -957,7 +1082,11 @@ def main() -> None:
                 reasoning_effort=getattr(args, "think", None),
                 mode=getattr(args, "mode", "") or None,
                 flavour=flavour,
+                output_style=style_arg,
             ))
+        except OutputStyleUnavailable:
+            # The stderr warning was already printed by the engine.
+            sys.exit(1)
         except Exception as exc:  # noqa: BLE001 — match chat_once's error contract
             print(json.dumps({"error": str(exc)}), file=sys.stderr)
             sys.exit(1)

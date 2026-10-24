@@ -192,6 +192,26 @@ def test_cap_over_limit_truncates_with_marker():
     assert len(text.encode("utf-8")) < len(big) + 200  # head + marker only
 
 
+def test_the_tail_read_is_bounded_at_the_source(tmp_path):
+    """The READ is bounded, not only the returned text.
+
+    A flooding producer never moves its whole output into the heap: at most
+    ``max_bytes`` are read from the offset and the offset advances by what was
+    actually read, so the rest of the delta is left for the next read."""
+    from ziro.tools.shell import _tail_file
+
+    f = tmp_path / "out.txt"
+    f.write_text("x" * 1000, encoding="utf-8")
+    text, offset = _tail_file(f, 0, 100)
+    assert text == "x" * 100 and offset == 100
+    # the rest of the delta is left for the next read (nothing is lost)
+    text2, offset2 = _tail_file(f, offset, 100)
+    assert text2 == "x" * 100 and offset2 == 200
+    # an unbounded read still reads everything (read_all)
+    text3, offset3 = _tail_file(f, 0)
+    assert len(text3) == 1000 and offset3 == 1000
+
+
 # --------------------------------------------------------------------------- #
 # _scrub_env — only passthrough vars reach the child
 # --------------------------------------------------------------------------- #

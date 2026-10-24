@@ -95,6 +95,16 @@ def _child(
     return FORK_AGENT_ID, {FORK_AGENT_ID: generic}
 
 
+def _note_skill_run(thread_id: str, skill_id: str) -> None:
+    """D56: note a skill run for the plugin monitors. Never raises."""
+    try:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        get_monitor_manager().note_skill_run(thread_id, skill_id)
+    except Exception:  # noqa: BLE001 - a monitor is never a reason to fail a fork
+        logger.debug("the skill run of {} could not be noted", skill_id)
+
+
 async def run_skill_fork(
     inv: PluginInvocable,
     task: str,
@@ -146,6 +156,11 @@ async def _run_skill_fork(
     # spawn_ctx.parent_core, not from the child), exactly as for an inline # run
     configurable = dict(config.get("configurable") or {})
     thread_id = configurable["thread_id"] = str(configurable.get("thread_id") or "_default")
+    # D56: a forked `#` run sends no tagged human message, so the skill run is
+    # noted here instead: a plugin monitor with `when: on-skill-invoke:<skill>`
+    # starts at the next turn start (the fork's own output never reaches the
+    # model through the monitors channel).
+    _note_skill_run(thread_id, inv.name)
     exclude = cc_to_ziro(inv.frontmatter.disallowed_tools)
     if exclude:
         configurable["turn_exclude_tools"] = list(dict.fromkeys([*(configurable.get("turn_exclude_tools") or []), *exclude]))

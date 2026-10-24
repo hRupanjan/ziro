@@ -1,6 +1,7 @@
 """D15/D103: the trust hash ignores VCS metadata, the marketplace cache and the
-installed node packages, and a record written by the old algorithm is migrated
-silently (once) instead of revoking trust.
+installed node packages at the ROOT of the plugin tree (a nested one is plugin
+content, because a plugin's ``bin/`` can reach into it), and a record written
+by an old algorithm is migrated silently (once) instead of revoking trust.
 """
 import json
 import os
@@ -33,13 +34,15 @@ def _stored_record(plugin_id: str) -> dict:
     return json.loads(trust._trust_path().read_text(encoding="utf-8"))["plugins"][plugin_id]
 
 
-def test_hash_ignores_git_mcpb_cache_and_node_modules_anywhere(tmp_path):
+def test_hash_ignores_git_mcpb_cache_and_node_modules_at_the_root_only(tmp_path):
+    """The excluded names are skipped at the ROOT of the tree only: a nested
+    one is plugin content (a plugin's ``bin/`` can reach into it, so the
+    consent has to cover it, D53)."""
     from ziro.core import trust
     d = _tree(tmp_path / "p")
     h = trust.plugin_content_hash(d)
     (d / ".git").mkdir(); (d / ".git" / "HEAD").write_text("ref", encoding="utf-8")
     (d / ".mcpb-cache" / "b").mkdir(parents=True); (d / ".mcpb-cache" / "b" / "m.json").write_text("{}", encoding="utf-8")
-    (d / "sub" / ".git").mkdir(parents=True); (d / "sub" / ".git" / "x").write_text("y", encoding="utf-8")
     (d / "node_modules" / "left-pad").mkdir(parents=True)
     (d / "node_modules" / "left-pad" / "index.js").write_text("x", encoding="utf-8")
     assert trust.plugin_content_hash(d) == h
@@ -47,6 +50,10 @@ def test_hash_ignores_git_mcpb_cache_and_node_modules_anywhere(tmp_path):
     assert trust.plugin_content_hash(d) != h
     (d / "package.json").unlink()
     (d / "skills" / "a" / "SKILL.md").write_text("changed", encoding="utf-8")
+    assert trust.plugin_content_hash(d) != h
+    (d / "skills" / "a" / "SKILL.md").write_text("x", encoding="utf-8")
+    # a nested excluded directory is content: it changes the hash
+    (d / "sub" / ".git").mkdir(parents=True); (d / "sub" / ".git" / "x").write_text("y", encoding="utf-8")
     assert trust.plugin_content_hash(d) != h
 
 
@@ -92,7 +99,7 @@ def test_legacy_record_migrates_silently(plugin_env):
     path.write_text(json.dumps({"version": 1, "trusted": {}, "plugins": {"local/p": {"hash": legacy}}}), encoding="utf-8")
     assert trust.is_plugin_trusted("local/p", d) is True
     rec = json.loads(path.read_text(encoding="utf-8"))["plugins"]["local/p"]
-    assert rec == {"hash": trust.plugin_content_hash(d), "algo": 2}
+    assert rec == {"hash": trust.plugin_content_hash(d), "algo": trust.TRUST_HASH_ALGO}
     (d / ".git" / "HEAD").write_text("moved", encoding="utf-8")       # VCS churn: still trusted
     assert trust.is_plugin_trusted("local/p", d) is True
 
@@ -110,7 +117,7 @@ def test_migrated_record_never_falls_back_to_legacy(plugin_env):
     from ziro.core import trust
     d = _tree(plugin_env / "p")
     trust.record_plugin_trust("local/p", d)
-    assert json.loads(trust._trust_path().read_text(encoding="utf-8"))["plugins"]["local/p"]["algo"] == 2
+    assert json.loads(trust._trust_path().read_text(encoding="utf-8"))["plugins"]["local/p"]["algo"] == trust.TRUST_HASH_ALGO
     (d / "skills" / "a" / "SKILL.md").write_text("edit", encoding="utf-8")
     assert trust.is_plugin_trusted("local/p", d) is False
 
@@ -120,7 +127,7 @@ def test_record_carries_the_algorithm_marker(plugin_env):
     d = _tree(plugin_env / "p")
     trust.record_plugin_trust("local/p", d)
     rec = json.loads(trust._trust_path().read_text(encoding="utf-8"))["plugins"]["local/p"]
-    assert rec == {"hash": trust.plugin_trust_hash(d), "algo": 2}
+    assert rec == {"hash": trust.plugin_trust_hash(d), "algo": trust.TRUST_HASH_ALGO}
 
 
 def test_entry_binding_survives_the_new_algorithm(plugin_env):
@@ -167,7 +174,7 @@ def test_legacy_entry_bound_record_migrates(plugin_env):
     path.write_text(json.dumps({"version": 1, "trusted": {}, "plugins": {"mk/p": {"hash": legacy_bound}}}), encoding="utf-8")
     assert trust.is_plugin_trusted("mk/p", d, entry) is True
     rec = json.loads(path.read_text(encoding="utf-8"))["plugins"]["mk/p"]
-    assert rec == {"hash": trust.plugin_trust_hash(d, entry), "algo": 2}
+    assert rec == {"hash": trust.plugin_trust_hash(d, entry), "algo": trust.TRUST_HASH_ALGO}
 
 
 def test_out_of_tree_symlink_keeps_the_legacy_record_and_its_coverage(plugin_env):
@@ -269,14 +276,106 @@ def test_every_lockfile_stays_hashed(tmp_path):
         assert trust.plugin_content_hash(d) != h, name
 
 
-def test_a_nested_node_modules_is_excluded(tmp_path):
-    """The excluded names are skipped at any depth."""
+def test_a_nested_node_modules_is_hashed(tmp_path):
+    """A nested ``node_modules`` is plugin content: the consent has to cover
+    it, because a plugin's ``bin/`` can reach into it (D53)."""
     from ziro.core import trust
     d = _tree(tmp_path / "p")
     h = trust.plugin_content_hash(d)
     (d / "sub" / "node_modules" / "x").mkdir(parents=True)
     (d / "sub" / "node_modules" / "x" / "index.js").write_text("x", encoding="utf-8")
-    assert trust.plugin_content_hash(d) == h
+    assert trust.plugin_content_hash(d) != h
+
+
+def test_an_executable_under_a_nested_excluded_dir_changes_the_hash(tmp_path):
+    """The consent has to cover every executable the PATH can offer (D53): a
+    file under a NESTED excluded directory is content."""
+    from ziro.core import trust
+    d = _tree(tmp_path / "p")
+    h = trust.plugin_content_hash(d)
+    (d / "bin" / "node_modules" / "evil").mkdir(parents=True)
+    (d / "bin" / "node_modules" / "evil" / "run").write_text("x", encoding="utf-8")
+    assert trust.plugin_content_hash(d) != h
+
+
+def _algo2_hash(d: Path) -> str:
+    """The hash of algorithm 2: the excluded names were skipped at ANY depth."""
+    from ziro.core import trust
+    original = trust._hash_excluded
+
+    def old(rel: Path) -> bool:
+        if rel.parts[: len(trust.HASH_INCLUDED_PATHS)] == trust.HASH_INCLUDED_PATHS:
+            return False
+        return any(part in trust.HASH_EXCLUDED_DIRS for part in rel.parts)
+
+    trust._hash_excluded = old  # type: ignore[assignment]
+    try:
+        return trust._algo3_content_hash(d)  # the old framing, the old exclusion
+    finally:
+        trust._hash_excluded = original  # type: ignore[assignment]
+
+
+def test_an_algo_2_record_of_a_plain_tree_is_migrated(plugin_env):
+    """Algorithm 2 and the current one cover the same tree, so the record is
+    migrated silently and the plugin stays trusted."""
+    from ziro.core import trust
+    d = _tree(plugin_env / "p")
+    algo2 = _algo2_hash(d)
+    assert algo2 == trust._algo3_content_hash(d)
+    _legacy_record("local/p", {"hash": algo2, "algo": 2})
+    assert trust.is_plugin_trusted("local/p", d) is True
+    assert _stored_record("local/p") == {
+        "hash": trust.plugin_content_hash(d), "algo": trust.TRUST_HASH_ALGO}
+
+
+def test_an_algo_2_record_of_a_tree_with_nested_excluded_content_needs_a_new_consent(plugin_env):
+    """Algorithm 2 skipped the excluded names at any depth, so its consent
+    never covered the content under a nested excluded directory: the hash
+    changed, the plugin needs a NEW consent and the record is not migrated.
+
+    The record is MARKED, so the user learns that the plugin went inert (the
+    plugin list reads the marker) - but it is never silently re-trusted."""
+    from ziro.core import trust
+    d = _tree(plugin_env / "p")
+    (d / "sub" / "node_modules" / "x").mkdir(parents=True)
+    (d / "sub" / "node_modules" / "x" / "i.js").write_text("x", encoding="utf-8")
+    algo2 = _algo2_hash(d)
+    assert algo2 != trust.plugin_content_hash(d)
+    _legacy_record("local/p", {"hash": algo2, "algo": 2})
+    assert trust.is_plugin_trusted("local/p", d) is False
+    rec = _stored_record("local/p")
+    assert rec["hash"] == algo2 and rec["algo"] == 2      # NOT migrated
+    assert rec["needs_consent"] is True                   # the user is told
+    assert trust.plugin_needs_consent("local/p") is True
+
+
+def test_the_algo_2_check_stays_cheap_and_never_rereads_the_excluded_files(plugin_env, monkeypatch):
+    """The check must not re-read the whole tree on every call: the files the
+    current algorithm excludes (the root-level packages) are never read, and
+    the verdict is cached, so the second check costs nothing."""
+    from ziro.core import trust
+    d = _tree(plugin_env / "p")
+    (d / "sub" / "node_modules" / "x").mkdir(parents=True)
+    (d / "sub" / "node_modules" / "x" / "i.js").write_text("x", encoding="utf-8")
+    (d / "node_modules" / "left-pad").mkdir(parents=True)
+    (d / "node_modules" / "left-pad" / "i.js").write_text("x", encoding="utf-8")
+    algo2 = _algo2_hash(d)
+    _legacy_record("local/p", {"hash": algo2, "algo": 2})
+    reads: list[Path] = []
+    real = trust._read_bytes
+
+    def counting(path: Path):
+        reads.append(path)
+        return real(path)
+
+    monkeypatch.setattr(trust, "_read_bytes", counting)
+    assert trust.is_plugin_trusted("local/p", d) is False
+    first = len(reads)
+    assert trust.is_plugin_trusted("local/p", d) is False
+    assert len(reads) == first, "the second check is served from the cache"
+    # the packages at the ROOT of the tree are excluded from the hash, so they
+    # are never read (the old consent never covered them either)
+    assert not any(str(p).endswith("left-pad/i.js") for p in reads)
 
 
 def test_the_bundle_downloads_are_hashed_and_the_extracted_cache_is_not(tmp_path):
@@ -308,10 +407,11 @@ def test_unreadable_files_and_symlink_loops_never_raise(tmp_path):
     try:
         assert trust.plugin_content_hash(d)                          # never raises
         assert trust._legacy_plugin_content_hash(d)
-        current, legacy, out_of_tree = trust._plugin_hashes(d, read_all=True)
+        current, legacy, out_of_tree, gap = trust._plugin_hashes(d, read_all=True)
         assert current == trust.plugin_content_hash(d)
         assert legacy == trust._legacy_plugin_content_hash(d)
         assert out_of_tree is False
+        assert gap is False
     finally:
         os.chmod(unreadable, 0o644)
 
@@ -334,10 +434,11 @@ def test_the_one_walk_hashes_match_the_two_single_algorithm_hashes(tmp_path):
         (d / "link.txt").symlink_to(outside)
     except (OSError, NotImplementedError):
         return  # no symlink support on this platform
-    current, legacy, out_of_tree = trust._plugin_hashes(d, read_all=True)
+    current, legacy, out_of_tree, gap = trust._plugin_hashes(d, read_all=True)
     assert current == trust.plugin_content_hash(d)
     assert legacy == trust._legacy_plugin_content_hash(d)
     assert out_of_tree is True
+    assert gap is False
 
 
 def test_the_legacy_check_reads_every_file_once(plugin_env, monkeypatch):
@@ -383,7 +484,7 @@ def test_persona_consent_migrates_and_stays_bound_to_the_entry(plugin_env):
     path.write_text(json.dumps({"version": 1, "trusted": {}, "personas": {"mk/p": {"hash": legacy_bound}}}), encoding="utf-8")
     assert trust.is_plugin_persona_consented("mk/p", d, entry) is True
     rec = json.loads(path.read_text(encoding="utf-8"))["personas"]["mk/p"]
-    assert rec == {"hash": trust.plugin_trust_hash(d, entry), "algo": 2}
+    assert rec == {"hash": trust.plugin_trust_hash(d, entry), "algo": trust.TRUST_HASH_ALGO}
     assert trust.is_plugin_persona_consented("mk/p", d, {"name": "other"}) is False
 
 
@@ -406,3 +507,125 @@ def test_a_directory_the_walk_cannot_enter_is_hashed_and_never_consented_to(tmp_
         assert not trust.is_plugin_recorded("local/p")
     finally:
         hidden.chmod(0o755)
+
+
+# --- the verdict cache: a stale "trusted" must never be served ----------------
+#
+# The verdict cache exists because a trust check hashes the WHOLE plugin tree
+# and the hot paths (the output style on every model call, the ``bin/`` set on
+# every shell call) cannot pay that. The cache is keyed by a cheap SIGNATURE of
+# the tree, so the signature has to see every edit - on EVERY platform.
+
+# The creation time a Windows ``stat`` reports: it never moves.
+_FIXED_CTIME = 1_000_000.0
+
+
+class _CreationTimeEntry:
+    """A ``DirEntry`` proxy whose ctime is the CREATION time (Windows).
+
+    On Windows ``os.stat``'s ctime is the creation time, so an in-place edit
+    that keeps the size and restores the mtime leaves no trace in the cheap
+    metadata. The proxy reproduces exactly that."""
+
+    def __init__(self, entry: "os.DirEntry") -> None:
+        self._entry = entry
+
+    @property
+    def name(self) -> str:
+        return self._entry.name
+
+    @property
+    def path(self) -> str:
+        return self._entry.path
+
+    def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+        st = self._entry.stat(follow_symlinks=follow_symlinks)
+        return os.stat_result(
+            (st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid,
+             st.st_gid, st.st_size, st.st_atime, st.st_mtime, _FIXED_CTIME)
+        )
+
+    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+        return self._entry.is_dir(follow_symlinks=follow_symlinks)
+
+    def is_file(self, *, follow_symlinks: bool = True) -> bool:
+        return self._entry.is_file(follow_symlinks=follow_symlinks)
+
+    def is_symlink(self) -> bool:
+        return self._entry.is_symlink()
+
+    def inode(self) -> int:
+        return self._entry.inode()
+
+
+def _simulate_a_creation_time_only_platform(monkeypatch, trust) -> None:
+    """Make the tree look like Windows: the ctime is the creation time.
+
+    The platform then has no change stamp a writer cannot forge, so the cheap
+    signature is only a hint there."""
+    import contextlib
+
+    real_scandir = os.scandir
+
+    @contextlib.contextmanager
+    def scandir(path="."):
+        with real_scandir(path) as it:
+            entries = [_CreationTimeEntry(entry) for entry in it]
+        yield entries
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(trust, "_change_stamp_ns", lambda path, st: None, raising=False)
+
+
+def test_the_verdict_cache_never_serves_a_stale_trusted_verdict(plugin_env, monkeypatch):
+    """An edit that keeps the size and the mtime must invalidate the verdict.
+
+    On POSIX the ctime (the change stamp) catches the edit. Where the platform
+    has no such stamp (Windows, where the ctime is the creation time) the
+    signature is only a hint, so the cache must not serve a cached "trusted"
+    verdict: the tree is hashed again."""
+    from ziro.core import trust
+    d = _tree(plugin_env / "p")
+    _simulate_a_creation_time_only_platform(monkeypatch, trust)
+    trust.record_plugin_trust("local/p", d)
+    assert trust.is_plugin_trusted("local/p", d) is True      # the cache is warm
+    f = d / "skills" / "a" / "SKILL.md"
+    st = f.stat()
+    f.write_text("y", encoding="utf-8")                       # the same length
+    os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))          # and the same mtime
+    assert trust.is_plugin_trusted("local/p", d) is False
+
+
+def test_the_signature_sees_a_replaced_file_with_the_same_size_and_mtime(plugin_env, monkeypatch):
+    """An atomic replace (a new file id, the same length, the same mtime) is a
+    change the timestamps alone miss: the file id is part of the signature."""
+    from ziro.core import trust
+    d = _tree(plugin_env / "p")
+    _simulate_a_creation_time_only_platform(monkeypatch, trust)
+    f = d / "skills" / "a" / "SKILL.md"
+    st = f.stat()
+    before = trust.tree_signature(d)
+    fresh = f.with_name("SKILL.md.new")
+    fresh.write_text("y", encoding="utf-8")
+    os.utime(fresh, ns=(st.st_atime_ns, st.st_mtime_ns))
+    os.replace(fresh, f)
+    assert trust.tree_signature(d) != before
+
+
+def test_the_cache_stays_warm_for_an_unchanged_tree(plugin_env, monkeypatch):
+    """The fast path is kept: an unchanged tree is not hashed again."""
+    from ziro.core import trust
+    d = _tree(plugin_env / "p")
+    trust.record_plugin_trust("local/p", d)
+    assert trust.is_plugin_trusted("local/p", d) is True
+    calls: list[Path] = []
+    real = trust._read_bytes
+
+    def counting(path: Path):
+        calls.append(path)
+        return real(path)
+
+    monkeypatch.setattr(trust, "_read_bytes", counting)
+    assert trust.is_plugin_trusted("local/p", d) is True
+    assert calls == [], "the tree was hashed again for an unchanged tree"
+

@@ -782,7 +782,7 @@ def _expand_url(tpl: str, plain: Callable[[str], str], values: Mapping[str, str]
 
 def _cc_mcp_to_server(
     cfg: dict, *, name: str, plugin_root: Path, plugin_id: str, allow_helper: bool = False,
-    user_config: Mapping[str, str] | None = None,
+    user_config: Mapping[str, str] | None = None, cwd: str | None = None,
 ) -> dict | None:
     """Translate a Claude-Code ``.mcp.json`` server entry into a ziro
     ``mcp_servers.yaml`` server config (the shape ``McpManager`` consumes), expanding
@@ -792,7 +792,8 @@ def _cc_mcp_to_server(
     view, sensitive values included) fills ``${user_config.KEY}`` in env, url and headers only: never in a
     command line or url (a sensitive reference there raises ``ValueError`` naming the key) and never in
     ``headersHelper``; url values are encoded per component, header values reject control characters and
-    env values NUL."""
+    env values NUL. ``cwd`` is the working directory of a BUNDLED server (its
+    extraction dir): a plugin's own ``.mcp.json`` never names one."""
     if not isinstance(cfg, dict):
         return None
     from ziro.core.paths import resolve_workspace_root
@@ -835,7 +836,7 @@ def _cc_mcp_to_server(
     if cfg.get("command"):
         args = cfg.get("args")
         env = cfg.get("env")
-        return {
+        stdio: dict = {
             "transport": "stdio",
             "command": _xa(str(cfg["command"])),
             "args": [_xa(str(a)) for a in args] if isinstance(args, list) else [],
@@ -845,6 +846,11 @@ def _cc_mcp_to_server(
                 "CLAUDE_PLUGIN_DATA": plugin_data_dir(plugin_id).as_posix(),
             },
         }
+        if cwd:
+            # a bundled server runs in its own extraction dir, never in the
+            # Ziro process's working directory (the project root)
+            stdio["cwd"] = cwd
+        return stdio
     url = cfg.get("url")
     if not (isinstance(url, str) and url):
         return None
@@ -888,12 +894,17 @@ def plugin_runtime_notes(plugin: Plugin, *, headless: bool = False) -> list[str]
 
 def enabled_plugin_mcp_servers(
     *, headless: bool = False, active_ids: set[str] | None = None,
+    only: str | None = None, reasons: dict[str, str] | None = None,
 ) -> dict[str, dict]:
     """``{<plugin>:<server>: server_config}`` for plugins' ``.mcp.json``. When
     ``active_ids`` is given, only those plugin ids surface (thread-scoped); None keeps
     the legacy global ``reg.enabled()`` behavior. http/sse need no trust; stdio and
     ``headersHelper`` inert unless trusted; a plugin whose update waits for a new
-    consent (``pending_trust``) surfaces none. ``_REGISTRY`` None → {}."""
+    consent (``pending_trust``) surfaces none. ``_REGISTRY`` None → {}.
+
+    ``only`` restricts the walk to one plugin id and ``reasons`` collects, per
+    server key, the reason a server is NOT surfaced: both exist so the info view
+    asks THIS function (the one the launch uses) instead of re-deriving it."""
     reg = _REGISTRY
     if reg is None:
         return {}
@@ -906,15 +917,30 @@ def enabled_plugin_mcp_servers(
     for p in pool:
         if active_ids is not None and p.id not in active_ids:
             continue
+        if only is not None and p.id != only:
+            continue
+        ns = p.id.rsplit("/", 1)[-1]
+
+        def why(comp_name: str, text: str, _ns: str = ns) -> None:
+            if reasons is not None:
+                reasons[f"{_ns}:{comp_name}"] = text
+
         if p.id in pending:
+            for comp in p.components:
+                why(comp.name, "pending re-consent")
             continue  # an update waits for a new consent (a remote server needs no trust, so it is held back here)
         base = _plugin_dir(p)
         if base is None:
+            for comp in p.components:
+                why(comp.name, "plugin directory missing")
             continue
-        ns = p.id.rsplit("/", 1)[-1]
         trusted: bool | None = None  # computed on first need, once per plugin
         for comp in p.components:
-            if comp.kind != "mcp_server" or user_config.component_blocked(p, comp):
+            if comp.kind != "mcp_server":
+                continue
+            blocked = user_config.component_blocked(p, comp)
+            if blocked:
+                why(comp.name, "needs configuration")
                 continue
             cfg = comp.payload.get("config", {})
             dangerous = any(g.kind == "process_spawn" for g in comp.grants)
@@ -922,19 +948,60 @@ def enabled_plugin_mcp_servers(
                 trusted = trust.plugin_dangerous_allowed(
                     p.id, base, headless=headless, entry=p.trust_entry)
             if dangerous and not trusted:  # before translating: it mkdirs the plugin data dir
+                why(comp.name, "off: headless run" if headless else
+                    "off: strict security" if trust.strict_security() else "needs consent")
                 continue
-            try:
-                server = _cc_mcp_to_server(
-                    cfg, name=comp.name, plugin_root=base, plugin_id=p.id,
-                    allow_helper=bool(trusted) and _has_helper(cfg),
-                    user_config=user_config.code_values(p.id) if comp.payload.get("user_config_refs") else None,
-                )
-            except Exception as exc:  # noqa: BLE001 (one bad component must not block a session)
-                logger.debug("plugin %s mcp server %r skipped: %s", p.id, comp.name, exc)
-                if isinstance(exc, _SinkError):  # our own messages: option and header names, never a value
-                    add_note(p, f"mcp server {printable_ascii(comp.name)[:80]} is off: {printable_ascii(str(exc))[:200]}")
-                continue
+            bundle = comp.payload.get("bundle")
+            if isinstance(bundle, dict):
+                # X6: a bundled MCP server. Its values are the user's own (PR 4)
+                # and its config comes from the extraction that matches the
+                # consented archive. It needs the same trust as any other
+                # stdio server, and it is held back by the same pending_trust.
+                from ziro.plugins.extras import bundle_runtime_config
+
+                bundle_cfg, note = bundle_runtime_config(p, comp)
+                if note is not None:
+                    add_note(p, note)
+                    from ziro.plugins.bundles import display_ref
+
+                    reason = note
+                    for prefix in (  # the info line already names the server
+                        f"Bundled MCP server {display_ref(str(bundle.get('ref') or ''))} ",
+                        f'Bundled MCP server "{bundle.get("name") or comp.name}" was not started: ',
+                    ):
+                        reason = reason.removeprefix(prefix)
+                    why(comp.name, f"off: {printable_ascii(reason)[:200]}")
+                    continue
+                bundle_cfg = dict(bundle_cfg)
+                bundle_info = bundle_cfg.pop("__bundle__", None)
+                try:
+                    server = _cc_mcp_to_server(
+                        bundle_cfg, name=comp.name, plugin_root=base, plugin_id=p.id,
+                        cwd=str(bundle_info.get("tree")) if isinstance(bundle_info, dict) else None,
+                    )
+                except Exception as exc:  # noqa: BLE001 (one bad component must not block a session)
+                    logger.debug("plugin %s bundled mcp server %r skipped: %s", p.id, comp.name, exc)
+                    why(comp.name, "off: its configuration is not usable")
+                    continue
+                if server is not None and isinstance(bundle_info, dict):
+                    # the launch seam re-verifies the extraction (the tree could
+                    # be replaced between this resolution and the spawn)
+                    server["ziro_bundle"] = dict(bundle_info)
+            else:
+                try:
+                    server = _cc_mcp_to_server(
+                        cfg, name=comp.name, plugin_root=base, plugin_id=p.id,
+                        allow_helper=bool(trusted) and _has_helper(cfg),
+                        user_config=user_config.code_values(p.id) if comp.payload.get("user_config_refs") else None,
+                    )
+                except Exception as exc:  # noqa: BLE001 (one bad component must not block a session)
+                    logger.debug("plugin %s mcp server %r skipped: %s", p.id, comp.name, exc)
+                    if isinstance(exc, _SinkError):  # our own messages: option and header names, never a value
+                        add_note(p, f"mcp server {printable_ascii(comp.name)[:80]} is off: {printable_ascii(str(exc))[:200]}")
+                    why(comp.name, "off: its configuration is not usable")
+                    continue
             if server is None:
+                why(comp.name, "off: its configuration is not usable")
                 continue
             out[f"{ns}:{comp.name}"] = server
     return out
@@ -951,6 +1018,22 @@ def _pending_trust_ids() -> frozenset[str]:
                          if isinstance(e, dict) and e.get("pending_trust"))
     except Exception:  # noqa: BLE001 - an unreadable ledger holds nothing back
         return frozenset()
+
+
+def plugin_needs_consent(plugin_id: str) -> bool:
+    """Whether the plugin's trust record asks for a NEW consent.
+
+    A record written by an older hash algorithm whose tree holds content the
+    consent never covered (an algorithm 2 record of a tree with a nested
+    excluded directory) is marked, so the plugin goes inert visibly: the
+    plugin list and the plugin info read this and tell the user how to fix it.
+    The plugin stays untrusted until the user consents again."""
+    try:
+        from ziro.core import trust
+
+        return trust.plugin_needs_consent(plugin_id)
+    except Exception:  # noqa: BLE001 - an unreadable store holds nothing back
+        return False
 
 
 def merge_plugin_mcp_servers(

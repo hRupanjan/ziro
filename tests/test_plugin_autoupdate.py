@@ -206,6 +206,33 @@ def test_an_update_never_records_trust(setup):
     assert not e["trusted"] and not trust.is_plugin_trusted("acme/tools", Path(e["path"]))
 
 
+def test_an_update_of_a_bin_shipping_plugin_waits_for_a_new_consent(plugin_env):
+    """A plugin that ships a bin/ asks for a shell grant (D53), so its update
+    waits for a new consent, exactly like a plugin with a hook: the new tree
+    stays ``pending_trust`` until ``ziro plugin retrust``."""
+    from ziro.plugins import autoupdate, installer, marketplace
+    autoupdate._reset_for_tests()
+    try:
+        d = marketplace_dir(plugin_env / "m2", "acme2", [{"name": "binplug", "source": "./plugins/binplug"}])
+        tree = plugin_tree(d / "plugins", "binplug")
+        (tree / "bin").mkdir()
+        (tree / "bin" / "tool").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+        marketplace.add_marketplace("acme2", str(d))
+        installer.install_from_arg("binplug@acme2", consent=lambda m: "install")
+        marketplace.set_auto_update("acme2", True)
+        (d / "plugins" / "binplug" / ".claude-plugin" / "plugin.json").write_text(
+            json.dumps({"name": "binplug", "version": "1.1.0"}), encoding="utf-8")
+        assert autoupdate.run_auto_update_once() == [
+            "Plugin updated: binplug. Run /reload-plugins to apply",
+            "Plugin binplug needs your consent again before its new code runs: "
+            "`ziro plugin retrust acme2/binplug` or /plugins",
+        ]
+        e = installer.list_installed()["acme2/binplug"]
+        assert e["version"] == "1.1.0" and e["pending_trust"] is True
+    finally:
+        autoupdate._reset_for_tests()
+
+
 def test_a_disabled_plugin_stays_disabled(setup):
     from ziro.plugins import autoupdate, discovery
     discovery.set_enabled("acme/tools", False)

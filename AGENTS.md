@@ -37,9 +37,11 @@ First, because this file is size-capped at ingestion and these are the expensive
 - **MCP**: per-call invocation timeout in `mcp_client.py` (slow remote once froze turns);
   `_PrintCapture.fileno()==-1` + mcp import-time errlog default once killed stdio spawns under Textual.
 - **Strong typing** — replace declared `Any` with the concrete inferred type; keep `mypy .` green.
-- **Synthetic user-role messages** (`reprompt_nudge`, `budget_nudge`, `ziro_media_followup`, `ziro_ref_inline`) are
+- **Synthetic user-role messages** (`reprompt_nudge`, `budget_nudge`, `ziro_media_followup`, `ziro_ref_inline`,
+  `ziro_monitor_wake`) are
   not the user. Any scan for the latest user message or a turn boundary must use `is_synthetic_human`
-  (`ziro/graph/state.py`).
+  (`ziro/graph/state.py`). A monitor wake (D101) is synthetic but IS a turn start
+  (`is_turn_start` returns True for it): the context must refresh so the model reads the monitor output.
 
 ## Commands
 
@@ -163,7 +165,10 @@ persona + running compaction summary into the system prompt each call.
   `v1` is additive-only. Schema strictness (`additionalProperties: false`) is schema-side; runtime stays
   `extra="ignore"`. Every config YAML writer goes through `settings_io.dump_config`, which writes the
   `yaml-language-server` modeline that `yaml.dump` would drop; `tests/test_config_writers.py`
-  fails on a writer that bypasses it.
+  fails on a writer that bypasses it. `settings_io.write_section`/`fold_agent_dir` write ATOMICALLY under
+  `state.fileio.file_lock` (the read, the merge and the write all under the lock), and the lock FILE lives
+  OUTSIDE the tree it protects (`settings_io.settings_lock_path` → `<user root>/locks/`): a lock file inside a
+  hashed project `.ziro` tree would change its trust hash and silently revoke the project's trust.
   `meta`, `persona`, `tools`, `mcp`, `plugins`, `registry.yaml` and the layer-root `security` / `skills` load through models (`ziro/core/agent_models.py`,
   `ziro/tools/mcp_models.py`) via `validate_lenient` (bad value = default + a `ziro.config` warning; an
   MCP server with invalid `auth` is dropped whole). The MCP runtime still takes plain dicts:
@@ -470,7 +475,7 @@ per-agent `deny`, optional allowlist, optional `confine` cwd. **Backstop, not a 
   running on teardown, `bg_shell_ttl_hours` GCs them, and the rich REPL is not wired for recovery.
   Docs: `docs/superpowers/{specs,plans}/2026-07-24-durable-background-shells*.md`.
 - **Always-on safety**: `timeout_s` + process-tree kill (`taskkill /T` / `killpg`); output capped twice;
-  env scrubbed to `env_passthrough` only. **Audit** `ziro/tools/shell_audit.py` (`log_intent`/`log_outcome`,
+  env scrubbed to `env_passthrough` only, plus trusted plugin `bin/` dirs appended to PATH (see Plugins). **Audit** `ziro/tools/shell_audit.py` (`log_intent`/`log_outcome`,
   wired in `hooks.yaml` matcher `*run_shell`) → `data/audit/shell-audit.jsonl` + `tool_audit` table.
   Shipped opt-in: `researcher` (host). Sandbox mode ships the image `ziro-pdf:latest`
   (`docker compose build pdf-sandbox`) for any agent that sets `mode: sandbox`.
@@ -671,6 +676,66 @@ explicitly trusted** — the security spine.
   `shell:run_shell` and F06 verdict (`plugins/shell_blocks.py`), `ask` shows `ApprovalModal` with the
   `plugin command` chip, output `@` escaped; untrusted blocks are stripped. `/plugins trust|untrust <id>` and
   `ziro plugin trust|untrust <id>` trust a discovered (CC-installed) plugin.
+- **Extras (PR 6)** `ziro/plugins/{extras,output_styles,bundles}.py`, `ziro_cli/tui/cc_theme.py`. Each is
+  inert until the plugin is ACTIVE and trusted (`plugin_dangerous_allowed`, no `pending_trust`). **`bin/`**:
+  `extras.plugin_bin_dirs` APPENDS (never prepends) the dirs to the `run_shell` PATH on EVERY call, through
+  `ZIRO_PLUGIN_BIN` (`tools/shell.py`) and an export that runs AFTER the login profile, so a `bash -l` profile
+  that assigns PATH cannot drop them; it needs `configurable["plugins_headless"] is False` (missing = inert), a
+  dir that stays inside the tree (no escaping symlink) and no path separator in it; a persistent bash respawns
+  when the set changes. **Output styles** `<plugin>:<name>`: a consent-gated prompt grant (`prompt_grant`, bound
+  to the content hash), main agent prompt only, the body FENCED as plugin text (`text.prompt_block`);
+  precedence `force-for-plugin` > `-p --output-style` > `/output-style` (per workspace, `ui_prefs.json`). **Themes**
+  `<plugin>:<slug>` (built by `text.theme_id`, the one function behind `/theme` and the info block) are read-only data palettes (hex colours only, known keys only); a WCAG AA contrast guard
+  (4.5:1 text, 3:1 borders) falls back per slot until every approval, consent and error pair passes, and
+  `/theme` and the `/settings` list build their names from one `discover_palettes()` snapshot (`theme_choices(palettes)`) (the REPL re-applies it after `/plugins`).
+  **Bundles** `.mcpb`/`.dxt` extract (zip-slip and size caps) to `<plugin>/.mcpb-cache/` (Claude Code installs:
+  `<USER_ROOT>/plugins/data/<id>/mcpb-cache/`); the archive binding, env consent and url-bundle rules are under
+  "Trust hash" and "Bundle consent". **Info block**: `/plugins info` and `ziro plugin info` list each extra with its state as the RUNTIME sees it
+  (the same functions that launch: thread override, policy gate, headless flag, cached trust verdict; the archive digest is
+  memoized per path, size, mtime and inode, and a tree that has to be rebuilt IS rebuilt, under the bundle lock) and the real reason when one would not start (missing archive, blocked, option unset,
+  needs consent).
+- **Plugin monitors (D56, D101)** `plugins/monitors.py`: a trusted plugin's long-running watcher, one
+  process-wide `MonitorManager` per session. **Fail closed**: a monitor starts only when the run carries the
+  EXPLICIT interactive marker (`plugins_headless: False`, D66) AND the `monitors` key (only the TUI launcher
+  and the REPL set it, never `-p`, a queue job or the SDK) AND the plugin is trusted
+  (`trust.plugin_dangerous_allowed`, force-inert under `ZIRO_STRICT_SECURITY`) AND the ledger holds no
+  `pending_trust` for it; a child (`subagent_depth`) never starts one. The command is vetted with the SAME chain
+  `run_shell` uses for the RUNNING agent (`tools/shell.py::evaluate_shell_command`): the F06 verdict for
+  `shell:run_shell` (a `deny` refuses the command, and so does an `ask`: a monitor starts without a human, so
+  an unattended process can never be approved; only an explicit `allow` starts one), the agent's own
+  `ShellConfig` (its denylist, its allowlist, its confinement) and the `ShellGate` backstop (`DEFAULT_DENY`);
+  a refused command is never started and the refusal is reported ONCE (to the USER only: a refusal is not a
+  monitor line, so it reaches neither the model nor the wake). A refusal is NOT final: the monitor is re-armed
+  as soon as the chain allows the command again (the user switched to an agent or a mode that permits it), so
+  the "ask" verdict of the shipped `default` agent does not kill a monitor for the whole session. A permission
+  policy that cannot be LOADED is a refusal too (fail closed): without the F06 verdict no monitor runs. The
+  chain is RE-EVALUATED when the agent or the
+  mode changes (`monitors.revalidate`, called by `TurnRunner.switch_agent`/`set_mode` and by every sync): a
+  monitor whose new verdict is a refusal is stopped. The process is a file-backed background shell under `<scratch>/monitors/`
+  (invisible to `/tasks`, `read_shell` and `kill_shell`), leads its own process group (killed as a tree), is
+  SPAWNED through the agent's own `ShellConfig` (`shell.spawn_with_config`, the seam `run_shell` uses: the sandbox
+  launcher, the interpreter, `env_passthrough`), so a monitor never escapes a sandbox the agent has, and
+  gets the scrubbed `env_passthrough` plus the plugin's `bin/` (host mode only) through `PLUGIN_BIN_ENV` (the path-separator
+  guard of `extras.bin_path_is_safe` applies). The output is read on a background task every 0.5 s as RAW bytes (`BackgroundShell.read_new_raw`: no human
+  footer, an incremental decoder; the tail of an exited monitor is drained, bounded), never
+  stdout/stderr, the delta READ is bounded at the source (`_tail_file`), the line at 1,000 chars, the output
+  file at 8 MiB, the pending lines at 1,000 per thread; every line is SANITIZED (no ANSI, no control
+  characters) and reaches the model FENCED as plugin data (never an instruction). **One per session**: the
+  "already started" mark and the spawn ceiling belong to the manager, so a thread switch never starts a second
+  copy and an exited monitor frees its slot. The lines follow the session's CURRENT thread
+  (`manager.switch_thread`, called by `TurnRunner.switch_thread`/`new_thread` and
+  `ChatSession.switch_thread`/`clear_thread`): the model of the active thread reads them and the REPL prints
+  them there; a `/clear` drops the lines the cleared conversation had not read but keeps the processes (D101).
+  A plugin that leaves the registry (an uninstall) or loses its trust has its monitor stopped; a plugin that is
+  merely DISABLED keeps its process but its lines reach neither the model nor the UI (D56). The teardown stops
+  the monitors FIRST (before any long await) and waits (bounded) for the killed trees. The opt-in wake (D101,
+  `plugin_config.yaml`'s `monitor_wake`) is TUI-only: a delivered line may start a turn (at most one per 30 s
+  per monitor, at most 3 turns per 5 min); the REPL never starts a turn by itself. **A wake never cancels a user
+  turn**: the turn worker is EXCLUSIVE, so the wake is queued BEHIND the lines the user typed (`_pending_wake` +
+  `_turn_scheduled`, which follows the worker handle: a worker cancelled or replaced before its first step is not a scheduled turn) and runs in the same drain worker, and the drain RE-READS the opt-in, the plugin's
+  trust/active state and the thread's unread content before it fires. The plugin-controlled label is reduced to a
+  safe charset (no `@`, no bracket, no whitespace: it is a name, not free text) and the wake's human message is
+  tagged synthetic (`ziro_monitor_wake`) and built with `parse_refs=False`, so it never becomes a file reference.
 - **Frontmatter (D86)**: one parser `ziro/skills/frontmatter.py` (re-exported as `ziro.plugins.frontmatter`)
   for Ziro's own skills, plugin skills and plugin commands: Agent Skills core (`name`, `description`,
   `license`, `compatibility`, `metadata`, `allowed-tools`), CC extensions, unknown keys ignored, both
@@ -744,16 +809,61 @@ explicitly trusted** — the security spine.
   the dependencies), and `discovery.dependency_status_lines` says so, with the fix (the install command, or
   "the marketplace does not offer it"), in `ziro plugin list`, `ziro plugin info` and `/plugins`; installing
   the dependency later brings the plugin back on its own, with no reinstall.
-- **Trust hash** (`core/trust.py`) skips `.git/`, `.mcpb-cache/` (except top-level `.mcpb-cache/downloads/`,
+- **Trust hash** (`core/trust.py`, `TRUST_HASH_ALGO = 4`: every path and content is length-prefixed, so no two trees share a hash; a record of algorithm 3 (or older) is recomputed under ITS OWN framing and migrates only when that still matches) skips `.git/`, `.mcpb-cache/` (except top-level `.mcpb-cache/downloads/`,
   which is hashed; a staged tree has every `.mcpb-cache` stripped, so a plugin cannot ship unhashed code there) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
-  or repairing packages never untrusts). A tree holding a directory the walk cannot enter is never
-  consented to and its hash folds that path in. The trust store is written under a file lock, atomically (`state/fileio.file_lock`; the lock file holds one byte, so the Windows `msvcrt` lock really engages). A legacy-algorithm record migrates silently (also when the legacy and current hashes agree) only when the
+  or repairing packages never untrusts). An extracted `.mcpb`/`.dxt` bundle lives in that excluded cache, so it
+  is bound to the consented ARCHIVE bytes: the ARCHIVE is the authority (`plugins/bundles.py`: the archive is
+  re-hashed and the tree is compared with the files the archive holds, derived from the archive's own bytes),
+  and the record OUTSIDE the plugin tree (`<USER_ROOT>/bundle-records.json`, keyed by the install's cache dir,
+  the archive's sha256 AND the plugin's content hash, holding the path of the tree it vouches for) is only a
+  CACHE: a record that was planted together with a tree never makes that tree pass, because the tree is
+  compared with the archive and never with the record. Before every use (the import, the run-time resolution
+  and the MCP launch alike) the tree is verified, and a mismatch (a planted tree, an edited file, an archive
+  that was touched after the extraction) is removed and rebuilt from the archive; the check, the delete and the extraction run under a cross-process
+  lock keyed by the cache dir (`state/fileio.file_lock`), the archive digest is memoized per (path, size, mtime_ns, inode)
+  except at the launch seam (`verify_at_spawn` hashes for real), and the record file never decides what is deleted (only
+  a `<stem>-<digest>` tree of the same cache). A file that was ADDED to the
+  tree is ignored (a server may write its own state next to its code), but a file the server's interpreter
+  would load (any code suffix, `.pth`/`.pyc`/native libraries, `sitecustomize`/`usercustomize`, `.npmrc`/`package.json`,
+  anything under `node_modules` or `__pycache__`), a symlink, a hard link or a device
+  file among the new ones is a rebuild (bundle servers run with `PYTHONDONTWRITEBYTECODE=1`), and a recorded file that was modified or removed is a rebuild too. The
+  marker inside the tree
+  is information only and is never honoured. The skip applies to the ROOT of the plugin tree ONLY: a nested
+  `.git/`, `.mcpb-cache/` or `node_modules/` is content and stays hashed, because a plugin's `bin/` can put
+  an executable of a nested directory on the PATH and the consent has to cover it (D53). A tree holding a directory the walk cannot enter is never
+  consented to and its hash folds that path in. The trust store is written under a file lock, atomically (`state/fileio.file_lock`; the lock file holds one byte, so the Windows `msvcrt` lock really engages; on POSIX a SYMLINK at the lock path is refused (`O_NOFOLLOW`) and the write is refused too, because a lock that acts on another file is not a lock; on Windows there is no `O_NOFOLLOW`, so the lock path is opened as it is and the write stays atomic). An algorithm-1 record (no marker: every file of the tree was hashed) migrates silently (also when the legacy and current hashes agree) only when the
   tree holds no symlink resolving outside the plugin root; otherwise the legacy comparison keeps
-  applying. A future-algorithm record is never rewritten. The marketplace entry is written into the tree
+  applying. An algorithm-2 record (the excluded names were skipped at any depth) migrates only when the tree holds nothing under a nested excluded directory: otherwise that content was never covered by the consent, so the hash changed and the plugin needs a new consent (the record is left in place, MARKED `needs_consent`, so `ziro plugin list` / `/plugins` show "pending consent" and the retrust hint; it is never silently re-trusted). A future-algorithm record is never rewritten. The marketplace entry is written into the tree
   as `.ziro-entry.json`, so the hash covers it, and the entry `source` is rewritten to the canonical `./`
   when it resolves to the marketplace root (`plugins/entry_source.py::source_resolves_to_root`, the one
   place that decides "is root"). K10: a root entry that lists `skills` loads only those, never the default
-  `skills/` folder.
+  `skills/` folder. **The trust verdict is CACHED** (`core/trust.py::tree_signature_state` + `_verdict_cache`): a
+  check hashes the tree only when its cheap signature (the paths, the sizes, the mtimes, the file ids, the
+  directory mtimes, the file count and the CHANGE STAMP of every entry) or the record changed, so a hot path (the
+  output style on every model call, the `bin/` set on every shell call) never re-hashes an unchanged tree. The
+  signature walk is PRUNED like the hash (the root `.git`, `node_modules` and `.mcpb-cache`, but `downloads`, are never
+  entered), so a bundled server writing state in its extraction dir does not change it. The
+  signature is a change detector, not a hash: the change stamp (the ctime on POSIX, which `utimes` cannot forge)
+  catches an edit that restores both the mtime and the size, and the file id catches an atomic replace. Where the
+  platform has NO such stamp (Windows, where the ctime is the CREATION time) the signature is only a hint, so a
+  cached "trusted" verdict is never served there (the tree is hashed again): a stale "trusted" can never outlive an
+  edit on any platform.
+- **Bundle consent and its residual** (`plugins/bundles.py`, `plugins/extras.py`): a bundled MCP server carries a
+  `process_spawn` grant, so the consent asks for it and shows what runs: the command, the argv, the ENVIRONMENT
+  (the names and the values, a sensitive option redacted, a loader variable like `PATH`, `LD_PRELOAD`,
+  `NODE_OPTIONS` or `PYTHONPATH` marked as dangerous) and the sha256 of the archive the server runs from. A
+  sensitive value NEVER reaches a command line (PR 4's rule: an argv entry shows in `ps`): the bundle is refused
+  and the env carries `CLAUDE_PLUGIN_OPTION_<KEY>` instead. A url bundle is only served from the HASHED tree of
+  the plugin (a Claude Code install's url bundle gets the "not downloaded" note, because its cache lives in the
+  Ziro data dir, outside the trust hash), a url that carries a credential is refused before it is fetched, stored
+  or printed, and a bundled server is ANCHORED to its extraction (its working directory is the extraction dir, and
+  a path it names has to stay inside it; the entry point, the command and the paths in argv must be files the ARCHIVE holds, so a file added to the tree can never be the code that runs). A url bundle's download is guarded (https, PR 5's `fetchers.download`, count and total-byte caps) and lands in `.mcpb-cache/downloads/`, which is hashed: changed bytes change the trust hash and need a new consent. The extraction is verified again at the launch seam
+  (`tools/mcp_client.py::_build_connection`), because the config is resolved long before the process starts.
+  **RESIDUAL**: the binding between a tree and the consented archive is a digest, not an authenticated channel:
+  a writer to the USER ROOT can already edit `trusted.json` (and the plugin tree with it), so it can already make
+  Ziro run code it consented to. The bundle rules close the gap that existed BEFORE the consent (a planted tree
+  and a forged record next to it, a bundle served from outside the trust hash, a secret on the command line), not
+  the user root itself.
 - **Policy and auto-update**: CC `strictKnownMarketplaces`/`blockedMarketplaces` enforced on add, install,
   update, auto-update, search/refresh (a refused marketplace is never fetched) and session start
   (`cc_settings.marketplace_allowed`; `discovery.policy_blocked_pairs()` is the one set the activation and

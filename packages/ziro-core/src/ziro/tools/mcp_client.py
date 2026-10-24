@@ -180,6 +180,20 @@ async def _run_headers_helper(cfg: Mapping[str, object]) -> dict[str, str]:
     return {str(k): v for k, v in out.items()}
 
 
+def _verify_bundle_at_spawn(bundle: Mapping[str, object]) -> None:
+    """Re-verify a bundled server's extraction right before the spawn.
+
+    The MCP config is resolved long before the process starts, so the tree the
+    config names could be replaced in between. The archive is re-hashed and the
+    tree is compared with it again here, at the launch seam: a tree that does
+    not match the consented archive is refused (a ``ValueError``, so the server
+    is skipped instead of running unknown bytes).
+    """
+    from ziro.plugins.bundles import verify_at_spawn
+
+    verify_at_spawn(bundle)
+
+
 async def _build_connection(cfg: dict[str, Any]) -> _MCPConnection:
     """Convert one mcp_servers.yaml server entry to a langchain-mcp-adapters connection dict.
 
@@ -192,6 +206,11 @@ async def _build_connection(cfg: dict[str, Any]) -> _MCPConnection:
     conn: _MCPConnection
     if transport == "stdio":
         _ensure_stdio_errlog()  # real-fd stderr sink; see the function docstring
+        bundle = cfg.get("ziro_bundle")
+        if isinstance(bundle, Mapping):
+            # a bundled server: the extraction is verified again here, at the
+            # seam that spawns the process
+            _verify_bundle_at_spawn(bundle)
         # Pass the full current environment so the subprocess (e.g. npx) has
         # access to PATH, npm config, APPDATA, etc. — the MCP SDK's default
         # get_default_environment() strips too many vars and can cause process
@@ -205,6 +224,10 @@ async def _build_connection(cfg: dict[str, Any]) -> _MCPConnection:
             "args": cfg.get("args", []),
             "env": env,
         }
+        cwd = cfg.get("cwd")
+        if cwd:
+            # a bundled server runs in its own extraction dir
+            stdio["cwd"] = str(cwd)
         conn = stdio
     elif transport == "sse":
         sse: SSEConnection = {"transport": "sse", "url": cfg["url"]}

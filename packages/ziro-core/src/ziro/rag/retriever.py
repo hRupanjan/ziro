@@ -450,6 +450,7 @@ def make_skill_tools() -> list[BaseTool]:
             blocked = _skill_plugin_blocked(skill_name, config)
             if blocked is not None:
                 return blocked, None
+        _note_skill_run(config, skill_name)  # D56: a plugin monitor may wait for this skill
         exts = library.ref_extensions()
         if not _ref_allowed(parts[-1], exts):
             shown = sorted(e or "(no extension)" for e in exts)
@@ -471,6 +472,22 @@ def make_skill_tools() -> list[BaseTool]:
         return f"File '{filename}' not found in skill '{skill_name}'.{hint}", None
 
     return [search_skills, load_skill_ref]
+
+
+def _note_skill_run(config: "RunnableConfig | None", skill_id: str) -> None:
+    """D56: record a skill run so a plugin monitor ``when: on-skill-invoke:<skill>``
+    starts at the next turn start. Sync tools cannot start processes; record only.
+
+    Never raises: a monitor is a convenience, not a reason to fail a tool call."""
+    try:
+        tid = ((config or {}).get("configurable") or {}).get("thread_id")
+        if not tid:
+            return
+        from ziro.plugins.monitors import get_monitor_manager
+
+        get_monitor_manager().note_skill_run(str(tid), skill_id)
+    except Exception:  # noqa: BLE001 - a broken monitor manager never fails a tool
+        logger.debug("the skill run of {} could not be noted", skill_id)
 
 
 def make_load_skill_tool() -> BaseTool:
@@ -505,6 +522,7 @@ def make_load_skill_tool() -> BaseTool:
 
         if meta is None:
             return _unknown()
+        _note_skill_run(config, skill_id)  # D56: a plugin monitor may wait for this skill
         try:
             body = library.read(skill_id, "SKILL.md")
         except (KeyError, FileNotFoundError):

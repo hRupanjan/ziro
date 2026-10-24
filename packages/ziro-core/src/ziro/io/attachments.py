@@ -15,9 +15,9 @@ from pathlib import Path
 from langchain_core.messages import HumanMessage
 
 from ziro.fs.models import FsConfig
-from ziro.io import media_store
+from ziro.io import media_store, references
 from ziro.io.media import MEDIA_KINDS, image_dims, mime_of
-from ziro.io.references import Ref, parse_refs, resolve_attach
+from ziro.io.references import Ref, resolve_attach
 
 
 def _default_caps() -> dict[str, int]:
@@ -101,11 +101,18 @@ def build_turn(
     thread_id: str,
     *,
     outside_media: bool = False,
+    parse_refs: bool = True,
 ) -> tuple[HumanMessage, list[str]]:
     """The one entry point every front-end uses. Returns the message and the
     referenced paths (for display). ``outside_media``: the local user typed
-    ``text``, so ``@`` may name media outside the project (see ``references``)."""
-    refs, notes = parse_refs(text, cfg.max_refs_per_turn, fs_cfg, outside_media=outside_media)
+    ``text``, so ``@`` may name media outside the project (see ``references``).
+    ``parse_refs=False``: the text is NOT the user's (a plugin-controlled
+    message, e.g. the monitor wake), so no ``@path`` is read out of it and it
+    can never become a file attachment."""
+    refs: list[Ref] = []
+    notes: list[str] = []
+    if parse_refs:
+        refs, notes = references.parse_refs(text, cfg.max_refs_per_turn, fs_cfg, outside_media=outside_media)
     arefs, anotes = resolve_attach(attach or [], fs_cfg)
     seen = {r.path for r in refs}
     refs += [r for r in arefs if r.path not in seen]

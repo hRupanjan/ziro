@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import uuid
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Literal, Optional, cast
@@ -132,6 +133,37 @@ def _maybe_clear_scratch_on_resume(thread_id: str, workspace, clear: bool) -> No
         from ziro.fs.scratch import clear_thread_scratch
 
         clear_thread_scratch(thread_id, workspace)
+
+
+def _rekey_monitors(old_thread_id: str, new_thread_id: str, *, drop_lines: bool = False) -> None:
+    """The plugin monitors follow the thread that is now active.
+
+    They are session level (a thread switch does not stop them), so their lines
+    are re-keyed to the new thread: the model of that thread reads them and the
+    REPL prints them there. ``drop_lines`` drops them instead (``/clear``: the
+    conversation was cleared).
+
+    Never raises: a broken monitor state must not break a thread switch."""
+    try:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        get_monitor_manager().switch_thread(
+            old_thread_id, new_thread_id, drop_pending=drop_lines
+        )
+    except Exception:  # noqa: BLE001 - a thread switch must never raise
+        pass
+
+
+def _drop_monitor_lines(thread_id: str) -> None:
+    """Drop the plugin monitor lines a cleared conversation had not read.
+
+    Never raises: a broken monitor state must not break a clear."""
+    try:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        get_monitor_manager().drop_thread_lines(thread_id)
+    except Exception:  # noqa: BLE001 - a clear must never raise
+        pass
 
 
 def _foreground_recursion_limit(profile: "AgentProfile | None" = None) -> int:
@@ -255,6 +287,8 @@ class TurnRunner:
         checkpointer: "BaseCheckpointSaver | None" = None,
         callbacks: "list[BaseCallbackHandler] | None" = None,
         tui_parity: bool = False,
+        output_style: str | None = None,
+        monitors: bool = False,
         events: "EventChannel | None" = None,
     ):
         self.user_id = user_id
@@ -266,6 +300,16 @@ class TurnRunner:
         # and print_once drains finished subagents the TUI way). Only who
         # answers an `ask` differs: there is no human, so it is denied.
         self.tui_parity = tui_parity
+        # D54: this run's explicit output style (``-p --output-style``). It rides
+        # the run config (``configurable["output_style"]``) and wins over the
+        # workspace selection; ``default`` means "no style".
+        self.output_style = output_style
+        # D56: plugin monitors. Only an INTERACTIVE session sets this (the TUI
+        # launcher passes it; `-p`, a queue job and the SDK never do), and it
+        # rides the run config (``configurable["monitors"]``), so the
+        # ``monitors`` context provider is the single start seam. A child
+        # (``subagent_depth``) never starts a monitor.
+        self.monitors = monitors
         # Observability seam: extra LangChain callback handlers folded into every
         # RunnableConfig this runner builds (eval harnesses — e.g. DeepEval's
         # CallbackHandler — inject tracing here; langfuse rides the same slot).
@@ -432,6 +476,15 @@ class TurnRunner:
                 "plugins_headless": self._plugins_headless(),
             },
         }
+        # D54: this run's explicit output style (``-p --output-style``). It rides
+        # the run config, so the prompt path reads it like any other selection.
+        if getattr(self, "output_style", None) is not None:
+            cfg["configurable"]["output_style"] = self.output_style
+        # D56: plugin monitors. The key is set only for an interactive session
+        # (the TUI launcher); it is absent everywhere else, and the provider
+        # treats a missing key as "no monitors" (fail-closed).
+        if getattr(self, "monitors", False):
+            cfg["configurable"]["monitors"] = True
         # Modes (Spec B): the interactive path OMITS "mode" so the live gate
         # (``resolve_mode``) re-reads ``thread_mode()`` on every tool-eval — a
         # mid-turn Shift+Tab takes effect on the next call. A headless run has no
@@ -502,6 +555,37 @@ class TurnRunner:
 
         set_thread_mode(self.thread_id, name)
         self.mode = name
+        # D56: the mode is part of the chain a plugin monitor is vetted with,
+        # so a monitor that runs under the new mode is vetted again (and one
+        # the new mode refuses is stopped).
+        self._revalidate_monitors()
+
+    def _monitor_config(self) -> dict[str, object]:
+        """The run config the plugin monitors are vetted with.
+
+        The agent, the thread and the workspace: what the shell chain of a
+        monitor is resolved from (the same keys the graph's run config
+        carries).
+        """
+        try:
+            from ziro.core.paths import resolve_workspace_root
+
+            return {
+                "agent_id": getattr(self.profile, "agent_id", None),
+                "thread_id": getattr(self, "thread_id", None),
+                "workspace": str(resolve_workspace_root()),
+            }
+        except Exception:  # noqa: BLE001 - a broken config holds nothing back
+            return {}
+
+    def _revalidate_monitors(self) -> None:
+        """Re-vet the running plugin monitors (an agent or a mode switch)."""
+        try:
+            from ziro.plugins.monitors import revalidate_monitors
+
+            revalidate_monitors(self._monitor_config())
+        except Exception:  # noqa: BLE001 - a broken chain holds nothing back
+            logger.debug("the plugin monitors could not be re-evaluated", exc_info=True)
 
     def sync_mode_from_thread(self) -> bool:
         """Re-read the thread's stored mode into ``self.mode`` and report whether
@@ -799,6 +883,12 @@ class TurnRunner:
             try:
                 yield self
             finally:
+                # D56: the plugin monitors stop FIRST, before any long await: a
+                # slow teardown (an extraction drain, a session_end hook) must
+                # never leave a monitor process alive, and a monitor leads its
+                # own session, so an orphan would outlive Ziro itself.
+                self._stop_monitors()
+                await self._await_monitors_gone()
                 # C4: finish or cancel background memory extractions while the loop is
                 # alive, so none is left pending at loop close ("Task was destroyed").
                 from ziro.memory.extract import drain_extractions
@@ -827,6 +917,31 @@ class TurnRunner:
         Must never raise: a broken/misconfigured hook must not break cleanup."""
         await afire_session_end(self.profile, getattr(self, "thread_id", None), reason=reason,
                                 runner=getattr(self, "_hook_runner", None), channel=getattr(self, "events", None))
+
+    def _stop_monitors(self) -> None:
+        """D56: plugin monitors stop at session end. Never raises.
+
+        Every monitor process is killed as a tree, so no child outlives the
+        session (the TUI quit, the REPL exit, a crash)."""
+        try:
+            from ziro.plugins.monitors import get_monitor_manager
+
+            get_monitor_manager().stop_all()
+        except Exception:  # noqa: BLE001 - teardown must never raise
+            pass
+
+    async def _await_monitors_gone(self, timeout_s: float = 5.0) -> None:
+        """Wait (bounded) until the stopped monitor processes are really gone.
+
+        The kill is a SIGKILL and returns at once; the OS may need a moment to
+        reap the child. The wait is bounded, so a stuck process never hangs the
+        teardown. Never raises."""
+        try:
+            from ziro.plugins.monitors import get_monitor_manager
+
+            await get_monitor_manager().wait_gone(timeout_s)
+        except Exception:  # noqa: BLE001 - teardown must never raise
+            pass
 
     # ---- live session control (TUI /agent · /model · /thread) ----
 
@@ -862,6 +977,10 @@ class TurnRunner:
         # doesn't define it (mirrors the plugin_gate re-resolve right above).
         self._refresh_mode()
         await self._rebuild()
+        # D56: the new agent has its own shell policy, so the plugin monitors
+        # that are running are vetted again (and one the new agent refuses is
+        # stopped).
+        self._revalidate_monitors()
 
     async def display_reply(self, res: TurnResult) -> str:
         """MessageDisplay (D78): the text front-ends print for ``res.reply``. The hook runs in a worker thread;
@@ -977,9 +1096,13 @@ class TurnRunner:
 
         prev = (self.active_provider, self.active_model)
         self._close_bash_session()  # must precede the reassign — it reads thread_id
+        old_thread = getattr(self, "thread_id", "")
         self.thread_id = thread_id
         self.pending_macro = None  # a queued macro belongs to the thread it was typed in
         self.pending_plugin_trust = None
+        # The plugin monitors are session level: their lines follow the thread
+        # that is now active (the model of that thread reads them).
+        self._move_monitors(old_thread, thread_id)
         # Scratchpad (Task 15): an in-chat /thread <id> is always resuming an
         # EXISTING thread (the "start fresh" case is /thread new → new_thread(),
         # a separate method that never calls this).
@@ -1077,9 +1200,31 @@ class TurnRunner:
     async def clear_conversation(self) -> None:
         """/clear (D96): SessionEnd (reason ``clear``) for the old thread, then a fresh thread whose first
         SessionStart has source ``clear``. The hooks run off the loop; the thread switch stays on it."""
+        old = self.thread_id
         await self._fire_session_end("clear")
+        # D101: the monitors survive a /clear, but the lines the cleared
+        # conversation had not read belong to the thread that is gone: they are
+        # dropped BEFORE the new thread exists.
+        self._drop_monitor_lines(old)
         self.new_thread()
+        # The rest of the per-thread state follows the new thread (the lines
+        # that arrive from now on belong to it).
+        self._move_monitors(old, self.thread_id)
         self._config["configurable"]["session_start_source"] = "clear"
+
+    def _drop_monitor_lines(self, thread_id: str) -> None:
+        """Drop the monitor lines a cleared conversation had not read.
+
+        Never raises: a broken monitor state must not break the clear."""
+        _drop_monitor_lines(thread_id)
+
+    def _move_monitors(
+        self, old_thread_id: str, new_thread_id: str, *, drop_lines: bool = False
+    ) -> None:
+        """The plugin monitors follow the thread that is now active.
+
+        Never raises: a broken monitor state must not break the switch."""
+        _rekey_monitors(old_thread_id, new_thread_id, drop_lines=drop_lines)
 
     async def compact_now(self, instructions: str = "") -> list[str]:
         """/compact [instructions] (D96): compact this thread now, no model call. Returns the notices."""
@@ -1092,11 +1237,15 @@ class TurnRunner:
     def new_thread(self) -> None:
         """New thread on the same agent/model (``/new``; ``/clear`` goes through ``clear_conversation``)."""
         self._close_bash_session()  # must precede the reassign — it reads thread_id
+        old_thread = getattr(self, "thread_id", "")
         self.thread_id = uuid.uuid4().hex
         self.pending_macro = None
         self.pending_plugin_trust = None
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self._config = self._build_config()
+        # The plugin monitors are session level: their lines follow the thread
+        # that is now active (``/clear`` drops them before the switch).
+        _rekey_monitors(old_thread, self.thread_id)
 
     async def delete_thread(self, thread_id: str) -> bool:
         """TUI /threads (Del key) · the launch picker's live equivalent:
@@ -1198,12 +1347,31 @@ class TurnRunner:
         """ChatSession-duck-typed delegate (shared /user handler)."""
         self.switch_user(user_id)
 
-    def make_human(self, raw_text: str, attach: list[str] | None, *, outside_media: bool = False):
+    def make_human(
+        self,
+        raw_text: str,
+        attach: list[str] | None,
+        *,
+        outside_media: bool = False,
+        parse_refs: bool = True,
+        synthetic_tag: str | None = None,
+    ):
         """The turn's HumanMessage: ``@path`` refs plus ``--attach`` paths.
-        ``outside_media`` only where the local user typed ``raw_text``."""
+        ``outside_media`` only where the local user typed ``raw_text``.
+
+        ``parse_refs=False``: the text is NOT the user's (a plugin-controlled
+        message, e.g. the monitor wake), so no ``@path`` is read out of it and
+        it can never become a file attachment. ``synthetic_tag``: the tag
+        that marks the message as one the graph injected, so every "latest
+        REAL user message" scan skips it."""
         assert self.attach_cfg is not None  # set by rebuild_for_agent
-        return build_turn(raw_text, attach, self.attach_cfg, self.fs_cfg, self.thread_id,
-                          outside_media=outside_media)
+        human, paths = build_turn(raw_text, attach, self.attach_cfg, self.fs_cfg, self.thread_id,
+                                  outside_media=outside_media, parse_refs=parse_refs)
+        if synthetic_tag:
+            human = human.model_copy(update={
+                "additional_kwargs": {**(human.additional_kwargs or {}), synthetic_tag: True},
+            })
+        return human, paths
 
     async def run_turn(
         self,
@@ -1395,6 +1563,64 @@ def _resolve_headless_mode(agent: str | None, requested: str | None) -> str | No
     return mcfg.default_name() if mcfg.enabled else None
 
 
+class OutputStyleUnavailable(Exception):
+    """D54: the requested output style cannot be applied by this run.
+
+    Raised by :func:`print_once` before the turn runs, so the front-end can
+    exit with a non-zero code instead of running with no style at all."""
+
+
+def _requested_output_style(name: str | None) -> str | None:
+    """The style this run asks for.
+
+    An EMPTY value is an explicit "no style" (``default``), not a "no request":
+    it clears the workspace selection instead of silently falling back to it.
+    ``None`` stays "no request" (the workspace selection applies)."""
+    if name == "":
+        from ziro.plugins.output_styles import DEFAULT_STYLE
+
+        return DEFAULT_STYLE
+    return name
+
+
+def _resolve_headless_output_style(
+    name: str | None, configurable: Mapping[str, object]
+) -> str | None:
+    """D54 ``-p --output-style``: keep a style id this run can actually apply.
+
+    "Available" means the RUNTIME would apply it: its plugin is installed,
+    active for this run, holds the user's consent and an unbroken trust record
+    (a style is prompt text, so it is a consent-gated grant), and it is the
+    style the run selects. The check reads the SAME resolution the prompt path
+    reads (:func:`ziro.plugins.output_styles.resolve_output_style`), so the CLI
+    can never say yes to a style the run would drop. An unavailable name is
+    reported on stderr (main thread, before the engine runs) and the caller
+    refuses to start the run."""
+    if not name:
+        return None
+    from ziro.plugins.output_styles import DEFAULT_STYLE, output_style_available, resolve_output_style
+    from ziro.plugins.text import printable_ascii
+
+    if name == DEFAULT_STYLE:
+        return name
+    if output_style_available(name, configurable):
+        return name
+    # A style another plugin FORCES wins over ``--output-style``: say so, so a
+    # real, trusted style is not reported as unavailable without a reason.
+    winner = resolve_output_style(configurable)
+    why = (
+        f" (the plugin style '{printable_ascii(winner.id)}' is forced and wins)"
+        if winner is not None and winner.force_for_plugin and winner.id != name
+        else ""
+    )
+    print(
+        f"[ziro] output style '{printable_ascii(name)}' is not available{why}; "
+        "the run was not started.",
+        file=sys.stderr,
+    )
+    return None
+
+
 async def print_once(
     *,
     user_id: str,
@@ -1406,6 +1632,7 @@ async def print_once(
     reasoning_effort: str | None = None,
     mode: str | None = None,
     flavour: str | None = None,
+    output_style: str | None = None,
 ) -> dict:
     """Headless single turn → the chat_once JSON dict. ``message=None`` reads stdin
     (the bare ``-p`` + pipe path). ``reasoning_effort`` pins the F15 effort for this
@@ -1414,18 +1641,30 @@ async def print_once(
     against the resolved agent's modes here (see ``_resolve_headless_mode``) before
     it reaches ``TurnRunner``. ``flavour`` (flavour-core) is resolved by the caller
     (main.py / chat_once.py) — ``--flavour`` > the user's last_flavour > the sole
-    configured flavour."""
+    configured flavour. ``output_style`` (D54) is this run's explicit output style
+    (``-p --output-style``): a name this run cannot apply warns on stderr and
+    raises :class:`OutputStyleUnavailable`, so the front-end exits with a
+    non-zero code instead of running with no style."""
     # Outside-project @ media only for a message typed on the command line;
     # piped stdin can carry text from anywhere (curl ... | ziro -p).
     typed = message is not None
     if message is None:
         message = sys.stdin.read().strip()
     resolved_mode = _resolve_headless_mode(agent, mode)
+    requested_style = _requested_output_style(output_style)
     runner = TurnRunner(
         user_id, agent=agent, thread_id=thread_id, interactive=False, model=model,
         reasoning_effort=reasoning_effort, mode=resolved_mode, flavour=flavour,
-        tui_parity=True,
+        tui_parity=True, output_style=requested_style,
     )
+    # D54: ONE availability answer, shared with the runtime resolution: the
+    # style must be one this run can actually apply (its plugin installed,
+    # active for the run, trusted and consented). The check runs against the
+    # run's OWN config, so the CLI can never say yes to a style the run drops.
+    configurable = dict((getattr(runner, "_config", None) or {}).get("configurable") or {})
+    resolved_style = _resolve_headless_output_style(requested_style, configurable)
+    if requested_style and resolved_style is None:
+        raise OutputStyleUnavailable(requested_style)
     async with runner.session():
         done: list[tuple[str, str, str]] = []
         runner._subagent_done_sink = lambda rid, aid, st: done.append((rid, aid, st))

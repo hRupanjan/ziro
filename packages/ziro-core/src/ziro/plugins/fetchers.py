@@ -65,7 +65,7 @@ from urllib.parse import urljoin, urlparse, urlunparse
 
 from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree
 from ziro.core.safepath import UnsafePathError, check_rel_path
-from ziro.plugins.text import printable_ascii
+from ziro.plugins.text import has_control, printable_ascii
 from ziro.webfetch.ssrf import classify_address
 
 # What a corrupt or truncated archive raises besides OSError: only FetchError leaves this module.
@@ -106,9 +106,6 @@ MAX_PROCESS_OUTPUT_BYTES = 256 * 1024
 # The longest command text a human can be asked to approve. A longer one is
 # refused: the user has to see the whole command to say yes to it.
 MAX_COMMAND_CHARS = 2000
-
-# Any C0/C1 control character (and DEL): a command that holds one is refused.
-_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 # The one message a refused command gets (the CLI and the TUI show it as it is).
 COMMAND_REFUSED = (
@@ -1202,7 +1199,7 @@ def fetch(
             raise FetchError("empty command")
         if len(raw) > MAX_COMMAND_CHARS:
             raise FetchError("the command is too long to show")
-        if _CONTROL_RE.search(raw):
+        if has_control(raw):  # a command that holds a control character is refused
             raise FetchError("the command holds control characters")
         if spec.kind == "command":
             _command_argv(spec)  # an unparsable command is refused before it is asked about
@@ -1382,13 +1379,16 @@ def download(
     headers: Mapping[str, str] | None = None,
     max_bytes: int,
     timeout: float,
+    hop_check: Callable[[str], str] | None = None,
 ) -> bytes:
     """Download a file over https (D60).
 
     Every hop is vetted before its request fires (a redirect target is never
     reached unchecked) and the request is pinned to the vetted address. The
     caller's headers (an entry's ``headers``) go to the entry's own origin
-    (scheme, host and port) only. The body is read undecoded (identity) and
+    (scheme, host and port) only. ``hop_check`` (url -> refusal text, "" = fine)
+    runs on the url and on every redirect target before its request fires, so a
+    policy that covers the first url covers where it leads too. The body is read undecoded (identity) and
     bounded while it streams, so neither an endless response nor a compression
     bomb can fill the disk or the memory.
 
@@ -1407,7 +1407,7 @@ def download(
 
     def work() -> None:
         try:
-            outcome.append(_download(client, url, headers, max_bytes, deadline))
+            outcome.append(_download(client, url, headers, max_bytes, deadline, hop_check))
         except BaseException as exc:  # noqa: BLE001 - handed to the caller, never raised here
             outcome.append(exc)
 
@@ -1435,6 +1435,7 @@ def _download(
     headers: Mapping[str, str] | None,
     max_bytes: int,
     deadline: float,
+    hop_check: Callable[[str], str] | None = None,
 ) -> bytes:
     import httpx
 
@@ -1443,6 +1444,10 @@ def _download(
     current = url
     try:
         for _ in range(MAX_REDIRECTS + 1):
+            if hop_check is not None:
+                denied = hop_check(current)
+                if denied:
+                    raise FetchError(denied)
             reason, ip = vet_download_url(current)
             if reason is not None or ip is None:
                 raise FetchError(reason or "download url was refused")
