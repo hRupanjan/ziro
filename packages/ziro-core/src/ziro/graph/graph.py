@@ -133,7 +133,7 @@ def _build_compaction_node(
     )
 
 
-def _build_reflect_node(profile, store):
+def _build_reflect_node(profile, store, model: str | None = None, provider: str | None = None):
     """Construct the post-turn reflect_memory node, or return None when disabled.
 
     Mirrors ``_build_compaction_node``: resolves the per-agent memory policy and
@@ -144,14 +144,14 @@ def _build_reflect_node(profile, store):
     cfg = profile.load_memory_config()
     if not cfg.enabled:
         return None
-    from ziro.core.config import get_default_model, get_reflection_llm
+    from ziro.core.config import get_reflection_llm
     from ziro.memory.node import make_reflect_memory_node
     from ziro.memory.reflection import make_reflector
 
-    model = profile.model or get_default_model()
     reflector = make_reflector(
         get_reflection_llm(
-            cfg, model, retry_cfg=profile.load_retry_config(), provider=profile.provider
+            cfg, model or profile.model, retry_cfg=profile.load_retry_config(),
+            provider=provider or profile.provider,
         ),
         cfg,
     )
@@ -203,7 +203,7 @@ def _build_memory_post_node(
     The extractor is ``None`` unless ``MemoryConfig.extract``: then the host's
     ``AgentSpec.extractor`` when set, else the default LLM extractor.
     """
-    reflect = _build_reflect_node(profile, store)
+    reflect = _build_reflect_node(profile, store, model, provider)
     if reflect is None:
         return None, None
     from ziro.memory.extract import make_llm_extractor, make_memory_post_node

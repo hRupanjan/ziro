@@ -30,6 +30,7 @@ class _FakeAdapter:
 
 class _P:
     model = None
+    provider = None
 
     def load_compaction_config(self):
         from ziro.compaction.models import CompactionConfig
@@ -49,7 +50,7 @@ def test_titles_a_fallback_thread(ws, monkeypatch):
     from ziro_cli.onboarding import threads_index as ti
 
     fake = _FakeAdapter(' "Product Launch Planning" ')
-    monkeypatch.setattr(tt, "get_summary_llm", lambda cfg, model=None: fake)
+    monkeypatch.setattr(tt, "get_summary_llm", lambda cfg, model=None, **_kw: fake)
     tid = _seed()
     asyncio.run(tt.maybe_title_thread(tid, _P(), "please help me plan", "sure, here is"))
     entry = ti.load_index()[tid]
@@ -62,7 +63,7 @@ def test_skips_llm_titled_and_missing(ws, monkeypatch):
     from ziro_cli.onboarding import threads_index as ti
 
     fake = _FakeAdapter("New Name")
-    monkeypatch.setattr(tt, "get_summary_llm", lambda cfg, model=None: fake)
+    monkeypatch.setattr(tt, "get_summary_llm", lambda cfg, model=None, **_kw: fake)
     tid = _seed()
     ti.set_title(tid, "Fixed Title")
     asyncio.run(tt.maybe_title_thread(tid, _P(), "h", "r"))
@@ -76,7 +77,7 @@ def test_llm_failure_keeps_fallback(ws, monkeypatch):
     from ziro_cli.onboarding import threads_index as ti
 
     monkeypatch.setattr(tt, "get_summary_llm",
-                        lambda cfg, model=None: _FakeAdapter(RuntimeError("boom")))
+                        lambda cfg, model=None, **_kw: _FakeAdapter(RuntimeError("boom")))
     tid = _seed()
     asyncio.run(tt.maybe_title_thread(tid, _P(), "h", "r"))  # must not raise
     assert ti.load_index()[tid]["title_source"] == "fallback"
@@ -94,9 +95,11 @@ def test_run_turn_spawns_titling_interactive_only(ws, monkeypatch):
     from tests.test_tui_snapshots import _FakeProfile
 
     spawned: list[str] = []
+    pair: list[tuple] = []
 
-    async def fake_title(thread_id, profile, human_text, reply_text):
+    async def fake_title(thread_id, profile, human_text, reply_text, **kw):
         spawned.append(thread_id)
+        pair.append((kw["provider"], kw["model"]))
 
     monkeypatch.setattr(runner_mod, "maybe_title_thread", fake_title, raising=False)
 
@@ -112,12 +115,13 @@ def test_run_turn_spawns_titling_interactive_only(ws, monkeypatch):
         r.interactive = interactive
         r._config = {}
         r.flavour = None
+        r.active_provider, r.active_model = "openai", "gpt-4o-mini"
         await r.run_turn(HumanMessage(content="hello"),
                          renderer=lambda req: InterruptResponse(action="deny", source="auto"))
         await asyncio.sleep(0)  # let the fire-and-forget task run
 
     asyncio.run(drive(True))
-    assert spawned == ["u1_default_deadbeef"]
+    assert spawned == ["u1_default_deadbeef"] and pair == [("openai", "gpt-4o-mini")]
     spawned.clear()
     asyncio.run(drive(False))
     assert spawned == []
