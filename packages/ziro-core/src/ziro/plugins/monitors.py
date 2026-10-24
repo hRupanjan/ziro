@@ -1612,6 +1612,7 @@ async def _spawn_monitor(
             # A monitor never reads from stdin: it would wait for input forever.
             stdin=asyncio.subprocess.DEVNULL,
             stdout=out_fh, stderr=err_fh,
+            own_job=True,  # Windows: the orphans of a monitor whose process died first still end with it
         ))
         try:
             proc = await asyncio.shield(spawn)

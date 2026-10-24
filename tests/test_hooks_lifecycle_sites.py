@@ -158,13 +158,12 @@ def test_notification_never_carries_the_request_payload(monkeypatch):
 
 def test_notification_from_a_running_loop_does_not_block_it(monkeypatch):
     import threading
-    import time
 
     import ziro.graph.interrupts as I
-    done = threading.Event()
+    done, release = threading.Event(), threading.Event()
 
     def slow(ctx):
-        time.sleep(0.4)
+        release.wait(30)   # the hook is still running when request_permission has returned
         done.set()
         return HookDecision()
 
@@ -173,14 +172,15 @@ def test_notification_from_a_running_loop_does_not_block_it(monkeypatch):
     I.set_interrupt_hook_runner(_runner((HookEvent.notification, "_slow")))
 
     async def main():
-        t0 = time.monotonic()
         I.request_permission("shell:run_shell", {})
-        return time.monotonic() - t0
+        return done.is_set()
 
     try:
-        elapsed = asyncio.run(main())
-        assert elapsed < 0.3 and done.wait(3)
+        assert asyncio.run(main()) is False   # the notification hook never holds the permission prompt back
+        release.set()
+        assert done.wait(30)
     finally:
+        release.set()
         I.set_interrupt_hook_runner(None)
 
 

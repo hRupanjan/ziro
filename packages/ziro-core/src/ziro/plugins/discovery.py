@@ -520,8 +520,10 @@ def discover_plugins(
 
         claude_code_dir = user_settings_dir() / "plugins"
     injected_state = enabled_state
+    unreadable = False
     if enabled_state is None:
-        enabled_state = load_enabled_state()
+        # the same rule as activation: a state file that cannot be read never shows as "every plugin on"
+        enabled_state, unreadable = _global_state_or_last_good()
 
     seen: dict[str, Plugin] = {}
     # The ledger comes first: its ids and paths are the source of truth, so the
@@ -549,7 +551,7 @@ def discover_plugins(
     _apply_marketplace_policy(plugins, Path(claude_code_dir))
     cc = _cc_enabled()
     for p in plugins:
-        p.enabled = enabled_state.get(p.id, cc.get(cc_key(p.id), p.default_enabled))
+        p.enabled = enabled_state.get(p.id, cc.get(cc_key(p.id), False if unreadable else p.default_enabled))
         _note_unhashed_root(p)
         for dep in p.dependencies:
             note = f"dependency {dep.label()} is not installed"

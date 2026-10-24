@@ -314,6 +314,23 @@ def test_a_job_terminates_the_orphan_of_a_leader_that_already_exited():
                 pass
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="job objects are a Windows API")
+def test_a_suspended_process_is_resumed_even_when_no_job_can_be_made(monkeypatch):
+    """`adopt` skipped the resume when the job could not be created: the process stayed suspended for ever."""
+    from ziro.core import winjob
+
+    monkeypatch.setattr(winjob, "_create_job", lambda: None)
+    py = getattr(sys, "_base_executable", sys.executable)
+    proc = subprocess.Popen([py, "-c", "print('ran')"], stdout=subprocess.PIPE, text=True,
+                            creationflags=winjob.CREATE_SUSPENDED)
+    try:
+        assert winjob.adopt(proc.pid, resume=True, handle=winjob.process_handle(proc)) is False
+        assert proc.stdout.readline().strip() == "ran"
+        assert proc.wait(timeout=10) == 0
+    finally:
+        proc.kill()
+
+
 def test_the_job_helpers_are_no_ops_for_an_unknown_pid():
     from ziro.core import winjob
 

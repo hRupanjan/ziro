@@ -401,6 +401,11 @@ class PtyProc:
         with self._cond:
             return len(self._buf)
 
+    def seen(self, text: str, *, after: int = 0) -> bool:
+        """True when `text` is already in the output (after `after`); never waits."""
+        with self._cond:
+            return text in self._buf[after:].decode("utf-8", "replace")
+
     def expect(self, text: str, *, timeout: float = CALL_TIMEOUT_S, after: int = 0) -> str:
         """Block until `text` is in the output (after `after`), or fail with the output and the model log."""
         deadline = time.monotonic() + timeout

@@ -239,14 +239,24 @@ def test_missing_dependency_off_note_is_not_duplicated_by_discovery_note():
     assert a.import_errors == ["off: dependency m/ghost is not installed"]
 
 
-def test_long_chain_with_missing_tail_is_fast():
-    import time
+def test_long_chain_with_missing_tail_is_linear(monkeypatch):
+    """The resolution is a worklist: its work grows with the plugins and edges, not with their square.
 
+    Counted in operations, not seconds, so a loaded runner cannot fail it: the walk looks every
+    dependency up and tests every plugin for loaded a fixed number of times, whatever the length."""
     n = 3000
     _reg(*[_p(f"m/p{i}", f"p{i + 1}") for i in range(n)], _p(f"m/p{n}", "ghost"))
-    t = time.perf_counter()
+    work = {"dependency_id": 0, "_loaded": 0}
+    for name in work:
+        real = getattr(discovery, name)
+
+        def counted(*a, _real=real, _name=name, **k):
+            work[_name] += 1
+            return _real(*a, **k)
+
+        monkeypatch.setattr(discovery, name, counted)
     assert discovery.effective_active_ids(None) == set()
-    assert time.perf_counter() - t < 0.5
+    assert all(0 < c <= 4 * n for c in work.values()), work   # a nested scan would be n * n / 2 = 4.5 million
 
 
 def test_owner_id_with_at_resolves_same_marketplace_dependency():

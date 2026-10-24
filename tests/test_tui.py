@@ -4050,6 +4050,15 @@ async def _start_gated(app, pilot, cmd, started):
     await asyncio.wait_for(started.wait(), 5)
 
 
+async def _until_runs(app, pilot, runner, count):
+    """The queued line is drained on a later turn of the loop than the macro: wait for it, not for one pause."""
+    for _ in range(200):
+        await pilot.pause(0.05)
+        await app.workers.wait_for_complete()
+        if len(runner.runs) >= count and not app._busy:
+            return
+
+
 async def test_line_typed_during_a_macro_is_queued_not_cancelling_it(monkeypatch):
     cmd, gate, started = _gated_macro_app(monkeypatch)
     runner = _FakeRunner(reply="ok")
@@ -4062,9 +4071,7 @@ async def test_line_typed_during_a_macro_is_queued_not_cancelling_it(monkeypatch
         await pilot.pause()
         assert app._pending_input == ["hello"]
         gate.set()
-        await app.workers.wait_for_complete()
-        await pilot.pause()
-        await app.workers.wait_for_complete()
+        await _until_runs(app, pilot, runner, 2)
         assert [h.content for h in runner.runs] == [r"X at \@home", "hello"]
 
 
@@ -4079,9 +4086,7 @@ async def test_aborted_macro_still_replays_a_queued_line(monkeypatch):
         await pilot.press("enter")
         await pilot.pause()
         gate.set()
-        await app.workers.wait_for_complete()
-        await pilot.pause()
-        await app.workers.wait_for_complete()
+        await _until_runs(app, pilot, runner, 1)
         assert [h.content for h in runner.runs] == ["hello"] and not app._busy
         assert "aborted" in "".join(str(line) for line in app.query_one(TranscriptLog).lines)
 

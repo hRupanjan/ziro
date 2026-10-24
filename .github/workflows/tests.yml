@@ -28,6 +28,8 @@ on:
       - 'uv.lock'
       - 'tests/**'
       - '.github/workflows/tests.yml'
+  schedule:
+    - cron: '17 3 * * *'   # nightly: only the `hermetic` job runs on a schedule
   workflow_dispatch:
 
 permissions:
@@ -41,6 +43,7 @@ concurrency:
 jobs:
   test:
     name: pytest + coverage
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -58,9 +61,11 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-packages   # dev + guardrails-local + voice-local (default-groups)
 
+      # The hermetic PTY layer (marker e2e_hermetic) has its own job below: it is slow and sensitive to runner load.
       - name: Run tests with coverage
         run: |
           uv run pytest \
+            -m "not e2e_hermetic" \
             --cov --cov-branch \
             --cov-report=term-missing \
             --cov-report=xml \
@@ -94,3 +99,37 @@ jobs:
         with:
           recreate: true
           path: code-coverage-results.md
+
+  # The real ziro driven over a PTY against a scripted model (tests/e2e/hermetic). Slow (about 8 s per launched
+  # ziro) and timing sensitive on a 2-core runner, so it never gates a PR: it runs on pushes to master, nightly and
+  # on demand, without coverage. The TUI tests skip here (no tui-test CLI on the runner); the REPL and pipe ones run.
+  hermetic:
+    name: hermetic e2e
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0        # hatch-vcs needs full history + tags to resolve the version
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --all-packages
+
+      - name: Run the hermetic e2e layer
+        run: uv run pytest tests/e2e/hermetic -n 2 --junitxml=junit-hermetic.xml
+
+      - name: Upload test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: hermetic-junit
+          path: junit-hermetic.xml

@@ -67,7 +67,8 @@ def _prepare(sb: Sandbox) -> None:
     install(sb, monitor_plugin(sb.root / "src"), "--yes")
     install(sb, lsp_plugin(sb.root / "src", log=sb.root / "lsp.log", mode="spawn_child"), "--yes")
     sb.model.add(call("write_file", {"path": "app.py", "content": "x = 1\n"}, when=Match(last_user="go")),
-                 say("went", when=Match(tool_result="app.py")), say("again", times=None))
+                 say("went", when=Match(tool_result="app.py")), say("pong", when=Match(last_user="ping"), times=None),
+                 say("again", times=None))
 
 
 def _all_alive(sb: Sandbox) -> list[int]:
@@ -129,8 +130,18 @@ def _repl_alive(sb: Sandbox):
     mark = repl.mark()
     repl.sendline("go")
     repl.expect("went", after=mark)
-    repl.expect("MON-INJECT", after=mark)
-    return repl, _all_alive(sb)
+    pids = _all_alive(sb)
+    # The REPL prints a monitor's lines when a turn ends and never starts a turn itself (D56, D101), and the monitor's
+    # reader polls every 0.5 s: on a slow machine the scripted turn (0.3 s) ends before the first line is read, so the
+    # line shows after the NEXT turn. Run quiet turns until it does (it is a wait on the condition, not a sleep).
+    for _ in range(30):
+        if repl.seen("MON-INJECT", after=mark):
+            break
+        turn = repl.mark()
+        repl.sendline("ping")
+        repl.expect("pong", after=turn)
+    repl.expect("MON-INJECT", after=mark, timeout=5)
+    return repl, pids
 
 
 @pytest.mark.parametrize("how", ["eof", "sigterm", pytest.param("sighup", marks=pytest.mark.xfail(strict=False, reason=(

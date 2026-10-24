@@ -106,7 +106,10 @@ def kill_tree(proc: _Process) -> None:
     """
     try:
         if os.name == "nt":
+            from ziro.core import winjob
+
             tree = tree_pids(proc.pid)
+            winjob.terminate(proc.pid)  # a job holds the orphans of a leader or a middle process that died first
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
             sweep_orphans(tree)
         else:
