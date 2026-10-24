@@ -47,13 +47,20 @@ def _gone(pid: int) -> bool:
         return True
 
 
-def _block_loop(m: LspManager, seconds: float) -> None:
-    """Make the LSP thread unresponsive for a while (a stuck server must not hang callers)."""
+def _block_loop(m: LspManager) -> tuple[threading.Event, list[bool]]:
+    """Make the LSP thread unresponsive until the returned event is set (a stuck server must not hang callers).
+
+    Also returns a list that ends up holding True when the thread was only freed by the 60 s watchdog,
+    i.e. when a caller waited for it."""
+    started, release, expired = threading.Event(), threading.Event(), []
+
     async def blocker() -> None:
-        time.sleep(seconds)
+        started.set()
+        expired.append(not release.wait(60))
 
     m._submit(blocker())
-    time.sleep(0.1)
+    assert started.wait(30), "the loop thread never ran the blocker"
+    return release, expired
 
 
 async def test_diagnostics_after_edit_end_to_end_on_lsp_thread(tmp_path):
@@ -270,20 +277,20 @@ async def test_a_stuck_loop_thread_cannot_hang_a_caller(tmp_path, monkeypatch):
     m = _manager(tmp_path, fake_spec(tmp_path, requestTimeout=300))
     assert await m.ensure_for(f)  # starts the thread and the server
     monkeypatch.setattr(LspManager, "_startup_s", lambda self, path=None: 0.0)  # bounds of 0.3 s
-    _block_loop(m, 2.0)
+    release, expired = _block_loop(m)
     try:
-        t0 = time.monotonic()
+        # each call gives up on its own deadline (0.3 to 0.6 s) while the thread is STILL stuck
         assert not await m.ensure_for(f)
         assert (await m.diagnostics_after_edit(f)).startswith(HINT)
         with pytest.raises(LspUnavailable):
             await m.query(f, "textDocument/hover", {})
-        assert time.monotonic() - t0 < 1.9  # three calls, each given up on after 0.3 to 0.6 s
-        t0 = time.monotonic()
+        assert not release.is_set()
         m.configure([])  # sync calls never wait for the thread either
         m.status()
-        assert time.monotonic() - t0 < 0.5
     finally:
+        release.set()
         m.shutdown()
+    assert expired == [False], "a caller waited for the stuck thread instead of giving up"
 
 
 async def test_shutdown_is_bounded_and_idempotent(tmp_path):
