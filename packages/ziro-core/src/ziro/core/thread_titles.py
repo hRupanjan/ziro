@@ -24,11 +24,16 @@ _SNIPPET_MAX = 500
 
 
 async def maybe_title_thread(
-    thread_id: str, profile: "AgentProfile", human_text: str, reply_text: str
+    thread_id: str, profile: "AgentProfile", human_text: str, reply_text: str,
+    *, provider: str | None = None, model: str | None = None,
 ) -> None:
     """Best-effort, never raises. No-op unless the index entry exists and is
     still fallback-titled (an "llm" title is final; a failed attempt retries
-    on the thread's next turn because the source stays "fallback")."""
+    on the thread's next turn because the source stays "fallback").
+
+    ``provider``/``model`` are the session's live pair (a /model or provider switch
+    overrides the agent pin); omitted, the agent's own pair. The title prompt goes
+    only to that provider."""
     try:
         from ziro.state.threads_index import load_index, set_title
 
@@ -39,7 +44,10 @@ async def maybe_title_thread(
             human=(human_text or "")[:_SNIPPET_MAX],
             reply=(reply_text or "")[:_SNIPPET_MAX],
         )
-        llm = get_summary_llm(profile.load_compaction_config(), model=profile.model)
+        llm = get_summary_llm(
+            profile.load_compaction_config(), model=model or profile.model,
+            provider=provider or profile.provider,
+        )
         result = await llm.ainvoke(prompt)
         from ziro.graph.state import extract_text
 

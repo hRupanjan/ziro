@@ -232,3 +232,72 @@ def test_can_hide_input_is_true_on_this_terminal():
     # The probe never raises; on a POSIX CI box /dev/tty may be absent, so only the
     # "no exception" contract is asserted here.
     assert isinstance(can_hide_input(), bool)
+
+
+def test_a_read_blocked_at_session_end_does_not_hold_the_exit():
+    """The chat read runs in a DAEMON thread: `asyncio.to_thread` workers are joined at exit, so Ctrl-C
+    at the prompt left the process alive until Enter."""
+    import asyncio
+
+    console = _BlockingConsole()
+    repl = ReplInput(console)  # type: ignore[arg-type]
+
+    async def go() -> None:
+        task = asyncio.ensure_future(repl.aread_chat_line())
+        await asyncio.to_thread(console.reading.wait, 5)
+        task.cancel()  # the session ends while the read is blocked in input()
+
+    asyncio.run(go())
+    reader = next(t for t in threading.enumerate() if t.name == "repl-input")
+    assert reader.daemon
+    console.release.set()
+    reader.join(5)
+
+
+def test_aread_chat_line_returns_the_line_and_raises_what_the_read_raises():
+    import asyncio
+
+    async def go() -> None:
+        assert await ReplInput(_Console(["hello"])).aread_chat_line() == "hello"  # type: ignore[arg-type]
+        with pytest.raises(EOFError):
+            await ReplInput(_Console([])).aread_chat_line()  # type: ignore[arg-type]
+
+    asyncio.run(go())
+
+
+def test_close_releases_a_waiting_prompt():
+    repl = ReplInput(_BlockingConsole())  # type: ignore[arg-type]
+    t, got, errors = _start_asker(repl, "Token?", secret=False)
+    t.join(0.3)
+    repl.close()
+    t.join(5)
+    assert not t.is_alive() and errors and isinstance(errors[0], EOFError)
+
+
+def test_the_process_exits_cleanly_with_a_read_blocked_in_input():
+    """A chat read left blocked in input() (Ctrl-C at the prompt, /quit) must not hold the process: with
+    the fix the exit is clean and at once; without it the interpreter hangs or aborts on stdin's lock."""
+    import subprocess
+    import sys
+    import textwrap
+
+    script = textwrap.dedent("""
+        import asyncio
+        from rich.console import Console
+        from ziro_cli.repl_input import ReplInput, exit_if_reader_blocked
+
+        async def go():
+            repl = ReplInput(Console())
+            task = asyncio.ensure_future(repl.aread_chat_line())
+            await asyncio.sleep(1.0)  # the reader is blocked in input()
+            task.cancel()
+
+        asyncio.run(go())
+        exit_if_reader_blocked()
+    """)
+    proc = subprocess.Popen([sys.executable, "-c", script], stdin=subprocess.PIPE)  # a pipe nobody writes to
+    try:
+        assert proc.wait(timeout=20) == 0
+    finally:
+        proc.kill()
+        proc.wait()

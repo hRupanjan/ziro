@@ -221,10 +221,10 @@ def main() -> None:
 
     # F28 headless contract (same as main.py's -p branch): a missing key fails
     # fast and clean — no wizard, no half-built engine, no raw traceback.
-    import os
+    from ziro.core.config import missing_provider_key
 
-    if not os.getenv("OPENROUTER_API_KEY"):
-        print("error: OPENROUTER_API_KEY is not configured. Run 'ziro' "
+    if key_env := missing_provider_key(args.agent):
+        print(f"error: {key_env} is not configured. Run 'ziro' "
               "(or 'ziro setup') to set it", file=sys.stderr)
         raise SystemExit(1)
 

@@ -107,6 +107,33 @@ def test_a_hangup_kills_the_plugin_children_of_a_session(tmp_path):
     assert _wait_gone(child), "the sleep child outlived the hangup"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+def test_a_one_shot_command_unwinds_on_sigterm_so_its_cleanup_runs(tmp_path):
+    """`unwind=True` turns SIGTERM into SystemExit(143): a `finally` (the install's scratch dir) runs."""
+    ready, scratch = tmp_path / "ready", tmp_path / "scratch"
+    script = textwrap.dedent(f"""
+        import time
+        from pathlib import Path
+        from ziro.lsp.process import install_process_hooks
+        install_process_hooks(unwind=True)
+        scratch = Path({str(scratch)!r})
+        scratch.mkdir()
+        try:
+            Path({str(ready)!r}).write_text("x")
+            time.sleep(60)
+        finally:
+            scratch.rmdir()
+    """)
+    proc = subprocess.Popen([sys.executable, "-c", script], start_new_session=True)
+    end = time.monotonic() + 15
+    while not ready.exists() and time.monotonic() < end:
+        time.sleep(0.05)
+    assert ready.exists()
+    proc.send_signal(signal.SIGTERM)
+    assert proc.wait(timeout=15) == 143
+    assert not scratch.exists(), "the finally block did not run"
+
+
 def test_stop_auto_update_kills_the_repair_threads_package_manager(pm):
     from ziro.plugins import autoupdate, node_deps
 

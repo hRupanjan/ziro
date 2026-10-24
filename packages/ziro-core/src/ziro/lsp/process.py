@@ -29,6 +29,7 @@ LIVE: weakref.WeakSet[_Killable] = weakref.WeakSet()  # managers with a loop; th
 _LOCK = threading.Lock()
 _atexit_installed = False
 _signals_installed = False
+_unwind = False  # a one-shot command asked for SystemExit instead of the default kill (see install_process_hooks)
 
 
 def _shutdown_live() -> None:
@@ -57,19 +58,25 @@ def _chain_signal(signum: int, previous: Callable[..., object] | int | None) -> 
         if callable(previous):  # the application's own handler still runs
             previous(sig, frame)
             return
+        if _unwind:  # the main thread unwinds, so the `finally` blocks (scratch dirs, locks) run
+            raise SystemExit(128 + sig)
         signal.signal(sig, signal.SIG_DFL)  # the default action (end the process) as if we were not here
         os.kill(os.getpid(), sig)
 
     return handler
 
 
-def install_process_hooks() -> None:
-    """Idempotent. The atexit hook is installed at once; the SIGTERM/SIGHUP handler only from the main
+def install_process_hooks(*, unwind: bool = False) -> None:
+    """Idempotent. ``unwind=True`` (a one-shot command such as ``plugin install``) makes the handler
+    raise ``SystemExit(128 + signal)`` after the kill, instead of re-delivering the default action, so
+    the command's cleanup runs; it only applies over the default action, not a handler the application
+    installed. The atexit hook is installed at once; the SIGTERM/SIGHUP handler only from the main
     thread (a call from another thread leaves it for a later main-thread call), and only over the
     default action, or chained in front of a handler the application installed; an ignored signal
     stays ignored."""
-    global _atexit_installed, _signals_installed
+    global _atexit_installed, _signals_installed, _unwind
     with _LOCK:
+        _unwind = _unwind or unwind
         if not _atexit_installed:
             _atexit_installed = True
             atexit.register(_shutdown_live)

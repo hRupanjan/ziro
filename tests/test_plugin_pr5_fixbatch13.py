@@ -436,6 +436,8 @@ def test_a_plugin_install_is_not_announced_as_a_session_switch(plugin_env):
     tui._refresh_plugin_sidebar = lambda: None
     tui._refresh_usage = lambda: _anext()
     tui._open_pending_plugin_config = lambda: None
+    tui._refresh_plugin_commands = lambda: None
+    tui._build_ready = False  # nothing is queued behind the command
     widgets = {TranscriptLog: log, WorkingIndicator: indicator}
     tui.query_one = lambda cls: widgets[cls]
     workers: list[object] = []

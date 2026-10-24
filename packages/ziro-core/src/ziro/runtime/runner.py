@@ -1527,6 +1527,7 @@ class TurnRunner:
 
                 task = asyncio.get_running_loop().create_task(maybe_title_thread(
                     self.thread_id, self.profile, title_from_content(human), reply,
+                    provider=self.active_provider, model=self.active_model,
                 ))
                 _TITLE_TASKS.add(task)
                 task.add_done_callback(_TITLE_TASKS.discard)

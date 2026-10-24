@@ -2549,6 +2549,18 @@ class ZiroTUI(App):
                 self.run_worker(job, exclusive=True)
         return True
 
+    def _refresh_plugin_commands(self) -> None:
+        """Re-surface the plugins' `#` commands into the live registry and the palette. Best effort."""
+        if self.commands is None:
+            return
+        try:
+            from ziro_cli.commands.prompt_macros import register_plugin_prompt_commands
+
+            register_plugin_prompt_commands(self.commands)
+            self.query_one(CommandSuggestions).set_commands(self.commands.all())
+        except Exception:  # noqa: BLE001 — never wedge the UI on a refresh
+            pass
+
     def _run_registry_command(
         self, cmd: "Command", arg: str, log: TranscriptLog
     ) -> "Coroutine[Any, Any, None] | None":
@@ -2603,14 +2615,8 @@ class ZiroTUI(App):
                 )
         # F36: a plugins mutation may add/remove prompt-macro commands — commit runs
         # synchronously in the handler, so re-surface them into the live registry now.
-        if cmd.name in ("plugins", "plugin", "reload-plugins") and self.commands is not None:
-            try:
-                from ziro_cli.commands.prompt_macros import register_plugin_prompt_commands
-
-                register_plugin_prompt_commands(self.commands)
-                self.query_one(CommandSuggestions).set_commands(self.commands.all())
-            except Exception:  # noqa: BLE001 — never wedge the UI on a refresh
-                pass
+        if cmd.name in ("plugins", "plugin", "reload-plugins"):
+            self._refresh_plugin_commands()
         # Final review FIX 2: a typed "/plugins enable|disable|install|remove|reload"
         # runs through this fall-through path (not the PluginPanel), so the "Active
         # plugins" sidebar — otherwise only refreshed by the panel's own toggle/close
@@ -2948,6 +2954,7 @@ class ZiroTUI(App):
             self._path_index = None
             self._refresh_footer()
             self._refresh_plugin_sidebar()
+            self._refresh_plugin_commands()  # the hot-load ran in `coro`: a confirmed plugin's `#` commands are new
             await self._refresh_usage()
         except ValueError as exc:  # ModelSwitchRefused carries a plugin hook's reason
             log.write(f"[red]{markup_escape(printable_ascii(str(exc)))}[/red]")
@@ -2961,6 +2968,8 @@ class ZiroTUI(App):
             self._open_pending_plugin_config()
             if self._deferred_actions:
                 await self._drain_deferred_actions()
+            if self._build_ready and (self._pending_input or self._pending_wakes or self._pending_reinvokes):
+                self.call_after_refresh(self._drain_pending)  # lines typed meanwhile were queued: they run now, in order
 
     def _switch(
         self, coro: "Coroutine[Any, Any, None]", notice: str, *,

@@ -178,6 +178,10 @@ def _repl_stack(monkeypatch, lines):
                 return next(feed)
             except StopIteration:
                 raise EOFError from None
+        async def aread_chat_line(self):
+            import asyncio
+            return await asyncio.to_thread(self.read_chat_line)
+        def close(self): pass
 
     monkeypatch.setattr(repl_input, "ReplInput", _Input)
     monkeypatch.setattr(cli_main, "_route_autoupdate_logging", lambda: None)  # global loguru state
