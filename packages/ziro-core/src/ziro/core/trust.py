@@ -30,6 +30,7 @@ from typing import NamedTuple, Protocol
 from loguru import logger
 
 from ziro.core.paths import CONFIG_DIRNAME, resolve_user_root
+from ziro.core.safepath import is_link
 
 # Project-layer files whose contents can cause a side effect or widen authority.
 # These are skipped from an untrusted project ``.ziro`` layer (see
@@ -620,11 +621,7 @@ def tree_signature_state(plugin_dir: Path) -> TreeSignature:
             h.update(b"\0")
             h.update(str(getattr(st, "st_dev", 0)).encode())
             h.update(b"\0")
-            try:
-                is_link = entry.is_symlink()
-            except OSError:
-                is_link = False
-            if is_link:
+            if is_link(entry):  # a junction is hashed by its target too
                 # A symlink is hashed by its TARGET's content, so the target's
                 # own stamp belongs in the signature: editing the target must
                 # change the signature even though the link itself did not.
@@ -799,7 +796,7 @@ def unhashed_root_content(plugin_id: str, plugin_dir: Path) -> list[str]:
         with os.scandir(plugin_dir) as it:
             entries = [e for e in it if e.name in HASH_EXCLUDED_DIRS]
         for entry in entries:
-            if entry.is_symlink():
+            if is_link(entry):
                 found.append(entry.name)
             elif entry.is_dir(follow_symlinks=False) and entry.name != ".git":
                 kept = [n for n in os.listdir(entry.path) if (entry.name, n) != HASH_INCLUDED_PATHS]

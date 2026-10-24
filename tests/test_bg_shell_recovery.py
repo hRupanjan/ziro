@@ -81,7 +81,7 @@ def test_recover_adopts_live_and_reattaches_output():
         assert "running" in got and "RECOVERED OUTPUT" in got
     finally:
         kill_tree(child.pid)
-        child.wait(timeout=5)
+        child.wait(timeout=20)
         close_bash_session(tid)
 
 
@@ -91,7 +91,7 @@ def test_recover_drops_dead_pid():
     child = _spawn_sleeper()
     ident = proc_identity(child.pid)
     kill_tree(child.pid)
-    child.wait(timeout=5)
+    child.wait(timeout=20)
     _seed(bg_dir, "bg_1", child.pid, ident["create_time"], ident["cmdline"])
     _BG.pop(tid, None)
     n = recover_bg_shells(tid, None)
@@ -117,7 +117,7 @@ def test_recover_pid_reuse_guard_drops_and_never_kills():
         assert is_alive(victim.pid) is True  # the unrelated process was NOT killed
     finally:
         kill_tree(victim.pid)
-        victim.wait(timeout=5)
+        victim.wait(timeout=20)
         close_bash_session(tid)
 
 
@@ -148,7 +148,7 @@ def test_turnrunner_recover_hook_gated_on_persist():
         assert "bg_1" in _BG.get(tid, {})
     finally:
         kill_tree(child.pid)
-        child.wait(timeout=5)
+        child.wait(timeout=20)
         close_bash_session(tid)
 
 
@@ -172,8 +172,8 @@ def test_persist_shell_survives_teardown_non_persist_killed():
         assert plain.closed == ["close"]     # non-persist WAS closed
         assert is_alive(persist_child.pid) is True   # still running
     finally:
-        kill_tree(persist_child.pid); persist_child.wait(timeout=5)
-        kill_tree(plain_child.pid); plain_child.wait(timeout=5)
+        kill_tree(persist_child.pid); persist_child.wait(timeout=20)
+        kill_tree(plain_child.pid); plain_child.wait(timeout=20)
 
 
 def test_persist_shell_not_detached_is_still_killed_on_teardown():
@@ -190,7 +190,7 @@ def test_persist_shell_not_detached_is_still_killed_on_teardown():
         close_bash_session(tid)
         assert foreground.closed == ["close"]  # persist but never detached: killed
     finally:
-        kill_tree(child.pid); child.wait(timeout=5)
+        kill_tree(child.pid); child.wait(timeout=20)
 
 
 def test_ttl_gc_drops_expired_finished_record():
@@ -227,5 +227,5 @@ def test_recover_keeps_seq_ahead():
         assert _next_bg_handle(tid) == "bg_4"
     finally:
         kill_tree(child.pid)
-        child.wait(timeout=5)
+        child.wait(timeout=20)
         close_bash_session(tid)

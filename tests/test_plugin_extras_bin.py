@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 
+import sys
 import pytest
 
 from ziro.core import trust
@@ -43,6 +44,7 @@ def test_untrusted_bin_is_never_on_path(plugins):
     assert plugin_bin_dirs(_cfg()) == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no forge-proof change stamp, so a cached trusted verdict is never served there (AGENTS.md, trust hash)")
 def test_the_bin_set_is_not_rehashed_on_every_shell_call(plugins, monkeypatch):
     """Every shell call asks for the bin/ set: the plugin tree must be hashed
     once (when it changed), not once per call. The trust module owns that

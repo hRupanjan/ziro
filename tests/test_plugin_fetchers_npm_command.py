@@ -9,6 +9,7 @@ a stub.
 
 import io
 import json
+import os
 import sys
 import time
 import zipfile
@@ -56,11 +57,13 @@ def test_npm_pack_source(plugin_env, monkeypatch):
     marker = plugin_env / "npm.ran"
     bindir = fake_bin(plugin_env / "bin", "npm", _npm_fake(str(argv_path), str(src), str(marker)))
     monkeypatch.setenv("PATH", str(bindir))
-    spec = SourceSpec("npm", package="@acme/p", version="^1.0.0", registry="https://npm.example")
+    # the fake npm here is a .cmd, which cmd.exe would feed a "^": the range check has its own test below
+    version = "1.0.0" if os.name == "nt" else "^1.0.0"
+    spec = SourceSpec("npm", package="@acme/p", version=version, registry="https://npm.example")
     assert fetch(spec, plugin_env / "d") == ""
     assert (plugin_env / "d" / ".claude-plugin" / "plugin.json").is_file()
     argv = json.loads(argv_path.read_text(encoding="utf-8"))
-    assert argv[:2] == ["pack", "@acme/p@^1.0.0"] and argv[-2:] == ["--registry", "https://npm.example"]
+    assert argv[:2] == ["pack", f"@acme/p@{version}"] and argv[-2:] == ["--registry", "https://npm.example"]
 
 
 def test_npm_pack_never_runs_a_lifecycle_script(plugin_env, monkeypatch):
@@ -220,8 +223,9 @@ def test_a_command_never_runs_through_a_shell(plugin_env, monkeypatch):
     real = fetchers.subprocess.Popen
 
     def spy(*args, **kw):
-        seen["argv"] = list(args[0]) if args else list(kw.get("args") or [])
-        seen["shell"] = kw.get("shell", False)
+        if "argv" not in seen:  # the first process is the command; a later taskkill is the cleanup
+            seen["argv"] = list(args[0]) if args else list(kw.get("args") or [])
+            seen["shell"] = kw.get("shell", False)
         return real(*args, **kw)
 
     monkeypatch.setattr(fetchers.subprocess, "Popen", spy)
@@ -501,7 +505,8 @@ def test_npm_ignores_a_hostile_npmrc_in_the_process_cwd(plugin_env, monkeypatch)
     fetchers.fetch(fetchers.SourceSpec("npm", package="p"), plugin_env / "d")
     seen = json.loads(rec.read_text(encoding="utf-8"))
     assert seen["cwd"] != str(hostile) and not seen["cwd"].startswith(str(hostile))
-    assert sorted(seen["env"]) == ["npm_config_globalconfig", "npm_config_userconfig"]
+    # Windows upper-cases the names of environment variables
+    assert sorted(k.lower() for k in seen["env"]) == ["npm_config_globalconfig", "npm_config_userconfig"]
     assert list(seen["env"].values()) == ["", ""]      # both configs were empty files
     assert seen["argv"][seen["argv"].index("--registry") + 1] == fetchers.NPM_DEFAULT_REGISTRY
 

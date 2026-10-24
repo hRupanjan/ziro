@@ -166,7 +166,11 @@ def test_parallel_step_has_one_bounded_deadline_for_a_hung_hook(monkeypatch):
 
 
 def _shell_spec(name, pidfile):
-    return HookSpec(name=name, event=HookEvent.pre_tool, shell=f"sh -c 'echo $$ > {pidfile}; exec sleep 30'",
+    # this interpreter instead of `sh`: a Windows worker's PATH need not hold a POSIX shell
+    import shlex
+
+    code = f"import os, time; open({pidfile.as_posix()!r}, 'w').write(str(os.getpid())); time.sleep(30)"
+    return HookSpec(name=name, event=HookEvent.pre_tool, shell=f"{shlex.quote(sys.executable)} -c {shlex.quote(code)}",
                     interpolate=False, timeout_s=60.0, parallel=True)
 
 
@@ -186,7 +190,7 @@ async def test_cancelling_a_parallel_step_kills_native_shell_hooks(tmp_path):
     ctx = hook_context(HookEvent.pre_tool, {"configurable": {"thread_id": "t"}}, tool_name="run_shell",
                        qualified_name="shell:run_shell", tool_args={"command": "ls"})
     task = asyncio.create_task(runner.arun(HookEvent.pre_tool, ctx))
-    for _ in range(100):
+    for _ in range(400):  # Git Bash takes a few seconds to start under a loaded machine
         if all(p.exists() and p.read_text().strip() for p in pids):
             break
         await asyncio.sleep(0.05)

@@ -57,7 +57,7 @@ def test_percent_decoded_exactly_once():
     "file://[::1/x",
     "",
     "file:///" + "a" * 40000,
-])
+], ids=lambda u: u if len(u) < 100 else f"long-{len(u)}")
 def test_hostile_uris_are_none_and_never_raise(uri):
     if sys.platform == "win32" and uri.startswith("file://remote-host"):
         pytest.skip("a UNC path is a valid Windows form")

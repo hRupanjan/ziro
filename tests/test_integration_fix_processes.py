@@ -44,6 +44,9 @@ def _wait_gone(pid: int, seconds: float = 5.0) -> bool:
 
 
 def _sleeper() -> subprocess.Popen[bytes]:
+    # no `sleep` binary on Windows; its own process group is the Windows form of start_new_session
+    if os.name == "nt":
+        return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(47)"], creationflags=0x00000200)
     return subprocess.Popen(["sleep", "47"], start_new_session=True)
 
 

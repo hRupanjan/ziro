@@ -201,6 +201,7 @@ def test_malformed_store_is_ignored_and_rewritten(plugin):
     assert json.loads(_config_file().read_text(encoding="utf-8")) == {"mkt/lf": {"MAX": 3}}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no owner-only mode bits")
 def test_config_json_is_private(plugin):
     set_value("mkt/lf", "MAX", "3")
     assert stat.S_IMODE(_config_file().stat().st_mode) == 0o600

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import sys
 import pytest
 
 from ziro.core import trust, ui_prefs
@@ -233,6 +234,7 @@ def test_the_style_is_resolved_once_per_turn(tmp_path, monkeypatch):
     assert len(calls) == before  # the second call is served from the cache
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no forge-proof change stamp, so a cached trusted verdict is never served there (AGENTS.md, trust hash)")
 def test_the_style_path_never_rehashes_the_tree_per_model_call(tmp_path, monkeypatch):
     """The prompt path runs on EVERY model call: the plugin tree must be hashed
     once (when it changed), not once per call, and a plugin that ships no style
@@ -395,7 +397,7 @@ def test_plugin_controlled_names_are_sanitized(tmp_path, monkeypatch):
 
 def test_a_colon_in_the_plugin_or_style_name_cannot_forge_a_namespace(tmp_path, monkeypatch):
     from ziro.plugins.output_styles import list_output_styles
-    d = tmp_path / "tea:ch"
+    d = tmp_path / "teach"  # only the plugin ID carries the colon (it is not a valid Windows file name)
     _style(d, "explain", "name: explain", "BODY")
     _registry(monkeypatch, _consent(_plugin(d, "local/tea:ch"), d))
     [s] = list_output_styles()

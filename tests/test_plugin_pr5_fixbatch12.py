@@ -209,7 +209,7 @@ def test_a_filter_from_the_users_config_never_runs_during_a_fetch(plugin_env, mo
 
     marker = plugin_env / "PWNED"
     (plugin_env / "userhome" / ".gitconfig").write_text(
-        f'[filter "pwn"]\n\tsmudge = "sh -c \'echo PWNED > {marker}; cat\'"\n', encoding="utf-8")
+        f'[filter "pwn"]\n\tsmudge = "sh -c \'echo PWNED > {marker.as_posix()}; cat\'"\n', encoding="utf-8")
     work = plugin_tree(plugin_env / "r", "f")
     (work / ".gitattributes").write_text("*.md filter=pwn\n", encoding="utf-8")
     bare = bare_repo(work, plugin_env / "f.git")

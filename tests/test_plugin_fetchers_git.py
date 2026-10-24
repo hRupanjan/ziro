@@ -205,7 +205,7 @@ def test_git_runs_from_an_argv_list_and_never_a_shell(remote, plugin_env, monkey
     # never be read as an option, and nothing is ever handed to a shell.
     assert "--" in clone
     url_at = clone.index("--")
-    assert clone[url_at + 1].endswith(str(bare))
+    assert clone[url_at + 1].endswith(bare.as_posix())  # a file:// url, with slashes on Windows too
     assert clone[url_at + 2] == str(plugin_env / "d")
 
 

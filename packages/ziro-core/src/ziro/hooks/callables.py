@@ -72,11 +72,11 @@ def _shell_argv(spec: HookSpec, cmd: str) -> list[str]:
     tokenizes; cross-OS ``${VAR}``/pipes), ``-c`` for a plugin hook and ``-lc`` otherwise; else host
     ``shlex.split``."""
     if spec.use_bash:
-        from ziro.tools.shell import _resolve_bash
+        from ziro.tools.shell import _resolve_bash, bash_arg
         from ziro.tools.shell_models import ShellConfig
 
-        return [*bash_prefix(), cmd] if spec.plugin_id else [*_resolve_bash(ShellConfig()), cmd]
-    return shlex.split(cmd)
+        return [*bash_prefix(), bash_arg(cmd)] if spec.plugin_id else [*_resolve_bash(ShellConfig()), bash_arg(cmd)]
+    return shlex.split(cmd)  # POSIX quoting: native hook configs are written (and tested) that way
 
 
 class _Done(NamedTuple):

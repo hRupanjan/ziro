@@ -3946,8 +3946,8 @@ async def _type_macro(app, pilot):
     inp = app.query_one(ChatInput)
     inp.value = "#mp:x"
     await pilot.press("enter")
-    for _ in range(10):
-        await pilot.pause()
+    for _ in range(400):  # the macro starts a shell first: seconds on Windows
+        await pilot.pause(0.05)
         if isinstance(app.screen, ApprovalModal):
             break
     assert isinstance(app.screen, ApprovalModal)
@@ -4094,8 +4094,8 @@ async def test_queued_macro_is_awaited_by_the_drain_not_a_new_worker(monkeypatch
         await pilot.pause()
         app.commands.register(cmd)
         drain = app.run_worker(app._drain_seq(["#mp:x", "second"]), exclusive=True)
-        for _ in range(10):
-            await pilot.pause()
+        for _ in range(400):  # the macro starts a shell first: seconds on Windows
+            await pilot.pause(0.05)
             if isinstance(app.screen, ApprovalModal):
                 break
         await pilot.click("#opt-allow")

@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import dataclasses
 import re
+import sys
 import time
 
 import psutil
@@ -187,7 +188,10 @@ async def test_spawn_never_inherits_stdio(tmp_path, monkeypatch):
     pipe = asyncio.subprocess.PIPE
     assert (seen["stdin"], seen["stdout"], seen["stderr"]) == (pipe, pipe, pipe)
     assert seen["limit"] == HEADER_CAP and seen["cwd"] == str(tmp_path.resolve())
-    assert seen["start_new_session"] is True  # its own process group
+    if sys.platform == "win32":  # no sessions there: its own process group, hidden, and in a job object
+        assert seen["creationflags"] & 0x00000200 and seen["creationflags"] & 0x08000000
+    else:
+        assert seen["start_new_session"] is True  # its own process group
     assert "OPENAI_API_KEY" not in seen["env"] and seen["env"]["FAKE_LSP_MODE"] == ""  # the scrubbed env
 
 
@@ -284,6 +288,32 @@ async def test_a_shared_budget_covers_every_server(tmp_path):
         await a.sync_document(f, force_change=True)
     await until(lambda: a.state != "running")
     assert a.state == "failed" and "restart budget" in a.last_error
+
+
+async def test_timeouts_that_start_in_one_clock_tick_still_count(tmp_path, monkeypatch):
+    """time.monotonic() ticks every ~16 ms on Windows: a request that begins right after the previous one timed
+    out can carry the very same loop time, and the stall was then never counted (the hung server lived on)."""
+    import types
+
+    srv = _srv(fake_spec(tmp_path, mode="hang_hover", requestTimeout=100, maxRestarts=0))
+    assert await srv.ensure_started()
+    pid = srv.pid
+    frozen = types.SimpleNamespace(time=lambda: 1000.0)
+
+    class Frozen:
+        def __getattr__(self, name):
+            return getattr(asyncio, name)
+
+        @staticmethod
+        def get_running_loop():
+            return frozen
+
+    monkeypatch.setattr(server_mod, "asyncio", Frozen())
+    for _ in range(3):
+        with pytest.raises(asyncio.TimeoutError):
+            await srv.request("textDocument/hover", {})
+    assert srv.state == "failed" and "stopped answering" in srv.last_error
+    await until(lambda: _gone(pid))
 
 
 async def test_a_server_whose_requests_keep_timing_out_is_killed(tmp_path):
@@ -635,7 +665,7 @@ async def test_concurrent_syncs_of_one_file_open_it_once_with_increasing_version
         return await real_notify(self, method, params)
 
     f = tmp_path / "a.py"
-    f.write_text("hello\n", encoding="utf-8")
+    f.write_bytes(b"hello\n")  # write_text would store CRLF on Windows and change the byte count
     srv = _srv(fake_spec(tmp_path))
     assert await srv.ensure_started()
     monkeypatch.setattr(JsonRpcConnection, "notify", slow_notify)
@@ -703,7 +733,8 @@ async def test_a_setsid_grandchild_does_not_survive_stop(tmp_path):
     try:
         assert await srv.ensure_started()
         child = _child_pid(tmp_path)
-        assert psutil.pid_exists(child) and psutil.Process(child).ppid() == srv.pid
+        # a descendant: on Windows the server is the child of a launcher (the venv python.exe, a .cmd shim)
+        assert psutil.pid_exists(child) and child in {c.pid for c in psutil.Process(srv.pid).children(recursive=True)}
         await srv.stop()
         await until(lambda: _gone(child))
     finally:

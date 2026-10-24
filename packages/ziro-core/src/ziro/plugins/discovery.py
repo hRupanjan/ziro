@@ -85,7 +85,9 @@ def load_enabled_state(*, strict: bool = False) -> dict[str, bool]:
     (never raises). ``strict`` raises ``ValueError`` when the file EXISTS but is unreadable
     or malformed, for a caller that must not read that as "nothing is disabled"."""
     try:
-        data = json.loads(_state_path().read_text(encoding="utf-8"))
+        from ziro.state.fileio import read_text_retry
+
+        data = json.loads(read_text_retry(_state_path()))
         if not isinstance(data, dict):
             raise ValueError("not a JSON object")
     except FileNotFoundError:
@@ -95,6 +97,22 @@ def load_enabled_state(*, strict: bool = False) -> dict[str, bool]:
             raise ValueError(f"{_STATE_FILE} is unreadable or malformed") from exc
         return {}
     return {str(k): bool(v) for k, v in data.items()}
+
+
+_LAST_GOOD_STATE: dict[str, bool] | None = None  # the last enabled-state map that was read in full
+
+
+def _global_state_or_last_good() -> tuple[dict[str, bool], bool]:
+    """``(state, unreadable)`` for activation. A state file that exists but cannot be read (held by a scanner,
+    truncated) never reads as "nothing disabled": the last map read in full stands in, and with none every
+    plugin without an explicit decision stays off for now."""
+    global _LAST_GOOD_STATE
+    try:
+        _LAST_GOOD_STATE = state = load_enabled_state(strict=True)
+        return state, False
+    except ValueError:
+        logger.debug("{} could not be read: the last known on/off map stands in (none: plugins without a choice stay off)", _STATE_FILE)
+        return (_LAST_GOOD_STATE, False) if _LAST_GOOD_STATE is not None else ({}, True)
 
 
 def set_enabled(plugin_id: str, enabled: bool) -> None:
@@ -107,7 +125,10 @@ def set_enabled(plugin_id: str, enabled: bool) -> None:
     # the same lock + atomic write the registry and the install ledger use: a reader
     # never sees a half-written file (an empty map would read as "every plugin on").
     with _state_guard(path):
-        state = load_enabled_state()
+        try:
+            state = load_enabled_state(strict=True)
+        except ValueError as exc:  # writing a map built from nothing would erase every other disable flag
+            raise OSError(f"{_STATE_FILE} could not be read, so it was left as it is") from exc
         state[plugin_id] = enabled
         atomic_write_text(path, json.dumps(state, indent=2, sort_keys=True))
 
@@ -1634,7 +1655,7 @@ def effective_active_ids(
     """
     get_registry()
     overrides = thread_plugin_overrides(thread_id) if thread_id else {}
-    global_state = load_enabled_state()
+    global_state, unreadable = _global_state_or_last_good()
     cc = _cc_enabled()
     from ziro.plugins.cc_settings import cc_key
 
@@ -1650,7 +1671,7 @@ def effective_active_ids(
     for p in plugins:
         explicit = overrides.get(p.id, global_state.get(p.id, cc.get(cc_key(p.id))))
         if explicit is None:
-            explicit = getattr(p, "default_enabled", True)
+            explicit = False if unreadable else getattr(p, "default_enabled", True)
         elif explicit is False:
             blocked.add(p.id)
         if p.id in policy_blocked:

@@ -347,13 +347,15 @@ def test_interrupt_beats_modify_in_the_cc_group(tmp_path):
 
 
 def test_handlers_differing_only_in_on_failure_both_run(tmp_path):
-    log = tmp_path / "n.txt"
-    s = f"import sys; open(r'{log}', 'a').write('x'); sys.exit(3)\n"
+    log = tmp_path / "n"
+    log.mkdir()
+    # one file per process: two processes appending to one file overwrite each other on Windows
+    s = f"import os, sys; open(os.path.join(r'{log}', str(os.getpid())), 'w').write('x'); sys.exit(3)\n"
     cont = _cc("a", "PreToolUse", HookEvent.pre_tool, s, tmp_path)
     block = _cc("b", "PreToolUse", HookEvent.pre_tool, s, tmp_path, onFailure="block")
     block = block.model_copy(update={"cc": block.cc.model_copy(update={"args": cont.cc.args})})
     out = _runner([cont, block]).run(HookEvent.pre_tool, _pre_tool_ctx())
-    assert log.read_text() == "xx" and out.verb == "deny"
+    assert len(list(log.iterdir())) == 2 and out.verb == "deny"
 
 
 def test_decided_by_without_a_plugin_id(tmp_path):

@@ -2,6 +2,8 @@ import json
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from ziro_cli.cli.plugin import run
 
 GOOD = {"name": "good-plugin", "version": "1.0.0", "description": "d", "author": "a"}
@@ -151,7 +153,10 @@ def test_json_output_is_sanitized(tmp_path, capsys):
 
 def test_a_hostile_directory_name_is_sanitized(tmp_path, capsys):
     d = tmp_path / "x\x1b[31my"
-    (d / ".claude-plugin").mkdir(parents=True)
+    try:
+        (d / ".claude-plugin").mkdir(parents=True)
+    except OSError:  # a control character is not valid in a Windows file name: nothing to sanitize there
+        pytest.skip("this file system cannot hold a control character in a name")
     (d / ".claude-plugin" / "plugin.json").write_text(json.dumps(GOOD), encoding="utf-8")
     run(["validate", str(d)])
     out = capsys.readouterr().out

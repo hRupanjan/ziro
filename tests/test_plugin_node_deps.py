@@ -373,6 +373,15 @@ def test_a_headless_install_notes_the_reason_and_a_session_repairs_it(nodemarket
     assert node_deps.ensure_enabled_node_deps() == ["Plugin dependencies installed: n. Run /reload-plugins to apply"]
 
 
+def test_an_unreadable_state_file_installs_packages_for_no_plugin(nodemarket):
+    """A disable flag that cannot be read is not "nothing disabled": a disabled plugin gets no packages."""
+    from ziro.plugins import discovery, installer, node_deps
+    installer.install_from_arg("n@acme", consent=lambda m: "install", headless=True)
+    path = Path(installer.list_installed()["acme/n"]["path"])
+    discovery._state_path().write_text('{"acme/n": fal', encoding="utf-8")
+    assert node_deps.ensure_enabled_node_deps() == [] and not (path / "node_modules").exists()
+
+
 def test_a_pending_trust_update_gets_no_packages_until_the_renewal(nodemarket):
     from ziro.plugins import installer, node_deps
     installer.install_from_arg("n@acme", consent=lambda m: "install")
@@ -684,21 +693,21 @@ def test_the_package_manager_runs_with_a_scrubbed_environment(pm, plugin_env, mo
     env = json.loads((pm / "pm-env.json").read_text(encoding="utf-8"))
     assert "secret-value" not in json.dumps(env)
     assert not [k for k in env if k.startswith("ZIRO_")]
-    cfg = json.loads((pm / "pm-npmrc.json").read_text(encoding="utf-8"))
+    cfg = {k.lower(): v for k, v in json.loads((pm / "pm-npmrc.json").read_text(encoding="utf-8")).items()}  # Windows upper-cases names
     assert cfg["npm_config_userconfig"] == ""
     assert cfg["npm_config_globalconfig"] == ""
     assert cfg["npm_config_registry"] == node_deps.DEFAULT_REGISTRY
 
 
-def test_the_package_manager_is_resolved_to_an_absolute_path(pm, plugin_env, monkeypatch):
-    """A relative entry in PATH resolves against the folder the install runs
-    in, so the executable is made absolute first."""
+def test_a_relative_path_entry_is_never_searched_for_the_package_manager(pm, plugin_env, monkeypatch):
+    """A relative entry in PATH means the folder the install runs in (the plugin's own tree, or a hostile
+    checkout), so it is not searched at all."""
     from ziro.plugins import node_deps
     monkeypatch.setenv("PATH", ".")
     monkeypatch.chdir(plugin_env / "bin")
     d = _trusted(_npm_plugin(plugin_env / "rel"))
-    assert node_deps.install_node_deps("local/n", d).status == "installed"
-    assert (d / "node_modules" / "left-pad").is_dir()
+    result = node_deps.install_node_deps("local/n", d)
+    assert result.status != "installed" and not (d / "node_modules").exists()
 
 
 def test_a_node_modules_that_appears_during_the_install_is_never_moved_into(pm, plugin_env):

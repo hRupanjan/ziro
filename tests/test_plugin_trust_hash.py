@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 
+import sys
 import pytest
 
 from tests.plugin_fx import plugin_env  # noqa: F401
@@ -616,6 +617,7 @@ def test_the_signature_sees_a_replaced_file_with_the_same_size_and_mtime(plugin_
     assert trust.tree_signature(d) != before
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no forge-proof change stamp, so a cached trusted verdict is never served there (AGENTS.md, trust hash)")
 def test_the_cache_stays_warm_for_an_unchanged_tree(plugin_env, monkeypatch):
     """The fast path is kept: an unchanged tree is not hashed again."""
     from ziro.core import trust
