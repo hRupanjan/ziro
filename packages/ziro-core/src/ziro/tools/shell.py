@@ -947,21 +947,41 @@ def evaluate_shell_command(
 async def spawn_with_config(
     cfg: ShellConfig, command: str, *, root: Path, cwd: str | None, argv: list[str],
     env: dict, scratch: str = "", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-    stdin=None,
+    stdin=None, own_job: bool = False,
 ):
     """Start ``command`` the way ``cfg`` says: inside the sandbox launcher, through
     bash, through the host shell, or as a bare exec of ``argv``.
 
     The one spawn seam of the shell: ``run_shell`` and the plugin monitors both go
     through it, so a monitor can never run on the host when the agent's shell
-    config sends its commands into a sandbox."""
+    config sends its commands into a sandbox.
+
+    ``own_job`` (Windows only) puts the process and everything it starts into a job object that dies with
+    it (``kill_tree`` ends it): the stand-in for a POSIX process group, which reaches a child whose
+    parent already died."""
+    if own_job and os.name == "nt":
+        proc = await _spawn_shell(cfg, command, root=root, cwd=cwd, argv=argv, env=env, scratch=scratch,
+                                  stdout=stdout, stderr=stderr, stdin=stdin, suspended=True)
+        from ziro.core import winjob
+
+        winjob.adopt(proc.pid, resume=True, handle=winjob.process_handle(proc))
+        return proc
+    return await _spawn_shell(cfg, command, root=root, cwd=cwd, argv=argv, env=env, scratch=scratch,
+                              stdout=stdout, stderr=stderr, stdin=stdin)
+
+
+async def _spawn_shell(
+    cfg: ShellConfig, command: str, *, root: Path, cwd: str | None, argv: list[str],
+    env: dict, scratch: str = "", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    stdin=None, suspended: bool = False,
+):
     kwargs: dict = dict(cwd=cwd, env=env, stdout=stdout, stderr=stderr)
     if stdin is not None:
         kwargs["stdin"] = stdin
     if os.name != "nt":
         kwargs["start_new_session"] = True  # own process group → killpg
     else:
-        kwargs["creationflags"] = 0x00000200  # CREATE_NEW_PROCESS_GROUP
+        kwargs["creationflags"] = 0x00000200 | (0x00000004 if suspended else 0)  # NEW_PROCESS_GROUP [+ SUSPENDED]
 
     if cfg.mode == "sandbox":
         assert cfg.sandbox_launcher is not None  # validator guarantees this

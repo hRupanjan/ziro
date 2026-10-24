@@ -1028,3 +1028,46 @@ async def test_the_monitor_runs_in_the_workspace(tmp_path, monkeypatch):
     finally:
         mgr.stop_all()
     assert "CWD=" + str(ws.resolve()) in text, text
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the job object is the Windows stand-in for a process group")
+async def test_a_monitor_whose_process_died_first_leaves_no_orphan(tmp_path, monkeypatch):
+    """`taskkill /T` walks parent ids, so the child of a process that died before the stop was missed: the
+    monitor's leader is killed here (as a crash would), then the monitor is stopped."""
+    import psutil
+
+    from ziro.plugins.monitors import MonitorManager
+    _bash_or_skip()
+    pidfile = tmp_path / "child.pid"
+    code = ("import subprocess, sys, time\n"
+            "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+            f"open({pidfile.as_posix()!r}, 'w').write(str(c.pid))\n"
+            "time.sleep(120)")
+    _setup(tmp_path, monkeypatch, command=_py(code))
+    mgr = MonitorManager()
+    orphans: list[int] = []
+    try:
+        await mgr.sync(_cfg(tmp_path))
+        for _ in range(300):
+            if pidfile.exists() and pidfile.read_text().strip():
+                break
+            await asyncio.sleep(0.1)
+        child = psutil.Process(int(pidfile.read_text()))
+        orphans = [child.pid, *(c.pid for c in child.children(recursive=True))]
+        leader = mgr._running[0].shell.pid
+        psutil.Process(leader).kill()                  # only the process Ziro started
+        await asyncio.sleep(0.5)
+        mgr.stop_all()
+        await mgr.wait_gone()
+        for _ in range(50):
+            if not any(psutil.pid_exists(p) for p in orphans):
+                break
+            await asyncio.sleep(0.1)
+        assert not [p for p in orphans if psutil.pid_exists(p)]
+    finally:
+        mgr.stop_all()
+        for p in orphans:
+            try:
+                psutil.Process(p).kill()
+            except psutil.Error:
+                pass
