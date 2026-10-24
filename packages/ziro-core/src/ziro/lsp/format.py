@@ -11,13 +11,13 @@ that need it."""
 from __future__ import annotations
 
 import re
-import unicodedata
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ziro.lsp.uris import read_text_safe, uri_to_path
-from ziro.plugins.text import printable_ascii, prompt_block, strip_ansi
+from ziro.plugins.text import clean_text as _clean_text
+from ziro.plugins.text import printable_ascii, prompt_block
 
 if TYPE_CHECKING:
     from lsprotocol import types
@@ -36,24 +36,13 @@ _HOVER_PARTS = 20  # entries of a hover's contents list that are read
 FIELD_CHARS = 60  # a diagnostic's source and code
 _HEADER = "LSP diagnostics:"
 _SEVERITY_ERROR, _SEVERITY_WARNING = 1, 2
-# control (Cc), format (Cf: bidi marks and overrides, zero-width, BOM), line/paragraph separators,
-# surrogates and private use: nothing a diagnostic needs, all of them able to hide or forge text
-_DROPPED = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs", "Co"})
 _LINE_END = re.compile(r"\r\n|\r|\n")  # LSP lines end only here (str.splitlines also splits on \x0c, \x85, U+2028...)
 Readable = Callable[[Path], bool]  # the file policy of read_file, applied to a path a server named
 
 
 def clean_text(text: object, limit: int = MESSAGE_CHARS, *, keep_newlines: bool = False) -> str:
-    """``text`` without ANSI sequences, control, bidi and invisible format characters. Whitespace
-    runs collapse to one space (newlines stay with ``keep_newlines``), cut at ``limit``. The input
-    is cut first (a hostile answer must not cost a pass over megabytes)."""
-    raw = strip_ansi(str(text)[: limit * 8 + 256])
-    kept = "".join(c if c in "\n\t" or unicodedata.category(c) not in _DROPPED else " " for c in raw)
-    if keep_newlines:
-        kept = "\n".join(" ".join(line.split()) for line in kept.splitlines())
-    else:
-        kept = " ".join(kept.split())
-    return kept[:limit]
+    """The shared plugin-text cleaner (``ziro.plugins.text.clean_text``) with the diagnostic limit."""
+    return _clean_text(text, limit, keep_newlines=keep_newlines)
 
 
 # A credential-named variable with a value (OPENAI_API_KEY=x, GITHUB_TOKEN: x): the name stays, the value goes.

@@ -44,8 +44,9 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 # NB: NOT textual.markup.escape / rich.markup.escape — both leave a lone/unclosed '['
 # (e.g. a plugin fallback title "[Context: …") UNescaped, yet Textual's visualize parser
-# still crashes on it (MarkupError). escape_markup escapes EVERY '['.
-from ziro_cli.tui.widgets import escape_markup as markup_escape
+# still crashes on it (MarkupError). escape_markup escapes EVERY "[" (Textual widgets); log_escape is the same for
+# the Rich TranscriptLog, where a backslash before "[" must be doubled too.
+from ziro_cli.tui.widgets import log_escape as markup_escape
 
 from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 from ziro_cli.tui.messages import (

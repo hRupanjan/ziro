@@ -297,7 +297,7 @@ def _worker() -> None:
     try:
         from ziro.plugins import node_deps
 
-        _NOTICES.extend(node_deps.ensure_enabled_node_deps())
+        _NOTICES.extend(node_deps.ensure_enabled_node_deps(stop))
     except Exception as exc:  # noqa: BLE001
         logger.info("plugin Node repair failed: {}", type(exc).__name__)
     if updates_disabled_by_env():
@@ -306,9 +306,13 @@ def _worker() -> None:
 
 
 def stop_auto_update() -> None:
-    """Session teardown: the thread stops waiting and stops between fetches (it is a daemon, so
-    a running fetch ends with the process). Does not block."""
+    """Session teardown: the thread stops waiting and stops between fetches, and the package manager
+    or git it is running is killed with its process tree (they run in their own session, so the end of
+    the process would not reach them). Does not block."""
     _STOP.set()
+    from ziro.core.proctree import kill_all
+
+    kill_all(THREAD_NAME)
 
 
 def schedule_auto_update(*, interactive: bool) -> None:

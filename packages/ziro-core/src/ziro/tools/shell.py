@@ -997,7 +997,7 @@ def make_shell_tool(cfg: ShellConfig):
         )
 
     def _prep(
-        config: RunnableConfig, command: str, cwd: str | None
+        config: RunnableConfig, command: str, cwd: str | None, bins: list[str] | None = None
     ) -> tuple[GateDecision | None, dict, Path | None, str | None]:
         """Shared gate + env + scratch resolution for every shell entry point.
 
@@ -1048,7 +1048,8 @@ def make_shell_tool(cfg: ShellConfig):
         if cfg.mode != "sandbox":
             from ziro.plugins.extras import plugin_bin_dirs
 
-            bins = plugin_bin_dirs(configurable)
+            if bins is None:
+                bins = plugin_bin_dirs(configurable)
             if bins:
                 env[PLUGIN_BIN_ENV] = os.pathsep.join(bins)
                 if not _path_export(cfg):
@@ -1184,11 +1185,16 @@ def make_shell_tool(cfg: ShellConfig):
         Note: this agent's shell policy may force foreground or background
         regardless of what you pass here.
         """
+        bins: list[str] | None = None
         if cfg.mode != "sandbox":
             # First call shells out to npm; keep it off the event loop. _prep then
             # reads the cached value.
             await asyncio.to_thread(_npm_global_root)
-        decision, env, scratch_dir, err = _prep(config, command, cwd)
+            # The plugin bin/ set walks every trusted plugin tree (a signature each): off the loop too.
+            from ziro.plugins.extras import plugin_bin_dirs
+
+            bins = await asyncio.to_thread(plugin_bin_dirs, config.get("configurable") or {})
+        decision, env, scratch_dir, err = _prep(config, command, cwd, bins)
         if err is not None:
             return err
         assert decision is not None

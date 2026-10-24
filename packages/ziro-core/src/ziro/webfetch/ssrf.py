@@ -17,6 +17,7 @@ Import-light: the standard library only.
 from __future__ import annotations
 
 import ipaddress
+import socket
 
 __all__ = ["classify_address"]
 
@@ -31,10 +32,16 @@ def classify_address(addr: str) -> bool:
     An address that cannot be parsed is not classified (the caller refuses an
     unresolvable host separately).
     """
+    text = addr.split("%", 1)[0]  # strip zone id
     try:
-        ip = ipaddress.ip_address(addr.split("%", 1)[0])  # strip zone id
+        ip = ipaddress.ip_address(text)
     except ValueError:
-        return False
+        # The legacy numeric forms every resolver and socket call still accept: ``2130706433``,
+        # ``127.1``, ``0x7f000001``, ``0177.0.0.1``. They name an IPv4 address, so they are judged as one.
+        try:
+            ip = ipaddress.IPv4Address(socket.inet_aton(text))
+        except (OSError, ValueError, UnicodeError):
+            return False
     if isinstance(ip, ipaddress.IPv6Address):
         # An IPv6 form that carries an IPv4 address is as public as that address.
         # Python unwraps mapped, 6to4 and Teredo; NAT64 (64:ff9b::/96) and the

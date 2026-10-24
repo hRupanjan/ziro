@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.plugin_fx import bare_repo, commit_all, fake_bin, git, plugin_env, plugin_tree  # noqa: F401
+from tests.plugin_fx import bare_repo, commit_all, consent_ledger, fake_bin, git, plugin_env, plugin_tree  # noqa: F401
 
 
 # --- finding 1: the node-deps record lives OUTSIDE the plugin tree ----------------
@@ -346,5 +346,6 @@ def _npm_plugin(root: Path, name: str = "n") -> Path:
 def _trusted(d: Path, pid: str = "local/n") -> Path:
     from ziro.core import trust
 
+    consent_ledger(pid, d, trusted=True)      # the ledger owns the tree first (a staged install)
     trust.record_plugin_trust(pid, d)
     return d

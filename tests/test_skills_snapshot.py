@@ -68,7 +68,7 @@ def test_snapshot_is_byte_stable():
 
 
 def test_plugin_toggle_changes_version_with_same_library():
-    p = meta("cc:pdf", origin="plugin", plugin="x")
+    p = meta("cc:pdf", origin="plugin", plugin="market/x")
     on, off = snap([p], active_plugin_ids={"market/x"}), snap([p], active_plugin_ids=set())
     assert on.ids == {"cc:pdf"}
     assert off.ids == frozenset()

@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -318,6 +319,10 @@ def _config_path() -> Path:
 
 
 _SET_MARK = "$sensitive_set"  # not a valid option key; lists the sensitive keys held in the keyring
+# not a valid option key either: the canonical hash of the marketplace SOURCE the stored values were
+# entered for. A marketplace alias is a local name, so another source under the same alias (and the
+# same plugin id) must never read or inherit them.
+_ORIGIN_MARK = "$origin"
 
 
 def _load_store() -> dict[str, dict[str, object]]:
@@ -389,13 +394,65 @@ def _quarantine_bad_store() -> None:
         pass  # missing: nothing to keep; unreadable: _load_store raises
 
 
-def _update_store(change: Callable[[dict[str, dict[str, object]]], bool]) -> None:
-    """Re-read the store under the lock, apply ``change`` (True = modified), save atomically."""
+def _update_store(
+    change: Callable[[dict[str, dict[str, object]]], bool], *, bind: tuple[str, str] | None = None,
+) -> None:
+    """Re-read the store under the lock, apply ``change`` (True = modified), save atomically.
+
+    ``bind`` is ``(plugin id, source key)``: a modified entry is stamped with the source it belongs to."""
     with _locked():
         _quarantine_bad_store()
         store = _load_store()
         if change(store):
+            if bind is not None and bind[1] and bind[0] in store:
+                store[bind[0]][_ORIGIN_MARK] = bind[1]
             _save_store(store)
+
+
+def _stored(plugin_id: str, origin_key: str) -> dict[str, object]:
+    """The stored options of a plugin, ``{}`` when they were entered for ANOTHER marketplace source.
+
+    An entry without a source mark predates it: it is adopted by the source that asks first, once."""
+    entry = _load_store().get(plugin_id, {})
+    have = entry.get(_ORIGIN_MARK)
+    if not origin_key:
+        return entry
+    if have is None and entry:
+        try:
+            _update_store(lambda store: plugin_id in store and _ORIGIN_MARK not in store[plugin_id],
+                          bind=(plugin_id, origin_key))
+        except (UserConfigError, UserConfigReadError):
+            logger.debug("the plugin options could not be bound to their source")
+        return entry
+    return {} if have != origin_key else entry
+
+
+def _rebind(plugin: Plugin) -> None:
+    """Before a write: options entered for another source are dropped (secrets included), none carry over."""
+    want = plugin.origin_key
+    have = _load_store().get(plugin.id, {}).get(_ORIGIN_MARK)
+    if want and have is not None and have != want:
+        forget_plugin(plugin.id)
+
+
+def _cc_layer(plugin: Plugin) -> Mapping[str, object] | None:
+    """The Claude Code ``pluginConfigs`` defaults of a plugin: a plugin from another source does not read them.
+
+    ``deploy@acme`` in CC's settings belongs to CC's marketplace ``acme``; a Ziro install that registered
+    its own marketplace under that alias gets them only when both marketplaces have one source."""
+    cfg = cc_settings.load_cc_settings(cc_settings.default_project_dir()).plugin_configs.get(
+        cc_settings.cc_key(plugin.id))
+    if cfg is not None and plugin.origin != "claude-code" and plugin.origin_key != _cc_market_key(plugin.id):
+        return None
+    return cfg
+
+
+def _cc_market_key(plugin_id: str) -> str:
+    from ziro.plugins import discovery
+
+    market = plugin_id.partition("/")[0]
+    return discovery.marketplace_source_key(
+        discovery._cc_market_source(cc_settings.user_settings_dir() / "plugins", market))
 
 
 def _plugin(plugin_id: str) -> Plugin | None:
@@ -463,8 +520,8 @@ def _values(plugin: object, *, include_sensitive: bool, peek: bool = False) -> d
     the only thing that lets a secret be read at all."""
     pid: str = getattr(plugin, "id", "")
     schema = _schema(plugin)
-    stored = _load_store().get(pid, {})
-    cc = cc_settings.load_cc_settings(cc_settings.default_project_dir()).plugin_configs.get(cc_settings.cc_key(pid), {})
+    stored = _stored(pid, getattr(plugin, "origin_key", ""))
+    cc = (_cc_layer(plugin) if hasattr(plugin, "origin_key") else None) or {}  # type: ignore[arg-type]
     held = stored.get(_SET_MARK)
     held_keys = held if isinstance(held, list) else []
     have_keyring = include_sensitive and not peek and any(k in held_keys for k, o in schema.items() if o.sensitive) \
@@ -513,6 +570,8 @@ def _option(plugin_id: str, key: str) -> UserConfigOption:
 
 def set_value(plugin_id: str, key: str, value: str) -> None:
     opt = _option(plugin_id, key)
+    origin = _require(plugin_id).origin_key
+    _rebind(_require(plugin_id))
     try:
         typed = _coerce(opt, value)
     except ValueError as exc:
@@ -532,14 +591,14 @@ def set_value(plugin_id: str, key: str, value: str) -> None:
             failure = type(exc).__name__  # raised below, outside the handler: no secret in __context__
         if failure:
             raise UserConfigError(f"The OS credential store refused {key}: {failure}")
-        _update_store(lambda store: _mark_held(store, plugin_id, key, held=True))
+        _update_store(lambda store: _mark_held(store, plugin_id, key, held=True), bind=(plugin_id, origin))
         return
 
     def change(store: dict[str, dict[str, object]]) -> bool:
         store.setdefault(plugin_id, {})[key] = typed
         return True
 
-    _update_store(change)
+    _update_store(change, bind=(plugin_id, origin))
 
 
 def _mark_held(store: dict[str, dict[str, object]], plugin_id: str, key: str, *, held: bool) -> bool:
@@ -610,7 +669,8 @@ _MISSING = object()
 
 
 def mark_configured(plugin_id: str) -> None:
-    _require(plugin_id)
+    plugin = _require(plugin_id)
+    _rebind(plugin)
 
     def change(store: dict[str, dict[str, object]]) -> bool:
         if plugin_id in store:
@@ -618,12 +678,17 @@ def mark_configured(plugin_id: str) -> None:
         store[plugin_id] = {}
         return True
 
-    _update_store(change)
+    _update_store(change, bind=(plugin_id, plugin.origin_key))
 
 
 def is_configured(plugin_id: str) -> bool:
-    cc = cc_settings.load_cc_settings(cc_settings.default_project_dir()).plugin_configs
-    return plugin_id in _load_store() or cc_settings.cc_key(plugin_id) in cc
+    plugin = _plugin(plugin_id)
+    if plugin is None:
+        cc = cc_settings.load_cc_settings(cc_settings.default_project_dir()).plugin_configs
+        return plugin_id in _load_store() or cc_settings.cc_key(plugin_id) in cc
+    entry = _load_store().get(plugin_id)
+    ours = entry is not None and (not plugin.origin_key or entry.get(_ORIGIN_MARK, plugin.origin_key) == plugin.origin_key)
+    return ours or _cc_layer(plugin) is not None
 
 
 def missing_required(plugin: Plugin) -> list[str]:

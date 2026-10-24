@@ -41,6 +41,7 @@ from langgraph.errors import GraphBubbleUp, GraphRecursionError
 from loguru import logger
 
 from ziro.core.agent_profiles import AgentProfile, get_subagent_profile, list_subagent_profiles
+from ziro.plugins.text import printable_ascii
 from ziro.graph.graph import build_graph
 from ziro.graph.state import collect_turn_reply, extract_text, is_synthetic_human
 from ziro.memory.models import MemoryConfig
@@ -605,10 +606,12 @@ async def run_subagent(
                 HookEvent.subagent_start, config, state=state, tool_name=agent_id,
                 event_data={"agent_id": run_id, "agent_type": agent_id}))
             if start.context_text:
-                first_message = (f"{first_message}\n\n{hook_feedback_label('SubagentStart')}\n"
-                                 f"{escape_context(start.context_text)}")
+                from ziro.plugins.text import clean_text, prompt_block
+
+                body = clean_text(escape_context(start.context_text), 20000, keep_newlines=True)
+                first_message = f"{first_message}\n\n{prompt_block(hook_feedback_label('SubagentStart'), body)}"
             for note in start.notices:
-                logger.info("SubagentStart hook notice: {}", note)
+                logger.info("SubagentStart hook notice: {}", printable_ascii(note))
         except Exception:  # noqa: BLE001 - a hook must never break a subagent run
             pass
     last_error: Exception | None = None
@@ -690,7 +693,7 @@ async def run_subagent(
                 except Exception:  # noqa: BLE001 - a hook must never break a subagent run
                     break
                 for note in stop.notices:
-                    logger.info("SubagentStop hook notice: {}", note)
+                    logger.info("SubagentStop hook notice: {}", printable_ascii(note))
                 if stop.verb != "deny" or round_no >= MAX_SUBAGENT_STOP_CONTINUATIONS:
                     break
                 try:  # the same child graph and config: the child continues its own thread

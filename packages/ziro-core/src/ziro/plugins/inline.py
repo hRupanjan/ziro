@@ -12,7 +12,7 @@ It writes no installed, enabled or trust ledger, and nothing here trusts anythin
   hash, off under ``ZIRO_STRICT_SECURITY`` and in headless runs) like any other
   plugin, and ``/plugins trust inline/<hex>/<name>`` is how a user grants it (D65). The hash skips a
   root ``node_modules``, ``.mcpb-cache`` and ``.git`` because an installed tree is staged and
-  stripped; an inline tree is loaded in place, so one that holds unhashed code there is never
+  stripped; every tree loaded in place (an inline one too) that holds unhashed code there is never
   trusted (``trust.unhashed_root_content``).
 * A ``.zip`` is UNTRUSTED input. It is extracted only through the PR 6 bundle
   machinery (:func:`ziro.plugins.bundles.ensure_extracted`), which uses PR 5's
@@ -317,11 +317,6 @@ def load_inline_plugins(
             if name in first_dir:
                 logger.warning("--plugin-dir {}@inline is given twice; keeping {}", _show(name), _show(first_dir[name]))
                 continue
-            unhashed = trust.unhashed_root_content(plugin.id, root)
-            if unhashed:
-                plugin.import_errors.append(
-                    f"never trusted: {', '.join(unhashed)} at the plugin root would run code the trust hash does not "
-                    "cover (a --plugin-dir tree is loaded in place); remove it or install the plugin")
             first_dir[name] = root
             out.append(plugin)
         except Exception as exc:  # noqa: BLE001 - one bad entry never sinks discovery

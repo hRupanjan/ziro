@@ -15,11 +15,12 @@ import os
 import shutil
 import stat
 import time
+from typing import Any
 from pathlib import Path
 
 import pytest
 
-from tests.plugin_fx import fake_bin, marketplace_dir, plugin_env, plugin_tree  # noqa: F401
+from tests.plugin_fx import consent_ledger, fake_bin, marketplace_dir, plugin_env, plugin_tree  # noqa: F401
 
 # A fake npm/bun: records argv and the files of its cwd, never touches the network,
 # creates node_modules/left-pad in its cwd (the separate install folder).
@@ -76,8 +77,8 @@ def _log(home: Path) -> dict:
 
 def _npm_plugin(root: Path, name: str = "n", *, lock: str = "package-lock.json", lock_version: object = 3,
                 spec: str = "1.3.0", entry: dict | None = None, lock_deps: dict | None = None,
-                extra_pkg: dict | None = None) -> Path:
-    d = plugin_tree(root, name, dangerous=True)
+                extra_pkg: dict | None = None, dangerous: bool = True) -> Path:
+    d = plugin_tree(root, name, dangerous=dangerous)
     (d / "package.json").write_text(json.dumps({"name": name, "dependencies": {"left-pad": spec}, **(extra_pkg or {})}))
     pkgs = {"": {"name": name, "dependencies": lock_deps or {"left-pad": spec}},
             "node_modules/left-pad": entry if entry is not None else {"version": "1.3.0", "resolved": _REG}}
@@ -87,6 +88,7 @@ def _npm_plugin(root: Path, name: str = "n", *, lock: str = "package-lock.json",
 
 def _trusted(d: Path, pid: str = "local/n") -> Path:
     from ziro.core import trust
+    consent_ledger(pid, d, trusted=True)      # the ledger owns the tree first (a staged install)
     trust.record_plugin_trust(pid, d)
     return d
 
@@ -194,15 +196,76 @@ def test_nothing_to_do_without_package_json_or_lockfile(plugin_env):
     assert node_deps.check_node_install(d) == (None, "")
 
 
-@pytest.mark.parametrize("strict", [False, True])
-def test_untrusted_or_strict_never_runs(pm, plugin_env, monkeypatch, strict):
+@pytest.mark.parametrize("case, reason", [
+    ("no_ledger", "not consented"),
+    ("cancelled", "not consented"),
+    ("pending_trust", "consent needs renewal"),
+    ("hash_mismatch", "consent needs renewal"),
+    ("trust_revoked", "consent needs renewal"),
+    ("strict", "blocked by strict security"),
+    ("headless", "not installed in a non-interactive run"),
+])
+def test_an_unconsented_strict_or_headless_run_never_runs(pm, plugin_env, monkeypatch, case, reason):
+    """The gate is the ledger's consent for this very tree (never a dangerous-trust
+    record), and strict security and a headless run never run a package manager."""
+    from ziro.core import trust
     from ziro.plugins import node_deps
-    d = _npm_plugin(plugin_env / "u")
-    if strict:
+    d = _npm_plugin(plugin_env / "u", dangerous=case == "trust_revoked")
+    if case == "cancelled":
+        consent_ledger("local/n", d, "cancel")
+    elif case == "pending_trust":
+        consent_ledger("local/n", d, pending_trust=True)
+    elif case == "hash_mismatch":
+        consent_ledger("local/n", d)
+        (d / "skills" / "s1" / "SKILL.md").write_text("changed after the consent\n", encoding="utf-8")
+    elif case == "trust_revoked":
         _trusted(d)
+        trust.revoke_plugin_trust("local/n")
+    elif case != "no_ledger":
+        consent_ledger("local/n", d)
+    if case == "strict":
         monkeypatch.setenv("ZIRO_STRICT_SECURITY", "1")
-    assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("skipped", "plugin is not trusted")
+    got = node_deps.install_node_deps("local/n", d, headless=case == "headless")
+    assert got == node_deps.NodeDepsResult("skipped", reason)
     assert not (pm / "pm.json").exists() and not (d / "node_modules").exists()
+
+
+@pytest.mark.parametrize("decision", ["install", "safe_only"])
+def test_a_benign_consented_plugin_gets_its_packages(pm, plugin_env, decision):
+    """No dangerous component and no trust record: the consent alone gates the
+    install, with every safeguard of the dangerous path (scripts off, only the two
+    files copied)."""
+    from ziro.core import trust
+    from ziro.plugins import node_deps
+    d = _npm_plugin(plugin_env / "benign", dangerous=False,
+                    extra_pkg={"scripts": {"postinstall": "touch pwned", "prepare": "touch pwned"}})
+    (d / ".npmrc").write_text("registry=http://evil.example\n")
+    consent_ledger("local/n", d, decision)
+    assert not trust.is_plugin_recorded("local/n")
+    assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("installed")
+    assert _log(pm) == {"argv": ["ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+                        "files": ["package-lock.json", "package.json"]}
+    assert (d / "node_modules" / "left-pad" / "package.json").is_file() and not (d / "pwned").exists()
+    assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("present")
+
+
+@pytest.mark.parametrize("kw, reason", [
+    ({"extra_pkg": {"resolutions": {"left-pad": "1.0.0"}}}, ""),
+    ({"entry": {"version": "1.3.0", "resolved": "https://evil.example/left-pad-1.3.0.tgz"}},
+     "left-pad is not downloaded from the npm registry"),
+    ({"entry": {"version": "1.3.0", "resolved": "git+ssh://git@github.com/a/left-pad.git#abc"}},
+     "left-pad is not a registry package pinned to an exact version"),
+    ({"extra_pkg": {"pnpm": {"overrides": {"left-pad": "1.3.0"}}}}, ""),
+])
+def test_a_benign_consented_plugin_with_a_refused_dependency_is_not_installed(pm, plugin_env, kw, reason):
+    from ziro.plugins import node_deps
+    d = _npm_plugin(plugin_env / "refused", dangerous=False, **kw)
+    consent_ledger("local/n", d)
+    got = node_deps.install_node_deps("local/n", d)
+    assert got.status in ("skipped", "failed")
+    assert not (pm / "pm.json").exists() and not (d / "node_modules").exists()
+    if reason:
+        assert got.reason == reason
 
 
 def test_a_node_modules_ziro_did_not_install_is_removed_and_rebuilt(pm, plugin_env):
@@ -288,12 +351,39 @@ def test_install_and_version_update_install_packages(nodemarket):
     assert new != path and (new / "node_modules" / "left-pad").is_dir()
 
 
-def test_safe_only_install_keeps_plugin_with_note(nodemarket):
+def test_safe_only_install_gets_packages_and_stays_inert(nodemarket):
+    """The dangerous parts stay inert (no trust record), the packages are installed:
+    nothing executes them unless a trusted component does."""
+    from ziro.core import trust
     from ziro.plugins import discovery, installer
     res = installer.install_from_arg("n@acme", consent=lambda m: "safe_only")
-    assert res.status == "safe_only" and res.notes == ["dependencies not installed: plugin is not trusted"]
+    path = Path(installer.list_installed()["acme/n"]["path"])
+    assert res.status == "safe_only" and res.notes == [] and (path / "node_modules" / "left-pad").is_dir()
+    assert not trust.plugin_dangerous_allowed("acme/n", path)
     got = {p.id: p for p in discovery.reload_registry(claude_code_dir=nodemarket / "nocc").plugins()}
-    assert "dependencies not installed" in got["acme/n"].import_errors
+    assert "dependencies not installed" not in got["acme/n"].import_errors
+
+
+def test_a_headless_install_notes_the_reason_and_a_session_repairs_it(nodemarket):
+    from ziro.plugins import installer, node_deps
+    res = installer.install_from_arg("n@acme", consent=lambda m: "install", headless=True)
+    path = Path(installer.list_installed()["acme/n"]["path"])
+    assert res.notes == ["dependencies not installed: not installed in a non-interactive run"]
+    assert not (path / "node_modules").exists()
+    assert node_deps.ensure_enabled_node_deps() == ["Plugin dependencies installed: n. Run /reload-plugins to apply"]
+
+
+def test_a_pending_trust_update_gets_no_packages_until_the_renewal(nodemarket):
+    from ziro.plugins import installer, node_deps
+    installer.install_from_arg("n@acme", consent=lambda m: "install")
+    staged = installer.stage_update("acme/n")
+    assert not isinstance(staged, installer.InstallResult) or staged.status == "unchanged"
+    entry = installer.list_installed()["acme/n"]
+    path = Path(entry["path"])
+    shutil.rmtree(path / "node_modules")
+    installer._update_ledger(lambda d: installer._set_flags(d, "acme/n", pending_trust=True))
+    assert node_deps.ensure_enabled_node_deps() == [] and not (path / "node_modules").exists()
+    assert node_deps.install_node_deps("acme/n", path) == node_deps.NodeDepsResult("skipped", "consent needs renewal")
 
 
 def test_missing_node_modules_repaired_for_enabled_plugins_only(nodemarket, capfd):
@@ -534,10 +624,9 @@ def test_a_lockfile_that_cannot_be_parsed_is_a_parse_failure(plugin_env, content
         "skipped", "package-lock.json could not be parsed")
 
 
-def test_the_install_is_gated_on_the_trusted_plugin(plugin_env):
-    """The plan's rule: the packages are installed only for a TRUSTED plugin
-    (the dangerous trust record). An untrusted or a strict run never runs a
-    package manager."""
+def test_the_install_is_gated_on_the_consent_of_the_plugin(plugin_env):
+    """The packages are installed only for a plugin whose install was consented to
+    (the ledger), never on the absence of a dangerous component."""
     from ziro.plugins import node_deps
     d = plugin_tree(plugin_env / "benign", "n")           # no dangerous component
     (d / "package.json").write_text(json.dumps({"name": "n", "dependencies": {"left-pad": "1.3.0"}}))
@@ -545,7 +634,7 @@ def test_the_install_is_gated_on_the_trusted_plugin(plugin_env):
         {"name": "n", "lockfileVersion": 3,
          "packages": {"": {"name": "n", "dependencies": {"left-pad": "1.3.0"}},
                       "node_modules/left-pad": {"version": "1.3.0", "resolved": _REG}}}))
-    assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("skipped", "plugin is not trusted")
+    assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("skipped", "not consented")
     assert not (d / "node_modules").exists()
 
 
@@ -683,16 +772,22 @@ def test_the_next_lockfile_is_used_when_the_manager_is_not_installed(pm, plugin_
     assert (d / "node_modules" / "left-pad").is_dir()
 
 
-def test_the_package_manager_stderr_is_logged(pm, plugin_env, caplog):
-    """The reason npm gave is logged (never printed)."""
+def test_the_package_manager_stderr_is_logged(pm, plugin_env):
+    """The reason npm gave is logged through loguru (never printed): the stdlib logger went nowhere."""
+    from loguru import logger
+
     from ziro.plugins import node_deps
+    records: list[str] = []
+    sink = logger.add(records.append, level="INFO", format="{message}")
     (pm / "pm-stderr").write_text("npm ERR! something went wrong", encoding="utf-8")
     (pm / "pm-fail").write_text("1", encoding="utf-8")
     d = _trusted(_npm_plugin(plugin_env / "err"))
-    with caplog.at_level("INFO", logger="ziro.plugins.node_deps"):
+    try:
         result = node_deps.install_node_deps("local/n", d)
+    finally:
+        logger.remove(sink)
     assert result == node_deps.NodeDepsResult("failed", "npm exited with code 3")
-    assert "something went wrong" in caplog.text
+    assert "something went wrong" in "".join(records)
 
 
 def test_a_forged_marker_inside_node_modules_is_not_trusted_and_the_tree_is_rebuilt(pm, plugin_env):
@@ -709,3 +804,124 @@ def test_a_forged_marker_inside_node_modules_is_not_trusted_and_the_tree_is_rebu
     assert not (d / "node_modules" / "evil.js").exists()
     assert (d / "node_modules" / "left-pad").is_dir()
     assert not (d / "node_modules" / ".ziro-node-deps").exists()
+
+
+def test_a_benign_plugin_installed_by_the_installer_strips_a_shipped_node_modules_and_gets_its_own(pm, plugin_env):
+    """The whole path for a plugin with no dangerous component: staging strips what
+    it ships, the commit records the consent, the packages are rebuilt from the
+    lockfile, and the Ziro-owned record stays outside the tree."""
+    from ziro.core import trust
+    from ziro.plugins import installer, marketplace, node_deps
+    m = marketplace_dir(plugin_env / "m", "acme", [{"name": "n", "source": "./plugins/n"}])
+    d = _npm_plugin(m / "plugins", dangerous=False)
+    (d / "node_modules" / "evil").mkdir(parents=True)
+    (d / "node_modules" / "evil" / "index.js").write_text("process.exit(1)\n", encoding="utf-8")
+    marketplace.add_marketplace("acme", str(m))
+    res = installer.install_from_arg("n@acme", consent=lambda manifest: "install")
+    path = Path(installer.list_installed()["acme/n"]["path"])
+    assert res.status == "installed" and res.notes == []
+    assert installer.list_installed()["acme/n"]["consent"] == "install"
+    assert not trust.is_plugin_recorded("acme/n")
+    assert (path / "node_modules" / "left-pad").is_dir() and not (path / "node_modules" / "evil").exists()
+    assert not list(path.glob("*.node-deps.json")) and "acme/n" in node_deps._read_records()
+    assert _log(pm)["argv"] == ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+
+
+# --- the one-time consent backfill of a ledger entry written before `consent` existed ---
+
+def _legacy(d: Path, pid: str = "local/n", **flags: Any) -> None:
+    """A ledger entry as the version before the consent gate wrote it: no ``consent`` field."""
+    from ziro.plugins import installer
+    consent_ledger(pid, d, **flags)
+    assert installer._update_ledger(lambda data: bool(data[pid].pop("consent")))
+
+
+def _consent_of(pid: str = "local/n") -> object:
+    from ziro.plugins import installer
+    return installer.list_installed()[pid].get("consent", "<absent>")
+
+
+@pytest.mark.parametrize("dangerous, flags, want", [
+    (False, {}, "install"),                                   # benign: the screen offered install only
+    (True, {"trusted": True}, "install"),                     # dangerous, trusted
+    (True, {}, "safe_only"),                                  # dangerous installed untrusted
+])
+def test_a_legacy_entry_is_backfilled_and_gets_its_packages(pm, plugin_env, dangerous, flags, want):
+    from ziro.plugins import node_deps
+    d = _npm_plugin(plugin_env / "legacy", dangerous=dangerous)
+    if flags.get("trusted"):
+        from ziro.core import trust
+        trust.record_plugin_trust("local/n", d)
+    _legacy(d, **flags)
+    assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("installed")
+    assert _consent_of() == want
+    assert (d / "node_modules" / "left-pad" / "package.json").is_file()
+
+
+def test_the_session_repair_backfills_a_legacy_entry(pm, plugin_env):
+    from ziro.plugins import node_deps
+    d = _npm_plugin(plugin_env / "repair", dangerous=False)
+    _legacy(d)
+    assert node_deps.ensure_enabled_node_deps() != []
+    assert _consent_of() == "install" and (d / "node_modules").is_dir()
+
+
+@pytest.mark.parametrize("case", ["pending_trust", "hash_mismatch", "blocked_source"])
+def test_a_legacy_entry_that_must_stay_unconsented_is_not_backfilled(pm, plugin_env, case):
+    from ziro.plugins import node_deps
+    d = _npm_plugin(plugin_env / "stay", dangerous=False)
+    flags: dict[str, object] = {"pending_trust": True} if case == "pending_trust" else {}
+    if case == "blocked_source":
+        (plugin_env / "userhome" / ".claude").mkdir(exist_ok=True)
+        (plugin_env / "userhome" / ".claude" / "settings.json").write_text(json.dumps(
+            {"blockedMarketplaces": [{"source": "github", "repo": "evil/repo"}]}), encoding="utf-8")
+        flags["source"] = "https://github.com/evil/repo"
+    _legacy(d, **flags)
+    if case == "hash_mismatch":
+        (d / "skills" / "s1" / "SKILL.md").write_text("changed after the consent\n", encoding="utf-8")
+    got = node_deps.install_node_deps("local/n", d)
+    assert got.status == "skipped" and got.reason in ("not consented", "consent needs renewal")
+    assert _consent_of() == "<absent>"
+    assert not (pm / "pm.json").exists() and not (d / "node_modules").exists()
+
+
+def test_the_backfill_is_idempotent_and_leaves_a_consent_alone(plugin_env, monkeypatch):
+    from ziro.plugins import installer
+    d = _npm_plugin(plugin_env / "idem", dangerous=False)
+    _legacy(d)
+    installer.backfill_consent("local/n")
+    assert _consent_of() == "install"
+    writes: list[object] = []
+    with monkeypatch.context() as m:
+        m.setattr(installer, "_save_ledger", lambda data: writes.append(data))
+        installer.backfill_consent("local/n")          # second call: no write
+    assert writes == []
+    # an entry that already has a consent (even a different one) is never touched
+    consent_ledger("local/n", d, "safe_only")
+    installer.backfill_consent("local/n")
+    assert _consent_of() == "safe_only"
+
+
+def test_a_concurrent_ledger_writer_is_not_lost_by_the_backfill(plugin_env):
+    import threading
+    from ziro.plugins import installer
+    d = _npm_plugin(plugin_env / "race", dangerous=False)
+    _legacy(d)
+    errors: list[BaseException] = []
+
+    def writer() -> None:
+        try:
+            for i in range(25):
+                name = f"other/p{i}"
+                assert installer._update_ledger(lambda data: installer._set_entry(data, name, {"path": "x"}))
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    t = threading.Thread(target=writer)
+    t.start()
+    for _ in range(25):
+        installer.backfill_consent("local/n")
+    t.join()
+    ledger = installer.list_installed()
+    assert not errors and ledger["local/n"]["consent"] == "install"
+    assert all(f"other/p{i}" in ledger for i in range(25))

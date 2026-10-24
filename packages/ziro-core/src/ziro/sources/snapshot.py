@@ -80,17 +80,15 @@ def build_skills_snapshot(
     """Render one snapshot.
 
     ``view`` (a scoped child's allowlist) filters first; then plugin-origin
-    entries whose owner is in neither ``active_plugin_ids`` nor those ids' last
-    ``/`` segments are dropped (skipped entirely when ``active_plugin_ids`` is
+    entries whose owner (a FULL plugin id: two plugins can share a last segment)
+    is not in ``active_plugin_ids`` are dropped (skipped entirely when ``active_plugin_ids`` is
     ``None``, meaning "no plugin filter"). ``auto`` resolves to ``catalog`` while
     the library renders within ``limits`` (max skills, max chars), else to
     ``search``; an empty library always renders ``"no skills available"``.
     """
     selected = [m for m in metas if view is None or m.skill_id in view]
     if active_plugin_ids is not None:
-        accepted = set(active_plugin_ids) | {
-            str(active).rsplit("/", 1)[-1] for active in active_plugin_ids
-        }
+        accepted = set(active_plugin_ids)
         selected = [
             m
             for m in selected

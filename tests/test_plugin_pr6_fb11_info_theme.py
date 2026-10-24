@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.plugin_fx import plugin_env  # noqa: F401
+from tests.plugin_fx import consent_ledger, plugin_env  # noqa: F401
 from tests.test_plugin_bundles import _zip
 from ziro.core import trust
 from ziro.plugins import discovery
@@ -43,6 +43,7 @@ def _plugin(tmp_path: Path, monkeypatch, *, ref: str = "./w.mcpb", archive: bool
     reg.add(plugin)
     monkeypatch.setattr(discovery, "_REGISTRY", reg)
     if trusted:
+        consent_ledger(plugin.id, d)  # a staged install: its bundle extraction lives in the tree
         assert trust.record_plugin_trust(plugin.id, d)
     return plugin, d
 

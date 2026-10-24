@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Literal, TypeVar
 
 from loguru import logger
 
+from ziro.plugins.text import clean_notice
 from ziro.hooks.cc import MAX_REASON, CcHookResult, cap_hook_text, cc_decision, effective_timeout
 from ziro.hooks.events import EventChannel, _in_thread, _Sub, lifecycle_event, run_coro_blocking
 from ziro.hooks.models import (
@@ -135,9 +136,12 @@ def _cap(d: HookDecision, name: str, ctx: HookContext, limit: int) -> HookDecisi
     tid = ctx.config.get("thread_id")
 
     def cut(text: str) -> str:
-        return cap_hook_text(text, hook_name=name, thread_id=tid if isinstance(tid, str) else None, limit=limit)
+        # the text is cleaned once, here, before the REPL, the TUI, the log or the model sees it: ESC
+        # sequences (a terminal reset, an OSC title), bidi overrides and other control characters go
+        return cap_hook_text(clean_notice(text), hook_name=name, thread_id=tid if isinstance(tid, str) else None,
+                             limit=limit)
 
-    return d.model_copy(update={"reason": d.reason[:MAX_REASON], "context": cut(d.context),
+    return d.model_copy(update={"reason": clean_notice(d.reason)[:MAX_REASON], "context": cut(d.context),
                                 "notices": [cut(n) for n in d.notices]})
 
 

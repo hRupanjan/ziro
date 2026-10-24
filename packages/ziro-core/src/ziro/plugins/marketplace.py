@@ -210,7 +210,13 @@ def add_marketplace(name: str, source: str, ref: str | None = None) -> None:
     not one safe install segment (the name becomes a directory name) and for a
     source the Claude Code marketplace policy refuses (D58).
     """
-    _register_marketplace(name, source, source_dict_for(source, ref))
+    spec = source_dict_for(source, ref)
+    helper = fetchers._TRANSPORT_RE.match(source.strip()) is not None  # ``ext::sh -c ...``: a git transport helper
+    if helper or (spec.get("source") == "git" and _remote_git_url(str(spec.get("url") or "")) is None):
+        # plaintext (http, git), file: and transport helpers (ext::) are refused, like an entry's git source
+        raise MarketplaceRefused(
+            f'Marketplace "{printable_ascii(name)}" must use an https or ssh git url (or git@host:path)')
+    _register_marketplace(name, source, spec)
 
 
 def add_marketplace_spec(name: str, spec: Mapping[str, object]) -> None:
@@ -709,6 +715,16 @@ def _canonical_source(spec: Mapping[str, object]) -> str:
         raw = str(spec.get("path") or "")
         return f"{kind}:{posixpath.normpath(raw)}" if raw else f"{kind}:"
     return f"{kind}:"
+
+
+def source_key(source: Mapping[str, object] | None) -> str:
+    """The identity of a marketplace SOURCE: a hash of its canonical form ("" when there is none).
+
+    A marketplace alias is a local name, so ``acme/deploy`` from two different sources is two
+    plugins; stored options, secrets and data belong to this key as well as to the id."""
+    if not source:
+        return ""
+    return hashlib.sha256(_canonical_source(source).encode("utf-8", "replace")).hexdigest()[:32]
 
 
 def _consent_key(name: str, canonical: str) -> str:
@@ -1309,12 +1325,14 @@ def _fetch_marketplace(spec: dict[str, object], dest: Path) -> bool:
     kind = str(spec.get("source", "")).strip().lower()
     raw_ref = spec.get("ref")
     ref = raw_ref if isinstance(raw_ref, str) and raw_ref else None
+    raw_sha = spec.get("sha")
+    sha = raw_sha if isinstance(raw_sha, str) and raw_sha else None  # the pinned commit the user consented to
     if kind == "github":
         url = fetchers.github_clone_url(str(spec.get("repo", "")))
-        fetchers.fetch(SourceSpec("git", url=url, ref=ref), dest)
+        fetchers.fetch(SourceSpec("git", url=url, ref=ref, sha=sha), dest)
         return True
     if kind == "git":
-        fetchers.fetch(SourceSpec("git", url=str(spec.get("url", "")), ref=ref), dest)
+        fetchers.fetch(SourceSpec("git", url=str(spec.get("url", "")), ref=ref, sha=sha), dest)
         return True
     if kind == "directory":
         fetchers.fetch(SourceSpec("local", path=str(spec.get("path", ""))), dest)
@@ -1324,7 +1342,9 @@ def _fetch_marketplace(spec: dict[str, object], dest: Path) -> bool:
         return True
     if kind == "url":
         # the guarded downloader (https only, every hop vetted, bounded)
-        fetchers.fetch_marketplace_json(str(spec.get("url", "")), dest)
+        raw_headers = spec.get("headers")
+        headers = {str(k): str(v) for k, v in raw_headers.items()} if isinstance(raw_headers, dict) else None
+        fetchers.fetch_marketplace_json(str(spec.get("url", "")), dest, headers=headers)
         return True
     return False
 

@@ -20,7 +20,11 @@ under strict rules:
 * the install runs in its OWN folder, holding only ``package.json`` and the
   lockfile (the plugin's own ``.npmrc``, ``bunfig.toml`` and code are never
   copied), with the lifecycle scripts disabled and a frozen lockfile.
-* only for a TRUSTED plugin: an untrusted plugin, an unattended run or
+* only for a CONSENTED plugin (:func:`consent_block`): the install ledger holds
+  the user's ``install`` or ``safe_only`` decision for this very tree. Not a
+  dangerous-trust record: the install itself runs no plugin code (no scripts, a
+  frozen lockfile), so what gates it is the consent, never the absence of a
+  dangerous component. A tree that is not consented to, an unattended run or
   ``ZIRO_STRICT_SECURITY`` never runs a package manager.
 
 ``node_modules`` is OUTSIDE the trust hash (D103), so installing or repairing
@@ -40,24 +44,27 @@ cannot be verified. The ``present`` status therefore only ever applies to a
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
-import logging
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Literal
 from urllib.parse import urlparse
 
-from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree
-from ziro.plugins.fetchers import NPM_DEFAULT_REGISTRY, npm_isolated_env
+from loguru import logger
 
-logger = logging.getLogger(__name__)
+from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree, track, untrack
+from ziro.plugins.fetchers import NPM_DEFAULT_REGISTRY, npm_isolated_env
+from ziro.state.fileio import file_lock
+
 
 # How long a package manager may run (a frozen lockfile install is quick; a
 # hung registry is not).
@@ -689,13 +696,13 @@ def _remove_node_modules(plugin_id: str, root: Path) -> None:
 
 def _skip(reason: str) -> NodeDepsResult:
     """A skipped install (the reason is logged, never printed)."""
-    logger.info("the Node dependencies of a plugin were not installed: %s", reason)
+    logger.info("the Node dependencies of a plugin were not installed: {}", reason)
     return NodeDepsResult("skipped", reason)
 
 
 def _failed(reason: str) -> NodeDepsResult:
     """A failed install (the reason is logged, never printed)."""
-    logger.info("the Node dependencies of a plugin could not be installed: %s", reason)
+    logger.info("the Node dependencies of a plugin could not be installed: {}", reason)
     return NodeDepsResult("failed", reason)
 
 
@@ -750,6 +757,7 @@ def _run_manager(
         start_new_session=os.name != "nt",
         creationflags=CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
     )
+    track(proc)  # a hangup or a quit kills it with the rest of the session's children
     try:
         out, err = proc.communicate(timeout=NODE_INSTALL_TIMEOUT_S)
     except subprocess.TimeoutExpired:
@@ -759,6 +767,8 @@ def _run_manager(
         except Exception:  # noqa: BLE001 - the process is already killed
             pass
         return -1, "", "", True
+    finally:
+        untrack(proc)
     return proc.returncode, out or "", err or "", False
 
 
@@ -767,10 +777,44 @@ def _log_stderr(manager: str, err: str) -> None:
     lines = [line.strip() for line in err.splitlines() if line.strip()]
     if not lines:
         return
-    logger.info("%s said: %s", manager, " | ".join(lines[-5:])[:500])
+    logger.info("{} said: {}", manager, " | ".join(lines[-5:])[:500])
 
 
-def install_node_deps(plugin_id: str, plugin_dir: Path) -> NodeDepsResult:
+def consent_block(plugin_id: str, root: Path, *, headless: bool = False) -> str:
+    """Why the packages of this plugin may not be installed, or ``""`` when they may.
+
+    The ONE gate of every path (install, ``retrust``, session repair, auto-update):
+    strict security and a headless run never run a package manager; otherwise the
+    ledger must hold an ``install`` or ``safe_only`` decision that is not waiting
+    for a renewal and that still matches the tree (the content hash, and the trust
+    record when the plugin has one)."""
+    from ziro.core import trust
+    from ziro.plugins import installer
+
+    if trust.strict_security():
+        return "blocked by strict security"
+    if headless:
+        return "not installed in a non-interactive run"
+    from ziro.plugins import marketplace
+
+    if marketplace.check_source_host({"source": "url", "url": DEFAULT_REGISTRY}):
+        # the registry is a host the install talks to: a host policy that covers it applies (like the npm source kind)
+        return "the npm registry is blocked by the marketplace policy"
+    entry = installer.list_installed().get(plugin_id)
+    if isinstance(entry, dict) and "consent" not in entry:
+        # an entry written before the field existed: the one-time backfill (a no-op otherwise)
+        installer.backfill_consent(plugin_id)
+        entry = installer.list_installed().get(plugin_id)
+    if not isinstance(entry, dict) or entry.get("consent") not in ("install", "safe_only"):
+        return "not consented"
+    if (entry.get("pending_trust")
+            or trust.plugin_content_hash(root) != entry.get("content_hash")
+            or (entry.get("trusted") and not trust.is_plugin_trusted(plugin_id, root))):
+        return "consent needs renewal"
+    return ""
+
+
+def install_node_deps(plugin_id: str, plugin_dir: Path, *, headless: bool = False) -> NodeDepsResult:
     """Install the Node dependencies of a plugin, under the D93 rules.
 
     ``absent`` when the plugin is not a Node plugin, ``present`` when the
@@ -782,14 +826,32 @@ def install_node_deps(plugin_id: str, plugin_dir: Path) -> NodeDepsResult:
         plan, reason = check_node_install(root)
         if plan is None and not reason:
             return NodeDepsResult("absent")
-        from ziro.core import trust
-
-        # The trust check comes FIRST: a tree Ziro may not touch is never
+        # The consent check comes FIRST: a tree Ziro may not touch is never
         # touched, not even to remove a node_modules it does not own.
-        if not trust.plugin_dangerous_allowed(plugin_id, root):
-            return _skip("plugin is not trusted")
+        blocked = consent_block(plugin_id, root, headless=headless)
+        if blocked:
+            return _skip(blocked)
         if plan is None:
             return _skip(reason)
+        # ONE install per plugin at a time (this process's repair thread, an interactive update and a
+        # second Ziro process all end here): the sweep below would delete a running install's folder.
+        with _install_lock(root.parent):
+            return _install_locked(plugin_id, root, plan)
+    except Exception as exc:  # noqa: BLE001 - the packages are never worth an exception
+        return _failed(str(exc))
+
+
+def _install_lock(slot: Path) -> "contextlib.AbstractContextManager[None]":
+    """The cross-process lock of one plugin slot's Node install (the lock file lives outside the tree)."""
+    from ziro.core.paths import resolve_user_root
+
+    name = hashlib.sha256(str(slot.resolve()).encode()).hexdigest()[:24]
+    return file_lock(slot / INSTALL_DIR_PREFIX, lock_path=resolve_user_root() / "locks" / f"node-install-{name}.lock")
+
+
+def _install_locked(plugin_id: str, root: Path, plan: NodePlan) -> NodeDepsResult:
+    """The install proper, under :func:`_install_lock`. Never raises."""
+    try:
         if _installed_by_ziro(plugin_id, root):
             return NodeDepsResult("present")
         # A node_modules Ziro did not install is removed: the packages are
@@ -844,7 +906,7 @@ def install_node_deps(plugin_id: str, plugin_dir: Path) -> NodeDepsResult:
         return _failed(str(exc))
 
 
-def prepare_node_deps(plugin_id: str, plugin_dir: Path) -> NodeDepsResult:
+def prepare_node_deps(plugin_id: str, plugin_dir: Path, *, headless: bool = False) -> NodeDepsResult:
     """Strip what the plugin ships and install its packages.
 
     The ONE path of the install (``installer.commit``) and of the re-consent
@@ -852,20 +914,21 @@ def prepare_node_deps(plugin_id: str, plugin_dir: Path) -> NodeDepsResult:
     its packages never keeps them, and the packages are rebuilt from the hashed
     lockfile. Never raises."""
     try:
-        strip_node_modules(plugin_dir)
+        with _install_lock(Path(plugin_dir).parent):  # the strip and the install are one step per plugin
+            strip_node_modules(plugin_dir)
+            return install_node_deps(plugin_id, plugin_dir, headless=headless)
     except OSError as exc:
         return _failed(f"the shipped node_modules could not be removed: {exc}")
-    return install_node_deps(plugin_id, plugin_dir)
 
 
-def ensure_enabled_node_deps() -> list[str]:
+def ensure_enabled_node_deps(stop: "threading.Event | None" = None) -> list[str]:
     """Install the Node dependencies of every ENABLED plugin that misses them.
 
     Only the plugins in the install ledger are visited (a Claude Code install
     is never touched: Claude Code installed its own packages). A plugin whose
     node_modules is the one Ziro installed is left alone; any other one is
     removed and rebuilt. Returns one notice per plugin whose packages were
-    installed."""
+    installed. ``stop`` ends the pass between two plugins (the session is over)."""
     from ziro.plugins import discovery, installer
 
     notices: list[str] = []
@@ -878,6 +941,8 @@ def ensure_enabled_node_deps() -> list[str]:
     except Exception:  # noqa: BLE001
         state = {}
     for plugin_id in sorted(ledger):
+        if stop is not None and stop.is_set():
+            break
         entry = ledger[plugin_id]
         if not isinstance(entry, dict):
             continue

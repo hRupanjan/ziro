@@ -206,12 +206,12 @@ def bundle_cache_dir(plugin_dir: Path, plugin: "Plugin") -> Path:
     """Where the bundles of a plugin are cached (decision 12, D81).
 
     A Claude Code install never writes inside ``~/.claude/plugins/...``, so its
-    cache is the Ziro data dir. So is an inline plugin's: its tree is loaded in place (or is a
-    zip extraction that a rediscovery rebuilds), and a root ``.mcpb-cache`` there is unhashed
-    code the plugin shipped. Every other origin caches inside the plugin tree, under
-    ``.mcpb-cache/``.
+    cache is the Ziro data dir. So is every tree loaded in place (inline, ``skills-dir``; an inline
+    zip extraction is rebuilt by a rediscovery): a root ``.mcpb-cache`` there is unhashed code that
+    makes the tree untrusted. Every other origin (a staged install) caches inside the plugin tree,
+    under ``.mcpb-cache/``.
     """
-    if plugin.origin in ("claude-code", "inline"):
+    if plugin.origin in ("claude-code", "inline", "skills-dir"):
         from ziro.plugins.vars import plugin_data_dir
 
         return plugin_data_dir(plugin.id) / DATA_CACHE_DIR
@@ -412,26 +412,11 @@ def url_refusal(url: str) -> str:
 
 
 def _policy_refusal(url: str) -> str:
-    """The marketplace-policy refusal for a url ("" when allowed).
+    """The marketplace-policy refusal for a url ("" when allowed): the shared download hop check,
+    which also judges every REDIRECT hop (server-chosen, so the credential rule does not apply)."""
+    from ziro.plugins.fetchers import policy_hop_refusal
 
-    It is the part of ``url_refusal`` that also judges every REDIRECT hop of a
-    download: a hop is server-chosen (a signed CDN url legitimately carries a
-    ``sig=``), so the credential rule does not apply to it, the host policy
-    does.
-    """
-    if not url.lower().startswith("https://"):
-        return "only https downloads are allowed"
-    try:
-        from ziro.plugins import marketplace
-
-        source = {"source": "url", "url": url}
-        blocked = marketplace.check_source(source, allowlist=False)
-        if blocked:
-            return blocked
-        return marketplace.check_source_host(source) or ""
-    except Exception:  # noqa: BLE001 - a policy check must never raise
-        logger.debug("the marketplace policy check failed")
-        return "the bundle url is not allowed by the marketplace policy"
+    return policy_hop_refusal(url)
 
 
 def download_bundle(url: str, dest: Path, *, max_bytes: int | None = None) -> str | None:

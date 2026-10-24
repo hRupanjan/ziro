@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.plugin_fx import consent_ledger
 from tests.test_plugin_bundles import MANIFEST, _zip
 from ziro.core import trust
 from ziro.plugins import discovery
@@ -135,6 +136,7 @@ def _ready_plugin(tmp_path: Path, monkeypatch, manifest: dict[str, object] | Non
     apply_extras(d, p)
     reg = PluginRegistry(); reg.add(p)
     monkeypatch.setattr(discovery, "_REGISTRY", reg)
+    consent_ledger(p.id, d)  # a staged install: its extraction cache lives in the tree
     trust.record_plugin_trust(p.id, d)
     monkeypatch.setattr("ziro.plugins.user_config.get_values", lambda pid, include_sensitive: {"units": "metric"})
     return p, d

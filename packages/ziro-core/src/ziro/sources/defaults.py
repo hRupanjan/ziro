@@ -60,7 +60,7 @@ class ZiroDefaults:
 
                 if d.parent in discovery.enabled_plugin_skill_roots() or self._skill_dirs().get(skill_id) == d:
                     owner = discovery.plugin_skill_owners().get(skill_id)
-                    return "plugin", owner.rsplit("/", 1)[-1] if owner else None
+                    return "plugin", owner
             except Exception:
                 pass
         return "workspace", None

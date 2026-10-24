@@ -74,6 +74,12 @@ def _consent_for(args: argparse.Namespace, verb: str = "Install"):
     return consent
 
 
+def _headless(args: argparse.Namespace) -> bool:
+    """A run nobody could ask: no TTY and no explicit ``--yes``/``--safe`` (the Node
+    packages of a plugin are not installed then)."""
+    return not sys.stdin.isatty() and not (getattr(args, "yes", False) or getattr(args, "safe", False))
+
+
 def _approve_command(args: argparse.Namespace) -> "ApproveFn | None":
     """The ask-first callback for a plugin source that runs a command (D18): None
     off a TTY (the install is refused), else a prompt that shows the exact text.
@@ -164,7 +170,7 @@ def _install(args: argparse.Namespace) -> int:
     print(printable_ascii(f"fetching {fetchers.redact(args.source)} ..."))
     res = installer.install_from_arg(
         args.source, ref=args.ref, scope=args.scope, consent=_consent_for(args),
-        approve_command=_approve_command(args))
+        approve_command=_approve_command(args), headless=_headless(args))
     if res.status == "needs_approval":
         print(fetchers.COMMAND_REFUSED)
         return 1
@@ -191,7 +197,8 @@ def _update(args: argparse.Namespace) -> int:
         print(printable_ascii(f"not installed: {args.id}"))
         return 1
     _refresh_marketplace(args.id)
-    res = installer.update(args.id, consent=_consent_for(args), approve_command=_approve_command(args))
+    res = installer.update(args.id, consent=_consent_for(args), approve_command=_approve_command(args),
+                           headless=_headless(args))
     if res.status == "needs_approval":
         print(fetchers.COMMAND_REFUSED)
         return 1
@@ -233,7 +240,7 @@ def _fire_setup(plugin_id: str) -> None:
 def _retrust(args: argparse.Namespace) -> int:
     from ziro.plugins import installer
 
-    res = installer.retrust(args.id, consent=_consent_for(args, "Trust"))
+    res = installer.retrust(args.id, consent=_consent_for(args, "Trust"), headless=_headless(args))
     print(printable_ascii(_status_line(res)))
     _print_notes(res)
     if res.status in ("installed", "safe_only"):

@@ -538,6 +538,9 @@ async def chat(
             finally:
                 stop.set()
                 producer.cancel()
+                from ziro.plugins.autoupdate import stop_auto_update
+
+                stop_auto_update()  # first: its npm/git child must not outlive the awaits below
                 # D56: the plugin monitors stop FIRST, before any long await: a
                 # slow teardown (an extraction drain, the session-end hook) must
                 # never leave a monitor process alive.
@@ -550,10 +553,21 @@ async def chat(
 
                 await drain_extractions()  # C4: no extraction task outlives the loop
                 await session.end_session()  # D104: teardown SessionEnd (reason other), bounded
-                from ziro.plugins.autoupdate import stop_auto_update
-
-                stop_auto_update()
+                _cancel_children()
                 print("\nGoodbye.")
+
+
+def _cancel_children() -> None:
+    """The session is over: every plugin child still running (an install's npm or git, a hook, the headers
+    helper) is killed with its process tree and no new one starts. They run in their own session, so the
+    exit of this process would not reach them, and a worker thread that waits for one would hold the
+    interpreter's exit (the executor is joined before any atexit hook). Never raises."""
+    try:
+        from ziro.core.proctree import cancel_session
+
+        cancel_session()
+    except Exception:  # noqa: BLE001 - teardown must never raise
+        pass
 
 
 def _stop_monitors() -> None:
@@ -898,6 +912,7 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
             threads[0].join(timeout=5)
         else:
             graph_loop.close()  # flow never completed → nobody else closes it
+        _cancel_children()
     if resume_id:
         # Main thread, post-teardown (alt-screen released) — never from the graph bg thread.
         print(f"\nResume:  ziro --resume {resume_id}")

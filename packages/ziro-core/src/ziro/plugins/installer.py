@@ -27,7 +27,7 @@ trust and the enabled state finally apply to git and marketplace installs).
 
 State: a single user-level ledger ``<USER_ROOT>/plugins/installed.json``
 (``plugin_id -> {source, ref, scope, path, trusted, version, marketplace,
-entry_name, spec, content_hash, pending_trust, installed_at}``). Trust lives in
+entry_name, spec, content_hash, pending_trust, consent, installed_at}``). Trust lives in
 ``trusted.json`` (F34.1). Import-light (stdlib + git subprocess + the canonical
 model); every failure is a returned ``InstallResult`` status, never a raised
 exception to the caller.
@@ -38,7 +38,6 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
-import logging
 import os
 import re
 import shutil
@@ -49,6 +48,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Iterator, Literal
+
+from loguru import logger
 
 from ziro.core import trust
 from ziro.plugins import discovery, fetchers, vars
@@ -62,8 +63,8 @@ from ziro.plugins.text import printable_ascii
 
 if TYPE_CHECKING:  # pragma: no cover - the import is only for the types
     from ziro.plugins.marketplace import PluginListing
+    from ziro.plugins.models import Plugin
 
-logger = logging.getLogger(__name__)
 
 ConsentDecision = Literal["install", "safe_only", "cancel"]
 ConsentFn = Callable[[ConsentManifest], ConsentDecision]
@@ -265,6 +266,17 @@ def _update_ledger(change: Callable[[dict[str, dict]], bool]) -> bool:
 def list_installed() -> dict[str, dict]:
     """The install ledger: ``{plugin_id: {source, ref, scope, path, trusted, ...}}``."""
     return _load_ledger()
+
+
+def is_staged_tree(plugin_id: str, plugin_dir: Path) -> bool:
+    """Whether ``plugin_dir`` is the tree the ledger recorded for ``plugin_id`` (a Ziro install:
+    staged, shipped ``node_modules``/``.mcpb-cache``/``.git`` stripped). Never raises."""
+    entry = _load_ledger().get(plugin_id)
+    raw = entry.get("path") if isinstance(entry, dict) else None
+    if not isinstance(raw, str) or not raw:
+        return False
+    a, b = _resolved(Path(raw)), _resolved(Path(plugin_dir))
+    return a is not None and a == b
 
 
 # --- install ids ------------------------------------------------------------
@@ -752,6 +764,7 @@ def stage_listing(
 ) -> StagedInstall | InstallResult:
     """Stage a marketplace listing (every CC source kind). Never raises."""
     from ziro.plugins.marketplace import PluginListing
+    from ziro.plugins.models import Plugin
 
     if not isinstance(listing, PluginListing):
         return InstallResult("error", "", None, "not a marketplace listing", None)
@@ -848,7 +861,8 @@ def _dest_error(dest: Path, pdir: Path, plugin_id: str) -> str:
 
 
 def commit(
-    staged: StagedInstall, decision: ConsentDecision, *, pending_trust: bool = False
+    staged: StagedInstall, decision: ConsentDecision, *, pending_trust: bool = False,
+    headless: bool = False,
 ) -> InstallResult:
     """Apply a consent decision to a ``StagedInstall``: ``cancel`` discards the
     staging tree; ``install``/``safe_only`` move it into place, record trust (only
@@ -859,6 +873,9 @@ def commit(
     auto-update path): the old trust record is kept (it no longer matches the
     new content, so the plugin stays inert) and the ledger says the plugin
     waits for a new consent. It never grants trust.
+
+    ``headless`` marks an install nobody was asked about: its Node packages are
+    not installed.
     """
     staging = Path(staged.staging)
     pdir = staging.parent
@@ -911,6 +928,7 @@ def commit(
         "version": staged.version, "marketplace": staged.marketplace,
         "entry_name": staged.entry_name, "spec": staged.spec,
         "content_hash": staged.content_hash, "pending_trust": pending_trust,
+        "consent": decision,
         "market_source": staged.market_source,
         "installed_at": _utc_now(),
     }
@@ -958,14 +976,14 @@ def commit(
         except OSError:
             logger.debug("the plugin enabled state could not be written")
 
-    # The Node packages of the plugin (D93): only for a trusted plugin, and only
-    # from a hashed lockfile. A skip or a failure never fails the install: the
+    # The Node packages of the plugin (D93): only for a consented plugin (the
+    # ledger), and only from a hashed lockfile. A skip or a failure never fails the install: the
     # plugin stays loaded and the note says why its packages are missing.
     notes = list(staged.notes)
     try:
         from ziro.plugins import node_deps
 
-        result = node_deps.prepare_node_deps(staged.plugin_id, dest)
+        result = node_deps.prepare_node_deps(staged.plugin_id, dest, headless=headless)
         if result.status in ("skipped", "failed"):
             notes.append(f"dependencies not installed: {result.reason}")
     except Exception:  # noqa: BLE001 - the packages are never worth a failed install
@@ -1034,6 +1052,7 @@ def install_from_arg(
     consent: ConsentFn,
     plugins_dir: Path | None = None,
     approve_command: ApproveFn | None = None,
+    headless: bool = False,
 ) -> InstallResult:
     """Install an install id (``plugin@market`` / ``market:plugin``) or a raw
     source (a git url or a local path). Never raises.
@@ -1047,11 +1066,11 @@ def install_from_arg(
                              approve_command=approve_command)
     if isinstance(staged, InstallResult):
         return staged
-    result = commit(staged, _ask(consent, staged.manifest))
+    result = commit(staged, _ask(consent, staged.manifest), headless=headless)
     if result.status in ("installed", "safe_only"):
         result.notes.extend(_install_dependencies(
             result.plugin_id, consent=consent, approve_command=approve_command,
-            plugins_dir=plugins_dir))
+            plugins_dir=plugins_dir, headless=headless))
     return result
 
 
@@ -1286,6 +1305,14 @@ def next_dependency_stage(
         if version and not pinned:
             if spec.kind == "git":
                 try:
+                    # the entry's own source is judged BEFORE git contacts it: a refused source is never fetched
+                    refused = marketplace.spec_refusal(spec, target, allowlist=False)
+                except Exception:  # noqa: BLE001 - a broken policy fails closed
+                    refused = marketplace.not_allowed_message(target)
+                if refused:
+                    notes.append(refused)
+                    continue
+                try:
                     tags = _git_tags(spec.url, f"refs/tags/{name}--v*")
                     tag = semver.best_tag(tags, name, version)
                 except Exception:  # noqa: BLE001 - a hostile remote is a note, never a crash
@@ -1325,6 +1352,7 @@ def _install_dependencies(
     consent: ConsentFn,
     approve_command: ApproveFn | None = None,
     plugins_dir: Path | None = None,
+    headless: bool = False,
 ) -> list[str]:
     """Install the dependencies the named plugin declares (ONE level).
 
@@ -1360,7 +1388,7 @@ def _install_dependencies(
                 decision = consent(staged.manifest)
             except Exception:  # noqa: BLE001 - a failing prompt is a refusal
                 decision = "cancel"
-            result = commit(staged, decision)
+            result = commit(staged, decision, headless=headless)
             add(result.notes)
             if result.status not in ("installed", "safe_only"):
                 add([f'dependency "{printable_ascii(staged.plugin_id)}" was not installed'])
@@ -1381,7 +1409,8 @@ def _install_dependencies(
 
 
 def update(
-    plugin_id: str, *, consent: ConsentFn, approve_command: ApproveFn | None = None
+    plugin_id: str, *, consent: ConsentFn, approve_command: ApproveFn | None = None,
+    headless: bool = False,
 ) -> InstallResult:
     """Re-fetch a plugin and re-run the install/consent flow (``stage_update``, then
     ``commit`` with the consent answer).
@@ -1397,7 +1426,7 @@ def update(
         return staged
     # A changed tree is inert until the user consents to it: ``commit`` records or
     # revokes the trust itself, so a cancelled update leaves the installed one alone.
-    return commit(staged, _ask(consent, staged.manifest))
+    return commit(staged, _ask(consent, staged.manifest), headless=headless)
 
 
 def stage_update(
@@ -1518,10 +1547,12 @@ def is_older(new: str, old: str) -> bool:
         return False
 
 
-def retrust(plugin_id: str, *, consent: ConsentFn, expected_hash: str | None = None) -> InstallResult:
+def retrust(plugin_id: str, *, consent: ConsentFn, expected_hash: str | None = None,
+            headless: bool = False) -> InstallResult:
     """Consent to the INSTALLED tree again (no refetch): the answer to a
     "pending trust" update. ``install`` records the trust at the current hash
-    and clears the pending flag; ``safe_only`` keeps the plugin untrusted;
+    and clears the pending flag; ``safe_only`` revokes the trust, clears the pending flag and records the
+    ``safe_only`` consent (the plugin ends as a fresh safe_only install);
     ``cancel`` changes nothing. Never raises.
 
     The consent is bound to the tree the user was shown: ``InstallResult.content_hash``
@@ -1536,16 +1567,8 @@ def retrust(plugin_id: str, *, consent: ConsentFn, expected_hash: str | None = N
     path = Path(raw_path) if isinstance(raw_path, str) and raw_path else None
     if path is None or not path.is_dir():
         return InstallResult("error", pid, None, "the installed tree is missing", None)
-    scope: Scope = "user" if entry.get("scope") != "project" else "project"
-    data = _read_entry_file(path)
-    kind: Literal["git", "local", "marketplace"] = (
-        "marketplace" if entry.get("marketplace") else
-        "git" if _looks_git(str(entry.get("source", ""))) else "local")
     try:
-        plugin = import_claude_code(
-            path, source=PluginSource(kind=kind, locator=str(path), ref=entry.get("ref")),
-            scope=scope, entry=data, name_hint=pid.rsplit("/", 1)[-1], origin="marketplace",
-            plugin_id=pid)
+        plugin = _import_installed(pid, entry, path)
     except Exception as exc:  # noqa: BLE001
         return InstallResult("error", pid, None, f"import failed: {exc}", None)
     manifest = dataclasses.replace(build_consent_manifest(plugin), plugin_id=pid)
@@ -1569,7 +1592,9 @@ def retrust(plugin_id: str, *, consent: ConsentFn, expected_hash: str | None = N
             trust.revoke_plugin_persona_consent(pid)
         except OSError:
             logger.debug("the plugin trust record could not be written")
-        _update_ledger(lambda data_: _set_flags(data_, pid, pending_trust=True, trusted=False))
+        # the user's answer is final, like a fresh safe_only install: no dangerous component runs (trust is
+        # revoked), nothing waits for a renewal, and the recorded consent is the one just given
+        _update_ledger(lambda data_: _set_flags(data_, pid, pending_trust=False, trusted=False, consent="safe_only"))
         return InstallResult("safe_only", pid, str(path), "", manifest)
     # A node_modules or .mcpb-cache the plugin SHIPS is never kept (D93): the
     # tree is stripped BEFORE the re-consent, so the consent covers the tree
@@ -1594,9 +1619,10 @@ def retrust(plugin_id: str, *, consent: ConsentFn, expected_hash: str | None = N
     except OSError:
         logger.debug("the plugin trust record could not be written")
         return InstallResult("error", pid, str(path), "the trust record could not be written", manifest)
-    _update_ledger(lambda data_: _set_flags(data_, pid, pending_trust=False, trusted=True))
+    _update_ledger(lambda data_: _set_flags(
+        data_, pid, pending_trust=False, trusted=True, consent="install"))
     # The Node packages of the plugin (D93): the same install the commit does,
-    # now that the tree is trusted. A skip or a failure never fails the
+    # now that the tree is consented to. A skip or a failure never fails the
     # re-consent: the note says why the packages are missing.
     notes: list[str] = []
     if had_cache:
@@ -1604,12 +1630,63 @@ def retrust(plugin_id: str, *, consent: ConsentFn, expected_hash: str | None = N
     try:
         from ziro.plugins import node_deps
 
-        result = node_deps.prepare_node_deps(pid, path)
+        result = node_deps.prepare_node_deps(pid, path, headless=headless)
         if result.status in ("skipped", "failed"):
             notes.append(f"dependencies not installed: {result.reason}")
     except Exception:  # noqa: BLE001 - the packages are never worth a failed consent
         logger.debug("the plugin Node dependencies could not be installed")
     return InstallResult("installed", pid, str(path), "", manifest, notes=notes)
+
+
+def _import_installed(pid: str, entry: dict, path: Path) -> Plugin:
+    """The plugin of an INSTALLED tree, imported the way ``retrust`` shows it."""
+    scope: Scope = "user" if entry.get("scope") != "project" else "project"
+    kind: Literal["git", "local", "marketplace"] = (
+        "marketplace" if entry.get("marketplace") else
+        "git" if _looks_git(str(entry.get("source", ""))) else "local")
+    return import_claude_code(
+        path, source=PluginSource(kind=kind, locator=str(path), ref=entry.get("ref")),
+        scope=scope, entry=_read_entry_file(path), name_hint=pid.rsplit("/", 1)[-1],
+        origin="marketplace", plugin_id=pid)
+
+
+def backfill_consent(plugin_id: str) -> None:
+    """One-time, conservative ``consent`` for a ledger entry written before the field
+    existed (the Node packages gate reads it). Never raises, writes nothing sensitive.
+
+    An installed entry exists only because the consent flow completed, so a legacy
+    entry is given ``install`` when it is ``trusted`` or has no dangerous grants (the
+    screen offered install only), else ``safe_only`` (a dangerous plugin installed
+    untrusted). Never for a ``pending_trust`` entry, a tree whose content hash no
+    longer matches the ledger, or a source the policy now refuses: those stay
+    unconsented. The field's presence is the marker, so it happens at most once."""
+    try:
+        entry = _load_ledger().get(plugin_id)
+        if not isinstance(entry, dict) or "consent" in entry or entry.get("pending_trust"):
+            return
+        raw = entry.get("path")
+        path = Path(raw) if isinstance(raw, str) and raw else None
+        recorded = entry.get("content_hash")
+        if (path is None or not path.is_dir() or not isinstance(recorded, str) or not recorded
+                or trust.plugin_content_hash(path) != recorded or installed_policy_refusal(entry)):
+            return
+        decision: ConsentDecision = "install"
+        if not entry.get("trusted"):
+            manifest = build_consent_manifest(_import_installed(plugin_id, entry, path))
+            decision = "safe_only" if manifest.has_dangerous else "install"
+
+        def change(data: dict[str, dict]) -> bool:
+            # re-checked under the lock: a concurrent writer's entry is never overwritten
+            now = data.get(plugin_id)
+            if (not isinstance(now, dict) or "consent" in now or now.get("pending_trust")
+                    or now.get("path") != raw or now.get("content_hash") != recorded):
+                return False
+            now["consent"] = decision
+            return True
+
+        _update_ledger(change)
+    except Exception:  # noqa: BLE001 - a backfill is never worth an exception
+        logger.debug("the plugin consent backfill failed")
 
 
 def _set_entry(data: dict[str, dict], plugin_id: str, entry: dict[str, object]) -> bool:

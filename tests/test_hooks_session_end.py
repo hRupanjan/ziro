@@ -168,7 +168,6 @@ def test_untrusted_plugin_session_end_hook_does_not_run(tmp_path, monkeypatch):
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
     monkeypatch.setattr("ziro.plugins.discovery.effective_active_ids", lambda tid, gate=None: {"cc/p"})
-    cc._trusted_until.clear()
     root, spec = _plugin_session_end_spec(tmp_path)
     _end(spec)
     assert not (tmp_path / "ran.txt").exists()  # untrusted: inert

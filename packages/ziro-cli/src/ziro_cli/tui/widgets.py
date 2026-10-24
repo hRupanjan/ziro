@@ -56,6 +56,18 @@ def escape_markup(value: object) -> str:
     return str(value).replace("[", r"\[")
 
 
+def log_escape(value: object) -> str:
+    """Escape data for a Rich markup string written to the ``TranscriptLog`` (a ``RichLog``).
+
+    ``escape_markup`` is right for Textual widgets, but Rich reads ``\\[`` as an escaped bracket only when
+    the backslashes before it are ODD in number: plugin text holding ``\\[link=...]`` turned the escape into a
+    literal backslash plus a LIVE tag (a clickable link), and a trailing backslash swallowed the closing tag
+    the caller appends. Every backslash run that precedes a ``[`` or the end of the text is doubled first,
+    so each ``[`` is a literal and no tag is live. Text that is not markup at all should be written as a
+    ``rich.text.Text`` instead."""
+    return re.sub(r"(\\*)(\[|$)", lambda m: m.group(1) * 2 + (r"\[" if m.group(2) else ""), str(value))
+
+
 _VERSION_CACHE: str | None = None
 
 

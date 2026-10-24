@@ -16,7 +16,6 @@ parse failure is non-fatal. No torch, no graph.
 from __future__ import annotations
 
 import json
-import logging
 import os
 import re
 import threading
@@ -25,6 +24,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, TypedDict, Unpack
 from urllib.parse import quote, quote_plus, urlsplit
+
+from loguru import logger
 
 from ziro.plugins.adapters.import_claude_code import import_claude_code
 from ziro.plugins.models import (
@@ -40,7 +41,6 @@ from ziro.plugins.registry import PluginRegistry
 from ziro.plugins.text import printable_ascii
 from ziro.state.threads_index import thread_plugin_overrides
 
-logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from ziro.hooks.models import HookSpec
@@ -244,8 +244,20 @@ def _discover_ledger(native_roots: list[Path]) -> list[Plugin]:
         except Exception:  # noqa: BLE001 — one bad plugin never sinks discovery
             continue
         plugin.id = plugin_id
+        plugin.origin_key = _ledger_origin_key(entry)
         out.append(plugin)
     return out
+
+
+def _ledger_origin_key(entry: Mapping[str, object]) -> str:
+    """The source identity of a ledger install: its marketplace source, else the raw source it was given."""
+    from ziro.plugins import marketplace
+
+    recorded = entry.get("market_source")
+    if isinstance(recorded, dict) and recorded:
+        return marketplace.source_key(recorded)
+    raw = str(entry.get("source") or "")
+    return marketplace.source_key({"source": "raw", "path": raw}) if raw else ""
 
 
 def _looks_git_source(source: str) -> bool:
@@ -317,6 +329,7 @@ def _discover_claude_code(cc_dir: Path) -> list[Plugin]:
         return []
     out: list[Plugin] = []
     markets: dict[str, list[dict] | None] = {}
+    cc_keys: dict[str, str] = {}
     for key, records in plugins_map.items():
         if not isinstance(records, list) or not records:
             continue
@@ -349,6 +362,9 @@ def _discover_claude_code(cc_dir: Path) -> list[Plugin]:
         except Exception:  # noqa: BLE001 — skip a plugin that fails to parse
             continue
         plugin.id = f"{market or 'cc'}/{pname or plugin.name}"
+        if market and market not in cc_keys:
+            cc_keys[market] = marketplace_source_key(_cc_market_source(cc_dir, market))
+        plugin.origin_key = cc_keys.get(market, "")
         plugin.trust_entry = dict(entry) if entry else None
         out.append(plugin)
     return out
@@ -393,6 +409,12 @@ def _discover_skills_dirs(dirs: list[tuple[Path, str]]) -> list[Plugin]:
             plugin.id = f"skills-dir/{plugin.name}"
             out.append(plugin)
     return out
+
+
+def marketplace_source_key(source: Mapping[str, object] | None) -> str:
+    from ziro.plugins import marketplace
+
+    return marketplace.source_key(source)
 
 
 def _cc_market_source(cc_dir: Path, market: str) -> dict[str, object]:
@@ -443,7 +465,7 @@ def _apply_marketplace_policy(plugins: list[Plugin], cc_dir: Path | None = None)
             else:
                 continue
         except Exception:  # noqa: BLE001 - a broken policy never sinks discovery, and never opens the gate
-            logger.debug("the marketplace policy check failed for %s", p.id)
+            logger.debug("the marketplace policy check failed for {}", p.id)
             message = "Marketplace policy could not be checked"
         if not message:
             continue
@@ -507,11 +529,26 @@ def discover_plugins(
     cc = _cc_enabled()
     for p in plugins:
         p.enabled = enabled_state.get(p.id, cc.get(cc_key(p.id), p.default_enabled))
+        _note_unhashed_root(p)
         for dep in p.dependencies:
             note = f"dependency {dep.label()} is not installed"
             if dependency_id(dep, p.id) not in seen and note not in p.import_errors:
                 p.import_errors.append(note)
     return sorted(plugins, key=lambda p: p.id)
+
+
+def _note_unhashed_root(p: Plugin) -> None:
+    """Say why a plugin loaded in place is never trusted: its root holds code the trust hash skips."""
+    base = _plugin_dir(p)
+    if base is None:
+        return
+    from ziro.core import trust
+
+    unhashed = trust.unhashed_root_content(p.id, base)
+    if unhashed:
+        p.import_errors.append(
+            f"never trusted: {', '.join(unhashed)} at the plugin root would run code the trust hash does not "
+            "cover (this tree is loaded in place, not staged by Ziro); remove it or install the plugin with Ziro")
 
 
 # --- cached registry --------------------------------------------------------
@@ -648,7 +685,7 @@ def plugin_skill_config_block(skill_name: str) -> str | None:
             if comp.kind == "skill" and skill_name in (comp.name, Path(comp.path).parent.name):
                 return user_config.component_blocked(plugin, comp)
     except Exception:  # noqa: BLE001
-        logger.debug("plugin_skill_config_block failed for %s", skill_name)
+        logger.debug("plugin_skill_config_block failed for {}", skill_name)
     return None
 
 
@@ -663,14 +700,14 @@ def enabled_plugin_agent_specs() -> list[tuple[str, Path]]:
     from ziro.plugins import user_config
 
     out: list[tuple[str, Path]] = []
+    spaces = plugin_namespaces()
     for p in _surface_plugins():
         base = _plugin_dir(p)
         if base is None:
             continue
-        # Namespace by the plugin's stable id (last segment) — the manifest `name`
-        # field is unreliable (some CC plugins put a version there); the id derives
-        # from the authoritative install key.
-        ns = p.id.rsplit("/", 1)[-1]
+        # Namespace by the plugin's stable id — the manifest `name` field is unreliable (some CC
+        # plugins put a version there): the last segment, or the whole id when two plugins share it.
+        ns = spaces[p.id]
         for comp in p.components:
             if comp.kind != "agent" or user_config.component_blocked(p, comp):
                 continue
@@ -686,14 +723,15 @@ def plugin_subagent_owners() -> dict[str, str]:
     from ziro.plugins import user_config
 
     out: dict[str, str] = {}
+    spaces = plugin_namespaces()
     for p in _surface_plugins():
         base = _plugin_dir(p)
         if base is None:
             continue
-        ns = p.id.rsplit("/", 1)[-1]
+        ns = spaces[p.id]
         for comp in p.components:
             if comp.kind == "agent" and not user_config.component_blocked(p, comp) and (base / comp.path).is_file():
-                out[f"{ns}:{comp.name}"] = p.id
+                out.setdefault(f"{ns}:{comp.name}", p.id)
     return out
 
 
@@ -743,8 +781,9 @@ def enabled_plugin_command_specs() -> list[tuple[str, str, str, str]]:
     from ziro.plugins import user_config
 
     out: list[tuple[str, str, str, str]] = []
+    spaces = plugin_namespaces()
     for p in _surface_plugins():
-        ns = p.id.rsplit("/", 1)[-1].lower()
+        ns = spaces[p.id].lower()
         for comp in p.components:
             if comp.kind != "command" or user_config.component_blocked(p, comp):
                 continue
@@ -865,6 +904,7 @@ def _cc_mcp_to_server(
             # a bundled server runs in its own extraction dir, never in the
             # Ziro process's working directory (the project root)
             stdio["cwd"] = cwd
+        stdio["plugin_id"] = plugin_id  # the client starts it from the scrubbed env allowlist, like a hook
         return stdio
     url = cfg.get("url")
     if not (isinstance(url, str) and url):
@@ -903,7 +943,7 @@ def plugin_runtime_notes(plugin: Plugin, *, headless: bool = False) -> list[str]
                     plugin.id, base, headless=headless, entry=plugin.trust_entry):
             return ["headersHelper not run (plugin not trusted)"]
     except Exception:  # noqa: BLE001 - notes are advisory; never raise, but leave a trace
-        logger.debug("plugin_runtime_notes failed for %s", plugin.id, exc_info=True)
+        logger.debug("plugin_runtime_notes failed for {}", plugin.id)
     return []
 
 
@@ -927,6 +967,7 @@ def enabled_plugin_mcp_servers(
     from ziro.plugins import user_config
 
     pool = _surface_plugins() if active_ids is not None else reg.enabled()
+    spaces = plugin_namespaces()
     out: dict[str, dict] = {}
     pending = _pending_trust_ids()
     for p in pool:
@@ -934,7 +975,7 @@ def enabled_plugin_mcp_servers(
             continue
         if only is not None and p.id != only:
             continue
-        ns = p.id.rsplit("/", 1)[-1]
+        ns = spaces[p.id]
 
         def why(comp_name: str, text: str, _ns: str = ns) -> None:
             if reasons is not None:
@@ -996,7 +1037,7 @@ def enabled_plugin_mcp_servers(
                         cwd=str(bundle_info.get("tree")) if isinstance(bundle_info, dict) else None,
                     )
                 except Exception as exc:  # noqa: BLE001 (one bad component must not block a session)
-                    logger.debug("plugin %s bundled mcp server %r skipped: %s", p.id, comp.name, exc)
+                    logger.debug("plugin {} bundled mcp server {!r} skipped: {}", p.id, comp.name, exc)
                     why(comp.name, "off: its configuration is not usable")
                     continue
                 if server is not None and isinstance(bundle_info, dict):
@@ -1011,7 +1052,7 @@ def enabled_plugin_mcp_servers(
                         user_config=user_config.code_values(p.id) if comp.payload.get("user_config_refs") else None,
                     )
                 except Exception as exc:  # noqa: BLE001 (one bad component must not block a session)
-                    logger.debug("plugin %s mcp server %r skipped: %s", p.id, comp.name, exc)
+                    logger.debug("plugin {} mcp server {!r} skipped: {}", p.id, comp.name, exc)
                     if isinstance(exc, _SinkError):  # our own messages: option and header names, never a value
                         add_note(p, f"mcp server {printable_ascii(comp.name)[:80]} is off: {printable_ascii(str(exc))[:200]}")
                     why(comp.name, "off: its configuration is not usable")
@@ -1066,7 +1107,7 @@ def enabled_plugin_lsp_servers(
                 if isinstance(raw, dict):
                     out.append((p, base, c.name, raw))
         except Exception:  # noqa: BLE001 - a failed gate holds the plugin back, never opens it
-            logger.debug("lsp servers of plugin %s skipped", p.id, exc_info=True)
+            logger.debug("lsp servers of plugin {} skipped", p.id)
     return out
 
 
@@ -1208,12 +1249,15 @@ def _find_skill(
                 return p, comp
     if command_name:
         want = command_name.lower()
+        spaces = plugin_namespaces()
         for p in plugins:
             if plugin_id is not None and p.id != plugin_id:
                 continue
-            ns = p.id.rsplit("/", 1)[-1]
+            ns = spaces.get(p.id) or p.id.rsplit("/", 1)[-1]
+            seg = p.id.rsplit("/", 1)[-1] if plugin_id is not None else ns  # the caller already named the plugin
             for comp in p.components:
-                if comp.kind == "skill" and want in (f"{ns}:{comp.name.lower()}", comp.name.lower()):
+                if comp.kind == "skill" and want in (f"{ns}:{comp.name.lower()}", f"{seg}:{comp.name.lower()}",
+                                                     comp.name.lower()):
                     return p, comp
     return None
 
@@ -1283,6 +1327,35 @@ def set_plugin_enabled(plugin_id: str, enabled: bool) -> bool:
 
 
 # --- thread-scoped activation (per-thread plugins) --------------------------
+
+def plugin_namespaces(plugins: "list[Plugin] | None" = None) -> dict[str, str]:
+    """``{plugin_id: namespace}`` for the ``<namespace>:<name>`` ids of agents, commands and MCP servers.
+
+    The namespace is the last id segment, unless another plugin shares it (``foo@aaa`` and ``foo@bbb`` are
+    ``aaa/foo`` and ``bbb/foo``): then each of them is qualified (``aaa-foo``, ``bbb-foo``). Two plugins never
+    share a namespace, so an agent id names ONE plugin, and its prompt, tree, trust and shell grant come from it."""
+    pool = _surface_plugins() if plugins is None else plugins
+    counts: dict[str, int] = {}
+    for p in pool:
+        seg = p.id.rsplit("/", 1)[-1]
+        counts[seg] = counts.get(seg, 0) + 1
+    out: dict[str, str] = {}
+    taken: set[str] = set()
+    for p in sorted(pool, key=lambda x: x.id):
+        seg = p.id.rsplit("/", 1)[-1]
+        ns = seg if counts[seg] == 1 else p.id.replace("/", "-")
+        base, n = ns, 2
+        while ns in taken:
+            ns, n = f"{base}-{n}", n + 1
+        taken.add(ns)
+        out[p.id] = ns
+    return out
+
+
+def plugin_namespace(plugin_id: str) -> str:
+    """The namespace of one plugin (:func:`plugin_namespaces`); the last id segment for an unknown id."""
+    return plugin_namespaces().get(plugin_id) or plugin_id.rsplit("/", 1)[-1]
+
 
 def _surface_plugins() -> list["Plugin"]:
     """Plugins whose components are ELIGIBLE to surface = every installed plugin.
@@ -1674,12 +1747,16 @@ def _persona_for(configurable: Mapping[str, object] | None) -> tuple[str | None,
         if hit is not None and hit[1] is reg and now - hit[0] < _PERSONA_TTL:
             return hit[2], hit[3]
         plugin_id, text = _compute_persona(cfg)
-        if len(_persona_cache) > 64:
+        # an entry pins the registry it was computed for: drop every entry of an older one (a /reload-plugins or
+        # an install), and keep the table small
+        for old_key in [k for k, v in _persona_cache.items() if v[1] is not reg]:
+            del _persona_cache[old_key]
+        if len(_persona_cache) > 16:
             _persona_cache.clear()
         _persona_cache[key] = (now, reg, plugin_id, text)
         return plugin_id, text
     except Exception:  # noqa: BLE001, a persona override must never break a turn
-        logger.debug("plugin_persona_override failed", exc_info=True)
+        logger.debug("plugin_persona_override failed")
     return None, None
 
 
@@ -1707,11 +1784,12 @@ def _compute_persona(cfg: dict) -> tuple[str | None, str | None]:
     from ziro.skills.frontmatter import read_frontmatter
 
     active = active_ids_from_configurable(cfg)
+    spaces = plugin_namespaces()
     for p in sorted(_surface_plugins(), key=lambda x: x.id):
         want, base = p.settings.get("agent"), _plugin_dir(p)
         if p.id not in active or not want or base is None:
             continue
-        seg = p.id.rsplit("/", 1)[-1]
+        seg = spaces[p.id]
         comp = next((c for c in p.components if c.kind == "agent" and want in (c.name, f"{seg}:{c.name}")), None)
         if comp is None or user_config.component_blocked(p, comp):
             continue

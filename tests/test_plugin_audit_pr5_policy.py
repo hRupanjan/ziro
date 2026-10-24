@@ -206,7 +206,7 @@ def test_the_node_repair_honours_the_traffic_switches(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(autoupdate, "_DELAY_MAX_S", 0.0)
     called: list[int] = []
-    monkeypatch.setattr(node_deps, "ensure_enabled_node_deps", lambda: called.append(1) or [])
+    monkeypatch.setattr(node_deps, "ensure_enabled_node_deps", lambda stop=None: called.append(1) or [])
     monkeypatch.setattr(autoupdate, "run_auto_update_once", lambda **k: [])
     monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
     autoupdate._STOP.clear()

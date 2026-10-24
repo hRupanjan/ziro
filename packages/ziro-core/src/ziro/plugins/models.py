@@ -136,6 +136,9 @@ class Plugin(BaseModel):
     origin: PluginOrigin = "marketplace"
     # the CC marketplace entry (lives outside the plugin tree), bound into the trust hash
     trust_entry: dict[str, object] | None = Field(default=None, exclude=True)
+    # the canonical hash of the marketplace SOURCE behind the id ("" for a plugin with none): options,
+    # keyring secrets and the data dir belong to (id, origin_key), never to the local marketplace alias
+    origin_key: str = Field(default="", exclude=True)
 
 
 class Marketplace(BaseModel):

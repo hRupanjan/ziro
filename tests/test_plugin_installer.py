@@ -390,8 +390,10 @@ def _git_available() -> bool:
 
 
 @pytest.mark.skipif(not _git_available(), reason="git not on PATH")
-def test_install_from_git_url(tmp_path):
-    from ziro.plugins import installer
+def test_install_from_git_url(tmp_path, monkeypatch):
+    from ziro.plugins import fetchers, installer
+
+    monkeypatch.setattr(fetchers, "GIT_CONFIG_EXTRA", ("protocol.file.allow=always",))  # the remote is a local repo
 
     # The git repo IS the plugin tree (.claude-plugin at its root).
     origin = _src_plugin(tmp_path, "gitplug")

@@ -102,9 +102,9 @@ Names this plan reads from earlier plans (the earlier plan is authoritative, D77
     5. npm `overrides` in `package.json`, or Bun `patchedDependencies` in `package.json` or `bun.lock`: skip.
     6. `package.json` and the lockfile list different dependencies: the maps `dependencies`, `devDependencies`, `optionalDependencies` of `package.json` must equal those of the lockfile root (`packages[""]` for npm, `workspaces[""]` for Bun), a missing map counting as `{}`; else skip.
     7. Every direct dependency spec in `package.json` is an exact version (`_EXACT = ^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`); every lockfile package is a registry package at an exact version: npm `packages` entries other than `""` have no `link`, an exact `version`, and `resolved` either absent (the user's default registry) or starting with `https://`; Bun `packages` values are `[<name>@<exact>, <registry>, ...]` with `<registry>` empty (default registry) or starting with `https://`. A `resolved` starting with `http://` is skipped as not https; anything else (git, file, link, workspace, tarball path) as not a registry package.
-    8. `install_node_deps(plugin_id, plugin_dir)` then: `node_modules` already present: nothing to do; `trust.plugin_dangerous_allowed(plugin_id, plugin_dir)` False (untrusted, pending trust, `ZIRO_STRICT_SECURITY`): skip; the package manager is `shutil.which("bun")` or `shutil.which("npm")` from `PATH`, missing: skip. It copies only `package.json` and the selected lockfile into a fresh `tempfile.TemporaryDirectory(prefix=".node-install-", dir=plugin_dir.parent)` (the plugin's own `.npmrc`, `bunfig.toml` and code are never copied), runs `[npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"]` or `[bun, "install", "--frozen-lockfile", "--ignore-scripts"]` there with `capture_output=True` and `timeout=NODE_INSTALL_TIMEOUT_S` (60.0), then `shutil.move`s `<tmp>/node_modules` to `<plugin_dir>/node_modules`. Trust is never re-recorded: `node_modules/` is outside the trust hash (D103, Task 1), so installing or repairing the packages leaves the existing record valid, while `package.json` and the lockfile stay hashed.
+    8. `install_node_deps(plugin_id, plugin_dir)` then: `node_modules` already present: nothing to do; `node_deps.consent_block(plugin_id, plugin_dir)` non-empty (not consented, consent needs renewal, `ZIRO_STRICT_SECURITY`, a headless run; the run note "Node gate" below replaces the dangerous-trust gate): skip; the package manager is `shutil.which("bun")` or `shutil.which("npm")` from `PATH`, missing: skip. It copies only `package.json` and the selected lockfile into a fresh `tempfile.TemporaryDirectory(prefix=".node-install-", dir=plugin_dir.parent)` (the plugin's own `.npmrc`, `bunfig.toml` and code are never copied), runs `[npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"]` or `[bun, "install", "--frozen-lockfile", "--ignore-scripts"]` there with `capture_output=True` and `timeout=NODE_INSTALL_TIMEOUT_S` (60.0), then `shutil.move`s `<tmp>/node_modules` to `<plugin_dir>/node_modules`. Trust is never re-recorded: `node_modules/` is outside the trust hash (D103, Task 1), so installing or repairing the packages leaves the existing record valid, while `package.json` and the lockfile stay hashed.
     9. Triggers: `installer.commit` after every `install`/`safe_only` decision (install, and update to a new version, because `update` only reaches `commit` when the version changed); and `node_deps.ensure_enabled_node_deps()` for every enabled ledger plugin whose version dir has `package.json` but no `node_modules`, run on the auto-update thread of interactive sessions before the auto-update env switches are read (it is a repair, not an update; Task 12).
-    10. A skip or failure never fails the install: the plugin stays loaded with the import note `dependencies not installed` (decision 28), `InstallResult.notes` gets `dependencies not installed: <reason>`, and the reason is logged with loguru. Reasons (exact): `plugin is not trusted`, `<npm|bun> not found on PATH`, `<file> is not supported` (for `bun.lockb`, `yarn.lock`, `pnpm-lock.yaml`), `<lockfile> lockfileVersion <v> is not supported`, `<lockfile> could not be parsed`, `npm overrides are set`, `patchedDependencies are set`, `package.json and <lockfile> list different dependencies`, `<name> is not pinned to an exact version`, `<name> is not a registry package pinned to an exact version`, `<name> is not downloaded over https`, `<npm|bun> exited with code <rc>`, `<npm|bun> timed out after 60 s` (the number is `f"{NODE_INSTALL_TIMEOUT_S:g}"`), `node_modules was not created`.
+    10. A skip or failure never fails the install: the plugin stays loaded with the import note `dependencies not installed` (decision 28), `InstallResult.notes` gets `dependencies not installed: <reason>`, and the reason is logged with loguru. Reasons (exact): `not consented`, `consent needs renewal`, `blocked by strict security`, `not installed in a non-interactive run`, `<npm|bun> not found on PATH`, `<file> is not supported` (for `bun.lockb`, `yarn.lock`, `pnpm-lock.yaml`), `<lockfile> lockfileVersion <v> is not supported`, `<lockfile> could not be parsed`, `npm overrides are set`, `patchedDependencies are set`, `package.json and <lockfile> list different dependencies`, `<name> is not pinned to an exact version`, `<name> is not a registry package pinned to an exact version`, `<name> is not downloaded over https`, `<npm|bun> exited with code <rc>`, `<npm|bun> timed out after 60 s` (the number is `f"{NODE_INSTALL_TIMEOUT_S:g}"`), `node_modules was not created`.
 33. **Trust hash (D15, D103) lands in the existing helper.** The change is in `trust.plugin_content_hash`; PR 2's `trust.plugin_trust_hash(plugin_dir, entry=None)` keeps binding the marketplace entry and stays the ONLY hash a record holds (`{"hash": plugin_trust_hash(...), "algo": 2}`): no second hash function. The previous algorithm survives as `trust._legacy_plugin_content_hash` (the old body verbatim) and `trust._legacy_plugin_trust_hash` (the same entry binding over the legacy tree hash). `is_plugin_trusted` re-records a legacy record with the new hash and `algo: 2` when the legacy hash still matches (silent one-time migration, D15); a migrated record never falls back to the old algorithm. PR 4's persona consent (`record_plugin_persona_consent`) uses the same record shape and the same migration, so the hash change does not silently revoke a persona consent. The excluded names (`.git`, `.mcpb-cache`, `node_modules`) are skipped at ANY depth (the plan's own test says "anywhere"), except the bundle cache's download folder at the top level (`.mcpb-cache/downloads/`), which is hashed like any other file (the downloaded archive is plugin content, the extracted trees next to it are cache; PR 6 decision 14, landed early); `package.json` and every lockfile stay hashed, so the packages Ziro installs (D93: exact pins, https, `--ignore-scripts`, frozen lockfile) stay determined by hashed content.
 34. **The tree hash skips a file that resolves outside the plugin root** (a symlink out of the tree): the hash covers plugin content only, never a file the tree merely points at. The legacy hash keeps the previous body verbatim, so an old record is still recognized; a tree that holds such a symlink is the one case where the legacy and the new hash differ, and its record is not migrated (fail-closed): the legacy record is KEPT and the legacy comparison KEEPS applying, so the stronger legacy coverage (which hashes the out-of-tree target) still decides and an edit outside the tree revokes the trust. Migrating such a record would weaken the coverage without a new consent, so it is never migrated.
 
@@ -2198,9 +2198,10 @@ def test_untrusted_or_strict_never_runs(pm, plugin_env, monkeypatch, strict):
     from ziro.plugins import node_deps
     d = _npm_plugin(plugin_env / "u")
     if strict:
-        _trusted(d)
+        _trusted(d)  # also writes the ledger consent
         monkeypatch.setenv("ZIRO_STRICT_SECURITY", "1")
-    assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("skipped", "plugin is not trusted")
+    want = "blocked by strict security" if strict else "not consented"
+    assert node_deps.install_node_deps("local/n", d) == node_deps.NodeDepsResult("skipped", want)
     assert not pm.exists() and not (d / "node_modules").exists()
 
 
@@ -2262,9 +2263,9 @@ def test_install_and_version_update_install_packages(nodemarket):
 def test_safe_only_install_keeps_plugin_with_note(nodemarket):
     from ziro.plugins import discovery, installer
     res = installer.install_from_arg("n@acme", consent=lambda m: "safe_only")
-    assert res.status == "safe_only" and res.notes == ["dependencies not installed: plugin is not trusted"]
+    assert res.status == "safe_only" and res.notes == []  # Node gate run note: a consented safe_only gets packages
     got = {p.id: p for p in discovery.reload_registry(claude_code_dir=nodemarket / "nocc").plugins()}
-    assert "dependencies not installed" in got["acme/n"].import_errors
+    assert "dependencies not installed" not in got["acme/n"].import_errors
 
 
 def test_missing_node_modules_repaired_for_enabled_plugins_only(nodemarket, capfd):
@@ -2328,10 +2329,9 @@ def test_claude_code_installs_untouched(pm, plugin_env):
 >   own process group (`ziro.core.proctree.kill_tree` on a timeout); its stderr is logged
 >   (never stdout); the executable is resolved to an absolute path; the move refuses an
 >   existing destination; the leftovers of an earlier install are swept.
-> * **The gate stays the plan's.** `install_node_deps` is gated on
->   `trust.plugin_dangerous_allowed` (the plan's `Consumes` list and its
->   `test_untrusted_or_strict_never_runs`): a plugin that carries no dangerous grant
->   never gets its packages. The plan's reason `plugin is not trusted` is kept.
+> * **The gate stays the plan's.** (Superseded by the "Node gate" run note below.)
+>   `install_node_deps` was gated on `trust.plugin_dangerous_allowed`: a plugin that
+>   carries no dangerous grant never got its packages.
 > * New reasons (the plan's list is extended by these two): `<name> is not downloaded
 >   from the npm registry` and `node_modules already exists` (a node_modules that
 >   appeared while the install ran is never moved into).
@@ -3360,6 +3360,22 @@ cat .nightly/pr5-marketplaces.txt
 ```
 
 Expected: every marketplace parses (no `PARSE FAILED`); `skipped` counts only entries whose notes say why (relative sources escaping the dir or unsupported kinds); record the per-marketplace lines and totals in the PR body. A parse failure or an unexplained skip is a defect to fix before the PR.
+> Run note (Node gate, branch `fix/node-deps-gate`): the maintainer decided that Node packages MUST be
+> installed for a plugin with no dangerous component, so the plan's rule 7 gate (the dangerous trust
+> record) and its pinned reason `plugin is not trusted` are replaced. "Dangerous" is not a static
+> analysis of the plugin: it is the set of components the importer attaches `shell_exec`/
+> `process_spawn`/`permission_widen` grants to, summed in `ConsentManifest.has_dangerous`; a script in
+> the tree that the model later runs through `run_shell` is governed by the shell permission policy.
+> The safety of the install therefore rests on the install executing nothing (`--ignore-scripts`, a
+> frozen hashed lockfile, a registry pin, a scrubbed env, only two files copied) and on consent:
+> `node_deps.consent_block` allows it only when `ZIRO_STRICT_SECURITY` is off, the run is not
+> headless, and the install ledger holds `consent` = `install` or `safe_only` that is not
+> `pending_trust` and still matches the tree (the ledger `content_hash`, and the trust record when the
+> plugin has one). Exact reasons: `not consented`, `consent needs renewal`, `blocked by strict
+> security`, `not installed in a non-interactive run`. `test_untrusted_or_strict_never_runs` now pins
+> `not consented` / `blocked by strict security`; the `safe_only` test expects the packages. The ledger
+> entry gained a `consent` field (`commit`, `retrust`).
+
 - [x] **Step 6: Optional live public-marketplace install (not a gate; skip when offline).** In a throwaway home: `export ZIRO_HOME=$(mktemp -d) && uv run ziro plugin marketplace add claude-plugins-official anthropics/claude-plugins-official && uv run ziro plugin marketplace search lsp && uv run ziro plugin install --safe <one safe plugin from the search>@claude-plugins-official && uv run ziro plugin list`. Record the commands and outcome as "optional live check" in the PR body, then `rm -rf "$ZIRO_HOME"`.
 - [x] **Step 7: Review gate** (runbook "Review gate"): one code-review subagent and one security-review subagent over `git diff feat/plugins-cc-4-user-config...HEAD` (downloads, redirects and SSRF guards, archive extraction, git argument handling, ask-first commands, trust records, the D93 Node install: `--ignore-scripts`, only `package.json` and the lockfile copied, every skip rule). Fix every finding rated important or higher (with a test for a behavior bug), re-run Steps 1 to 3; lower findings go to the PR body under "Known follow-ups".
 > Run note (Task 16 Step 7): the per-task reviews (`.nightly/pr5-task*-review.md`, `.nightly/pr5-task0-1-review.md`, `.nightly/pr5-task1b-2-review.md`) ran per task, and the PR-level reviews `.nightly/pr5-pr-code-review.md` (2 critical, 16 important, 31 minor) and `.nightly/pr5-pr-security-review.md` (0 critical, 3 important, 9 minor) ran over the whole diff. Every critical and important finding is fixed, each with a test: batches 11a (2888692), 11b (e1b9f7f), 12 (cca0dfe) and 13 (75b3914). Two verification passes re-reviewed the batches and their findings were fixed by the next batch: `.nightly/pr5-fixbatch11a-verify.md` (3 important plus 8 minor, all fixed in batch 12) and `.nightly/pr5-fixbatch11b-verify.md` (3 important plus 5 minor, all fixed in batch 13). Steps 1 to 3 were re-run after every batch; the lower (minor) findings that were not fixed are listed under "Known follow-ups" in the PR body. Gemini Argon was unavailable (the Go quota), so every review ran on minimax-m3.1-flash-free and Claude Sonnet.

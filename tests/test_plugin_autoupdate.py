@@ -316,7 +316,7 @@ def test_worker_repairs_node_deps_even_when_updates_disabled(setup, monkeypatch)
     monkeypatch.setattr(autoupdate, "_DELAY_MAX_S", 0.0)
     monkeypatch.setenv("ZIRO_DISABLE_PLUGIN_AUTOUPDATE", "1")
     monkeypatch.setattr(node_deps, "ensure_enabled_node_deps",
-                        lambda: ["Plugin dependencies installed: tools. Run /reload-plugins to apply"])
+                        lambda stop=None: ["Plugin dependencies installed: tools. Run /reload-plugins to apply"])
     autoupdate.schedule_auto_update(interactive=True)
     autoupdate._THREAD.join(timeout=30)
     assert autoupdate.drain_notices() == ["Plugin dependencies installed: tools. Run /reload-plugins to apply"]
