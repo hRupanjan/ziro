@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import inspect
 import threading
 import uuid
 from collections.abc import MutableMapping
@@ -243,6 +244,14 @@ async def chat(
                 session.reasoning_effort = think
             await session.rebuild_for_agent(profile.agent_id)
             session.switch_thread(thread_id)
+            # switch_thread queued the thread's plugin MCP reconcile: run it now, so the
+            # first turn sees the thread's servers and no coroutine is left un-awaited (#173).
+            if session.pending_coro is not None:
+                coro, session.pending_coro = session.pending_coro, None
+                try:
+                    await coro
+                except Exception:  # noqa: BLE001 - the reconcile is best-effort
+                    pass
             # D91: the plugin registry exists now (the engine build created
             # it), so a saved PLUGIN theme resolves. The palette is applied
             # here - like the TUI's attach_runner - and the "not available"
@@ -536,6 +545,11 @@ async def chat(
                 stop.set()
                 producer.cancel()
                 repl_input.close()
+                # a queued command awaitable the loop never ran (a Ctrl-C, /quit): closed, never
+                # left for the GC to warn about
+                pending, session.pending_coro = session.pending_coro, None
+                if inspect.iscoroutine(pending):
+                    pending.close()
                 from ziro.plugins.autoupdate import stop_auto_update
 
                 stop_auto_update()  # first: its npm/git child must not outlive the awaits below

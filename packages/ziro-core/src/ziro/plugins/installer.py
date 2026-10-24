@@ -434,6 +434,24 @@ def _rmtree_install(path: Path, *, root: Path) -> None:
     fetchers.rmtree(path)
 
 
+def _rmdir_empty_slot(tree: Path, root: Path) -> None:
+    """Remove the ``.versions/<slot>`` dir of a deleted version tree once it is empty. Never raises.
+
+    The rmdir fails (and is ignored) while another version of the plugin is still there. On
+    Windows the extended-length form lets a reserved device name (``aux``, ``nul``) go too: a
+    slot made by an older Ziro or on another OS cannot be deleted by its plain path."""
+    versions = _resolved(root / VERSIONS_DIR)
+    if versions is None or _resolved(tree.parent.parent) != versions:
+        return  # the legacy layout: the tree's parent is the plugins root itself
+    slot = os.path.join(versions, tree.parent.name)
+    if os.name == "nt" and not slot.startswith("\\\\?\\"):
+        slot = "\\\\?\\UNC\\" + slot[2:] if slot.startswith("\\\\") else "\\\\?\\" + slot
+    try:
+        os.rmdir(slot)
+    except OSError:
+        pass
+
+
 def _safe_version(version: str) -> str:
     """A version string as ONE safe directory name.
 
@@ -602,9 +620,10 @@ def _stage_spec(
     staging = pdir / (staging_name or f".staging-{os.getpid()}-{uuid.uuid4().hex[:8]}")
     _rmtree(staging, root=pdir)
 
+    fetch_notes: list[str] = []
     try:
         hint = fetchers.fetch(spec, staging, approve=approve_command, market_dir=market_dir,
-                              allow_commands=allow_commands)
+                              allow_commands=allow_commands, notes=fetch_notes)
     except fetchers.FetchError as exc:
         _rmtree(staging, root=pdir)
         return _fetch_error_result(exc, spec, approve_command)
@@ -723,7 +742,7 @@ def _stage_spec(
         trust_entry=plugin.trust_entry,
         version=version, marketplace=market, entry_name=entry_name or None,
         spec=spec.to_json(), content_hash=content_hash,
-        market_source=_market_source(market),
+        market_source=_market_source(market), notes=fetch_notes,
     )
 
 
@@ -1875,6 +1894,7 @@ def remove(plugin_id: str, *, keep_data: bool = False) -> bool:
                     return False
                 # the orphan marker of that tree goes with it
                 Path(path + ORPHAN_SUFFIX).unlink(missing_ok=True)
+                _rmdir_empty_slot(Path(path), root)
         except (OSError, RuntimeError):  # project layer gone: nothing safe to delete
             pass
     if not keep_data:

@@ -740,14 +740,19 @@ def refuse_escaping_links(dest: Path, what: str) -> None:
                 raise FetchError(f"{what} holds a link out of the tree: {_safe(path.relative_to(dest).as_posix())}")
 
 
-def _fetch_local(spec: SourceSpec, dest: Path) -> str:
+def _fetch_local(spec: SourceSpec, dest: Path, notes: list[str] | None = None) -> str:
     src = Path(spec.path)
     if not src.is_dir():
         raise FetchError(f"local source not found: {_safe(spec.path)}")
     # copytree walks INTO a Windows junction (it is not a symlink to it): the target's files would arrive as
-    # ordinary plugin content, so a junction is left out
+    # ordinary plugin content, so a junction is left out, and said so in ``notes``
     def junctions(folder: str, names: list[str]) -> set[str]:
-        return {n for n in names if is_link(os.path.join(folder, n)) and not os.path.islink(os.path.join(folder, n))}
+        skipped = {n for n in names if is_link(os.path.join(folder, n)) and not os.path.islink(os.path.join(folder, n))}
+        if notes is not None:
+            for name in sorted(skipped):
+                rel = Path(os.path.relpath(os.path.join(folder, name), src)).as_posix()
+                notes.append(f"skipped a junction in the plugin folder: {_safe(rel)}")
+        return skipped
 
     shutil.copytree(src, dest, symlinks=True, ignore=junctions)
     refuse_escaping_links(dest, "local source")
@@ -1251,9 +1256,12 @@ def fetch(
     approve: ApproveFn | None = None,
     market_dir: Path | None = None,
     allow_commands: bool = True,
+    notes: list[str] | None = None,
 ) -> str:
     """Materialize ``spec`` into ``dest`` (which must not exist) and return the
     version hint. Raises :class:`FetchError` and nothing else.
+
+    ``notes`` collects what was left out on the way (a Windows junction).
 
     ``approve`` and ``market_dir`` belong to the command and archive kinds
     (ask-first and the headers helper); the git kinds ignore them.
@@ -1295,7 +1303,7 @@ def fetch(
     error: str | None = None
     try:
         if spec.kind == "local":
-            hint = _fetch_local(spec, dest)
+            hint = _fetch_local(spec, dest, notes)
         elif spec.kind == "git":
             hint = _fetch_git(spec, dest)
         elif spec.kind == "git-subdir":
