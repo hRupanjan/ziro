@@ -27,6 +27,8 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine
     from concurrent.futures import Future
 
+    from ziro.plugins.models import Plugin
+
     from ziro.memory.provider import MemoryEntry, MemoryIndex, MemoryItem, MemoryProvider, Scope
 
 
@@ -1168,7 +1170,7 @@ def _render_plugin_list(console: Console) -> None:
             line += f"  [yellow]! {', '.join(sorted(grants))}[/yellow]"
         console.print(line)
     console.print(
-        "[dim]/plugins install <src> · info|enable|disable|update|remove <id> · reload[/dim]"
+        "[dim]/plugins install <src> · info|enable|disable|config|update|remove <id> · reload[/dim]"
     )
 
 
@@ -1226,7 +1228,10 @@ def _plugins_confirm(session: ChatSession, rest: str, console: Console) -> Comma
     if res.status in ("installed", "safe_only"):
         tail = " (dangerous parts inert)" if res.status == "safe_only" else ""
         console.print(f"[green]installed[/green] {_safe(res.plugin_id)}{tail}.")
-        session.pending_coro = _plugin_hotload_coro(session, console)
+        # The REPL prompt is queued BEFORE the hot-load, so the reindex and the MCP
+        # reconcile see the values the user just typed.
+        _after_enable_config(session, res.plugin_id, console)
+        _queue_coro(session, _plugin_hotload_coro(session, console))
     else:
         console.print(f"[red]{res.status}:[/red] {_safe(res.message)}")
     return CommandResult()
@@ -1303,6 +1308,16 @@ def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandR
     m = build_consent_manifest(plugin)
     m = dataclasses.replace(m, notes=[*m.notes, *discovery.plugin_runtime_notes(plugin)])
     console.print(escape(render_consent_manifest(m)))
+    from ziro.plugins.user_config import blocked_components
+    from ziro_cli.cli.plugin import describe_options_lines
+
+    options = describe_options_lines(plugin)
+    if options:
+        console.print("[bold]Config:[/bold]")
+        for line in options:
+            console.print(f"  {escape(printable_ascii(line))}")
+    for line in blocked_components(plugin):
+        console.print(f"[dim]{escape(printable_ascii(line))}[/dim]")
     from ziro.plugins.invocables import component_detail_lines
 
     for line in component_detail_lines(plugin):
@@ -1314,7 +1329,179 @@ def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandR
                for c in plugin.components for g in c.grants):
             console.print(
                 f"[dim]trust: {'trusted' if trusted else 'UNTRUSTED (dangerous parts inert)'}[/dim]")
+    _print_active_persona(session, plugin, console)
     return CommandResult()
+
+
+def _print_active_persona(session: ChatSession, plugin: "Plugin", console: Console) -> None:
+    """Name the plugin that owns the ACTIVE PERSONA (S1), so the user can see whose
+    voice the agent speaks with. Never raises."""
+    from ziro.plugins import discovery
+
+    try:
+        from ziro_cli.commands.prompt_macros import _session_gate
+
+        active = discovery.active_persona_plugin_id({
+            "thread_id": getattr(session, "thread_id", None),
+            "plugin_gate": _session_gate(session),
+            "plugins_headless": False,
+        })
+    except Exception:  # noqa: BLE001 - an advisory line must never break the view
+        return
+    if not active:
+        return
+    if active == plugin.id:
+        console.print(
+            f"[dim]persona: active ({_safe(active)} sets the persona while it is on)[/dim]")
+    else:
+        console.print(f"[dim]active persona: {_safe(active)}[/dim]")
+
+
+def _config_plugin(rest: str, console: Console):
+    """The registry plugin named by ``rest``, or None after saying why (unknown id, no options)."""
+    from ziro.plugins import discovery
+
+    plugin = next((p for p in discovery.get_registry().plugins() if p.id == rest), None)
+    if plugin is None:
+        console.print(f"[yellow]No such plugin: {_safe(rest)}[/yellow]")
+    elif not plugin.user_config_schema:
+        console.print(f"[dim]{_safe(plugin.id)} declares no options.[/dim]")
+    else:
+        return plugin
+    return None
+
+
+def _queue_coro(session: ChatSession, coro: "Awaitable[None]") -> None:
+    """Queue an awaitable AFTER the one already queued (the REPL awaits them in order).
+
+    A queued coroutine never raises: the REPL's turn loop only catches
+    ``ValueError``, so anything else would end the session with a traceback."""
+    pending = session.pending_coro
+    if pending is None:
+        session.pending_coro = coro
+        return
+    steps = (pending, coro)
+
+    async def _both() -> None:
+        try:
+            for step in steps:
+                try:
+                    await step
+                except Exception as exc:  # noqa: BLE001 - a queued step must not end the session
+                    from loguru import logger
+
+                    logger.debug("queued coroutine failed: {}", exc)
+        finally:
+            # closing the outer coroutine (a test skips the hot-load) must not leave
+            # the inner ones "never awaited"
+            for step in steps:
+                close = getattr(step, "close", None)
+                if callable(close):
+                    close()
+
+    session.pending_coro = _both()
+
+
+def _repl_prompt_config(session: ChatSession, plugin, console: Console) -> "Awaitable[None] | None":
+    """Queue the REPL prompt for the plugin's options; return the coroutine that runs it.
+
+    The answers come from the REPL's ONE reader (``session.repl_input``): a second
+    reader on the same stdin races the chat reader, so the typed answer is sent to
+    the model as a chat message and the option stays unset. The prompt runs in a
+    worker thread (the event loop must stay free so the reader can fetch the next
+    answer), never on the graph thread. A secret is read with echo off.
+
+    Returns ``None`` when nothing is prompted: no reader (not the REPL) or no TTY
+    (headless never prompts) - the hint then says how to configure the plugin."""
+    import sys
+
+    repl_input = getattr(session, "repl_input", None)
+    if repl_input is None or not sys.stdin.isatty():
+        console.print(_safe(
+            f'{plugin.id} needs configuration: run "ziro plugin config {plugin.id}" in a terminal.'))
+        return None
+
+    async def _prompt() -> None:
+        try:
+            await asyncio.to_thread(_prompt_on_repl, plugin, console, repl_input)
+        except Exception as exc:  # noqa: BLE001 - config is optional; the command succeeded
+            console.print(f"[dim]config prompt skipped: {_safe(exc)}[/dim]")
+
+    return _prompt()
+
+
+def _prompt_on_repl(plugin, console: Console, repl_input) -> None:
+    """Ask the plugin's options on the REPL's terminal (the shared CLI helper, so the
+    sensitive option goes through the masked read only)."""
+    from ziro_cli.cli.plugin import prompt_user_config
+
+    try:
+        prompt_user_config(
+            plugin,
+            ask=lambda prompt: repl_input.ask(prompt),
+            ask_secret=lambda prompt: repl_input.ask(prompt, secret=True),
+            say=lambda line: console.print(_safe(line)))
+    except (EOFError, KeyboardInterrupt):
+        console.print("\n[dim]cancelled[/dim]")
+
+
+def _plugins_config(session: ChatSession, rest: str, console: Console) -> CommandResult:
+    """/plugins config <id> [KEY=VALUE]: prompt (REPL) or defer to the TUI modal; the
+    inline form sets one non-sensitive option on either surface."""
+    from ziro.plugins import user_config as uc
+
+    plugin_id, _, assign = rest.partition(" ")
+    if not plugin_id:
+        console.print("[yellow]Usage: /plugins config <id> [KEY=VALUE][/yellow]")
+        return CommandResult()
+    plugin = _config_plugin(plugin_id, console)
+    if plugin is None:
+        return CommandResult()
+    assign = assign.strip()
+    if assign:
+        key, eq, value = assign.partition("=")
+        opt = plugin.user_config_schema.get(key)
+        if not eq:
+            console.print("[yellow]Usage: /plugins config <id> KEY=VALUE[/yellow]")  # never echo: may be a secret
+            return CommandResult()
+        if opt is not None and opt.sensitive:
+            console.print(_safe(
+                f"sensitive option {key} can only be set from the prompt (run /plugins config {plugin.id})"))
+            return CommandResult()
+        try:
+            uc.set_value(plugin.id, key, value)
+        except uc.UserConfigError as exc:
+            console.print(_safe(exc))
+            return CommandResult()
+        console.print(f"[green]set[/green] {_safe(key)}")
+    elif isinstance(session, ChatSession):
+        prompt = _repl_prompt_config(session, plugin, console)
+        if prompt is not None:
+            _queue_coro(session, prompt)
+    else:
+        session.pending_plugin_config = plugin.id  # the TUI opens its modal for this
+        return CommandResult()
+    _queue_coro(session, _plugin_hotload_coro(session, console))
+    return CommandResult()
+
+
+def _after_enable_config(session: ChatSession, plugin_id: str, console: Console) -> None:
+    """After an enable or a confirmed install: ask for the plugin's options when it still
+    needs them (REPL prompts; any other session hands off to its modal). Never raises."""
+    from ziro.plugins import discovery, user_config as uc
+
+    try:
+        plugin = next((p for p in discovery.get_registry().plugins() if p.id == plugin_id), None)
+        if plugin is None or not uc.needs_prompt(plugin):
+            return
+        if isinstance(session, ChatSession):
+            prompt = _repl_prompt_config(session, plugin, console)
+            if prompt is not None:
+                _queue_coro(session, prompt)
+        else:
+            session.pending_plugin_config = plugin.id
+    except Exception as exc:  # noqa: BLE001 - config is optional; enable already succeeded
+        console.print(f"[dim]config prompt skipped: {_safe(exc)}[/dim]")
 
 
 def _plugins_trust(session: ChatSession, rest: str, console: Console, trust_it: bool) -> CommandResult:
@@ -1459,6 +1646,8 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
         return _plugins_remove(session, rest, console)
     if sub == "info":
         return _plugins_info(session, rest, console)
+    if sub == "config":
+        return _plugins_config(session, rest, console)
     if sub == "reload":
         return _reload_plugins(session, "", console)
     if sub in ("enable", "disable"):
@@ -1487,7 +1676,11 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
 
         set_thread_plugin(session.thread_id, rest, want)
         console.print(f"[green]{sub}d[/green] {_safe(rest)} [dim]for this thread.[/dim]")
-        session.pending_coro = _plugin_hotload_coro(session, console)
+        if want:
+            # The REPL prompt is queued BEFORE the hot-load, so the reindex and the
+            # MCP reconcile see the values the user just typed.
+            _after_enable_config(session, rest, console)
+        _queue_coro(session, _plugin_hotload_coro(session, console))
         return CommandResult()
 
     _render_plugin_list(console)

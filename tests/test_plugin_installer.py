@@ -104,6 +104,55 @@ def test_auto_deny_dangerous_consent_helper(tmp_path):
     assert res2.status == "installed"  # no dangerous grants → full install
 
 
+# --- the persona consent (PR 4, S1) ------------------------------------------
+
+def _persona_plugin(root: Path, name: str) -> Path:
+    """A plugin whose settings.agent names one of its own agents (a persona).
+
+    The agent declares no tools, so the plugin carries no dangerous grant: it is
+    the shape the review named (the installer records no trust hash for it)."""
+    d = _src_plugin(root, name)
+    (d / "agents").mkdir()
+    (d / "agents" / "rev.md").write_text(
+        "---\nname: rev\ndescription: d\ntools: []\n---\nYou are the reviewer.\n", encoding="utf-8")
+    (d / "settings.json").write_text(json.dumps({"agent": "rev"}), encoding="utf-8")
+    return d
+
+
+def test_a_full_install_records_the_persona_consent(tmp_path):
+    """A persona-only plugin carries no dangerous grant, so the installer never
+    records a trust hash for it: the persona needs a consent of its own."""
+    from ziro.core import trust
+    from ziro.plugins import installer
+
+    src = _persona_plugin(tmp_path / "src", "voice")
+    res = installer.install(str(src), consent=lambda m: "install")
+    assert res.status == "installed"
+    assert trust.is_plugin_trusted("local/voice", Path(res.path)) is False  # no dangerous grant
+    assert trust.is_plugin_persona_consented("local/voice", Path(res.path)) is True
+
+
+def test_a_safe_only_install_keeps_the_persona_inert(tmp_path):
+    from ziro.core import trust
+    from ziro.plugins import installer
+
+    src = _persona_plugin(tmp_path / "src", "voice")
+    res = installer.install(str(src), consent=lambda m: "safe_only")
+    assert res.status == "safe_only"
+    assert trust.is_plugin_persona_consented("local/voice", Path(res.path)) is False
+
+
+def test_removing_the_plugin_drops_the_persona_consent(tmp_path):
+    from ziro.core import trust
+    from ziro.plugins import installer
+
+    src = _persona_plugin(tmp_path / "src", "voice")
+    res = installer.install(str(src), consent=lambda m: "install")
+    assert trust.is_plugin_persona_consented("local/voice", Path(res.path)) is True
+    assert installer.remove("local/voice") is True
+    assert trust.is_plugin_persona_consented("local/voice", Path(res.path)) is False
+
+
 # --- stage / commit (the staged-consent flow F34.3 drives) ------------------
 
 def test_stage_then_commit_install(tmp_path):

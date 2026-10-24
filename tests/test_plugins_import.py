@@ -256,6 +256,7 @@ def test_entry_precedence_and_origin(tmp_path):
     from ziro.plugins.adapters.import_claude_code import import_claude_code
 
     _mk(tmp_path, {".claude-plugin/plugin.json": {"name": "p", "version": "2.0", "displayName": "Mine"}, "bin/tool": "x",
+                   "agents/main.md": "---\nname: main\ndescription: d\n---\nbody\n",
                    "settings.json": {"agent": "p:main", "other": "x"}})
     p = import_claude_code(tmp_path, entry={"name": "p", "version": "1.0", "displayName": "Market", "defaultEnabled": False},
                            origin="claude-code")
@@ -298,6 +299,8 @@ def test_non_object_settings_json_is_noted(tmp_path):
 def test_manifest_settings_used_when_settings_json_absent(tmp_path):
     from ziro.plugins.adapters.import_claude_code import import_claude_code
 
-    p = import_claude_code(_mk(tmp_path, {".claude-plugin/plugin.json": {
-        "name": "p", "settings": {"agent": "m:main", "subagentStatusLine": "x", "junk": 1}}}))
+    p = import_claude_code(_mk(tmp_path, {
+        ".claude-plugin/plugin.json": {"name": "p", "settings": {
+            "agent": "m:main", "subagentStatusLine": {"type": "command", "command": "x"}, "junk": 1}},
+        "agents/m.md": "---\nname: m:main\ndescription: d\n---\nbody\n"}))
     assert p.settings == {"agent": "m:main", "subagentStatusLine": "x"}

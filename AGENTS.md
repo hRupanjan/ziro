@@ -64,7 +64,7 @@ python -m ziro_cli.cli.manage_agents list|add|remove|enable|disable|set-default|
 python -m ziro_cli.cli.manage_agents add-subagent <A> --tools a,b --namespaces rag --skills x  # → .subagents/<id>.agent.md
 python -m ziro_cli.cli.manage_agents remove-subagent <A>
 python -m ziro_cli.cli.guard_check         # smoke-check the guardrail backends
-ziro plugin list|install|update|remove|enable|disable|info ...   # Track J plugins (consent-gated; --yes|--safe)
+ziro plugin list|install|update|remove|enable|disable|info|config ...   # Track J plugins (consent-gated; --yes|--safe; config prompts on a TTY)
 ziro plugin marketplace add|list|remove|search ...              # F35 marketplace registry
 python -m ziro_cli.cli.run_scenarios       # replay scenario files in tmp/
 python -m ziro.rag.indexer <path>          # index docs (dir, .txt, or .pdf)
@@ -698,8 +698,10 @@ explicitly trusted** — the security spine.
   macro re-register, no restart). TUI `PluginPanel`.
 - **Thread-scoped activation**: installation/trust are global, ACTIVATION is per-thread
   (`threads.json plugins:{id:bool}` override). `discovery.effective_active_ids(tid,*,gate=)` precedence
-  thread override → global default (`plugins_state.json`) → installed-on; enforced hybrid at point of use
-  per surface. In-session `/plugins enable|disable` + TUI panel write only the thread override.
+  thread override -> Ziro global state (plugins_state.json) -> CC enabledPlugins -> defaultEnabled, then
+  dependencies close the set before the gate (a missing or gate-denied dependency keeps its dependent off);
+  enforced hybrid at point of use per surface. In-session `/plugins enable|disable` + TUI panel write only
+  the thread override.
 - **Plugin policy (`plugin_config.yaml`)**: config is a GATE, state stays state. `PluginConfig`
   (`ziro/spec.py`: `enabled`/`allow`/`deny` globs/`preapproved_marketplaces`; the last is discovery-only —
   it auto-registers fetch origins, never skips consent/trust). **Per-agent opt-in**: an agent with NO
@@ -711,6 +713,18 @@ explicitly trusted** — the security spine.
   (`TurnRunner`, `ChatSession`, `WorkerPool`) resolve it independently → `configurable["plugin_gate"]`.
 - **SDK hermetic**: `create_agent` surfaces zero plugins by default; opt in
   `plugins=True|["cc/x"]|PluginConfig`. Docs: `docs/superpowers/specs/2026-07-1{0,4}-*.md`.
+- **User config (PR 4)** `plugins/user_config.py`: strict `userConfig` schema; non-sensitive values in
+  `<USER_ROOT>/plugins/config.json`, sensitive ONLY in the OS credential store via `keyring` (no backend =
+  refuse, never plaintext); CC `pluginConfigs` from `~/.claude/settings.json` (user file only,
+  `$CLAUDE_CONFIG_DIR` honored, as it is for the CC plugin and skills dirs) are defaults.
+  `${user_config.KEY}` expands in MCP config and exec-form hook args (all values) and in Markdown
+  (sensitive becomes `<sensitive:KEY>`); refused at import in shell-form hooks, monitors, `headersHelper`.
+  Hooks get `CLAUDE_PLUGIN_OPTION_<KEY>` at run time. A component needing a missing required value is off
+  (hooks: any missing required). Prompts: TUI `PluginConfigModal`, REPL `/plugins config`,
+  `ziro plugin config`; headless never prompts. CC settings reader `plugins/cc_settings.py` (read-only;
+  tests patch `default_project_dir` and set `CLAUDE_CONFIG_DIR`, conftest does it). Plugin `settings.agent`
+  replaces the top-level soul while active; `subagentStatusLine` and `channels` are parsed and noted,
+  never run.
 
 ## Key modules — entry points and non-obvious homes
 

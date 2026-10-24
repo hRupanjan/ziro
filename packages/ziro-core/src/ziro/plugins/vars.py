@@ -59,7 +59,11 @@ def expand_plugin_vars(
     allow_sensitive: bool = False,
     extra: Mapping[str, str] | None = None,
 ) -> str:
-    """``allow_sensitive`` is part of the contract; callers pass only values they may expand."""
+    """``allow_sensitive`` is part of the contract: callers pass only values they may expand.
+
+    A mapping that HOLDS SECRETS (the code view of a plugin's options) is refused
+    unless ``allow_sensitive`` is set: the flag is the gate, not a comment. The
+    message never carries a value."""
     if "${" not in text:
         return text
 
@@ -72,6 +76,8 @@ def expand_plugin_vars(
         if name == "CLAUDE_PROJECT_DIR" and project_dir is not None:
             return project_dir.as_posix()
         if user_config and name.startswith("user_config.") and name[12:] in user_config:
+            if not allow_sensitive and getattr(user_config, "holds_secrets", False):
+                raise ValueError("a sensitive plugin option cannot be expanded into this text")
             return user_config[name[12:]]
         if extra and name in extra:
             return extra[name]

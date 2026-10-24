@@ -372,6 +372,8 @@ class TurnRunner:
         self.pending_macro: "PendingMacro | None" = None
         # F34.3: a staged plugin install awaiting /plugins confirm|cancel.
         self.pending_plugin_install: object | None = None
+        # `/plugins config <id>` (or enable/install needing options): the TUI opens its modal.
+        self.pending_plugin_config: str | None = None
         self.pending_plugin_trust: tuple[str, str] | None = None
         self._last_flavour: "ApplyFlavourResult | None" = None
         # Phase 2: a front-end (the TUI) sets this to be notified when a background

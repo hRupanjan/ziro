@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from langgraph.store.base import BaseStore
 
     from ziro_cli.commands.registry import CommandRegistry
+    from ziro_cli.repl_input import ReplInput
     from ziro.core.agent_profiles import AgentProfile
     from ziro.plugins.invocables import PendingMacro
     from ziro.core.flavour_apply import ApplyFlavourResult
@@ -135,6 +136,12 @@ class ChatSession:
     # F34.3: a staged (fetched, not-yet-committed) plugin install awaiting a
     # /plugins confirm|cancel decision (surface-agnostic consent, no blocking).
     pending_plugin_install: "Any" = None
+    # The REPL's ONE reader of the terminal (the producer task in ziro_cli/main.py
+    # owns it). A slash command that needs an answer (e.g. `/plugins config`)
+    # asks THIS reader, so exactly one reader consumes each line: a second reader
+    # on the same stdin races the chat reader and the typed answer is sent to the
+    # model as a chat message. None outside the REPL (the TUI has its own input).
+    repl_input: "ReplInput | None" = None
     # `/plugins trust <id>` step one: (plugin id, content hash) whose grants were shown
     pending_plugin_trust: tuple[str, str] | None = None
 

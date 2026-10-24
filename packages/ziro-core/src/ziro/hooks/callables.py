@@ -19,6 +19,11 @@ from ziro.hooks.models import HookContext, HookDecision, HookSpec, coerce_decisi
 
 def build_callable(spec: HookSpec) -> Callable[[HookContext], HookDecision]:
     """Turn a HookSpec into an invokable. Python takes precedence over shell; a Claude Code handler over both."""
+    inner = _build_inner(spec)
+    return _with_plugin_options(spec, inner) if spec.plugin_id else inner
+
+
+def _build_inner(spec: HookSpec) -> Callable[[HookContext], HookDecision]:
     if spec.cc is not None:
         return lambda ctx: run_cc_hook(spec, ctx)
     if spec.python:
@@ -28,6 +33,17 @@ def build_callable(spec: HookSpec) -> Callable[[HookContext], HookDecision]:
         return lambda ctx: _run_shell(spec, ctx)
     # neither set → inert allow (config validation should have caught this)
     return lambda ctx: HookDecision.allow()
+
+
+def _with_plugin_options(
+    spec: HookSpec, inner: Callable[[HookContext], HookDecision],
+) -> Callable[[HookContext], HookDecision]:
+    """A plugin's hooks stay off until its required options have values (checked per run, so configuring
+    takes effect without a graph rebuild)."""
+    from ziro.plugins.user_config import hooks_blocked
+
+    plugin_id = spec.plugin_id or ""
+    return lambda ctx: HookDecision.allow() if hooks_blocked(plugin_id) else inner(ctx)
 
 
 def _load_python(dotted: str) -> Callable[[HookContext], Any]:

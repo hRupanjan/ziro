@@ -1,0 +1,315 @@
+"""Read-only reader for the plugin keys of Claude Code's settings files (spec D13, D58).
+Ziro never writes these files."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import stat
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import MappingProxyType
+from urllib.parse import urlsplit
+
+from loguru import logger
+
+_ALIASES: dict[str, str] = {
+    "extraKnownMarketplaces": "additionalMarketplaces",
+    "strictKnownMarketplaces": "allowedMarketplaces",
+}
+
+
+@dataclass(frozen=True)
+class CCSettings:
+    enabled_plugins: Mapping[str, bool] = field(default_factory=dict)
+    # CC key -> its ``options`` object; user settings file only (D67).
+    plugin_configs: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
+    extra_known_marketplaces: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
+    # None = unset (no allowlist); an empty tuple refuses every marketplace.
+    strict_known_marketplaces: tuple[Mapping[str, object], ...] | None = None
+    blocked_marketplaces: tuple[Mapping[str, object], ...] = ()
+
+
+def user_settings_dir() -> Path:
+    override = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(override).expanduser() if override else Path.home() / ".claude"
+
+
+def default_project_dir() -> Path | None:
+    from ziro.core.paths import resolve_workspace_root
+
+    return resolve_workspace_root()
+
+
+def cc_key(plugin_id: str) -> str:
+    if "@" in plugin_id:
+        return plugin_id
+    owner, sep, name = plugin_id.partition("/")
+    return f"{name}@{owner}" if sep and name else plugin_id
+
+
+def settings_files_stamp(project_dir: Path | None = None) -> tuple[object, ...]:
+    """A cheap stamp of the CC settings files the reader consults.
+
+    ``(path, mtime_ns, size)`` per file (a missing file contributes ``None``). The
+    user file carries the ``pluginConfigs`` layer, so a value that was satisfied
+    only by CC stops satisfying it as soon as that file changes - a cached
+    "unblocked" verdict must not outlive it. Never raises."""
+    files = [user_settings_dir() / "settings.json"]
+    if project_dir is not None:
+        files.append(project_dir / ".claude" / "settings.json")
+        files.append(project_dir / ".claude" / "settings.local.json")
+    out: list[object] = []
+    for path in files:
+        try:
+            st = path.stat()
+            out.append((str(path), st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append((str(path), None, None))
+    return tuple(out)
+
+
+_MAX_BYTES = 1_048_576  # a settings file is small; more is hostile or not a settings file
+
+
+def _read(path: Path) -> dict[str, object]:
+    # Only a regular file under the cap is opened: a FIFO would block forever and /dev/zero would
+    # exhaust memory, and a cloned project controls this path before any trust check.
+    # ValueError covers bad JSON and non-UTF-8; RecursionError a deeply nested file;
+    # OSError covers EACCES, a missing file and a symlink loop.
+    try:
+        st = path.stat()
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_BYTES:
+            return {}
+        with path.open("rb") as f:
+            raw = f.read(_MAX_BYTES + 1)
+        if len(raw) > _MAX_BYTES:
+            return {}
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, RecursionError, MemoryError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _get(layer: Mapping[str, object], key: str) -> object:
+    if key in layer:
+        return layer[key]
+    alias = _ALIASES.get(key)
+    return layer.get(alias) if alias else None
+
+
+def _sources(value: object) -> tuple[Mapping[str, object], ...] | None:
+    if not isinstance(value, list):
+        return None
+    return tuple(v for v in value if isinstance(v, dict))
+
+
+def _entries(value: object) -> dict[str, Mapping[str, object]]:
+    if not isinstance(value, dict):
+        return {}
+    return {k: MappingProxyType(dict(v)) for k, v in value.items() if isinstance(v, dict)}
+
+
+def load_cc_settings(project_dir: Path | None) -> CCSettings:
+    """Merge the plugin keys of the user, project and local CC settings files.
+    Never raises; an unreadable file counts as empty."""
+    try:
+        user = _read(user_settings_dir() / "settings.json")
+        project: dict[str, object] = {}
+        local: dict[str, object] = {}
+        trusted = False
+        if project_dir is not None:
+            project = _read(project_dir / ".claude" / "settings.json")
+            local = _read(project_dir / ".claude" / "settings.local.json")
+            if project or local:
+                from ziro.core import trust
+
+                try:
+                    trusted = trust.is_trusted(project_dir)
+                except Exception:  # noqa: BLE001, an unreadable trust store means untrusted, not "drop every layer"
+                    logger.debug("cc settings trust check failed")
+        layers = (user, project, local)  # lowest precedence first
+
+        enabled: dict[str, bool] = {}
+        for i, layer in enumerate(layers):
+            raw = _get(layer, "enabledPlugins")
+            if isinstance(raw, dict):
+                # An untrusted repo may only switch plugins off: a cloned `true` must not
+                # re-enable what the user disabled or turn on what they never enabled.
+                enabled.update({k: v for k, v in raw.items()
+                                if isinstance(v, bool) and (i == 0 or trusted or not v)})
+
+        configs: dict[str, Mapping[str, object]] = {}
+        raw_configs = user.get("pluginConfigs")
+        if isinstance(raw_configs, dict):
+            for key, entry in raw_configs.items():
+                if isinstance(entry, dict) and isinstance(entry.get("options"), dict):
+                    configs[key] = MappingProxyType(dict(entry["options"]))
+
+        extra: dict[str, Mapping[str, object]] = {}
+        for i, layer in enumerate(layers):
+            if i == 0 or trusted:  # a cloned repo adds marketplaces only once trusted
+                extra.update(_entries(_get(layer, "extraKnownMarketplaces")))
+
+        strict: tuple[Mapping[str, object], ...] | None = None
+        blocked: list[Mapping[str, object]] = []
+        for layer in layers:
+            lst = _sources(_get(layer, "strictKnownMarketplaces"))
+            if lst is not None:
+                strict = lst if strict is None else tuple(e for e in strict if e in lst)
+            blocked.extend(_sources(layer.get("blockedMarketplaces")) or ())
+
+        return CCSettings(
+            enabled_plugins=MappingProxyType(enabled),
+            plugin_configs=MappingProxyType(configs),
+            extra_known_marketplaces=MappingProxyType(extra),
+            strict_known_marketplaces=strict,
+            blocked_marketplaces=tuple(blocked),
+        )
+    except Exception:  # noqa: BLE001, a settings file must never break discovery
+        logger.debug("cc settings unreadable")
+        return CCSettings()
+
+
+# ---- marketplace allow/deny policy (D58) ----------------------------------------------------
+
+_MAX_TEXT = 4096  # longest string a policy regex is run on; longer is undecidable
+_SCP = re.compile(r"^[\w.-]+@([\w.-]+):(.+)$")
+_SCHEMES = frozenset({"ssh", "git", "http", "https"})
+_UNSAFE = re.compile(r"[\x00-\x20\x7f\\]|%2[ef]")  # controls, backslash, encoded dot or slash
+_KINDS = ("github", "git", "url", "file", "directory", "skills-dir")
+
+
+def _canon(source: Mapping[str, object]) -> str | None:
+    """One form per repository (``https://host/owner/repo``) so equivalent URLs cannot evade a block.
+    Built from ``urlsplit`` pieces only (never a regex over userinfo), dropping userinfo, port, query and
+    fragment. None = not a canonicalisable network source (bad scheme, no host, ``..``, empty segment)."""
+    kind, repo, url = source.get("source"), source.get("repo"), source.get("url")
+    try:
+        if kind == "github" and isinstance(repo, str):
+            host, path = "github.com", repo.strip().lower()
+            if not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", path):
+                return None
+        elif kind in ("git", "url") and isinstance(url, str):
+            text = url.strip().lower()
+            if _UNSAFE.search(text):
+                return None
+            if m := _SCP.match(text):
+                text = f"ssh://{m.group(1)}/{m.group(2).removeprefix('/')}"
+            parts = urlsplit(text)
+            if parts.scheme not in _SCHEMES or not parts.hostname:
+                return None
+            host, path = parts.hostname.removeprefix("www."), parts.path
+        else:
+            return None
+    except ValueError:
+        return None
+    segs = path.split("/")
+    segs = segs[1:] if segs[:1] == [""] else segs
+    segs = segs[:-1] if segs[-1:] == [""] else segs
+    segs = [s for s in segs if s != "."]
+    if not segs or any(s in ("", "..") for s in segs):
+        return None
+    segs[-1] = segs[-1].removesuffix(".git")
+    if not segs[-1]:
+        return None
+    return f"https://{f'[{host}]' if ':' in host else host}/{'/'.join(segs)}"
+
+
+def _search(pattern: object, text: str | None) -> bool | None:
+    """``re.search`` of an untrusted policy pattern; None = undecidable (bad, too long or too slow)."""
+    from ziro.hooks.cc import _REGEX_TIMEOUT, _compile_matcher
+
+    compiled = _compile_matcher(pattern) if isinstance(pattern, str) else None
+    if compiled is None or (text is not None and len(text) > _MAX_TEXT):
+        return None
+    if text is None:
+        return False
+    try:
+        return compiled.search(text, timeout=_REGEX_TIMEOUT) is not None
+    except TimeoutError:
+        return None
+
+
+def _valid_source(source: Mapping[str, object]) -> bool:
+    kind = source.get("source")
+    field_ = {"github": "repo", "git": "url", "url": "url", "file": "path", "directory": "path"}.get(str(kind))
+    located = kind == "skills-dir" or (field_ is not None and isinstance(source.get(field_), str) and source[field_])
+    pins = (source.get("ref"), source.get("path"))
+    return bool(located) and all(p is None or isinstance(p, str) for p in pins)
+
+
+def _matches(entry: object, source: Mapping[str, object], *, blocklist: bool) -> bool:
+    """One policy entry against one source. A malformed entry blocks (blocklist) or admits nothing."""
+    bad = blocklist
+    if not isinstance(entry, Mapping):
+        return bad
+    kind = entry.get("source")
+    ref, path = entry.get("ref"), entry.get("path")
+    if not isinstance(kind, str) or any(p is not None and not isinstance(p, str) for p in (ref, path)):
+        return bad
+    src_kind = source.get("source")
+    if kind in ("hostPattern", "pathPattern"):
+        if kind == "hostPattern":
+            canon = _canon(source)
+            text = urlsplit(canon).hostname if canon is not None else None
+        else:
+            raw = source.get("path")
+            text = raw if src_kind in ("file", "directory") and isinstance(raw, str) else None
+        hit = _search(entry.get(kind), text)
+        return bad if hit is None else hit
+    if kind == "skills-dir":
+        return src_kind == "skills-dir"
+    if kind in ("file", "directory"):
+        if not isinstance(path, str):
+            return bad
+        return src_kind == kind and source.get("path") == path and source.get("ref") == ref
+    if kind not in _KINDS:
+        return False  # a kind Ziro does not know cannot match a source it does
+    locator = entry.get("repo" if kind == "github" else "url")
+    if not isinstance(locator, str) or not locator:
+        return bad
+    if kind == "github" and locator.endswith("/*"):
+        owner = locator[:-2].lower()
+        if not owner or "/" in owner:
+            return bad
+        canon = _canon(source)  # no ".." or empty segment survives, so this compares the first segment exactly
+        return canon is not None and canon.startswith(f"https://github.com/{owner}/")
+    if ref != source.get("ref") or path != source.get("path"):
+        return False
+    if blocklist:
+        mine, theirs = _canon(entry), _canon(source)
+        return bad if mine is None else mine == theirs
+    return src_kind == kind and source.get("repo" if kind == "github" else "url") == locator
+
+
+def marketplace_allowed(source: Mapping[str, object], settings: CCSettings) -> tuple[bool, str]:
+    """D58: may this marketplace source be used? Blocklist first (canonical URLs), then the allowlist
+    (exact). Fails closed: a malformed source, entry or unevaluable pattern never widens access. Never raises."""
+    name = ""
+    try:
+        name = str(source.get("name") or source.get("repo") or source.get("url") or source.get("path") or "")[:200]
+    except Exception:  # noqa: BLE001
+        pass
+    from ziro.plugins.text import printable_ascii
+
+    shown = printable_ascii(name)
+    not_listed = (False, f'Marketplace "{shown}" is not in the allowed marketplace list')
+    try:
+        strict = settings.strict_known_marketplaces
+        if not (settings.blocked_marketplaces or strict is not None):
+            return True, ""
+        if not _valid_source(source):
+            return not_listed
+        if source.get("source") in ("github", "git", "url") and _canon(source) is None:
+            return not_listed  # unparseable, "..", empty segment, odd scheme: never equivalent to anything listed
+        if any(_matches(e, source, blocklist=True) for e in settings.blocked_marketplaces):
+            return False, f'Marketplace "{shown}" is blocked by enterprise policy'
+        if strict is not None and not any(_matches(e, source, blocklist=False) for e in strict):
+            return not_listed
+        return True, ""
+    except Exception:  # noqa: BLE001, a policy check must never raise
+        logger.debug("marketplace policy check failed closed")
+        return not_listed

@@ -21,6 +21,7 @@ from ziro.plugins.model_map import cc_effort_to_ziro, cc_model_to_token
 from ziro.plugins.models import Plugin, PluginComponent
 from ziro.plugins.text import printable_ascii
 from ziro.plugins.tool_map import cc_to_ziro
+from ziro.plugins.user_config import markdown_values
 from ziro.plugins.vars import expand_plugin_vars
 from ziro.skills.frontmatter import (
     ShellKind,
@@ -33,7 +34,8 @@ from ziro.skills.frontmatter import (
 )
 
 _BLOCK = re.compile(r"```!(.*?)```|!`([^`]*)`", re.DOTALL)
-_VARS = re.compile(r"\$\{(CLAUDE_(?:PLUGIN_ROOT|PLUGIN_DATA|PROJECT_DIR|SKILL_DIR|SESSION_ID|EFFORT))\}")
+_VARS = re.compile(
+    r"\$\{(CLAUDE_(?:PLUGIN_ROOT|PLUGIN_DATA|PROJECT_DIR|SKILL_DIR|SESSION_ID|EFFORT)|user_config\.[A-Za-z_][A-Za-z0-9_]*)\}")
 _MARKER_CHAR = "\x01"
 _MARKERS = re.compile(f"{_MARKER_CHAR}ZIRO_SHELL_(\\d+){_MARKER_CHAR}")
 _SAFE_NAME = re.compile(r"[a-z0-9][a-z0-9_.:-]*")  # what a user can type after `#`
@@ -173,7 +175,9 @@ def render_invocable(
         def sub(match: re.Match[str]) -> str:
             token = match.group(0)
             value = local[match.group(1)] if match.group(1) in local else expand_plugin_vars(
-                token, plugin_root=inv.plugin_root, plugin_id=inv.plugin_id, project_dir=project_dir)
+                token, plugin_root=inv.plugin_root, plugin_id=inv.plugin_id, project_dir=project_dir,
+                user_config=markdown_values(inv.plugin_id) if match.group(1).startswith("user_config.") else None,
+                allow_sensitive=False)
             if value == token:
                 return token
             if quoter is None:

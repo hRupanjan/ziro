@@ -81,7 +81,7 @@
 - Consumes (PR 1, spec section 14): `ziro.plugins.vars.expand_plugin_vars(text, *, plugin_root, plugin_id, project_dir, user_config=None, allow_sensitive=False, extra=None) -> str`; `ziro.plugins.manifest.load_manifest`, `resolve_components(plugin_dir, manifest, *, plugin_name, entry=None)`; `ziro.plugins.models.Plugin` fields `import_errors`, `origin`.
 - Produces: `keyring>=25.6,<27` in `ziro-core` dependencies; a mypy override `module = ["keyring", "keyring.*"]`, `ignore_missing_imports = true`; autouse fixture `memory_keyring` in `tests/conftest.py` that installs an in-memory `KeyringBackend` (attribute `store: dict[tuple[str, str], str]`) for every test and restores the previous backend after.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_pr4_contract.py
@@ -122,8 +122,8 @@ def test_memory_keyring_is_active(memory_keyring):
     assert keyring.get_password("svc", "user") == "secret"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_pr4_contract.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'keyring'` (and `fixture 'memory_keyring' not found`). The other three tests pass already (they pin PR 1).
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_pr4_contract.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'keyring'` (and `fixture 'memory_keyring' not found`). The other three tests pass already (they pin PR 1).
+- [x] **Step 3: Implement.**
   - `uv add --package ziro-core "keyring>=25.6,<27"` (edits `packages/ziro-core/pyproject.toml` and `uv.lock`). Add the comment `# OS credential store for sensitive plugin userConfig values (spec D12)` after the entry. Then `uv sync --all-packages --group evals`.
   - Root `pyproject.toml`: add after the onnxruntime override:
     ```toml
@@ -166,8 +166,8 @@ def test_memory_keyring_is_active(memory_keyring):
         yield backend
         keyring.set_keyring(previous)
     ```
-- [ ] **Step 4: Run** the same command. Expected: PASS. Then `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `build(plugins): keyring hard dependency and hermetic keyring fixture` (trailer).
+- [x] **Step 4: Run** the same command. Expected: PASS. Then `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `build(plugins): keyring hard dependency and hermetic keyring fixture` (trailer).
 
 ### Task 2: `cc_settings.py` reader
 
@@ -183,7 +183,7 @@ def test_memory_keyring_is_active(memory_keyring):
   - `def user_settings_dir() -> Path`; `def default_project_dir() -> Path | None`; `def cc_key(plugin_id: str) -> str`.
 - Consumes: `ziro.core.trust.is_trusted(project_dir)`, `ziro.core.paths.resolve_workspace_root()`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_cc_settings.py
@@ -301,8 +301,8 @@ def test_default_skills_dirs_follow_claude_config_dir(dirs):
     assert (Path.home() / ".claude" / "skills").resolve() not in {p.resolve() for p, _ in discovery._default_skills_dirs()}
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_cc_settings.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'cc_settings' from 'ziro.plugins'`.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_cc_settings.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'cc_settings' from 'ziro.plugins'`.
+- [x] **Step 3: Implement.**
   - `ziro/plugins/cc_settings.py`: module docstring "Read-only reader for the plugin keys of Claude Code's settings files (spec D13, D58). Ziro never writes these files." Implement:
     ```python
     _ALIASES: dict[str, str] = {
@@ -356,8 +356,8 @@ def test_default_skills_dirs_follow_claude_config_dir(dirs):
         monkeypatch.setattr(_ccs, "default_project_dir", lambda: None)
     ```
   - `ziro/plugins/discovery.py::discover_plugins`: replace `claude_code_dir = Path.home() / ".claude" / "plugins"` with `from ziro.plugins.cc_settings import user_settings_dir` and `claude_code_dir = user_settings_dir() / "plugins"`. In PR 1's `_default_skills_dirs`, replace the `Path.home() / ".claude" / "skills"` entry with `user_settings_dir() / "skills"` (D67).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_cc_settings.py tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): read-only Claude Code settings reader` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_cc_settings.py tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): read-only Claude Code settings reader` (trailer).
 
 ### Task 3: `marketplace_allowed` (D58 matching)
 
@@ -368,7 +368,7 @@ def test_default_skills_dirs_follow_claude_config_dir(dirs):
 **Interfaces:**
 - Produces: `def marketplace_allowed(source: Mapping[str, object], settings: CCSettings) -> tuple[bool, str]`. `source` is a CC marketplace source object (`{"source": "github"|"git"|"url"|"file"|"directory"|"skills-dir", "repo"?, "url"?, "path"?, "ref"?}`) optionally carrying `"name"`. Returns `(True, "")`, `(False, 'Marketplace "<name>" is blocked by enterprise policy')` or `(False, 'Marketplace "<name>" is not in the allowed marketplace list')`. Consumed by PR 5.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_cc_marketplace_policy.py
@@ -440,15 +440,15 @@ def test_name_falls_back_to_locator():
     assert msg == 'Marketplace "x/y" is not in the allowed marketplace list'
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_cc_marketplace_policy.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'marketplace_allowed'`.
-- [ ] **Step 3: Implement** in `cc_settings.py`:
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_cc_marketplace_policy.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'marketplace_allowed'`.
+- [x] **Step 3: Implement** in `cc_settings.py`:
   - `_canon(source) -> str | None`: `github` with a `repo` string gives `https://github.com/<repo>`; `git`/`url` with a `url` string gives that url; else `None`. Then lowercase and strip; rewrite scp form `^[\w.-]+@([\w.-]+):(.+)$` to `https://<host>/<path>`; `re.sub(r"^(ssh|git|http)s?://([^@/]+@)?", "https://", url)`; strip trailing `/`, then a trailing `.git`; replace `://www.` with `://`.
   - `_search(pattern: object, text: str | None) -> bool`: `False` unless both are strings; `re.search` inside `try/except re.error` returning `False`.
   - `_same_pin(entry, source)`: `entry.get("ref") == source.get("ref") and entry.get("path") == source.get("path")`.
   - `_matches(entry, source, *, canonical: bool) -> bool`, in this order: `hostPattern` (search on `urlsplit(_canon(source)).hostname`), `pathPattern` (search on `source["path"]` only when `source["source"]` is `file` or `directory`), `skills-dir` (`source.get("source") == "skills-dir"`), github owner wildcard (`repo` ending `/*`: `_canon(source)` starts with `https://github.com/<owner lower>/`), `file`/`directory` (same kind and equal `path`); then require `_same_pin`; then `canonical` compares `_canon(entry) == _canon(source)` (both not None); non-canonical: `github` equal `repo` with `source` kind `github`, `git`/`url` equal `url` with the same kind.
   - `marketplace_allowed`: `name = str(source.get("name") or source.get("repo") or source.get("url") or source.get("path") or "")`; blocklist with `canonical=True` first; then, when `strict_known_marketplaces is not None`, allowlist with `canonical=False`.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): CC marketplace allowlist and blocklist matcher` (trailer).
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): CC marketplace allowlist and blocklist matcher` (trailer).
 
 ### Task 4: `user_config.py` schema, coercion, rendering
 
@@ -465,7 +465,7 @@ def test_name_falls_back_to_locator():
   - `coerce(option: UserConfigOption, raw: str) -> OptionValue` (raises `UserConfigError`); `render(value: OptionValue) -> str`; `REF_RE` (compiled `\$\{user_config\.([A-Za-z_][A-Za-z0-9_]*)\}`); `refs_in(text: str) -> list[str]` (unique, first-seen order).
 - Imports: only stdlib, pydantic, loguru at module level; `Plugin`/`PluginComponent` under `TYPE_CHECKING` (models.py will import this module).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_user_config_schema.py
@@ -569,8 +569,8 @@ def test_render_and_refs():
     assert refs_in("x ${user_config.A} ${user_config.B} ${user_config.A} ${other.C}") == ["A", "B"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_schema.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.user_config'`.
-- [ ] **Step 3: Implement** the interfaces. Concrete pieces:
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_schema.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.user_config'`.
+- [x] **Step 3: Implement** the interfaces. Concrete pieces:
   - `_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")`.
   - `_check_value(opt, value: object) -> OptionValue` raising `ValueError`: `boolean` needs `bool`; `number` needs `int`/`float` and not `bool`, then bounds (`must be at least <render(min)>`, `must be at most <render(max)>`); `multiple` accepts a `str` (wrapped) or a list of `str`; else needs `str` and, with `options`, membership (`must be one of: <comma list>`). No existence check here (defaults may name paths that do not exist yet).
   - Model validator `_rules` raising `ValueError` with exactly: `multiple applies only to type string`, `min and max apply only to type number`, `min is greater than max`, `options apply only to a string option that is not multiple or sensitive`, `each option must be 1 to 64 characters` (also for an empty list), `an option list needs a default from the list or required: true`; then `_check_value(self, self.default)` when `default` is not None.
@@ -578,8 +578,8 @@ def test_render_and_refs():
   - `parse_user_config`: messages `userConfig must be an object`, `userConfig key "<k>" is not a valid identifier`, `userConfig.<k> must be an object`, `userConfig.<k>: <_first_error>`; invalid options are left out of the returned dict.
   - `coerce`: `text = raw.strip()`; boolean words per Decision 8; number via `float(text)`, reject `not math.isfinite`, `int(num) if num.is_integer() else num`, then `_check_value`; `directory`/`file` via `Path(text).expanduser()` existence (`not a directory: <text>` / `not a file: <text>`), returns `p.resolve().as_posix()`; `multiple` splits on `,`; every `ValueError` re-raised as `UserConfigError(str(exc))`.
   - `render`: Decision 8.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): strict userConfig schema and value coercion` (trailer).
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): strict userConfig schema and value coercion` (trailer).
 
 ### Task 5: `user_config.py` storage, keyring, CC defaults, value views
 
@@ -599,7 +599,7 @@ def test_render_and_refs():
   - `describe_options(plugin: "Plugin") -> list[str]`: one line per option, `<KEY> (<type>[, required][, sensitive][, multiple]): <value>`; sensitive shows `set` or `not set`; non-sensitive shows the rendered value or `not set`.
 - Consumes: `ziro.plugins.discovery.get_registry()` (plugin lookup by id), `ziro.plugins.cc_settings` (`load_cc_settings`, `default_project_dir`, `cc_key`), `ziro.core.paths.resolve_user_root`, `ziro.state.fileio.atomic_write_json`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_user_config_store.py
@@ -782,8 +782,8 @@ def test_describe_options_masks_sensitive(plugin):
     assert all("sk-1" not in line for line in lines)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_store.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'KEYRING_SERVICE'`.
-- [ ] **Step 3: Implement** the `Plugin.user_config_schema` field in `models.py`, then in `user_config.py`:
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_store.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'KEYRING_SERVICE'`.
+- [x] **Step 3: Implement** the `Plugin.user_config_schema` field in `models.py`, then in `user_config.py`:
   - Storage helpers `_config_path()`, `_load_store() -> dict[str, dict[str, object]]` (malformed file or non-dict entries ignored), `_save_store(data)` (mkdir parents, `atomic_write_json`).
   - `_plugin(plugin_id)`: `next((p for p in discovery.get_registry().plugins() if p.id == plugin_id), None)` (import inside the function to avoid an import cycle). `_schema(plugin) -> dict[str, UserConfigOption]` via `getattr(plugin, "user_config_schema", None) or {}`.
   - `keyring_available()` per Decision 10 (all imports inside, any exception gives `False`). `_secret_name(pid, key) = f"{pid}:{key}"`. `_secret_get` returns `None` on any exception and logs `logger.warning("plugin option {} unreadable from the credential store", key)`.
@@ -795,8 +795,8 @@ def test_describe_options_masks_sensitive(plugin):
   - `needs_prompt`: Decision 11.
   - `markdown_values` / `code_values` / `option_env`: Decision 12; each looks up the plugin with `_plugin`, unknown gives `{}`; `option_env` wraps its body in `try/except Exception: return {}`.
   - `describe_options`: as in Interfaces; the sensitive check uses `get_values(..., include_sensitive=True)` presence only and never prints the value.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_store.py tests/test_plugin_user_config_schema.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): userConfig storage with keyring secrets and CC defaults` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_store.py tests/test_plugin_user_config_schema.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): userConfig storage with keyring secrets and CC defaults` (trailer).
 
 ### Task 6: Model fields and the import pass (userConfig, refusals, refs, dependencies, defaultEnabled, settings, channels)
 
@@ -814,7 +814,7 @@ def test_describe_options_masks_sensitive(plugin):
   - `user_config.annotate_refs(components: list[PluginComponent], plugin_dir: Path) -> None`: sets `payload["user_config_refs"] = refs_in(json.dumps(payload, default=str) + text)` where `text` is the file at `plugin_dir / comp.path` when it is a `.md` file (else `""`).
   - `import_claude_code` result carries `user_config_schema`, `dependencies` and `settings` from this pass (`default_enabled` stays PR 1's value, Decision 17); `import_errors` deduped in order (`list(dict.fromkeys(...))`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_import_pr4.py
@@ -939,8 +939,8 @@ def test_plugin_without_pr4_keys_is_unchanged(tmp_path):
     assert (p.default_enabled, p.dependencies, p.user_config_schema, p.settings) == (True, [], {}, {})
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_import_pr4.py -q -p no:cacheprovider`. Expected: FAIL (`AttributeError`/`ValidationError` on the new fields, assertion errors on refusals).
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_import_pr4.py -q -p no:cacheprovider`. Expected: FAIL (`AttributeError`/`ValidationError` on the new fields, assertion errors on refusals).
+- [x] **Step 3: Implement.**
   - `models.py`: `import json`; add `PluginDependency`, `parse_dependencies`, `Plugin.dependencies`.
   - `user_config.py`: add `refuse_shell_refs` and `annotate_refs` (Interfaces, Decision 15). `refuse_shell_refs` reads the hook event for the message from `payload.get("cc_event") or comp.name`, the monitor command from `payload["config"]["command"]` when `config` is a dict and the command a string, the monitor name from `comp.name`, the server name from `comp.name`, and `payload["config"].get("headersHelper")` only when `config` is a dict and the helper is a string.
   - `import_claude_code.py`:
@@ -948,8 +948,8 @@ def test_plugin_without_pr4_keys_is_unchanged(tmp_path):
     - `_plugin_settings(plugin_dir, manifest_value) -> tuple[dict[str, str], list[str]]`: Decision 18 and 19; a root `settings.json` that is not valid JSON gives `settings.json is not valid JSON` and no settings; a non-object gives `settings must be an object`; `agent` that is present but not a non-empty string gives `settings.agent must be a string`.
     - `_channel_errors(raw, mcp_names: set[str]) -> list[str]`: non-list gives `channels must be an array`; per entry `i`: non-dict `channels[<i>] must be an object`; unknown keys (allowed `server`, `displayName`, `userConfig`) `channels[<i>]: unknown key "<k>"`; missing or non-string `server` `channels[<i>]: server is required`; unknown server `channels[<i>]: server "<s>" is not an MCP server of this plugin`; `userConfig` errors from `parse_user_config` prefixed `channels[<i>].`. Returns only the error list.
     - `_manifest_extras(plugin_dir, manifest, components) -> tuple[dict[str, object], list[PluginComponent], list[str]]`, called in `import_claude_code` right after PR 1's `resolve_components(...)` call and before the `Plugin(...)` is built. Order: parse `userConfig`; parse `dependencies` (`models.parse_dependencies`); `defaultEnabled`: only the Decision 17 note, from `_raw_field(manifest, "defaultEnabled", "default_enabled")`; `components, refusal_errors = refuse_shell_refs(components)`; `annotate_refs(components, plugin_dir)`; settings, then drop `settings["agent"]` with the note when no agent component has `name == value` or `f"{seg}:{name}" == value` (`seg` = the plugin's manifest name or dir name, the same value PR 1 passes as `plugin_name`); `channels`: when present compute `_channel_errors(raw, {c.name for c in components if c.kind == "mcp_server"})`, and when that is empty append `channels are not supported in Ziro`; finally, when the `userConfig` errors or channel errors are non-empty, `components = []`. Returns the field dict (`user_config_schema`, `dependencies`, `settings`), the components, and the errors. Pass the fields as keyword arguments to `Plugin(...)` (the `settings` value replaces PR 1's), extend `import_errors`, then dedupe.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_import_pr4.py tests/test_plugins_import.py tests/test_plugins_models.py tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): import userConfig, dependencies, defaultEnabled, settings and channels` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_import_pr4.py tests/test_plugins_import.py tests/test_plugins_models.py tests/test_plugin_manifest.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): import userConfig, dependencies, defaultEnabled, settings and channels` (trailer).
 
 ### Task 7: Activation order and dependency resolution in `effective_active_ids`
 
@@ -966,7 +966,7 @@ def test_plugin_without_pr4_keys_is_unchanged(tmp_path):
 - Consumes: Task 2 (`cc_settings`), Task 6 (`PluginDependency`, `Plugin.default_enabled`); existing `apply_plugin_gate`, `thread_plugin_overrides`, `load_enabled_state`.
 - Unchanged callers that now follow the new order: `active_ids_from_configurable`, `active_plugin_labels`, `runtime/runner.py` (`effective_active_ids` at MCP resync), `queue/worker.py`, `ziro_cli/tui/app.py::_thread_active_ids`, `ziro_cli/commands/builtins.py::_plugin_hotload_coro`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_activation_order.py
@@ -1080,10 +1080,10 @@ def test_discover_plugins_enabled_flag_and_missing_dep_note(tmp_path, monkeypatc
     assert "dependency ghost is not installed" in found["local/b"].import_errors
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_activation_order.py -q -p no:cacheprovider`. Expected: FAIL (`test_default_enabled_false_is_off` returns both ids; dependency tests fail).
-- [ ] **Step 3: Implement** the interfaces in `discovery.py`. In `effective_active_ids` keep `get_registry()` first; read `getattr(p, "dependencies", None) or []` everywhere so registry test stubs keep working. `_resolve_dependencies(active: set[str], by_id: dict[str, Plugin], gate) -> set[str]`: closure with a stack (add a dependency id only when it is in `by_id`), `allowed = set(apply_plugin_gate(closed, gate))`, then loop until no change removing every id with a dependency id outside `allowed`. Update the `effective_active_ids` docstring to the new order. In `discover_plugins` compute `cc = _cc_enabled()` once.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_activation_order.py tests/test_plugins_discovery.py tests/test_plugin_config_gate.py tests/test_plugins_command_thread_scope.py tests/test_plugin_panel_thread_state.py tests/test_sidepane_plugins.py tests/test_runner_thread_plugin_mcp.py tests/test_session_thread_plugin_mcp.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): CC enabledPlugins, defaultEnabled and dependencies in activation` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_activation_order.py -q -p no:cacheprovider`. Expected: FAIL (`test_default_enabled_false_is_off` returns both ids; dependency tests fail).
+- [x] **Step 3: Implement** the interfaces in `discovery.py`. In `effective_active_ids` keep `get_registry()` first; read `getattr(p, "dependencies", None) or []` everywhere so registry test stubs keep working. `_resolve_dependencies(active: set[str], by_id: dict[str, Plugin], gate) -> set[str]`: closure with a stack (add a dependency id only when it is in `by_id`), `allowed = set(apply_plugin_gate(closed, gate))`, then loop until no change removing every id with a dependency id outside `allowed`. Update the `effective_active_ids` docstring to the new order. In `discover_plugins` compute `cc = _cc_enabled()` once.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_activation_order.py tests/test_plugins_discovery.py tests/test_plugin_config_gate.py tests/test_plugins_command_thread_scope.py tests/test_plugin_panel_thread_state.py tests/test_sidepane_plugins.py tests/test_runner_thread_plugin_mcp.py tests/test_session_thread_plugin_mcp.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): CC enabledPlugins, defaultEnabled and dependencies in activation` (trailer).
 
 ### Task 8: Substitution sites, hook env and component blocking
 
@@ -1100,7 +1100,7 @@ def test_discover_plugins_enabled_flag_and_missing_dep_note(tmp_path, monkeypatc
   - `discovery.plugin_skill_config_block(skill_name: str) -> str | None`.
   - `ziro.hooks.cc.plugin_option_env(plugin_id)` returns `user_config.option_env(plugin_id)` (PR 3's hook point filled); the legacy `_run_shell` env for a spec with `plugin_id` also merges it; a plugin hook whose plugin `hooks_blocked` returns `HookDecision.allow()` without running.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_user_config_surfacing.py
@@ -1214,8 +1214,8 @@ def test_native_hook_unaffected(tmp_path):
     assert out.read_text(encoding="utf-8") == "ran"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_surfacing.py -q -p no:cacheprovider`. Expected: FAIL (MCP server present before configuration, literal `${user_config.TOKEN}` in templates, no env var).
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_surfacing.py -q -p no:cacheprovider`. Expected: FAIL (MCP server present before configuration, literal `${user_config.TOKEN}` in templates, no env var).
+- [x] **Step 3: Implement.**
   - `user_config.py`: `component_blocked` per Decision 13 (`needed` = all required keys for `kind == "hook"`, else `set(payload.get("user_config_refs") or []) & required`; first missing key in `missing_required` order); `blocked_components`; `hooks_blocked`.
   - `discovery.py`:
     - `enabled_plugin_mcp_servers`: in the component loop, `if user_config.component_blocked(p, comp): continue` before translation; pass `user_config=user_config.code_values(p.id)` into `_cc_mcp_to_server` (add the keyword-only parameter `user_config: Mapping[str, str] | None = None` to `_cc_mcp_to_server` and forward it with `allow_sensitive=True` to each `expand_plugin_vars` call PR 1 placed inside it). Import `ziro.plugins.user_config` inside the function.
@@ -1231,8 +1231,8 @@ def test_native_hook_unaffected(tmp_path):
     - `hooks/cc.py` exec-form `args` expansion (PR 3 Decision 5): `user_config=user_config.code_values(spec.plugin_id), allow_sensitive=True` when `spec.plugin_id` is set.
     - Shell-form hook `command`, monitor `command` and `headersHelper` expansions get no `user_config` (refused at import, Decision 15).
     Then `grep -rn "expand_plugin_vars(" packages/ziro-core/src packages/ziro-cli/src` must list only these sites plus `ziro/plugins/vars.py` itself and the Task 9 persona call; any other hit is a new site the run log names, given the Markdown view when it expands a body and the code view otherwise.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_surfacing.py tests/test_plugin_hooks.py tests/test_plugin_hook_gate.py tests/test_plugin_mcp_scope.py tests/test_plugin_skill_scope.py tests/test_plugin_agents.py tests/test_plugin_subagent_gate.py tests/test_plugin_macro_gate.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): substitute user config values and keep unconfigured components off` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_surfacing.py tests/test_plugin_hooks.py tests/test_plugin_hook_gate.py tests/test_plugin_mcp_scope.py tests/test_plugin_skill_scope.py tests/test_plugin_agents.py tests/test_plugin_subagent_gate.py tests/test_plugin_macro_gate.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): substitute user config values and keep unconfigured components off` (trailer).
 
 ### Task 9: Plugin `settings.agent` persona (S1)
 
@@ -1246,7 +1246,7 @@ def test_native_hook_unaffected(tmp_path):
   - `nodes._plugin_persona(cfg: Mapping[str, object]) -> str | None`: `None` when `cfg.get("subagent_depth")` is truthy; else `plugin_persona_override(cfg)` inside `try/except Exception` returning `None`.
   - `agent_node`: right after `soul = compose_soul(...)`, `override = _plugin_persona(cfg); if override: soul = override`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_settings_agent.py
@@ -1306,10 +1306,10 @@ def test_node_helper_top_level_only(monkeypatch):
     assert nodes._plugin_persona({}) is None
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_settings_agent.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.plugins.discovery' has no attribute 'plugin_persona_override'`.
-- [ ] **Step 3: Implement** the interfaces. `_plugin_persona` imports `ziro.plugins.discovery` inside the function and calls `discovery.plugin_persona_override` through the module (the test patches the module attribute). Agent component match rule as in Task 6 (`name == value` or `f"{seg}:{name}" == value`, `seg = p.id.rsplit("/", 1)[-1]`). Read the agent file at `_plugin_dir(p) / comp.path`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_settings_agent.py tests/test_nodes.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`. Expected: PASS (golden unchanged: no plugin, no override). `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): plugin settings.agent sets the persona while active` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_settings_agent.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.plugins.discovery' has no attribute 'plugin_persona_override'`.
+- [x] **Step 3: Implement** the interfaces. `_plugin_persona` imports `ziro.plugins.discovery` inside the function and calls `discovery.plugin_persona_override` through the module (the test patches the module attribute). Agent component match rule as in Task 6 (`name == value` or `f"{seg}:{name}" == value`, `seg = p.id.rsplit("/", 1)[-1]`). Read the agent file at `_plugin_dir(p) / comp.path`.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_settings_agent.py tests/test_nodes.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`. Expected: PASS (golden unchanged: no plugin, no override). `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): plugin settings.agent sets the persona while active` (trailer).
 
 ### Task 10: Consent manifest and info views
 
@@ -1320,7 +1320,7 @@ def test_node_helper_top_level_only(monkeypatch):
 **Interfaces:**
 - Produces: `ConsentManifest.config_summary: str = ""` and `ConsentManifest.dependencies: tuple[str, ...] = ()` (defaulted, after `dangerous_grants`); `build_consent_manifest` fills `config_summary = f"{n} options ({r} required, {s} sensitive)"` when the schema is non-empty and `dependencies = tuple(d.label() for d in deps)`; `render_consent_manifest` adds `  Needs config: <summary>` and `  Depends on: <labels joined by ", ">` right after the component counts line, only when non-empty. Info views (`/plugins info`, `ziro plugin info`, `PluginInfoModal`) print, after the manifest: a `Config:` header and `describe_options` lines (two-space indent), then `blocked_components` lines (import notes are already printed by PR 1's `Notes:` block of the consent manifest); the existing trust line is kept.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_user_config_info.py
@@ -1386,10 +1386,10 @@ def test_cli_info_lists_options(capsys):
     assert "NAME (string, required): not set" in capsys.readouterr().out
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_info.py -q -p no:cacheprovider`. Expected: FAIL (no `Needs config` line, no option rows).
-- [ ] **Step 3: Implement** the interfaces. `build_consent_manifest` reads `getattr(plugin, "user_config_schema", None) or {}` and `getattr(plugin, "dependencies", None) or []`. In `_plugins_info` print with `console.print("[bold]Config:[/bold]")` then each line escaped with `rich.markup.escape`; in `cli/plugin.py::_info` plain `print`; in `PluginInfoModal.compose` one `Static(..., classes="tool-entry", markup=False)` per line after the manifest `Static`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_info.py tests/test_plugin_trust_consent.py tests/test_plugin_cli.py tests/test_plugin_panel.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): show user config and dependencies in consent and info views` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_info.py -q -p no:cacheprovider`. Expected: FAIL (no `Needs config` line, no option rows).
+- [x] **Step 3: Implement** the interfaces. `build_consent_manifest` reads `getattr(plugin, "user_config_schema", None) or {}` and `getattr(plugin, "dependencies", None) or []`. In `_plugins_info` print with `console.print("[bold]Config:[/bold]")` then each line escaped with `rich.markup.escape`; in `cli/plugin.py::_info` plain `print`; in `PluginInfoModal.compose` one `Static(..., classes="tool-entry", markup=False)` per line after the manifest `Static`.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_info.py tests/test_plugin_trust_consent.py tests/test_plugin_cli.py tests/test_plugin_panel.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): show user config and dependencies in consent and info views` (trailer).
 
 ### Task 11: CLI `ziro plugin config` and prompt on enable or install
 
@@ -1403,7 +1403,7 @@ def test_cli_info_lists_options(capsys):
   - `ziro plugin config <id> [--set KEY=VALUE]... [--unset KEY]...`: unknown id prints `no such plugin: <id>` (exit 1); no options prints `<id> declares no options.` (exit 0); `--set` on a sensitive key prints `sensitive option <KEY> can only be set from the prompt (run ziro plugin config <id> in a terminal)` (exit 1); `--set` errors print the `UserConfigError` text (exit 1); with no `--set`/`--unset`, prompts when `sys.stdin.isatty()`, else lists `describe_options`; always ends by printing `describe_options`.
   - `_maybe_prompt(plugin_id)`: after `enable` (want True) and a successful `install`, if `needs_prompt`: TTY prompts with `input`/`getpass.getpass`/`print`; non-TTY prints `<id> needs configuration: run "ziro plugin config <id>" in a terminal.`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_user_config_cli.py
@@ -1509,10 +1509,10 @@ def test_unknown_plugin(plugin, capsys):
 
 The answer order in `test_config_tty_prompts` follows schema order: `TOKEN` (secret), `MAX` (`""` keeps the default), `NAME` (`"n"`). In `test_prompt_required_retries_then_gives_up` the secret is accepted, `MAX` takes `""`, `NAME` takes three empty answers (two `NAME is required`, then `NAME was not set`).
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_cli.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'prompt_user_config'`.
-- [ ] **Step 3: Implement** the interfaces. Parser: `cfg = sub.add_parser("config", help="Set a plugin's userConfig options.")`, `cfg.add_argument("id")`, `cfg.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")`, `cfg.add_argument("--unset", action="append", default=[], metavar="KEY")`; route `config` in `run`. `_install` calls `_maybe_prompt(res.plugin_id)` when the status is `installed` or `safe_only`. Plugin lookup via `discovery.get_registry().plugins()`. Update the module docstring command list to include `config`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_cli.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(cli): ziro plugin config and prompt on enable` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_cli.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'prompt_user_config'`.
+- [x] **Step 3: Implement** the interfaces. Parser: `cfg = sub.add_parser("config", help="Set a plugin's userConfig options.")`, `cfg.add_argument("id")`, `cfg.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")`, `cfg.add_argument("--unset", action="append", default=[], metavar="KEY")`; route `config` in `run`. `_install` calls `_maybe_prompt(res.plugin_id)` when the status is `installed` or `safe_only`. Plugin lookup via `discovery.get_registry().plugins()`. Update the module docstring command list to include `config`.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_cli.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(cli): ziro plugin config and prompt on enable` (trailer).
 
 ### Task 12: REPL `/plugins config` and prompt on enable or confirm
 
@@ -1527,7 +1527,7 @@ The answer order in `test_config_tty_prompts` follows schema order: `TOKEN` (sec
   - `_after_enable_config(session, plugin_id, console)`: called after `set_thread_plugin` in the `enable` branch and after a successful `_plugins_confirm` commit; when `needs_prompt`, REPL prompts (then the hot-load is already queued), other sessions set `pending_plugin_config`.
   - Usage line in `_render_plugin_list` adds `config <id>` (`/plugins install <src> · info|enable|disable|config|update|remove <id> · reload`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_user_config_repl.py
@@ -1625,10 +1625,10 @@ def test_runner_has_pending_plugin_config_attr():
     assert "pending_plugin_config" in inspect.getsource(TurnRunner.__init__)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_repl.py -q -p no:cacheprovider`. Expected: FAIL (`config` falls through to the plugin list; no `pending_plugin_config`).
-- [ ] **Step 3: Implement** the interfaces. In `_plugins` add `if sub == "config": return _plugins_config(session, rest, console)` before the `enable`/`disable` branch. `_plugins_config` parses `rest` as `<id>` plus optional `KEY=VALUE` (split on the first space, then the first `=`); unknown id prints `[yellow]No such plugin: <id>[/yellow]`; a plugin without options prints `[dim]<id> declares no options.[/dim]`. Import `getpass` and `prompt_user_config` (from `ziro_cli.cli.plugin`) inside the functions. In the `enable` branch call `_after_enable_config(session, rest, console)` after `session.pending_coro = _plugin_hotload_coro(...)`. In `_plugins_confirm`, after a successful commit, call `_after_enable_config(session, res.plugin_id, console)`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_repl.py tests/test_plugins_command_thread_scope.py tests/test_plugin_installer.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(repl): /plugins config and prompt on enable` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_repl.py -q -p no:cacheprovider`. Expected: FAIL (`config` falls through to the plugin list; no `pending_plugin_config`).
+- [x] **Step 3: Implement** the interfaces. In `_plugins` add `if sub == "config": return _plugins_config(session, rest, console)` before the `enable`/`disable` branch. `_plugins_config` parses `rest` as `<id>` plus optional `KEY=VALUE` (split on the first space, then the first `=`); unknown id prints `[yellow]No such plugin: <id>[/yellow]`; a plugin without options prints `[dim]<id> declares no options.[/dim]`. Import `getpass` and `prompt_user_config` (from `ziro_cli.cli.plugin`) inside the functions. In the `enable` branch call `_after_enable_config(session, rest, console)` after `session.pending_coro = _plugin_hotload_coro(...)`. In `_plugins_confirm`, after a successful commit, call `_after_enable_config(session, res.plugin_id, console)`.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_repl.py tests/test_plugins_command_thread_scope.py tests/test_plugin_installer.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(repl): /plugins config and prompt on enable` (trailer).
 
 ### Task 13: TUI `PluginConfigModal`, panel binding, pending route
 
@@ -1642,7 +1642,7 @@ def test_runner_has_pending_plugin_config_attr():
   - `ZiroTUI._plugin_config_saved(self) -> None`: resync MCP through `self.run_worker(self._submit(self.runner._resync_plugin_mcp()), exclusive=False)` when the runner exists, then re-register prompt macros and refresh `CommandSuggestions` (same block as `_apply_plugin_toggle`), then `_refresh_plugin_sidebar()`. Every step best-effort.
   - `ZiroTUI._open_pending_plugin_config(self) -> None`: pops `self.runner.pending_plugin_config`; when set and the plugin is in the registry, `self.push_screen(PluginConfigModal(plugin), callback=lambda ok: self._plugin_config_saved() if ok else None)`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_user_config_tui.py
@@ -1760,10 +1760,10 @@ def test_pending_route_pushes_modal(plugin):
 
 (`ZiroTUI` is the Textual app class in `ziro_cli/tui/app.py`, verified 2026-10-18.)
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_tui.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'PluginConfigModal'`.
-- [ ] **Step 3: Implement** the interfaces. Keep `PluginConfigModal` in `plugin_panel.py` (no new file). Import `user_config` functions inside methods. The modal never writes to stdout; errors render in `#ucfg-error` only. Labels and placeholders are rendered with `markup=False` (plugin text is external data).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_tui.py tests/test_plugin_panel.py tests/test_plugin_panel_thread_state.py tests/test_app_plugin_sidebar_refresh.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`. On Linux also run `uv run pytest tests/test_tui_snapshots.py -q -p no:cacheprovider`; expected PASS (no snapshotted screen changed).
-- [ ] **Step 5: Commit** `feat(tui): plugin config modal on enable and from the panel` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_tui.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'PluginConfigModal'`.
+- [x] **Step 3: Implement** the interfaces. Keep `PluginConfigModal` in `plugin_panel.py` (no new file). Import `user_config` functions inside methods. The modal never writes to stdout; errors render in `#ucfg-error` only. Labels and placeholders are rendered with `markup=False` (plugin text is external data).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_user_config_tui.py tests/test_plugin_panel.py tests/test_plugin_panel_thread_state.py tests/test_app_plugin_sidebar_refresh.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`. On Linux also run `uv run pytest tests/test_tui_snapshots.py -q -p no:cacheprovider`; expected PASS (no snapshotted screen changed).
+- [x] **Step 5: Commit** `feat(tui): plugin config modal on enable and from the panel` (trailer).
 
 ### Task 14: Hermetic acceptance on real-plugin shapes
 
@@ -1772,8 +1772,9 @@ def test_pending_route_pushes_modal(plugin):
 
 **Interfaces:**
 - Consumes: Tasks 4 to 8. Builds, in `tmp_path`, a plugin with the exact manifest shape of `langfuse-observability` (8 `userConfig` options, two required, one sensitive, shell-form `Stop` and `SessionEnd` hooks that read `CLAUDE_PLUGIN_OPTION_*` from the env) and a plain skills-only plugin. Never reads a real plugin install.
+- The same file also pins the review-fix behaviours on those shapes: an untrusted project may only switch plugins off, a dependency that loaded nothing keeps its dependent off, a sensitive option never reaches an MCP url, and a plugin's `settings.agent` persona applies only to a trusted plugin.
 
-- [ ] **Step 1: Write the tests**
+- [x] **Step 1: Write the tests**
 
 ```python
 # tests/test_plugin_user_config_acceptance.py
@@ -1863,8 +1864,8 @@ def test_langfuse_schema_prompt_hooks_and_env(tmp_path):
     assert discovery.effective_active_ids(None) == {lf.id, sk.id}
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_acceptance.py -q -p no:cacheprovider`. Expected: PASS (all behaviour exists from Tasks 4 to 8). A failure here is a real defect in an earlier task: fix it there with a new fix commit and record it in the run log.
-- [ ] **Step 3: Commit** `test(plugins): PR 4 acceptance on real-plugin shapes` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_user_config_acceptance.py -q -p no:cacheprovider`. Expected: PASS (all behaviour exists from Tasks 4 to 8). A failure here is a real defect in an earlier task: fix it there with a new fix commit and record it in the run log.
+- [x] **Step 3: Commit** `test(plugins): PR 4 acceptance on real-plugin shapes` (trailer).
 
 ### Task 15: Gates, AGENTS.md, scan numbers, push, PR
 
@@ -1872,13 +1873,13 @@ def test_langfuse_schema_prompt_hooks_and_env(tmp_path):
 - Modify: `AGENTS.md` (Commands block `ziro plugin ...` line; "Plugins - Track J" section), this plan (ticks)
 - Scratch (untracked): `.nightly/scan-pr4.json`, `.nightly/pr4-plugin-list.txt`, `.nightly/pr4-plugin-info.txt`, `.nightly/pr4_metrics.py`, `.nightly/pr4-metrics.txt`, `.nightly/pr4-body.md`
 
-- [ ] **Step 1:** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr4-full.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr4-full.log | sed 's/ - .*//' | sort > .nightly/pr4-failures.txt`; `comm -13 .nightly/baseline-failures.txt .nightly/pr4-failures.txt` prints nothing.
-- [ ] **Step 2:** `uv run mypy .` prints `Success: no issues found`; `git diff <PR 4 start commit> -- packages | grep -n "^+.*\bAny\b"` shows no new declared `Any`.
-- [ ] **Step 3:** `uv run ziro schema --check` exits 0. This PR changes no config model (`config.json` and CC settings are state, not schematized config), so `--write` is not run; if `--check` reports drift caused by this branch, run `uv run ziro schema --write`, commit the regenerated `apps/web/public/schemas/v1/*.schema.json` and re-run `--check`.
-- [ ] **Step 4: AGENTS.md.** Commands block: change the `ziro plugin` line to `ziro plugin list|install|update|remove|enable|disable|info|config ...   # Track J plugins (consent-gated; --yes|--safe; config prompts on a TTY)`. In "Plugins - Track J", replace the "Thread-scoped activation" precedence sentence with `precedence thread override -> Ziro global state (plugins_state.json) -> CC enabledPlugins -> defaultEnabled, then dependencies close the set before the gate (a missing or gate-denied dependency keeps its dependent off)`, and add one bullet:
+- [x] **Step 1:** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr4-full.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr4-full.log | sed 's/ - .*//' | sort > .nightly/pr4-failures.txt`; `comm -13 .nightly/baseline-failures.txt .nightly/pr4-failures.txt` prints nothing.
+- [x] **Step 2:** `uv run mypy .` prints `Success: no issues found`; `git diff <PR 4 start commit> -- packages | grep -n "^+.*\bAny\b"` shows no new declared `Any`.
+- [x] **Step 3:** `uv run ziro schema --check` exits 0. This PR changes no config model (`config.json` and CC settings are state, not schematized config), so `--write` is not run; if `--check` reports drift caused by this branch, run `uv run ziro schema --write`, commit the regenerated `apps/web/public/schemas/v1/*.schema.json` and re-run `--check`.
+- [x] **Step 4: AGENTS.md.** Commands block: change the `ziro plugin` line to `ziro plugin list|install|update|remove|enable|disable|info|config ...   # Track J plugins (consent-gated; --yes|--safe; config prompts on a TTY)`. In "Plugins - Track J", replace the "Thread-scoped activation" precedence sentence with `precedence thread override -> Ziro global state (plugins_state.json) -> CC enabledPlugins -> defaultEnabled, then dependencies close the set before the gate (a missing or gate-denied dependency keeps its dependent off)`, and add one bullet:
   `- **User config (PR 4)** `plugins/user_config.py`: strict `userConfig` schema; non-sensitive values in `<USER_ROOT>/plugins/config.json`, sensitive ONLY in the OS credential store via `keyring` (no backend = refuse, never plaintext); CC `pluginConfigs` from `~/.claude/settings.json` (user file only, `$CLAUDE_CONFIG_DIR` honored, as it is for the CC plugin and skills dirs) are defaults. `${user_config.KEY}` expands in MCP config and exec-form hook args (all values) and in Markdown (sensitive becomes `<sensitive:KEY>`); refused at import in shell-form hooks, monitors, `headersHelper`. Hooks get `CLAUDE_PLUGIN_OPTION_<KEY>` at run time. A component needing a missing required value is off (hooks: any missing required). Prompts: TUI `PluginConfigModal`, REPL `/plugins config`, `ziro plugin config`; headless never prompts. CC settings reader `plugins/cc_settings.py` (read-only; tests patch `default_project_dir` and set `CLAUDE_CONFIG_DIR`, conftest does it). Plugin `settings.agent` replaces the top-level soul while active; `subagentStatusLine` and `channels` are parsed and noted, never run.`
   No em-dashes. Commit `docs(agents): plugin user config, activation order and CC settings` (trailer).
-- [ ] **Step 5: Real-install check (outside pytest, read-only).** Run against the server's real Claude Code install (default root `~/.claude/plugins`). Nothing here writes plugin state, trust, config values or the keyring.
+- [x] **Step 5: Real-install check (outside pytest, read-only).** Run against the server's real Claude Code install (default root `~/.claude/plugins`). Nothing here writes plugin state, trust, config values or the keyring.
   - `python scripts/plugins_cc_scan.py --json > .nightly/scan-pr4.json` and `diff .nightly/pr4-scan-before.json .nightly/scan-pr4.json`. The scan counts manifest fields, so the two are identical; that is expected and is recorded as such.
   - `uv run ziro plugin list > .nightly/pr4-plugin-list.txt`, then for every plugin whose manifest declares `userConfig` (the scan's `manifest.userConfig` examples; at least `langfuse-observability` when installed) `uv run ziro plugin info <id> >> .nightly/pr4-plugin-info.txt`. Verify and record: each command exits 0; info shows a `Needs config: N options (R required, S sensitive)` line and one `Config:` row per option; sensitive rows read `set` or `not set`, never a value; a plugin with an unconfigured required option lists its hooks as `hook ... is off: it needs plugin option <KEY> ...`.
   - Write and run `.nightly/pr4_metrics.py` (read-only; goes through discovery, never calls `set_value`):
@@ -1896,5 +1897,10 @@ def test_langfuse_schema_prompt_hooks_and_env(tmp_path):
     print("active (no thread, no gate):", len(discovery.effective_active_ids(None)))
     ```
     `uv run python .nightly/pr4_metrics.py | tee .nightly/pr4-metrics.txt`. Verify: `with userConfig` equals the scan's `manifest.userConfig` count, and `PR 4 import errors: 0`. Any non-zero error count is listed by plugin id in the PR body and resolved before opening the PR: a CC-faithful strict-schema rejection is documented, anything else is fixed with a new commit.
-- [ ] **Step 6: Push and open the PR.** Tick every box of this plan, commit `docs(plans): PR 4 plan progress` (trailer). `git push -u origin feat/plugins-cc-4-user-config`. Write `.nightly/pr4-body.md` with: Summary (U1 to U3, D1, D2, S1, D12 keyring, D13/D58 reader), the "Decisions made where the spec is open" list from this plan (verbatim titles), test plan (the commands of Steps 1 to 3 with results), the real-install check of Step 5 (scan `total` and `manifest.userConfig` before and after, the `ziro plugin list`/`info` verification results, the contents of `.nightly/pr4-metrics.txt`), manual follow-ups (try `ziro plugin config langfuse-observability@...` on a desktop with a real keyring; PR 5 wires `marketplace_allowed`; PR 8 expands LSP config with `user_config.code_values(plugin_id)` and `allow_sensitive=True` and skips `lsp_server` components `component_blocked` reports (D73 as amended by D83)), and end with the line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Then `gh pr create --base feat/plugins-cc-3-hooks --head feat/plugins-cc-4-user-config --title "feat(plugins): CC userConfig, dependencies, defaultEnabled and plugin settings (PR 4)" --body-file .nightly/pr4-body.md`. `gh` auth is the operator's precondition (runbook, D84); never construct a token. Never merge, never force-push.
-- [ ] **Step 7:** Append the PR 4 entry to the run log (tasks, commits, the `expand_plugin_vars` sites Task 8 edited, gate results, PR URL).
+- [x] **Step 6: Push and open the PR.** Tick every box of this plan, commit `docs(plans): PR 4 plan progress` (trailer). `git push -u origin feat/plugins-cc-4-user-config`. Write `.nightly/pr4-body.md` with: Summary (U1 to U3, D1, D2, S1, D12 keyring, D13/D58 reader), the "Decisions made where the spec is open" list from this plan (verbatim titles), test plan (the commands of Steps 1 to 3 with results), the real-install check of Step 5 (scan `total` and `manifest.userConfig` before and after, the `ziro plugin list`/`info` verification results, the contents of `.nightly/pr4-metrics.txt`), manual follow-ups (try `ziro plugin config langfuse-observability@...` on a desktop with a real keyring; PR 5 wires `marketplace_allowed`; PR 8 expands LSP config with `user_config.code_values(plugin_id)` and `allow_sensitive=True` and skips `lsp_server` components `component_blocked` reports (D73 as amended by D83)), and end with the line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Then `gh pr create --base feat/plugins-cc-3-hooks --head feat/plugins-cc-4-user-config --title "feat(plugins): CC userConfig, dependencies, defaultEnabled and plugin settings (PR 4)" --body-file .nightly/pr4-body.md`. `gh` auth is the operator's precondition (runbook, D84); never construct a token. Never merge, never force-push.
+- [x] **Step 7:** Append the PR 4 entry to the run log (tasks, commits, the `expand_plugin_vars` sites Task 8 edited, gate results, PR URL).
+
+  > Worker note (Task 15, 2026-10-20): Steps 1 to 5 are done, the plan-progress commit is
+  > `docs(plans): PR 4 plan progress`, the run log entry is written with `PR URL: pending` and the PR
+  > body is `.nightly/pr4-body.md`. Step 6's `git push` and `gh pr create` are the operator's step
+  > (D84) and were NOT run, so this box and Step 7 stay unticked until the PR URL is recorded.

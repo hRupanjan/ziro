@@ -598,6 +598,7 @@ def test_default_skills_dirs_order_and_dedupe(tmp_path, monkeypatch):
     monkeypatch.setattr("ziro.core.paths.resolve_workspace_root", lambda: ws)
     monkeypatch.setattr("ziro.core.paths.resolve_user_root", lambda: zhome)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)  # exercise the ~/.claude fallback
     assert [d for d, _ in discovery._default_skills_dirs()] == [
         ws / ".claude" / "skills", ws / ".ziro" / "skills", home / ".claude" / "skills", zhome / "skills"]
     monkeypatch.setattr("ziro.core.paths.resolve_user_root", lambda: home / ".claude")  # same dir as ~/.claude/skills

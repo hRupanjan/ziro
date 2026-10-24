@@ -16,20 +16,25 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import time
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, TypedDict, Unpack
+from typing import TYPE_CHECKING, Callable, TypedDict, Unpack
+from urllib.parse import quote, quote_plus, urlsplit
 
 from ziro.plugins.adapters.import_claude_code import import_claude_code
-from ziro.plugins.models import Plugin, PluginComponent, PluginSource
+from ziro.plugins.models import Plugin, PluginComponent, PluginDependency, PluginSource, add_note
 from ziro.plugins.registry import PluginRegistry
+from ziro.plugins.text import printable_ascii
 from ziro.state.threads_index import thread_plugin_overrides
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from ziro.hooks.models import HookSpec
+    from ziro.plugins.models import Plugin
     from ziro.spec import PluginConfig
 
 _STATE_FILE = "plugins_state.json"
@@ -169,10 +174,11 @@ def _discover_claude_code(cc_dir: Path) -> list[Plugin]:
 def _default_skills_dirs() -> list[tuple[Path, str]]:
     """The D60 skills-dir roots, project first so a project copy wins the id."""
     from ziro.core.paths import resolve_user_root, resolve_workspace_root
+    from ziro.plugins.cc_settings import user_settings_dir
 
     ws = resolve_workspace_root()
     dirs = [ws / ".claude" / "skills", ws / ".ziro" / "skills",
-            Path.home() / ".claude" / "skills", resolve_user_root() / "skills"]
+            user_settings_dir() / "skills", resolve_user_root() / "skills"]
     seen: set[Path] = set()
     out: list[tuple[Path, str]] = []
     for d in dirs:
@@ -224,7 +230,9 @@ def discover_plugins(
     if native_roots is None:
         native_roots = _native_plugin_roots()
     if claude_code_dir is None:
-        claude_code_dir = Path.home() / ".claude" / "plugins"
+        from ziro.plugins.cc_settings import user_settings_dir
+
+        claude_code_dir = user_settings_dir() / "plugins"
     if enabled_state is None:
         enabled_state = load_enabled_state()
 
@@ -238,8 +246,15 @@ def discover_plugins(
         seen.setdefault(p.id, p)
 
     plugins = list(seen.values())
+    from ziro.plugins.cc_settings import cc_key
+
+    cc = _cc_enabled()
     for p in plugins:
-        p.enabled = enabled_state.get(p.id, True)
+        p.enabled = enabled_state.get(p.id, cc.get(cc_key(p.id), p.default_enabled))
+        for dep in p.dependencies:
+            note = f"dependency {dep.label()} is not installed"
+            if dependency_id(dep, p.id) not in seen and note not in p.import_errors:
+                p.import_errors.append(note)
     return sorted(plugins, key=lambda p: p.id)
 
 
@@ -359,6 +374,23 @@ def plugin_skill_owners() -> dict[str, str]:
     return out
 
 
+def plugin_skill_config_block(skill_name: str) -> str | None:
+    """Why a plugin skill is off until a required option has a value, else ``None``. Never raises."""
+    try:
+        from ziro.plugins import user_config
+
+        owner = plugin_skill_owners().get(skill_name)
+        plugin = next((p for p in _surface_plugins() if p.id == owner), None)
+        if plugin is None:
+            return None
+        for comp in plugin.components:
+            if comp.kind == "skill" and skill_name in (comp.name, Path(comp.path).parent.name):
+                return user_config.component_blocked(plugin, comp)
+    except Exception:  # noqa: BLE001
+        logger.debug("plugin_skill_config_block failed for %s", skill_name)
+    return None
+
+
 def enabled_plugin_agent_specs() -> list[tuple[str, Path]]:
     """``(namespaced_id, agent-md path)`` for every INSTALLED plugin's ``agents/*.md``
     (F33.2), so they surface as spawn-only subagents. Id is ``<plugin>:<agent>`` to
@@ -367,6 +399,8 @@ def enabled_plugin_agent_specs() -> list[tuple[str, Path]]:
     per-thread at spawn time (``ziro.subagents.tool._plugin_gate``), same as
     ``enabled_plugin_skill_roots``/``combined_skill_roots``. ``_REGISTRY is None`` →
     []."""
+    from ziro.plugins import user_config
+
     out: list[tuple[str, Path]] = []
     for p in _surface_plugins():
         base = _plugin_dir(p)
@@ -377,7 +411,7 @@ def enabled_plugin_agent_specs() -> list[tuple[str, Path]]:
         # from the authoritative install key.
         ns = p.id.rsplit("/", 1)[-1]
         for comp in p.components:
-            if comp.kind != "agent":
+            if comp.kind != "agent" or user_config.component_blocked(p, comp):
                 continue
             md = base / comp.path
             if md.is_file():
@@ -388,6 +422,8 @@ def enabled_plugin_agent_specs() -> list[tuple[str, Path]]:
 def plugin_subagent_owners() -> dict[str, str]:
     """``{namespaced_subagent_id: plugin_id}`` for every installed plugin's
     ``agents/*.md`` — used to gate ``spawn_subagent`` by the thread's active set."""
+    from ziro.plugins import user_config
+
     out: dict[str, str] = {}
     for p in _surface_plugins():
         base = _plugin_dir(p)
@@ -395,7 +431,7 @@ def plugin_subagent_owners() -> dict[str, str]:
             continue
         ns = p.id.rsplit("/", 1)[-1]
         for comp in p.components:
-            if comp.kind == "agent" and (base / comp.path).is_file():
+            if comp.kind == "agent" and not user_config.component_blocked(p, comp) and (base / comp.path).is_file():
                 out[f"{ns}:{comp.name}"] = p.id
     return out
 
@@ -408,11 +444,14 @@ def expand_for_plugin(text: str, plugin_id: str) -> str:
         from ziro.core.paths import resolve_workspace_root
         from ziro.plugins.vars import expand_plugin_vars
 
+        from ziro.plugins import user_config
+
         plugin = next((p for p in _surface_plugins() if p.id == plugin_id), None)
         base = _plugin_dir(plugin) if plugin is not None else None
         if base is None:
             return text
-        return expand_plugin_vars(text, plugin_root=base, plugin_id=plugin_id, project_dir=resolve_workspace_root())
+        return expand_plugin_vars(text, plugin_root=base, plugin_id=plugin_id, project_dir=resolve_workspace_root(),
+                                  user_config=user_config.markdown_values(plugin_id), allow_sensitive=False)
     except Exception:
         return text
 
@@ -440,11 +479,13 @@ def enabled_plugin_command_specs() -> list[tuple[str, str, str, str]]:
     """``(namespaced_id, template, description, plugin_id)`` for every INSTALLED
     plugin's ``commands/*.md`` (the union — activation is gated per-thread at dispatch,
     F-thread-plugins). ``_REGISTRY`` None → []. ``!bash`` forms stripped as before."""
+    from ziro.plugins import user_config
+
     out: list[tuple[str, str, str, str]] = []
     for p in _surface_plugins():
         ns = p.id.rsplit("/", 1)[-1].lower()
         for comp in p.components:
-            if comp.kind != "command":
+            if comp.kind != "command" or user_config.component_blocked(p, comp):
                 continue
             template = expand_for_plugin(_strip_shell_blocks(str(comp.payload.get("template", ""))), p.id)
             description = str(comp.payload.get("description", ""))
@@ -452,17 +493,64 @@ def enabled_plugin_command_specs() -> list[tuple[str, str, str, str]]:
     return out
 
 
+class _SinkError(ValueError):
+    """A plugin option cannot be used where a manifest put it; the message names keys only, never a value."""
+
+
+_UC_REF = re.compile(r"\$\{user_config\.([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _expand_url(tpl: str, plain: Callable[[str], str], values: Mapping[str, str]) -> str:
+    """Fill ``${user_config.KEY}`` in an MCP url, encoding each value for the component it lands in so a
+    value cannot rewrite the path, query or fragment. A placeholder that starts the template is the whole
+    URL and is checked instead. Raises ``ValueError`` (no value in the message) for an unusable result."""
+    out: list[str] = []
+    pos, used = 0, False
+    for m in _UC_REF.finditer(tpl):
+        if m.group(1) not in values:
+            continue
+        out.append(plain(tpl[pos:m.start()]))
+        prefix, v = tpl[:m.start()], values[m.group(1)]
+        if not prefix:
+            out.append(v)
+        elif "#" in prefix:
+            out.append(quote(v, safe=""))
+        elif "?" in prefix:
+            out.append(quote_plus(v))
+        elif "://" in prefix and "/" not in prefix.partition("://")[2]:  # authority: keep host:port
+            out.append(quote(v, safe=":"))
+        else:
+            out.append(quote(v, safe=""))
+        pos, used = m.end(), True
+    out.append(plain(tpl[pos:]))
+    url = "".join(out)
+    if used:
+        try:
+            scheme = urlsplit(url).scheme.lower()
+        except ValueError:
+            scheme = ""
+        if scheme not in ("http", "https", "ws", "wss") or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+            raise _SinkError("url is not valid once plugin options are filled in")
+    return url
+
+
 def _cc_mcp_to_server(
     cfg: dict, *, name: str, plugin_root: Path, plugin_id: str, allow_helper: bool = False,
+    user_config: Mapping[str, str] | None = None,
 ) -> dict | None:
     """Translate a Claude-Code ``.mcp.json`` server entry into a ziro
     ``mcp_servers.yaml`` server config (the shape ``McpManager`` consumes), expanding
     plugin path variables. Returns None for an entry that names neither a command
     (stdio) nor a url, and for ``ws`` with headers. ``allow_helper`` (the caller's
-    trust verdict) carries ``headersHelper`` as ``headers_helper*`` runtime keys."""
+    trust verdict) carries ``headersHelper`` as ``headers_helper*`` runtime keys. ``user_config`` (the code
+    view, sensitive values included) fills ``${user_config.KEY}`` in env, url and headers only: never in a
+    command line or url (a sensitive reference there raises ``ValueError`` naming the key) and never in
+    ``headersHelper``; url values are encoded per component, header values reject control characters and
+    env values NUL."""
     if not isinstance(cfg, dict):
         return None
     from ziro.core.paths import resolve_workspace_root
+    from ziro.plugins import user_config as user_config_mod
     from ziro.plugins.vars import expand_plugin_vars, plugin_data_dir
 
     project_dir = resolve_workspace_root()
@@ -470,15 +558,43 @@ def _cc_mcp_to_server(
     def _x(v: str) -> str:
         return expand_plugin_vars(v, plugin_root=plugin_root, plugin_id=plugin_id, project_dir=project_dir)
 
+    def _xc(v: str) -> str:
+        return expand_plugin_vars(v, plugin_root=plugin_root, plugin_id=plugin_id, project_dir=project_dir,
+                                  user_config=user_config, allow_sensitive=True)
+
+    def _xu(v: str) -> str:
+        key = user_config_mod.sensitive_ref(plugin_id, v) if user_config else None
+        if key:
+            raise _SinkError(f"option {key} is sensitive and cannot be used in a url")
+        return _expand_url(v, _x, user_config or {})
+
+    def _xh(name: str, v: str) -> str:
+        out = _xc(v)
+        if user_config and any(ord(c) < 32 or ord(c) == 127 for c in out):
+            raise _SinkError(f"header {printable_ascii(name)[:80]} value has control characters")
+        return out
+
+    def _xe(name: str, v: str) -> str:
+        out = _xc(v)
+        if "\x00" in out:
+            raise _SinkError(f"env {printable_ascii(name)[:80]} value has a NUL character")
+        return out
+
+    def _xa(v: str) -> str:
+        key = user_config_mod.sensitive_ref(plugin_id, v) if user_config else None
+        if key:
+            raise _SinkError(f"option {key} is sensitive and cannot be used in a command line")
+        return _xc(v)
+
     if cfg.get("command"):
         args = cfg.get("args")
         env = cfg.get("env")
         return {
             "transport": "stdio",
-            "command": _x(str(cfg["command"])),
-            "args": [_x(str(a)) for a in args] if isinstance(args, list) else [],
+            "command": _xa(str(cfg["command"])),
+            "args": [_xa(str(a)) for a in args] if isinstance(args, list) else [],
             "env": {
-                **({str(k): _x(str(v)) for k, v in env.items()} if isinstance(env, dict) else {}),
+                **({str(k): _xe(str(k), str(v)) for k, v in env.items()} if isinstance(env, dict) else {}),
                 "CLAUDE_PLUGIN_ROOT": plugin_root.as_posix(),
                 "CLAUDE_PLUGIN_DATA": plugin_data_dir(plugin_id).as_posix(),
             },
@@ -488,11 +604,11 @@ def _cc_mcp_to_server(
         return None
     t = str(cfg.get("type", "")).lower()
     raw_headers = cfg.get("headers")
-    headers = {str(k): _x(str(v)) for k, v in raw_headers.items()} if isinstance(raw_headers, dict) else {}
+    headers = {str(k): _xh(str(k), str(v)) for k, v in raw_headers.items()} if isinstance(raw_headers, dict) else {}
     helper = cfg.get("headersHelper")
     if t == "ws":
-        return None if headers or helper else {"transport": "websocket", "url": _x(url)}
-    server: dict = {"transport": "sse" if t == "sse" else "streamable_http", "url": _x(url)}
+        return None if headers or helper else {"transport": "websocket", "url": _xu(url)}
+    server: dict = {"transport": "sse" if t == "sse" else "streamable_http", "url": _xu(url)}
     if headers:
         server["headers"] = headers
     if allow_helper and isinstance(helper, str) and helper.strip():
@@ -535,6 +651,7 @@ def enabled_plugin_mcp_servers(
     if reg is None:
         return {}
     from ziro.core import trust
+    from ziro.plugins import user_config
 
     pool = _surface_plugins() if active_ids is not None else reg.enabled()
     out: dict[str, dict] = {}
@@ -547,7 +664,7 @@ def enabled_plugin_mcp_servers(
         ns = p.id.rsplit("/", 1)[-1]
         trusted: bool | None = None  # computed on first need, once per plugin
         for comp in p.components:
-            if comp.kind != "mcp_server":
+            if comp.kind != "mcp_server" or user_config.component_blocked(p, comp):
                 continue
             cfg = comp.payload.get("config", {})
             dangerous = any(g.kind == "process_spawn" for g in comp.grants)
@@ -560,9 +677,12 @@ def enabled_plugin_mcp_servers(
                 server = _cc_mcp_to_server(
                     cfg, name=comp.name, plugin_root=base, plugin_id=p.id,
                     allow_helper=bool(trusted) and _has_helper(cfg),
+                    user_config=user_config.code_values(p.id) if comp.payload.get("user_config_refs") else None,
                 )
             except Exception as exc:  # noqa: BLE001 (one bad component must not block a session)
                 logger.debug("plugin %s mcp server %r skipped: %s", p.id, comp.name, exc)
+                if isinstance(exc, _SinkError):  # our own messages: option and header names, never a value
+                    add_note(p, f"mcp server {printable_ascii(comp.name)[:80]} is off: {printable_ascii(str(exc))[:200]}")
                 continue
             if server is None:
                 continue
@@ -596,7 +716,6 @@ def _cc_hook_spec(
     (``cc_hook_import_notes`` says why)."""
     from ziro.hooks.cc import CC_EVENT_MAP, cc_handler, effective_timeout
     from ziro.hooks.models import HookSpec
-    from ziro.plugins.text import printable_ascii
 
     h = cc_handler(cc_event, raw, plugin_root=str(base))
     if h is None:
@@ -793,30 +912,176 @@ def apply_plugin_gate(ids: set[str], gate: "PluginConfig | None") -> set[str]:
     return out
 
 
+_CC_TTL = 1.0  # seconds; bounds how stale a cached trust verdict can be (a .ziro edit is not in the key)
+_cc_cache: dict[tuple[object, ...], tuple[float, dict[str, bool]]] = {}
+
+
+def _stat_key(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def _cc_enabled() -> dict[str, bool]:
+    """CC ``enabledPlugins`` (user, project, local merged); ``{}`` on any failure.
+    Cached on the three settings files' (mtime, size), the trust store's and the trust
+    override, so the per-hook callers do not re-read and re-hash on every call."""
+    try:
+        from ziro.core import trust
+        from ziro.plugins import cc_settings
+
+        project = cc_settings.default_project_dir()
+        paths = [cc_settings.user_settings_dir() / "settings.json"]
+        if project is not None:
+            paths += [project / ".claude" / "settings.json", project / ".claude" / "settings.local.json"]
+        key = (project, os.environ.get("ZIRO_TRUST_ALL"), _stat_key(trust._trust_path()),
+               *(_stat_key(x) for x in paths))
+        now = time.monotonic()
+        hit = _cc_cache.get(key)
+        if hit is not None and now - hit[0] < _CC_TTL:
+            return hit[1]
+        merged = cc_settings.load_cc_settings(project).enabled_plugins
+        out = {k: v for k, v in merged.items() if isinstance(v, bool)}
+        _cc_cache.clear()  # one live key per process is enough
+        _cc_cache[key] = (now, out)
+        return out
+    except Exception:  # noqa: BLE001 - a settings problem must never break activation
+        return {}
+
+
+def dependency_id(dep: PluginDependency, owner_id: str) -> str:
+    """Ziro id of a dependency: ``<marketplace>/<name>``, the marketplace defaulting
+    to the dependent's own marketplace (``m/name`` or ``name@m``); an owner id that
+    names none leaves the bare name, which matches nothing and so is reported missing."""
+    if dep.marketplace:
+        market = dep.marketplace
+    elif "/" in owner_id:
+        market = owner_id.partition("/")[0]
+    else:
+        market = owner_id.partition("@")[2]
+    return f"{market}/{dep.name}" if market else dep.name
+
+
+def _dep_ids(p: Plugin) -> list[str]:
+    return [dependency_id(d, p.id) for d in getattr(p, "dependencies", None) or []]
+
+
+def _loaded(p: Plugin) -> bool:
+    """False for a plugin that imported with errors and yielded no components."""
+    return bool(getattr(p, "components", None) or not getattr(p, "import_errors", None))
+
+
+def _resolve_dependencies(
+    active: set[str],
+    by_id: Mapping[str, Plugin],
+    gate: "PluginConfig | None",
+    *,
+    blocked: frozenset[str] = frozenset(),
+) -> set[str]:
+    """Close ``active`` over dependencies, apply the gate, then drop every plugin
+    that loaded nothing or whose dependency did not survive (cycles are fine).
+    ``blocked`` ids (explicitly disabled by the user) are never pulled in as a
+    dependency. O(plugins + edges): a worklist over the reverse dependency map."""
+    deps = {i: _dep_ids(p) for i, p in by_id.items()}
+    closed = set(active)
+    stack = list(active)
+    while stack:
+        for dep in deps[stack.pop()]:
+            if dep in by_id and dep not in closed and dep not in blocked:
+                closed.add(dep)
+                stack.append(dep)
+    allowed = {i for i in apply_plugin_gate(closed, gate) if _loaded(by_id[i])}
+    dependents: dict[str, list[str]] = {}
+    for i in allowed:
+        for d in deps[i]:
+            dependents.setdefault(d, []).append(i)
+    work = [i for i in allowed if any(d not in allowed for d in deps[i])]
+    while work:
+        i = work.pop()
+        if i in allowed:
+            allowed.discard(i)
+            work.extend(dependents.get(i, ()))
+    return allowed
+
+
+_DEPENDENCY_NOTES: dict[str, str] = {}  # plugin id -> the "off: dependency X is Y" note we added
+
+
+def _clear_dependency_notes(by_id: Mapping[str, Plugin]) -> None:
+    """Drop the runtime notes of the last computation.
+
+    A note in ``import_errors`` makes a plugin look like it "loaded nothing", so a
+    stale note would keep a plugin off forever once its dependency came back. The
+    notes are recomputed on every call instead."""
+    for pid, note in list(_DEPENDENCY_NOTES.items()):
+        p = by_id.get(pid)
+        if p is not None:
+            errors = getattr(p, "import_errors", None)
+            if errors is not None and note in errors:
+                errors.remove(note)
+        _DEPENDENCY_NOTES.pop(pid, None)
+
+
+def _note_dependency_off(
+    wanted: set[str], result: set[str], by_id: Mapping[str, Plugin], blocked: set[str]
+) -> None:
+    """Tell the user why a plugin that was meant to be on is off: a dependency that is
+    disabled, missing or loaded nothing. Skips ones the gate or a failed load removed.
+
+    The note is a RUNTIME note (cleared on the next call), and it goes through
+    ``add_note`` so the note cap (MAX_NOTES) still applies."""
+    for pid in wanted - result:
+        p = by_id[pid]
+        dep = next((d for d in _dep_ids(p) if d not in result), None)
+        if dep is None or not _loaded(p):
+            continue
+        why = "disabled" if dep in blocked else "not installed" if dep not in by_id else "not available"
+        note = f"off: dependency {dep} is {why}"
+        add_note(p, note)
+        _DEPENDENCY_NOTES[pid] = note
+
+
 def effective_active_ids(
     thread_id: str | None, *, gate: "PluginConfig | None" = None
 ) -> set[str]:
     """The set of plugin ids ACTIVE for ``thread_id``. Precedence per installed
-    plugin: thread override → global default (``plugins_state.json``) → installed-on
-    (True). ``thread_id`` None/legacy ⇒ pure global default. Builds the registry if
+    plugin: thread override, then Ziro global state (``plugins_state.json``), then
+    CC ``enabledPlugins`` (an untrusted project may only switch plugins off), then
+    the plugin's ``defaultEnabled`` (True when absent).
+    ``thread_id`` None/legacy means no thread override. Builds the registry if
     needed so a fresh process resolves correctly.
 
-    ``gate`` (plugin-config) is the POLICY ceiling applied after that walk: state
-    says what is currently on, the gate says what is permitted at all. A thread
-    override can narrow within the gate but can never widen past it.
+    The result is then closed over ``dependencies`` (a dependency of an active plugin
+    turns on unless the user explicitly disabled it), and ``gate`` (plugin-config),
+    the POLICY ceiling, is applied: state says what is currently on, the gate says
+    what is permitted at all. A plugin whose dependency is not active after the gate,
+    or loaded nothing, is removed, with a note on the dependent saying why.
+    A thread override can narrow within the gate but never widen past it.
     """
     get_registry()
     overrides = thread_plugin_overrides(thread_id) if thread_id else {}
     global_state = load_enabled_state()
+    cc = _cc_enabled()
+    from ziro.plugins.cc_settings import cc_key
+
+    plugins = _surface_plugins()
+    by_id = {p.id: p for p in plugins}
+    _clear_dependency_notes(by_id)  # a stale note would keep the plugin off (and it looks unloaded)
     out: set[str] = set()
-    for p in _surface_plugins():
-        if p.id in overrides:
-            active = overrides[p.id]
-        else:
-            active = global_state.get(p.id, True)
-        if active:
+    blocked: set[str] = set()
+    for p in plugins:
+        explicit = overrides.get(p.id, global_state.get(p.id, cc.get(cc_key(p.id))))
+        if explicit is None:
+            explicit = getattr(p, "default_enabled", True)
+        elif explicit is False:
+            blocked.add(p.id)
+        if explicit:
             out.add(p.id)
-    return apply_plugin_gate(out, gate)
+    result = _resolve_dependencies(out, by_id, gate, blocked=frozenset(blocked))
+    _note_dependency_off(apply_plugin_gate(out, gate), result, by_id, blocked)
+    return result
 
 
 def active_ids_from_configurable(configurable: dict | None) -> set[str]:
@@ -831,6 +1096,135 @@ def active_ids_from_configurable(configurable: dict | None) -> set[str]:
     if explicit is not None:
         return {str(x) for x in explicit}
     return effective_active_ids(cfg.get("thread_id"), gate=cfg.get("plugin_gate"))
+
+
+_PERSONA_CAP = 20_000  # bytes (UTF-8) of persona text injected into the system prompt on every step
+_PERSONA_TTL = 2.0  # seconds a thread's resolved persona is reused (it is looked up on every LLM step)
+_persona_cache: dict[tuple[object, ...], tuple[float, object, str | None, str | None]] = {}
+
+
+def _persona_state_stamp() -> tuple[object, ...]:
+    """The (mtime, size) of the files that decide the active set: the global enabled
+    state and the per-thread overrides. A change flips the persona at once (the TTL
+    must not keep a revoked persona alive)."""
+    out: list[object] = []
+    paths = []
+    try:
+        paths.append(_state_path())
+    except Exception:  # noqa: BLE001 - a stamp is best-effort
+        pass
+    try:
+        from ziro.state.threads_index import index_path
+
+        paths.append(index_path())
+    except Exception:  # noqa: BLE001 - a stamp is best-effort
+        pass
+    for path in paths:
+        try:
+            st = path.stat()
+            out.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
+def plugin_persona_override(configurable: Mapping[str, object] | None) -> str | None:
+    """The persona body a plugin's ``settings.agent`` sets for this run (S1), else ``None``.
+
+    Only an ACTIVE plugin counts, and only one the user consented to (an explicit
+    trust record or the install-time persona consent; a headless run or
+    ``ZIRO_STRICT_SECURITY`` never applies it). The lowest id wins and only the
+    agent's Markdown body is used (never its tools or model), capped at
+    ``_PERSONA_CAP`` UTF-8 bytes. The persona REPLACES the composed soul while the
+    plugin is on (spec section 7: "sets the active persona"). Never raises."""
+    return _persona_for(configurable)[1]
+
+
+def active_persona_plugin_id(configurable: Mapping[str, object] | None) -> str | None:
+    """The id of the plugin whose persona is active for this run, else ``None``.
+
+    The info views name it, so the user can see which plugin owns the voice."""
+    return _persona_for(configurable)[0]
+
+
+def _persona_for(configurable: Mapping[str, object] | None) -> tuple[str | None, str | None]:
+    """``(plugin id, persona body)`` for this run; both ``None`` when no persona applies."""
+    try:
+        from ziro.core import trust
+
+        reg = _REGISTRY
+        if not any(p.settings.get("agent") for p in _surface_plugins()):
+            return None, None  # the common case: no disk work per LLM step
+        cfg = dict(configurable) if configurable else {}
+        headless = cfg.get("plugins_headless", True) is not False
+        if headless:
+            return None, None
+        explicit = cfg.get("plugin_active_ids")
+        ids = tuple(sorted(str(x) for x in explicit)) if isinstance(explicit, (list, tuple, set, frozenset)) else None
+        key = (cfg.get("thread_id"), ids, repr(cfg.get("plugin_gate")),
+               trust.trust_revision(), _persona_state_stamp())
+        now = time.monotonic()
+        hit = _persona_cache.get(key)
+        if hit is not None and hit[1] is reg and now - hit[0] < _PERSONA_TTL:
+            return hit[2], hit[3]
+        plugin_id, text = _compute_persona(cfg)
+        if len(_persona_cache) > 64:
+            _persona_cache.clear()
+        _persona_cache[key] = (now, reg, plugin_id, text)
+        return plugin_id, text
+    except Exception:  # noqa: BLE001, a persona override must never break a turn
+        logger.debug("plugin_persona_override failed", exc_info=True)
+    return None, None
+
+
+def _persona_allowed(p: "Plugin", base: Path) -> bool:
+    """Whether the user consented to this plugin's persona.
+
+    Two records count: an explicit trust (``/plugins trust <id>``) and the
+    install-time persona consent the installer records for a plugin that declares
+    ``settings.agent`` (a persona-only plugin carries no dangerous grant, so the
+    dangerous-trust record is never written for it). Force-inert under
+    ``ZIRO_STRICT_SECURITY``: the persona replaces the soul."""
+    from ziro.core import trust
+
+    if trust.strict_security():
+        return False
+    if trust.is_plugin_trusted(p.id, base, p.trust_entry):
+        return True
+    return trust.is_plugin_persona_consented(p.id, base, p.trust_entry)
+
+
+def _compute_persona(cfg: dict) -> tuple[str | None, str | None]:
+    from ziro.core.paths import resolve_workspace_root
+    from ziro.plugins import user_config
+    from ziro.plugins.vars import expand_plugin_vars
+    from ziro.skills.frontmatter import read_frontmatter
+
+    active = active_ids_from_configurable(cfg)
+    for p in sorted(_surface_plugins(), key=lambda x: x.id):
+        want, base = p.settings.get("agent"), _plugin_dir(p)
+        if p.id not in active or not want or base is None:
+            continue
+        seg = p.id.rsplit("/", 1)[-1]
+        comp = next((c for c in p.components if c.kind == "agent" and want in (c.name, f"{seg}:{c.name}")), None)
+        if comp is None or user_config.component_blocked(p, comp):
+            continue
+        if not _persona_allowed(p, base):
+            continue
+        path = base / comp.path
+        if not path.resolve().is_relative_to(base.resolve()) or not path.is_file():
+            continue
+        body = read_frontmatter(path)[1]
+        if body:
+            text = expand_plugin_vars(body, plugin_root=base, plugin_id=p.id, project_dir=resolve_workspace_root(),
+                                      user_config=user_config.markdown_values(p.id), allow_sensitive=False)
+            encoded = text.encode("utf-8")
+            if len(encoded) > _PERSONA_CAP:
+                text = encoded[:_PERSONA_CAP].decode("utf-8", errors="ignore") + "\n[persona truncated]"
+                add_note(p, f"settings.agent persona is longer than {_PERSONA_CAP} bytes and was truncated")
+            logger.debug("plugin {} sets the persona", p.id)
+            return p.id, text
+    return None, None
 
 
 def active_plugin_labels(

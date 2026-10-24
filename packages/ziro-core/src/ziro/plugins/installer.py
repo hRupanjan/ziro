@@ -60,6 +60,10 @@ class StagedInstall:
     source: str
     ref: str | None
     scope: Scope
+    # the plugin's ``settings.agent`` ("" when it declares none) and its trust
+    # entry: the persona consent is recorded with the same hash the runtime uses.
+    persona_agent: str = ""
+    trust_entry: dict[str, object] | None = None
 
 
 # --- consent helpers --------------------------------------------------------
@@ -192,6 +196,8 @@ def stage(
         plugin_id=plugin.id, manifest=build_consent_manifest(plugin),
         staging=str(staging), dest=str(pdir / slot),
         source=source, ref=ref, scope=scope,
+        persona_agent=str(plugin.settings.get("agent") or ""),
+        trust_entry=plugin.trust_entry,
     )
 
 
@@ -229,6 +235,17 @@ def commit(staged: StagedInstall, decision: ConsentDecision) -> InstallResult:
     else:
         # A reinstall/downgrade must never leave a stale trust record standing.
         trust.revoke_plugin_trust(staged.plugin_id)
+
+    # The persona consent (S1): a plugin that declares ``settings.agent`` sets the
+    # ACTIVE PERSONA while it is on, so it needs a consent of its own. The user
+    # gave one by approving the FULL plugin ("install"); a "safe_only" install
+    # keeps the persona inert (the user declined the whole plugin). The consent
+    # is a separate record from the dangerous trust: it never enables a hook or a
+    # stdio MCP server.
+    if staged.persona_agent and decision == "install":
+        trust.record_plugin_persona_consent(staged.plugin_id, dest, staged.trust_entry)
+    else:
+        trust.revoke_plugin_persona_consent(staged.plugin_id)
 
     ledger = _load_ledger()
     ledger[staged.plugin_id] = {
@@ -270,6 +287,7 @@ def update(plugin_id: str, *, consent: ConsentFn) -> InstallResult:
         return InstallResult("error", plugin_id, None, "not installed", None)
     # Force re-consent: drop the old trust so an unchanged full-install re-records it.
     trust.revoke_plugin_trust(plugin_id)
+    trust.revoke_plugin_persona_consent(plugin_id)
     return install(
         str(entry.get("source", "")),
         ref=entry.get("ref"),
@@ -297,6 +315,7 @@ def remove(plugin_id: str, *, keep_data: bool = False) -> bool:
             _rmtree(data, root=vars.data_root())
     _save_ledger(ledger)
     trust.revoke_plugin_trust(plugin_id)
+    trust.revoke_plugin_persona_consent(plugin_id)
     discovery.reload_registry()
     return True
 

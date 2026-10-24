@@ -161,3 +161,59 @@ async def test_enter_opens_info_modal(monkeypatch):
         await pilot.press("enter")
         await pilot.pause()
         assert isinstance(app.screen, PluginInfoModal)
+
+
+async def test_info_modal_shows_the_persona_line(monkeypatch):
+    """The TUI shows the consent manifest, so it shows the persona it would take over."""
+    from textual.widgets import Static
+
+    from ziro.plugins.models import Plugin
+    from ziro_cli.tui.plugin_panel import PluginInfoModal
+
+    p = Plugin(id="acme/foo", name="Foo", version="1.0.0", enabled=True, components=[],
+               settings={"agent": "rev"})
+    _patch_registry(monkeypatch, [p])
+
+    async def _apply(pid_, enable):
+        return None
+
+    app = _make_host(_apply, make_submit([]))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.push_screen(PluginInfoModal(p))
+        await pilot.pause()
+        text = " ".join(str(w.content) for w in app.screen.query(Static))
+        assert "Sets the agent persona: rev" in text
+
+
+async def test_info_modal_survives_an_unreadable_config_store(monkeypatch):
+    """An unreadable plugins/config.json must not crash the Textual app."""
+    from textual.widgets import Static
+
+    from ziro.plugins.models import Plugin
+    from ziro.plugins.user_config import parse_user_config
+    from ziro_cli.tui.plugin_panel import PluginInfoModal
+
+    schema, _ = parse_user_config({"K": {"type": "string", "title": "t", "description": "d"}})
+    p = Plugin(id="acme/foo", name="Foo", version="1.0.0", enabled=True, components=[],
+               user_config_schema=schema)
+    _patch_registry(monkeypatch, [p])
+
+    from ziro.core.paths import resolve_user_root
+
+    path = resolve_user_root() / "plugins" / "config.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+    path.mkdir()
+
+    async def _apply(pid_, enable):
+        return None
+
+    app = _make_host(_apply, make_submit([]))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.push_screen(PluginInfoModal(p))
+        await pilot.pause()
+        text = " ".join(str(w.content) for w in app.screen.query(Static))
+        assert "plugin options could not be read" in text

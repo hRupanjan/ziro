@@ -185,6 +185,50 @@ def test_consent_without_notes_is_unchanged():
     assert "Notes:" not in render_consent_manifest(build_consent_manifest(Plugin(id="m/x", name="x")))
 
 
+def test_consent_manifest_discloses_the_persona_agent():
+    """The install consent must say that the plugin takes over the agent's persona:
+    the persona consent is recorded at install time, so the user has to see it."""
+    from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
+
+    p = Plugin(id="acme/git-tools", name="git-tools", settings={"agent": "rev"})
+    m = build_consent_manifest(p)
+    assert m.persona_agent == "rev"
+    text = render_consent_manifest(m)
+    assert "  Sets the agent persona: rev (replaces the agent's own persona while the plugin is on)" in text
+
+
+def test_consent_manifest_persona_line_is_sanitized():
+    """The agent name is plugin-controlled: it must not forge a line or repaint."""
+    from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
+
+    p = Plugin(id="acme/git-tools", name="git-tools", settings={"agent": "re\nPlugin: forged\x1b[31m é"})
+    text = render_consent_manifest(build_consent_manifest(p))
+    assert "\x1b" not in text and text.isascii()
+    assert [ln for ln in text.splitlines() if ln.startswith("Plugin:")] == [text.splitlines()[0]]
+
+
+def test_consent_manifest_without_a_persona_has_no_persona_line():
+    from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
+
+    m = build_consent_manifest(Plugin(id="acme/git-tools", name="git-tools"))
+    assert m.persona_agent == ""
+    assert "Sets the agent persona" not in render_consent_manifest(m)
+
+
+def test_cli_info_shows_the_persona_line(capsys):
+    """The CLI surfaces the manifest too."""
+    from ziro.plugins import discovery
+    from ziro.plugins.registry import PluginRegistry
+    from ziro_cli.cli.plugin import run
+
+    reg = PluginRegistry()
+    reg.add(Plugin(id="mkt/lf", name="lf", settings={"agent": "rev"}))
+    discovery._REGISTRY = reg
+    assert run(["info", "mkt/lf"]) == 0
+    out = capsys.readouterr().out
+    assert "Sets the agent persona: rev (replaces the agent's own persona while the plugin is on)" in out
+
+
 def test_printable_ascii_drops_controls_and_escapes_non_ascii():
     from ziro.plugins.text import printable_ascii
 

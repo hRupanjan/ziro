@@ -295,7 +295,7 @@ def _filter_plugin_skills(results: list, config: Optional[RunnableConfig]) -> li
     (not owned by any plugin) always pass. Fails OPEN: any plugin-layer error
     degrades to no filtering — ``search_skills`` is a core tool bound every turn,
     so a plugin-layer failure must never raise into a turn."""
-    from ziro.plugins.discovery import plugin_skill_owners
+    from ziro.plugins.discovery import plugin_skill_config_block, plugin_skill_owners
 
     try:
         active = _plugin_active_ids(config)
@@ -306,7 +306,7 @@ def _filter_plugin_skills(results: list, config: Optional[RunnableConfig]) -> li
         for d in results:
             name = d.metadata.get("skill_name", "")
             owner = owners.get(name)
-            if owner is None or owner in active:
+            if owner is None or (owner in active and plugin_skill_config_block(name) is None):
                 kept.append(d)
         return kept
     except Exception:  # noqa: BLE001 — fail open: plugin layer never breaks a turn
@@ -321,7 +321,7 @@ def _skill_plugin_blocked(
     Shared by ``search_skills`` (via ``_filter_plugin_skills``) and ``load_skill_ref``
     so a deactivated plugin's files can't be read directly. Fails OPEN: any
     plugin-layer error degrades to allow (returns ``None``)."""
-    from ziro.plugins.discovery import plugin_skill_owners
+    from ziro.plugins.discovery import plugin_skill_config_block, plugin_skill_owners
 
     try:
         active = _plugin_active_ids(config)
@@ -333,6 +333,9 @@ def _skill_plugin_blocked(
                 f"Skill '{skill_name}' belongs to plugin '{owner}', "
                 f"which is not active in this thread."
             )
+        block = plugin_skill_config_block(skill_name)
+        if block:
+            return f"Skill '{skill_name}' is unavailable: {block}"
         return None
     except Exception:  # noqa: BLE001 — fail open: plugin layer never breaks a turn
         return None

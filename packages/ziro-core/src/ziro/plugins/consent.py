@@ -47,6 +47,10 @@ _KIND_LABEL: dict[str, str] = {
 }
 _KIND_ORDER = tuple(_KIND_LABEL)
 
+# An option title is plugin-controlled: printable_ascii can expand it about 6x,
+# so the consent line is capped (the model allows a 200-char title).
+MAX_OPTION_TITLE = 80
+
 
 @dataclass(frozen=True)
 class GrantSummary:
@@ -66,6 +70,12 @@ class ConsentManifest:
     component_counts: dict[str, int]
     dangerous_grants: list[GrantSummary] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    config_summary: str = ""
+    config_options: tuple[str, ...] = ()  # "KEY (type, required, sensitive): title", never a value
+    dependencies: tuple[str, ...] = ()
+    # the agent whose persona the plugin takes over while it is on (settings.agent);
+    # the consent that records it is given at install time, so the manifest must say it
+    persona_agent: str = ""
 
     @property
     def has_dangerous(self) -> bool:
@@ -99,8 +109,23 @@ def build_consent_manifest(plugin: Plugin) -> ConsentManifest:
         # stable order: by kind name so the manifest is deterministic
         for k in sorted(grouped)
     ]
+    schema = getattr(plugin, "user_config_schema", None) or {}
+    deps = getattr(plugin, "dependencies", None) or []
+    required = sum(1 for o in schema.values() if o.required)
+    sensitive = sum(1 for o in schema.values() if o.sensitive)
+    options = tuple(
+        f"{k} ({o.type}{''.join(f', {n}' for n in ('required', 'sensitive', 'multiple') if getattr(o, n))}): "
+        f"{o.title[:MAX_OPTION_TITLE]}"
+        for k, o in schema.items()
+    )
     ref = plugin.source.ref if plugin.source else None
     locator = plugin.source.locator if plugin.source else None
+    settings = getattr(plugin, "settings", None)
+    persona_agent = ""
+    if isinstance(settings, dict):
+        agent = settings.get("agent")
+        if isinstance(agent, str) and agent.strip():
+            persona_agent = agent
     return ConsentManifest(
         plugin_id=plugin.id,
         name=plugin.name,
@@ -110,6 +135,10 @@ def build_consent_manifest(plugin: Plugin) -> ConsentManifest:
         component_counts=dict(counts),
         dangerous_grants=dangerous,
         notes=list(plugin.import_errors),
+        config_summary=f"{len(schema)} options ({required} required, {sensitive} sensitive)" if schema else "",
+        config_options=options,
+        dependencies=tuple(d.label() for d in deps),
+        persona_agent=persona_agent,
     )
 
 
@@ -130,6 +159,18 @@ def render_consent_manifest(manifest: ConsentManifest) -> str:
     ]
     if parts:
         lines.append("  " + " . ".join(parts))
+    if manifest.config_summary:
+        lines.append(f"  Needs config: {printable_ascii(manifest.config_summary)}")
+        lines.extend(f"     - {printable_ascii(o)}" for o in manifest.config_options)
+    if manifest.dependencies:
+        lines.append("  Depends on: " + ", ".join(printable_ascii(d) for d in manifest.dependencies))
+    if manifest.persona_agent:
+        # the persona takes over the agent's own voice while the plugin is on: the
+        # consent that records it is given at install time, so it has to be said
+        lines.append(
+            f"  Sets the agent persona: {printable_ascii(manifest.persona_agent)} "
+            "(replaces the agent's own persona while the plugin is on)"
+        )
     if manifest.notes:
         lines.append("  Notes:")
         lines.extend(f"     - {printable_ascii(n)}" for n in manifest.notes)

@@ -5,6 +5,7 @@ import copy
 import json
 import random
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -140,6 +141,29 @@ def compose_soul(agent_soul: str, flavour, has_flavour_ctx: bool) -> str:
         )
         return flavour.persona.strip() + role
     return agent_soul
+
+
+def _plugin_persona(cfg: Mapping[str, object]) -> str | None:
+    """A plugin's ``settings.agent`` persona for a top-level turn, else ``None``. Never raises."""
+    if cfg.get("subagent_depth"):
+        return None
+    try:
+        from ziro.plugins import discovery
+
+        return discovery.plugin_persona_override(cfg)
+    except Exception:  # noqa: BLE001, a persona override must never break a turn
+        return None
+
+
+def _soul_with_plugin(soul: str, cfg: Mapping[str, object]) -> str:
+    """A plugin's ``settings.agent`` persona REPLACES the composed soul while the
+    plugin is on (spec section 7: "sets the active persona while the plugin is on";
+    plan PR 4 Decision 18: the agent's Markdown body "replaces the composed soul").
+
+    The gate lives in ``plugin_persona_override``: only an ACTIVE plugin the user
+    consented to sets a persona, so a plugin the user did not approve never
+    displaces the agent's own voice."""
+    return _plugin_persona(cfg) or soul
 
 
 def _strip_malformed_thinking(messages: list) -> list:
@@ -353,6 +377,7 @@ def make_agent_node(
         soul = compose_soul(
             agent_cfg.soul_prompt, active_flavour(), bool(cfg.get("flavour"))
         )
+        soul = _soul_with_plugin(soul, cfg)
         intro = (agent_cfg.intro or DEFAULT_INTRO).strip()
 
         prompt = skill_discovery_wording(

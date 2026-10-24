@@ -1,8 +1,8 @@
 """`ziro plugin …` — the front-door CLI over the F34 installer + F35 marketplace.
 
 Mirrors the in-chat `/plugins` command (F34.3) for a headless / scripting surface:
-``ziro plugin {list | install | remove | enable | disable | update | info | trust | untrust |
-marketplace {add|list|remove|search}}``. Consent is interactive on a TTY, else
+``ziro plugin {list | install | remove | enable | disable | update | info | config | trust |
+untrust | marketplace {add|list|remove|search}}``. Consent is interactive on a TTY, else
 fail-closed (``auto_deny_dangerous``); ``--yes`` trusts, ``--safe`` installs with
 dangerous parts inert.
 
@@ -14,8 +14,28 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from ziro.plugins.text import printable_ascii
+
+if TYPE_CHECKING:
+    from ziro.plugins.models import Plugin
+
+_MAX_ASKS = 3  # per field, empty-required and rejected answers together
+OPTIONS_UNREADABLE = "plugin options could not be read"
+
+
+def describe_options_lines(plugin: "Plugin") -> list[str]:
+    """The plugin's option rows for a display surface. Never raises: an unreadable
+    ``plugins/config.json`` (EACCES, EISDIR) yields one
+    "plugin options could not be read" row instead of crashing the view."""
+    from ziro.plugins import user_config as uc
+
+    try:
+        return uc.describe_options(plugin)
+    except uc.UserConfigError:
+        return [OPTIONS_UNREADABLE]
 
 
 def _consent_for(args: argparse.Namespace):
@@ -97,7 +117,10 @@ def _install(args: argparse.Namespace) -> int:
     print(printable_ascii(f"fetching {source} ..."))
     res = installer.install(source, ref=ref, scope=args.scope, consent=_consent_for(args))
     print(printable_ascii(f"{res.status}: {res.plugin_id or res.message}"))
-    return 0 if res.status in ("installed", "safe_only") else 1
+    if res.status in ("installed", "safe_only"):
+        _maybe_prompt(res.plugin_id)
+        return 0
+    return 1
 
 
 def _update(args: argparse.Namespace) -> int:
@@ -125,7 +148,165 @@ def _enable(args: argparse.Namespace, want: bool) -> int:
     ok = (installer.enable if want else installer.disable)(args.id)
     print(printable_ascii(
         f"{'enabled' if want else 'disabled'} {args.id}" if ok else f"not installed: {args.id}"))
+    if ok and want:
+        _maybe_prompt(args.id)
     return 0 if ok else 1
+
+
+# --- user config ------------------------------------------------------------
+
+def _ask_hidden(asker: Callable[[str], str], prompt: str) -> str:
+    """Read one answer, refusing a secret the terminal cannot hide.
+
+    ``getpass`` falls back to an echoing read when it cannot turn echo off (it
+    warns with ``GetPassWarning``): the secret would be printed, so the warning
+    becomes an error and the read is refused. The warning is raised before the
+    read, so nothing is typed and nothing is echoed."""
+    import getpass
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        return asker(prompt)
+
+
+def prompt_user_config(
+    plugin: Plugin,
+    *,
+    ask: Callable[[str], str],
+    ask_secret: Callable[[str], str],
+    say: Callable[[str], None],
+) -> bool:
+    """Walk ``plugin``'s options in schema order. Empty input keeps the current value or default.
+    Returns True when no required option is left without a value. ``say`` gets plain text:
+    a Rich caller must escape it. Sensitive input goes through ``ask_secret`` only.
+
+    Never raises: an unreadable config store is said and the walk stops. A secret is
+    refused when the terminal cannot turn echo off (it would be echoed)."""
+    import getpass
+
+    from ziro.plugins import user_config as uc
+
+    for key, opt in plugin.user_config_schema.items():
+        try:
+            have = uc.peek_values(plugin).get(key)
+        except uc.UserConfigError as exc:
+            say(printable_ascii(str(exc)))
+            return False
+        if opt.sensitive:
+            # a sensitive option reads "set" only when the store marker says so; a
+            # manifest default is the value in use, but the user set nothing.
+            if not have:
+                shown = ""
+            elif opt.default is not None and have == uc.render(opt.default):
+                shown = "default"
+            else:
+                shown = "set"
+        else:
+            shown = printable_ascii(have or "")[:80]
+        suffix = f" [{shown}]" if shown else ""
+        prompt = f"{printable_ascii(opt.title)[:80]} ({key}){suffix}: "
+        for attempt in range(_MAX_ASKS):
+            try:
+                raw = _ask_hidden(ask_secret if opt.sensitive else ask, prompt)
+            except getpass.GetPassWarning:
+                say(f"{key} was not set: this terminal cannot read a secret without echoing it")
+                break
+            last = attempt == _MAX_ASKS - 1
+            if not raw.strip():
+                if not (opt.required and not have):
+                    break
+                say(f"{key} was not set" if last else f"{key} is required")
+                continue
+            try:
+                uc.set_value(plugin.id, key, raw)
+                break
+            except uc.UserConfigError as exc:
+                say(printable_ascii(str(exc)))
+                if opt.sensitive and not uc.keyring_available():
+                    break  # no credential store: asking again cannot help
+                if last:
+                    say(f"{key} was not changed")
+    try:
+        uc.mark_configured(plugin.id)
+    except uc.UserConfigError as exc:
+        say(printable_ascii(str(exc)))
+    try:
+        return not uc.missing_required(plugin)
+    except uc.UserConfigError:
+        return False
+
+
+def _prompt_tty(plugin: Plugin) -> bool:
+    import getpass
+
+    try:
+        prompt_user_config(plugin, ask=input, ask_secret=getpass.getpass, say=print)
+    except (EOFError, KeyboardInterrupt):
+        print("\ncancelled")
+        return False
+    return True
+
+
+def _maybe_prompt(plugin_id: str) -> None:
+    """After enable or install: prompt on a TTY, else say how to configure. Never raises:
+    an unreadable config store is reported, not raised (the plugin is already enabled)."""
+    from ziro.plugins import discovery, user_config as uc
+
+    try:
+        plugin = next((p for p in discovery.get_registry().plugins() if p.id == plugin_id), None)
+        if plugin is None or not uc.needs_prompt(plugin):
+            return
+    except uc.UserConfigError as exc:
+        print(printable_ascii(str(exc)))
+        return
+    if sys.stdin.isatty():
+        _prompt_tty(plugin)
+    else:
+        print(printable_ascii(f'{plugin.id} needs configuration: run "ziro plugin config {plugin.id}" in a terminal.'))
+
+
+def _config(args: argparse.Namespace) -> int:
+    from ziro.plugins import discovery, user_config as uc
+
+    plugin = next((p for p in discovery.get_registry().plugins() if p.id == args.id), None)
+    if plugin is None:
+        print(printable_ascii(f"no such plugin: {args.id}"))
+        return 1
+    if not plugin.user_config_schema:
+        print(printable_ascii(f"{plugin.id} declares no options."))
+        return 0
+    rc = 0
+    for item in args.set:
+        key, eq, value = item.partition("=")
+        opt = plugin.user_config_schema.get(key)
+        if not eq:
+            print("--set expects KEY=VALUE")  # never echo the argument: it may be a pasted secret
+        elif opt is not None and opt.sensitive:
+            # a value on the command line lands in shell history and ps
+            print(printable_ascii(
+                f"sensitive option {key} can only be set from the prompt (run ziro plugin config {plugin.id} in a terminal)"))
+        else:
+            try:
+                uc.set_value(plugin.id, key, value)
+                continue
+            except uc.UserConfigError as exc:
+                print(printable_ascii(str(exc)))
+        rc = 1
+    for key in args.unset:
+        try:
+            uc.unset_value(plugin.id, key)
+        except uc.UserConfigError as exc:
+            print(printable_ascii(str(exc)))
+            rc = 1
+    if not args.set and not args.unset and sys.stdin.isatty() and not _prompt_tty(plugin):
+        rc = 1
+    options = describe_options_lines(plugin)
+    if options == [OPTIONS_UNREADABLE]:
+        rc = 1  # the store could not be read: the rows are a placeholder, not the values
+    for line in options:
+        print(printable_ascii(line))
+    return rc
 
 
 def _info(args: argparse.Namespace) -> int:
@@ -141,6 +322,15 @@ def _info(args: argparse.Namespace) -> int:
     m = build_consent_manifest(plugin)
     m = dataclasses.replace(m, notes=[*m.notes, *discovery.plugin_runtime_notes(plugin)])
     print(render_consent_manifest(m))
+    from ziro.plugins.user_config import blocked_components
+
+    options = describe_options_lines(plugin)
+    if options:
+        print("Config:")
+        for line in options:
+            print(f"  {printable_ascii(line)}")
+    for line in blocked_components(plugin):
+        print(printable_ascii(line))
     from ziro.plugins.invocables import component_detail_lines
 
     for line in component_detail_lines(plugin):
@@ -246,6 +436,12 @@ def build_parser() -> argparse.ArgumentParser:
         sp = sub.add_parser(name)
         sp.add_argument("id")
 
+    cfg = sub.add_parser("config", help="Set a plugin's userConfig options.")
+    cfg.add_argument("id")
+    cfg.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                     help="Set a non-sensitive option (sensitive ones are prompted for).")
+    cfg.add_argument("--unset", action="append", default=[], metavar="KEY")
+
     tr = sub.add_parser("trust", help="Trust a discovered plugin (shows its grants first).")
     tr.add_argument("id")
     tr.add_argument("--yes", action="store_true", help="Trust without prompting.")
@@ -292,6 +488,8 @@ def run(argv: list[str]) -> int:
         return _enable(args, False)
     if args.cmd == "info":
         return _info(args)
+    if args.cmd == "config":
+        return _config(args)
     if args.cmd in ("trust", "untrust"):
         return _trust(args, args.cmd == "trust")
     if args.cmd == "marketplace":

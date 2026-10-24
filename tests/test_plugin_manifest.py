@@ -263,7 +263,7 @@ def test_ws_with_headers_refused_and_helper_grant(tmp_path):
     servers, errs = _comps(tmp_path, kind="mcp_server")
     assert sorted(s.name for s in servers) == ["h", "w2"]
     assert "ws server w: headers are not supported" in errs
-    assert "mcpServers u: headersHelper cannot use ${user_config.*}" in errs
+    assert "${user_config.TOKEN} is not allowed in headersHelper (u)" in errs
     h = next(s for s in servers if s.name == "h")
     assert [(g.kind, g.detail) for g in h.grants] == [("shell_exec", "headersHelper: ${CLAUDE_PLUGIN_ROOT}/auth.sh")]
 

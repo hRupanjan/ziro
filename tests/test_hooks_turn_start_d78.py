@@ -271,8 +271,19 @@ def test_fire_setup_init_skips_inactive_plugin_and_never_raises(tmp_path, monkey
 
 
 async def test_setup_init_fires_on_first_session_fire_only(tmp_path, monkeypatch):
+    """The Setup init runs on the hook worker pool, so the assertion below used to race
+    the pool thread (it may not have run yet). A synchronous pool makes the test
+    deterministic; the "does not block the first snapshot" test covers the async path."""
     from ziro.context import providers
 
+    class _SyncPool:
+        """Runs the submitted job immediately (the pool thread is the race)."""
+
+        def submit(self, fn, *args, **kwargs):
+            fn(*args, **kwargs)
+            return None
+
+    monkeypatch.setattr("ziro.hooks.runner._ASYNC_POOL", _SyncPool())
     seen: list = []
     monkeypatch.setattr("ziro.hooks.setup.fire_setup_init", lambda cfg: seen.append(dict(cfg)))
     p = providers.HooksContextProvider(_runner("_rec"))

@@ -1072,7 +1072,8 @@ class ZiroTUI(App):
         self._hide_suggestions()
         self.push_screen(PluginPanel(
             apply=self._apply_plugin_toggle, submit=self._submit,
-            is_active=lambda pid: pid in self._thread_active_ids()))
+            is_active=lambda pid: pid in self._thread_active_ids(),
+            on_configured=self._plugin_config_saved))
 
     def _thread_active_ids(self) -> set[str]:
         from ziro.plugins.discovery import effective_active_ids
@@ -1137,6 +1138,50 @@ class ZiroTUI(App):
             except Exception:  # noqa: BLE001
                 pass
         self._refresh_plugin_sidebar()
+
+    def _plugin_config_saved(self) -> None:
+        """A plugin's options were saved: re-surface what the values change (the
+        MCP servers, the prompt macros) and refresh the sidebar. Every step is
+        best-effort, so a config change never wedges the UI."""
+        if self.runner is not None:
+            try:
+                self.run_worker(self._submit(self.runner._resync_plugin_mcp()), exclusive=False)
+            except Exception:  # noqa: BLE001
+                pass
+        if self.commands is not None:
+            try:
+                from ziro_cli.commands.prompt_macros import register_plugin_prompt_commands
+
+                register_plugin_prompt_commands(self.commands)
+                self.query_one(CommandSuggestions).set_commands(self.commands.all())
+            except Exception:  # noqa: BLE001
+                pass
+        self._refresh_plugin_sidebar()
+
+    def _open_pending_plugin_config(self) -> None:
+        """Open the config modal for a plugin the command layer deferred (a
+        ``/plugins config <id>``, or an enable that still needs its options)."""
+        runner = self.runner
+        if runner is None:
+            return
+        plugin_id = getattr(runner, "pending_plugin_config", None)
+        if not plugin_id:
+            return
+        runner.pending_plugin_config = None
+        from ziro.plugins import discovery
+        from ziro_cli.tui.plugin_panel import PluginConfigModal
+
+        try:
+            plugin = next(
+                (p for p in discovery.get_registry().plugins() if p.id == plugin_id), None)
+        except Exception:  # noqa: BLE001 — a broken registry must not wedge the UI
+            return
+        if plugin is None:
+            return
+        self.push_screen(
+            PluginConfigModal(plugin),
+            callback=lambda ok: self._plugin_config_saved() if ok else None,
+        )
 
     def action_open_skills(self) -> None:
         """/skills: open a read-only popup listing the skills the agent can reach.
@@ -2026,6 +2071,9 @@ class ZiroTUI(App):
         # with the panel.
         if cmd.name in ("plugins", "plugin", "reload-plugins"):
             self._refresh_plugin_sidebar()
+            # A "/plugins config <id>" (or an enable that still needs its options)
+            # defers to the config modal: open it now that the command returned.
+            self._open_pending_plugin_config()
         # A prompt-macro command queues its expanded turn on pending_human — show a
         # clean plugin label (not the raw expanded blob), then drive it as a turn.
         human = self.runner.pending_human
