@@ -119,11 +119,19 @@ def _classify(addr: str) -> bool:
         ip = ipaddress.ip_address(addr.split("%", 1)[0])  # strip zone id
     except ValueError:
         return False
-    mapped = getattr(ip, "ipv4_mapped", None)
-    if mapped is not None:
-        ip = mapped
+    if isinstance(ip, ipaddress.IPv6Address):
+        # An IPv6 form that carries an IPv4 address is as public as that address. Python unwraps mapped, 6to4
+        # and Teredo; NAT64 (64:ff9b::/96) and the deprecated compatible form (::/96) are matched by prefix.
+        packed = ip.packed
+        if ip.ipv4_mapped or ip.sixtofour:
+            ip = ip.ipv4_mapped or ip.sixtofour  # type: ignore[assignment]
+        elif ip.teredo:
+            ip = ip.teredo[1]
+        elif packed[:12] in (bytes.fromhex("0064ff9b" + "00" * 8), bytes(12)):
+            ip = ipaddress.IPv4Address(packed[12:])
     return (
         ip.is_private
+        or not ip.is_global  # the shared 100.64.0.0/10 range (carrier NAT, Alibaba metadata) is not "private"
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_reserved
@@ -177,13 +185,13 @@ def _vet(url: str, cfg: WebFetchConfig) -> tuple[str | None, _Pin | None]:
     return None, _Pin(scheme, host, port, vetted[0], tuple(parsed))
 
 
-def _pinned_get(client, pin: _Pin):
-    """Issue ``GET`` for ``pin``. When an IP is pinned, connect to the IP literal
+def pin_request(pin: _Pin) -> tuple[str, dict[str, str], dict[str, str]]:
+    """``(url, headers, extensions)`` for ``pin``. When an IP is pinned, connect to the IP literal
     while presenting the original host (Host header + TLS SNI) so the second DNS
-    lookup that a plain ``client.get(hostname_url)`` would do never happens."""
+    lookup that a plain hostname request would do never happens."""
     scheme, host, port, ip, parsed = pin
     if ip is None:
-        return client.get(urlunparse(parsed))  # guard off → connect normally
+        return urlunparse(parsed), {}, {}  # guard off → connect normally
     ipobj = ipaddress.ip_address(ip.split("%", 1)[0])
     netloc = f"[{ip}]:{port}" if ipobj.version == 6 else f"{ip}:{port}"
     # Rebuild the URL with the vetted IP as the authority; keep path/query/fragment.
@@ -191,11 +199,16 @@ def _pinned_get(client, pin: _Pin):
     # Host header carries the original authority (with explicit non-default port).
     default_port = 443 if scheme == "https" else 80
     host_header = host if port == default_port else f"{host}:{port}"
-    return client.get(
-        pinned_url,
-        headers={"Host": host_header},
-        extensions={"sni_hostname": host},  # TLS verifies against the hostname, not the IP
-    )
+    # sni_hostname: TLS verifies against the hostname, not the IP
+    return pinned_url, {"Host": host_header}, {"sni_hostname": host}
+
+
+def _pinned_get(client, pin: _Pin):
+    """Issue ``GET`` for ``pin`` (see ``pin_request``)."""
+    url, headers, extensions = pin_request(pin)
+    if pin.ip is None:
+        return client.get(url)
+    return client.get(url, headers=headers, extensions=extensions)
 
 
 def make_webfetch_tools(cfg: WebFetchConfig | None = None) -> list:

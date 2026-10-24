@@ -120,7 +120,7 @@ def test_ziro_alias_deprecated_but_working(monkeypatch):
 
     class _FakeRunner:
         def __init__(self, user, *, agent=None, thread_id=None, interactive=False,
-                     model=None, reasoning_effort=None):
+                     model=None, reasoning_effort=None, events=None):
             self.user_id = user
             self.thread_id = "t-fake"
             self.profile = type("P", (), {"agent_id": "fake"})()

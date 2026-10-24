@@ -11,8 +11,8 @@ summary doesn't need.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from collections.abc import Sequence
+from typing import Protocol
 
 from langchain_core.messages import BaseMessage
 
@@ -57,23 +57,32 @@ def _render_transcript(messages: Sequence[BaseMessage]) -> str:
     return "\n".join(lines)
 
 
-SummarizeFn = Callable[[str, Sequence[BaseMessage]], str]
+FOCUS_LINE = "The user asked the summary to focus on: {instructions}\n\n"
+
+
+class SummarizeFn(Protocol):
+    """Two-argument test doubles stay valid: ``instructions`` is passed only when non-empty."""
+
+    def __call__(self, existing_summary: str, dropped: Sequence[BaseMessage], instructions: str = "") -> str: ...
 
 
 def make_summarizer(summary_llm, cfg: CompactionConfig) -> SummarizeFn:
-    """Return a ``summarize(existing_summary, dropped) -> new_summary`` runnable.
+    """Return a ``summarize(existing_summary, dropped, instructions="") -> new_summary`` runnable.
 
     ``summary_llm`` is a plain (tool-free, reasoning-off) chat model. If the
     model wraps the summary in preface text, we still treat the whole return as
     the new summary — the faithful-only prompt minimizes this.
     """
 
-    def summarize(existing_summary: str, dropped: Sequence[BaseMessage]) -> str:
+    def summarize(existing_summary: str, dropped: Sequence[BaseMessage], instructions: str = "") -> str:
         transcript = _render_transcript(dropped)
         prompt = SUMMARY_PROMPT.format(
             summary=existing_summary or "(none)",
             transcript=transcript,
         )
+        if instructions.strip():  # user-typed `/compact <instructions>`, appended after format() so braces stay literal
+            tail = "Return the updated summary only."
+            prompt = prompt[: -len(tail)] + FOCUS_LINE.format(instructions=instructions.strip()) + tail
         response = summary_llm.invoke(prompt)
         new_summary = extract_text(getattr(response, "content", response)).strip()
         return new_summary or existing_summary

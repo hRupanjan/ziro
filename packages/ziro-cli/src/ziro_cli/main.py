@@ -135,6 +135,7 @@ async def chat(
     from ziro.core.config import get_langfuse_handler
     from ziro.graph.interrupts import InterruptRequest, render_interactive
     from ziro.graph.state import collect_turn_reply, extract_text
+    from ziro.hooks.display import display_text
     from ziro.io.attachments import build_turn
     from ziro.memory.checkpointer import get_checkpointer
     from ziro.memory.store import get_store
@@ -394,7 +395,10 @@ async def chat(
                 console.print("\n[agent]Agent:[/agent]")
                 for n in result.get("turn_notices") or []:
                     console.print(n, style="dim", markup=False)
-                console.print(Markdown(reply_text))
+                display = await asyncio.to_thread(
+                    display_text, session._hook_runner, session.config, reply_text,
+                    message_id=str(getattr(result["messages"][-1], "id", "") or ""), turn_id=uuid.uuid4().hex)
+                console.print(Markdown(display))
                 console.print()
 
                 # F11: read the post-output-guard reply back aloud (fail-open). Skip a
@@ -443,6 +447,7 @@ async def chat(
                 from ziro.memory.extract import drain_extractions
 
                 await drain_extractions()  # C4: no extraction task outlives the loop
+                await session.end_session()  # D104: teardown SessionEnd (reason other), bounded
                 print("\nGoodbye.")
 
 
@@ -889,7 +894,7 @@ def main() -> None:
         except Exception as exc:  # noqa: BLE001 — match chat_once's error contract
             print(json.dumps({"error": str(exc)}), file=sys.stderr)
             sys.exit(1)
-        print(json.dumps(out, ensure_ascii=False) if args.json else out["reply"])
+        print(json.dumps(out, ensure_ascii=False) if args.json else out.get("display_reply", out["reply"]))
         if out.get("recursion_limited"):
             # Stopped unfinished at the step limit: scripts and CI must be able to
             # tell that from a finished turn (resume with the same --thread).

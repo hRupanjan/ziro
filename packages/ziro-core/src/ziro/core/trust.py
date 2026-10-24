@@ -198,6 +198,19 @@ def is_plugin_recorded(plugin_id: str) -> bool:
     return plugin_id in _load().get("plugins", {})
 
 
+_revision = 0  # bumped on every trust change so a run-time verdict cache never outlives a grant or revoke
+
+
+def trust_revision() -> tuple[int, int]:
+    """This process's change counter plus the mtime of ``trusted.json``, so an untrust from another terminal
+    misses a run-time verdict cache too."""
+    try:
+        stamp = _trust_path().stat().st_mtime_ns
+    except OSError:
+        stamp = 0
+    return _revision, stamp
+
+
 def record_plugin_trust(
     plugin_id: str, plugin_dir: Path, entry: Mapping[str, object] | None = None, *,
     expected_hash: str | None = None,
@@ -207,16 +220,20 @@ def record_plugin_trust(
     h = plugin_trust_hash(plugin_dir, entry)
     if expected_hash is not None and h != expected_hash:
         return False
+    global _revision
     data = _load()
     data.setdefault("plugins", {})[plugin_id] = {"hash": h}
     _save(data)
+    _revision += 1
     return True
 
 
 def revoke_plugin_trust(plugin_id: str) -> None:
+    global _revision
     data = _load()
     data.get("plugins", {}).pop(plugin_id, None)
     _save(data)
+    _revision += 1
 
 
 def plugin_dangerous_allowed(

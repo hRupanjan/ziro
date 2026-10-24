@@ -20,6 +20,7 @@ from ziro.plugins.text import printable_ascii
 from ziro_cli.commands.registry import Command, CommandRegistry, CommandResult
 from ziro_cli.commands.session import ChatSession
 from ziro.core.agent_profiles import list_agent_profiles
+from ziro.graph.interrupts import render_interactive
 from ziro.graph.state import extract_text, is_synthetic_human
 
 if TYPE_CHECKING:
@@ -328,6 +329,30 @@ def _new(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return _thread(session, "new", console)
 
 
+def _clear(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/clear (D96): a fresh conversation. SessionEnd and the next SessionStart see it as ``clear``."""
+    session.pending_coro = _clear_coro(session, console)
+    return CommandResult()
+
+
+async def _clear_coro(session: ChatSession, console: Console) -> None:
+    await session.clear_conversation()  # SessionEnd hooks run off the loop inside
+    console.print(f"[dim]Started a fresh conversation: {session.thread_id}[/dim]")
+
+
+async def _compact_coro(session: ChatSession, instructions: str, console: Console) -> None:
+    from rich.markup import escape
+
+    for notice in await session.compact_now(instructions):
+        console.print(f"[dim]{escape(notice)}[/dim]")
+
+
+def _compact(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/compact [instructions] (D96): compact now with no model call; the instructions focus the summary."""
+    session.pending_coro = _compact_coro(session, arg, console)
+    return CommandResult()
+
+
 def _user(session: ChatSession, arg: str, console: Console) -> CommandResult:
     from ziro.state.users import list_users, validate_user_id
 
@@ -533,8 +558,19 @@ def _model(session: ChatSession, arg: str, console: Console) -> CommandResult:
     if not arg:
         console.print(f"[dim]Current model: {session.active_model}[/dim]")
         return CommandResult()
-    session.pending_coro = session.rebuild_for_model(arg)
-    console.print(f"[green]Model -> '{arg}'.[/green]")
+    from ziro.hooks.model_switch import ModelSwitchRefused
+
+    async def _switch() -> None:
+        try:
+            await session.rebuild_for_model(
+                arg, source="command",
+                approve=lambda req: asyncio.to_thread(render_interactive, req, console))
+        except ModelSwitchRefused as exc:
+            console.print(f"[yellow]Model switch refused: {escape(str(exc))}[/yellow]")
+            return
+        console.print(f"[green]Model -> '{arg}'.[/green]")
+
+    session.pending_coro = _switch()
     return CommandResult()
 
 
@@ -1492,6 +1528,14 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("new", "Start a fresh thread (same agent/model).", _new,
                 usage="/new", interactive_only=True, category="session")
+    )
+    registry.register(
+        Command("clear", "Start a fresh conversation (hooks see it as clear).", _clear,
+                usage="/clear", interactive_only=True, category="session")
+    )
+    registry.register(
+        Command("compact", "Compact the conversation now; optional instructions focus the summary.", _compact,
+                usage="/compact [instructions]", category="session")
     )
     registry.register(
         Command("user", "List users / switch user (fresh thread).", _user,

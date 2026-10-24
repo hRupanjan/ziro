@@ -132,6 +132,8 @@ def test_build_config_carries_active_provider(monkeypatch):
 
 
 def test_wire_graph_passes_resolved_pair_not_profile_pin(monkeypatch):
+    from ziro.hooks import HookRegistry, HookRunner
+
     """The media gate in the agent node must see the RESOLVED provider/model
     (here an explicit /model choice), not the profile's pin."""
     monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
@@ -141,8 +143,7 @@ def test_wire_graph_passes_resolved_pair_not_profile_pin(monkeypatch):
     r._build_config = lambda: {}
     r.profile.load_hooks_config = lambda: None
     r.profile.load_tool_policy = lambda: type("P", (), {"core_tools": []})()
-    monkeypatch.setattr("ziro.hooks.HookRegistry.from_config", lambda cfg: None)
-    monkeypatch.setattr("ziro.hooks.HookRunner", lambda reg: None)
+    monkeypatch.setattr("ziro.graph.graph.build_hook_runner", lambda *a, **kw: HookRunner(HookRegistry({})))
     monkeypatch.setattr("ziro.tools.bootstrap.register_subagent_tools", lambda *a: None)
     seen: dict = {}
     monkeypatch.setattr("ziro.runtime.runner.build_graph",

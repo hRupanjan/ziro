@@ -60,6 +60,9 @@ if TYPE_CHECKING:
     from ziro.sources import ProfileLike, SkillLibrary, SubagentLibrary
 
 
+MAX_SUBAGENT_STOP_CONTINUATIONS = 10  # each child ainvoke gets a fresh step budget, so a Stop hook is bounded here
+
+
 @dataclass
 class SpawnContext:
     """Shared deps the orchestrator needs to build & run a child graph.
@@ -578,8 +581,35 @@ async def run_subagent(
     # a descendant keeps at least its parent's narrowing; a plugin agent never sees the user's or project's notes
     child_memory = getattr(child_profile, "agent_memory", None) or cfg.get("agent_memory") or ("project" if owner else None)
     first_message = _preloaded_task(task, child_profile, skill_lib)
+    if spawn_ctx.runner is not None:
+        try:
+            from ziro.context.render import escape_context
+            from ziro.graph.nodes import hook_feedback_label
+            from ziro.hooks.models import HookEvent, hook_context
+
+            # arun: off the loop, killed on cancel (a plugin hook can take seconds)
+            start = await spawn_ctx.runner.arun(HookEvent.subagent_start, hook_context(
+                HookEvent.subagent_start, config, state=state, tool_name=agent_id,
+                event_data={"agent_id": run_id, "agent_type": agent_id}))
+            if start.context_text:
+                first_message = (f"{first_message}\n\n{hook_feedback_label('SubagentStart')}\n"
+                                 f"{escape_context(start.context_text)}")
+            for note in start.notices:
+                logger.info("SubagentStart hook notice: {}", note)
+        except Exception:  # noqa: BLE001 - a hook must never break a subagent run
+            pass
     last_error: Exception | None = None
     for i, model in enumerate(candidates):
+        if i > 0 and spawn_ctx.runner is not None:
+            # failover is the one `auto` switch: tell PostModelSwitch hooks (own guard, so a hook
+            # failure never counts as a model failure)
+            try:
+                from ziro.hooks.model_switch import model_switch_data, post_model_switch
+
+                await post_model_switch(spawn_ctx.runner, config, parent_thread, model_switch_data(
+                    candidates[i - 1], model, model, "auto", []))
+            except Exception:  # noqa: BLE001 - a hook must never break a subagent run
+                pass
         # --- cached compile + isolated, per-attempt thread ---
         child_graph = get_child_graph(
             agent_id, ceiling_rights, store=spawn_ctx.store,
@@ -590,6 +620,7 @@ async def run_subagent(
         child_config: "RunnableConfig" = {
             "configurable": {
                 "thread_id": f"{run_id}::m{i}",   # FRESH thread per attempt — no cross-attempt resume
+                "model_candidate_final": i == len(candidates) - 1,   # StopFailure fires only after the last failover
                 "user_id": cfg.get("user_id", "default"),
                 "agent_id": agent_id,                 # memory keyed ("memory", user_id, agent_id)
                 **({"workspace": cfg["workspace"]} if cfg.get("workspace") else {}),
@@ -605,6 +636,9 @@ async def run_subagent(
                 # set (its own `::` thread is never indexed, so the resolver couldn't
                 # recover it). active_ids_from_configurable reads this first.
                 "plugin_active_ids": sorted(_parent_active_ids(cfg)),
+                "parent_thread_id": parent_thread,
+                **({"event_channel": cfg["event_channel"]} if cfg.get("event_channel") is not None else {}),
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
             },
             "recursion_limit": policy.child_recursion_count_default,
             "callbacks": config.get("callbacks", []),
@@ -627,25 +661,35 @@ async def run_subagent(
             continue
 
         messages = final.get("messages", []) if isinstance(final, dict) else []
+        if spawn_ctx.runner is not None:
+            from ziro.graph.nodes import _stop_continue_message
+
+            for round_no in range(MAX_SUBAGENT_STOP_CONTINUATIONS + 1):
+                try:
+                    from ziro.hooks.models import HookEvent, hook_context
+
+                    # arun: off the loop, killed on a user abort
+                    stop = await spawn_ctx.runner.arun(HookEvent.subagent_stop, hook_context(
+                        HookEvent.subagent_stop, config, state=state, tool_name=agent_id,
+                        tool_result={"run_id": run_id, "status": "completed"},
+                        event_data={"agent_id": run_id, "agent_type": agent_id, "stop_hook_active": round_no > 0}))
+                except Exception:  # noqa: BLE001 - a hook must never break a subagent run
+                    break
+                for note in stop.notices:
+                    logger.info("SubagentStop hook notice: {}", note)
+                if stop.verb != "deny" or round_no >= MAX_SUBAGENT_STOP_CONTINUATIONS:
+                    break
+                try:  # the same child graph and config: the child continues its own thread
+                    final = await child_graph.ainvoke(
+                        {"messages": [_stop_continue_message(stop.reason, stop.context_text, "SubagentStop")]}, child_config)
+                except GraphBubbleUp:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - the reply the child already gave stands
+                    logger.warning("subagent run {} stop continuation failed: {}", run_id, type(exc).__name__)
+                    break
+                messages = final.get("messages", []) if isinstance(final, dict) else messages
         summary, artifacts = _extract_handoff(messages)
         _persist_transcript(spawn_ctx.store, parent_thread, run_id, agent_id, messages)
-        if spawn_ctx.runner is not None:
-            try:
-                from ziro.hooks.models import HookContext, HookEvent
-
-                spawn_ctx.runner.run(
-                    HookEvent.subagent_stop,
-                    HookContext(
-                        event=HookEvent.subagent_stop,
-                        state=dict(state) if isinstance(state, dict) else {},
-                        config={k: config.get("configurable", {}).get(k)
-                                for k in ("user_id", "agent_id", "thread_id")},
-                        tool_name=agent_id,
-                        tool_result={"run_id": run_id, "status": "completed"},
-                    ),
-                )
-            except Exception:  # noqa: BLE001 — a hook must never break a subagent run
-                pass
         return SubagentRunResult(
             run_id=run_id, agent_id=agent_id, status="completed",
             summary=summary, artifacts=artifacts, withheld=reported,

@@ -48,7 +48,8 @@ if TYPE_CHECKING:
     from ziro.compaction.models import CompactionConfig
     from ziro.agents_md import AgentsMdConfig
     from ziro.context import ContextProvider
-    from ziro.hooks.models import HooksConfig, HookSpec
+    from ziro.hooks.events import EventChannel
+    from ziro.hooks.models import Hook, HooksConfig, HookSpec
     from ziro.llm.adapter import LLMAdapter
     from ziro.memory.extract import ExtractFn
     from ziro.memory.models import MemoryConfig
@@ -116,6 +117,9 @@ class Agent:
         self._thread_arg = thread
         self._user = user
         self._runner: "TurnRunner | None" = None
+        from ziro.hooks.events import EventChannel  # light: no torch
+
+        self._events = EventChannel()
         self._on_interrupt = on_interrupt
         self._stack: Optional[AsyncExitStack] = None
         self._opened = False
@@ -174,6 +178,7 @@ class Agent:
             interactive=False,
             model=self._model_arg,
             reasoning_effort=effort,
+            events=self._events,
             **extra,
         )
         return self._runner
@@ -223,6 +228,7 @@ class Agent:
         if not self._opened:
             runner = self._ensure_runner()
             self._session_loop = asyncio.get_running_loop()
+            self._events.bind_turn_loop(self._session_loop)
             self._stack = AsyncExitStack()
             await self._stack.enter_async_context(runner.session())
             self._opened = True
@@ -434,6 +440,11 @@ class Agent:
         """STUB (F22): apply a capability-preset bundle + swap the default agent."""
         raise NotImplementedError("flavour switching lands in F22")
 
+    @property
+    def events(self) -> "EventChannel":
+        """The lifecycle channel (D28): ``subscribe`` to observe or decide, ``stream`` to iterate."""
+        return self._events
+
     # ---- capability handle (stub interface; F21 fills it) ------------------
 
     @property
@@ -459,7 +470,8 @@ class Agent:
         r = self._ensure_runner()
         assert r.graph is not None  # self.open() above ran session(), which builds it
         gate = _resolve_plugin_gate(r.profile)
-        return r.graph.with_config({"configurable": _bound_configurable(r.profile, gate)})
+        return r.graph.with_config(
+            {"configurable": _bound_configurable(r.profile, gate, events=self._events)})
 
     def as_runnable(self) -> Any:
         """A compiled LangGraph Runnable with **no checkpointer**, for composition
@@ -481,18 +493,22 @@ class Agent:
         graph = build_graph(
             r._build_llm(), r._store, None, registry=r._registry, profile=r.profile,
             model=r.active_model, provider=r.active_provider,
+            hook_runner=getattr(r, "_hook_runner", None),
         )
-        return graph.with_config({"configurable": _bound_configurable(r.profile, gate)})
+        return graph.with_config(
+            {"configurable": _bound_configurable(r.profile, gate, events=self._events)})
 
 
-def _bound_configurable(profile: object, gate: object) -> dict:
+def _bound_configurable(profile: object, gate: object, events: "EventChannel | None" = None) -> dict:
     """The configurable keys this agent pre-binds on a mounted graph: the plugin
-    gate (the host must not supply it) and the profile's skill library when it has
-    one (test doubles and bare profiles fall back to the default singleton in the
-    skill tools)."""
+    gate (the host must not supply it), the lifecycle channel when given, and the
+    profile's skill library when it has one (test doubles and bare profiles fall
+    back to the default singleton in the skill tools)."""
     from ziro.sources.skills import SkillLibrary
 
     configurable: dict = {"plugin_gate": gate}
+    if events is not None:
+        configurable["event_channel"] = events
     library = getattr(profile, "skill_library", None)
     if isinstance(library, SkillLibrary):
         configurable["skill_library"] = library
@@ -537,7 +553,7 @@ def create_agent(
     permissions: "Optional[PermissionPolicy]" = None,
     subagents: "Union[SpawnPolicy, Sequence[str], None]" = None,
     mcp_servers: Optional[dict] = None,
-    hooks: "Union[HooksConfig, Sequence[HookSpec], None]" = None,
+    hooks: "Union[HooksConfig, Sequence[HookSpec | Hook], None]" = None,
     reasoning_effort: Optional[str] = None,
     plugins: "Union[PluginConfig, bool, Sequence[str], None]" = None,
     context: "Sequence[ContextProvider] | None" = None,
@@ -593,17 +609,21 @@ def create_agent(
 
             spawn = SpawnPolicy(allowed_children=list(spawn))
         hooks_cfg = hooks
+        code_hooks: tuple["Hook", ...] = ()
         if hooks_cfg is not None and not hasattr(hooks_cfg, "hooks"):
-            from ziro.hooks.models import HooksConfig
+            from ziro.hooks.models import Hook, HooksConfig
 
-            hooks_cfg = HooksConfig(hooks=list(hooks_cfg))
+            items = list(hooks_cfg)
+            code_hooks = tuple(h for h in items if isinstance(h, Hook))
+            specs = [h for h in items if not isinstance(h, Hook)]
+            hooks_cfg = HooksConfig(hooks=specs) if specs else None
         spec = AgentSpec(
             name=name, description=description, llm=llm,
             system_prompt=system_prompt, soul_prompt=soul_prompt,
             tools=tool_cfg, guardrails=guardrails, memory=memory,
             checkpointer=checkpointer, compaction=compaction,
             permissions=permissions, subagents=cast("SpawnPolicy | None", spawn),
-            mcp_servers=mcp_servers, hooks=cast("HooksConfig | None", hooks_cfg),
+            mcp_servers=mcp_servers, hooks=cast("HooksConfig | None", hooks_cfg), code_hooks=code_hooks,
             reasoning_effort=reasoning_effort,
             plugins=_normalize_plugins(plugins),
             context=tuple(context or ()), extractor=extractor, agents_md=agents_md,

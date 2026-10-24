@@ -13,7 +13,7 @@ import re
 _PEM_BLOCK = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 
 _TOKEN_PREFIX = re.compile(
-    r"(?<![A-Za-z0-9_-])(?:sk-ant-|sk-|ghp_|gho_|github_pat_|xox[bp]-)[A-Za-z0-9_-]{20,}"
+    r"(?<![A-Za-z0-9_-])(?:sk-ant-|sk-|sk_live_|ghp_|gho_|github_pat_|xox[bp]-|AIza|hf_|gsk_)[A-Za-z0-9_-]{20,}"
 )
 
 _AWS_KEY_ID = re.compile(r"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![0-9A-Z])")

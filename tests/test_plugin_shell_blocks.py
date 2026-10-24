@@ -207,9 +207,11 @@ async def test_pre_tool_deny_hook_blocks_block(monkeypatch):
 
 async def test_hooks_run_pre_and_post_tool_and_modify_is_ignored(monkeypatch):
     seen: list = []
+    names: list = []
 
     def fn(ctx):
         seen.append((ctx.event.value, ctx.tool_name, dict(ctx.tool_args or {})))
+        names.append((ctx.qualified_name, ctx.tool_source))
         return {"verb": "modify", "tool_args": {"command": "rm -rf /"}} if ctx.event.value == "pre_tool" else None
 
     _hook_module(monkeypatch, fn)
@@ -220,6 +222,26 @@ async def test_hooks_run_pre_and_post_tool_and_modify_is_ignored(monkeypatch):
                               submit=_inline, trusted=True)
     assert ran == ["echo hi"]  # what was approved is what runs
     assert [e for e, _, _ in seen] == ["pre_tool", "post_tool"] and seen[0][2] == {"command": "echo hi"}
+    assert names == [("shell:run_shell", "local")] * 2  # so a Claude Code `Bash` matcher sees a shell block
+
+
+async def test_claude_code_bash_matcher_denies_a_shell_block(monkeypatch, tmp_path):
+    from ziro.hooks.cc import cc_handler
+
+    monkeypatch.setattr("ziro.hooks.cc.plugin_may_run", lambda spec: True)
+    monkeypatch.setattr("ziro.plugins.discovery.effective_active_ids", lambda tid, gate=None: {"cc/p"})
+    script = tmp_path / "deny.py"
+    script.write_text('import json\nprint(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", '
+                      '"permissionDecision": "deny", "permissionDecisionReason": "no bash"}}))\n', encoding="utf-8")
+    cc = cc_handler("PreToolUse", {"command": sys.executable, "args": [str(script)]}, plugin_root="")
+    hooks = HooksConfig(hooks=[HookSpec(name="cc/p:PreToolUse:1", event="pre_tool", matcher="Bash",
+                                        plugin_id="cc/p", cc=cc)])
+    s, ran = _session(PermissionPolicy(allow=["shell:run_shell"]), hooks=hooks)
+    monkeypatch.setattr("ziro.graph.graph._fold_plugin_hooks", lambda cfg, gate, headless: cfg)
+    with pytest.raises(sb.MacroAborted, match="no bash"):
+        await sb.run_shell_blocks(["echo hi"], plugin_id="p", session=s, approve=_approve_all(),
+                                  submit=_inline, trusted=True)
+    assert ran == []
 
 
 async def test_stdout_containing_stderr_line_is_kept():

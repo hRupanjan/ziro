@@ -7,6 +7,7 @@ from typing import cast
 
 from loguru import logger
 
+from ziro.hooks.cc import cc_hook_grants
 from ziro.plugins.models import Grant, GrantKind, Plugin, PluginComponent
 from ziro.plugins.tool_map import cc_to_ziro
 
@@ -43,12 +44,8 @@ def _grant_hooks(component: PluginComponent, hooks: dict[str, list[dict[str, obj
             for handler in handlers if isinstance(handlers, list) else []:
                 if not isinstance(handler, dict):
                     continue
-                kind = handler.get("type", "command")
-                command = handler.get("command")
-                if kind == "http":
-                    _grant(component, "network", str(handler.get("url", ""))[:60] or "http hook")
-                else:
-                    _grant(component, "shell_exec", (command if isinstance(command, str) else "")[:60] or f"{kind} hook")
+                for grant in cc_hook_grants(handler):  # full argv, url, header and env names, server:tool, prompt
+                    _grant(component, grant.kind, grant.detail)
 
 
 def _frontmatter(component: PluginComponent, plugin_dir: Path) -> tuple[dict[str, object], str]:

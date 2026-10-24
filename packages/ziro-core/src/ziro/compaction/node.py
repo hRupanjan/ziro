@@ -28,10 +28,15 @@ from ziro.compaction.models import CompactionConfig
 from ziro.compaction.summarizer import SummarizeFn
 from ziro.compaction.tokenizer import count_request_tokens, count_tokens
 from ziro.compaction.window import target_tokens, trigger_tokens
-from ziro.graph.state import AgentState, is_synthetic_human
+from ziro.graph.state import STOP_CONTINUE_TAG, AgentState, is_synthetic_human
 
 if TYPE_CHECKING:
+    from langgraph.graph.state import CompiledStateGraph
+
     from ziro.hooks.runner import HookRunner
+
+COMPACTION_OFF_NOTICE = "Compaction is off for this agent (compaction_policy.yaml enabled: false)."
+MANUAL_KEY = "compact_manual"  # configurable key `/compact` sets; routes START -> compaction -> END (D96)
 
 
 def _is_tool_message(m: BaseMessage) -> bool:
@@ -113,6 +118,13 @@ def pick_split(
     return _snap_boundary(msgs, split)
 
 
+def _with_notices(state: AgentState, notices: list[str]) -> list[str]:
+    """``state`` notices plus the new ones, minus any the turn already shows (a PreCompact hook that denies
+    on every tool round would otherwise repeat its notice each round)."""
+    have = list(state.get("turn_notices") or [])
+    return have + [n for n in notices if n not in have]
+
+
 def make_compaction_node(
     summarizer: SummarizeFn | None,
     cfg: CompactionConfig,
@@ -167,45 +179,55 @@ def make_compaction_node(
         return total is not None and total > trig
 
     def compaction_node(state: AgentState, config: RunnableConfig) -> dict:
+        manual = (config.get("configurable") or {}).get(MANUAL_KEY)  # `{}` is still a manual run
+        is_manual = manual is not None
+        instructions = str(manual.get("instructions") or "") if isinstance(manual, dict) else ""
+        trigger = "manual" if is_manual else "auto"
         total = request_tokens(state)
-        if total is None or total <= trig:
-            return {}  # cheap no-op (count only)
+        nothing = {"turn_notices": _with_notices(state, ["Nothing to compact."])} if is_manual else {}
+        if total is None or (total <= trig and not is_manual):
+            return nothing  # cheap no-op (count only)
         msgs = state["messages"]
         summary: str = state.get("running_summary", "") or ""
 
-        human = last_human_index(msgs)
-        split = pick_split(msgs, cfg, targ, model, pinned=human)
+        # `/compact` drops as much as keep_recent_min allows; nothing is the request in progress.
+        human = -1 if is_manual else last_human_index(msgs)
+        split = pick_split(msgs, cfg, 0 if is_manual else targ, model, pinned=human)
         if split == 0:
-            return {}  # nothing safely droppable this turn
+            return nothing  # nothing safely droppable this turn
 
         # The current request stays verbatim even when the cut passes it (a long
         # single turn compacting its own earlier tool rounds).
+        # Its Stop-hook continuations stay too: the continuation cap counts them in state, and a summary that
+        # swallowed them would reset the count.
         to_drop = [m for i, m in enumerate(msgs[:split])
-                   if i != human and getattr(m, "id", None)]
+                   if i != human and getattr(m, "id", None)
+                   and not (i > human >= 0 and (getattr(m, "additional_kwargs", None) or {}).get(STOP_CONTINUE_TAG))]
         if not to_drop:
-            return {}  # no removable IDs (defensive)
+            return nothing  # no removable IDs (defensive)
 
+        notices: list[str] = []
         if runner is not None:
             try:
-                from ziro.hooks.models import HookContext, HookEvent
+                from ziro.hooks.models import HookEvent, hook_context
 
-                cfgd = config.get("configurable", {}) if isinstance(config, dict) else {}
-                runner.run(
-                    HookEvent.pre_compact,
-                    HookContext(
-                        event=HookEvent.pre_compact,
-                        state=dict(state),
-                        config={k: cfgd.get(k) for k in ("user_id", "agent_id", "thread_id")},
-                        tool_result={"drop_count": len(to_drop)},
-                    ),
-                )
-            except Exception:  # noqa: BLE001 — a hook must never break compaction
+                # sync node on LangGraph's executor thread, so the sync run is off the event loop
+                pre = runner.run(HookEvent.pre_compact, hook_context(
+                    HookEvent.pre_compact, config, state=state, tool_result={"drop_count": len(to_drop)},
+                    event_data={"trigger": trigger}))
+                notices.extend(pre.notices)
+                if pre.verb == "deny":
+                    logger.info("compaction skipped by a PreCompact hook: {}", (pre.reason or "no reason given")[:200])
+                    if is_manual:  # fixed text: the hook's reason is plugin output and stays out of the notice
+                        notices.append("Compaction was blocked by a PreCompact hook.")
+                    return {"turn_notices": _with_notices(state, notices)} if notices else {}
+            except Exception:  # noqa: BLE001 - a hook must never break compaction
                 pass
 
         new_summary: str = summary
         if cfg.strategy == "hybrid" and summarizer is not None:
             try:
-                new_summary = summarizer(summary, to_drop)
+                new_summary = summarizer(summary, to_drop, instructions) if instructions else summarizer(summary, to_drop)
             except Exception as exc:  # noqa: BLE001 — never fail the user's turn
                 logger.warning(
                     "compaction summarizer failed; falling back to trim-only: {}", exc
@@ -223,8 +245,22 @@ def make_compaction_node(
             len(new_summary),
         )
 
+        if runner is not None:
+            try:
+                from ziro.hooks.models import HookEvent, hook_context
+
+                post = runner.run(HookEvent.post_compact, hook_context(
+                    HookEvent.post_compact, config, state=state, tool_result={"drop_count": len(to_drop)},
+                    event_data={"trigger": trigger, "compact_summary": new_summary}))
+                notices.extend(post.notices)
+            except Exception:  # noqa: BLE001 - a hook must never break compaction
+                pass
+
         prev_index: int = state.get("last_compaction_index", 0) or 0
+        if is_manual:
+            notices.append(f"Compacted {len(to_drop)} messages.")
         return {
+            **({"turn_notices": _with_notices(state, notices)} if notices else {}),
             "messages": [RemoveMessage(id=str(m.id)) for m in to_drop],
             "running_summary": new_summary,
             "last_compaction_index": prev_index + len(to_drop),
@@ -233,3 +269,18 @@ def make_compaction_node(
 
     compaction_node.needs_compaction = needs_compaction  # type: ignore[attr-defined]
     return compaction_node
+
+
+async def run_manual_compaction(
+    graph: "CompiledStateGraph", config: RunnableConfig, *, enabled: bool, instructions: str = ""
+) -> list[str]:
+    """`/compact [instructions]`: run the graph's own compaction node now, with no model call (D96).
+
+    ``config`` is copied, so ``compact_manual`` never reaches the session's own config and a later turn is
+    routed as usual. Returns the run's ``turn_notices``."""
+    if not enabled:
+        return [COMPACTION_OFF_NOTICE]
+    run_config: RunnableConfig = {**config, "configurable": {**(config.get("configurable") or {}),
+                                                              MANUAL_KEY: {"instructions": instructions}}}
+    out = await graph.ainvoke({"messages": [], "turn_notices": []}, run_config)
+    return list(out.get("turn_notices") or [])

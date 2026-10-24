@@ -37,7 +37,7 @@ class _FakeRunner:
     """Minimal stand-in for TurnRunner exercising every method Ziro calls."""
 
     def __init__(self, user, *, agent=None, thread_id=None, interactive=False,
-                 model=None, reasoning_effort=None):
+                 model=None, reasoning_effort=None, events=None):
         self.user_id = user
         self.profile = _Profile()
         self.thread_id = thread_id or "t-fake"
@@ -75,7 +75,7 @@ class _FakeRunner:
     async def switch_agent(self, agent_id):
         self.profile = _Profile()
 
-    async def switch_model(self, model):
+    async def switch_model(self, model, **_kw):
         self.model = model
 
     def switch_thread(self, thread_id):

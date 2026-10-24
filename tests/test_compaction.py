@@ -278,6 +278,20 @@ def _node(cfg, summarizer=_stub_summarizer, window=1000):
     )
 
 
+def firing_compaction_fixture(runner=None):
+    """(node, state, cfg) for a compaction that always fires: a tiny window floors the budget to 0,
+    so any request trips the trigger and ``pick_split`` drops down to ``keep_recent_min``.
+    The caller pins the model catalog empty (``_no_network_catalog``)."""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    node = make_compaction_node(
+        None, CompactionConfig(enabled=True, keep_recent_min=1, strategy="trim"), model="test/model",
+        window=50, schema_bytes_fn=lambda a: 0, runner=runner)
+    state = {"messages": [HumanMessage(content="a" * 400, id="m1"), AIMessage(content="b" * 400, id="m2"),
+                          HumanMessage(content="c" * 400, id="m3")]}
+    return node, state, {"configurable": {"thread_id": "t1", "user_id": "u", "agent_id": "a"}}
+
+
 def test_node_disabled_is_noop():
     cfg = CompactionConfig(enabled=False, model_context_window=1000)
     out = _node(cfg)({"messages": _msgs([("h", "x" * 999)] * 5)}, {})

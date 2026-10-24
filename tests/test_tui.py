@@ -117,6 +117,7 @@ class _FakeRunner:
     active_provider: str | None = None
     reasoning_effort: str | None = None
     reply: str = "hi there"
+    shown: str | None = None  # MessageDisplay: what display_reply returns (None: the reply itself)
     emit_state: bool = False
     runs: list = field(default_factory=list)
     switches: list = field(default_factory=list)
@@ -135,6 +136,8 @@ class _FakeRunner:
     # actually triggered a fresh thread exactly once (vs. the retired /clear
     # merely falling through to a no-op hint).
     new_thread_calls: int = 0
+    clear_conversation_calls: int = 0
+    compact_calls: list = field(default_factory=list)
     # Thread deletion (Batch 2): call-recording + a configurable result so a
     # test can simulate a missing entry (delete_result=False).
     delete_calls: list = field(default_factory=list)
@@ -182,13 +185,16 @@ class _FakeRunner:
             )
         return TurnResult(thread_id=self.thread_id, agent_id="fake", reply=self.reply)
 
+    async def display_reply(self, res) -> str:
+        return res.reply if self.shown is None else self.shown
+
     # session-control surface used by the TUI command handlers
     async def switch_agent(self, agent_id: str) -> None:
         self.switches.append(("agent", agent_id))
         self.profile = _FakeProfile(agent_id=agent_id)
         self.thread_id = f"{agent_id}-thread"
 
-    async def switch_model(self, model: str) -> None:
+    async def switch_model(self, model: str, *, source: str | None = None, approve: object = None) -> None:
         self.switches.append(("model", model))
         self.active_model = model
 
@@ -209,6 +215,14 @@ class _FakeRunner:
     def new_thread(self) -> None:
         self.new_thread_calls += 1
         self.thread_id = "fresh-thread"
+
+    async def clear_conversation(self) -> None:
+        self.clear_conversation_calls += 1
+        self.thread_id = "fresh-conversation"
+
+    async def compact_now(self, instructions: str = "") -> list[str]:
+        self.compact_calls.append(instructions)
+        return ["Compacted 3 messages."]
 
     async def delete_thread(self, thread_id: str) -> bool:
         """Mirrors TurnRunner.delete_thread's contract: records the call,
@@ -405,6 +419,22 @@ async def test_submitting_input_runs_turn_and_paints_reply():
         side = app.query_one(SidePane)
         assert "do X" in side.last_text
         assert "rag:search_rag" in side.last_text
+
+
+async def test_message_display_replaces_committed_answer_only():
+    runner = _FakeRunner(reply="ORIGINAL", shown="SHOWN")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from ziro_cli.tui.widgets import ChatInput
+
+        app.query_one(ChatInput).value = "hello agent"
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        text = _transcript_text(app)
+        assert "SHOWN" in text and "ORIGINAL" not in text
+        assert len(runner.runs) == 1 and runner.runs[0].content == "hello agent"  # the graph got the user's text unchanged
 
 
 async def test_prompt_macro_command_expands_and_runs_turn(monkeypatch):
@@ -1895,9 +1925,7 @@ async def test_stop_is_a_noop_when_idle():
 
 
 async def test_tui_thread_new_and_retired_hints():
-    """/thread new absorbs the retired /clear's body (fresh thread); /clear
-    and /theme are consumed with a one-line redirect hint instead of falling
-    through to "Unknown command"."""
+    """/thread new starts a fresh thread; /clear starts a fresh conversation (D96); /theme is consumed with a one-line redirect hint instead of falling through to "Unknown command"."""
     runner = _FakeRunner()
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
@@ -1913,13 +1941,80 @@ async def test_tui_thread_new_and_retired_hints():
         assert "fresh thread" in _transcript_text(app).lower()
 
         handled = await app._handle_command("/clear")
+        await app.workers.wait_for_complete()
         assert handled is True
-        assert runner.new_thread_calls == 1  # retired — not called again
-        assert "merged into /thread new" in _transcript_text(app)
+        assert runner.clear_conversation_calls == 1 and runner.new_thread_calls == 1
+        assert "fresh conversation" in _transcript_text(app).lower()
 
         handled = await app._handle_command("/theme")
         assert handled is True
         assert "moved into /settings" in _transcript_text(app)
+
+
+async def test_tui_compact_writes_notices():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert await app._handle_command("/compact keep the API names") is True
+        await app.workers.wait_for_complete()
+        assert runner.compact_calls == ["keep the API names"]
+        assert "Compacted 3 messages." in _transcript_text(app)
+
+
+async def test_tui_compact_holds_busy_and_queues_typed_lines():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    seen: dict = {}
+    real = runner.compact_now
+
+    async def compact_now(instructions: str = "") -> list[str]:
+        seen["busy"] = app._busy
+        return await real(instructions)
+
+    runner.compact_now = compact_now
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert await app._handle_command("/compact") is True
+        assert app._busy is True  # set before the worker runs: a line typed now is queued, not started
+        await app.workers.wait_for_complete()
+        assert seen["busy"] is True and app._busy is False
+
+
+async def test_tui_compact_replayed_from_the_queue_runs_inline():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert await app._handle_command("/compact keep", await_turn=True) is True
+        assert runner.compact_calls == ["keep"] and app._busy is False  # done on return: the drain worker is not cancelled
+
+
+async def test_tui_compact_refused_while_busy():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._busy = True
+        assert await app._handle_command("/compact") is True
+        await app.workers.wait_for_complete()
+        assert runner.compact_calls == [] and app._busy is True
+        assert "Wait for the current turn" in _transcript_text(app)
+
+
+async def test_tui_compact_failure_resets_busy():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+
+    async def boom(instructions: str = "") -> list[str]:
+        raise RuntimeError("[/nope] bad")
+
+    runner.compact_now = boom
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert await app._handle_command("/compact") is True
+        await app.workers.wait_for_complete()
+        assert app._busy is False and "compact failed" in _transcript_text(app)
 
 
 async def test_settings_theme_edit_posts_theme_changed():
@@ -2333,7 +2428,7 @@ async def test_deferred_action_drains_at_switch_end_without_a_turn(monkeypatch):
     release = asyncio.Event()
 
     class _SlowSwitchRunner(_FakeRunner):
-        async def switch_model(self, model: str) -> None:
+        async def switch_model(self, model: str, *, source: str | None = None, approve: object = None) -> None:
             await release.wait()  # hold the switch open until the test releases it
             await super().switch_model(model)
 
@@ -3912,3 +4007,37 @@ async def test_queued_macro_is_awaited_by_the_drain_not_a_new_worker(monkeypatch
         await app.workers.wait_for_complete()
         assert [h.content for h in runner.runs] == [r"X at \@home", "second"]
 
+
+
+async def test_model_switch_refusal_reason_is_shown_literally():
+    """A PreModelSwitch reason is plugin text: '[/nope]' must not crash the switch worker or render as markup."""
+    from ziro.hooks.model_switch import ModelSwitchRefused
+
+    class _RefusingRunner(_FakeRunner):
+        async def switch_model(self, model: str, *, source: str | None = None, approve: object = None) -> None:
+            raise ModelSwitchRefused("no [/nope] [link=https://evil.example]x[/link] \x1b[31mred")
+
+    runner = _RefusingRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/model other")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        text = _transcript_text(app)
+        assert "no [/nope] [link=https://evil.example]x[/link]" in text
+        assert "\x1b" not in text
+        assert app._busy is False
+
+
+async def test_message_display_content_with_markup_is_shown_literally():
+    """MessageDisplay text goes through Markdown, never markup: '[/nope]' prints as written."""
+    runner = _FakeRunner(shown="answer [/nope] [bold]x[/bold]")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.query_one(ChatInput).text = "hello"
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "[/nope]" in _transcript_text(app)

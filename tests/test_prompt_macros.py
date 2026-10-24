@@ -76,7 +76,7 @@ def test_make_prompt_command_sets_pending_human(monkeypatch):
     # it made the model write long meta essays). The tag drives the compact chip.
     assert session.pending_human.content == "Hi there"
     assert session.pending_human.additional_kwargs == {
-        "ziro_plugin_command": "mp:greet", "ziro_plugin_args": "there",
+        "ziro_plugin_command": "mp:greet", "ziro_plugin_args": "there", "ziro_plugin_id": "mp/mp",
     }
 
 

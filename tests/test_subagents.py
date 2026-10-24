@@ -900,3 +900,42 @@ async def test_no_turn_exclusion_leaves_child_rights_and_config_alone(monkeypatc
     await orchestrator.run_subagent("researcher", "t", state=state, config=_config(thread_id="p"), spawn_ctx=ctx, policy=_policy())
     assert seen[0] == {"rag:search_skills", "rag:search_rag"}
     assert "turn_exclude_tools" not in fake.calls[0][1]["configurable"]
+
+
+_switch_seen: list = []
+
+
+def _switch_hook(ctx):
+    from ziro.hooks.models import HookDecision
+
+    _switch_seen.append((ctx.event.value, dict(ctx.event_data)))
+    return HookDecision(context="failed over")
+
+
+async def test_failover_fires_post_model_switch_with_source_auto(monkeypatch):
+    from ziro.hooks import HookRegistry, HookRunner
+    from ziro.hooks.models import HookEvent, HooksConfig, HookSpec
+    from ziro.hooks.registry import pop_pending_context
+    from ziro.subagents import orchestrator
+
+    class _FailFirst(_FakeChildGraph):
+        n = 0
+
+        async def ainvoke(self, state, config):
+            type(self).n += 1
+            if type(self).n == 1:
+                raise RuntimeError("first model down")
+            return await super().ainvoke(state, config)
+
+    _switch_seen.clear()
+    monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: _FailFirst())
+    monkeypatch.setattr(orchestrator, "resolve_subagent_run_config", lambda *a, **k: (["m/a", "m/b"], None))
+    ctx = _spawn_ctx()
+    ctx.runner = HookRunner(HookRegistry.from_config(HooksConfig(hooks=[
+        HookSpec(name="s", event=HookEvent.post_model_switch, python=f"{__name__}:_switch_hook")])))
+    res = await orchestrator.run_subagent(
+        "researcher", "task", state={"subagent_runs": []}, config=_config(), spawn_ctx=ctx, policy=_policy())
+    assert res.status == "completed"
+    assert [(e, d["source"], d["from_model"], d["to_model"]) for e, d in _switch_seen] == [
+        ("post_model_switch", "auto", "m/a", "m/b")]
+    assert pop_pending_context("parent-1") == "failed over"

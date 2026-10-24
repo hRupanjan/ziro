@@ -6226,6 +6226,7 @@ dependencies = [
     { name = "psycopg", extra = ["binary"] },
     { name = "pypdf" },
     { name = "python-dotenv" },
+    { name = "regex" },
     { name = "rich" },
     { name = "tokenizers" },
 ]
@@ -6285,6 +6286,7 @@ requires-dist = [
     { name = "psycopg", extras = ["binary"], specifier = "~=3.3.4" },
     { name = "pypdf", specifier = ">=6.13.3,<6.20.0" },
     { name = "python-dotenv", specifier = "~=1.2.2" },
+    { name = "regex", specifier = ">=2024" },
     { name = "rich", specifier = "~=15.0.0" },
     { name = "sounddevice", marker = "extra == 'all'", specifier = "~=0.5.5" },
     { name = "sounddevice", marker = "extra == 'voice-local'", specifier = "~=0.5.5" },

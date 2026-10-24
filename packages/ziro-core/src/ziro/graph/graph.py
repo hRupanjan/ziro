@@ -5,12 +5,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.store.base import BaseStore
 from loguru import logger
 
 from ziro.graph.nodes import _schema_bytes, make_agent_node, make_dynamic_tool_node
-from ziro.graph.state import AgentState, extract_text, is_synthetic_human
+from ziro.graph.state import HOOK_BLOCK_TAG, STOP_CONTINUE_TAG, AgentState, extract_text, is_synthetic_human
 
 # How many times to nudge the model after an empty reply before giving up and
 # serving a fallback. 1 = one retry, then fallback. Keeps a stuck reasoning model
@@ -39,9 +40,14 @@ from ziro.tools.meta_tools import make_meta_tools
 from ziro.tools.registry import ToolRegistry
 
 if TYPE_CHECKING:
+    from langchain_core.tools import BaseTool
+
+    from ziro.hooks import HookRunner
     from ziro.llm.adapter import LLMAdapter
     from ziro.memory.extract import ExtractFn, GraphNode
     from ziro.memory.models import MemoryConfig
+    from ziro.modes.models import ModesConfig
+    from ziro.permissions.models import PermissionPolicy
     from ziro.sources import ProfileLike
 
 
@@ -268,6 +274,8 @@ def _make_agent_router(
     def route(state: AgentState) -> str:
         msgs = state["messages"]
         last = msgs[-1]
+        if getattr(last, "additional_kwargs", {}).get(STOP_CONTINUE_TAG):
+            return "agent"  # a Stop hook kept the turn going; output_guard and memory_post wait for the real end
         if getattr(last, "tool_calls", None):
             return "tools"
         if _is_empty_reply(last):
@@ -333,6 +341,76 @@ def _fold_plugin_hooks(hooks_cfg, gate, *, headless: bool):
         return hooks_cfg
 
 
+def _route_after_context(state: AgentState) -> str:
+    """A UserPromptSubmit hook refusal ends the turn before any model call."""
+    messages = state.get("messages") or []
+    last = messages[-1] if messages else None
+    return END if isinstance(last, AIMessage) and last.additional_kwargs.get(HOOK_BLOCK_TAG) else "agent"
+
+
+def _is_manual_compact(config: RunnableConfig) -> bool:
+    return (config.get("configurable") or {}).get("compact_manual") is not None
+
+
+def _make_route_start(first: str):
+    """`/compact` (D96) goes straight to the compaction node; every other turn takes today's first node."""
+
+    def _route_start(state: AgentState, config: RunnableConfig) -> str:
+        return "compaction" if _is_manual_compact(config) else first
+
+    return _route_start
+
+
+def _route_after_compaction(state: AgentState, config: RunnableConfig) -> str:
+    """A `/compact` run ends after compaction: no context run, no model call."""
+    return END if _is_manual_compact(config) else "context"
+
+
+def _route_after_tools(state: AgentState, otherwise: str = "agent") -> str:
+    """A PostToolBatch hook block ends the turn: it never reaches the next model call."""
+    messages = state.get("messages") or []
+    last = messages[-1] if messages else None
+    return END if isinstance(last, AIMessage) and last.additional_kwargs.get(HOOK_BLOCK_TAG) else otherwise
+
+
+def mcp_hook_access(registry: ToolRegistry, policy: PermissionPolicy, modes_config: ModesConfig | None):
+    """What an `mcp_tool` hook may call: an MCP-only tool lookup, and the F06 allow check. A hook cannot ask the
+    human and holds no grants, so only a tool every execution mode would run unprompted passes."""
+    from ziro.modes.models import ModeSpec
+    from ziro.permissions.mode import apply_mode
+
+    modes = modes_config.modes if modes_config is not None and modes_config.enabled and modes_config.modes \
+        else [ModeSpec(name="normal", preset="passthrough")]
+    mutating = tuple(modes_config.mutating_globs) if modes_config else ("fs_write:*", "shell:*")
+
+    def lookup(qualified: str) -> BaseTool | None:
+        return next(iter(registry.get([qualified])), None) if registry.source_of(qualified) == "mcp" else None
+
+    def allowed(qualified: str) -> bool:
+        source = registry.source_of(qualified)
+        return all(apply_mode(policy, m, qualified, source, set(), set(), mutating).action == "allow" for m in modes)
+
+    return lookup, allowed
+
+
+def build_hook_runner(profile: ProfileLike, *, headless: bool, top_level: bool) -> "HookRunner":
+    """The one runner a session shares: native hooks always; plugin hooks and code hooks only for a
+    top-level build (a child never inherits third-party or host hooks). Plugin hooks are trust-gated and
+    headless-inert inside the surfacer."""
+    from ziro.hooks import HookRegistry, HookRunner
+    from ziro.hooks.models import HooksConfig
+
+    loader = getattr(profile, "load_hooks_config", None)  # a minimal profile has no native hooks
+    hooks_cfg = loader() if loader is not None else HooksConfig()
+    if top_level:
+        from ziro.plugins.discovery import _resolve_plugin_gate
+
+        hooks_cfg = _fold_plugin_hooks(hooks_cfg, _resolve_plugin_gate(profile), headless=headless)
+    return HookRunner(
+        HookRegistry.from_config(hooks_cfg), code_hooks=getattr(profile, "code_hooks", ()) if top_level else (),
+        max_context_chars=hooks_cfg.max_context_chars_per_hook, headless=headless, top_level=top_level)
+
+
 def build_graph(
     llm,
     store: BaseStore,
@@ -343,6 +421,7 @@ def build_graph(
     provider: str | None = None,
     register_interrupt_runner: bool = True,
     headless: bool = False,
+    hook_runner: "HookRunner | None" = None,
 ):
     """Compile the agent graph.
 
@@ -371,6 +450,7 @@ def build_graph(
                   spawning a subagent never clobbers the parent's registered
                   runner — otherwise a later parent HITL interrupt would fire
                   `notification` via the wrong (child) runner.
+        hook_runner: the session's shared runner (``build_hook_runner``). None builds one for this graph.
     """
     if profile is None:
         from ziro.core.agent_profiles import get_agent_profile
@@ -379,22 +459,12 @@ def build_graph(
 
     policy = profile.load_tool_policy()
 
-    # ── Hooks: build once at graph build; empty registry → no-op on the hot path ──
-    from ziro.hooks import HookRegistry, HookRunner
-
-    hooks_cfg = profile.load_hooks_config()
-    # F33.5: fold in installed+trusted plugins' shell hooks (gated per-thread at
-    # run time) — TOP-LEVEL builds only (a child/subagent build passes
-    # register_interrupt_runner=False and never inherits third-party hooks).
-    # Trust-gated + headless-inert inside the surfacer. Also gated by this
-    # agent's plugin-config policy (Task 6) — a gate-denied plugin's hooks are
-    # never folded in, so no runtime gate is needed (see _fold_plugin_hooks).
-    if register_interrupt_runner:
-        from ziro.plugins.discovery import _resolve_plugin_gate
-
-        hooks_cfg = _fold_plugin_hooks(
-            hooks_cfg, _resolve_plugin_gate(profile), headless=headless)
-    runner = HookRunner(HookRegistry.from_config(hooks_cfg))
+    # ── Hooks: one runner per session; empty registry → no-op on the hot path ──
+    # F33.5: plugin hooks and code hooks reach TOP-LEVEL builds only (a child/subagent build passes
+    # register_interrupt_runner=False and never inherits third-party hooks). A plugin hook is gated by this
+    # agent's plugin-config policy at fold time (see _fold_plugin_hooks), so no runtime gate is needed.
+    runner = hook_runner or build_hook_runner(
+        profile, headless=headless, top_level=register_interrupt_runner)
 
     # F30: register this build's runner so raise_interrupt (interrupts.py) can
     # fire `notification` on a HITL pause — see the ContextVar-propagation
@@ -490,6 +560,8 @@ def build_graph(
     # defaults: enabled, default allow, shell default-deny). Threaded into the
     # dispatch node so each call is gated on its resolved qualified name.
     permission_policy = profile.load_permissions()
+    runner.tool_source = registry.source_of
+    runner.tool_lookup, runner.tool_allowed = mcp_hook_access(registry, permission_policy, modes_config)  # `mcp_tool` hooks
     tool_node = make_dynamic_tool_node(
         core_tools,
         meta_tools,
@@ -516,12 +588,15 @@ def build_graph(
     )
 
     from ziro.context.node import make_context_node
-    from ziro.context.providers import builtin_providers, merge_providers
+    from ziro.context.providers import HooksContextProvider, builtin_providers, merge_providers
     from ziro.memory.ziro_provider import memory_provider_for
 
     host_providers = getattr(getattr(profile, "spec", None), "context", ())
     context_node = make_context_node(
-        merge_providers(builtin_providers(memory_provider_for(profile, store), modes_config), host_providers),
+        merge_providers(
+            [*builtin_providers(memory_provider_for(profile, store), modes_config), HooksContextProvider(runner, modes_config)],
+            host_providers,
+        ),
         profile,
     )
 
@@ -548,7 +623,7 @@ def build_graph(
     graph = StateGraph(AgentState)
     graph.add_node("agent", agent_node)
     graph.add_node("context", context_node)
-    graph.add_edge("context", "agent")
+    graph.add_conditional_edges("context", _route_after_context, {"agent": "agent", END: END})
     graph.add_node("tools", tool_node)
     # Empty-reply guard: nudge once, then serve a non-blank fallback.
     graph.add_node("reprompt", make_reprompt_node())
@@ -566,7 +641,7 @@ def build_graph(
     entry_target = "compaction" if compaction_node is not None else "context"
     if compaction_node is not None:
         graph.add_node("compaction", compaction_node)
-        graph.add_edge("compaction", "context")
+        graph.add_conditional_edges("compaction", _route_after_compaction, {"context": "context", END: END})
 
     # @refs: expand non-media references into a read_file/glob_files pair before
     # the first model call. A no-op on ordinary turns (no ziro_refs tag).
@@ -583,18 +658,22 @@ def build_graph(
     graph.add_edge("expand_refs", entry_target)
     entry_target = "expand_refs"
 
+    first_node = "input_guard" if policies.enable_input_guard else entry_target
+    if compaction_node is not None:
+        graph.add_conditional_edges(START, _make_route_start(first_node), {"compaction": "compaction", first_node: first_node})
     if policies.enable_input_guard:
         graph.add_node("input_guard", make_input_guard_node(evaluator))
-        graph.add_edge(START, "input_guard")
+        if compaction_node is None:
+            graph.add_edge(START, "input_guard")
         graph.add_conditional_edges(
             "input_guard",
             route_after_input_guard,
             {"agent": entry_target, "__guardrail_blocked__": END},
         )
-    else:
+    elif compaction_node is None:
         graph.add_edge(START, entry_target)
 
-    agent_paths: dict = {"tools": "tools", "reprompt": "reprompt"}
+    agent_paths: dict = {"tools": "tools", "reprompt": "reprompt", "agent": "agent"}
     if policies.enable_output_guard:
         agent_paths["output_guard"] = "output_guard"
         agent_paths["reply_fallback"] = "reply_fallback"
@@ -613,11 +692,11 @@ def build_graph(
     needs = getattr(compaction_node, "needs_compaction", None)
     if needs is not None:
         graph.add_conditional_edges(
-            "tools", lambda s: "compaction" if needs(s) else "agent",
-            {"compaction": "compaction", "agent": "agent"},
+            "tools", lambda s: _route_after_tools(s, "compaction" if needs(s) else "agent"),
+            {"compaction": "compaction", "agent": "agent", END: END},
         )
     else:
-        graph.add_edge("tools", "agent")
+        graph.add_conditional_edges("tools", _route_after_tools, {"agent": "agent", END: END})
 
     if policies.enable_output_guard:
         graph.add_node("output_guard", make_output_guard_node(evaluator))

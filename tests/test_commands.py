@@ -782,7 +782,7 @@ def test_rebuild_for_agent_reassigns_objects(monkeypatch):
     )
     monkeypatch.setattr(
         sess_mod, "build_graph",
-        lambda llm, store, cp, registry, profile, model=None, provider=None: "NEW_GRAPH",
+        lambda llm, store, cp, registry, profile, model=None, provider=None, **_kw: "NEW_GRAPH",
     )
 
     s = make_session()
@@ -853,7 +853,7 @@ def test_rebuild_for_model_reassigns_llm_keeps_registry(monkeypatch):
     )
     monkeypatch.setattr(
         sess_mod, "build_graph",
-        lambda llm, store, cp, registry, profile, model=None, provider=None: "NEW_G",
+        lambda llm, store, cp, registry, profile, model=None, provider=None, **_kw: "NEW_G",
     )
 
     asyncio.run(s.rebuild_for_model("vendor/new-model"))
@@ -889,7 +889,7 @@ def test_both_entry_points_use_register_builtins():
         "voice", "think", "mcp", "skills", "stop",
         "capability", "user", "settings", "reload-skills",
         "plugins", "reload-plugins", "new", "memory", "scratch", "sidebar",
-        "mode", "tasks",
+        "mode", "tasks", "clear", "compact",
     }
 
 
@@ -1220,7 +1220,6 @@ def test_retired_commands_hint_and_consume():
         res = registry.dispatch(f"/{name}", session=None, console=console)  # type: ignore[arg-type]
         assert res.handled and not res.quit
     out = console.export_text()
-    assert "merged into /thread new" in out
     assert "moved into /settings" in out
 
 

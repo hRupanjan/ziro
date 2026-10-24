@@ -414,7 +414,7 @@ def test_pre_tool_deny_blocks_invocation():
     runner = _runner_with([_spec("d", event=HookEvent.pre_tool,
                                  python=f"{__name__}:_node_deny")])
 
-    node = make_dynamic_tool_node([tool], [], MagicMock(get=lambda n: []), runner=runner)
+    node = make_dynamic_tool_node([tool], [], MagicMock(get=lambda n: [], resolve_qualified_name=lambda n: None, source_of=lambda q: "local"), runner=runner)
     ai = AIMessage(content="", tool_calls=[
         {"name": "spy", "args": {"query": "hi"}, "id": "1"}])
     state = {"messages": [ai], "active_tools": []}
@@ -442,7 +442,7 @@ def test_pre_tool_modify_merges_args():
     runner = _runner_with([_spec("m", event=HookEvent.pre_tool,
                                  python=f"{__name__}:_node_mod")])
 
-    node = make_dynamic_tool_node([tool], [], MagicMock(get=lambda n: []), runner=runner)
+    node = make_dynamic_tool_node([tool], [], MagicMock(get=lambda n: [], resolve_qualified_name=lambda n: None, source_of=lambda q: "local"), runner=runner)
     ai = AIMessage(content="", tool_calls=[
         {"name": "spy", "args": {"query": "orig"}, "id": "1"}])
     state = {"messages": [ai], "active_tools": []}
@@ -466,7 +466,7 @@ def test_post_tool_modify_rewrites_result():
     runner = _runner_with([_spec("p", event=HookEvent.post_tool,
                                  python=f"{__name__}:_node_post")])
 
-    node = make_dynamic_tool_node([tool], [], MagicMock(get=lambda n: []), runner=runner)
+    node = make_dynamic_tool_node([tool], [], MagicMock(get=lambda n: [], resolve_qualified_name=lambda n: None, source_of=lambda q: "local"), runner=runner)
     ai = AIMessage(content="", tool_calls=[
         {"name": "spy", "args": {"query": "x"}, "id": "1"}])
     state = {"messages": [ai], "active_tools": []}
@@ -489,7 +489,7 @@ def test_pre_tool_interrupt_degrades_to_notice():
     runner = _runner_with([_spec("i", event=HookEvent.pre_tool,
                                  python=f"{__name__}:_node_intr")])
 
-    node = make_dynamic_tool_node([tool], [], MagicMock(get=lambda n: []), runner=runner)
+    node = make_dynamic_tool_node([tool], [], MagicMock(get=lambda n: [], resolve_qualified_name=lambda n: None, source_of=lambda q: "local"), runner=runner)
     ai = AIMessage(content="", tool_calls=[
         {"name": "spy", "args": {}, "id": "1"}])
     state = {"messages": [ai], "active_tools": []}
@@ -507,7 +507,7 @@ def test_no_op_when_no_runner():
 
     recorder = {}
     tool = _spy_tool("spy", recorder)
-    node = make_dynamic_tool_node([tool], [], MagicMock(get=lambda n: []))
+    node = make_dynamic_tool_node([tool], [], MagicMock(get=lambda n: [], resolve_qualified_name=lambda n: None, source_of=lambda q: "local"))
     ai = AIMessage(content="", tool_calls=[
         {"name": "spy", "args": {"query": "z"}, "id": "1"}])
     state = {"messages": [ai], "active_tools": []}

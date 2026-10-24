@@ -75,7 +75,7 @@
 4. **Hook import notes** (all owned by PR 3, appended in that same builder, a string already in the list is not added twice): `hook event <Event> is not supported in Ziro` (D42, exact; every CC event outside the 24, including the nine D80 events); `agent hooks are not run in Ziro; use a prompt hook for a model decision` (D79, exact; replaces the old `hook type "agent"` wording); `<type> hooks are not supported on <Event>` (D79, exact: a known type that the event's D79 row does not allow, for example `prompt hooks are not supported on SessionStart`); `hook type "<t>" is not supported in Ziro` (any other unknown type); `CLAUDE_ENV_FILE is not provided to Setup hooks in Ziro` (D78 Setup row, once per plugin, when a `Setup` handler's `command` or `args` mention `CLAUDE_ENV_FILE`); `asyncRewake is not supported in Ziro; the hook runs as async`; `hook "if" rule <rule> is not supported in Ziro; the hook is skipped`. Unknown handler keys (`commandWindows`, `rewakeMessage`, `rewakeSummary`) are ignored silently. A handler that gets a skip note never becomes a `HookSpec`.
 5. **Exec form** is `command` (the program, resolved with `shutil.which` so a `.cmd` shim works on Windows) plus `args` (a list): argv `[which(command) or command, *args]`, each element through `expand_plugin_vars`; no shell. `shell` is ignored with `args`.
 6. **Shell form.** `shell: "bash"` (and the default) uses `ziro.tools.shell._resolve_bash(ShellConfig())` plus the command as one argv element; `shell: "powershell"` (and the default on Windows when no bash resolves) uses `[shutil.which("pwsh") or shutil.which("powershell"), "-NoProfile", "-NonInteractive", "-Command", cmd]`. Missing interpreter is a non-blocking error. `${CLAUDE_PLUGIN_ROOT}`, `${CLAUDE_PLUGIN_DATA}`, `${CLAUDE_PROJECT_DIR}` in the command text are expanded by `expand_plugin_vars` at run time (forward slashes, PR 1), so non-bash shells see real paths; the same three are also exported as env vars (OS-native `str(path)`).
-7. **Env (V4).** Per call: `os.environ` + `HookSpec.env` + `CLAUDE_PROJECT_DIR` (= `ctx.config["workspace"]`, else `ziro.core.paths.resolve_workspace_root()`) + `CLAUDE_PLUGIN_ROOT` + `CLAUDE_PLUGIN_DATA` (`plugin_data_dir(plugin_id)`, created lazily by PR 1's helper, computed at run time, not at fold time) + `ziro.hooks.cc.plugin_option_env(plugin_id)`, which returns `{}` in PR 3 and is the documented hook point PR 4 fills with `CLAUDE_PLUGIN_OPTION_<KEY>` values. Working dir: the project dir when it exists, else inherited.
+7. **Env (V4).** Per call: an allowlist of `os.environ` (PATH, HOME, USER, locale and `LC_*`, `XDG_*`, TMP*, the Windows basics, `HTTP(S)_PROXY`, `ALL_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`; no provider keys, tokens or `ZIRO_*`; amended after the PR 3 security review, a plugin that needs another variable sets it in `HookSpec.env`, and a user opt-in list such as `hooks.env_passthrough` is a follow-up) + `HookSpec.env` + `CLAUDE_PROJECT_DIR` (= `ctx.config["workspace"]`, else `ziro.core.paths.resolve_workspace_root()`) + `CLAUDE_PLUGIN_ROOT` + `CLAUDE_PLUGIN_DATA` (`plugin_data_dir(plugin_id)`, created lazily by PR 1's helper, computed at run time, not at fold time) + `ziro.hooks.cc.plugin_option_env(plugin_id)`, which returns `{}` in PR 3 and is the documented hook point PR 4 fills with `CLAUDE_PLUGIN_OPTION_<KEY>` values. Working dir: the project dir when it exists, else inherited.
 8. **Timeouts (D49).** `CcHandler.timeout` (seconds) when set; else 10 for `MessageDisplay` (D78); else 30 for `prompt` handlers and for `UserPromptSubmit`; else 600. A `command` timeout kills the direct child (`subprocess.run(timeout=)`); process-tree kill is not added (`ponytail:` comment).
 9. **Concurrency.** One module pool `ziro.hooks.runner._CC_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="ziro-hook")`. `async` (and `asyncRewake`) handlers start on a daemon `threading.Thread` and their result is dropped (allow). Identical handlers in one run (same `plugin_id`, `hook_type`, `command`, `args`, `url`, `server`, `tool`, `prompt`) run once; the first in declaration order is kept.
 10. **Merge (D50) inside the Claude Code group:** decisions in declaration order; the first `deny` wins; else the first `interrupt`; else every `modify` folds in order (last `updatedInput`/`updatedToolOutput` wins); contexts and notices concatenate in order. Code hooks, deciding subscribers and native hooks stay sequential with today's short-circuit (a deny or interrupt stops the chain before the Claude Code group runs, D30), except the opt-in `parallel` groups of Decision 35 (D100).
@@ -89,7 +89,7 @@
 17. **SessionStart source (D75 as amended by D96).** `compact` when the turn-start context run follows a compaction (`TurnContext.reset`: a turn-entry compaction, or a `/compact` since the last turn); else, when the thread has no AI message, `clear` if `turn.config["configurable"].get("session_start_source") == "clear"` (set by `/clear`, Task 19b) and `startup` otherwise (`/thread new`, `/new`, Ctrl+N stay `startup`); else `resume` when this provider instance has not fired for the thread yet. A mid-turn compaction fires `post_compact` only. Task 10 implements `startup`/`resume`/`compact`; Task 19b adds the `clear` branch. The provider keeps per-thread session text in memory (`ponytail:` unbounded dict keyed by thread id, tiny per entry).
 18. **D47 versioning.** One snapshot for key `hooks`: `text` = session text and per-turn text joined by a blank line; `ids = (sha1(session text),)`; `version = f"{ids[0]}:{turn_index}"` when there is per-turn text, else `f"{ids[0]}:"` (`turn_index` = count of non-synthetic human messages). `HooksSnapshot(ContextSnapshot)` adds `turn_text` and overrides `diff`: previous `None` or different `ids` gives the full text; else `turn_text or None`. Section heading `Hook context` (`SECTION_TITLES["hooks"]`).
 19. **Context node changes** (needed by the provider): `TurnContext` gains defaulted `messages: tuple[BaseMessage, ...] = ()`, `reset: bool = False`, `notices: list[str] = field(default_factory=list)`; a provider may carry `timeout_s: float | None` (the node uses `getattr(provider, "timeout_s", PROVIDER_TIMEOUT_S)`; `HooksContextProvider.timeout_s = None` because hooks bound themselves, D49); `ziro.context.types.TurnBlocked(Exception)` with `.reason`; a provider raising it makes the node return only `{"messages": [AIMessage("Prompt blocked by hook: <reason>", additional_kwargs={"ziro_hook_block": True})]}` (plus notices), pins untouched, and the new conditional edge `context -> END` fires. Refusal reason fallback: `no reason given`.
-20. **Stop continuation.** `agent_node` appends `HumanMessage(<reason>[ + "\n\n" + context], additional_kwargs={"ziro_stop_continue": True})` after the final reply when `post_turn` returns `deny`; the router sends that to `agent`. `ziro_stop_continue` joins `_SYNTHETIC_HUMAN_TAGS`. `stop_hook_active` is true when such a message exists after the last real human message. No extra cap for the main agent (CC has none; the recursion limit bounds a turn and ralph-loop style plugins need long loops). `subagent_stop` continuations are capped at `MAX_SUBAGENT_STOP_CONTINUATIONS = 10` per child run because each child `ainvoke` gets a fresh step budget.
+20. **Stop continuation.** `agent_node` appends `HumanMessage(<reason>[ + "\n\n" + context], additional_kwargs={"ziro_stop_continue": True})` after the final reply when `post_turn` returns `deny`; the router sends that to `agent`. `ziro_stop_continue` joins `_SYNTHETIC_HUMAN_TAGS`. `stop_hook_active` is true when such a message exists after the last real human message. The main agent caps continuations at `MAX_STOP_CONTINUATIONS = 10` per turn (amended in the Task 12 review: a plugin must not hold a turn open to the recursion limit; the count is derived from the tagged messages in state, compaction keeps the current turn's tagged messages so the cap holds, and each continuation's reason plus context is capped at 4,000 chars; a ralph-loop style plugin that needs more loops past 10 is a known follow-up). `subagent_stop` continuations are capped at `MAX_SUBAGENT_STOP_CONTINUATIONS = 10` per child run because each child `ainvoke` gets a fresh step budget.
 21. **Stdin (D51) details.** `hook_event_name` is `PostToolUseFailure` for a failed `post_tool`; `permission_mode` maps `passthrough`/`confirm` to `default`, `readonly` to `plan`, `auto` to `acceptEdits` (absent mode: `default`); `effort` from `configurable["reasoning_effort"]` (TurnRunner and child configs now set it when known); inside a subagent (`subagent_depth > 0`) `agent_id` = child thread id and `agent_type` = child agent id; for `subagent_start`/`subagent_stop` `agent_id` = run id and `agent_type` = agent id; post tools add `tool_response` (success) or `error` (failure) text; `pre_compact`/`post_compact` add `trigger`: `"auto"` for the graph's own compaction, `"manual"` for `/compact` (D96; Task 13 emits `auto`, Task 19b adds `manual`); `session_end` adds `reason`: `"clear"` for `/clear`, `"other"` for every other session end including teardown (D96, D104; CC's `logout` and `prompt_input_exit` have no Ziro equivalent); `transcript_path`, `prompt_id` and `scratchpad_dir` are omitted, never sent empty (D51; D89 records the transcript gap: Ziro writes no CC transcript file, and the plugins on the dev machine that mention `transcript_path` are `hookify`, `plugin-dev`, `ralph-loop`, `remember`, `skill-creator`, `customaize-agent`, `reflexion`, `langfuse-observability`; a design is a future brainstorm, not this run; Task 4 pins the omission with `assert "transcript_path" not in d`); `notification` adds `message` and `notification_type` (`permission_prompt` for `tool_permission` and `plan_approval`, `elicitation_dialog` for `ask_user_question`, `handoff`, `validation`); session start adds `source`; pre turn adds `prompt`.
 22. **Tool names for matching (D43).** Local tools: `ziro_to_cc(qualified_name)`; MCP tools (`ToolRegistry.source_of == "mcp"`): qualified `<server>:<tool>` gives `mcp__<server>__<tool>`, a plugin server `<plugin>:<server>:<tool>` gives `mcp__plugin_<plugin>_<server>__<tool>`. No CC name: the stdin keeps the Ziro qualified name and only `*`, empty or absent matchers match. Failure vs success: `post_tool` hooks from `PostToolUse` match only `tool_error is False` and a result whose `status` is not `"error"`; from `PostToolUseFailure` only the reverse. Native `post_tool` hooks never see the new exception-branch event (`tool_error=True`), so their behavior is unchanged.
 23. **`if` rule (D49).** `^\s*([A-Za-z0-9_]+)\s*(?:\((.*)\))?\s*$`; tool part must equal the CC tool name; the glob part matches the primary argument with `fnmatch.fnmatchcase`. Primary argument = first string among `command`, `file_path`, `path`, `pattern`, `url`, `query`, `notebook_path` in the CC `tool_input`, else the first string value, else `""`. On non-tool events the rule is ignored.
@@ -137,7 +137,7 @@
   - `HooksConfig.max_context_chars_per_hook: int = Field(10000, ge=1, description="Characters kept per hook output field before the full text moves to a file.")`.
   - `def hook_context(event: HookEvent, config: Mapping[str, object] | None, *, state: Mapping[str, object] | None = None, modes_config: "ModesConfig | None" = None, tool_name: str | None = None, qualified_name: str | None = None, tool_source: str | None = None, tool_args: dict[str, object] | None = None, tool_result: object = None, tool_error: bool = False, tool_use_id: str | None = None, event_data: Mapping[str, object] | None = None) -> HookContext`. `config` is a run config (`{"configurable": {...}}`). `HookContext.config` = `{"user_id", "agent_id", "thread_id"}` (values may be `None`, as today) plus `workspace` and `subagent_depth` only when truthy. `runtime` = `{"provider", "reasoning_effort", "parent_thread_id"}` from configurable plus `"permission_mode": resolve_spec(config, modes_config).preset` when `modes_config` is given (lazy import of `ziro.permissions.mode.resolve_spec`). `channel` = `configurable.get("event_channel")`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_models_pr3.py
@@ -208,10 +208,10 @@ def test_cap_knob_default_and_validation():
         HooksConfig(max_context_chars_per_hook=0)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_models_pr3.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'HONORED_VERBS'`.
-- [ ] **Step 3: Implement** the interfaces above. Then `uv run ziro schema --write` (the `HookEvent` enum and the new `HooksConfig` field change the `hooks` schema; `HookSpec.cc` arrives in Task 2 and is schema-hidden).
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_models_pr3.py tests/test_hooks.py tests/test_config_schemas.py -q -p no:cacheprovider` and `uv run ziro schema --check`. Expected: PASS, exit 0. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): new events, honored-verb matrix, hook_context helper, context cap knob` with the regenerated schemas (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_models_pr3.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'HONORED_VERBS'`.
+- [x] **Step 3: Implement** the interfaces above. Then `uv run ziro schema --write` (the `HookEvent` enum and the new `HooksConfig` field change the `hooks` schema; `HookSpec.cc` arrives in Task 2 and is schema-hidden).
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_models_pr3.py tests/test_hooks.py tests/test_config_schemas.py -q -p no:cacheprovider` and `uv run ziro schema --check`. Expected: PASS, exit 0. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): new events, honored-verb matrix, hook_context helper, context cap knob` with the regenerated schemas (trailer).
 
 ### Task 2: `ziro.hooks.cc` matching, handler model, import notes
 
@@ -232,11 +232,11 @@ def test_cap_knob_default_and_validation():
   - `class CcHandler(BaseModel)` (`extra="ignore"`): `cc_event: str`, `hook_type: Literal["command", "http", "mcp_tool", "prompt"] = "command"`, `command: str = ""`, `args: list[str] | None = None`, `shell: Literal["bash", "powershell"] | None = None`, `timeout: float | None = None`, `run_async: bool = False`, `on_failure: Literal["continue", "block"] = "continue"`, `status_message: str = ""`, `once: bool = False`, `if_rule: str = ""`, `url: str = ""`, `headers: dict[str, str] = {}`, `allowed_env_vars: list[str] = []`, `server: str = ""`, `tool: str = ""`, `input: dict[str, object] = {}`, `prompt: str = ""`, `plugin_root: str = ""`.
   - `cc_handler(event: str, raw: Mapping[str, object], *, plugin_root: str) -> CcHandler | None`: maps CC keys (`type`, `async`/`asyncRewake` to `run_async`, `onFailure`, `statusMessage`, `once`, `if`, `allowedEnvVars`, others by name); `None` when the event is unmapped, the type is not one of the four, the type is not in `CC_HANDLER_TYPES[event]`, the `if` rule does not parse, or the type's required field is empty (`command`, `url`, `server`+`tool`, `prompt`). An invalid `shell` value becomes `None`.
   - `effective_timeout(h: CcHandler) -> float` (Decision 8).
-  - `cc_hook_import_notes(event: str, raw: Mapping[str, object]) -> list[str]` (Decision 4 wording); `cc_hook_grants(raw: Mapping[str, object]) -> list[Grant]` (`http`: `network` with the url's first 60 chars; else `shell_exec` with the first 60 chars of `command` or `tool` or `prompt`). `Grant` imported lazily from `ziro.plugins.models`.
+  - `cc_hook_import_notes(event: str, raw: Mapping[str, object]) -> list[str]` (Decision 4 wording); `cc_hook_grants(raw: Mapping[str, object]) -> list[Grant]` (`http`: `network` with the url, header names and `allowedEnvVars`; else `shell_exec` with the full exec argv (`shlex.join([command, *args])`), `server:tool` for `mcp_tool`, or the prompt; each capped at 300 chars with a `...(+N chars)` marker, not the first 60 chars; `network` joins `DANGEROUS_GRANT_KINDS`, so an http-only plugin needs trust). `Grant` imported lazily from `ziro.plugins.models`.
   - `cc_hook_matches(spec: HookSpec, ctx: HookContext) -> bool`: tool events (`pre_tool`, `post_tool`, `permission_request`, `permission_denied`) by CC name (Decisions 22, 23, failure split), `session_start` on `event_data["source"]` (default `startup`), compaction on `event_data["trigger"]` (default `auto`), subagent events on `ctx.tool_name`, `notification` on `event_data["notification_type"]`; D78 targets: `setup` on `event_data["trigger"]`, `prompt_expansion` on `event_data["command_name"]`, `stop_failure` on `event_data["error"]`, `instructions_loaded` on `event_data["load_reason"]`, `pre_model_switch` and `post_model_switch` on `event_data["to_model"]` with a trailing `[...]` removed (`re.sub(r"\[[^\]]*\]$", "", v)`); `post_tool_batch`, `message_display`, `task_created`, `task_completed` and every other event ignore the matcher (`True`).
 - `ziro.hooks.models.HookSpec` gains `cc: SkipJsonSchema[CcHandler | None] = None` (import `CcHandler` under `TYPE_CHECKING` is not enough for pydantic: define `CcHandler` in `ziro/hooks/models.py` and re-export it from `ziro.hooks.cc`, which avoids an import cycle).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_cc_match.py
@@ -346,10 +346,10 @@ def test_session_start_source_matcher():
 
 `zz:nothing_like_cc` relies on PR 2's `ziro_to_cc` returning `None` for an unknown Ziro name (D6: unknown names map to nothing).
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_cc_match.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.hooks.cc'`.
-- [ ] **Step 3: Implement** the interfaces above. `cc.py` module-level imports: `fnmatch`, `json`, `os`, `re`, `shutil`, `subprocess`, `threading`, `dataclasses`, `pathlib`, `typing`, `ziro.hooks.models`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_cc_match.py tests/test_hooks.py -q -p no:cacheprovider` and `uv run ziro schema --check`. Expected: PASS, exit 0 (the `cc` field is not in the schema). `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): Claude Code event map, matcher, if rule and handler model` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_cc_match.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.hooks.cc'`.
+- [x] **Step 3: Implement** the interfaces above. `cc.py` module-level imports: `fnmatch`, `json`, `os`, `re`, `shutil`, `subprocess`, `threading`, `dataclasses`, `pathlib`, `typing`, `ziro.hooks.models`.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_cc_match.py tests/test_hooks.py -q -p no:cacheprovider` and `uv run ziro schema --check`. Expected: PASS, exit 0 (the `cc` field is not in the schema). `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): Claude Code event map, matcher, if rule and handler model` (trailer).
 
 ### Task 3: `cc_decision` (D44, D45) and `cap_hook_text` (D46)
 
@@ -369,7 +369,7 @@ def test_session_start_source_matcher():
     - D78 rows (exit 2 and the JSON keys; anything not listed here is ignored for that event): `prompt_expansion`: exit 2 or `decision: "block"` gives `deny` (`reason` or stderr), `hookSpecificOutput.additionalContext` to context. `permission_denied`: `hookSpecificOutput.retry: true` gives `modify` with `payload={"retry": True}`; exit 2 ignored. `post_tool_batch`: exit 2 or `decision: "block"` gives `deny` (`reason` or stderr), `continue: false` gives `interrupt` (`stopReason`), `hookSpecificOutput.additionalContext` to context. `message_display`: `hookSpecificOutput.displayContent` (a string) gives `modify` with `payload={"display_content": <text>}`; exit 2 ignored. `task_created`, `task_completed`: exit 2 or `decision: "block"` gives `deny` (`reason` or stderr); `continue: false` ignored. `pre_model_switch`: exit 2, `decision: "block"` or `hookSpecificOutput.permissionDecision: "deny"` gives `deny` (reason from `reason`, `permissionDecisionReason` or stderr); `permissionDecision: "ask"` gives `interrupt` with `payload={"hitl": True}`; `"allow"` no verdict. `post_model_switch`: plain stdout (D45 extended by D78) and `hookSpecificOutput.additionalContext` to context; exit 2 ignored. `setup`, `stop_failure`, `instructions_loaded`: output and exit code ignored (always plain `allow`, a non-zero exit is not even a notice).
   - `cap_hook_text(text: str, *, hook_name: str, thread_id: str | None, limit: int) -> str` (Decision 16).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_cc_decision.py
@@ -458,10 +458,10 @@ def test_cap_writes_overflow_file(tmp_path, monkeypatch):
     assert cap_hook_text("short", hook_name="h", thread_id="t", limit=10000) == "short"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_cc_decision.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'CcHookResult'`.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): Claude Code output translator and per-hook context cap` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_cc_decision.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'CcHookResult'`.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): Claude Code output translator and per-hook context cap` (trailer).
 
 ### Task 4: Stdin, env and the `command` handler
 
@@ -478,7 +478,7 @@ def test_cap_writes_overflow_file(tmp_path, monkeypatch):
   - `run_cc_hook(spec: HookSpec, ctx: HookContext) -> HookDecision`: `run_async` starts `_run_handler` on a daemon thread and returns `allow` (with the status message as a notice); else `cc_decision(ctx.event, _run_handler(spec, ctx))` with the status message prepended to notices. `_run_handler` dispatches by `hook_type` and turns any exception into `CcHookResult(None, error=str(exc))`. This task implements `_run_command` (Decisions 5, 6, 8); the other three types return `CcHookResult(None, error="not implemented")` until Task 5.
   - `callables.build_callable`: `spec.cc is not None` routes to `run_cc_hook`. `_run_shell` with `stdin == "claude_code"` sends `json.dumps(cc_stdin(ctx.event, ctx))` and returns `cc_decision(ctx.event, CcHookResult(proc.returncode, proc.stdout, proc.stderr, hook_name=spec.name))`; the native path is unchanged.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_cc_command.py
@@ -563,10 +563,10 @@ def test_command_hook_output_never_printed(tmp_path, capfd):
     assert "OUT" not in captured.out + captured.err and "ERR" not in captured.out + captured.err
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_cc_command.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'cc_stdin'`.
-- [ ] **Step 3: Implement** the interfaces above and the named `tests/test_plugin_hooks.py` assertion change.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_cc_command.py tests/test_plugin_hooks.py tests/test_hooks.py -q -p no:cacheprovider`. Expected: PASS (bash-only tests self-skip without bash). `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): Claude Code stdin, env vars and command handler (exec and shell form)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_cc_command.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'cc_stdin'`.
+- [x] **Step 3: Implement** the interfaces above and the named `tests/test_plugin_hooks.py` assertion change.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_cc_command.py tests/test_plugin_hooks.py tests/test_hooks.py -q -p no:cacheprovider`. Expected: PASS (bash-only tests self-skip without bash). `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): Claude Code stdin, env vars and command handler (exec and shell form)` (trailer).
 
 ### Task 5: `http`, `mcp_tool` and `prompt` handlers
 
@@ -582,8 +582,9 @@ def test_command_hook_output_never_printed(tmp_path, capfd):
   - `_run_mcp_tool(spec, ctx)`: `tool_lookup = ctx.runtime.get("tool_lookup")`, `loop = ctx.runtime.get("loop")`; missing either gives `CcHookResult(None, error="mcp_tool hooks need an async call site")`; else `asyncio.run_coroutine_threadsafe(tool.ainvoke(args), loop).result(effective_timeout(h))`; result flattened to text (string, `.content`, list of text blocks, else `json.dumps(default=str)`).
   - `_expand_tool_input_refs(value: object, tool_input: Mapping[str, object]) -> object` (recursive over dicts/lists; `${tool_input.a.b}` in strings).
   - `_prompt_llm(provider: str) -> LLMAdapter`; `_run_prompt(spec, ctx)` returns `CcHookResult(0, stdout=json.dumps(<mapped object>))` or a failure.
+  - As built (security amendments, none widens the plan): `_http_post` resolves once, refuses any non-public answer (`ziro.webfetch.tool._vet`, whose `_classify` now also refuses the shared 100.64.0.0/10 range) and connects to the vetted address (`pin_request`), ignores proxy env, never follows a redirect, reads only a 2xx body, refuses encoded bodies and bodies over `_MAX_RESPONSE`, and bounds the whole call by the timeout; the plugin cannot set `Host`, `Content-Length`, `Transfer-Encoding`, `Connection` or `Accept-Encoding`, and a header value with a line break fails the call. `_run_mcp_tool` also needs `ctx.runtime["tool_allowed"]: Callable[[str], bool]` (true only when the F06 verdict for the qualified name is `allow`; a hook cannot ask the human) and fails closed without it; `tool_lookup` must return MCP tools only. **Task 6 supplies both** (`tool_allowed` from `apply_mode(...).action == "allow"` over the same policy, modes and grants as `dynamic_tool_node`). `_run_prompt` sends a short system message (the reply format, hook input is data) before the human message, caps the substituted stdin at `_MAX_PROMPT_ARGS` and the read reply at `_MAX_REPLY`, and abandons a model call that outlives the timeout.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_cc_handlers.py
@@ -678,10 +679,10 @@ def test_prompt_hook_uses_fast_tier_and_ok_false_blocks(monkeypatch):
     assert calls["provider"] == "anthropic" and '"hook_event_name": "Stop"' in calls["prompt"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_cc_handlers.py -q -p no:cacheprovider`. Expected: FAIL (the three handler types return the Task 4 placeholder failure; first failure `assert ("allow", "") == ("deny", "nope")`).
-- [ ] **Step 3: Implement** the interfaces above. `_run_prompt` invokes `_prompt_llm(provider).invoke([HumanMessage(prompt_text)])`.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): http, mcp_tool and prompt hook handlers` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_cc_handlers.py -q -p no:cacheprovider`. Expected: FAIL (the three handler types return the Task 4 placeholder failure; first failure `assert ("allow", "") == ("deny", "nope")`).
+- [x] **Step 3: Implement** the interfaces above. `_run_prompt` invokes `_prompt_llm(provider).invoke([HumanMessage(prompt_text)])`.
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): http, mcp_tool and prompt hook handlers` (trailer).
 
 ### Task 6: The runner: chain order, concurrent merge, honored filter, thread hooks
 
@@ -695,10 +696,10 @@ def test_prompt_hook_uses_fast_tier_and_ok_false_blocks(monkeypatch):
   - Module store: `add_thread_hooks(thread_id: str, specs: Sequence[HookSpec]) -> int` (adds by `spec.name`, existing names kept), `thread_hooks(thread_id: str) -> list[BuiltHook]`, `drop_thread_hook(thread_id: str, name: str) -> None`, `mark_skill_registered(thread_id: str, skill_key: str) -> bool` (`True` the first time); one `threading.Lock`.
   - `HookRunner.__init__(self, registry: HookRegistry, *, code_hooks: Sequence[Hook] = (), max_context_chars: int = 10000, headless: bool = False, top_level: bool = False)`; attributes `tool_lookup: Callable[[str], BaseTool | None] | None = None`, `_last_loop: asyncio.AbstractEventLoop | None = None`, `headless`, `top_level`.
   - `run(event, ctx) -> HookOutcome` and `async arun(event, ctx) -> HookOutcome` (Decision 24; fast path: no matching code hook, decider, native, Claude Code or thread hook and `channel` absent or not wanting the event returns `HookOutcome.allow(ctx)` without a thread hop).
-  - Execution order: code hooks (Task 8 supplies them; empty here), deciding subscribers (Task 7; empty here), native, then the Claude Code group (registry plus `thread_hooks(ctx.config["thread_id"])`) on `_CC_POOL` with dedupe and D50 merge (Decisions 9, 10). Every decision goes through `_honor(event, decision, name)` (Decision 11) and `cap_hook_text` (context and each notice, `self.max_context_chars`). `once` thread hooks with a non-failed decision are dropped. `decided_by`: `code`, `subscriber`, `native`, or `plugin:<plugin_id>`. Before running Claude Code hooks, `ctx.runtime` gets `loop` (`None` when the caller runs on that loop) and `tool_lookup`.
+  - Execution order: code hooks (Task 8 supplies them; empty here), deciding subscribers (Task 7; empty here), native, then the Claude Code group (registry plus `thread_hooks(ctx.config["thread_id"])`) on `_CC_POOL` with dedupe and D50 merge (Decisions 9, 10). Every decision goes through `_honor(event, decision, name)` (Decision 11) and `cap_hook_text` (context and each notice, `self.max_context_chars`). `once` thread hooks with a non-failed decision are dropped. `decided_by`: `code`, `subscriber`, `native`, or `plugin:<plugin_id>`. Before running Claude Code hooks, `ctx.runtime` gets `loop` (`None` when the caller runs on that loop), `tool_lookup` (MCP tools only) and `tool_allowed` (Task 5: the F06 verdict for that qualified name is `allow`; without it an `mcp_tool` hook calls nothing).
   - `ziro.hooks.__init__` exports `BuiltHook` beside today's names.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_runner_pr3.py
@@ -793,10 +794,10 @@ async def test_arun_fast_path_and_hop():
     assert r._last_loop is None
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_runner_pr3.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'add_thread_hooks'`.
-- [ ] **Step 3: Implement** the interfaces above and the `tests/test_plugin_hook_gate.py` rename. The thread-hook store is process-wide: add an autouse fixture in `tests/test_hooks_runner_pr3.py` that clears it (`registry._THREAD_HOOKS.clear(); registry._THREAD_SKILLS.clear()`) before each test.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_runner_pr3.py tests/test_hooks.py tests/test_plugin_hook_gate.py tests/test_plugin_hooks.py tests/test_hooks_notification.py tests/test_hooks_precompact.py tests/test_hooks_session_end.py tests/test_hooks_subagent_stop.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): ordered chain, concurrent Claude Code hooks with merge, honored verbs, thread hooks` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_runner_pr3.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'add_thread_hooks'`.
+- [x] **Step 3: Implement** the interfaces above and the `tests/test_plugin_hook_gate.py` rename. The thread-hook store is process-wide: add an autouse fixture in `tests/test_hooks_runner_pr3.py` that clears it (`registry._THREAD_HOOKS.clear(); registry._THREAD_SKILLS.clear()`) before each test.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_runner_pr3.py tests/test_hooks.py tests/test_plugin_hook_gate.py tests/test_plugin_hooks.py tests/test_hooks_notification.py tests/test_hooks_precompact.py tests/test_hooks_session_end.py tests/test_hooks_subagent_stop.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): ordered chain, concurrent Claude Code hooks with merge, honored verbs, thread hooks` (trailer).
 
 ### Task 7: `ziro.hooks.events`: `LifecycleEvent`, `EventChannel`, publication and deciding subscribers
 
@@ -814,7 +815,7 @@ async def test_arun_fast_path_and_hop():
   - Rules: `decide=True` requires explicit `events` (`ValueError("decide=True needs explicit events")`) and none in `NOTIFY_ONLY` (`ValueError("cannot decide on notify-only events: <names>")`); the loop rule of Decision 24 (`RuntimeError("a deciding async subscriber cannot run on the loop that drives the agent's turns; subscribe a sync function or subscribe from another loop")`). Observers and streams are delivered by one lazily started daemon dispatcher thread (`ziro-events`) in publish order; a stream's queue is fed with `loop.call_soon_threadsafe`, and a full stream queue counts as a drop. Sync deciding subscribers run inline; async ones as in Decision 24; timeout or exception gives `HookDecision(verb=on_error, reason=f"subscriber error: {exc}")`; a return of `None`, `HookDecision` or a dict is coerced like a python hook. Exceptions in observers are logged with `logger.warning`.
   - Runner: deciders run after code hooks and before native hooks, each with `lifecycle_event(event, ctx, None)`; after the final outcome, `channel.publish(lifecycle_event(event, ctx, outcome))` whenever the channel wants the event, including when no hook ran.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_events.py
@@ -923,10 +924,10 @@ def test_args_redacted_in_event():
     assert _wait(lambda: got) and got[0].tool_args == {"api_key": "***", "q": "ok"}
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_events.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.hooks.events'`.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_events.py tests/test_hooks_runner_pr3.py tests/test_hooks.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): lifecycle events channel with observing and deciding subscribers` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_events.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.hooks.events'`.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_events.py tests/test_hooks_runner_pr3.py tests/test_hooks.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): lifecycle events channel with observing and deciding subscribers` (trailer).
 
 ### Task 8: Code hooks, `Agent.events`, one runner per session
 
@@ -944,7 +945,7 @@ def test_args_redacted_in_event():
   - `ziro.graph.graph.build_hook_runner(profile: ProfileLike, *, headless: bool, top_level: bool) -> HookRunner` (Decision 27); `build_graph(..., hook_runner: HookRunner | None = None)`; after `registry` is final: `runner.tool_lookup = lambda q: next(iter(registry.get([q])), None)`.
   - `TurnRunner._wire_graph`: `hook_runner = build_hook_runner(self.profile, headless=self._plugins_headless(), top_level=True)`; `self._hook_runner = hook_runner`; `SpawnContext(runner=hook_runner, ...)`; `build_graph(..., hook_runner=hook_runner)`. `_fire_session_end`: `runner = getattr(self, "_hook_runner", None) or HookRunner(HookRegistry.from_config(self.profile.load_hooks_config()))`; the `HookContext` it fires is unchanged.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_code_hooks.py
@@ -1027,10 +1028,11 @@ def test_session_end_uses_shared_runner_when_present():
     assert seen == [HookEvent.session_end]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_code_hooks.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'Hook' from 'ziro.hooks'`.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_code_hooks.py tests/test_create_agent.py tests/test_sdk_surface.py tests/test_hooks_session_end.py tests/test_hooks_subagent_stop.py tests/test_hooks_notification.py tests/test_runner.py tests/test_plugin_config_seams.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): code hooks, agent.events, one hook runner per session (plugin SessionEnd and SubagentStop now fire)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_code_hooks.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'Hook' from 'ziro.hooks'`.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_code_hooks.py tests/test_create_agent.py tests/test_sdk_surface.py tests/test_hooks_session_end.py tests/test_hooks_subagent_stop.py tests/test_hooks_notification.py tests/test_runner.py tests/test_plugin_config_seams.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): code hooks, agent.events, one hook runner per session (plugin SessionEnd and SubagentStop now fire)` (trailer).
+- As built: a code hook skips a failed `post_tool` like a native hook (Decision 22); code hooks run headless (they are the host's own code, not plugin code); a `timeout_s` also bounds a sync `fn` (it releases the turn, the thread is not killed); `Agent.as_runnable` reuses the session's runner; `mcp_tool` hooks stay inert until `runner.tool_allowed` and `runner.tool_source` are set (only `tool_lookup` is set here); test doubles `_FakeRunner` (`events=None`) and `test_wire_graph_passes_resolved_pair_not_profile_pin` (patches `build_hook_runner`) follow the new seams with their assertions unchanged.
 
 ### Task 8a: Opt-in `parallel` groups for YAML and code hooks (D100)
 
@@ -1042,7 +1044,7 @@ def test_session_end_uses_shared_runner_when_present():
 - Produces (Decision 35): `HookSpec.parallel: bool = False` (with the Decision 35 description); `Hook.parallel: bool = False` (last field of the frozen dataclass); `ziro.hooks.runner.parallel_plan(items: Sequence[T], is_parallel: Callable[[T], bool]) -> list[list[T]]`; `ziro.hooks.runner.merge_parallel(decisions: Sequence[HookDecision]) -> HookDecision`.
 - Consumes: Task 6 (`_CC_POOL`, `_honor`, `cap_hook_text`, chain), Task 8 (`Hook`, `run_code_hook`, `code_hook_matches`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_parallel.py
@@ -1174,10 +1176,10 @@ def test_parallel_is_in_the_hooks_schema_and_yaml():
     assert cfg.hooks[0].parallel is True and HookSpec(name="m", event="pre_tool", python="x:y").parallel is False
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_parallel.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'merge_parallel' from 'ziro.hooks.runner'`.
-- [ ] **Step 3: Implement** Decision 35. In `HookRunner.run`, the code-hook segment iterates `parallel_plan(matching_code_hooks, lambda h: h.parallel)` and the native segment `parallel_plan(self._registry.matching(event, ctx), lambda h: h.spec.parallel)`; a one-element step calls the hook as today; a multi-element step uses `_CC_POOL.submit` per hook (`run_code_hook(h, ctx)` / `h.invoke(ctx)`), `[f.result() for f in futures]` in declaration order, then `merge_parallel`. Then `uv run ziro schema --write` and include the regenerated schema files in the commit.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_parallel.py tests/test_hooks_runner_pr3.py tests/test_code_hooks.py tests/test_hooks.py tests/test_plugin_hook_gate.py tests/test_config_schemas.py -q -p no:cacheprovider` and `uv run ziro schema --check`. Expected: PASS, exit 0. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): opt-in parallel groups for YAML and code hooks (D100)` with the regenerated schemas (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_parallel.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'merge_parallel' from 'ziro.hooks.runner'`.
+- [x] **Step 3: Implement** Decision 35. In `HookRunner.run`, the code-hook segment iterates `parallel_plan(matching_code_hooks, lambda h: h.parallel)` and the native segment `parallel_plan(self._registry.matching(event, ctx), lambda h: h.spec.parallel)`; a one-element step calls the hook as today; a multi-element step uses `_CC_POOL.submit` per hook (`run_code_hook(h, ctx)` / `h.invoke(ctx)`), `[f.result() for f in futures]` in declaration order, then `merge_parallel`. Then `uv run ziro schema --write` and include the regenerated schema files in the commit.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_parallel.py tests/test_hooks_runner_pr3.py tests/test_code_hooks.py tests/test_hooks.py tests/test_plugin_hook_gate.py tests/test_config_schemas.py -q -p no:cacheprovider` and `uv run ziro schema --check`. Expected: PASS, exit 0. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): opt-in parallel groups for YAML and code hooks (D100)` with the regenerated schemas (trailer).
 
 ### Task 9: Plugin hook surfacing through `CcHandler`
 
@@ -1192,7 +1194,7 @@ def test_parallel_is_in_the_hooks_schema_and_yaml():
   - `discovery._cc_hook_spec(plugin: Plugin, base: Path, cc_event: str, matcher: str, raw: Mapping[str, object], index: int, *, origin: str = "hooks") -> HookSpec | None`: `cc_handler(cc_event, raw, plugin_root=str(base))`; `None` when that is `None`; else `HookSpec(name=f"{ns}:{cc_event}:{index}" (origin "hooks") or f"{ns}:{origin}:{cc_event}:{index}", event=CC_EVENT_MAP[cc_event], matcher=matcher or "*", shell=h.command or h.url or h.tool or "cc", interpolate=False, use_bash=True, stdin="claude_code", env={"CLAUDE_PLUGIN_ROOT": str(base)}, on_error="allow", plugin_id=plugin.id, cc=h, timeout_s=effective_timeout(h))`.
   - `enabled_plugin_hook_specs(*, headless=False)`: same trust gate as today; for each hook component, raw = `payload.get("handler")` or the fallback dict of Decision 3; skip components whose spec is `None`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_hooks_cc.py
@@ -1273,10 +1275,10 @@ def test_untrusted_and_headless_hooks_stay_inert(tmp_path, monkeypatch):
     assert disc.enabled_plugin_hook_specs() == []
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_hooks_cc.py -q -p no:cacheprovider`. Expected: FAIL (`KeyError: 'handler'` or the missing import note assertion).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_hooks_cc.py tests/test_plugin_hooks.py tests/test_plugin_config_seams.py tests/test_plugins_import.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider` plus PR 1's `tests/test_plugin_manifest.py`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): surface Claude Code hooks with full handler fields, grants and import notes` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_hooks_cc.py -q -p no:cacheprovider`. Expected: FAIL (`KeyError: 'handler'` or the missing import note assertion).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_hooks_cc.py tests/test_plugin_hooks.py tests/test_plugin_config_seams.py tests/test_plugins_import.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider` plus PR 1's `tests/test_plugin_manifest.py`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): surface Claude Code hooks with full handler fields, grants and import notes` (trailer).
 
 ### Task 10: `HooksContextProvider`; `session_start`/`pre_turn` leave `agent_node`
 
@@ -1292,7 +1294,7 @@ def test_untrusted_and_headless_hooks_stay_inert(tmp_path, monkeypatch):
   - `HooksContextProvider(runner: HookRunner, modes_config: ModesConfig | None = None)`: `key = "hooks"`, `order = 15`, `timeout_s = None`; `snapshot` fires `session_start` (Decision 17, `event_data={"source": ...}`) when not yet fired for the thread or when `turn.reset`, registers `#` skill hooks (Task 14 adds this step), fires `pre_turn` (`event_data={"prompt": turn.user_message}`), raises `TurnBlocked(outcome.reason or "no reason given")` on `deny`/`interrupt`, appends all outcome notices to `turn.notices`, returns `None` when both texts are empty.
   - `build_graph`: `merge_providers([*builtin_providers(memory_provider_for(profile, store), modes_config), HooksContextProvider(runner, modes_config)], host_providers)`; replace `graph.add_edge("context", "agent")` with `graph.add_conditional_edges("context", _route_after_context, {"agent": "agent", END: END})`, where `_route_after_context(state)` returns `END` when the last message is an `AIMessage` with `additional_kwargs.get(HOOK_BLOCK_TAG)`, else `"agent"`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_context_provider.py
@@ -1426,7 +1428,7 @@ async def test_hooks_provider_writes_nothing_to_stdio(capfd):
   - Success: `post_tool` as today plus `post_context = post.context_text`; the plain `ToolMessage` text becomes `_cap_tool_text(...)` + `"\n\n" + pre_context` and/or `"\n\n" + post_context` when non-empty.
   - Every outcome's `notices` collect into `notices`; when non-empty, `state_update["turn_notices"] = list(state.get("turn_notices") or []) + notices`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_tool_node_pr3.py
@@ -1554,10 +1556,10 @@ async def test_permission_request_cannot_approve_destructive_git(monkeypatch):
 
 The fixture shape matches the code (verified 2026-10-18): `make_dynamic_tool_node` reads `registry.get`, `registry.resolve_qualified_name` and `registry.source_of`, which the `MagicMock` registry exposes; `PermissionPolicy` fields are `enabled`, `default_action`, `deny`, `ask`, `allow`, `dangerous_default_deny`. The policy for `test_permission_request_cannot_approve_destructive_git` is `allow` so the git overlay produces the ask.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_tool_node_pr3.py -q -p no:cacheprovider`. Expected: FAIL (`assert 'ran q' == 'ran q\n\nPRE NOTE\n\nPOST NOTE'`).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_tool_node_pr3.py tests/test_hooks.py tests/test_permissions.py tests/test_git_guard.py tests/test_nodes.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): PreToolUse ask, PostToolUseFailure, PermissionRequest and hook context on tool results` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_tool_node_pr3.py -q -p no:cacheprovider`. Expected: FAIL (`assert 'ran q' == 'ran q\n\nPRE NOTE\n\nPOST NOTE'`).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_tool_node_pr3.py tests/test_hooks.py tests/test_permissions.py tests/test_git_guard.py tests/test_nodes.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): PreToolUse ask, PostToolUseFailure, PermissionRequest and hook context on tool results` (trailer).
 
 ### Task 12: Stop continuation before `output_guard` and `memory_post`
 
@@ -1568,7 +1570,7 @@ The fixture shape matches the code (verified 2026-10-18): `make_dynamic_tool_nod
 **Interfaces:**
 - Produces: `agent_node` fires `post_turn` with `event_data={"stop_hook_active": _stop_hook_active(state["messages"])}`; on `deny` returns `{"messages": [response, HumanMessage(text, additional_kwargs={STOP_CONTINUE_TAG: True})]}` (Decision 20 text; fallback `A Stop hook asked you to continue.`), plus notices into `turn_notices`; on other verbs notices only.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_stop_continue.py
@@ -1616,10 +1618,10 @@ async def test_stop_block_continues_and_memory_post_runs_once(monkeypatch):
     assert collect_turn_reply(out["messages"]) == "first\n\nsecond"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_stop_continue.py -q -p no:cacheprovider`. Expected: FAIL (`assert [False] == [False, True]`).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_stop_continue.py tests/test_hooks.py tests/test_graph_router.py tests/test_context_graph.py tests/test_memory_extract_graph.py tests/test_memory_extract_drain.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): Stop hook continuation loops back to the agent before memory_post` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_stop_continue.py -q -p no:cacheprovider`. Expected: FAIL (`assert [False] == [False, True]`).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_stop_continue.py tests/test_hooks.py tests/test_graph_router.py tests/test_context_graph.py tests/test_memory_extract_graph.py tests/test_memory_extract_drain.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): Stop hook continuation loops back to the agent before memory_post` (trailer).
 
 ### Task 13: Compaction, subagents and the HITL notification
 
@@ -1633,7 +1635,7 @@ async def test_stop_block_continues_and_memory_post_runs_once(monkeypatch):
   - `run_subagent`: before the candidate loop, `subagent_start` (`tool_name=agent_id`, `event_data={"agent_id": run_id, "agent_type": agent_id}`), context appended to `task`. Child configurable adds `"parent_thread_id": parent_thread`, `"event_channel"` when the parent's is not `None`, `"reasoning_effort"` when the resolved effort is truthy. After each child `ainvoke`: `subagent_stop` (`tool_name=agent_id`, `tool_result={"run_id": run_id, "status": "completed"}`, `event_data={"agent_id": run_id, "agent_type": agent_id, "stop_hook_active": n > 0}`) through `await spawn_ctx.runner.arun(...)` inside the existing `try/except`; `deny` and `n < 10` re-invokes the same child graph and config with `HumanMessage(reason[ + "\n\n" + context], additional_kwargs={STOP_CONTINUE_TAG: True})` (an exception there ends the loop with `logger.warning`); then `_extract_handoff`/`_persist_transcript` on the final messages.
   - `_fire_notification`: config from `langgraph.config.get_config()` (`{}` on `RuntimeError`); `hook_context(HookEvent.notification, config, tool_result={"kind": kind, "reason": req.reason}, event_data={"message": req.reason, "notification_type": <Decision 21>})`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_lifecycle_sites.py
@@ -1724,10 +1726,10 @@ def test_notification_carries_type_and_message(monkeypatch):
 
 `firing_compaction_fixture(runner=None) -> (node, state, cfg)` does not exist yet: add it to `tests/test_compaction.py` as a module-level helper built from that file's existing firing setup (the fixture `tests/test_compaction.py` already uses to make `compaction_node` fire; `grep -n "make_compaction_node(" tests/test_compaction.py` shows it), returning the node built with `runner=runner`, the over-trigger state and a config with `thread_id`. Existing tests in that file stay unchanged.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_lifecycle_sites.py -q -p no:cacheprovider`. Expected: FAIL (`AttributeError: module 'tests.test_compaction' has no attribute 'firing_compaction_fixture'` until the helper is added; after adding it, the PreCompact assertion fails because compaction still runs).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_lifecycle_sites.py tests/test_compaction.py tests/test_hooks_precompact.py tests/test_hooks_subagent_stop.py tests/test_hooks_notification.py tests/test_subagents.py tests/test_subagent_failover.py tests/test_background_subagents.py tests/test_interrupts.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): PreCompact block, PostCompact, SubagentStart context, SubagentStop continuation, typed Notification` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_lifecycle_sites.py -q -p no:cacheprovider`. Expected: FAIL (`AttributeError: module 'tests.test_compaction' has no attribute 'firing_compaction_fixture'` until the helper is added; after adding it, the PreCompact assertion fails because compaction still runs).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_lifecycle_sites.py tests/test_compaction.py tests/test_hooks_precompact.py tests/test_hooks_subagent_stop.py tests/test_hooks_notification.py tests/test_subagents.py tests/test_subagent_failover.py tests/test_background_subagents.py tests/test_interrupts.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): PreCompact block, PostCompact, SubagentStart context, SubagentStop continuation, typed Notification` (trailer).
 
 ### Task 14: Skill hooks (D35)
 
@@ -1743,7 +1745,7 @@ def test_notification_carries_type_and_message(monkeypatch):
   - Tool node: `_runner.register_skill_hooks(config["configurable"], skill_id=str(args.get("skill_name") or ""))` (via `asyncio.to_thread`) after a successful `load_skill_ref` call.
   - Provider: the last non-synthetic human message in `turn.messages` with `additional_kwargs.get("ziro_plugin_command")` calls `register_skill_hooks(turn.config["configurable"], command_name=<tag>)` (via `asyncio.to_thread`) before `pre_turn` fires, so a skill's `UserPromptSubmit` hook runs on its own `#` turn.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_skill_hooks.py
@@ -1813,10 +1815,10 @@ def test_child_runner_never_registers(tmp_path, monkeypatch):
 
 The SKILL.md frontmatter puts `hooks` as an inline JSON map (valid YAML flow style), which PR 2's frontmatter parser stores on the component as `payload["hooks"]`. Reuse the autouse fixture that clears `registry._THREAD_HOOKS` and `registry._THREAD_SKILLS` (copy it from Task 6's test module).
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_skill_hooks.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'HookRunner' object has no attribute 'register_skill_hooks'`.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_skill_hooks.py tests/test_hooks_context_provider.py tests/test_hooks_tool_node_pr3.py tests/test_plugin_skill_scope.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): skill hooks register on first skill run, once removal, trust-gated` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_skill_hooks.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'HookRunner' object has no attribute 'register_skill_hooks'`.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_skill_hooks.py tests/test_hooks_context_provider.py tests/test_hooks_tool_node_pr3.py tests/test_plugin_skill_scope.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): skill hooks register on first skill run, once removal, trust-gated` (trailer).
 
 ### Task 15: Tool-node events: `PermissionDenied`, `PostToolBatch`, `TaskCreated`, `TaskCompleted` (D78)
 
@@ -1832,7 +1834,7 @@ The SKILL.md frontmatter puts `hooks` as an inline JSON map (valid YAML flow sty
   - `build_graph`: both `tools` branches (with and without the compaction check) first test `_route_after_tools(state)`: `END` when the last message is an `AIMessage` with `additional_kwargs.get(HOOK_BLOCK_TAG)`, so a batch block never reaches the next model call.
   - **TaskCreated / TaskCompleted** (seam: the `isinstance(result, Command)` branch, before the update is merged, when `qname` is `tasks:write_todos` or `tasks:update_todo`): `result = await _apply_task_hooks(_runner, result, prev=state.get("todos") or [], qname=qname, config=config, state=state, modes_config=_modes_config)`. Created items: for `write_todos`, every item of the `ReplaceTodos` list whose `id` is not in `prev`. Completed items: every item of the update (the `ReplaceTodos` list or the `update_todo` patch list) whose `status` is `"done"` (Ziro's completed status) while the previous status of that id was not `"done"` (an item created as `"done"` fires both events, created first). Per item: `hook_context(event, config, state=state, modes_config=_modes_config, event_data={"task_id": id, "task_subject": content})` (`task_description` is omitted: Ziro todo items have no description field; `agent_id` comes from the common stdin fields inside subagents). A `deny` on `task_created` drops the item from the `ReplaceTodos` list; a `deny` on `task_completed` restores the previous status (or `"pending"` for a new item). Each refusal appends `\nTask "<content>" was rejected by a hook: <reason>` or `\nTask <id> was kept incomplete by a hook: <reason>` to the Command's ack `ToolMessage`. No matcher; `continue: false` is ignored (Task 3).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_tool_round_d78.py
@@ -1937,10 +1939,10 @@ async def test_task_created_block_drops_item_and_completed_block_keeps_status():
     assert "Task t1 was kept incomplete by a hook: enough" in out.update["messages"][0].content
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_tool_round_d78.py -q -p no:cacheprovider`. Expected: FAIL (`AssertionError` on the missing retry sentence; `seen == []` for the batch; no `HOOK_BLOCK_TAG` message; the rejected todo is still in the update).
-- [ ] **Step 3: Implement** the interfaces above. Hook specs in the test use the `<event>__<suffix>` name convention only to pick the event.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_tool_round_d78.py tests/test_hooks_tool_node_pr3.py tests/test_nodes.py tests/test_graph_router.py tests/test_tasks*.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): PermissionDenied, PostToolBatch, TaskCreated and TaskCompleted at the tool node (D78)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_tool_round_d78.py -q -p no:cacheprovider`. Expected: FAIL (`AssertionError` on the missing retry sentence; `seen == []` for the batch; no `HOOK_BLOCK_TAG` message; the rejected todo is still in the update).
+- [x] **Step 3: Implement** the interfaces above. Hook specs in the test use the `<event>__<suffix>` name convention only to pick the event.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_tool_round_d78.py tests/test_hooks_tool_node_pr3.py tests/test_nodes.py tests/test_graph_router.py tests/test_tasks*.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): PermissionDenied, PostToolBatch, TaskCreated and TaskCompleted at the tool node (D78)` (trailer).
 
 ### Task 16: `StopFailure` (D78)
 
@@ -1953,7 +1955,7 @@ async def test_task_created_block_drops_item_and_completed_block_keeps_status():
   - `cc_failure_type(exc: BaseException | None, *, finish_reason: str = "") -> str`: status = `getattr(exc, "status_code", None)` or `getattr(getattr(exc, "response", None), "status_code", None)`; `429` -> `rate_limit`; `529` or `"overloaded"` in `str(exc).lower()` -> `overloaded`; `401`/`403` -> `authentication_failed`; `400` -> `invalid_request`; `404` -> `model_not_found`; `500..599` -> `server_error`; `finish_reason == "length"` -> `max_output_tokens`; else `unknown`.
   - Seam: `agent_node`'s model-call block (`for attempt in range(len(_RETURNED_FAILURE_BACKOFF_S) + 1)` with `llm_with_tools.invoke`). Ziro's retries are the retry-wrapped adapter beneath `invoke` plus that returned-failure loop; the main agent has no provider failover (only subagent candidate lists do), so "after retries and failover" means after both. (a) An exception escaping the block (`except Exception as exc`, not `GraphBubbleUp`): `_fire_stop_failure(runner, _hook_ctx, error=cc_failure_type(exc), details=str(exc)[:2000], last=f"Error: {exc}")`, then re-raise. (b) The `if failed:` fallback path: `_fire_stop_failure(..., error=cc_failure_type(None, finish_reason=finish_reason), details=json.dumps(why), last=fallback)` before returning the fallback. `_fire_stop_failure` runs `runner.run(HookEvent.stop_failure, _hook_ctx(HookEvent.stop_failure, event_data={"error": ..., "error_details": ..., "last_assistant_message": ...}))` inside `try/except Exception` (logged; never masks the original failure). Matcher on `error`. Output ignored (Task 3).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_stop_failure.py
@@ -2023,10 +2025,10 @@ async def test_returned_failure_fires_with_fallback_text(monkeypatch):
     assert seen[0]["error"] == "max_output_tokens" and seen[0]["last_assistant_message"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_stop_failure.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'cc_failure_type'`.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_stop_failure.py tests/test_nodes.py tests/test_hooks.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): StopFailure after the model call fails past retries (D78)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_stop_failure.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'cc_failure_type'`.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_stop_failure.py tests/test_nodes.py tests/test_hooks.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): StopFailure after the model call fails past retries (D78)` (trailer).
 
 ### Task 17: Turn-start events: `UserPromptExpansion`, `InstructionsLoaded`, `Setup` (D78)
 
@@ -2044,7 +2046,7 @@ async def test_returned_failure_fires_with_fallback_text(monkeypatch):
   - `ziro.hooks.setup.fire_setup_init(configurable: Mapping[str, object]) -> None`: only when `configurable.get("plugins_headless") is False` (an interactive session, D66): for each id in `discovery.active_ids_from_configurable(configurable)` whose plugin has a `setup` hook component and whose `version` differs from `<USER_ROOT>/plugins/setup_state.json[id]`, `fire_setup(id, "init")` then records `{id: version}` (`atomic_write_json`). Never raises.
   - `HooksContextProvider.snapshot`, in this order (Task 10's steps keep their place): at the `session_start` point (first fire for the thread, or `turn.reset`): (1) `session_start` (Task 10); (2) InstructionsLoaded: unless `configurable.get("omit_agents_md")`, `cfg = turn.profile.load_agents_md_config()`; when `cfg.enabled` and `find_agents_md(cfg, workspace)` returns a path (the file `AgentsMdProvider.snapshot` loads through `load_agents_md`), `self.runner.fire_async(HookEvent.instructions_loaded, hook_context(..., event_data={"file_path": str(path), "memory_type": "Project", "load_reason": "compact" if turn.reset else "session_start"}))` (`memory_type` is always `Project`: Ziro reads AGENTS.md only from the workspace root); (3) on the first fire only, `await asyncio.to_thread(fire_setup_init, configurable)`. Then (4) Task 14's skill-hook registration; (5) UserPromptExpansion: when the last non-synthetic human message carries `additional_kwargs["ziro_plugin_command"]` (set by PR 2's `make_invocable_command` and `finish_pending_macro`, the `#` expansion seam; reading it here covers TUI, REPL and `-p` in the one place that holds the runner), `await self.runner.arun(HookEvent.prompt_expansion, hook_context(..., event_data={"expansion_type": "slash_command", "command_name": tag, "command_args": additional_kwargs.get("ziro_plugin_args", ""), "command_source": "plugin", "prompt": turn.user_message}))`; `deny` raises `TurnBlocked(reason)` (the refusal shows the reason to the user, no model call); its context joins this turn's text; (6) `pre_turn` (Task 10); (7) `pop_pending_context(thread_id)` joins this turn's text (PostModelSwitch, Task 18). A backgrounded `#` fork (no tagged turn) fires no expansion event.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_turn_start_d78.py
@@ -2165,10 +2167,10 @@ def test_fire_setup_maintenance_and_init_once_per_version(tmp_path, monkeypatch)
     assert out.read_text(encoding="utf-8").split() == ["maintenance", "init"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_turn_start_d78.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.hooks.setup'` and `ImportError: cannot import name 'add_pending_context'`.
-- [ ] **Step 3: Implement** the interfaces above. Reuse the autouse fixture that clears the module stores (Task 6), extended to `_PENDING_CONTEXT`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_turn_start_d78.py tests/test_hooks_context_provider.py tests/test_skill_hooks.py tests/test_agents_md.py tests/test_agents_md_injection.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): UserPromptExpansion, InstructionsLoaded and Setup (init, maintenance call point) (D78)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_turn_start_d78.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.hooks.setup'` and `ImportError: cannot import name 'add_pending_context'`.
+- [x] **Step 3: Implement** the interfaces above. Reuse the autouse fixture that clears the module stores (Task 6), extended to `_PENDING_CONTEXT`.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_turn_start_d78.py tests/test_hooks_context_provider.py tests/test_skill_hooks.py tests/test_agents_md.py tests/test_agents_md_injection.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): UserPromptExpansion, InstructionsLoaded and Setup (init, maintenance call point) (D78)` (trailer).
 
 ### Task 18: Model switch: `PreModelSwitch`, `PostModelSwitch` (D78)
 
@@ -2186,7 +2188,7 @@ def test_fire_setup_maintenance_and_init_once_per_version(tmp_path, monkeypatch)
   - REPL: `ChatSession.rebuild_for_model(model, *, source=None, approve=None)` and `ChatSession.switch_thread` mirror the runner (same events, same refusal); `builtins._model` queues `rebuild_for_model(arg, source="command", approve=lambda req: asyncio.to_thread(render_interactive, req, console))` wrapped so `ModelSwitchRefused` prints `[yellow]Model switch refused: <reason>[/yellow]`. `ChatSession._bind_graph` now passes its own runner (the F30 comment is replaced: `build_hook_runner` tolerates profiles without `load_hooks_config`).
   - `orchestrator.run_subagent`: in `for i, model in enumerate(candidates)`, when `i > 0` and `spawn_ctx.runner` is set, `await spawn_ctx.runner.arun(HookEvent.post_model_switch, hook_context(..., config, event_data=_model_switch_data(candidates[i - 1], model, model, "auto", [])))` inside the existing `try`; its context goes to `add_pending_context(parent_thread, ...)`. This is the only `auto` source: the top-level agent has no provider failover in Ziro.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_model_switch.py
@@ -2280,10 +2282,10 @@ async def test_ask_uses_approve():
 
   Plus one test appended to `tests/test_subagents.py` (its helpers): with `spawn_ctx.runner` holding a native `post_model_switch` spec, a first candidate whose fake child graph raises and a second that succeeds produce one `post_model_switch` call with `source == "auto"` and `from_model` = the first candidate (`resolve_subagent_run_config` monkeypatched to two candidates).
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_model_switch.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: switch_model() got an unexpected keyword argument 'source'`.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_model_switch.py tests/test_subagents.py tests/test_subagent_failover.py tests/test_runner.py tests/test_tui.py tests/test_session_coupling.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): PreModelSwitch and PostModelSwitch on /model, picker, resume and subagent failover (D78)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_model_switch.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: switch_model() got an unexpected keyword argument 'source'`.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_model_switch.py tests/test_subagents.py tests/test_subagent_failover.py tests/test_runner.py tests/test_tui.py tests/test_session_coupling.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): PreModelSwitch and PostModelSwitch on /model, picker, resume and subagent failover (D78)` (trailer).
 
 ### Task 19: `MessageDisplay` (D78)
 
@@ -2300,7 +2302,7 @@ async def test_ask_uses_approve():
   - REPL `chat`: `display = await asyncio.to_thread(display_text, session._hook_runner, session.config, reply_text, message_id=..., turn_id=uuid.uuid4().hex)` (Task 18 gives `ChatSession` its runner) and prints `Markdown(display)`; titles and voice keep `reply_text`.
   - `-p`: `print_once` adds `out["display_reply"]` (each turn's `display_reply` joined like `reply`); plain `-p` prints `out["display_reply"]`; `--json` keeps `reply` (the original) and carries `display_reply`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_hooks_message_display.py
@@ -2342,10 +2344,10 @@ def test_failure_or_no_runner_shows_original():
 
   In `tests/test_tui.py`, beside the existing `_finalize_turn` / reply tests, add `test_message_display_replaces_committed_answer_only`: the fake runner's `display_reply` returns `"SHOWN"` for a turn whose `res.reply` is `"ORIGINAL"`; after the turn the transcript contains `SHOWN` and not `ORIGINAL`, and `runner.runs[0]` (what the graph got) is unchanged.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_hooks_message_display.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k message_display`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.hooks.display'` and the TUI test sees `ORIGINAL`.
-- [ ] **Step 3: Implement** the interfaces above. The TUI never runs the hook on the UI thread (`display_reply` uses `asyncio.to_thread`).
-- [ ] **Step 4: Run** `uv run pytest tests/test_hooks_message_display.py tests/test_tui.py tests/test_runner.py tests/test_repl_banner.py -q -p no:cacheprovider`; on Linux also `uv run pytest tests/test_tui_snapshots.py -q -p no:cacheprovider` (must pass unchanged: no hook, no change). Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(hooks): MessageDisplay rewrites only the printed final answer (D78)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_hooks_message_display.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k message_display`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.hooks.display'` and the TUI test sees `ORIGINAL`.
+- [x] **Step 3: Implement** the interfaces above. The TUI never runs the hook on the UI thread (`display_reply` uses `asyncio.to_thread`).
+- [x] **Step 4: Run** `uv run pytest tests/test_hooks_message_display.py tests/test_tui.py tests/test_runner.py tests/test_repl_banner.py -q -p no:cacheprovider`; on Linux also `uv run pytest tests/test_tui_snapshots.py -q -p no:cacheprovider` (must pass unchanged: no hook, no change). Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(hooks): MessageDisplay rewrites only the printed final answer (D78)` (trailer).
 
 ### Task 19b: `/clear` and `/compact [instructions]` (D96)
 
@@ -2360,11 +2362,11 @@ def test_failure_or_no_runner_shows_original():
   - `ziro.runtime.runner.fire_session_end(profile: ProfileLike, thread_id: str | None, *, reason: str, runner: HookRunner | None = None) -> None` (the old `_fire_session_end` body; `runner` falls back to the hooks.yaml-only runner; the `HookContext` gains `event_data={"reason": reason}`; never raises). `TurnRunner._fire_session_end(reason="other")` calls it with `getattr(self, "_hook_runner", None)`.
   - `TurnRunner.clear_conversation(self) -> None`: `self._fire_session_end("clear")`, `self.new_thread()`, `self._config["configurable"]["session_start_source"] = "clear"`. `TurnRunner.compact_now(self, instructions: str = "") -> list[str]` (async): `run_manual_compaction(self.graph, self._config, enabled=self.profile.load_compaction_config().enabled, instructions=instructions)`.
   - `ChatSession.clear_conversation(self) -> None`: `fire_session_end(self.profile, self.thread_id, reason="clear", runner=build_hook_runner(self.profile, headless=False, top_level=True))` inside `try/except Exception` (logged), `self.clear_thread()`, `self.config["configurable"]["session_start_source"] = "clear"`. `ChatSession.compact_now(self, instructions: str = "") -> list[str]` (async): same as the runner's on `self.graph`, `self.config`.
-  - Builtins: `Command("clear", "Start a fresh conversation (SessionEnd and SessionStart hooks see it as clear).", _clear, usage="/clear", interactive_only=True, category="session")`; `Command("compact", "Compact the conversation now; optional instructions focus the summary.", _compact, usage="/compact [instructions]", category="session")`. `_clear`: `session.clear_conversation()`, then `console.print(f"[dim]Started a fresh conversation: {session.thread_id}[/dim]")`. `_compact`: `session.pending_coro = _compact_coro(session, arg, console)`, where `async def _compact_coro(session, instructions, console)` prints each notice of `await session.compact_now(instructions)` as `[dim]<rich-escaped notice>[/dim]`.
+  - Builtins: `Command("clear", "Start a fresh conversation (hooks see it as clear).", _clear, usage="/clear", interactive_only=True, category="session")`; `Command("compact", "Compact the conversation now; optional instructions focus the summary.", _compact, usage="/compact [instructions]", category="session")`. `_clear`: `session.pending_coro = _clear_coro(session, console)`, where `async def _clear_coro` runs `await asyncio.to_thread(session.clear_conversation)` (SessionEnd hooks block, so never on the prompt's loop), then `console.print(f"[dim]Started a fresh conversation: {session.thread_id}[/dim]")`. `_compact`: `session.pending_coro = _compact_coro(session, arg, console)`, where `async def _compact_coro(session, instructions, console)` prints each notice of `await session.compact_now(instructions)` as `[dim]<rich-escaped notice>[/dim]`.
   - TUI: `name == "clear"` calls `self.action_clear_conversation()` (a copy of `action_new_thread` whose switch coroutine is `self._start_new_thread(clear=True)` and notice `Started a fresh conversation`); `_start_new_thread(clear=True)` calls `self.runner.clear_conversation()` instead of `self.runner.new_thread()`, the rest unchanged. `name == "compact"` runs `self.run_worker(self._compact_now(arg), exclusive=True)`; `_compact_now(instructions)` writes each notice of `await self._submit(self.runner.compact_now(instructions))` to the transcript as `[dim]...[/dim]` (markup-escaped) and then `await self._refresh_usage()`.
 - Consumes: Tasks 8 (`_hook_runner`, `build_hook_runner`), 10 (`HooksContextProvider`), 13 (compaction hooks).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_clear_compact.py
@@ -2538,10 +2540,10 @@ async def test_tui_compact_writes_notices():
 
 Also update that test's docstring to: `/thread new starts a fresh thread; /clear starts a fresh conversation (D96); /theme is consumed with a one-line redirect hint instead of falling through to "Unknown command".` (`_FakeRunner` is a dataclass: `compact_calls: list = field(default_factory=list)`.)
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_clear_compact.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k "thread_new_and_retired or compact"`. Expected: FAIL, `ImportError: cannot import name 'COMPACTION_OFF_NOTICE' from 'ziro.compaction.node'`, and the TUI tests fail (`/clear` prints the retired hint, `/compact` is unknown).
-- [ ] **Step 3: Implement** the interfaces above and Decision 33.
-- [ ] **Step 4: Run** `uv run pytest tests/test_clear_compact.py tests/test_compaction.py tests/test_hooks_lifecycle_sites.py tests/test_hooks_precompact.py tests/test_hooks_session_end.py tests/test_hooks_context_provider.py tests/test_code_hooks.py tests/test_commands.py tests/test_runner.py tests/test_memory_extract_registry.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(commands): /clear and /compact [instructions] with SessionStart clear, SessionEnd clear and manual compaction triggers (D96)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_clear_compact.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider -k "thread_new_and_retired or compact"`. Expected: FAIL, `ImportError: cannot import name 'COMPACTION_OFF_NOTICE' from 'ziro.compaction.node'`, and the TUI tests fail (`/clear` prints the retired hint, `/compact` is unknown).
+- [x] **Step 3: Implement** the interfaces above and Decision 33.
+- [x] **Step 4: Run** `uv run pytest tests/test_clear_compact.py tests/test_compaction.py tests/test_hooks_lifecycle_sites.py tests/test_hooks_precompact.py tests/test_hooks_session_end.py tests/test_hooks_context_provider.py tests/test_code_hooks.py tests/test_commands.py tests/test_runner.py tests/test_memory_extract_registry.py -q -p no:cacheprovider` and `uv run pytest tests/test_tui.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(commands): /clear and /compact [instructions] with SessionStart clear, SessionEnd clear and manual compaction triggers (D96)` (trailer).
 
 ### Task 20: Gates, AGENTS.md, acceptance, run log, push and PR
 
@@ -2549,10 +2551,10 @@ Also update that test's docstring to: `/thread new starts a fresh thread; /clear
 - Modify: `AGENTS.md` (sections "Hooks (F01, ...)" and "Plugins - Track J"), `docs/superpowers/plans/2026-10-18-plugins-cc-log.md` (append), this plan (ticks)
 - Scratch (never committed): `.nightly/pr3-scan-after.json`, `.nightly/pr3-hooks-after.txt`, `.nightly/pr3-body.md`
 
-- [ ] **Step 1: Full suite.** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr3-full.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr3-full.log | sed 's/ - .*//' | sort > .nightly/pr3-failures.txt`; `comm -13 .nightly/baseline-failures.txt .nightly/pr3-failures.txt` prints nothing.
-- [ ] **Step 2: Types and schema.** `uv run mypy .`: `Success: no issues found`; `git diff feat/plugins-cc-2-agents-commands -- packages | grep -n "^+.*\bAny\b"` prints nothing. `uv run ziro schema --write && git status --short apps/web/public/schemas` (no changes beyond the Task 1 and Task 8a commits) and `uv run ziro schema --check` (exit 0).
-- [ ] **Step 3: AGENTS.md.** Replace the "Hooks (F01, ...)" paragraph's event list and add, in the same terse style: the new events `subagent_start`, `post_compact`, `permission_request` and the 11 D78 events with their seams (call-site table above); the D79 handler-type matrix (`hooks/cc.py::CC_HANDLER_TYPES`); `ziro.hooks.setup.fire_setup(plugin_id, trigger)` as the Setup call point; `session_start`/`pre_turn` fire from the `hooks` context provider (`HooksContextProvider`, key `hooks`, order 15), a `pre_turn` deny ends the turn via `TurnBlocked`; the chain order (code hooks, deciding subscribers, native YAML, then plugin Claude Code hooks concurrently, merged D50); `parallel: true` on a YAML `HookSpec` or a code `Hook` runs those hooks of one event as one concurrent group at the first one's position (`hooks/runner.py::parallel_plan`, `merge_parallel`: any deny wins, last `modify` in declaration order wins, contexts concatenate; D100), unmarked hooks keep sequential `modify` folding and first-deny stop; `HONORED_VERBS` in `hooks/models.py` is the single source of which verbs each event honors; build hook contexts with `hooks/models.py::hook_context`, never by hand; `hooks/cc.py` owns every Claude Code rule; one runner per top-level session (`graph.py::build_hook_runner`); a Stop deny loops back to `agent` with a `ziro_stop_continue` synthetic message; `HookRunner.arun` at async sites; `mcp_tool` hooks need an async call site; `/clear` (`TurnRunner.clear_conversation` / `ChatSession.clear_conversation`) fires `SessionEnd` reason `clear` through `runtime/runner.py::fire_session_end` and the new thread's first `SessionStart` has source `clear` (`configurable["session_start_source"]`), while `/new` and `/thread new` stay `startup`; `/compact [instructions]` runs the graph's own compaction node now via `compaction/node.py::run_manual_compaction` (`configurable["compact_manual"]` routes `START -> compaction -> END`, no model call, no state key), trigger `manual`, instructions reach the summarizer prompt; stdin never carries `transcript_path` (D89: Ziro writes no CC transcript; hookify, plugin-dev, ralph-loop, remember, skill-creator, customaize-agent, reflexion and langfuse-observability mention it). Plugins section: hooks surface with full CC handler fields (`hooks/cc.py::CcHandler` on `HookSpec.cc`, schema-hidden), import notes for unsupported events and types, skill hooks register per thread on first run, `agent.events` (`ziro.hooks.events.EventChannel`) for SDK hosts. No em-dashes.
-- [ ] **Step 4: Acceptance on the real install (read-only, outside pytest).** `python scripts/plugins_cc_scan.py --json > .nightly/pr3-scan-after.json` and `diff .nightly/pr3-scan-before.json .nightly/pr3-scan-after.json` (expected: identical; the scan reads plugin files, not Ziro behavior). Then run this inventory (it records no trust and writes nothing):
+- [x] **Step 1: Full suite.** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr3-full.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr3-full.log | sed 's/ - .*//' | sort > .nightly/pr3-failures.txt`; `comm -13 .nightly/baseline-failures.txt .nightly/pr3-failures.txt` prints nothing.
+- [x] **Step 2: Types and schema.** `uv run mypy .`: `Success: no issues found`; `git diff feat/plugins-cc-2-agents-commands -- packages | grep -n "^+.*\bAny\b"` prints nothing. `uv run ziro schema --write && git status --short apps/web/public/schemas` (no changes beyond the Task 1 and Task 8a commits) and `uv run ziro schema --check` (exit 0).
+- [x] **Step 3: AGENTS.md.** Replace the "Hooks (F01, ...)" paragraph's event list and add, in the same terse style: the new events `subagent_start`, `post_compact`, `permission_request` and the 11 D78 events with their seams (call-site table above); the D79 handler-type matrix (`hooks/cc.py::CC_HANDLER_TYPES`); `ziro.hooks.setup.fire_setup(plugin_id, trigger)` as the Setup call point; `session_start`/`pre_turn` fire from the `hooks` context provider (`HooksContextProvider`, key `hooks`, order 15), a `pre_turn` deny ends the turn via `TurnBlocked`; the chain order (code hooks, deciding subscribers, native YAML, then plugin Claude Code hooks concurrently, merged D50); `parallel: true` on a YAML `HookSpec` or a code `Hook` runs those hooks of one event as one concurrent group at the first one's position (`hooks/runner.py::parallel_plan`, `merge_parallel`: any deny wins, last `modify` in declaration order wins, contexts concatenate; D100), unmarked hooks keep sequential `modify` folding and first-deny stop; `HONORED_VERBS` in `hooks/models.py` is the single source of which verbs each event honors; build hook contexts with `hooks/models.py::hook_context`, never by hand; `hooks/cc.py` owns every Claude Code rule; one runner per top-level session (`graph.py::build_hook_runner`); a Stop deny loops back to `agent` with a `ziro_stop_continue` synthetic message; `HookRunner.arun` at async sites; `mcp_tool` hooks need an async call site; `/clear` (`TurnRunner.clear_conversation` / `ChatSession.clear_conversation`) fires `SessionEnd` reason `clear` through `runtime/runner.py::fire_session_end` and the new thread's first `SessionStart` has source `clear` (`configurable["session_start_source"]`), while `/new` and `/thread new` stay `startup`; `/compact [instructions]` runs the graph's own compaction node now via `compaction/node.py::run_manual_compaction` (`configurable["compact_manual"]` routes `START -> compaction -> END`, no model call, no state key), trigger `manual`, instructions reach the summarizer prompt; stdin never carries `transcript_path` (D89: Ziro writes no CC transcript; hookify, plugin-dev, ralph-loop, remember, skill-creator, customaize-agent, reflexion and langfuse-observability mention it). Plugins section: hooks surface with full CC handler fields (`hooks/cc.py::CcHandler` on `HookSpec.cc`, schema-hidden), import notes for unsupported events and types, skill hooks register per thread on first run, `agent.events` (`ziro.hooks.events.EventChannel`) for SDK hosts. Also, from the cleanup pass: `MessageDisplay` (`hooks/display.py::display_text`) rewrites only what a front-end prints, once per final answer, so a `-p` call with background follow-up turns prints each turn's replacement joined by a blank line, and an empty or blank replacement means no change; hook text on a tool result goes through `graph/nodes.py::_hook_data` (labelled as data, escaped, capped by what `max_tool_message_tokens` leaves after the result), a Command-returning tool gets no pre/post hook context (notices still go out), and a resume replays `permission_request`/`pre_tool` hooks; the `PermissionDenied` retry hint is offered once per call; `StopFailure` fires only after the last failover candidate (`configurable["model_candidate_final"]`) and defaults to a 10 s timeout. No em-dashes.
+- [x] **Step 4: Acceptance on the real install (read-only, outside pytest).** `python scripts/plugins_cc_scan.py --json > .nightly/pr3-scan-after.json` and `diff .nightly/pr3-scan-before.json .nightly/pr3-scan-after.json` (expected: identical; the scan reads plugin files, not Ziro behavior). Then run this inventory (it records no trust and writes nothing):
 
 ```bash
 uv run python - <<'EOF' | tee .nightly/pr3-hooks-after.txt
@@ -2588,10 +2590,10 @@ EOF
 ```
 
   Verify and record in the PR body: only D80 events (and any other event outside the 24) appear under skipped, each with its `hook event <Event> is not supported in Ziro` note; `Setup`, `PostToolUseFailure`, `SubagentStart` and the other D78 events present on the install are now mapped (they were skipped before); manifest-declared hooks (caveman, ponytail) are counted; every mapped `command` handler is runnable. Also run `uv run ziro plugin info <id>` for one plugin with hooks (for example the claude-mem install id shown by `uv run ziro plugin list`) and record that its hook notes show there.
-- [ ] **Step 5 (optional live check, mark as optional in the PR body):** in a scratch dir with a throwaway `ZIRO_HOME`, install the local copy of one simple hook plugin, trust it there, and run `uv run ziro -p "say hi" --json`; record whether its `SessionStart` context reached the turn (inspect the thread checkpoint, not stdout). A failure is recorded, never blocking.
-- [ ] **Step 6: Review gate** per the runbook: one code-review subagent and one security-review subagent over `git diff feat/plugins-cc-2-agents-commands...HEAD` (focus: Review Focus above, trust gates, subprocess argv handling, env leakage, the permission ceiling, no stdout from hook threads). Fix every finding rated important or higher with a test; list the rest under "Known follow-ups"; re-run Steps 1 and 2.
-- [ ] **Step 7: Log and commit.** Append the PR 3 section to the run log (tasks, commits, the "Decisions made" list, deviations, gate results, review findings, scan and inventory before/after) and commit `docs(plugins-cc): PR 3 hooks AGENTS.md update and run log` with this plan's ticks (trailer).
-- [ ] **Step 8: Push and open the PR.** Write `.nightly/pr3-body.md` (summary; D9, D10, D20, D27 to D30, D35, D42 to D51, D75 as amended by D96 (`/clear` with SessionStart source `clear` and SessionEnd reason `clear`, `/compact [instructions]` with trigger `manual`, `RETIRED_COMMANDS["clear"]` removed), D76 (`BuiltHook`), D78 to D80 (24 events, handler matrix), D89 (transcript gap documented, `transcript_path` omitted), D100 (`parallel` on `HookSpec` and `Hook`, Task 8a), D104 (SessionEnd reason `clear` for `/clear`, `other` for teardown) implemented; H1 to H7 and V4; the scan diff and the inventory before/after; test counts and gate results; review fixes and known follow-ups; manual follow-ups: PR 5 calls `ziro.hooks.setup.fire_setup(plugin_id, "maintenance")` after `ziro plugin update <id>`; the optional live check if not run, mcp_tool hooks on sync-only sites, child graphs not running plugin hooks, D89 transcript gap (no `transcript_path`; the eight plugins named in Decision 21 lose the features that read it; design is a future brainstorm), SessionEnd reasons `logout` and `prompt_input_exit` are never produced (teardown reports `other`); ending with the line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`). Then:
+- [x] **Step 5 (optional live check, mark as optional in the PR body):** in a scratch dir with a throwaway `ZIRO_HOME`, install the local copy of one simple hook plugin, trust it there, and run `uv run ziro -p "say hi" --json`; record whether its `SessionStart` context reached the turn (inspect the thread checkpoint, not stdout). A failure is recorded, never blocking.
+- [x] **Step 6: Review gate** per the runbook: one code-review subagent and one security-review subagent over `git diff feat/plugins-cc-2-agents-commands...HEAD` (focus: Review Focus above, trust gates, subprocess argv handling, env leakage, the permission ceiling, no stdout from hook threads). Fix every finding rated important or higher with a test; list the rest under "Known follow-ups"; re-run Steps 1 and 2.
+- [x] **Step 7: Log and commit.** Append the PR 3 section to the run log (tasks, commits, the "Decisions made" list, deviations, gate results, review findings, scan and inventory before/after) and commit `docs(plugins-cc): PR 3 hooks AGENTS.md update and run log` with this plan's ticks (trailer).
+- [x] **Step 8: Push and open the PR.** Write `.nightly/pr3-body.md` (summary; D9, D10, D20, D27 to D30, D35, D42 to D51, D75 as amended by D96 (`/clear` with SessionStart source `clear` and SessionEnd reason `clear`, `/compact [instructions]` with trigger `manual`, `RETIRED_COMMANDS["clear"]` removed), D76 (`BuiltHook`), D78 to D80 (24 events, handler matrix), D89 (transcript gap documented, `transcript_path` omitted), D100 (`parallel` on `HookSpec` and `Hook`, Task 8a), D104 (SessionEnd reason `clear` for `/clear`, `other` for teardown) implemented; H1 to H7 and V4; the scan diff and the inventory before/after; test counts and gate results; review fixes and known follow-ups; manual follow-ups: PR 5 calls `ziro.hooks.setup.fire_setup(plugin_id, "maintenance")` after `ziro plugin update <id>`; the optional live check if not run, mcp_tool hooks on sync-only sites, child graphs not running plugin hooks, D89 transcript gap (no `transcript_path`; the eight plugins named in Decision 21 lose the features that read it; design is a future brainstorm), SessionEnd reasons `logout` and `prompt_input_exit` are never produced (teardown reports `other`); ending with the line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`). Then:
 
 ```bash
 git push -u origin feat/plugins-cc-3-hooks

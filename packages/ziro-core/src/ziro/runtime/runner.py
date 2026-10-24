@@ -19,11 +19,12 @@ import sys
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Optional, cast
+from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Literal, Optional, cast
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
+from loguru import logger
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -39,7 +40,10 @@ if TYPE_CHECKING:
     from ziro.plugins.invocables import PendingMacro
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
+    from ziro.hooks.events import EventChannel
+    from ziro.hooks.runner import HookRunner
     from ziro.modes.models import ModesConfig
+    from ziro.sources import ProfileLike
     from ziro.subagents.orchestrator import SpawnContext
     from ziro.tools.registry import ToolRegistry
 
@@ -51,6 +55,8 @@ from ziro.graph.interrupts import (
     render_non_interactive,
 )
 from ziro.graph.state import TURN_OVERRIDES_KEY, collect_turn_reply, extract_text
+from ziro.hooks.model_switch import ModelSwitchRefused  # noqa: F401 - re-exported: the TUI prints it in red
+from ziro.hooks.model_switch import model_switch_data as _model_switch_data
 from ziro.io.attachments import build_turn
 from ziro.core.agent_profiles import select_profile
 from ziro.core.config import get_agent_llm, get_langfuse_handler
@@ -184,6 +190,49 @@ class TurnResult:
         }
 
 
+SESSION_END_TIMEOUT_S = 10.0  # teardown and /clear wait this long for SessionEnd hooks, then kill them
+
+
+async def afire_session_end(profile: "ProfileLike", thread_id: str | None, *, reason: str,
+                            runner: "HookRunner | None" = None, channel: object | None = None) -> None:
+    """Fire ``session_end`` for ``thread_id`` (``reason``: ``clear`` for ``/clear``, else ``other``). ``runner``
+    falls back to a hooks.yaml-only runner. The hooks run off the loop and are killed after
+    ``SESSION_END_TIMEOUT_S``, so a hung one cannot hold teardown. For ``clear`` it then drops what hooks hold
+    for that thread (skill hooks, queued context); the thread stays resumable. Never raises."""
+    try:
+        from ziro.hooks import HookRegistry, HookRunner
+        from ziro.hooks.cc import stop_async_hooks
+        from ziro.hooks.models import HookContext, HookEvent
+
+        if reason != "clear":
+            stop_async_hooks()  # teardown: background `async` handlers die before SessionEnd runs
+        hook_runner = runner or HookRunner(HookRegistry.from_config(profile.load_hooks_config()))
+        await asyncio.wait_for(hook_runner.arun(
+            HookEvent.session_end,
+            HookContext(
+                event=HookEvent.session_end,
+                state={},
+                config={
+                    "agent_id": getattr(profile, "agent_id", None),
+                    # Final review FIX 3: without thread_id, the hook gate's
+                    # active_ids_from_configurable(ctx.config) falls back to the
+                    # global default plugin set instead of this thread's scoped
+                    # overrides: a thread-disabled plugin's session_end hook
+                    # would still fire (and a thread-enabled one's might not).
+                    "thread_id": thread_id,
+                },
+                event_data={"reason": reason},
+                channel=channel,  # so agent.events observers see SessionEnd
+            ),
+        ), SESSION_END_TIMEOUT_S)
+    except Exception as exc:  # noqa: BLE001 - a teardown/clear hook must never break the caller (timeout included)
+        logger.debug("SessionEnd not completed: {}", type(exc).__name__)
+    if reason == "clear" and thread_id:
+        from ziro.hooks.registry import forget_thread
+
+        forget_thread(thread_id)
+
+
 class TurnRunner:
     """Async context manager: heavy setup once, many turns. The TUI holds it open
     for a whole session; ``-p`` / ``chat_once`` open it for exactly one turn."""
@@ -206,9 +255,11 @@ class TurnRunner:
         checkpointer: "BaseCheckpointSaver | None" = None,
         callbacks: "list[BaseCallbackHandler] | None" = None,
         tui_parity: bool = False,
+        events: "EventChannel | None" = None,
     ):
         self.user_id = user_id
         self.interactive = interactive
+        self.events = events  # the Agent's lifecycle channel; None for the TUI, REPL, -p and queue jobs
         # A headless run (-p / chat_once) that must behave like the TUI: trusted
         # plugins stay active, background subagents/shells detach and escalate
         # exactly as in the TUI (this process's loop lives until the run ends,
@@ -385,6 +436,11 @@ class TurnRunner:
         # value, so it's the only case that puts an explicit value in the config.
         if not getattr(self, "interactive", True) and getattr(self, "_mode_override", None):
             cfg["configurable"]["mode"] = self._mode_override
+        # getattr: config-only stubs (object.__new__ in tests) lack these
+        if (events := getattr(self, "events", None)) is not None:
+            cfg["configurable"]["event_channel"] = events
+        if effort := getattr(self, "reasoning_effort", None):
+            cfg["configurable"]["reasoning_effort"] = effort
         callbacks = list(self._extra_callbacks)
         handler = get_langfuse_handler()
         if handler:
@@ -654,7 +710,7 @@ class TurnRunner:
         """Bind ``llm`` into the F09 subagent spawn context and (re)build the graph
         over the live ``self._registry``. Re-registering subagent tools is idempotent
         (the registry keys by qualified name), so this is safe to call repeatedly."""
-        from ziro.hooks import HookRegistry, HookRunner
+        from ziro.graph.graph import build_hook_runner
         from ziro.memory.write_scopes import profile_write_kinds
         from ziro.subagents.ceiling import build_spawn_ceiling
         from ziro.subagents.orchestrator import SpawnContext
@@ -665,9 +721,11 @@ class TurnRunner:
         assert self._store is not None
         assert self._checkpointer is not None
         assert self._registry is not None
-        # F30: same construction pattern as _fire_session_end — a fresh HookRunner
-        # off the parent's own hooks.yaml, so a completed child run fires subagent_stop.
-        hook_runner = HookRunner(HookRegistry.from_config(self.profile.load_hooks_config()))
+        # One runner per session: the graph, the spawn context (subagent_start/stop) and session_end share it,
+        # so no hook runs twice and plugin and code hooks reach every event.
+        hook_runner = build_hook_runner(self.profile, headless=self._plugins_headless(), top_level=True)
+        hook_runner.adopt_session(getattr(self, "_hook_runner", None))  # a rebuild is not a new session
+        self._hook_runner = hook_runner
         spawn_ctx = SpawnContext(
             llm=llm, store=self._store, checkpointer=self._checkpointer,
             registry=self._registry,
@@ -689,6 +747,7 @@ class TurnRunner:
             registry=self._registry, profile=self.profile,
             model=self.active_model, provider=self.active_provider,
             headless=self._plugins_headless(),  # F33.5: unattended runs keep plugin hooks inert
+            hook_runner=hook_runner,
         )
         self._config = self._build_config()
 
@@ -741,7 +800,7 @@ class TurnRunner:
                 from ziro.memory.extract import drain_extractions
 
                 await drain_extractions()
-                self._fire_session_end()  # F30: teardown hook, before MCP cleanup
+                await self._fire_session_end()  # F30: teardown hook, before MCP cleanup
                 # Kill persistent bash sessions while the loop is still alive, else
                 # their asyncio subprocess transports get GC'd after loop close and
                 # Windows' proactor __del__ spews "I/O operation on closed pipe".
@@ -757,36 +816,13 @@ class TurnRunner:
                 if self.mcp_manager is not None:
                     await self.mcp_manager.aclose()
 
-    def _fire_session_end(self) -> None:
+    async def _fire_session_end(self, reason: str = "other") -> None:
         """F30: fire the ``session_end`` hook event once during ``session()``
-        teardown. Extracted from the ``finally`` block so it can be unit-tested
-        without a full graph build. Must never raise — a broken/misconfigured
-        hook must not break cleanup."""
-        try:
-            from ziro.hooks import HookRegistry, HookRunner
-            from ziro.hooks.models import HookContext, HookEvent
-
-            hook_runner = HookRunner(
-                HookRegistry.from_config(self.profile.load_hooks_config())
-            )
-            hook_runner.run(
-                HookEvent.session_end,
-                HookContext(
-                    event=HookEvent.session_end,
-                    state={},
-                    config={
-                        "agent_id": getattr(self.profile, "agent_id", None),
-                        # Final review FIX 3: without thread_id, the hook gate's
-                        # active_ids_from_configurable(ctx.config) falls back to the
-                        # global default plugin set instead of this thread's scoped
-                        # overrides — a thread-disabled plugin's session_end hook
-                        # would still fire (and a thread-enabled one's might not).
-                        "thread_id": getattr(self, "thread_id", None),
-                    },
-                ),
-            )
-        except Exception:  # noqa: BLE001 — teardown hook must never break cleanup
-            pass
+        teardown (and for ``/clear``, reason ``clear``). Extracted from the
+        ``finally`` block so it can be unit-tested without a full graph build.
+        Must never raise: a broken/misconfigured hook must not break cleanup."""
+        await afire_session_end(self.profile, getattr(self, "thread_id", None), reason=reason,
+                                runner=getattr(self, "_hook_runner", None), channel=getattr(self, "events", None))
 
     # ---- live session control (TUI /agent · /model · /thread) ----
 
@@ -823,14 +859,48 @@ class TurnRunner:
         self._refresh_mode()
         await self._rebuild()
 
-    async def switch_model(self, model: str) -> None:
+    async def display_reply(self, res: TurnResult) -> str:
+        """MessageDisplay (D78): the text front-ends print for ``res.reply``. The hook runs in a worker thread;
+        the stored message and the model keep the original."""
+        import uuid
+
+        from ziro.hooks.display import display_text
+
+        msgs = res.raw.get("messages") or []
+        message_id = next((str(m.id or "") for m in reversed(msgs) if getattr(m, "type", "") == "ai"), "")
+        return await asyncio.to_thread(
+            display_text, getattr(self, "_hook_runner", None), self._config, res.reply,
+            message_id=message_id, turn_id=uuid.uuid4().hex)
+
+    async def switch_model(
+        self, model: str, *, source: Literal["command", "picker"] | None = None,
+        approve: Callable[[InterruptRequest], Awaitable[InterruptResponse]] | None = None,
+    ) -> None:
         """/model <id>: override the model and rebind the graph to it. The model
         carries its provider (keeps the pair consistent even for a cross-provider
         custom id); the choice persists to the thread. Tool surface + MCP are
-        profile-scoped (unchanged), so this reuses the live registry/connections."""
+        profile-scoped (unchanged), so this reuses the live registry/connections.
+
+        ``source`` marks a switch the user asked for (D78): PreModelSwitch may refuse it
+        (``ModelSwitchRefused``) or ask the human via ``approve``, PostModelSwitch follows it.
+        ``None`` is an internal rebind (key change, provider default, flavour) and fires nothing."""
+        prev, data = self.active_model, None
+        if source is not None:
+            from ziro.hooks.model_switch import gate_model_switch
+
+            data = _model_switch_data(prev, model, model, source, await self.get_state_messages())
+            await gate_model_switch(self._hook_runner, self._config, data, approve)
         self.model_override = model
         self._persist_thread_llm()
         self._rebuild_graph()
+        if data is not None:
+            await self._post_model_switch(data, model)
+
+    async def _post_model_switch(self, pre_data: dict[str, object], requested: str) -> None:
+        from ziro.hooks.model_switch import post_model_switch
+
+        data = {**pre_data, "to_model": self.active_model, "requested_model": requested}
+        await post_model_switch(self._hook_runner, self._config, self.thread_id, data)
 
     async def switch_provider(self, provider: str, model: str | None = None) -> None:
         """/settings provider row: switch the active provider GLOBALLY and land on
@@ -921,6 +991,11 @@ class TurnRunner:
         self._config = self._build_config()
         if (provider, model) != prev and self._registry is not None:
             self._rebuild_graph()
+        if (provider, model) != prev and (runner := getattr(self, "_hook_runner", None)) is not None:
+            from ziro.hooks.model_switch import fire_resume_switch
+
+            fire_resume_switch(
+                runner, self._config, thread_id, _model_switch_data(prev[1], model, model, "resume", []))
 
     async def _resync_plugin_mcp(self) -> None:
         """Reconcile the live McpManager to THIS thread's active plugin set. Cheap
@@ -995,8 +1070,23 @@ class TurnRunner:
         close_bash_session(self.thread_id)
         close_subagent_bg(self.thread_id)  # cancel detached bg subagents too
 
+    async def clear_conversation(self) -> None:
+        """/clear (D96): SessionEnd (reason ``clear``) for the old thread, then a fresh thread whose first
+        SessionStart has source ``clear``. The hooks run off the loop; the thread switch stays on it."""
+        await self._fire_session_end("clear")
+        self.new_thread()
+        self._config["configurable"]["session_start_source"] = "clear"
+
+    async def compact_now(self, instructions: str = "") -> list[str]:
+        """/compact [instructions] (D96): compact this thread now, no model call. Returns the notices."""
+        from ziro.compaction.node import run_manual_compaction
+
+        assert self.graph is not None
+        return await run_manual_compaction(self.graph, self._config, enabled=self.profile.load_compaction_config().enabled,
+                                           instructions=instructions)
+
     def new_thread(self) -> None:
-        """/clear: start a fresh thread on the same agent/model."""
+        """New thread on the same agent/model (``/new``; ``/clear`` goes through ``clear_conversation``)."""
         self._close_bash_session()  # must precede the reassign — it reads thread_id
         self.thread_id = uuid.uuid4().hex
         self.pending_macro = None
@@ -1329,6 +1419,7 @@ async def print_once(
         human, _ = runner.make_human(message, attach, outside_media=typed)
         res = await runner.run_turn(human, renderer=render_non_interactive)
         turns = [res, *await _drain_background(runner, done)]
+        shown = [await runner.display_reply(t) for t in turns]
     # One -p call may run follow-up turns; the JSON describes all of them, so a
     # cut-off or a denied ask in the first turn is not hidden by a later one.
     for t in turns:
@@ -1336,6 +1427,7 @@ async def print_once(
             print(f"[ziro] {n}", file=sys.stderr)
     out = turns[-1].to_json()
     out["reply"] = "\n\n".join(t.reply for t in turns if t.reply)
+    out["display_reply"] = "\n\n".join(s for s in shown if s)
     out["notices"] = [n for t in turns for n in t.notices]
     out["recursion_limited"] = any(t.recursion_limited for t in turns)
     out["interrupted"] = any(t.interrupted for t in turns)

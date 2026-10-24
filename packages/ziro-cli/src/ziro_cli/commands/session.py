@@ -16,7 +16,7 @@ import asyncio
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, cast
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Literal, cast
 
 from langchain_core.runnables import RunnableConfig
 
@@ -35,6 +35,8 @@ if TYPE_CHECKING:
     from ziro.plugins.invocables import PendingMacro
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
+    from ziro.graph.interrupts import InterruptRequest, InterruptResponse
+    from ziro.hooks.runner import HookRunner
     from ziro.io.attachments import AttachmentConfig
     from ziro.modes.models import ModesConfig
     from ziro.spec import PluginConfig
@@ -95,6 +97,8 @@ class ChatSession:
     # panel drive it). Rebuilt on /agent; preserved across /model.
     mcp_manager: "McpManager | None" = None
     spawn_ctx: "SpawnContext | None" = None
+    # the one hook runner of this session (graph, spawn context, model-switch events); rebuilt with the graph
+    _hook_runner: "HookRunner | None" = field(default=None, init=False, repr=False)
     graph: "CompiledStateGraph | None" = None
     config: RunnableConfig = field(default_factory=_empty_config)
     attach_cfg: "AttachmentConfig | None" = None
@@ -334,10 +338,13 @@ class ChatSession:
         from ziro.tools.bootstrap import register_subagent_tools
 
         assert self.tool_registry is not None  # rebuild_for_agent runs first at startup
-        # F30: NOT wired here (unlike TurnRunner._wire_graph) — a `_FakeProfile` test
-        # double used across test_session_coupling.py lacks `load_hooks_config`, so
-        # wiring this legacy REPL path would require test-fixture plumbing outside
-        # this task's scope. runner stays None: safe, behavior-identical to today.
+        from ziro.graph.graph import build_hook_runner
+
+        # One runner per session, as in TurnRunner._wire_graph: build_hook_runner tolerates a
+        # profile without load_hooks_config (a test double), which gets no native hooks.
+        hook_runner = build_hook_runner(self.profile, headless=self._plugins_headless(), top_level=True)
+        hook_runner.adopt_session(self._hook_runner)  # a rebuild is not a new session
+        self._hook_runner = hook_runner
         spawn_ctx = SpawnContext(
             llm=self.llm, store=self.store, checkpointer=self.checkpointer,
             registry=self.tool_registry,
@@ -346,6 +353,7 @@ class ChatSession:
             skills=getattr(self.profile, "skill_library", None),
             memory_write_kinds=profile_write_kinds(self.profile),
             ceiling=build_spawn_ceiling(self.profile),
+            runner=hook_runner,
         )
         self.spawn_ctx = spawn_ctx
         register_subagent_tools(self.tool_registry, spawn_ctx, self.profile)
@@ -353,6 +361,7 @@ class ChatSession:
             self.llm, self.store, self.checkpointer,
             registry=self.tool_registry, profile=self.profile,
             model=self.active_model, provider=self.active_provider,
+            hook_runner=hook_runner,
         )
         self.config = self._make_config()
 
@@ -428,7 +437,19 @@ class ChatSession:
         await self.mcp_manager.connect_all()
         self._bind_graph()
 
-    async def rebuild_for_model(self, model: str) -> None:
+    async def _state_messages(self) -> list:
+        """The live thread's checkpointed messages (empty on any miss), for the model-switch events."""
+        try:
+            assert self.graph is not None
+            snapshot = await self.graph.aget_state(self.config)
+            return list(snapshot.values.get("messages", [])) if snapshot else []
+        except Exception:  # noqa: BLE001 - a hook payload detail, never worth failing a switch
+            return []
+
+    async def rebuild_for_model(
+        self, model: str, *, source: Literal["command", "picker"] | None = None,
+        approve: Callable[[InterruptRequest], Awaitable[InterruptResponse]] | None = None,
+    ) -> None:
         """/model <id>: change the model -> rebuild the llm (and the graph that binds
         it). Tool-registry is unchanged; only the bound model + provider differ.
 
@@ -436,7 +457,11 @@ class ChatSession:
         model choice carries its OWN provider (inferred from the id), overriding
         the agent's pin/default, and persists to the thread so a later /thread
         switch or resume restores it (mirrors TurnRunner._resolve_provider_model /
-        switch_model)."""
+        switch_model).
+
+        ``source`` marks a switch the user asked for (D78, mirrors TurnRunner.switch_model):
+        PreModelSwitch may refuse it (``ModelSwitchRefused``) or ask the human via ``approve``,
+        PostModelSwitch follows. ``None`` is an internal rebind and fires nothing."""
         from ziro.core.config import get_default_provider
         from ziro.llm.capabilities import provider_of_model
 
@@ -444,6 +469,12 @@ class ChatSession:
             provider_of_model(model) or self.active_provider
             or self.profile.provider or get_default_provider()
         )
+        prev, data = self.active_model or "", None
+        if source is not None and self._hook_runner is not None:
+            from ziro.hooks.model_switch import gate_model_switch, model_switch_data
+
+            data = model_switch_data(prev, model, model, source, await self._state_messages())
+            await gate_model_switch(self._hook_runner, self.config, data, approve)
         # F15: _build_override_llm threads the CURRENT effort so a /model swap
         # preserves the chosen effort.
         self._build_override_llm(model, provider)
@@ -453,6 +484,11 @@ class ChatSession:
 
         set_thread_llm(self.thread_id, provider, model)
         self._bind_graph()
+        if data is not None and self._hook_runner is not None:
+            from ziro.hooks.model_switch import post_model_switch
+
+            await post_model_switch(
+                self._hook_runner, self.config, self.thread_id, {**data, "to_model": model})
 
     async def rebuild_for_effort(self, effort: str) -> None:
         """/think <high|medium|low|off>: re-bind the LLM at a new reasoning effort and
@@ -567,6 +603,11 @@ class ChatSession:
             self._bind_graph()
         else:
             self.config = self._make_config()
+        if (provider, model) != prev and self._hook_runner is not None:
+            from ziro.hooks.model_switch import fire_resume_switch, model_switch_data
+
+            fire_resume_switch(self._hook_runner, self.config, thread_id,
+                               model_switch_data(prev[1] or "", model, model, "resume", []))
         # Thread-scoped plugins: reconcile MCP + refresh the sidebar for the new
         # thread's active set at the next turn-end boundary.
         self.pending_coro = self._resync_plugin_mcp()
@@ -606,6 +647,27 @@ class ChatSession:
         self.pending_plugin_trust = None
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self.config = self._make_config()
+
+    async def end_session(self, reason: str = "other") -> None:
+        """SessionEnd for the current thread, off the loop and bounded (never raises)."""
+        from ziro.runtime.runner import afire_session_end
+
+        await afire_session_end(self.profile, self.thread_id, reason=reason, runner=self._hook_runner)
+
+    async def clear_conversation(self) -> None:
+        """/clear (D96): SessionEnd (reason ``clear``) for the old thread, then a fresh thread whose first
+        SessionStart has source ``clear``. Old checkpoints stay resumable by id."""
+        await self.end_session("clear")
+        self.clear_thread()
+        self.config["configurable"]["session_start_source"] = "clear"
+
+    async def compact_now(self, instructions: str = "") -> list[str]:
+        """/compact [instructions] (D96): compact this thread now, no model call. Returns the notices."""
+        from ziro.compaction.node import run_manual_compaction
+
+        assert self.graph is not None
+        return await run_manual_compaction(self.graph, self.config, enabled=self.profile.load_compaction_config().enabled,
+                                           instructions=instructions)
 
     async def delete_thread(self, thread_id: str) -> bool:
         """/threads (Del) · REPL ``/thread delete <n|id>``: permanently delete a

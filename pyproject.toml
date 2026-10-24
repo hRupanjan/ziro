@@ -96,6 +96,11 @@ module = ["reportlab", "reportlab.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
+# regex ships no type information; hook matchers use its search timeout.
+module = ["regex", "regex.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
 # onnxruntime / tokenizers ship no type information; the ONNX embeddings use them.
 module = ["onnxruntime", "onnxruntime.*", "tokenizers", "tokenizers.*"]
 ignore_missing_imports = true

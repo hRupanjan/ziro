@@ -1003,6 +1003,40 @@ class ZiroTUI(App):
         # clear=False: _start_new_thread() clears the transcript itself.
         self._switch(self._start_new_thread(), "Started a fresh thread", clear=False)
 
+    def action_clear_conversation(self) -> None:
+        """/clear (D96): like ``action_new_thread``, but SessionEnd and the next SessionStart see ``clear``."""
+        if self.runner is None:  # F26: ignore engine-bound gestures while booting
+            return
+        if self._defer_or_run(
+            "[dim]clear queued, starts when this turn finishes[/dim]",
+            "clear",
+            lambda: self._switch_worker(self._start_new_thread(clear=True),
+                                        "Started a fresh conversation", clear=False),
+        ):
+            return
+        self._switch(self._start_new_thread(clear=True), "Started a fresh conversation", clear=False)
+
+    async def _compact_now(self, instructions: str) -> None:
+        """/compact [instructions] (D96): compact now on the graph loop; the notices go to the transcript."""
+        from rich.markup import escape
+        from ziro.plugins.text import printable_ascii
+
+        assert self.runner is not None
+        log = self.query_one(TranscriptLog)
+        try:  # the caller set `_busy` and the indicator: typed lines queue, a turn cannot start mid-compaction
+            for notice in await self._submit(self.runner.compact_now(instructions)):
+                log.write(f"[dim]{escape(notice)}[/dim]")
+            await self._refresh_usage()
+        except Exception as exc:  # noqa: BLE001 - never wedge the UI
+            log.write(f"[bold red]compact failed:[/bold red] {markup_escape(printable_ascii(str(exc)))}")
+        finally:
+            self._busy = False
+            self.query_one(WorkingIndicator).stop()
+            if self._deferred_actions:
+                await self._drain_deferred_actions()
+            if self._build_ready and self._pending_input:
+                self.call_after_refresh(self._drain_pending)
+
     def action_toggle_sidebar(self) -> None:
         """Ctrl+G / /sidebar: show or hide the right pane (todos / tools / plugins).
         Session-only — default off every launch."""
@@ -1482,6 +1516,20 @@ class ZiroTUI(App):
         if name == "new":
             self.action_new_thread()
             return True
+        if name == "clear":
+            self.action_clear_conversation()
+            return True
+        if name == "compact":
+            if self._busy:  # a turn or switch is running: compacting under it would race its checkpoint
+                log.write("[yellow]Wait for the current turn to finish, then run /compact.[/yellow]")
+                return True
+            self._busy = True
+            self.query_one(WorkingIndicator).start("Compacting…")
+            if await_turn:  # replayed from the queue inside the drain worker: run inline, do not cancel it
+                await self._compact_now(arg)
+            else:
+                self.run_worker(self._compact_now(arg), exclusive=True)
+            return True
         if name in ("thread", "threads", "resume"):
             from ziro.state.threads_index import threads_for
 
@@ -1656,7 +1704,8 @@ class ZiroTUI(App):
 
                     async def _apply_model_pick() -> None:
                         assert self.runner is not None
-                        await self.runner.switch_model(model)
+                        await self.runner.switch_model(
+                            model, source="picker", approve=self._approve_cross)
 
                     if self._defer_or_run(
                         f"[dim]{notice} queued, applies when this turn "
@@ -1675,7 +1724,9 @@ class ZiroTUI(App):
                     _picked_model,
                 )
                 return True
-            self._switch(self.runner.switch_model(arg), f"model → {arg}", clear=False)
+            self._switch(
+                self.runner.switch_model(arg, source="command", approve=self._approve_cross),
+                f"model → {arg}", clear=False)
             return True
         if name in ("capability", "cap"):
             if not arg:
@@ -2296,6 +2347,8 @@ class ZiroTUI(App):
         replay/notice/error-handling sequence at turn end (``_defer_or_run`` /
         ``_drain_deferred_actions``) instead of a parallel re-implementation
         that could drift from what ``_switch`` does when run immediately."""
+        from ziro.plugins.text import printable_ascii
+
         log = self.query_one(TranscriptLog)
         try:
             await self._submit(coro)
@@ -2316,10 +2369,10 @@ class ZiroTUI(App):
             log.write(f"[green]{notice}[/green]  [dim]({self.runner.thread_id})[/dim]")
             if replay_history:
                 await self._replay_history()  # A3: show the resumed thread's history
-        except ValueError as exc:
-            log.write(f"[red]{exc}[/red]")
+        except ValueError as exc:  # ModelSwitchRefused carries a plugin hook's reason
+            log.write(f"[red]{markup_escape(printable_ascii(str(exc)))}[/red]")
         except Exception as exc:  # noqa: BLE001 — never wedge the UI
-            log.write(f"[bold red]switch failed:[/bold red] {exc}")
+            log.write(f"[bold red]switch failed:[/bold red] {markup_escape(printable_ascii(str(exc)))}")
         finally:
             self._busy = False
             self.query_one(WorkingIndicator).stop()
@@ -2338,7 +2391,7 @@ class ZiroTUI(App):
             if self._deferred_actions:
                 await self._drain_deferred_actions()
 
-    async def _start_new_thread(self) -> None:
+    async def _start_new_thread(self, *, clear: bool = False) -> None:
         """Start a fresh thread on the same agent/model — the ONE implementation
         behind every entry point: ``/new``, ``Ctrl+N``, the in-chat picker's
         "+ New thread" row, and ``/thread new`` (which absorbed the retired
@@ -2354,7 +2407,10 @@ class ZiroTUI(App):
         sole announcer. That keeps every spelling of "start a fresh thread"
         producing byte-identical transcript output."""
         assert self.runner is not None
-        self.runner.new_thread()
+        if clear:  # SessionEnd hooks run off the loop inside
+            await self.runner.clear_conversation()
+        else:
+            self.runner.new_thread()
         await self.runner._resync_plugin_mcp()
         self._refresh_plugin_sidebar()
         log = self.query_one(TranscriptLog)
@@ -2491,7 +2547,8 @@ class ZiroTUI(App):
         self.post_message(BusyChanged(busy=True, turn_active=True))
         try:
             res = await self._submit_turn(human)
-            self._finalize_turn(res)
+            shown = await self.runner.display_reply(res) if self.runner is not None else None
+            self._finalize_turn(res, shown=shown)
             # F11: read the reply back aloud when voice is on (fail-open).
             if self._voice_on and self._voice_session is not None:
                 await asyncio.to_thread(self._voice_session.speak, res.reply)
@@ -2658,12 +2715,18 @@ class ZiroTUI(App):
             log.commit_reasoning(elapsed)
             self._reasoning_t0 = None
 
-    def _finalize_turn(self, res: "TurnResult") -> None:
-        """Commit the streamed turn to scrollback + reconcile with res.reply."""
+    def _finalize_turn(self, res: "TurnResult", *, shown: str | None = None) -> None:
+        """Commit the streamed turn to scrollback + reconcile with res.reply. ``shown`` (MessageDisplay)
+        replaces only what is printed: state, the checkpoint and voice keep res.reply."""
         log = self.query_one(TranscriptLog)
         live = self.query_one(LiveTurn)
         self._commit_reasoning_if_open(log, live)
-        if live.has_answer:
+        if shown and shown != res.reply:
+            if live.has_answer:
+                live.take_answer()
+            log.add_agent(shown)
+            self._answer_committed = True
+        elif live.has_answer:
             log.add_agent(live.take_answer())
             self._answer_committed = True
         live.clear()
