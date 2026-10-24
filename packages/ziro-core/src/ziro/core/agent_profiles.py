@@ -66,6 +66,7 @@ from ziro.core.paths import (
     resolve_config_layers,
 )
 from ziro.core.agent_models import PersonaConfig, RegistrySpec, ToolPolicy, parse_meta
+from ziro.core.safe_yaml import safe_load
 from ziro.schemas.lenient import logger as _config_log
 from ziro.schemas.lenient import validate_lenient
 
@@ -270,7 +271,7 @@ class AgentProfile:
         path = agent_dir / "settings.yaml"
         data: dict = {}
         if path.exists():
-            loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+            loaded = safe_load(path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 data = loaded
         cache[key] = data
@@ -309,7 +310,7 @@ class AgentProfile:
                 if contribution is None and legacy is not None:
                     fp = agent_dir / legacy
                     if fp.exists():
-                        loaded = yaml.safe_load(fp.read_text(encoding="utf-8")) or {}
+                        loaded = safe_load(fp.read_text(encoding="utf-8")) or {}
                         if isinstance(loaded, dict):
                             contribution = loaded
             except yaml.YAMLError as exc:
@@ -602,7 +603,7 @@ def _read_yaml(path: Path, encoding: str | None = None) -> object:
     cannot be read or parsed. ``encoding=None`` keeps the locale default that
     ``meta.yaml`` and ``registry.yaml`` have always been read with."""
     try:
-        return yaml.safe_load(path.read_text(encoding=encoding))
+        return safe_load(path.read_text(encoding=encoding))
     except (OSError, ValueError, yaml.YAMLError) as exc:  # ValueError: a decode error
         _config_log.warning("ignoring %s: %s", path, exc)
         return None

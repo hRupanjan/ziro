@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import threading
 import uuid
+from collections.abc import MutableMapping
 from typing import TYPE_CHECKING, Any, TextIO
 
 from rich.console import Console, Group
@@ -12,6 +13,8 @@ from rich.theme import Theme as RichTheme
 
 from ziro_cli.tui.theme import ASH, BONE, NEON, SLATE
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from langchain_core.messages import HumanMessage
 
     from ziro_cli.commands.session import ChatSession
@@ -970,7 +973,67 @@ def _build_parser() -> argparse.ArgumentParser:
         help="With -p: the output style for this run (a plugin style id, or "
              "'default' for none).",
     )
+    parser.add_argument(
+        "--plugin-dir", dest="plugin_dir", action="append", default=None, metavar="PATH",
+        help="Load a plugin folder or .zip for this session only (repeatable; also ZIRO_PLUGIN_DIRS).",
+    )
     return parser
+
+
+def _is_plugin_target(target: "Path") -> bool:
+    """A directory with a manifest or a standard component dir, or a ``.zip`` that holds one.
+
+    The zip check reads only the central directory (no extraction): a root-level or one-folder-deep
+    ``.claude-plugin/plugin.json`` or component marker."""
+    import zipfile
+
+    from ziro.plugins.discovery import _COMPONENT_MARKERS, _looks_like_plugin
+
+    if target.is_dir():
+        return _looks_like_plugin(target)
+    if target.suffix.lower() != ".zip":
+        return False
+    try:
+        with zipfile.ZipFile(target) as zf:
+            for name in zf.namelist()[:100_000]:
+                parts = name.strip("/").split("/")
+                for head in (parts, parts[1:]):  # at the root, or inside the one folder
+                    if head[:2] == [".claude-plugin", "plugin.json"] or (head and head[0] in _COMPONENT_MARKERS):
+                        return True
+    except (OSError, zipfile.BadZipFile, ValueError):
+        return False
+    return False
+
+
+def _apply_plugin_dirs(
+    paths: list[str] | None, environ: MutableMapping[str, str] | None = None
+) -> str | None:
+    """Fold ``--plugin-dir`` values into ``ZIRO_PLUGIN_DIRS`` (flag first, then the
+    existing env entries) so every front-end and ``/reload-plugins`` read one list.
+
+    The flag may name a relative path (the user typed it); the value written is
+    always absolute, so a later chdir or a child process cannot re-read it against
+    another directory. Naming a path grants no trust: that is ``/plugins trust``."""
+    import os
+    from pathlib import Path
+
+    env = os.environ if environ is None else environ
+    if not paths:
+        return None
+    resolved: list[str] = []
+    for raw in paths:
+        p = Path(raw).expanduser()
+        if not p.exists():
+            return f"error: --plugin-dir {raw} does not exist"
+        target = p.resolve()
+        if os.pathsep in str(target):  # ZIRO_PLUGIN_DIRS is os.pathsep separated: it would split into other paths
+            return f"error: --plugin-dir {raw} contains {os.pathsep!r} and cannot be passed through ZIRO_PLUGIN_DIRS"
+        if not _is_plugin_target(target):
+            return f"error: --plugin-dir {raw} is not a plugin folder or a .zip that holds one"
+        resolved.append(str(target))
+    existing = [s for s in env.get("ZIRO_PLUGIN_DIRS", "").split(os.pathsep) if s.strip()]
+    env["ZIRO_PLUGIN_DIRS"] = os.pathsep.join(dict.fromkeys([*resolved, *existing]))
+    return None
 
 
 def main() -> None:
@@ -1040,6 +1103,11 @@ def main() -> None:
         sys.argv = [sys.argv[0], *argv[1:]]
 
     args = _build_parser().parse_args()
+
+    err = _apply_plugin_dirs(args.plugin_dir)
+    if err:
+        print(err, file=sys.stderr)
+        sys.exit(2)
 
     # 1) HEADLESS — the -p path (back-compat with chat_once's JSON contract).
     if args.print_msg is not None:

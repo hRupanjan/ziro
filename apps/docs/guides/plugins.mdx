@@ -287,6 +287,43 @@ The `plugins` section is dangerous config. A project-layer copy is ignored
 wholesale until you trust the folder, and folder trust is content-hashed the same
 way plugin trust is. A cloned untrusted repo cannot set plugin policy on you.
 
+## Try a plugin for one session
+
+Point `--plugin-dir` at a plugin folder or a `.zip` that holds one (repeatable), or export
+`ZIRO_PLUGIN_DIRS` (absolute paths, separated by `:`, `;` on Windows):
+
+```bash
+ziro --plugin-dir ~/src/my-plugin
+ZIRO_PLUGIN_DIRS=~/src/my-plugin ziro plugin list    # `ziro plugin ...` reads the variable only
+```
+
+The plugin loads for that session only, with nothing written to the installed, enabled or
+trust records. It gets an id of its own, `inline/<hash>/<name>`, where the hash comes from
+where the plugin lives: **config values, secrets, data and trust belong to that source**, so
+two plugins that happen to share a name never see each other's settings, and moving the
+folder (or rebuilding the zip) asks again. An installed plugin with the same name is replaced
+for the session. Switch an inline plugin off with `"<name>@inline": false` in the
+`enabledPlugins` of your Claude Code settings.
+
+An inline plugin is **never trusted by being named**: hooks, stdio MCP servers and remote MCP
+servers stay off until you run `/plugins trust inline/<hash>/<name>` (the id is shown in
+`/plugins` and `ziro plugin info`). Because a folder loaded this way is not copied, a root
+`node_modules` or `.mcpb-cache` that holds files (code the content hash cannot cover) makes the
+plugin impossible to trust; remove it or install the plugin instead. A `.zip` is unpacked
+into a Ziro-owned cache, never your working directory.
+
+## Check a plugin before you ship it
+
+```bash
+ziro plugin validate .            # a plugin folder, or a marketplace folder
+ziro plugin validate . --strict   # warnings fail too
+ziro plugin validate . --json
+```
+
+The validator only reads: it extracts nothing, hashes nothing and writes no file. It reports
+errors (the plugin or a component would not load, including a `hooks/hooks.json`, `.mcp.json`
+or `.lsp.json` that is not valid JSON), warnings and notes, and exits non-zero on an error.
+
 ## The SDK is hermetic
 
 A code-first `create_agent(...)` surfaces **zero** plugins by default, so the same

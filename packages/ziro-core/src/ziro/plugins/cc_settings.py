@@ -7,7 +7,6 @@ import json
 import os
 import posixpath
 import re
-import stat
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,6 +14,8 @@ from types import MappingProxyType
 from urllib.parse import urlsplit
 
 from loguru import logger
+
+from ziro.core.readonly import read_capped
 
 _ALIASES: dict[str, str] = {
     "extraKnownMarketplaces": "additionalMarketplaces",
@@ -75,23 +76,23 @@ def settings_files_stamp(project_dir: Path | None = None) -> tuple[object, ...]:
 _MAX_BYTES = 1_048_576  # a settings file is small; more is hostile or not a settings file
 
 
-def _read(path: Path) -> dict[str, object]:
+def _read(path: Path, *, strict: bool = False) -> dict[str, object]:
     # Only a regular file under the cap is opened: a FIFO would block forever and /dev/zero would
     # exhaust memory, and a cloned project controls this path before any trust check.
     # ValueError covers bad JSON and non-UTF-8; RecursionError a deeply nested file;
-    # OSError covers EACCES, a missing file and a symlink loop.
+    # OSError covers EACCES and a symlink loop. A missing file is empty either way; ``strict`` makes
+    # every OTHER failure a ValueError, for a caller that must not mistake "unreadable" for "unset".
     try:
-        st = path.stat()
-        if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_BYTES:
-            return {}
-        with path.open("rb") as f:
-            raw = f.read(_MAX_BYTES + 1)
-        if len(raw) > _MAX_BYTES:
-            return {}
-        data = json.loads(raw.decode("utf-8"))
-    except (OSError, ValueError, RecursionError, MemoryError):
+        data = json.loads(read_capped(path, _MAX_BYTES).decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("not a JSON object")
+    except (FileNotFoundError, NotADirectoryError):
         return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, RecursionError, MemoryError) as exc:
+        if strict:
+            raise ValueError(f"{path} is unreadable or malformed") from exc
+        return {}
+    return data
 
 
 def _get(layer: Mapping[str, object], key: str) -> object:
@@ -113,17 +114,18 @@ def _entries(value: object) -> dict[str, Mapping[str, object]]:
     return {k: MappingProxyType(dict(v)) for k, v in value.items() if isinstance(v, dict)}
 
 
-def load_cc_settings(project_dir: Path | None) -> CCSettings:
+def load_cc_settings(project_dir: Path | None, *, raise_unreadable: bool = False) -> CCSettings:
     """Merge the plugin keys of the user, project and local CC settings files.
-    Never raises; an unreadable file counts as empty."""
+    Never raises; an unreadable file counts as empty. ``raise_unreadable`` raises ``ValueError`` instead
+    when a settings file EXISTS but cannot be read as a JSON object."""
     try:
-        user = _read(user_settings_dir() / "settings.json")
+        user = _read(user_settings_dir() / "settings.json", strict=raise_unreadable)
         project: dict[str, object] = {}
         local: dict[str, object] = {}
         trusted = False
         if project_dir is not None:
-            project = _read(project_dir / ".claude" / "settings.json")
-            local = _read(project_dir / ".claude" / "settings.local.json")
+            project = _read(project_dir / ".claude" / "settings.json", strict=raise_unreadable)
+            local = _read(project_dir / ".claude" / "settings.local.json", strict=raise_unreadable)
             if project or local:
                 from ziro.core import trust
 
@@ -170,6 +172,8 @@ def load_cc_settings(project_dir: Path | None) -> CCSettings:
             blocked_marketplaces=tuple(blocked),
         )
     except Exception:  # noqa: BLE001, a settings file must never break discovery
+        if raise_unreadable:
+            raise
         logger.debug("cc settings unreadable")
         return CCSettings()
 

@@ -2,7 +2,7 @@
 
 Mirrors the in-chat `/plugins` command (F34.3) for a headless / scripting surface:
 ``ziro plugin {list | install | remove | enable | disable | update | retrust | info | config |
-trust | untrust | marketplace {add|list|remove|search|auto-update|accept|decline}}``. An id is
+trust | untrust | validate | marketplace {add|list|remove|search|auto-update|accept|decline}}``. An id is
 ``market/plugin``, ``plugin@market`` or ``market:plugin``. Consent is interactive on a TTY, else
 fail-closed (``auto_deny_dangerous``); ``--yes`` trusts, ``--safe`` installs with
 dangerous parts inert. Exit codes: 0 done, 1 failed or refused, 2 the user cancelled.
@@ -503,6 +503,11 @@ def _trust(args: argparse.Namespace, trust_it: bool) -> int:
         if input("Trust this plugin? [y/N] ").strip().lower() not in ("y", "yes"):
             print("not trusted")
             return 1
+    unhashed = trust.unhashed_root_content(fresh.id, base)
+    if unhashed:
+        print(printable_ascii(f"cannot trust {plugin.id}: {', '.join(unhashed)} at the plugin root holds code "
+                              "the trust hash does not cover"))
+        return 1
     if not trust.record_plugin_trust(fresh.id, base, fresh.trust_entry, expected_hash=digest):
         print(printable_ascii(f"plugin changed on disk, run trust again: {plugin.id}"))
         return 1
@@ -650,6 +655,11 @@ def build_parser() -> argparse.ArgumentParser:
     ut = sub.add_parser("untrust", help="Revoke trust for a plugin.")
     ut.add_argument("id")
 
+    va = sub.add_parser("validate", help="Check a plugin or marketplace directory.")
+    va.add_argument("path")
+    va.add_argument("--strict", action="store_true", help="Treat warnings as failures.")
+    va.add_argument("--json", action="store_true", help="Print the result as JSON.")
+
     rm = sub.add_parser("remove")
     rm.add_argument("id")
     rm.add_argument("--keep-data", action="store_true", help="Keep the plugin's data dir.")
@@ -689,7 +699,24 @@ def run(argv: list[str]) -> int:
         return 1
 
 
+def _validate(args: argparse.Namespace) -> int:
+    """Read-only: analyses the tree, never builds the registry or touches plugin state."""
+    import json
+    from pathlib import Path
+
+    from ziro.plugins import validate
+
+    reports = validate.validate_path(Path(args.path))
+    if args.json:
+        print(json.dumps(validate.to_json(reports, strict=args.strict), indent=2))
+    else:
+        print(validate.render_text(reports, strict=args.strict))
+    return 1 if validate.overall(reports, strict=args.strict) == "failed" else 0
+
+
 def _dispatch(args: argparse.Namespace) -> int:
+    if args.cmd == "validate":
+        return _validate(args)
     if args.cmd in ("install", "marketplace"):
         # Preapproved marketplaces must be registered before any marketplace
         # resolution — this one call site benefits both `install market:plugin`

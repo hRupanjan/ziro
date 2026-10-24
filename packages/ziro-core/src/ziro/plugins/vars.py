@@ -17,6 +17,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from ziro.core.paths import resolve_user_root
+from ziro.core.readonly import is_read_only
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +93,8 @@ def _claim_data_dir(directory: Path, plugin_id: str) -> Path:
 
 
 def plugin_data_dir(plugin_id: str) -> Path:
+    if is_read_only():  # a validation run computes the path; it never creates or claims it
+        return _data_dir_path(plugin_id)
     d = _claim_data_dir(_data_dir_path(plugin_id), plugin_id)
     try:
         d.mkdir(parents=True, exist_ok=True)

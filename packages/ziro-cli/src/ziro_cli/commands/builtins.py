@@ -1885,6 +1885,11 @@ def _plugins_trust(session: ChatSession, rest: str, console: Console, trust_it: 
             console.print(f"[dim]Nothing trusted yet. Run /plugins trust {pid} again to trust exactly this.[/dim]")
             return CommandResult()
         session.pending_plugin_trust = None
+        unhashed = trust.unhashed_root_content(fresh.id, base)
+        if unhashed:
+            console.print(escape(f"cannot trust {pid}: {', '.join(unhashed)} at the plugin root holds code "
+                                 "the trust hash does not cover"))
+            return CommandResult()
         if not trust.record_plugin_trust(fresh.id, base, fresh.trust_entry, expected_hash=digest):
             console.print(f"[yellow]plugin changed on disk, run trust again: {pid}[/yellow]")
             return CommandResult()

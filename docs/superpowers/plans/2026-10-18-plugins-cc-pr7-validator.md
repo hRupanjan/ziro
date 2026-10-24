@@ -17,6 +17,13 @@
 - Baseline: `.nightly/baseline-failures.txt` from the runbook's "Setup (once)". If it is absent (a fresh server), create it exactly as that section does before Task 1. Record the "PR 7 start commit" (`git rev-parse HEAD`) in the run log `docs/superpowers/plans/2026-10-18-plugins-cc-log.md`.
 - Impact scan before: `.nightly/scan-pr6.json` (written by PR 6's gates). If it is absent, write it now from this branch tip: `python scripts/plugins_cc_scan.py --json > .nightly/scan-pr6.json` (the script's default root is the server's real `~/.claude/plugins`; this runs outside pytest).
 
+**Run notes:**
+- BASE DEVIATION: PR 7 is cut from `audit/plugins-cc-merged` (PR #159, the independent security-audit fixes on top of PR 6), NOT from `feat/plugins-cc-6-extras`: `git switch -c feat/plugins-cc-7-validator audit/plugins-cc-merged` (that branch is checked out in another worktree, so the new branch is cut from it instead). PR 7 start commit: `83c6484e4f46a7f83be08494212ba21f34efd1c0`. The `.nightly/baseline-failures.txt` baseline (empty) and `.nightly/scan-pr6.json` already existed.
+- Trailer on this run's commits: `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>` (the operator's instruction replaces the trailer named in Global Constraints).
+- Tasks 3 and 3a hardening beyond the plan: MCP url parsing catches `ValueError` (a malformed IPv6 host), a config nested beyond the JSON encoder is skipped, and a `validate_open_standard` exception becomes a `skills.<folder>: frontmatter could not be checked` warning; `test_validating_a_bundle_plugin_writes_nothing` pins that validating a plugin with an `.mcpb` bundle creates no file anywhere (`apply_extras` only reads the archive manifest at import time).
+- Task 2 deviations: PR 1 reports a manifest path that does not start with `./` as `<key> path must start with "./": <rel>` (the loader drops it), so `classify_import_note` treats `path must start with "./"` and `path must be a string` as errors (Decision 2: the loader drops the thing), and the plan's `test_escaping_path_is_error` uses `./../x.md` for the real-escape case with a new `test_path_without_dot_slash_is_error`. Hardening beyond the plan (the tree is untrusted input): a `plugin.json` over 1 MiB is refused before `load_manifest` reads it, the validator's own re-read is size capped and catches `RecursionError`, and `validate_plugin_dir` wraps the whole analysis so any exception becomes `Import failed: <Type>: <msg>`; a path that exists but is not a directory reports `<path> is not a plugin or marketplace directory`.
+- Tasks 6 and 7 deviations: the zip goes through PR 6's `bundles.ensure_extracted` (which wraps PR 5's `safe_extract`: tree named `<stem>-<sha256[:12]>`, bound to the zip's sha256 by a record outside the tree, verified against the archive on every call, rebuilt on mismatch, superseded trees pruned) instead of the plan's own `.complete`-marker extraction, so a root-layout zip's tree is `<stem>-<12 hex>` and its manifest-less plugin name comes from the stem (`name_hint`); `test_zip_root_layout_named_after_stem` asserts that. `disabled_inline_names` honors PR 4's rule that an untrusted project can only switch a plugin OFF, so the plan test records trust for its project dir first. The fold lives in `inline.fold_inline` (discovery already has a stdlib `logger`; inline logs through loguru). Beyond the plan: an inline plugin's MCP servers (remote ones too) need `plugin_dangerous_allowed` because there is no install consent; the env list is capped at 16 entries; `/` and the home dir are refused; manifest names with separators, `@`, `:`, `..`, control or bidi characters are skipped; unreadable disable flags load nothing; an inline plugin never takes the id of an installed plugin with another name.
+
 ## Global Constraints
 
 - No em-dashes in user-facing text (validator messages, CLI output, log lines, docstrings, help strings, AGENTS.md, the PR body).
@@ -82,7 +89,7 @@
   - `SUMMARY: dict[Result, str] = {"passed": "Validation passed", "passed_with_warnings": "Validation passed with warnings", "failed": "Validation failed"}`.
   - `def check_name(name: str, *, what: str = "Plugin", reserved: bool = True) -> list[Finding]` implementing Decision 6 with the Decision 3 strings (`what` replaces the leading `Plugin` in the empty, character and kebab messages; the reserved and "reads as" messages always say `Plugin name`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_validate_names.py
@@ -166,8 +173,8 @@ def test_rules_come_from_the_vendor_policy(monkeypatch):
     assert check_name("claude-code") == []          # nothing hardcoded in validate.py
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_validate_names.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.validate'`.
-- [ ] **Step 3: Implement** in `validate.py` (module docstring: what it validates, that it is standalone per D19, ASCII-only messages):
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_validate_names.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.validate'`.
+- [x] **Step 3: Implement** in `validate.py` (module docstring: what it validates, that it is standalone per D19, ASCII-only messages):
 
 ```python
 _SEP_RUN = re.compile(r"[\s_.\-]+")
@@ -198,8 +205,8 @@ def check_name(name: str, *, what: str = "Plugin", reserved: bool = True) -> lis
 ```
 
   Plus `Finding`, `ValidationReport`, `overall`, `SUMMARY` as in Interfaces (`_RANK = {"passed": 0, "passed_with_warnings": 1, "failed": 2}` for `overall`).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_validate_names.py tests/test_plugin_vendor_policy.py -q -p no:cacheprovider` (PR 5's `test_no_other_module_hardcodes_vendor_lists` must stay green with `validate.py` added). Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): validator report types and CC plugin name rules from the vendor policy (D102)` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_validate_names.py tests/test_plugin_vendor_policy.py -q -p no:cacheprovider` (PR 5's `test_no_other_module_hardcodes_vendor_lists` must stay green with `validate.py` added). Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): validator report types and CC plugin name rules from the vendor policy (D102)` (trailer).
 
 ### Task 2: Plugin directory checks (manifest level)
 
@@ -214,7 +221,7 @@ def check_name(name: str, *, what: str = "Plugin", reserved: bool = True) -> lis
   - `def classify_import_note(message: str, *, from_manifest: bool) -> Level` (Decision 2).
   - `def validate_plugin_dir(plugin_dir: Path) -> ValidationReport`, in this order: (1) missing dir: `<path> does not exist`, return; (2) `manifest, merrs = load_manifest(plugin_dir)`; (3) when `.claude-plugin/plugin.json` is absent: note `NO_MANIFEST`; when it exists and `manifest is not None`: re-read it with `json.loads` into `raw: dict[str, object]` (skip if not a dict) and run unknown-key warnings (sorted), the missing-`name` error, and the three `plugin.json has no "<f>"` warnings (falsy value counts as missing); (4) `report.name` = the manifest `name` when it is a non-empty string, else the directory name; `check_name(report.name)` findings are added unless the manifest exists without a `name`; (5) root `plugin.json`: warning `PLUGIN_JSON_AT_ROOT`; root `CLAUDE.md`: warning `CLAUDE_MD_AT_ROOT`; (6) when `raw` has `userConfig`: every `parse_user_config` error string as an error; (7) every `merrs` string with `classify_import_note(m, from_manifest=True)`; (8) `plugin = import_claude_code(plugin_dir, source=PluginSource(kind="local", locator=str(plugin_dir)), scope="user", origin=_origin_for(plugin_dir))` inside `try/except Exception as exc` (error `Import failed: <exc>`), then every `plugin.import_errors` string with `from_manifest=False`. Task 3 adds the component checks after step 8. `_origin_for(plugin_dir) -> PluginOrigin`: `"claude-code"` when `plugin_dir.resolve()` lies inside `cc_settings.user_settings_dir().resolve()` (honors `CLAUDE_CONFIG_DIR`, D67/D85), else `"marketplace"`; so a bundle of a Claude Code install extracts under the Ziro data dir (D81), never inside `~/.claude`. `import_claude_code` is imported at module top of `validate.py` (a `ziro.plugins` module, import-light).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_validate_plugin.py
@@ -335,8 +342,8 @@ def test_classification_table():
     assert classify_import_note("anything else", from_manifest=True) == "error"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_validate_plugin.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'CLAUDE_MD_AT_ROOT' from 'ziro.plugins.validate'`.
-- [ ] **Step 3: Implement** the Interfaces above. Paths in messages use `Path.as_posix()`. `classify_import_note`:
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_validate_plugin.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'CLAUDE_MD_AT_ROOT' from 'ziro.plugins.validate'`.
+- [x] **Step 3: Implement** the Interfaces above. Paths in messages use `Path.as_posix()`. `classify_import_note`:
 
 ```python
 _ERROR_MARKERS = ("path escapes plugin directory", "path not found", "is not a valid URL",
@@ -353,8 +360,8 @@ def classify_import_note(message: str, *, from_manifest: bool) -> Level:
     return "error" if from_manifest else "note"
 ```
 
-- [ ] **Step 4: Run** the same command plus `uv run pytest tests/test_plugin_validate_names.py tests/test_plugins_import.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): validate plugin manifests, D61 and root CLAUDE.md` (trailer).
+- [x] **Step 4: Run** the same command plus `uv run pytest tests/test_plugin_validate_names.py tests/test_plugins_import.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): validate plugin manifests, D61 and root CLAUDE.md` (trailer).
 
 ### Task 3: Hook and MCP checks
 
@@ -368,7 +375,7 @@ def classify_import_note(message: str, *, from_manifest: bool) -> Level:
   - `def has_unquoted_plugin_root(command: str) -> bool` (Decision 7).
   - `def _check_hooks(components: Sequence[PluginComponent], report: ValidationReport) -> None` and `def _check_mcp(components: Sequence[PluginComponent], declared: set[str], report: ValidationReport) -> None` (Decision 8), called from `validate_plugin_dir` as step 9 with `declared` = the keys of `parse_user_config(raw["userConfig"])[0]` (empty set when absent).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_validate_components.py
@@ -467,8 +474,8 @@ def test_declared_user_config_is_accepted(tmp_path):
     assert r.errors == []
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_validate_components.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'has_unquoted_plugin_root'`.
-- [ ] **Step 3: Implement.** Scanner:
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_validate_components.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'has_unquoted_plugin_root'`.
+- [x] **Step 3: Implement.** Scanner:
 
 ```python
 _ROOT_VAR = "${CLAUDE_PLUGIN_ROOT}"
@@ -491,8 +498,8 @@ def has_unquoted_plugin_root(command: str) -> bool:
 ```
 
   `_check_hooks`: for each `kind == "hook"` component, skip when `payload.get("args")` is a non-empty list or `str(payload.get("shell", "")).lower() == "powershell"`; warn per Decision 3 with `event = str(payload.get("cc_event", ""))` and `cmd[:60]`. `_check_mcp`: for each `kind == "mcp_server"` component, `cfg = payload.get("config")`; not a dict or neither key: the dropped error and continue; user_config refs over `json.dumps(cfg)`; when `cfg.get("url")` is a string and `"command"` is absent: the absolute and plaintext checks with `urllib.parse.urlsplit` (`host = parts.hostname or ""`; loopback via `host == "localhost" or host.endswith(".localhost")` or `ipaddress.ip_address(host).is_loopback` inside `try/except ValueError`); headers: when `cfg.get("headers")` is a dict, each string value per Decision 8 (`_CRED_SCHEME = re.compile(r"(?i)^(bearer|basic|token)\s+\S{8,}$")`, `_CRED_NAME = re.compile(r"(?i)auth|token|key|secret|password")`, `_CRED_VALUE = re.compile(r"[A-Za-z0-9._~+/=_\-]{16,}")` with `fullmatch`).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_validate_components.py tests/test_plugin_validate_plugin.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): validator hook quoting and MCP entry checks` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_validate_components.py tests/test_plugin_validate_plugin.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): validator hook quoting and MCP entry checks` (trailer).
 
 ### Task 3a: Open-standard skill frontmatter warnings (D86)
 
@@ -506,7 +513,7 @@ def has_unquoted_plugin_root(command: str) -> bool:
   - `SKILL_NAME_FOLDER: str = 'skills.{folder}: name "{name}" differs from its folder name; Claude Code uses the name, the Agent Skills standard requires them to match'` (a `str.format` template; Decision 19).
   - `def _check_skills(components: Sequence[PluginComponent], plugin_dir: Path, report: ValidationReport) -> None`, called from `validate_plugin_dir` as step 10 (after Task 3's step 9): for each `kind == "skill"` component, `fm = comp.payload.get("frontmatter")`; skip when it is not a `Mapping`; `folder = str(comp.payload.get("skill_id") or Path(comp.path).parent.name or plugin_dir.name)`; every string of `validate_open_standard(fm)` becomes the warning `f"skills.{folder}: {msg}"`; when `fm.get("name")` is a non-empty `str` that differs from `folder`, the warning `SKILL_NAME_FOLDER.format(folder=folder, name=name)`. Warnings only, never errors (D86: CC accepts both forms and the override). `validate_open_standard` is imported inside `_check_skills` (keeps `validate.py` import-light; `ziro.skills` is not imported at module top). Commands get no open-standard check (the standard covers skills; a command's name comes from its file name).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_validate_skills.py
@@ -560,10 +567,10 @@ def test_cc_allowed_tools_forms_do_not_warn(tmp_path):
     assert validate_plugin_dir(_plugin(tmp_path, skills)).warnings == []
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_validate_skills.py -q -p no:cacheprovider`. Expected: FAIL: `test_open_standard_violations_are_warnings_from_the_single_parser` and `test_name_differing_from_folder_is_a_warning` (no `skills.` warnings yet); the other two pass. An `ImportError` on `ziro.skills.frontmatter` means PR 2's D86 seam is missing: stop (runbook stop rule) and log it.
-- [ ] **Step 3: Implement** the interfaces above. Keep the folder and messages ASCII; `folder` and `name` are the user's own text (allowed by Global Constraints).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_validate_skills.py tests/test_plugin_validate_plugin.py tests/test_plugin_validate_components.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): validator warns on open-standard skill frontmatter (D86)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_validate_skills.py -q -p no:cacheprovider`. Expected: FAIL: `test_open_standard_violations_are_warnings_from_the_single_parser` and `test_name_differing_from_folder_is_a_warning` (no `skills.` warnings yet); the other two pass. An `ImportError` on `ziro.skills.frontmatter` means PR 2's D86 seam is missing: stop (runbook stop rule) and log it.
+- [x] **Step 3: Implement** the interfaces above. Keep the folder and messages ASCII; `folder` and `name` are the user's own text (allowed by Global Constraints).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_validate_skills.py tests/test_plugin_validate_plugin.py tests/test_plugin_validate_components.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): validator warns on open-standard skill frontmatter (D86)` (trailer).
 
 ### Task 4: Marketplace directory checks
 
@@ -578,7 +585,7 @@ def test_cc_allowed_tools_forms_do_not_warn(tmp_path):
   - `def find_marketplace_file(directory: Path) -> Path | None`.
   - `def validate_marketplace(market_file: Path, *, market_dir: Path) -> ValidationReport` (kind `marketplace`, `name` = the JSON `name` when a string). Order: JSON parse (`json.JSONDecodeError` gives the Decision 3 string with `exc.msg`, `exc.lineno`, `exc.colno`; return), object check (return), required fields, unknown keys (sorted), marketplace name via `check_name(name, what="Marketplace", reserved=False)`, entries (in index order: required fields, `check_name(entry_name)`, duplicate names, source checks, version check), then `renames`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_validate_marketplace.py
@@ -683,8 +690,8 @@ def test_official_marketplace_name_is_not_reserved(tmp_path):
     assert r.result() == "passed"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_validate_marketplace.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'validate_marketplace'`.
-- [ ] **Step 3: Implement** per Decision 9. Source handling per entry (`label = f'plugins[{i}] "{name}"'`):
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_validate_marketplace.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'validate_marketplace'`.
+- [x] **Step 3: Implement** per Decision 9. Source handling per entry (`label = f'plugins[{i}] "{name}"'`):
 
 ```python
 def _has_dotdot(path: str) -> bool:
@@ -714,8 +721,8 @@ def _rename_resolves(start: str, renames: Mapping[str, object], names: set[str])
     return cur in names
 ```
 
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): validate marketplace.json entries, sources and renames` (trailer).
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): validate marketplace.json entries, sources and renames` (trailer).
 
 ### Task 5: `validate_path`, rendering and `ziro plugin validate`
 
@@ -730,7 +737,7 @@ def _rename_resolves(start: str, renames: Mapping[str, object], names: set[str])
   - `def render_text(reports: Sequence[ValidationReport], *, strict: bool = False) -> str` and `def to_json(reports: Sequence[ValidationReport], *, strict: bool = False) -> dict[str, object]` (Decision 11).
   - CLI: `ziro plugin validate <path> [--strict] [--json]`; `_validate(args) -> int` returns 1 when `overall(...) == "failed"`, else 0. The validator never builds the plugin registry.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_validate_cli.py
@@ -823,10 +830,10 @@ def test_validate_does_not_build_the_registry(tmp_path):
     assert disc._REGISTRY is seeded
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_validate_cli.py -q -p no:cacheprovider`. Expected: FAIL, `SystemExit: 2` from argparse (`invalid choice: 'validate'`).
-- [ ] **Step 3: Implement.** `validate_path`: `p = path` (no `resolve()`, so report paths match what the user typed); a file named `plugin.json` whose parent is `.claude-plugin` gives `[validate_plugin_dir(p.parent.parent)]`; a file named `marketplace.json` gives `[validate_marketplace(p, market_dir=<p.parent.parent when parent is .claude-plugin, p.parent.parent.parent when parent is plugins under .agents, else p.parent>)]`; a directory per Decision 10 (plugin report first). `render_text` per Decision 11 (`f"Validating {r.kind} {r.path}"`, then `f"  error: {m}"` and so on). `to_json` with `"path": str(r.path)`. CLI: in `build_parser`, `va = sub.add_parser("validate", help="Check a plugin or marketplace directory.")`, `va.add_argument("path")`, `va.add_argument("--strict", action="store_true", help="Treat warnings as failures.")`, `va.add_argument("--json", action="store_true", help="Print the result as JSON.")`; in `run`, `if args.cmd == "validate": return _validate(args)` before the other branches (no `_register_preapproved_best_effort`); `_validate` imports `ziro.plugins.validate` lazily, prints `json.dumps(to_json(...), indent=2)` or `render_text(...)`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_validate_cli.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(cli): ziro plugin validate with --strict and --json` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_validate_cli.py -q -p no:cacheprovider`. Expected: FAIL, `SystemExit: 2` from argparse (`invalid choice: 'validate'`).
+- [x] **Step 3: Implement.** `validate_path`: `p = path` (no `resolve()`, so report paths match what the user typed); a file named `plugin.json` whose parent is `.claude-plugin` gives `[validate_plugin_dir(p.parent.parent)]`; a file named `marketplace.json` gives `[validate_marketplace(p, market_dir=<p.parent.parent when parent is .claude-plugin, p.parent.parent.parent when parent is plugins under .agents, else p.parent>)]`; a directory per Decision 10 (plugin report first). `render_text` per Decision 11 (`f"Validating {r.kind} {r.path}"`, then `f"  error: {m}"` and so on). `to_json` with `"path": str(r.path)`. CLI: in `build_parser`, `va = sub.add_parser("validate", help="Check a plugin or marketplace directory.")`, `va.add_argument("path")`, `va.add_argument("--strict", action="store_true", help="Treat warnings as failures.")`, `va.add_argument("--json", action="store_true", help="Print the result as JSON.")`; in `run`, `if args.cmd == "validate": return _validate(args)` before the other branches (no `_register_preapproved_best_effort`); `_validate` imports `ziro.plugins.validate` lazily, prints `json.dumps(to_json(...), indent=2)` or `render_text(...)`.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_validate_cli.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(cli): ziro plugin validate with --strict and --json` (trailer).
 
 ### Task 6: `ziro.plugins.inline` (env list, zip, disable flags, loading)
 
@@ -845,7 +852,7 @@ def test_validate_does_not_build_the_registry(tmp_path):
   - `def disabled_inline_names(*, project_dir: Path | None, enabled_state: Mapping[str, bool]) -> set[str]` (Decision 15).
   - `def load_inline_plugins(paths: Sequence[Path], *, project_dir: Path | None, enabled_state: Mapping[str, bool], cache_root: Path | None = None) -> list[Plugin]` (Decisions 13 to 15; per path `try/except Exception` logs `logger.warning("--plugin-dir {}: {}", path, exc)` and continues; a name that is empty or matches `[\s/\\:@]` is logged and skipped; disabled names log `logger.info("--plugin-dir {}@inline is disabled by settings", name)`; duplicates log `logger.warning("--plugin-dir {}@inline is given twice; keeping {}", name, first_dir)`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_inline.py
@@ -959,8 +966,8 @@ def test_load_inline_plugins(tmp_path):
     assert "missing" in text
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_inline.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'inline' from 'ziro.plugins'`.
-- [ ] **Step 3: Implement** per Interfaces and Decisions 13 to 16. Zip core (PR 5's extractor validates every entry before writing anything):
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_inline.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'inline' from 'ziro.plugins'`.
+- [x] **Step 3: Implement** per Interfaces and Decisions 13 to 16. Zip core (PR 5's extractor validates every entry before writing anything):
 
 ```python
 def extract_plugin_zip(zip_path: Path, *, cache_root: Path | None = None) -> Path:
@@ -985,8 +992,8 @@ def extract_plugin_zip(zip_path: Path, *, cache_root: Path | None = None) -> Pat
 ```
 
   `_plugin_root(dest)`: `dest` when `_looks_like_plugin(dest)`; else the single non-dot subdirectory when there is exactly one and it looks like a plugin; else `InlinePluginError(f"{dest.name}: no plugin found in the archive")`. `disabled_inline_names` takes `load_cc_settings(project_dir).enabled_plugins` (PR 4 already merged user, project and local), keeps keys ending `@inline` whose value `is False`, then adds the Ziro-state keys. `load_inline_plugins` sets `plugin.id = f"{INLINE_MARKET}/{plugin.name}"` and `plugin.origin = "inline"`; it never writes any state file.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): session-only inline plugins from dirs and zips` (trailer).
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): session-only inline plugins from dirs and zips` (trailer).
 
 ### Task 7: Fold inline plugins into discovery
 
@@ -998,7 +1005,7 @@ def extract_plugin_zip(zip_path: Path, *, cache_root: Path | None = None) -> Pat
 - Consumes: Task 6; `trust.record_plugin_trust`, `trust.plugin_dangerous_allowed` (existing); `discovery.enabled_plugin_mcp_servers(*, headless, active_ids)` (existing public name).
 - Produces: `discover_plugins(*, native_roots=None, claude_code_dir=None, enabled_state=None, inline_dirs: list[Path] | None = None) -> list[Plugin]` (keep every keyword PR 1 to 6 added). `inline_dirs=None` means `inline.plugin_dirs_from_env()`. After all other sources are merged into the `seen` dict and before the enabled-flag pass: `load_inline_plugins(inline_dirs, project_dir=cc_settings.default_project_dir(), enabled_state=enabled_state)`, then for each inline plugin delete every `seen` entry whose `Plugin.name` equals its name with `logger.info("--plugin-dir {}@inline replaces installed plugin {} for this session", name, pid)`, then `seen[ip.id] = ip`. Import `inline` and `cc_settings` inside the function. `reload_registry` and `/reload-plugins` are unchanged: they call `discover_plugins()` with defaults, which re-reads the env list and re-extracts a changed zip.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_inline_discovery.py
@@ -1103,10 +1110,10 @@ def test_inline_trust_is_keyed_by_content_hash(tmp_path, monkeypatch):
     assert discovery.enabled_plugin_mcp_servers(active_ids={"inline/foo"}) == {}
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_inline_discovery.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: discover_plugins() got an unexpected keyword argument 'inline_dirs'`.
-- [ ] **Step 3: Implement** the Produces above. Add `from loguru import logger` at module top. Update the module docstring with one sentence: `--plugin-dir` / `ZIRO_PLUGIN_DIRS` plugins load last for the session as `inline/<name>` and replace same-named plugins.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_inline_discovery.py tests/test_plugins_discovery.py tests/test_plugin_mcp_scope.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(plugins): --plugin-dir plugins replace same-named installs per session` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_inline_discovery.py -q -p no:cacheprovider`. Expected: FAIL, `TypeError: discover_plugins() got an unexpected keyword argument 'inline_dirs'`.
+- [x] **Step 3: Implement** the Produces above. Add `from loguru import logger` at module top. Update the module docstring with one sentence: `--plugin-dir` / `ZIRO_PLUGIN_DIRS` plugins load last for the session as `inline/<name>` and replace same-named plugins.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_inline_discovery.py tests/test_plugins_discovery.py tests/test_plugin_mcp_scope.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(plugins): --plugin-dir plugins replace same-named installs per session` (trailer).
 
 ### Task 8: `--plugin-dir` flag (trust through PR 2's `/plugins trust <id>`)
 
@@ -1121,7 +1128,7 @@ def test_inline_trust_is_keyed_by_content_hash(tmp_path, monkeypatch):
   - `def _apply_plugin_dirs(paths: list[str] | None, environ: MutableMapping[str, str] | None = None) -> str | None` (Decision 12; returns the error line for the first missing path, else writes the env and returns `None`; `None`/empty `paths` changes nothing).
   - In `main()`: `err = _apply_plugin_dirs(args.plugin_dir)`; on `err`, `print(err, file=sys.stderr)` and `sys.exit(2)`. Placed before the `-p` branch, so `-p`, the TUI and the REPL all run with it.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_dir_flag.py
@@ -1209,8 +1216,8 @@ def test_pr2_trust_command_trusts_an_inline_plugin(tmp_path, monkeypatch):
     assert any("trusted" in line for line in con.lines)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_dir_flag.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'Namespace' object has no attribute 'plugin_dir'` (first test) and `AttributeError: module 'ziro_cli.main' has no attribute '_apply_plugin_dirs'`.
-- [ ] **Step 3: Implement** the Produces above. `_apply_plugin_dirs` body:
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_dir_flag.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'Namespace' object has no attribute 'plugin_dir'` (first test) and `AttributeError: module 'ziro_cli.main' has no attribute '_apply_plugin_dirs'`.
+- [x] **Step 3: Implement** the Produces above. `_apply_plugin_dirs` body:
 
 ```python
 def _apply_plugin_dirs(
@@ -1236,8 +1243,8 @@ def _apply_plugin_dirs(
 ```
 
   (`MutableMapping` from `collections.abc` at module top.) Keep `import ziro_cli.main` torch-free: no new module-level engine imports.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_dir_flag.py tests/test_plugin_info_trust.py tests/test_plugins_command_thread_scope.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider` plus every test file matching `grep -l "_build_parser\|ziro_cli.main" tests/*.py`. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(cli): --plugin-dir flag for session-only plugins` (trailer).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_dir_flag.py tests/test_plugin_info_trust.py tests/test_plugins_command_thread_scope.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider` plus every test file matching `grep -l "_build_parser\|ziro_cli.main" tests/*.py`. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(cli): --plugin-dir flag for session-only plugins` (trailer).
 
 ### Task 9: Acceptance over the server's real Claude Code plugins (outside pytest)
 
@@ -1248,7 +1255,7 @@ def _apply_plugin_dirs(
 **Interfaces:**
 - Consumes: Tasks 1 to 5 and the server's real `<CLAUDE_CONFIG_DIR or ~/.claude>/plugins/cache/` and `.../plugins/marketplaces/` (read-only; nothing here writes there: CC-dir plugins import as `claude-code`, whose bundle cache is the Ziro data dir, D81).
 
-- [ ] **Step 1: Run the CLI over every real target** and save the output. The validator imports plugins under the CC dir with `origin="claude-code"`, so bundle extraction goes to the Ziro data dir (D81) and nothing is written under `~/.claude`; `ZIRO_HOME` points at a throwaway dir so those writes stay out of the real Ziro home too:
+- [x] **Step 1: Run the CLI over every real target** and save the output. The validator imports plugins under the CC dir with `origin="claude-code"`, so bundle extraction goes to the Ziro data dir (D81) and nothing is written under `~/.claude`; `ZIRO_HOME` points at a throwaway dir so those writes stay out of the real Ziro home too:
 
 ```bash
 export ZIRO_HOME="$(mktemp -d)"
@@ -1306,12 +1313,12 @@ EOF
 ```
 
   Expected: no `CRASH` line (a crash is a bug: fix it as in Step 2). An empty or missing `~/.claude/plugins` prints no targets: record that in the PR body and the run log and skip to Step 3.
-- [ ] **Step 2: Triage every `FAILED` line.** For each error:
+- [x] **Step 2: Triage every `FAILED` line.** For each error:
   - A reserved-name error (Decision 18, D63) is the documented exception and the only allowed error class: list the plugin by name in the PR body, no change.
   - Any other error on a plugin under `cache/` (Claude Code loads it) or on a marketplace under `marketplaces/` (Claude Code reads it) is a validator bug. Reproduce the shape in a hand-built tmp fixture, add a failing test to the matching `tests/test_plugin_validate_*.py`, fix the rule (narrow the check, or move it to `warning` when Claude Code tolerates the shape at load), and re-run Step 1 until only reserved-name errors remain. When the cause is a PR 1 to 6 import string that Decision 2's table classifies as an error although Claude Code loads the plugin, move that exact substring to the warning markers, with a test.
   - Expected warnings (seen on a dev machine's installed set on 2026-10-18, so similar shapes are likely here): plugins without `version` or `author`; marketplace-entry fields (`category`, `source`, `strict`) or listing fields (`documentationUrl`, `icon`, `privacyPolicyUrl`, `supportUrl`, `termsOfServiceUrl`) at the top of `plugin.json`; D61 for plugins that ship a root `plugin.json` (the `dotnet-*` family); unquoted `${CLAUDE_PLUGIN_ROOT}` in a few shell-form hooks; plugins without any manifest (notes only); for `marketplaces/`, `http(s)` and `git-subdir` sources skipped, local `./...` sources present. Every warning text must be one of Decision 3's strings or a classified PR 1 to 6 string.
-- [ ] **Step 3: Smoke the real entry point once** on a hand-built dir (no dependency on `~/.claude`): create `/tmp/pr7-smoke/demo/.claude-plugin/plugin.json` with `{"name": "demo"}`, run `uv run ziro plugin validate /tmp/pr7-smoke/demo; echo "exit=$?"`. Expected: last line `Validation passed with warnings` (no `version`, `description`, `author`) and `exit=0`; with `--strict`, `Validation failed` and `exit=1`.
-- [ ] **Step 4: Commit** only when Step 2 changed code: `fix(plugins): validator rules match what Claude Code loads` with the regression tests (trailer), after `uv run pytest tests/test_plugin_validate_*.py -q -p no:cacheprovider` passes. Otherwise no commit; tick the boxes in Task 10's first commit.
+- [x] **Step 3: Smoke the real entry point once** on a hand-built dir (no dependency on `~/.claude`): create `/tmp/pr7-smoke/demo/.claude-plugin/plugin.json` with `{"name": "demo"}`, run `uv run ziro plugin validate /tmp/pr7-smoke/demo; echo "exit=$?"`. Expected: last line `Validation passed with warnings` (no `version`, `description`, `author`) and `exit=0`; with `--strict`, `Validation failed` and `exit=1`.
+- [x] **Step 4: Commit** only when Step 2 changed code: `fix(plugins): validator rules match what Claude Code loads` with the regression tests (trailer), after `uv run pytest tests/test_plugin_validate_*.py -q -p no:cacheprovider` passes. Otherwise no commit; tick the boxes in Task 10's first commit.
 
 ### Task 10: Gates, AGENTS.md, scan, push and PR
 
@@ -1319,10 +1326,10 @@ EOF
 - Modify: `AGENTS.md` (Commands block, Plugins section)
 - Create (untracked): `.nightly/pr7-body.md`
 
-- [ ] **Step 1:** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr7-suite.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr7-suite.log | sed 's/ - .*//' | sort > .nightly/pr7-failures.txt`; `comm -13 .nightly/baseline-failures.txt .nightly/pr7-failures.txt` must print nothing.
-- [ ] **Step 2:** `uv run mypy .`: `Success: no issues found`. `git diff <PR 7 start commit> -- packages | grep -n "^+.*\bAny\b"` prints nothing.
-- [ ] **Step 3:** `uv run ziro schema --check`: exit 0 (no config model changed).
-- [ ] **Step 4: AGENTS.md.** In the Commands block, after the `ziro plugin marketplace ...` line add:
+- [x] **Step 1:** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr7-suite.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr7-suite.log | sed 's/ - .*//' | sort > .nightly/pr7-failures.txt`; `comm -13 .nightly/baseline-failures.txt .nightly/pr7-failures.txt` must print nothing.
+- [x] **Step 2:** `uv run mypy .`: `Success: no issues found`. `git diff <PR 7 start commit> -- packages | grep -n "^+.*\bAny\b"` prints nothing.
+- [x] **Step 3:** `uv run ziro schema --check`: exit 0 (no config model changed).
+- [x] **Step 4: AGENTS.md.** In the Commands block, after the `ziro plugin marketplace ...` line add:
 
 ```
 ziro plugin validate <dir> [--strict] [--json]                  # check a plugin or marketplace dir (exit 1 on errors)
@@ -1330,10 +1337,10 @@ python -m ziro_cli.main --plugin-dir <dir|zip> ...              # session-only p
 ```
 
   In "Plugins - Track J", add one bullet after "Installer": `- **Validator + --plugin-dir** (`ziro/plugins/validate.py`, `ziro/plugins/inline.py`): `ziro plugin validate` layers strict checks (CC name rules from `plugins/vendor_policy.py::load_vendor_policy().reserved_plugin_names`, D102, D61, MCP and hook checks, marketplace entries and renames) on the lenient PR 1 parser, and warns on skill frontmatter that breaks the Agent Skills open standard via PR 2's `ziro.skills.frontmatter.validate_open_standard` (D86); standalone, never `config doctor`. `--plugin-dir` / `ZIRO_PLUGIN_DIRS` load `inline/<name>` (CC key `<name>@inline`) for the session, last, replacing a same-named plugin; zips extract to `<USER_ROOT>/plugins/.inline/` through PR 5's `fetchers.safe_extract`; PR 2's `/plugins trust inline/<name>` records hash-keyed trust; `/reload-plugins` re-reads the list.` Commit `docs(agents): plugin validator and --plugin-dir` (trailer).
-- [ ] **Step 5: Scan after.** `python scripts/plugins_cc_scan.py --json > .nightly/scan-pr7.json`; `diff .nightly/scan-pr6.json .nightly/scan-pr7.json`. Expected: no difference (this PR changes no import behavior); paste both counter sets (or "unchanged" plus the after set) into the PR body.
-- [ ] **Step 6: Review gate** (runbook): one code-review subagent over `git diff feat/plugins-cc-6-extras...HEAD` against spec sections 13 and 14, plus a security-review subagent (this PR extracts zips and loads session plugins that may carry code): that `inline.extract_plugin_zip` reaches PR 5's extractor for every zip (no unguarded path), symlink and path handling in `materialize_plugin_path`, that loading never writes trust or state, that an inline plugin never inherits the replaced plugin's trust record, `ZIRO_STRICT_SECURITY` still forcing inert. Fix every finding rated important or higher (with a test for a behavior bug), re-run Steps 1 to 3, list lower findings under "Known follow-ups".
-- [ ] **Step 7: PR body** `.nightly/pr7-body.md` (never committed): sections Summary (L1, L2, D19, D23, D60, D61, D63, D64, D65, D67, D86, D102 (reserved plugin names read from PR 5's vendor policy), D104 (this PR owns the skill name-versus-folder warning, `SKILL_NAME_FOLDER`)), Decisions (the list above, one line each, with D-numbers), Tests (new test files and counts), Real-plugin validation (the counts table from `.nightly/pr7-acceptance.txt`, every failed report with its errors and the explanation, every reserved-name exception by name, and the most common warning messages with counts), Impact scan (before/after), Gates (suite vs baseline, mypy, schema check), Review findings fixed, Known follow-ups (lower review findings). End the body with the line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. No em-dashes.
-- [ ] **Step 8: Run log.** Append the PR 7 entry to `docs/superpowers/plans/2026-10-18-plugins-cc-log.md` (tasks, commits, decisions, any marker strings added in Task 9, gate results, review findings, scan before/after) and commit it with the ticked plan: `docs(nightly): PR 7 log` (trailer).
+- [x] **Step 5: Scan after.** `python scripts/plugins_cc_scan.py --json > .nightly/scan-pr7.json`; `diff .nightly/scan-pr6.json .nightly/scan-pr7.json`. Expected: no difference (this PR changes no import behavior); paste both counter sets (or "unchanged" plus the after set) into the PR body.
+- [x] **Step 6: Review gate** (runbook): one code-review subagent over `git diff feat/plugins-cc-6-extras...HEAD` against spec sections 13 and 14, plus a security-review subagent (this PR extracts zips and loads session plugins that may carry code): that `inline.extract_plugin_zip` reaches PR 5's extractor for every zip (no unguarded path), symlink and path handling in `materialize_plugin_path`, that loading never writes trust or state, that an inline plugin never inherits the replaced plugin's trust record, `ZIRO_STRICT_SECURITY` still forcing inert. Fix every finding rated important or higher (with a test for a behavior bug), re-run Steps 1 to 3, list lower findings under "Known follow-ups". Run note: per-task reviews (Sonnet, Opus), then a PR-level Opus security review and Sonnet code review; 3 fix batches (`.nightly/pr7-fixbatch{1,2,3}.md`) closed every critical and important finding; acceptance over the real `~/.claude` covered 115 targets with 0 crashes and 2 false positives fixed, and every remaining error is the documented reserved-name exception.
+- [x] **Step 7: PR body** `.nightly/pr7-body.md` (never committed): sections Summary (L1, L2, D19, D23, D60, D61, D63, D64, D65, D67, D86, D102 (reserved plugin names read from PR 5's vendor policy), D104 (this PR owns the skill name-versus-folder warning, `SKILL_NAME_FOLDER`)), Decisions (the list above, one line each, with D-numbers), Tests (new test files and counts), Real-plugin validation (the counts table from `.nightly/pr7-acceptance.txt`, every failed report with its errors and the explanation, every reserved-name exception by name, and the most common warning messages with counts), Impact scan (before/after), Gates (suite vs baseline, mypy, schema check), Review findings fixed, Known follow-ups (lower review findings). End the body with the line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. No em-dashes.
+- [x] **Step 8: Run log.** Append the PR 7 entry to `docs/superpowers/plans/2026-10-18-plugins-cc-log.md` (tasks, commits, decisions, any marker strings added in Task 9, gate results, review findings, scan before/after) and commit it with the ticked plan: `docs(nightly): PR 7 log` (trailer).
 - [ ] **Step 9: Push and open the PR** (never merge, never force-push, never push `feat/plugins-cc-parity` or `master`; `gh` acts as the account the operator configured, the run never reads or prints a token):
 
 ```bash

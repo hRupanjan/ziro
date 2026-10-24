@@ -37,6 +37,10 @@ BIN_GRANT_DETAIL = "bin/ appended to PATH for shell commands"
 STYLE_GRANT_KIND = "prompt_grant"
 STYLE_GRANT_DETAIL = "output style text added to the system prompt"
 
+# The grant of a REMOTE MCP server of an inline plugin (--plugin-dir): no install consent exists for it,
+# so discovery keeps it out until the plugin is trusted (the same gate as a stdio server).
+REMOTE_MCP_GRANT_KIND = "remote_mcp"
+
 # Human-readable one-liners for the manifest (kept ASCII for cp1252 consoles).
 _GRANT_BLURB: dict[str, str] = {
     "shell_exec": "runs shell commands",
@@ -44,7 +48,16 @@ _GRANT_BLURB: dict[str, str] = {
     "permission_widen": "widens tool permissions",
     "network": "sends hook data to a URL",
     STYLE_GRANT_KIND: "adds text to the system prompt",
+    REMOTE_MCP_GRANT_KIND: "connects to a remote MCP server (inline plugins have no install consent)",
 }
+
+
+def _inline_remote_servers(plugin: Plugin) -> list[str]:
+    """The remote MCP servers of an inline plugin: discovery holds them back until the plugin is trusted."""
+    if plugin.origin != "inline":
+        return []
+    return [comp.name for comp in plugin.components
+            if comp.kind == "mcp_server" and not any(g.kind == "process_spawn" for g in comp.grants)]
 
 # Component-kind → plural label for the counts line.
 _KIND_LABEL: dict[str, str] = {
@@ -110,6 +123,8 @@ def plugin_has_dangerous_grants(plugin: Plugin) -> bool:
         # D54: the style body is prompt text, injected into the system prompt of
         # every model call: it needs the user's consent like any other grant.
         return True
+    if _inline_remote_servers(plugin):
+        return True
     return any(
         g.kind in DANGEROUS_GRANT_KINDS
         for comp in plugin.components
@@ -143,6 +158,10 @@ def build_consent_manifest(plugin: Plugin) -> ConsentManifest:
         seen = distinct.setdefault(STYLE_GRANT_KIND, [])
         if STYLE_GRANT_DETAIL not in seen:
             seen.append(STYLE_GRANT_DETAIL)
+    remote = _inline_remote_servers(plugin)
+    if remote:
+        grouped[REMOTE_MCP_GRANT_KIND] += len(remote)
+        distinct.setdefault(REMOTE_MCP_GRANT_KIND, []).extend(r for r in remote if r)
     dangerous = [
         GrantSummary(kind=k, count=grouped[k], detail=distinct[k][0] if distinct[k] else "", details=tuple(distinct[k]))
         # stable order: by kind name so the manifest is deterministic

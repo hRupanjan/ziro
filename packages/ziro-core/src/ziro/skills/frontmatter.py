@@ -15,6 +15,9 @@ from typing import Literal, cast
 import yaml
 from pydantic import BaseModel, ConfigDict
 
+from ziro.core.readonly import read_text_capped
+from ziro.core.safe_yaml import safe_load
+
 
 ShellKind = Literal["bash", "powershell"]
 CC_COLORS: frozenset[str] = frozenset({"red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan"})
@@ -39,10 +42,10 @@ def split_frontmatter(text: str) -> tuple[dict[str, object], str]:
             if body.startswith("\n"):
                 body = body[1:]
             try:
-                loaded = yaml.safe_load(fm_text)
+                loaded = safe_load(fm_text)
                 if isinstance(loaded, dict) and all(isinstance(key, str) for key in loaded):
                     frontmatter = loaded
-            except yaml.YAMLError:
+            except (yaml.YAMLError, ValueError, RecursionError):  # e.g. a date of month 13, YAML nested too deep
                 frontmatter = {}
 
     return frontmatter, body.strip()
@@ -51,8 +54,8 @@ def split_frontmatter(text: str) -> tuple[dict[str, object], str]:
 def read_frontmatter(path: Path) -> tuple[dict[str, object], str]:
     """``split_frontmatter`` of a file; an unreadable or non-UTF-8 file gives ``({}, "")``."""
     try:
-        return split_frontmatter(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError):
+        return split_frontmatter(read_text_capped(path))
+    except (OSError, ValueError, RecursionError):  # ValueError: not UTF-8
         return {}, ""
 
 

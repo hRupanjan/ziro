@@ -79,6 +79,8 @@ from urllib.parse import urlsplit
 
 from loguru import logger
 
+from ziro.core.readonly import is_read_only, read_text_capped
+
 if TYPE_CHECKING:  # pragma: no cover - the models are only needed for the types
     from ziro.plugins.models import Plugin, PluginComponent
 
@@ -102,6 +104,7 @@ __all__ = [
     "has_link_component",
     "read_archive_manifest",
     "read_bundle_manifest",
+    "remove_extraction",
     "required_keys",
     "safe_extract",
     "substitute",
@@ -203,10 +206,12 @@ def bundle_cache_dir(plugin_dir: Path, plugin: "Plugin") -> Path:
     """Where the bundles of a plugin are cached (decision 12, D81).
 
     A Claude Code install never writes inside ``~/.claude/plugins/...``, so its
-    cache is the Ziro data dir. Every other origin caches inside the plugin
-    tree, under ``.mcpb-cache/``.
+    cache is the Ziro data dir. So is an inline plugin's: its tree is loaded in place (or is a
+    zip extraction that a rediscovery rebuilds), and a root ``.mcpb-cache`` there is unhashed
+    code the plugin shipped. Every other origin caches inside the plugin tree, under
+    ``.mcpb-cache/``.
     """
-    if plugin.origin == "claude-code":
+    if plugin.origin in ("claude-code", "inline"):
         from ziro.plugins.vars import plugin_data_dir
 
         return plugin_data_dir(plugin.id) / DATA_CACHE_DIR
@@ -262,14 +267,16 @@ def has_link_component(root: Path, path: Path) -> bool:
 
 def _archive_sha256(archive: Path) -> str:
     """The sha256 of the archive bytes (streamed, so a big file costs no memory)."""
+    from ziro.plugins.fetchers import ARCHIVE_MAX_BYTES, FetchError
+
     digest = hashlib.sha256()
     try:
+        if archive.stat().st_size > ARCHIVE_MAX_BYTES:  # extraction would refuse it: never read it just to name a tree
+            raise FetchError(f"the bundle archive is larger than {ARCHIVE_MAX_BYTES // (1024 * 1024)} MiB")
         with archive.open("rb") as fh:
             for chunk in iter(lambda: fh.read(_CHUNK_BYTES), b""):
                 digest.update(chunk)
     except OSError as exc:
-        from ziro.plugins.fetchers import FetchError
-
         raise FetchError(f"could not read the bundle archive: {exc}") from None
     return digest.hexdigest()
 
@@ -309,6 +316,8 @@ def extracted_dir(cache: Path, archive: Path) -> tuple[Path | None, str | None]:
     returned: an unreadable archive is a note, never an exception (every
     function of this module returns an error string).
     """
+    if is_read_only():  # a validation run only needs the manifest note, never a digest of the archive
+        return cache / _tree_name(archive, "0" * 12), None
     try:
         digest = _archive_sha256(archive)
     except Exception as exc:  # noqa: BLE001 - an unreadable archive is an error text
@@ -488,8 +497,8 @@ def url_bundle_refs(plugin_dir: Path) -> list[str]:
     for name in (".claude-plugin/plugin.json", ".ziro-entry.json"):
         path = plugin_dir / name
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
+            raw = json.loads(read_text_capped(path))  # a freshly fetched tree is untrusted: capped, regular files only
+        except (OSError, ValueError, RecursionError, MemoryError):
             continue
         if not isinstance(raw, dict):
             continue
@@ -1010,6 +1019,8 @@ def plugin_binding(plugin_dir: Path) -> str:
     """
     from ziro.core import trust
 
+    if is_read_only():  # a validation run needs no binding, and hashing reads the whole tree
+        return ""
     key = str(plugin_dir)
     try:
         signature = trust.tree_signature(plugin_dir)
@@ -1064,6 +1075,12 @@ def _remove_path(path: Path) -> None:
             path.unlink(missing_ok=True)
     except OSError as exc:  # pragma: no cover - the caller checks the result anyway
         logger.debug("the bundle path {} could not be removed: {}", path, exc)
+
+
+def remove_extraction(tree: Path) -> None:
+    """Remove an extracted tree and drop its record (the record of a tree that is gone is pruned)."""
+    _remove_path(tree)
+    _update_records(lambda _records: None)
 
 
 def safe_extract(archive: Path, dest: Path) -> str | None:
@@ -1259,9 +1276,7 @@ def read_bundle_manifest(root: Path) -> tuple[dict[str, object] | None, str | No
     """
     path = root / "manifest.json"
     try:
-        if path.stat().st_size > MAX_MANIFEST_BYTES:
-            raise OSError("the manifest is too large")
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(read_text_capped(path, MAX_MANIFEST_BYTES))
     except (OSError, ValueError, RecursionError) as exc:
         logger.debug("the bundle manifest of {} could not be read: {}", root, exc)
         return None, "manifest.json is missing or has no name"

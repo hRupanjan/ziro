@@ -148,6 +148,19 @@ def load_env_layers() -> None:
     with no ``.env`` up its tree loads nothing — test isolation); installed →
     the trusted project's ``.env`` if any; then ALWAYS the user ``~/.ziro/.env``
     as the lowest file layer. Real env vars beat every file (no-override)."""
+    # ZIRO_PLUGIN_DIRS names code to load: only the real process env and --plugin-dir may set it, never a
+    # file layer (a project .env could point it into the repo through ${PWD}).
+    plugin_dirs = os.environ.get("ZIRO_PLUGIN_DIRS")
+    try:
+        _load_env_files()
+    finally:
+        if plugin_dirs is None:
+            os.environ.pop("ZIRO_PLUGIN_DIRS", None)
+        else:
+            os.environ["ZIRO_PLUGIN_DIRS"] = plugin_dirs
+
+
+def _load_env_files() -> None:
     from ziro.core.paths import _is_dev_checkout, find_project_root
 
     if _is_dev_checkout():

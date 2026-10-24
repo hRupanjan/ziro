@@ -122,13 +122,25 @@ class HeadersHelperError(ValueError):
 
 
 _HELPER_TIMEOUT_S = 10.0
+_PLUGIN_DIRS_ENV = "ZIRO_PLUGIN_DIRS"  # = ziro.plugins.inline.ENV_VAR; not imported to keep this module light
 _HELPER_MAX_OUTPUT = 1_000_000  # chars of stdout; more fails closed
 # Names stripped from the helper's environment so it cannot read the user's secrets.
 _SECRET_ENV = re.compile(r"TOKEN|SECRET|PASSWORD|KEY|AUTH", re.IGNORECASE)
 
 
+def _child_env(cfg: Mapping[str, object]) -> dict[str, str]:
+    """The full environment of a stdio MCP server, less the session's ``--plugin-dir`` list
+    (a path list for ziro itself, not for a plugin's process); the server's own ``env`` wins."""
+    env = {k: v for k, v in os.environ.items() if k != _PLUGIN_DIRS_ENV}
+    extra = cfg.get("env")
+    if isinstance(extra, Mapping):
+        env.update(extra)
+    return env
+
+
 def _helper_env(cfg: Mapping[str, object]) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not _SECRET_ENV.search(k) and k != "ANTHROPIC_CUSTOM_HEADERS"}
+    env = {k: v for k, v in os.environ.items()
+           if not _SECRET_ENV.search(k) and k not in ("ANTHROPIC_CUSTOM_HEADERS", _PLUGIN_DIRS_ENV)}
     env["CLAUDE_CODE_MCP_SERVER_NAME"] = str(cfg.get("headers_helper_server", ""))
     env["CLAUDE_CODE_MCP_SERVER_URL"] = str(cfg.get("url", ""))
     env["CLAUDE_PLUGIN_ROOT"] = str(cfg.get("headers_helper_cwd", ""))
@@ -215,9 +227,7 @@ async def _build_connection(cfg: dict[str, Any]) -> _MCPConnection:
         # access to PATH, npm config, APPDATA, etc. — the MCP SDK's default
         # get_default_environment() strips too many vars and can cause process
         # startup failures on Windows. User-specified env overrides are merged on top.
-        env = dict(os.environ)
-        if "env" in cfg:
-            env.update(cfg["env"])
+        env = _child_env(cfg)
         stdio: StdioConnection = {
             "transport": "stdio",
             "command": cfg["command"],

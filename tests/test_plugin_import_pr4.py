@@ -148,7 +148,7 @@ def test_dependency_version_charset_cap_and_dedupe(tmp_path):
 def test_long_names_and_many_channels_keep_notes_small(tmp_path):
     big = "x" * 5000
     p = _imp(_plugin_dir(tmp_path, {"name": "p", "settings": {"agent": big},
-                                    "channels": [{"server": big}] * 500},
+                                    "channels": [{"server": big[:1000]}] * 500},
                          {".mcp.json": {"mcpServers": {"api": {"command": "node"}}}}))
     assert len(p.import_errors) <= 25 and max(len(e) for e in p.import_errors) < 300
     assert "channels has more than 20 entries" in p.import_errors

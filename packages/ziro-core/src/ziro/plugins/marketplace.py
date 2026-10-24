@@ -70,7 +70,7 @@ if TYPE_CHECKING:
     from ziro.spec import PluginConfig
 
 _MARKETS_FILE = "marketplaces.json"
-_MARKETPLACE_JSON_LOCATIONS = (
+MARKETPLACE_JSON_LOCATIONS = (
     ".claude-plugin/marketplace.json",
     ".agents/plugins/marketplace.json",
     "marketplace.json",
@@ -404,8 +404,11 @@ def _market_spec(name: str) -> dict[str, object]:
 def _check_reserved(name: str, source: str) -> None:
     """D102: the reserved list and the allowed org come from the bundled vendor
     policy. A reserved name is only allowed for a source of the official org."""
+    from ziro.plugins.inline import SYNTHETIC_MARKETS
     from ziro.plugins.vendor_policy import load_vendor_policy
 
+    if name.casefold() in SYNTHETIC_MARKETS:  # `<market>/<plugin>` ids under these belong to session and skills-dir plugins
+        raise MarketplaceRefused(f'Marketplace name "{printable_ascii(name)}" is reserved for built-in plugin sources')
     rules = load_vendor_policy().reserved_marketplace_names
     if rules.is_reserved(name) and not rules.source_allowed(source):
         raise MarketplaceRefused(
@@ -1169,15 +1172,9 @@ def _install_spec_parts(text: str) -> tuple[str, str] | None:
 
 def _vendor_plugin_name_reserved(name: str) -> bool:
     """Is this plugin name reserved by the vendor policy (D102)?"""
-    from ziro.plugins.vendor_policy import load_vendor_policy
+    from ziro.plugins.vendor_policy import plugin_name_verdict
 
-    rules = load_vendor_policy().reserved_plugin_names
-    n = name.lower()
-    if n in rules.error_exact:
-        return True
-    if any(n.startswith(prefix) for prefix in rules.error_prefixes):
-        return True
-    return "official" in n and any(word in n for word in rules.official_with)
+    return plugin_name_verdict(name) == "error"
 
 
 def parse_install_spec(spec: str) -> tuple[str, str] | None:
@@ -1260,7 +1257,7 @@ def _market_staging(name: str) -> Path:
 
 
 def _find_marketplace_json(base: Path) -> Path | None:
-    for rel in _MARKETPLACE_JSON_LOCATIONS:
+    for rel in MARKETPLACE_JSON_LOCATIONS:
         p = base / rel
         if p.is_file():
             return p

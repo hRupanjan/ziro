@@ -67,7 +67,9 @@ python -m ziro_cli.cli.manage_agents add-subagent <A> --tools a,b --namespaces r
 python -m ziro_cli.cli.manage_agents remove-subagent <A>
 python -m ziro_cli.cli.guard_check         # smoke-check the guardrail backends
 ziro plugin list|install|update|remove|enable|disable|info|config ...   # Track J plugins (consent-gated; --yes|--safe; config prompts on a TTY)
+ziro plugin validate <dir> [--strict] [--json]   # read-only check of a plugin or marketplace dir (exit 1 on errors; --strict: warnings too)
 ziro plugin marketplace add|list|remove|search|auto-update|accept|decline ...  # F35 registry; `accept` needs --yes off a TTY
+python -m ziro_cli.main --plugin-dir <dir|zip> ...   # session-only plugin (repeatable; ZIRO_PLUGIN_DIRS; `ziro plugin ...` honours only the env)
 python -m ziro_cli.cli.run_scenarios       # replay scenario files in tmp/
 python -m ziro.rag.indexer <path>          # index docs (dir, .txt, or .pdf)
 python -m ziro.skills.loader               # build + count the skills keyword index (optional; searches self-build)
@@ -655,7 +657,10 @@ explicitly trusted** — the security spine.
 - **One frontmatter splitter** (D86): `ziro/skills/frontmatter.py::split_frontmatter` / `read_frontmatter`
   serve native skills, plugin skills, commands and agents (`core/agent_md.py::parse_agent_md_text`
   delegates to it); `tool_list` parses `allowed-tools`/`tools` in both the Agent Skills space form and the
-  CC comma or list forms. Never add a second YAML splitter.
+  CC comma or list forms. Never add a second YAML splitter. **YAML from a tree someone else controls
+  (frontmatter, agent-folder `settings.yaml`/`meta.yaml`) loads through `core/safe_yaml.py::safe_load`**: it
+  refuses aliases (a 468-byte "billion laughs" file froze the validator and discovery) and stops at 10,000
+  nodes, raising `yaml.YAMLError` like any broken YAML; never call `yaml.safe_load` on such a file.
 - **Surfacing** enabled components fold into the running agent, namespaced `<plugin-seg>:<name>`,
   native-shadows-plugin: skills (root chain; `disable-model-invocation` skills never reach the model,
   `SkillLibrary._read_source`), agents (spawn-only subagents `<plugin>:<sub>:<name>`; `tools`/`disallowedTools`
@@ -781,6 +786,36 @@ explicitly trusted** — the security spine.
   A plugin command is a UTILITY op, not a session switch: the TUI runs it through `_run_utility` (no
   "Switching ..." notice, the transcript is not cleared).
   TUI `PluginPanel`.
+- **Validator** `plugins/validate.py` (`ziro plugin validate`, standalone, never `config doctor`): strict checks over the lenient
+  PR 1 parser, plus skill frontmatter against the open standard (D86). PURE READ-ONLY (no extraction, no trust or binding hash,
+  no cache writes; a test pins zero files created). Every read is capped (`read_json_capped` 1 MiB, FIFOs, deep YAML/JSON, 5000
+  components per kind, depth-32 `scandir` walk, 1000 findings per level) and each stage is isolated, so one hostile tree
+  cannot crash or hang it. Messages are sanitised AT SOURCE in `ValidationReport.add` (`printable_ascii`, 400 chars, URL
+  credentials redacted). ONE reserved-name rule: `vendor_policy.plugin_name_verdict`, shared with the installer (D102);
+  a vendor policy that cannot be read is one error, not a pass. Bundle components are notes, never errors. A
+  `hooks`/`.mcp.json`/`.lsp.json`/themes/monitors file that is not valid JSON is an error (the loader drops the whole file).
+  `core/readonly.py` (`read_capped`, `read_text_capped`, `read_only()`/`is_read_only()`) is the ONE capped reader of
+  plugin-controlled files and the read-only switch: route any new plugin read through it. A marketplace.json is capped
+  at the runtime's `marketplace.MAX_MARKETPLACE_JSON_BYTES` (one constant), a plugin.json at 1 MiB. A
+  `.agents/plugins` marketplace lacking `owner` is a warning (CC never reads it).
+- **Inline plugins and `--plugin-dir`** `plugins/inline.py` (`ZIRO_PLUGIN_DIRS`, `os.pathsep` list, max 16): a session-only
+  plugin with its OWN id `inline/<8 hex of its resolved root>/<name>` (the source is part of the id, so two sources that
+  declare one manifest name never share user config, keyring secrets, data dir or trust; the last segment stays the name every
+  namespace uses; moving the source, or rebuilding a zip, is a new identity and a new consent; the disable flag stays
+  `<name>@inline`, and a CC `pluginConfigs["<name>@inline"]` entry is not read; `inline` and `skills-dir` are reserved
+  marketplace and owner names). It never inherits an installed plugin's trust, user config, keyring secrets, data dir or
+  enabled flag, and a same-named install is shadowed for the session only (D60). Loading writes no installed, enabled
+  or trust ledger. Trust is PR 2's hash-keyed `/plugins trust inline/<hex>/<name>`; every inline MCP server, remote too,
+  needs it (no install consent; the consent block and `plugin info` list a remote one as a `remote_mcp` grant). Discovery with injected roots (tests, the SDK) never reads the env list unless `inline_dirs` is passed. **An inline tree is loaded in place, never staged, so the hash-excluded root dirs are not
+  stripped: a plugin whose root holds unhashed code there (see "Trust hash") is never trusted** (note on the plugin), and
+  its bundle cache lives in the plugin data dir, not in the tree. Relative or non-plugin env entries, `/` and the home dir
+  are refused; `--plugin-dir` stores resolved absolute paths, refuses a path that holds `os.pathsep` or is no plugin
+  (exit 2), and `ZIRO_PLUGIN_DIRS` is stripped from MCP/helper children and never read from a dotenv layer
+  (`env_store.load_env_layers` restores the process value; only the real env and the flag count). Disable flags FAIL
+  CLOSED: unreadable flags load nothing. A `.zip` goes ONLY through `bundles.ensure_extracted` -> PR 5
+  `fetchers.safe_extract` into `<USER_ROOT>/plugins/.inline/<stem>-<sha256[:12]>/` (a link as that dir is refused),
+  bound to the zip sha256 (re-verified each use, rebuilt on mismatch); never the cwd. A zip without a plugin leaves
+  nothing behind, and extractions nobody loaded for 14 days are swept (`<tree>.used` stamp next to the tree).
 - **Sources and installs**: `plugins/fetchers.py` fetches every CC source kind (`github`/`url` as git,
   `git-subdir`, `archive`, `npm`, ask-first `command`); `sha` pins clone non-shallow; git runs
   non-interactive with `core.fsmonitor=false` and WITHOUT the user's global and system config
@@ -812,7 +847,7 @@ explicitly trusted** — the security spine.
   "the marketplace does not offer it"), in `ziro plugin list`, `ziro plugin info` and `/plugins`; installing
   the dependency later brings the plugin back on its own, with no reinstall.
 - **Trust hash** (`core/trust.py`, `TRUST_HASH_ALGO = 4`: every path and content is length-prefixed, so no two trees share a hash; a record of algorithm 3 (or older) is recomputed under ITS OWN framing and migrates only when that still matches) skips `.git/`, `.mcpb-cache/` (except top-level `.mcpb-cache/downloads/`,
-  which is hashed; a staged tree has every `.mcpb-cache`, `node_modules` and `.git` (any depth) stripped, so a plugin cannot ship unhashed code there; the walk does not even list the excluded root dirs) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
+  which is hashed; a staged tree has every `.mcpb-cache`, `node_modules` and `.git` (any depth) stripped, so a plugin cannot ship unhashed code there; an INLINE tree is never staged, so `trust.unhashed_root_content` makes a non-empty root `node_modules`, a `.mcpb-cache` holding more than `downloads/` and any of the three as a link block the consent and every trust verdict for ids under `inline/`; the walk does not even list the excluded root dirs) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
   or repairing packages never untrusts). An extracted `.mcpb`/`.dxt` bundle lives in that excluded cache, so it
   is bound to the consented ARCHIVE bytes: the ARCHIVE is the authority (`plugins/bundles.py`: the archive is
   re-hashed and the tree is compared with the files the archive holds, derived from the archive's own bytes),

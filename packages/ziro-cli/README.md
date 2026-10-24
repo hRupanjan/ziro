@@ -55,6 +55,7 @@ ziro --user alice --flavour engineering    # scope to a workspace flavour
 ziro --user alice --thread alice_abc12345  # resume a past conversation
 ziro --user alice -p "summarize ./notes"   # headless: one turn, print, exit
 ziro --user alice -p "..." --json          # headless, machine-readable
+ziro --plugin-dir ./my-plugin              # try a plugin folder or .zip for this session only
 ```
 
 User ids are 1-64 characters of `[A-Za-z0-9_-]`.
@@ -117,6 +118,10 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
   and hooks. Third-party code is trust-gated: shell hooks and stdio-MCP
   subprocesses stay inert until you consent, and editing any file revokes trust.
   Reads the native `~/.claude/plugins` layout, so nothing needs re-authoring.
+  `--plugin-dir <folder|.zip>` (repeatable, or `ZIRO_PLUGIN_DIRS`) loads a plugin for
+  one session as `inline/<name>`, replacing an installed plugin of the same name; it
+  stays untrusted until `/plugins trust inline/<name>`. `ziro plugin validate <dir>`
+  checks a plugin or marketplace folder (`--strict`, `--json`).
 
 **Safety**
 
@@ -163,6 +168,7 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
 | `ZIRO_REASONING_EFFORT` | No | Extended reasoning: `low` / `medium` / `high` (empty disables) |
 | `DATABASE_URL` | No | Enables the production PostgreSQL + pgvector backends |
 | `ZIRO_STRICT_SECURITY` | No | Force-inert all dangerous plugin components, fail-closed |
+| `ZIRO_PLUGIN_DIRS` | No | Absolute plugin folders or `.zip` files to load for the session (what `--plugin-dir` sets); relative entries are ignored |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | No | Langfuse observability |
 | `LANGFUSE_HOST` | No | Langfuse host (default: `https://cloud.langfuse.com`) |
 | `LANGCHAIN_TRACING_V2` / `LANGCHAIN_API_KEY` | No | LangSmith tracing |
@@ -205,6 +211,7 @@ ziro plugin install https://github.com/owner/some-plugin.git   # or a local path
 ziro plugin marketplace add acme https://github.com/acme/marketplace.git
 ziro plugin install acme:some-plugin
 ziro plugin list
+ziro plugin validate ./my-plugin --strict   # exit 1 on errors (and on warnings with --strict)
 
 python -m ziro_cli.cli.manage_agents list
 python -m ziro_cli.cli.manage_agents add my-agent --name "My Agent"
