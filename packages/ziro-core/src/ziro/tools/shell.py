@@ -454,6 +454,7 @@ class BackgroundShell:
         self._err_read = 0
         self._lock = asyncio.Lock()
         self._waiter = asyncio.ensure_future(proc.wait())
+        self._closed = False
         if self.persist:
             from ziro.tools import bg_shell_store
 
@@ -507,7 +508,8 @@ class BackgroundShell:
 
     @property
     def running(self) -> bool:
-        return not self._waiter.done()
+        # A closed shell is killed: its waiter only finishes on the next loop turn, which must not show as running
+        return not self._closed and not self._waiter.done()
 
     @property
     def exit_code(self) -> int | None:
@@ -592,6 +594,7 @@ class BackgroundShell:
         record (a killed shell is gone). Used by kill_shell and non-persist
         teardown; a persist shell that should SURVIVE teardown is dropped from the
         registry without close() (see close_bash_session)."""
+        self._closed = True
         if self._proc.returncode is None:
             _kill_tree(self._proc)
         for t in (*self._drains, self._waiter):

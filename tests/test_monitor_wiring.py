@@ -9,7 +9,6 @@ the session.
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 import os
 import shlex
@@ -159,6 +158,14 @@ def _alive(pid: int) -> bool:
     return True
 
 
+async def _reaped(mgr, shell) -> None:
+    """The stopped monitor is really gone: asyncio collected its exit status (so the process is no zombie
+    either), and no process of that pid is left. The wait is only a ceiling for a failure."""
+    await mgr.wait_gone(30.0)
+    assert shell.exit_code is not None, "the monitor process outlived the session"
+    assert not _alive(shell.pid), "the monitor process outlived the session"
+
+
 async def test_the_notice_is_framed_as_plugin_data(mgr):
     """The lines are data: the model is told where they come from."""
     from ziro.context import MonitorsContextProvider
@@ -233,11 +240,7 @@ async def test_the_session_end_leaves_no_child_process(tmp_path, monkeypatch, mg
     pid = shell.pid
     pgid = os.getpgid(pid)
     object.__new__(R.TurnRunner)._stop_monitors()
-    for _ in range(50):
-        if not _alive(pid):
-            break
-        await asyncio.sleep(0.1)
-    assert not _alive(pid), "the monitor process outlived the session"
+    await _reaped(mgr, shell)
     assert not shell.running and mgr._running == []
     if os.name != "nt":
         with pytest.raises(ProcessLookupError):
@@ -252,13 +255,9 @@ async def test_the_repl_end_leaves_no_child_process(tmp_path, monkeypatch, mgr):
     await mgr.sync({"monitors": True, "plugins_headless": False, "thread_id": "t1",
                        "agent_id": "researcher", "workspace": str(tmp_path)})
     assert len(mgr._running) == 1
-    pid = mgr._running[0].shell.pid
+    shell = mgr._running[0].shell
     cli_main._stop_monitors()
-    for _ in range(50):
-        if not _alive(pid):
-            break
-        await asyncio.sleep(0.1)
-    assert not _alive(pid), "the monitor process outlived the REPL"
+    await _reaped(mgr, shell)
     assert mgr._running == []
 
 
@@ -324,12 +323,7 @@ async def test_the_session_end_leaves_no_child_process_at_all(tmp_path, monkeypa
     import ziro.runtime.runner as R
 
     object.__new__(R.TurnRunner)._stop_monitors()
-    await mgr.wait_gone(5.0)
-    for _ in range(50):
-        if not _alive(pid):
-            break
-        await asyncio.sleep(0.1)
-    assert not _alive(pid), "the monitor process outlived the session"
+    await _reaped(mgr, shell)
     assert mgr._running == []
     assert not out_file.exists()
 

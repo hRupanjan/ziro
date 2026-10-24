@@ -1250,3 +1250,12 @@ def test_persistent_session_bypassed_for_a_detached_run(tmp_path):
         return out
 
     assert "Started background command" in asyncio.run(_go())
+
+
+async def test_a_closed_background_shell_is_not_running_before_the_loop_turns():
+    """`close()` kills the process, so `running` is False at once: it must not wait for the cancelled
+    waiter task to finish on the next loop turn (a caller that checks right after the kill saw True)."""
+    bg = await _raw_bg("import time; time.sleep(60)")
+    assert bg.running
+    bg.close()
+    assert not bg.running                      # no await between close() and the check
