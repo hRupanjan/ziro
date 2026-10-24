@@ -699,8 +699,10 @@ def test_a_local_source_never_copies_what_a_junction_points_at(tmp_path, monkeyp
     (src / "plugin.json").write_text("{}", encoding="utf-8")
     _as_junctions(monkeypatch, src / "data")
     dest = tmp_path / "dest"
-    _fetch_local(SourceSpec(kind="local", path=str(src)), dest)
+    notes: list[str] = []
+    _fetch_local(SourceSpec(kind="local", path=str(src)), dest, notes)
     assert (dest / "plugin.json").is_file() and not (dest / "data").exists()
+    assert notes == ["skipped a junction in the plugin folder: data"]  # never dropped silently (#172)
 
 
 def test_a_root_node_modules_that_is_a_junction_is_listed_as_unhashed_content(tmp_path, monkeypatch):
@@ -750,3 +752,56 @@ def test_a_symlink_privilege_error_from_product_code_is_not_skipped():
 
     assert _through_product_code(types.SimpleNamespace(traceback=[frame(__file__), frame(product.__file__)]))
     assert not _through_product_code(types.SimpleNamespace(traceback=[frame(__file__), frame(os.__file__)]))
+
+
+# --- #174: plugin remove leaves no empty .versions/<slot> behind ------------------------------------------
+
+
+def test_the_empty_version_slot_goes_and_a_slot_with_another_version_stays(tmp_path):
+    from ziro.plugins.installer import VERSIONS_DIR, _rmdir_empty_slot
+
+    slot = tmp_path / VERSIONS_DIR / "caveman"
+    (slot / "1.0-aaaa").mkdir(parents=True)
+    (slot / "2.0-bbbb").mkdir()
+    (slot / "1.0-aaaa").rmdir()
+    _rmdir_empty_slot(slot / "1.0-aaaa", tmp_path)
+    assert slot.is_dir()  # another version still lives there
+    (slot / "2.0-bbbb").rmdir()
+    _rmdir_empty_slot(slot / "2.0-bbbb", tmp_path)
+    assert not slot.exists()
+    _rmdir_empty_slot(tmp_path / "legacy", tmp_path)  # the legacy layout: the plugins root is never removed
+    assert tmp_path.is_dir()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows reserved device names")
+def test_an_empty_slot_with_a_reserved_device_name_is_removed(tmp_path):
+    from ziro.plugins.installer import VERSIONS_DIR, _rmdir_empty_slot
+
+    versions = tmp_path / VERSIONS_DIR
+    versions.mkdir()
+    slot = "\\\\?\\" + str(versions / "aux")
+    os.mkdir(slot)  # only the extended-length form can make (and remove) it
+    _rmdir_empty_slot(versions / "aux" / "1.0-aaaa", tmp_path)
+    assert not os.path.exists(slot)
+
+
+# --- #180: a blocked UNC directory marketplace matches in every spelling ----------------------------------
+
+
+@pytest.mark.parametrize("stored", ["//host/share/m", "//?/UNC/host/share/m"])
+@pytest.mark.parametrize("policy", [
+    r"\\host\share\m", r"\\?\UNC\host\share\m", r"\\.\UNC\HOST\Share\m", "//host/share/m/",
+])
+def test_a_blocked_unc_directory_matches_every_spelling(stored, policy):
+    from ziro.plugins.cc_settings import _matches
+
+    source = {"source": "directory", "path": stored}  # how Ziro stores it: as_posix() of the resolved path
+    assert _matches({"source": "directory", "path": policy}, source, blocklist=True)
+    assert not _matches({"source": "directory", "path": r"\\host\share\other"}, source, blocklist=True)
+    assert _matches({"source": "pathPattern", "pathPattern": r"^\\\\host\\share\\"}, source, blocklist=True)
+
+
+def test_an_extended_drive_path_is_the_drive_path():
+    from ziro.plugins.cc_settings import path_key
+
+    assert path_key(r"\\?\C:\x\m") == path_key(r"\\.\C:\x\m") == path_key("C:/x/m")

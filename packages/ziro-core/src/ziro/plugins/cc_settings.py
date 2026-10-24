@@ -264,17 +264,27 @@ def path_key(path: str) -> str:
     typed the path: without this a blocked ``C:\\Users\\x\\market`` never matched ``C:/Users/x/market``
     and the block was bypassed. Any other path is only normalised."""
     if _WIN_PATH.match(path):
-        text = path.replace("\\", "/")
-        if text.startswith("//?/") and not text.startswith("//?/UNC/"):
-            text = text[4:]
-        return posixpath.normpath(text).casefold()
+        return posixpath.normpath(_unprefixed(path.replace("\\", "/"))).casefold()
     return posixpath.normpath(path)
+
+
+def _unprefixed(text: str) -> str:
+    """A ``/`` Windows path without its extended-length or device prefix: ``//?/UNC/h/s`` and
+    ``//./UNC/h/s`` are the share ``//h/s``, ``//?/C:/x`` is ``C:/x``. Without this a source
+    registered as ``\\\\?\\UNC\\h\\s\\m`` never matched a block on ``\\\\h\\s\\m`` (#180)."""
+    for prefix in ("//?/", "//./"):
+        if text[:8].upper() == prefix + "UNC/":
+            return "//" + text[8:]
+        if text.startswith(prefix):
+            return text[4:]
+    return text
 
 
 def _path_forms(text: str | None) -> list[str | None]:
     """A source path as the spellings a ``pathPattern`` may have been written against."""
     if text is not None and _WIN_PATH.match(text):
-        return [text, text.replace("/", "\\")]
+        spellings = (text, _unprefixed(text.replace("\\", "/")))
+        return list(dict.fromkeys(f for t in spellings for f in (t, t.replace("/", "\\"))))
     return [text]
 
 
