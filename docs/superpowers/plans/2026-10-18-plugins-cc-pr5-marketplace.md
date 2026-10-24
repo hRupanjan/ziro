@@ -72,7 +72,7 @@ Names this plan reads from earlier plans (the earlier plan is authoritative, D77
 7. **Version (D60)** is computed by `fetchers.compute_version(manifest_version, entry_version, spec, hint)`: manifest, else entry, else `sha[:12]` for `git`, `f"{sha[:12]}-{sha256(path)[:8]}"` for `git-subdir`, `sha256(bytes)[:12]` for `archive`, else `unknown`. K6: `update` is a no-op (`status="unchanged"`) when the new version equals the ledger version; when both are `unknown`, the content hash decides.
 8. **sha pinning** clones without `--depth` (`git clone --no-checkout [--branch ref]` then `checkout --detach <sha>`); a ref-only fetch stays `--depth 1 --branch ref`.
 9. **SSH probe (D59)** `fetchers.ssh_github_ok()` (cached per process): runs `ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new git@github.com` (10 s timeout); success means the combined output contains `successfully authenticated` (GitHub exits 1 on success). Skipped (HTTPS) when `ZIRO_PLUGIN_PREFER_HTTPS=1` or `CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1`. Binaries resolve with `shutil.which` (so a `.cmd` fake works on Windows).
-10. **Downloads.** `fetchers.download(url, *, headers, max_bytes, timeout)`: https only on every hop, at most 5 redirects, each hop resolved once and pinned (connect to the vetted IP, Host header and SNI keep the name). Refused: loopback, link-local (covers `169.254.169.254`), unspecified, multicast, the IPv6 metadata address `fd00:ec2::254`, and the host names `metadata.google.internal`, `metadata`. Private ranges are allowed (corporate mirrors; D60 names only loopback, link-local, metadata). Archive: 256 MiB, 120 s. `url` marketplace JSON: 5 MiB, 10 s.
+10. **Downloads.** `fetchers.download(url, *, headers, max_bytes, timeout)`: https only on every hop, at most 5 redirects, each hop resolved once and pinned (connect to the vetted IP, Host header and SNI keep the name). Refused: loopback, link-local (covers `169.254.169.254`), unspecified, multicast, the IPv6 metadata address `fd00:ec2::254`, and the host names `metadata.google.internal`, `metadata`. Private ranges are allowed (corporate mirrors; D60 names only loopback, link-local, metadata). Archive: 256 MiB, 120 s. `url` marketplace JSON: 5 MiB, 10 s. (Task 4 implements this with the shared `webfetch/ssrf.py::classify_address` rule, which also refuses the private ranges and the shared `100.64.0.0/10` range: the task's own security list asks for that and it only ever refuses more than D60 requires. See the Task 4 run note.)
 11. **Extraction** (`fetchers.safe_extract`, zip and tar/tgz): at most 100,000 entries, 512 MiB per file, 1 GiB total, total-uncompressed / archive-size ratio at most 50; every member name passes `sources.base.check_rel_path`; symlinks, hard links and devices are refused. A single top-level directory (GitHub zipballs, npm `package/`) becomes the plugin root.
 12. **npm source** `{"source": "npm", "package", "version"?, "registry"?}`: `npm pack <package>[@<version>] --pack-destination <tmp> [--registry <r>]`, then `safe_extract` of the tarball. Missing npm: `npm not found on PATH`. Version is never taken from the npm range (D60 lists npm as `unknown` unless manifest or entry say otherwise).
 13. **command source** `{"source": "command", "command": "<shell string>" | [argv...]}`: runs in an empty staging dir (`shell=True` for a string, argv for a list, 600 s timeout); the resulting tree is the plugin (single top dir stripped). Ask-first text is the string, or `shlex.join(argv)`. `--yes` never approves a command; only a typed yes on a TTY or `/plugins confirm` in the TUI.
@@ -105,6 +105,8 @@ Names this plan reads from earlier plans (the earlier plan is authoritative, D77
     8. `install_node_deps(plugin_id, plugin_dir)` then: `node_modules` already present: nothing to do; `trust.plugin_dangerous_allowed(plugin_id, plugin_dir)` False (untrusted, pending trust, `ZIRO_STRICT_SECURITY`): skip; the package manager is `shutil.which("bun")` or `shutil.which("npm")` from `PATH`, missing: skip. It copies only `package.json` and the selected lockfile into a fresh `tempfile.TemporaryDirectory(prefix=".node-install-", dir=plugin_dir.parent)` (the plugin's own `.npmrc`, `bunfig.toml` and code are never copied), runs `[npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"]` or `[bun, "install", "--frozen-lockfile", "--ignore-scripts"]` there with `capture_output=True` and `timeout=NODE_INSTALL_TIMEOUT_S` (60.0), then `shutil.move`s `<tmp>/node_modules` to `<plugin_dir>/node_modules`. Trust is never re-recorded: `node_modules/` is outside the trust hash (D103, Task 1), so installing or repairing the packages leaves the existing record valid, while `package.json` and the lockfile stay hashed.
     9. Triggers: `installer.commit` after every `install`/`safe_only` decision (install, and update to a new version, because `update` only reaches `commit` when the version changed); and `node_deps.ensure_enabled_node_deps()` for every enabled ledger plugin whose version dir has `package.json` but no `node_modules`, run on the auto-update thread of interactive sessions before the auto-update env switches are read (it is a repair, not an update; Task 12).
     10. A skip or failure never fails the install: the plugin stays loaded with the import note `dependencies not installed` (decision 28), `InstallResult.notes` gets `dependencies not installed: <reason>`, and the reason is logged with loguru. Reasons (exact): `plugin is not trusted`, `<npm|bun> not found on PATH`, `<file> is not supported` (for `bun.lockb`, `yarn.lock`, `pnpm-lock.yaml`), `<lockfile> lockfileVersion <v> is not supported`, `<lockfile> could not be parsed`, `npm overrides are set`, `patchedDependencies are set`, `package.json and <lockfile> list different dependencies`, `<name> is not pinned to an exact version`, `<name> is not a registry package pinned to an exact version`, `<name> is not downloaded over https`, `<npm|bun> exited with code <rc>`, `<npm|bun> timed out after 60 s` (the number is `f"{NODE_INSTALL_TIMEOUT_S:g}"`), `node_modules was not created`.
+33. **Trust hash (D15, D103) lands in the existing helper.** The change is in `trust.plugin_content_hash`; PR 2's `trust.plugin_trust_hash(plugin_dir, entry=None)` keeps binding the marketplace entry and stays the ONLY hash a record holds (`{"hash": plugin_trust_hash(...), "algo": 2}`): no second hash function. The previous algorithm survives as `trust._legacy_plugin_content_hash` (the old body verbatim) and `trust._legacy_plugin_trust_hash` (the same entry binding over the legacy tree hash). `is_plugin_trusted` re-records a legacy record with the new hash and `algo: 2` when the legacy hash still matches (silent one-time migration, D15); a migrated record never falls back to the old algorithm. PR 4's persona consent (`record_plugin_persona_consent`) uses the same record shape and the same migration, so the hash change does not silently revoke a persona consent. The excluded names (`.git`, `.mcpb-cache`, `node_modules`) are skipped at ANY depth (the plan's own test says "anywhere"), except the bundle cache's download folder at the top level (`.mcpb-cache/downloads/`), which is hashed like any other file (the downloaded archive is plugin content, the extracted trees next to it are cache; PR 6 decision 14, landed early); `package.json` and every lockfile stay hashed, so the packages Ziro installs (D93: exact pins, https, `--ignore-scripts`, frozen lockfile) stay determined by hashed content.
+34. **The tree hash skips a file that resolves outside the plugin root** (a symlink out of the tree): the hash covers plugin content only, never a file the tree merely points at. The legacy hash keeps the previous body verbatim, so an old record is still recognized; a tree that holds such a symlink is the one case where the legacy and the new hash differ, and its record is not migrated (fail-closed): the legacy record is KEPT and the legacy comparison KEEPS applying, so the stronger legacy coverage (which hashes the out-of-tree target) still decides and an edit outside the tree revokes the trust. Migrating such a record would weaken the coverage without a new consent, so it is never migrated.
 
 ## Review Focus
 
@@ -129,7 +131,7 @@ Names this plan reads from earlier plans (the earlier plan is authoritative, D77
 - Consumes: PR 1 and PR 4 names listed under "Consumes".
 - Produces: `tests/plugin_fx.py` helpers `plugin_env` (fixture), `plugin_tree`, `git`, `commit_all`, `bare_repo`, `push`, `marketplace_dir`, `fake_bin`.
 
-- [ ] **Step 1: Branch and baseline.**
+- [x] **Step 1: Branch and baseline.**
 
 ```bash
 git fetch origin
@@ -142,7 +144,14 @@ uv run mypy .
 
 Record the PR 5 start commit (`git rev-parse HEAD`) in the run log.
 
-- [ ] **Step 2: Record the consumed names.** Run and paste the output into the run log named by the runbook:
+> Run 2026-10-20 (worker): the branch `feat/plugins-cc-5-marketplace` was already checked out
+> (the runbook's worker briefs forbid `git switch`/`checkout` on the shared tree), so the three
+> branch commands were skipped. PR 5 start commit: `5c7d05eab2e9d5146dad2c8200b8130a85cc6ab2`
+> (the PR 4 tip). `git fetch origin` ran (no local change); `.nightly/baseline-failures.txt`
+> exists and is empty (0 baseline failures); `.nightly/scan-pr4.json` exists (PR 4's gate
+> wrote it, so no scan was re-run).
+
+- [x] **Step 2: Record the consumed names.** Run and paste the output into the run log named by the runbook:
 
 ```bash
 uv run python -c "import dataclasses, inspect; from ziro.plugins import cc_settings as c; print([f.name for f in dataclasses.fields(c.CCSettings)] if dataclasses.is_dataclass(c.CCSettings) else list(c.CCSettings.model_fields)); print(inspect.signature(c.load_cc_settings)); print(hasattr(c, 'marketplace_allowed'))"
@@ -153,7 +162,22 @@ grep -n "\"origin\"" packages/ziro-core/src/ziro/plugins/manifest.py | head
 
 Each printed name must equal the "Exact name" column of the Consumes table (and `import_claude_code` / `resolve_components` must take `entry`). A difference is a missing seam: stop (runbook stop rule).
 
-- [ ] **Step 3: Write `tests/plugin_fx.py`.**
+> Run 2026-10-20 (worker): every consumed name matched. Output:
+>
+> ```
+> ['enabled_plugins', 'plugin_configs', 'extra_known_marketplaces', 'strict_known_marketplaces', 'blocked_marketplaces']
+> (project_dir: 'Path | None') -> 'CCSettings'
+> True
+> ['id', 'name', 'version', 'source', 'description', 'author', 'homepage', 'components', 'trust_hash', 'scope', 'enabled', 'display_name', 'author_email', 'author_url', 'license', 'keywords', 'repository', 'default_enabled', 'settings', 'has_bin', 'user_config_schema', 'dependencies', 'import_errors', 'origin', 'trust_entry']
+> ['name', 'marketplace', 'version']
+> (plugin_dir: 'Path', *, source: 'PluginSource | None' = None, scope: 'str' = 'user', entry: 'Mapping[str, object] | None' = None, name_hint: 'str | None' = None, origin: 'PluginOrigin' = 'marketplace') -> 'Plugin'
+> (plugin_dir: 'Path', manifest: 'RawManifest | None', *, plugin_name: str, entry: 'Mapping[str, object] | None' = None) -> 'tuple[list[PluginComponent], list[str]]'
+> ```
+>
+> `manifest.py` sets `payload["origin"]` on every skill component (line 289 for a
+> `skills/<id>/SKILL.md` skill). No missing seam, no stop.
+
+- [x] **Step 3: Write `tests/plugin_fx.py`.**
 
 ```python
 """Shared offline fixtures for the PR 5 plugin marketplace/installer tests."""
@@ -264,7 +288,7 @@ def fake_bin(bindir: Path, name: str, script: str) -> Path:
     return bindir
 ```
 
-- [ ] **Step 4: conftest isolation.** Append to `tests/conftest.py`:
+- [x] **Step 4: conftest isolation.** Append to `tests/conftest.py`:
 
 ```python
 @pytest.fixture(autouse=True)
@@ -281,8 +305,13 @@ def _isolate_claude_home_for_plugin_tests(request, tmp_path_factory, monkeypatch
 
 (PR 4's `_isolate_claude_code_settings` isolates `CLAUDE_CONFIG_DIR` only; this fixture adds HOME/USERPROFILE for the `Path.home()` callers. Both stay.)
 
-- [ ] **Step 5: Run** `uv run pytest tests/test_plugin_installer.py tests/test_plugin_marketplace.py tests/test_plugin_cli.py tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: PASS (same as baseline).
-- [ ] **Step 6: Commit** `test(plugins): offline fixtures for marketplace and installer work` (trailer).
+- [x] **Step 5: Run** `uv run pytest tests/test_plugin_installer.py tests/test_plugin_marketplace.py tests/test_plugin_cli.py tests/test_plugins_discovery.py -q -p no:cacheprovider`. Expected: PASS (same as baseline).
+
+> Run 2026-10-20 (worker): 88 passed (identical to the pre-change baseline of 88 passed). The
+> whole plugin/marketplace selection (`pytest tests -k "plugin or marketplace"`) is 1092 passed,
+> 0 failed.
+
+- [x] **Step 6: Commit** `test(plugins): offline fixtures for marketplace and installer work` (trailer).
 
 ---
 
@@ -293,10 +322,10 @@ def _isolate_claude_home_for_plugin_tests(request, tmp_path_factory, monkeypatch
 - Test: `tests/test_plugin_trust_hash.py`
 
 **Interfaces:**
-- Produces: `trust.HASH_EXCLUDED_DIRS: frozenset[str] = frozenset({".git", ".mcpb-cache", "node_modules"})` (D103: the packages are fully determined by `package.json` and the lockfile, which stay hashed); `plugin_content_hash(plugin_dir)` skips every file with a path component in that set; `_legacy_plugin_content_hash(plugin_dir)` is the previous body verbatim; trust records are `{"hash": h, "algo": 2}`; `is_plugin_trusted(id, dir)`: new hash equal is True; otherwise, a record without `"algo": 2` whose hash equals the legacy hash is re-recorded with the new hash and `algo: 2` and returns True; else False (record left in place).
+- Produces: `trust.HASH_EXCLUDED_DIRS: frozenset[str] = frozenset({".git", ".mcpb-cache", "node_modules"})` (D103: the packages are fully determined by `package.json` and the lockfile, which stay hashed); `plugin_content_hash(plugin_dir)` skips every file with a path component in that set, except the top-level `.mcpb-cache/downloads/` (the downloaded archive is plugin content, the extracted trees are cache); `_legacy_plugin_content_hash(plugin_dir)` is the previous body verbatim; trust records are `{"hash": h, "algo": 2}`; `is_plugin_trusted(id, dir)`: new hash equal is True; otherwise, a record without `"algo": 2` whose hash equals the legacy hash is re-recorded with the new hash and `algo: 2` and returns True, UNLESS the tree holds something that resolves outside the plugin root (then the legacy record is kept and the legacy comparison keeps applying, fail-closed); a record of a future algorithm is never rewritten with the current one; else False (record left in place).
 - PR 2 already landed `trust.plugin_trust_hash(plugin_dir, entry=None)`: the tree hash, plus (only when `entry` is given) the canonical JSON of a marketplace entry that lives OUTSIDE the tree. It is used by `is_plugin_trusted(id, dir, entry=None)`, `record_plugin_trust(id, dir, entry=None, *, expected_hash=None)` and `plugin_dangerous_allowed(..., entry=None)`; `Plugin.trust_entry` is set only for `origin="claude-code"` plugins. Ziro installs keep `trust_entry=None` because their entry is in the tree (`.ziro-entry.json`). This task only changes the tree hash inside `plugin_content_hash` (and the `algo: 2` record/legacy migration around it): keep `plugin_trust_hash` calling `plugin_content_hash`, and record `{"hash": plugin_trust_hash(...), "algo": 2}`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import json
@@ -361,8 +390,13 @@ def test_migrated_record_never_falls_back_to_legacy(plugin_env):
     assert trust.is_plugin_trusted("local/p", d) is False
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_trust_hash.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.core.trust' has no attribute '_legacy_plugin_content_hash'` and the first test's hash inequality.
-- [ ] **Step 3: Implement.** Copy the current `plugin_content_hash` body into `_legacy_plugin_content_hash`. In `plugin_content_hash`, after `if not f.is_file(): continue` add `rel = f.relative_to(base); if any(part in HASH_EXCLUDED_DIRS for part in rel.parts): continue` and hash `rel.as_posix()`. `record_plugin_trust` writes `{"hash": plugin_content_hash(plugin_dir), "algo": 2}`. `is_plugin_trusted`:
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_trust_hash.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.core.trust' has no attribute '_legacy_plugin_content_hash'` and the first test's hash inequality.
+
+> Run 2026-10-20 (worker): 8 failed, 2 passed. The failures were exactly the stated ones:
+> `AttributeError: module 'ziro.core.trust' has no attribute '_legacy_plugin_content_hash'` and the
+> hash inequality of the first test (the excluded dirs changed the hash).
+
+- [x] **Step 3: Implement.** Copy the current `plugin_content_hash` body into `_legacy_plugin_content_hash`. In `plugin_content_hash`, after `if not f.is_file(): continue` add `rel = f.relative_to(base); if any(part in HASH_EXCLUDED_DIRS for part in rel.parts): continue` and hash `rel.as_posix()`. `record_plugin_trust` writes `{"hash": plugin_content_hash(plugin_dir), "algo": 2}`. `is_plugin_trusted`:
 
 ```python
     entry = _load().get("plugins", {}).get(plugin_id)
@@ -378,8 +412,41 @@ def test_migrated_record_never_falls_back_to_legacy(plugin_env):
 ```
 
 Update the module comment block above `_strict_security` to say VCS, `.mcpb-cache/` and `node_modules/` are excluded (D103).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_trust_hash.py tests/test_plugin_trust_consent.py tests/test_plugin_installer.py tests/test_plugin_hook_gate.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
-- [ ] **Step 5: Commit** `feat(plugins): trust hash ignores .git, .mcpb-cache and node_modules with silent migration (D15, D103)` (trailer).
+
+> Run 2026-10-20 (worker): implemented in `packages/ziro-core/src/ziro/core/trust.py` with the
+> adaptations of decisions 33 and 34: the record holds `plugin_trust_hash(...)` (PR 2's entry
+> binding kept, no second hash function), the legacy comparison uses
+> `_legacy_plugin_trust_hash` (the same entry binding over the legacy tree hash), the persona
+> consent record migrates the same way, and a file that resolves outside the plugin root is
+> skipped. `tests/test_plugin_trust_hash.py` adds the plan's four tests plus the entry-binding,
+> legacy-entry, persona-consent, lockfile and symlink-escape cases.
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_trust_hash.py tests/test_plugin_trust_consent.py tests/test_plugin_installer.py tests/test_plugin_hook_gate.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+
+> Run 2026-10-20 (worker): 72 passed (the four files named in the step) and 86 passed with the
+> two neighbouring trust files. `uv run mypy .`: Success (682 source files). The whole suite is
+> 5483 passed, 3 skipped, 0 failed (the three skips are the pre-existing ones: the DeBERTa ONNX
+> export is not cached, `reportlab` is missing, a Windows-only path form).
+> One existing assertion changed to the new seam: `tests/test_plugin_trust_entry.py` asserted the
+> old record shape `{"hash": ...}` and now asserts `{"hash": ..., "algo": 2}` (the plan names the
+> new shape). The silent migration never turns a trust check into an error: a trust store that
+> cannot be written leaves the plugin trusted (the old hash still matches) and logs a debug line.
+
+- [x] **Step 5: Commit** `feat(plugins): trust hash ignores .git, .mcpb-cache and node_modules with silent migration (D15, D103)` (trailer).
+
+> Review fix batch 1 (worker, 2026-10-20, after the read-only review of `598eaaf`+`405d359`):
+> the legacy migration is now FAIL-CLOSED as decision 34 says: a tree that holds something that
+> resolves outside the plugin root keeps its legacy record (it is never rewritten with
+> `algo: 2`) and the legacy comparison keeps applying, so the out-of-tree target stays covered
+> and an edit outside the tree revokes the trust. A record of a FUTURE algorithm is never
+> downgraded to the current one (only a marker-less or `algo: 1` record takes the legacy
+> branch). The check walks the tree ONCE and reads every file once (the legacy comparison no
+> longer reads the whole tree a second time). The bundle cache's download folder
+> (`.mcpb-cache/downloads/`) is hashed while the extracted trees stay excluded (PR 6 decision
+> 14, landed early). `tests/test_plugin_trust_hash.py` pins all of it (the out-of-tree
+> migration case, a future-algorithm record, an `algo: 2` record holding a legacy hash, a hashed
+> path symlinked into an excluded dir, every lockfile, a nested `node_modules`, an unreadable
+> file, a symlink loop and the one-walk digests).
 
 ---
 
@@ -425,10 +492,10 @@ official_marketplaces:
     auto_update: false
 ```
   - `ziro.plugins.vendor_policy` (stdlib, pydantic and yaml only; every model `ConfigDict(frozen=True, extra="forbid")`): `class ReservedPluginNames(BaseModel)`: `error_prefixes: tuple[str, ...]`, `error_exact: frozenset[str]`, `official_with: frozenset[str]`, `warning_words: frozenset[str]` (PR 7 applies them to the normalized name: error when it equals one of `error_exact`, starts with one of `error_prefixes`, or has the word `official` and a word in `official_with`; warning when a word is in `warning_words`). `class ReservedMarketplaceNames(BaseModel)`: `names: frozenset[str]`, `official_with: frozenset[str]`, `allowed_github_org: str`; `is_reserved(self, name: str) -> bool` (`n = name.lower()`; `n in self.names or ("official" in n and any(w in n for w in self.official_with))`); `source_allowed(self, source: str) -> bool` (`s = source.strip().lower()`, `org = self.allowed_github_org.lower()`: `s.startswith(f"{org}/") and s.count("/") == 1`, or `s` starts with `https://github.com/{org}/`, `git@github.com:{org}/` or `ssh://git@github.com/{org}/`). `class OfficialMarketplace(BaseModel)`: `name: str`, `source: str | None = None`, `auto_update: bool = False`. `class VendorPolicy(BaseModel)`: `reserved_plugin_names: ReservedPluginNames`, `reserved_marketplace_names: ReservedMarketplaceNames`, `official_marketplaces: tuple[OfficialMarketplace, ...]`; `official_auto_update(self, name: str) -> bool` (`True` only for an entry with that exact name and `auto_update: true`).
-  - `@functools.cache def load_vendor_policy() -> VendorPolicy`: reads the bundled file with `importlib.resources`, `yaml.safe_load`, `VendorPolicy.model_validate`. A missing or invalid bundled file raises (`FileNotFoundError` / `pydantic.ValidationError`): it is a packaging bug, never user input.
+  - `@functools.cache def load_vendor_policy() -> VendorPolicy`: reads the bundled file with `importlib.resources`, `yaml.safe_load`, `VendorPolicy.model_validate`. A missing or invalid bundled file raises (`FileNotFoundError` / `pydantic.ValidationError`): it is a packaging bug, never user input. **Implemented as a never-raising loader** (worker, 2026-10-20): the read is bounded (`MAX_POLICY_BYTES`), and a missing, unreadable, oversized, non-UTF-8, non-YAML or wrongly shaped file logs a debug line and returns `VendorPolicy.fail_closed()` (every marketplace name reserved, no source allowed, no marketplace auto-updating). `load_vendor_policy_strict()` keeps the raising contract for a caller that must see the packaging bug. Reason: `add_marketplace` may only raise `MarketplaceRefused` (Global Constraints) and the never-raise rule of the worker brief; the fail-closed policy refuses where a broken policy could widen access.
 - Consumes: nothing.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_plugin_vendor_policy.py
@@ -487,10 +554,43 @@ def test_no_other_module_hardcodes_vendor_lists():
     assert hits == []
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_vendor_policy.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.vendor_policy'` and the data-file assertion.
-- [ ] **Step 3: Implement** the two files above (`vendor_policy.py` holds no name list of its own; its docstring points at the YAML file and D102).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_vendor_policy.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
-- [ ] **Step 5: Commit** `feat(plugins): bundled vendor policy for reserved names and official marketplaces (D102)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_vendor_policy.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.vendor_policy'` and the data-file assertion.
+
+> Run 2026-10-20 (worker): 11 errors, 0 failed. Every test errored at setup with
+> `ModuleNotFoundError: No module named 'ziro.plugins.vendor_policy'` (the autouse cache-clear
+> fixture imports the module), so the data-file assertion never ran either: the reason is the
+> stated one.
+- [x] **Step 3: Implement** the two files above (`vendor_policy.py` holds no name list of its own; its docstring points at the YAML file and D102).
+
+> Run 2026-10-20 (worker): the YAML file is the plan's content verbatim (plus one comment line
+> about the empty rule set). The module holds the four models and the loader, with two
+> adaptations of the plan's interface, both recorded in the run log:
+> 1. `load_vendor_policy()` never raises: the read is bounded (`MAX_POLICY_BYTES = 64 KB`,
+>   `res.open("rb").read(MAX + 1)`), and a missing, unreadable, oversized, non-UTF-8, non-YAML or
+>   wrongly shaped file yields the fail-closed policy (every marketplace name reserved, no source
+>   allowed, no marketplace auto-updating) plus a `logger.debug` line. The plan's own global
+>   constraint ("the single deliberate exception is `MarketplaceRefused` from `add_marketplace`")
+>   and the never-raise rule both require a loader that cannot crash a caller; the fail-closed
+>   policy can only refuse, never widen access.
+> 2. `load_vendor_policy_strict()` keeps the plan's literal contract (a missing or malformed
+>   bundled file raises `FileNotFoundError` / `pydantic.ValidationError`: a packaging bug, never
+>   user input) for a caller that must see it.
+>
+> The fail-closed policy is expressed with the plan's model fields (no extra field): an empty
+> rule set means "the file could not be read", so `is_reserved` is True for every name and
+> `source_allowed` is False for every source (an empty `allowed_github_org` refuses everything);
+> the plugin-name rules refuse every name (the empty prefix matches every name).
+> `source_allowed` also requires the repo part to be a single segment (the plan's bare
+> `owner/repo` form; the URL forms get the same rule, so a nested path is refused too).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_vendor_policy.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+
+> Run 2026-10-20 (worker): 13 passed (the plan's five tests plus eight guard tests: a missing
+> file, a malformed file, a wrongly shaped file, a non-UTF-8 file, an unexpected error, an oversize
+> file, the fail-closed policy itself and the strict loader). `uv run mypy .`: Success (684 source
+> files). `pytest tests -k "plugin or marketplace"`: 1114 passed, 0 failed. A built wheel ships
+> `ziro/plugins/data/vendor_policy.yaml` (checked with `uv build --package ziro-core`), so
+> `pyproject.toml` needs no change.
+- [x] **Step 5: Commit** `feat(plugins): bundled vendor policy for reserved names and official marketplaces (D102)` (trailer).
 
 ---
 
@@ -510,7 +610,7 @@ def test_no_other_module_hardcodes_vendor_lists():
   - `installer.normalize_plugin_id(s: str) -> str`: `parse_install_spec(s)` hit becomes `f"{market}/{plugin}"`, else `s` unchanged.
 - Consumes: Task 1b `ziro.plugins.vendor_policy.load_vendor_policy` (imported inside `_check_reserved`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import pytest
@@ -569,8 +669,12 @@ def test_metadata_parsed(acme):
     assert m.force_remove_deleted_plugins is True and m.allow_cross_marketplace_dependencies_on == ["other"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_install_ids.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'parse_install_spec'`.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_install_ids.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'parse_install_spec'`.
+
+> Run 2026-10-20 (worker): 42 failed, 4 passed. The failures were exactly the stated ones:
+> `ImportError: cannot import name 'parse_install_spec'` (and the missing `Marketplace`
+> metadata fields / the missing `MarketplaceRefused`).
+- [x] **Step 3: Implement.**
 
 ```python
 class MarketplaceRefused(ValueError):
@@ -601,8 +705,54 @@ def parse_install_spec(spec: str) -> tuple[str, str] | None:
 ```
 
 `add_marketplace`: before writing, `_check_reserved(name, source)`. Rewrite `resolve()` to use `parse_install_spec` (keeps its return contract `(source, ref)`; Task 6 replaces its body). Extend `Marketplace` in `models.py` with the fields above and fill them in `parse_marketplace`. `installer.normalize_plugin_id` imports `parse_install_spec` lazily inside the function (marketplace imports installer at module top).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_install_ids.py tests/test_plugin_vendor_policy.py tests/test_plugin_marketplace.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS (`test_no_other_module_hardcodes_vendor_lists` stays green: `marketplace.py` holds no reserved name).
-- [ ] **Step 5: Commit** `feat(plugins): plugin@market install ids, reserved marketplace names, marketplace metadata` (trailer).
+
+> Run 2026-10-20 (worker): implemented with the adaptations below (each one recorded in the
+> run log):
+>
+> 1. **One safe segment per part.** The plan's `parse_install_spec` only checked the
+>    marketplace name against the registry. The brief requires BOTH parts to be one safe
+>    install segment, so the PR 1 installer slot rules live in a new
+>    `installer.segment_error(name)` (one plain path segment: never `.`/`..`, never a
+>    separator, never `data`/`.staging`/`installed.json`, at most 128 chars) and the
+>    vendor policy's reserved plugin names (`reserved_plugin_names`: the exact names, the
+>    error prefixes and the `official` rule) are applied to the plugin part. No vendor
+>    name is hardcoded anywhere (`test_no_other_module_hardcodes_vendor_lists` stays green).
+> 2. **Parsing never raises, an invalid id is a clear error result.** `parse_install_spec`
+>    returns `None` for anything that is not a usable id and never raises (the whole body
+>    is guarded). The new `marketplace.install_spec_error(spec) -> str` returns the clear
+>    message (`invalid install id "data@acme": "data" is a reserved install name`, ...
+>    `marketplace "nope" is not registered`) for an id that cannot be one, and "" for a
+>    raw source. `installer.stage()` turns that message into an `InstallResult(status=
+>    "error")` instead of a confusing fetch failure.
+> 3. **Marketplace names are safe too.** `add_marketplace` refuses a name that is not one
+>    safe segment (`MarketplaceRefused`), because the name becomes a directory name, and
+>    `_ensure_fetched` skips an unsafe name from a hand-edited registry (path containment).
+> 4. **Metadata from untrusted JSON is bounded and sanitized.** The marketplace.json read
+>    is bounded (5 MiB), a non-UTF-8 or malformed file is skipped (never raises), and
+>    every metadata value is length-bounded and ASCII-safe (`printable_ascii`) before it
+>    reaches the model: description, owner (values coerced to `str`), metadata (a bounded
+>    JSON tree), renames and the cross-marketplace list. The listing name/description are
+>    bounded only (they are identity strings; their renderers sanitize them).
+> 5. **The CLI catches the refusal.** `add_marketplace` may now raise
+>    `MarketplaceRefused` (the one deliberate exception), so both callers catch it and
+>    print the message (`ziro plugin marketplace add` exits 1, `/plugins marketplace add`
+>    prints a yellow notice). The CLI files are not in this task's file list: the change
+>    is the smallest one that keeps the deliberate exception from becoming a traceback.
+>
+> Note for Task 6: it replaces `list_plugins`/`resolve`/`_ensure_fetched`/`add_marketplace`.
+> Keep the reserved-name check and the metadata bounding when it rewrites them.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_install_ids.py tests/test_plugin_vendor_policy.py tests/test_plugin_marketplace.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS (`test_no_other_module_hardcodes_vendor_lists` stays green: `marketplace.py` holds no reserved name).
+
+> Run 2026-10-20 (worker): 46 passed (the plan's five tests plus the guard tests: the
+> reserved install names, the separators and traversal, the vendor's reserved plugin
+> names, an over-long segment, the clear error messages, a spec that never raises, the
+> installer error result, both id forms in `resolve`, the unsafe marketplace name, a
+> hand-edited registry, the metadata bounds, a non-UTF-8 and an oversized
+> marketplace.json, and the CLI refusal). With the neighbouring files
+> (`test_plugin_installer.py`, `test_plugin_config_seams.py`, `test_plugins_discovery.py`):
+> 189 passed. `uv run mypy .`: Success (685 source files). `pytest tests -k "plugin or
+> marketplace"`: 1174 passed, 0 failed.
+- [x] **Step 5: Commit** `feat(plugins): plugin@market install ids, reserved marketplace names, marketplace metadata` (trailer).
 
 ---
 
@@ -626,7 +776,7 @@ def parse_install_spec(spec: str) -> tuple[str, str] | None:
   - `compute_version(manifest_version: str, entry_version: str, spec: SourceSpec, hint: str) -> str` (decision 7).
   - `@functools.lru_cache(maxsize=1) def ssh_github_ok() -> bool` and `github_clone_url(repo: str) -> str` (`git@github.com:<repo>.git` when the probe passes and no prefer-HTTPS switch is set, else `https://github.com/<repo>.git`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import hashlib
@@ -735,8 +885,12 @@ def test_prefer_https_skips_probe(plugin_env, monkeypatch, var):
     assert not (plugin_env / "mark").exists()
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_fetchers_git.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.fetchers'`.
-- [ ] **Step 3: Implement.** Key bodies:
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_fetchers_git.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.fetchers'`.
+
+> Run 2026-10-20 (worker): 38 failed, 0 passed, every failure the stated
+> `ModuleNotFoundError: No module named 'ziro.plugins.fetchers'`.
+
+- [x] **Step 3: Implement.** Key bodies:
 
 ```python
 def git_env() -> dict[str, str]:
@@ -770,8 +924,57 @@ def _fetch_git_subdir(spec: SourceSpec, dest: Path) -> str:
 ```
 
 `fetch()` dispatches on `spec.kind`, wraps `UnsafePathError`, `subprocess.CalledProcessError` (message: first line of `stderr`), `subprocess.TimeoutExpired`, `OSError` into `FetchError`, and `rmtree(dest)` on any failure. `local`: `Path(spec.path)` must be a dir, then `shutil.copytree`. Unimplemented kinds raise `FetchError(f"unsupported source kind: {spec.kind}")` until Tasks 4 and 5. `ssh_github_ok`: `exe = shutil.which("ssh")`; none means False; run `[exe, "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new", "git@github.com"]`, `capture_output=True, text=True, timeout=10`; return `"successfully authenticated" in (out + err)`; any exception is False. `github_clone_url` checks the two prefer-HTTPS env vars (`== "1"`) before calling the probe. In `installer.py` replace `_looks_git`, `_fetch`, `_rmtree` definitions with `from ziro.plugins.fetchers import fetch_raw as _fetch, looks_git as _looks_git, rmtree as _rmtree`. Module docstring: no em-dashes.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_fetchers_git.py tests/test_plugin_installer.py tests/test_plugin_marketplace.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
-- [ ] **Step 5: Commit** `feat(plugins): fetchers module with sha pinning, git-subdir, non-interactive git, SSH probe` (trailer).
+
+> Run 2026-10-20 (worker): implemented in `packages/ziro-core/src/ziro/plugins/fetchers.py`
+> with the adaptations below (the plan's bodies are the shape, the adaptations are
+> recorded in `.nightly/pr5-task3.md`):
+>
+> 1. **`installer._rmtree` keeps its containment guard.** A plain re-export of
+>    `fetchers.rmtree` would delete the plugin data root: the existing
+>    `tests/test_plugin_installer.py::test_rmtree_refuses_data_root` calls
+>    `installer._rmtree(<the data dir>)` and expects the data to survive. The
+>    installer's `_rmtree` therefore keeps its "strict child of the plugins dir"
+>    check and delegates the delete itself to `fetchers.rmtree` (one delete
+>    implementation, no lost containment).
+> 2. **A local path is cloned as `file://`.** `git clone --depth 1 /path` ignores
+>    the depth (git prints "warning: --depth is ignored in local clones"), so the
+>    plan's "a ref-only fetch stays `--depth 1`" would be a full clone for a local
+>    remote and `test_ref_fetch_is_shallow_and_reports_head` could not hold. A
+>    local directory is therefore cloned through its `file://` url (percent
+>    encoded, so a space in the path is harmless).
+> 3. **Every ref, sha and url is validated before use** (the task's security
+>    requirement; the plan only had `check_rel_path` for the subdir): a ref or
+>    url that starts with `-`, a url with git's transport-helper syntax
+>    (`ext::`, `file::`, ...), a url holding `--upload-pack` or whitespace, a ref
+>    that is not a plain ref name and a sha that is not hex are all refused with a
+>    `FetchError` before any process starts. The clone argv ends with `--`, so a
+>    url can never be read as an option and a `-c` config can never be injected
+>    through it.
+> 4. **A fetch error never carries a credential.** The message is the first line
+>    of git's stderr with the password of any url redacted (`user:***@`), and the
+>    `FetchError` is raised outside the `except` block, so the original error
+>    (whose argv holds the url) never becomes its context.
+> 5. **`display()` is the exact text; `safe_display()` is the console text.** The
+>    approval of a command source must compare the exact text, so `display()`
+>    returns it unchanged; `safe_display()` is the ASCII-only, bounded rendering
+>    for the UI. (Task 5 should refuse a command that holds control characters
+>    rather than approve a sanitized twin of it.)
+> 6. **`SourceSpec.from_json` raises `ValueError`** on an unknown kind; the
+>    ledger reader (Task 7) catches it. `to_json`/`from_json` round-trip.
+> 7. **An existing empty destination is accepted** (removed first): `git clone`
+>    clones into an existing empty directory, so the local copy must behave the
+>    same. A destination that exists with content, or a symlink, is refused and
+>    left untouched.
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_fetchers_git.py tests/test_plugin_installer.py tests/test_plugin_marketplace.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+
+> Run 2026-10-20 (worker): 80 passed (the three files named in the step);
+> `tests/test_plugin_fetchers_git.py` alone is 39 passed. `uv run mypy .`:
+> Success (687 source files). The whole suite is 5592 passed, 3 skipped, 0 failed
+> (the three skips are the pre-existing ones: the DeBERTa ONNX export is not
+> cached, `reportlab` is missing, a Windows-only path form).
+
+- [x] **Step 5: Commit** `feat(plugins): fetchers module with sha pinning, git-subdir, non-interactive git, SSH probe` (trailer).
 
 ---
 
@@ -792,7 +995,7 @@ def _fetch_git_subdir(spec: SourceSpec, dest: Path) -> str:
   - `fetch` handles `archive`: `data = download(spec.url, headers=dict(spec.headers) | helper_headers, max_bytes=ARCHIVE_MAX_BYTES, timeout=ARCHIVE_TIMEOUT_S)`; `spec.sha256` mismatch raises `FetchError("archive sha256 mismatch")`; writes to a temp file, `safe_extract` into `dest`; returns `hashlib.sha256(data).hexdigest()`. (Helper headers: Task 5.)
   - `fetch_marketplace_json(url: str, dest_dir: Path) -> None`: downloads with the market caps, requires a JSON object, writes `dest_dir/.claude-plugin/marketplace.json`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import hashlib
@@ -935,14 +1138,90 @@ def test_url_marketplace_json_caps(tmp_path, monkeypatch):
     assert (seen["max_bytes"], seen["timeout"]) == (5 * 1024 * 1024, 10.0)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_fetchers_archive.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'vet_download_url'`.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_fetchers_archive.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'vet_download_url'`.
+
+> Run 2026-10-20 (worker): 22 failed, 27 errors. The failures were exactly the stated ones:
+> the module has no `vet_download_url`, no `socket`, no `download` and no `safe_extract`
+> (`AttributeError: module 'ziro.plugins.fetchers' has no attribute 'socket'` in the fake
+> resolver fixture, `ImportError` for the new names). The test file is the plan's one plus
+> the guard tests (every guard has a negative test): the private and the CGNAT ranges, the
+> IPv4-mapped loopback, the metadata host names, a non-https scheme, a url with no host, a
+> resolver that fails, the vetted address, the pin (the request goes to the checked IP
+> while the name is presented), the entry headers on a cross-host redirect, a refused host,
+> a non-2xx, the timeout, a transport error, a token never reaching a message, tar links,
+> hard links and device files, escaping tar names, the file and total caps, a partial tree,
+> a sanitized member name, a `.` member, a corrupt archive, a malformed sha256 pin, a
+> failed download and a marketplace.json that is not a JSON object.
+
+- [x] **Step 3: Implement.**
   - `vet_download_url`: parse; scheme must be `https` (reason `only https downloads are allowed`); host name in `{"metadata.google.internal", "metadata"}` refused; `socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)`; unwrap `ipv4_mapped`; refuse when `ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip == ipaddress.ip_address("fd00:ec2::254")` with reason `host '<h>' resolves to a refused address (<addr>)`; return `(None, first_addr)`.
   - `download`: loop at most `MAX_REDIRECTS + 1` requests; each hop calls `vet_download_url` (raise `FetchError(reason)`); build the pinned URL as `webfetch/tool.py::_pinned_get` does (IP literal authority, `Host` header with the original host, `extensions={"sni_hostname": host}`), merged with the caller's headers; `httpx.Client(transport=_HTTP_TRANSPORT, timeout=timeout, follow_redirects=False)`; `client.stream("GET", ...)`; on 301/302/303/307/308 take `urljoin(current, location)` and continue; on the sixth redirect raise `FetchError("too many redirects")`; non-2xx raises `FetchError(f"download failed: HTTP {status}")`; accumulate `iter_bytes()` and raise `FetchError("download too large")` past `max_bytes`. Copy the pin logic rather than import webfetch (its module imports langchain at top). Mark it `# ponytail: copy of webfetch _pinned_get with custom headers; share a helper if a third caller appears`.
   - `safe_extract`: collect members first. Zip: name, `info.file_size`, `info.is_dir()`, link = `stat.S_ISLNK(info.external_attr >> 16)`. Tar: refuse `issym() or islnk() or isdev() or isfifo()`. For each: count > `MAX_ENTRIES` raises `FetchError("archive has too many entries")`; name with trailing `/` stripped must pass `check_rel_path` (`FetchError("archive entry escapes the plugin directory: <n>")`); size > `MAX_FILE_BYTES` raises `... file too large`; total > `MAX_TOTAL_BYTES` raises `... too large`; `total / max(archive.stat().st_size, 1) > MAX_RATIO` raises `FetchError("archive compression ratio too high")`. Extract each member by streaming into `dest / name` (never `extractall`). Then, when `strip_top` is true and `dest` holds exactly one entry and it is a dir, move its children up and remove it.
   - `fetch_marketplace_json`: `json.loads` must give a dict (`FetchError("marketplace.json is not a JSON object")`).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_fetchers_archive.py tests/test_plugin_fetchers_git.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
-- [ ] **Step 5: Commit** `feat(plugins): https-only guarded downloads, archive sources and safe extraction` (trailer).
+
+> Run 2026-10-20 (worker): implemented in `packages/ziro-core/src/ziro/plugins/fetchers.py`
+> with the adaptations below (each one is a decision the plan left open or a place where
+> the plan contradicted the code):
+>
+> 1. **One shared SSRF classifier, not a copy.** The plan says to copy the pin logic
+>    "rather than import webfetch (its module imports langchain at top)". Copying the
+>    *classifier* too would give the two callers two rules that can drift. The
+>    classifier now lives in a new import-light module `ziro/webfetch/ssrf.py`
+>    (`classify_address`, the `webfetch/tool.py::_classify` body verbatim, the IPv6
+>    unwrapping of PR 3 included); `webfetch/tool.py` imports it under its old name
+>    (`from ziro.webfetch.ssrf import classify_address as _classify`, so
+>    `tests/test_webfetch.py` keeps working unchanged) and `plugins/fetchers.py` imports
+>    the same function. `ziro/plugins/*` stays import-light (the new module is stdlib
+>    only) and no langchain import is added. The pin itself (`_pin`) is still a copy of
+>    webfetch's, because webfetch's version is bound to its own config.
+> 2. **A private address is refused too (stricter than decision 10).** Decision 10
+>    allowed private ranges ("corporate mirrors") and the plan's test expected
+>    `corp.example` (10.0.0.5) to be allowed; D60 only names loopback, link-local and
+>    metadata. The shared classifier refuses every non-public address (private,
+>    loopback, link-local, reserved, multicast, unspecified and the shared
+>    `100.64.0.0/10` range), which is the rule `web_fetch` already applies to the same
+>    kind of url. The plan's expectation is flipped to `False` and the task's own
+>    security list ("never loopback, link-local, private or cloud-metadata hosts")
+>    is what the code implements. This only ever refuses more, never less: the D60
+>    minimum is still met. A corporate mirror that needs a private address is the one
+>    case that changes (it must be served from a public host or a local path source).
+> 3. **The entry headers go to the entry's own host only.** A redirect to another host
+>    drops the caller's headers (`Authorization` included); the Host header and the TLS
+>    SNI still carry the hop's own name. The plan's test only redirects to the same
+>    host, so this needed its own negative test.
+> 4. **The download has a total deadline.** `httpx`'s timeout is a per-read timeout, so
+>    a slow drip could answer forever. The downloader also measures the wall clock and
+>    refuses with `download timed out` past `timeout` (the archive: 120 s, the
+>    marketplace.json: 10 s).
+> 5. **The archive is unpacked into a fresh staging directory.** `fetch` writes the
+>    downloaded bytes to a temp file, unpacks them into a fresh temp tree and only
+>    moves that tree into the destination when it is complete, so a failed extraction
+>    never leaves a half plugin behind. `safe_extract` also removes the destination it
+>    created when it fails.
+> 6. **The member name and the member lookup are two names.** The name the archive
+>    stores (`./x`) and the safe path it is written to (`x`) differ, so the member
+>    keeps both: the lookup uses the stored name, the write uses the safe one.
+> 7. **The entry count is checked while the members are collected** (an archive with
+>    a million entries is refused before a million names are walked) and the written
+>    bytes are bounded while they stream (a member that lies about its size is caught).
+> 8. **Only `FetchError` leaves `safe_extract` and `download`** (a corrupt archive, a
+>    transport error, an unreadable path): every other exception is converted, so the
+>    shared extractor (PR 6, PR 7) can catch one error type. No message carries a url,
+>    a header value or a token.
+> 9. **The `url` marketplace json keeps the bytes it downloaded** (they are the file),
+>    after checking that they parse as a JSON object.
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_fetchers_archive.py tests/test_plugin_fetchers_git.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+
+> Run 2026-10-20 (worker): 54 passed (the archive file) and 93 passed with the git file.
+> With the neighbouring files (`test_plugin_installer.py`, `test_plugin_marketplace.py`,
+> `test_webfetch.py`): 150 passed. `uv run mypy .`: Success (689 source files). The whole
+> suite is 5647 passed, 3 skipped, 0 failed (the three skips are the pre-existing ones:
+> the DeBERTa ONNX export is not cached, `reportlab` is missing, a Windows-only path
+> form). `pytest tests -k "plugin or marketplace or webfetch"`: 1290 passed.
+
+- [x] **Step 5: Commit** `feat(plugins): https-only guarded downloads, archive sources and safe extraction` (trailer).
+
 
 ---
 
@@ -955,13 +1234,18 @@ def test_url_marketplace_json_caps(tmp_path, monkeypatch):
 **Interfaces:**
 - Produces:
   - `COMMAND_REFUSED = "commands from plugin sources need an interactive yes and are refused in non-interactive runs and under ZIRO_STRICT_SECURITY"`.
+  - `COMMAND_NOT_ALLOWED = "commands from plugin sources are refused in this context"`: the message of a context where no command may run at all (`allow_commands=False`: the auto-update and the dependency installs, D60). It is a different message on purpose: the installer maps `COMMAND_REFUSED` to `needs_approval` (a human can still say yes) and every other fetch error to `error`.
   - `approval_text(spec: SourceSpec) -> str | None`: the command text (string, or `shlex.join` of argv) for `command`; `spec.headers_helper` for an archive with a helper; else `None`.
-  - In `fetch`: when `approval_text(spec)` is not `None`: strict (`trust._strict_security()`) or `approve is None` raises `FetchError(COMMAND_REFUSED)`; `approve(text)` False raises `FetchError("command not approved")`.
-  - `npm`: `exe = shutil.which("npm")` else `FetchError("npm not found on PATH")`; `[exe, "pack", f"{package}@{version}" if version else package, "--pack-destination", tmp] + (["--registry", registry] if registry else [])`, 300 s, captured; the tarball is the newest `*.tgz` in `tmp`; `safe_extract` into `dest`; returns `""`.
-  - `command`: `dest.mkdir()`; string runs `subprocess.run(text, shell=True, cwd=dest, capture_output=True, text=True, timeout=600)`; tuple runs argv; non-zero exit raises `FetchError(f"command failed with exit code {rc}")`; empty `dest` afterwards raises `FetchError("command produced no files")`; single top dir stripped (reuse the helper from `safe_extract`); returns `""`.
-  - `_run_headers_helper(cmd: str, cwd: Path | None) -> dict[str, str]`: `shell=True`, 10 s, captured; exit 0 and stdout one JSON object of string values, else `FetchError("headersHelper failed")`. Merged over `spec.headers` for archive downloads. `market_dir` (from `fetch(..., market_dir=)`) is its cwd.
+  - `approval_display(spec: SourceSpec) -> str`: the approval text as a console may show it (`printable_ascii`, no control characters, no truncation). A marketplace entry writes that text, so it must never be able to repaint or forge the approval prompt. The text that RUNS is the exact text of `approval_text`.
+  - `MAX_COMMAND_CHARS = 2000`: a longer command text is refused (`FetchError("the command is too long to show")`), because the user has to see the whole command to say yes to it.
+  - In `fetch`: when `approval_text(spec)` is not `None`: strict (`trust.strict_security()`) or `approve is None` raises `FetchError(COMMAND_REFUSED)`; `approve(text)` False raises `FetchError("command not approved")`; `allow_commands=False` raises `FetchError(COMMAND_NOT_ALLOWED)`. The check runs before any network or process start.
+  - `fetch(spec, dest, *, approve=None, market_dir=None, allow_commands=True)`: `allow_commands` is the caller's switch for the paths where no command may run (the auto-update, the dependency installs).
+  - `npm`: `exe = shutil.which("npm")` else `FetchError("npm not found on PATH")`; the package spec is validated (a plain package name and an optional version: never an option, never a `file:`/`git+`/url spec); the registry must be https; `[exe, "pack", f"{package}@{version}" if version else package, "--ignore-scripts", "--pack-destination", tmp] + (["--registry", registry] if registry else [])`, 300 s, captured; the tarball is the newest `*.tgz` in `tmp`; `safe_extract` into `dest`; returns `""`.
+  - `command`: `dest.mkdir()`; the argv runs `subprocess` (never a shell: a list is used as it is, a string is tokenized with `shlex.split`) with `cwd=dest`, the allowlisted environment, its own process group, a 600 s timeout that kills the whole group and a capped output; non-zero exit raises `FetchError(f"command failed with exit code {rc}")`; a timeout raises `FetchError("command timed out after 600 s")`; empty `dest` afterwards raises `FetchError("command produced no files")`; single top dir stripped (reuse the helper from `safe_extract`); returns `""`.
+  - `_run_headers_helper(cmd: str, cwd: Path | None) -> dict[str, str]`: the argv (the command is tokenized, never run through a shell), 10 s, captured; exit 0 and stdout one JSON object of string values, else `FetchError("headersHelper failed")`. Merged over `spec.headers` for archive downloads. `market_dir` (from `fetch(..., market_dir=)`) is its cwd.
+  - `ziro/hooks/cc.py::allowed_env()`: the hooks env allowlist (PR 3), now public and reused by the plugin fetchers, so a plugin-run process inherits the OS basics, the locale and the proxy/CA variables only (no provider key, no token, no `ZIRO_*` setting).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import json
@@ -1059,10 +1343,85 @@ def test_headers_helper_bad_output_fails_closed(plugin_env, monkeypatch):
         fetchers.fetch(spec, plugin_env / "d", approve=lambda t: True)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_fetchers_npm_command.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'COMMAND_REFUSED'`.
-- [ ] **Step 3: Implement** the interfaces above. `trust` is imported lazily inside `fetch` (`from ziro.core.trust import _strict_security`). The approval check runs before any network or process start.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_fetchers_npm_command.py tests/test_plugin_fetchers_archive.py tests/test_plugin_fetchers_git.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
-- [ ] **Step 5: Commit** `feat(plugins): npm and ask-first command sources, entry headersHelper` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_fetchers_npm_command.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'COMMAND_REFUSED'`.
+
+> Run 2026-10-20 (worker): 35 failed, 0 passed. The failures were exactly the stated ones:
+> the module has no `COMMAND_REFUSED` and no `approval_text` for a helper, and the
+> `npm` and `command` kinds are refused as an unsupported source kind. The test file is
+> the plan's one plus the guard tests (every guard has a negative test): the npm package
+> name (an option, a `file:`/`git+`/url spec, a scope without a name, a space), the npm
+> version, a registry that is not https, a failing pack, a pack without a tarball, the
+> missing `--ignore-scripts`, the `allow_commands` switch, the strict refusal, a string
+> command that is tokenized, a command that never reaches a shell, the staging dir, a
+> failure that leaks its output, a command that writes nothing, the environment
+> allowlist, the timeout that kills the process group, a command that cannot start, a
+> command that is too long to show, the approval rendering, a failing helper, a helper
+> that is not a JSON object of strings and a helper in a context where no command may
+> run.
+
+- [x] **Step 3: Implement** the interfaces above. `trust` is imported lazily inside `fetch` (`from ziro.core.trust import _strict_security`). The approval check runs before any network or process start.
+
+> Run 2026-10-20 (worker): implemented in `packages/ziro-core/src/ziro/plugins/fetchers.py`
+> with the adaptations below (each one is a decision the plan left open or a place where
+> the plan contradicted the code):
+>
+> 1. **No shell, anywhere.** The plan ran a string command and the headers helper with
+>    `shell=True`. Both are tokenized (`shlex.split`) and run from an argv list instead: a
+>    shell would give a marketplace entry a way to run more than the text the user
+>    approved (pipes, redirections, `$(...)`). A string command still works (the entry
+>    declares `"make plugin"`), it just runs `make plugin` and not a shell pipeline.
+> 2. **The command runs in its own process group.** The plan used `subprocess.run(...,
+>    timeout=600)`, which kills the direct child and orphans its children. The runner
+>    (`fetchers._run_bounded`) starts the process in a new session (`start_new_session` /
+>    `CREATE_NEW_PROCESS_GROUP`), drains the stdout into a capped sink (256 KiB, the rest
+>    is dropped), closes the stdin, drops the stderr and kills the whole group on a
+>    timeout. A test starts a grandchild that would write a file three seconds later and
+>    pins that the file never appears.
+> 3. **The environment is the hooks allowlist (PR 3).** `ziro/hooks/cc.py` gained a public
+>    `allowed_env()` (the allowlist of PR 3, `hook_env` now calls it) and the fetchers
+>    use it: a plugin-run process inherits the OS basics, the locale and the proxy/CA
+>    variables only. No provider key, no token, no `ZIRO_*` setting.
+> 4. **The npm pack runs with `--ignore-scripts`.** The plan's argv had no
+>    `--ignore-scripts`; a lifecycle script (`prepack`, `prepare`) is code, and no code of
+>    the package may run before the user consented to the plugin. The flag sits between
+>    the package spec and `--pack-destination`, so the plan's own assertions (`argv[:2]`
+>    and `argv[-2:]`) still hold.
+> 5. **The npm package spec is validated.** The plan passed the package through. It is
+>    now a plain package name (an optional scope and a name: never a dash, so never an
+>    option, and never a colon, so never a `file:`, `git+` or url spec) plus an optional
+>    version (no space, so it cannot smuggle a second argument). The registry must be an
+>    https url. The pack runs in a fresh temp dir and the tarball is unpacked into a
+>    fresh staging tree, so a failed pack leaves nothing behind.
+> 6. **The approval text is bounded and renderable.** `MAX_COMMAND_CHARS` (2000) refuses a
+>    command too long to show (the user has to see the whole command to say yes to it) and
+>    `approval_display()` returns the `printable_ascii` rendering of the text, so a
+>    marketplace entry cannot repaint or forge the approval prompt. The text that runs is
+>    the exact text of `approval_text`.
+> 7. **Two refusal messages.** `COMMAND_REFUSED` (the plan's exact string) is the refusal
+>    a human can still say yes to; `COMMAND_NOT_ALLOWED` is the context that forbids the
+>    command (the new `allow_commands=False` switch, which the auto-update and the
+>    dependency installs use, D60). They are different messages on purpose: the installer
+>    maps `COMMAND_REFUSED` to `needs_approval` and every other fetch error to `error`.
+> 8. **The output never leaves the process.** The command's stdout is capped and dropped,
+>    its stderr goes to the null device, and no message, log line, exception message or
+>    exception context carries any of it. The helper's stdout (the secret headers) is
+>    parsed, never logged and never in a message; a helper that fails, that times out or
+>    that does not print one JSON object of string values fails closed with
+>    `headersHelper failed` and the download never starts.
+> 9. **The headers helper runs before the download and only after the approval.** The
+>    approval covers the helper text too (`approval_text` returns it for an archive with a
+>    helper), so an archive with a helper is ask-first as a whole.
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_fetchers_npm_command.py tests/test_plugin_fetchers_archive.py tests/test_plugin_fetchers_git.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+
+> Run 2026-10-20 (worker): 38 passed (the task's own file), 128 passed with the two
+> neighbouring fetcher files. `uv run mypy .`: Success (690 source files). The whole
+> plugin/hook selection (`pytest tests -k "plugin or marketplace or hook"`) is 2157
+> passed, 0 failed. The whole suite is 5683 passed, 3 skipped, 0 failed (the three skips
+> are the pre-existing ones: the DeBERTa ONNX export is not cached, `reportlab` is missing,
+> a Windows-only path form).
+
+- [x] **Step 5: Commit** `feat(plugins): npm and ask-first command sources, entry headersHelper` (trailer).
 
 ---
 
@@ -1086,7 +1445,7 @@ def test_headers_helper_bad_output_fails_closed(plugin_env, monkeypatch):
   - `find_listing(market: str, plugin: str) -> tuple[PluginListing | None, list[str]]`: follows `Marketplace.renames` (chain, cycle-guarded, at most 10 hops); a `None` target gives `(None, [removed notice])`; a followed rename adds one renamed notice (first to last name).
   - `resolve_listing(spec: str) -> PluginListing | None` (via `parse_install_spec` + `find_listing`). `resolve(spec)` returns `(listing.source, listing.ref)` for back-compat.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import json
@@ -1176,10 +1535,72 @@ def test_failed_refresh_keeps_checkout(market, plugin_env):
     assert {l.name for l in marketplace.list_plugins("acme")} >= {"gh", "npm"}
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_marketplace_entries.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'PluginListing' object has no attribute 'spec'`.
-- [ ] **Step 3: Implement** the interfaces above. Note: the `rel` listing resolves inside the cache copy, which is what the installer fetches (today's behavior). `refresh(name)` returns `None` when the forced fetch failed even though the old cache is kept. Keep `register_preapproved` unchanged except that `add_marketplace` may now raise `MarketplaceRefused` (its `except Exception` already swallows it).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_marketplace_entries.py tests/test_plugin_marketplace.py tests/test_plugin_install_ids.py tests/test_plugin_cli.py tests/test_plugin_config_seams.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(plugins): marketplace entries resolve every CC source kind with contained paths and renames` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_marketplace_entries.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'PluginListing' object has no attribute 'spec'`.
+
+> Run 2026-10-20 (worker): 21 failed, 2 passed. The failures were exactly the stated ones:
+> `PluginListing` has no `spec`, the module has no `source_dict_for` (`ImportError`), no
+> `find_listing` / `resolve_listing`, and the url marketplace never reached the guarded
+> downloader (`KeyError: 'url'`).
+
+- [x] **Step 3: Implement** the interfaces above. Note: the `rel` listing resolves inside the cache copy, which is what the installer fetches (today's behavior). `refresh(name)` returns `None` when the forced fetch failed even though the old cache is kept. Keep `register_preapproved` unchanged except that `add_marketplace` may now raise `MarketplaceRefused` (its `except Exception` already swallows it).
+
+> Run 2026-10-20 (worker): implemented in `packages/ziro-core/src/ziro/plugins/marketplace.py`.
+> The decisions the plan left open:
+>
+> 1. **The fetch goes through the fetchers, not the installer's `_fetch`.** `_ensure_fetched`
+>    resolves the marketplace's CC source kind (`github` -> `github_clone_url`, `git`,
+>    `directory` (a local copy), `file` (the json is copied into the cache), `url` ->
+>    `fetchers.fetch_marketplace_json`, so a url marketplace only ever reaches the network
+>    through the guarded downloader of Task 4). A fetch always goes into
+>    `<cache>/.<name>.new` and is swapped in only on success, so a failed refresh keeps the
+>    old checkout (D59). The staging dir carries a leading dot: a marketplace whose name
+>    ends in `.new` can never be the staging dir of another one.
+> 2. **`_ensure_fetched` keeps the old checkout, `parse_marketplace(force=True)` does not.**
+>    `_ensure_fetched_status` returns `(path, fetched)`: a failed forced fetch leaves the
+>    cache on disk but reports the failure, so `refresh(name)` is None while the next
+>    `list_plugins` still reads the kept checkout (the plan asks for both).
+> 3. **A local source must stay inside the marketplace dir.** A relative source passes
+>    `check_rel_path` (after the `./` is stripped) and resolves inside the base; an
+>    absolute one must resolve inside it too; a symlink that points out of the dir
+>    resolves out of it and is refused. A marketplace without a dir (a `url`
+>    marketplace) cannot resolve a local source at all: the note is
+>    `relative plugin sources need a git or local marketplace` (decision 16).
+> 4. **The entry name is validated as an install id (Task 2's `segment_error`).** The name
+>    becomes the install id part, so an entry whose name is not one safe segment
+>    (`../evil`, `a/b`, `..`, `data`, a name with a space) is skipped with the note
+>    `plugin "<name>" is not a safe install name`. Such a plugin could never be installed
+>    by an install id either, so the listing and the id agree.
+> 5. **The entry `ref` wins over the marketplace's `ref`.** A dict source uses its own
+>    `ref` (the marketplace's own ref belongs to the marketplace repo, not to the repo an
+>    entry points at); the string form keeps the plan's `market_ref`.
+> 6. **The headers follow decision 14** (the source object first, the entry top level as
+>    the fallback): the source's own header wins, the entry's fills the gaps. A header
+>    value never carries a control character (a CRLF would inject a header).
+> 7. **`github_clone_url` runs in the entry resolution**, so a `github` entry's url is the
+>    clone url (ssh when the probe passes, else https). The probe reaches the network, so
+>    the plugin test isolation (`tests/conftest.py`) now sets `ZIRO_PLUGIN_PREFER_HTTPS=1`:
+>    no plugin test touches the network any more.
+> 8. **The `github`/`git`/`url` kinds accept a `repo` as a fallback for `url`**, which is
+>    what the old resolver did (`{"source": "git", "repo": "o/r"}`).
+>
+> The plan's test file is used as it is, except that `spec` is read through a local
+> variable with an `is not None` check (the field is `SourceSpec | None`, and mypy checks
+> the test bodies of the annotated functions). The extra tests are the guard tests: the
+> absolute source, the symlink that leaves the marketplace, the local source without a
+> marketplace dir, the unknown source kind, the header merge and the CRLF, the rename
+> cycle and the ten-hop bound, the removed plugin, the registry without a `spec`, the
+> `file` marketplace, the staging-dir collision, the failed fetch that keeps the
+> checkout, the entry name that is not an install id, and the "never raises" sweep.
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_marketplace_entries.py tests/test_plugin_marketplace.py tests/test_plugin_install_ids.py tests/test_plugin_cli.py tests/test_plugin_config_seams.py -q -p no:cacheprovider`. Expected: PASS.
+
+> Run 2026-10-20 (worker): 134 passed (the five files named in the step).
+> `uv run mypy .`: Success (697 source files). The whole plugin/marketplace selection
+> (`pytest tests -k "plugin or marketplace"`) is 1362 passed, 0 failed. The whole suite is
+> 5747 passed, 3 skipped, 0 failed (the three skips are the pre-existing ones: the
+> DeBERTa ONNX export is not cached, `reportlab` is missing, a Windows-only path form).
+
+- [x] **Step 5: Commit** `feat(plugins): marketplace entries resolve every CC source kind with contained paths and renames` (trailer).
 
 ---
 
@@ -1203,7 +1624,19 @@ def test_failed_refresh_keeps_checkout(market, plugin_env):
   - `retrust(plugin_id, *, consent) -> InstallResult`: imports the installed tree, builds the manifest, calls `consent`; `install` records trust at the current hash and clears `pending_trust`; `safe_only` keeps it untrusted; `cancel` changes nothing.
   - Discovery: `_discover_ledger(native_roots) -> list[Plugin]` imports each ledger entry whose `path` exists, has no `.orphaned_at` marker, and lies inside one of `native_roots`; sets `plugin.id` from the ledger key and `plugin.source = PluginSource(kind="marketplace" if marketplace else ("git" if looks_git(source) else "local"), locator=path, ref=ref)`; passes `entry=json(.ziro-entry.json)` when present. `discover_plugins` calls it before the native scan; `_discover_native` skips dirs whose resolved path is a ledger path and dirs with a sibling marker.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
+
+> Run 2026-10-20 (worker): the plan's eight tests are used as they are. The extra
+> tests are the guard tests the worker brief asks for: the pending trust never
+> grants trust, a `safe_only` retrust keeps the plugin untrusted and a `cancel`
+> changes nothing, a command source needs an approval (and is refused under
+> `ZIRO_STRICT_SECURITY`), a plugin-controlled version never becomes a path
+> segment, the orphan cleanup removes only a marked and old dir, it never
+> touches a dir outside the plugins root, a ledger path outside the plugins
+> root is not discovered, a ledger write failure is an error (and keeps the
+> ledger), the install of a plugin the marketplace does not offer is an error,
+> the ledger records the spec and the pending flag, the cleanup honours the
+> given clock and age, and a retrust of a missing tree is an error.
 
 ```python
 import json
@@ -1327,10 +1760,104 @@ def test_slot_collision_refused(acme, plugin_env):
     assert res.status == "error" and 'plugin directory "tools" is already used by local/tools' in res.message
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_installer_versions.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.plugins.installer' has no attribute 'install_from_arg'`.
-- [ ] **Step 3: Implement** the interfaces above. Call `import_claude_code(staging, source=..., scope=scope, entry=entry, name_hint=entry_name, origin="marketplace")` for listings (PR 1 signature). The K10 root-skills rule and the Node note are Task 8. Existing tests in `tests/test_plugin_installer.py` that read `res.path` keep working (it is the versioned dir); if one asserts `dest == plugins/<name>`, change only the expected path and record it in the run log.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_installer_versions.py tests/test_plugin_installer.py tests/test_plugin_cli.py tests/test_plugins_discovery.py tests/test_plugin_marketplace.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
-- [ ] **Step 5: Commit** `feat(plugins): versioned installs with ledger ids, version pins, orphan cleanup, pending trust` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_installer_versions.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.plugins.installer' has no attribute 'install_from_arg'`.
+
+> Run 2026-10-20 (worker): 17 failed, 1 passed. The failures were exactly the
+> stated ones: `AttributeError: module 'ziro.plugins.installer' has no attribute
+> 'install_from_arg'` (and the same for `stage_listing` / `cleanup_orphans` /
+> `retrust`).
+
+- [x] **Step 3: Implement** the interfaces above. Call `import_claude_code(staging, source=..., scope=scope, entry=entry, name_hint=entry_name, origin="marketplace")` for listings (PR 1 signature). The K10 root-skills rule and the Node note are Task 8. Existing tests in `tests/test_plugin_installer.py` that read `res.path` keep working (it is the versioned dir); if one asserts `dest == plugins/<name>`, change only the expected path and record it in the run log.
+
+> Run 2026-10-20 (worker): implemented in `ziro/plugins/installer.py` and
+> `ziro/plugins/discovery.py`. The decisions and the adaptations:
+>
+> 1. **The versioned layout.** An install lives in
+>    `<plugins>/.versions/<slot>/<version>-<hash8>/`. The slot is the last
+>    segment of the install id (the PR 1 slot rules still decide it, and
+>    `.versions` joined the reserved names); the version key is the sanitised
+>    version plus the first eight hex of the new content hash. A version is
+>    plugin-controlled, so every character outside `[A-Za-z0-9._-]` becomes a
+>    dash, the name is capped at 64 chars and the leading dots are dropped (so
+>    it can never be `.` or `..`). A hostile version therefore never becomes a
+>    path: it is sanitised, not refused.
+> 2. **The content hash covers the entry.** The marketplace entry is written to
+>    `<tree>/.ziro-entry.json` (canonical JSON, `indent=2`, sorted keys) BEFORE
+>    the import and before the hash, so the trust hash covers it and a changed
+>    entry re-requires a consent (decision 6).
+> 3. **The slot collision is checked at stage time** against the ledger: an
+>    entry whose id's last segment is the same slot but whose id differs gives
+>    `plugin directory "<slot>" is already used by <id>`.
+> 4. **The ask-first statuses.** A `FetchError` whose text is
+>    `COMMAND_REFUSED` maps to `refused` under `ZIRO_STRICT_SECURITY` and to
+>    `needs_approval` (with `command=approval_text(spec)`) when the caller
+>    passed no approval callback; a refusal by the human and the
+>    `COMMAND_NOT_ALLOWED` context are `refused` too; every other failure is an
+>    `error`. The approval text is the argv the fetchers build (the fetchers
+>    worker changed it in `f729933`), so the test checks that the text names
+>    the command instead of pinning its format.
+> 5. **The ledger is written under a lock and atomically** (the PR 4
+>    `user_config` pattern): a re-entrant in-process lock plus an exclusive
+>    `installed.json.lock`, and the write goes through
+>    `state/fileio.atomic_write_text` (a temp file + `os.replace`). A ledger
+>    that cannot be written is an `error` result and the moved tree is undone:
+>    an install that cannot be recorded is not an install.
+> 6. **The pending trust never grants trust.** `commit(..., pending_trust=True)`
+>    keeps the old record (it no longer matches the new content, so the plugin
+>    is inert), records nothing, and stores `pending_trust: True` in the
+>    ledger. `retrust` is the only way back: `install` records the trust at the
+>    current hash and clears the flag, `safe_only` keeps the plugin untrusted
+>    (and leaves the flag set), `cancel` changes nothing. The persona consent
+>    follows the same rule (it is a separate record with the same hash).
+> 7. **The orphan marker lives next to the tree** (`<dir>.orphaned_at`, ISO-8601
+>    UTC), so the tree's own content hash does not change. `cleanup_orphans`
+>    scans `<root>/*.orphaned_at` and `<root>/.versions/*/*.orphaned_at` of
+>    every `discovery._native_plugin_roots()` root and removes only a dir that
+>    carries a marker older than 14 days; a marker that cannot be parsed
+>    removes nothing. The removal is guarded by the same containment rule as
+>    the install: only a strict child of the plugins root (the legacy layout)
+>    or of `<root>/.versions/<slot>/` is ever deleted, and the shared data root
+>    never is.
+> 8. **The ledger is the source of truth for the ids and the paths**
+>    (`discovery._discover_ledger`): the id comes from the ledger key, the path
+>    from the ledger entry, the source kind is `marketplace` / `git` / `local`
+>    and the entry file in the tree is passed as `entry=`. An entry whose tree
+>    is gone, was superseded (it carries a marker) or lies outside the plugins
+>    roots is skipped, and the native scan skips the trees the ledger owns.
+> 9. **`update` keeps the installed id.** A marketplace install re-resolves its
+>    listing (a rename re-points the entry name, a removed entry is an error
+>    with the removal notice); a raw install re-fetches its source. The id is
+>    forced to the ledger id, so a plugin that renames itself keeps its
+>    install id. The version pin: the update is a no-op (`unchanged`, no trust
+>    change) when the new version equals the recorded one, and when both are
+>    `unknown` the content hash decides.
+> 10. **Two deviations from the plan's text**, both recorded here:
+>     - `stage_from_arg` returns a clear error (`plugin "<name>" is not offered
+>       by marketplace "<market>"`) when the marketplace IS registered but does
+>       not offer the plugin. The plan's literal flow falls back to `stage(arg)`
+>       there, which would try to fetch the id as a path and report a
+>       confusing fetch failure.
+>     - `stage_listing` reaches the marketplace cache dir through
+>       `marketplace._market_base` (the headers helper's cwd, decision 14)
+>       instead of adding a public accessor to `marketplace.py`; the plan's
+>       file list for this task names only the installer and the discovery.
+> 11. **The existing installer tests changed** (as the plan's Step 3 allows):
+>     `_assert_intact` now looks the tree up in the ledger instead of the
+>     legacy `<plugins>/<name>` path, and
+>     `test_update_local_rehash_re_consents_on_change` bumps the manifest
+>     version (a pinned version makes an update a no-op, which is the plan's
+>     own rule, so the old expectation contradicted it).
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_installer_versions.py tests/test_plugin_installer.py tests/test_plugin_cli.py tests/test_plugins_discovery.py tests/test_plugin_marketplace.py tests/test_plugin_trust_consent.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+
+> Run 2026-10-20 (worker): 134 passed (the six files named in the step) and 23
+> passed for the new file alone. `uv run mypy .`: Success (698 source files).
+> The whole plugin/marketplace selection (`pytest tests -k "plugin or
+> marketplace"`) is 1419 passed, 0 failed. The whole suite is 5799 passed,
+> 3 skipped, 0 failed (the three skips are the pre-existing ones: the DeBERTa
+> ONNX export is not cached, `reportlab` is missing, a Windows-only path form).
+
+- [x] **Step 5: Commit** `feat(plugins): versioned installs with ledger ids, version pins, orphan cleanup, pending trust` (trailer).
 
 ---
 
@@ -1419,10 +1946,68 @@ def test_node_dependencies_note(plugin_env):
     assert "dependencies not installed" not in import_claude_code(d3, origin="claude-code").import_errors  # D93: CC installs untouched
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_entry_rules.py -q -p no:cacheprovider`. Expected: FAIL on `test_marketplace_root_skills_list_loads_only_those` (`decoy` still loads) and `test_node_dependencies_note` (no note yet); the hooks-inline and precedence tests already pass on PR 1's code.
-- [ ] **Step 3: Implement.** At the end of `import_claude_code`, after the `Plugin` is built: `_apply_root_skills_rule(plugin, entry)`, then append `_node_note(plugin_dir, plugin.id)` when not `None` and `origin != "claude-code"` (D93). `_node_note` must not create the data dir: it checks `resolve_user_root() / "plugins" / "data" / sanitize_plugin_id(plugin_id) / "node_modules"` (the D5 path) and `plugin_dir / "node_modules"`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_entry_rules.py tests/test_plugins_import.py tests/test_plugin_installer_versions.py -q -p no:cacheprovider` plus PR 1's manifest tests (`grep -l resolve_components tests/*.py`). Expected: PASS.
-- [ ] **Step 5: Commit** `feat(plugins): marketplace entry rules, entry precedence and the Node dependencies note` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_entry_rules.py -q -p no:cacheprovider`. Expected: FAIL on `test_marketplace_root_skills_list_loads_only_those` (`decoy` still loads) and `test_node_dependencies_note` (no note yet); the hooks-inline and precedence tests already pass on PR 1's code.
+
+> Run 2026-10-20 (worker): 5 failed, 11 passed. The failures were exactly the stated ones:
+> the two marketplace-root skills tests (`decoy` still loaded, the default-folder skill was
+> not dropped) and the three Node-note tests (no note yet). The hooks-inline, the
+> precedence and the containment tests passed on PR 1's code, as the step says.
+>
+> The test file holds the plan's six tests plus eleven more: the root rule with and
+> without a `skills` list, a hostile entry (a bad list, a path that leaves the root),
+> the containment of a symlinked-out skill (declared and default folder), the
+> precedence of a native skill over a marketplace copy (end to end, through a real
+> install), every lockfile of decision 28, the data dir that is never created, the
+> packages in the plugin data dir and a symlinked `package.json`.
+
+- [x] **Step 3: Implement.** At the end of `import_claude_code`, after the `Plugin` is built: `_apply_root_skills_rule(plugin, entry)`, then append `_node_note(plugin_dir, plugin.id)` when not `None` and `origin != "claude-code"` (D93). `_node_note` must not create the data dir: it checks `resolve_user_root() / "plugins" / "data" / sanitize_plugin_id(plugin_id) / "node_modules"` (the D5 path) and `plugin_dir / "node_modules"`.
+
+> Run 2026-10-20 (worker): implemented in
+> `packages/ziro-core/src/ziro/plugins/adapters/import_claude_code.py`:
+>
+> 1. **`_apply_root_skills_rule(plugin, entry)`** (decision 29): the rule fires when
+>    the entry's `source` is `"./"`, `"."` or `""` (the marketplace root) AND the
+>    entry has a `skills` key that is not `None`. Then every skill component whose
+>    `payload["origin"] == "default"` is dropped, so the marketplace root's default
+>    `skills/` folder never loads next to the declared list. The declared skills
+>    (`origin == "manifest-path"`) stay. The rule never raises and never re-reads
+>    the tree: it only filters the components `resolve_components` already built, so
+>    PR 1's containment rules (a symlink out of the plugin root is skipped with the
+>    `skills path escapes plugin directory: <rel>` note) are the ones that apply.
+> 2. **`_node_note(plugin_dir, plugin_id)`** (decision 28): `package.json` AND one of
+>    the six lockfiles, and neither `<plugin>/node_modules` nor
+>    `<user root>/plugins/data/<sanitized id>/node_modules` exists, gives the note
+>    `dependencies not installed`. It only reads (`vars.data_root()` does not create
+>    the dir, `vars.plugin_data_dir()` would) and it never raises.
+> 3. The note is appended with `models.add_note` (once, never past the cap) before
+>    the final `cap_notes`, so the note list stays capped at `MAX_NOTES` and the note
+>    is a fixed string (nothing marketplace-controlled reaches it).
+> 4. The note is skipped for `origin == "claude-code"` (D93: a Claude Code install
+>    already has its packages).
+> 5. Two decisions where the plan left a choice, both recorded here:
+>    - The rule fires on a `skills` key that is present and not `None` (an empty or a
+>      malformed list still drops the default skills). That is the fail-closed
+>      reading of "a marketplace-root entry listing `skills` loads only those": a
+>      broken list loads nothing rather than everything. The plan's own test uses a
+>      non-empty list, so both readings pass it.
+>    - The source set is the plan's three values (`"./"`, `"."`, `""`). The
+>      marketplace parser (`marketplace._entry_spec`) also maps `"local"` onto the
+>      marketplace root, so an entry with `"source": "local"` and a `skills` list
+>      keeps its default folder. The plan's decision 29 names three values, so the
+>      rule follows it; the divergence is left for the reviewer.
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_entry_rules.py tests/test_plugins_import.py tests/test_plugin_installer_versions.py -q -p no:cacheprovider` plus PR 1's manifest tests (`grep -l resolve_components tests/*.py`). Expected: PASS.
+
+> Run 2026-10-20 (worker): 160 passed (the three files named in the step plus PR 1's
+> `tests/test_plugin_manifest.py` and `tests/test_pr4_contract.py`, the two files
+> that name `resolve_components`). `uv run mypy .`: Success (699 source files). The
+> whole plugin/marketplace selection (`pytest tests -k "plugin or marketplace"`) is
+> 1436 passed, 0 failed. The whole suite is 5816 passed, 3 skipped, 0 failed (the
+> three skips are the pre-existing ones: the DeBERTa ONNX export is not cached,
+> `reportlab` is missing, a Windows-only path form).
+
+- [x] **Step 5: Commit** `feat(plugins): marketplace entry rules, entry precedence and the Node dependencies note` (trailer).
+
 
 ---
 
@@ -1444,7 +2029,7 @@ def test_node_dependencies_note(plugin_env):
   - `ensure_enabled_node_deps() -> list[str]`: for every `installer.list_installed()` entry that is enabled (`discovery.load_enabled_state().get(id, True)`), whose `path` is a dir with `package.json` and without `node_modules`: `install_node_deps`; returns `Plugin dependencies installed: <id last segment>. Run /reload-plugins to apply` per success. Ledger entries only, so Claude Code installs are never visited.
   - `installer.commit`: after the ledger is saved and before `discovery.reload_registry()`, `r = node_deps.install_node_deps(staged.plugin_id, dest)`; when `r.status in ("skipped", "failed")`, append `f"dependencies not installed: {r.reason}"` to the returned `InstallResult.notes`. Imported lazily inside `commit` (`node_deps` imports `installer` and `discovery` lazily inside `ensure_enabled_node_deps`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import json
@@ -1705,10 +2290,56 @@ def test_claude_code_installs_untouched(pm, plugin_env):
     assert not pm.exists() and not (cc / "node_modules").exists()
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_node_deps.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.node_deps'`.
-- [ ] **Step 3: Implement** `node_deps.py` per decision 32 and the interfaces above. Order inside `check_node_install`: rule 1, rule 2 (`f"{name} is not supported"` for the first of `UNSUPPORTED_LOCKFILES` present), rule 3, parse (npm: `json.loads`; Bun: `json.loads(re.sub(r",(\s*[}\]])", r"\1", text))` with a `# ponytail: trailing-comma strip; a real JSONC parser if bun.lock strings ever contain ",}"` comment; failure: `f"{lockfile} could not be parsed"`), rule 4, rule 5 (`overrides` first, then `patchedDependencies`), rule 6, rule 7 (direct specs in `DEP_KEYS` order, then lockfile packages in key order; the package name is the key after the last `node_modules/` for npm and the dict key for Bun). In `install_node_deps`: `absent`, then `present`, then `trust.plugin_dangerous_allowed`, then the `check_node_install` reason, then `shutil.which(plan.manager)`, then the run. Wrap the run in `with tempfile.TemporaryDirectory(prefix=".node-install-", dir=plugin_dir.parent, ignore_cleanup_errors=True) as tmp:`; copy the two files with `shutil.copy2`; `subprocess.run([exe, *args], cwd=tmp, capture_output=True, text=True, timeout=NODE_INSTALL_TIMEOUT_S)`; `subprocess.TimeoutExpired` gives `f"{plan.manager} timed out after {NODE_INSTALL_TIMEOUT_S:g} s"`; a non-zero exit gives `f"{plan.manager} exited with code {rc}"`; no `<tmp>/node_modules` gives `node_modules was not created`; else `shutil.move` (no trust call after the move: `node_modules/` is outside the trust hash, D103). Then wire `installer.commit` as stated.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_node_deps.py tests/test_plugin_entry_rules.py tests/test_plugin_installer_versions.py tests/test_plugin_installer.py tests/test_plugin_trust_hash.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
-- [ ] **Step 5: Commit** `feat(plugins): restricted Node dependency install for Ziro-installed plugins (D93)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_node_deps.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.node_deps'`.
+- [x] **Step 3: Implement** `node_deps.py` per decision 32 and the interfaces above. Order inside `check_node_install`: rule 1, rule 2 (`f"{name} is not supported"` for the first of `UNSUPPORTED_LOCKFILES` present), rule 3, parse (npm: `json.loads`; Bun: `json.loads(re.sub(r",(\s*[}\]])", r"\1", text))` with a `# ponytail: trailing-comma strip; a real JSONC parser if bun.lock strings ever contain ",}"` comment; failure: `f"{lockfile} could not be parsed"`), rule 4, rule 5 (`overrides` first, then `patchedDependencies`), rule 6, rule 7 (direct specs in `DEP_KEYS` order, then lockfile packages in key order; the package name is the key after the last `node_modules/` for npm and the dict key for Bun). In `install_node_deps`: `absent`, then `present`, then `trust.plugin_dangerous_allowed`, then the `check_node_install` reason, then `shutil.which(plan.manager)`, then the run. Wrap the run in `with tempfile.TemporaryDirectory(prefix=".node-install-", dir=plugin_dir.parent, ignore_cleanup_errors=True) as tmp:`; copy the two files with `shutil.copy2`; `subprocess.run([exe, *args], cwd=tmp, capture_output=True, text=True, timeout=NODE_INSTALL_TIMEOUT_S)`; `subprocess.TimeoutExpired` gives `f"{plan.manager} timed out after {NODE_INSTALL_TIMEOUT_S:g} s"`; a non-zero exit gives `f"{plan.manager} exited with code {rc}"`; no `<tmp>/node_modules` gives `node_modules was not created`; else `shutil.move` (no trust call after the move: `node_modules/` is outside the trust hash, D103). Then wire `installer.commit` as stated.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_node_deps.py tests/test_plugin_entry_rules.py tests/test_plugin_installer_versions.py tests/test_plugin_installer.py tests/test_plugin_trust_hash.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+- [x] **Step 5: Commit** `feat(plugins): restricted Node dependency install for Ziro-installed plugins (D93)` (trailer).
+
+> Review fix batch 6 (worker, 2026-10-20, after the read-only review of `2835f60`):
+> the rules the plan states are now the rules the code enforces, and the ones that
+> were open are pinned.
+> * **The strip fails closed.** `strip_node_modules` raises `OSError` when a directory
+>   cannot be read (and when an entry cannot be removed): a tree that hides its content
+>   is never installed, and the failure message appears once
+>   (`the shipped node_modules could not be removed: <error>`).
+> * **The trust hash covers what it cannot read.** A directory the walk cannot enter is
+>   part of the current hash (the tree no longer matches the hash it was consented with),
+>   and `trust.record_plugin_trust` (and the persona consent) refuse a tree that holds
+>   one. The hash of a normal tree is unchanged, so the existing records stay valid.
+> * **Only the default registry may serve the packages.** A `resolved` (npm) or a
+>   registry field (Bun) that points at another host is refused with the new reason
+>   `<name> is not downloaded from the npm registry`. The install runs isolated (the
+>   allowlist environment, an empty npm user/global config, the registry pinned), so the
+>   default registry is the only host the child can reach.
+> * **The `present` status only ever applies to a node_modules Ziro installed.** Ziro
+>   writes a marker (`node_modules/.ziro-node-deps`, the digest of the lockfile that
+>   produced it) in the tree it installs. A node_modules without a matching marker is
+>   removed and rebuilt from the hashed lockfile, and the trust check now comes BEFORE
+>   the presence check.
+> * **Every spelling of an override is refused.** `resolutions` (yarn/bun) and
+>   `pnpm.overrides` join `overrides` and `patchedDependencies` (the reason stays
+>   `npm overrides are set`).
+> * **A lockfile that cannot be parsed never raises.** A lockfile that is not valid
+>   UTF-8 (or not JSON) is the `<lockfile> could not be parsed` reason.
+> * **The re-consent applies the same strip and the same install as the commit**
+>   (`node_deps.prepare_node_deps`), before the trust record is written.
+> * **The install runs isolated and dies with its group.** The child gets the allowlist
+>   environment, an empty npm user/global config and the pinned registry; it runs in its
+>   own process group (`ziro.core.proctree.kill_tree` on a timeout); its stderr is logged
+>   (never stdout); the executable is resolved to an absolute path; the move refuses an
+>   existing destination; the leftovers of an earlier install are swept.
+> * **The gate stays the plan's.** `install_node_deps` is gated on
+>   `trust.plugin_dangerous_allowed` (the plan's `Consumes` list and its
+>   `test_untrusted_or_strict_never_runs`): a plugin that carries no dangerous grant
+>   never gets its packages. The plan's reason `plugin is not trusted` is kept.
+> * New reasons (the plan's list is extended by these two): `<name> is not downloaded
+>   from the npm registry` and `node_modules already exists` (a node_modules that
+>   appeared while the install ran is never moved into).
+> * The plan's test `test_existing_node_modules_is_left_alone` is superseded by the
+>   documented override (the `present` status only applies to a node_modules Ziro
+>   installed): it is now `test_a_node_modules_ziro_did_not_install_is_removed_and_rebuilt`.
+>   The fake package manager records through `$HOME` (the environment of the child is
+>   scrubbed now, so the switches cannot travel through the environment).
 
 ---
 
@@ -1728,7 +2359,7 @@ def test_claude_code_installs_untouched(pm, plugin_env):
   - Installer: `_stage_spec` refuses (`status="refused"`, message = policy text) a marketplace listing whose market fails `check_marketplace`, and a raw source whose CC dict (decision 19) fails `marketplace_allowed`; `update` re-checks first.
   - Discovery: module-level `POLICY_BLOCKED: set[str]`; `discover_plugins` clears it, and when any ledger entry carries a `marketplace`, computes `check_marketplace` once per marketplace, appends the message to that plugin's `import_errors` and adds the id; `effective_active_ids` passes `POLICY_BLOCKED` into PR 4's `_resolve_dependencies` so those ids are removed where `apply_plugin_gate` runs (decision 20).
 
-- [ ] **Step 1: Write the failing tests** (the matching rules themselves are PR 4's tests in `tests/test_plugin_cc_marketplace_policy.py`; these tests pin only the wiring)
+- [x] **Step 1: Write the failing tests** (the matching rules themselves are PR 4's tests in `tests/test_plugin_cc_marketplace_policy.py`; these tests pin only the wiring)
 
 ```python
 import json
@@ -1787,10 +2418,57 @@ def test_dependent_of_blocked_plugin_stays_off(plugin_env, monkeypatch):
     assert discovery.effective_active_ids(None) & {"acme/base", "acme/app"} == set()
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_marketplace_policy.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.plugins.marketplace' has no attribute '_market_policy'` (nothing calls the policy yet).
-- [ ] **Step 3: Implement** the interfaces above. PR 4's settings fields are read only by `marketplace_allowed` (blocked, strict) and by Task 10's `_extra_marketplaces` and Task 12's `auto_update_enabled` (extra). `cc_settings.py` is not modified in this PR. A wiring test that fails because PR 4's matcher answers wrongly is a PR 4 defect: stop per the runbook.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_marketplace_policy.py tests/test_plugin_installer_versions.py tests/test_plugin_marketplace_entries.py tests/test_plugins_discovery.py -q -p no:cacheprovider` plus PR 4's settings tests (`grep -l load_cc_settings tests/*.py`). Expected: PASS.
-- [ ] **Step 5: Commit** `feat(plugins): enforce Claude Code marketplace allowlist and blocklist on add, install, update and session start` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_marketplace_policy.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.plugins.marketplace' has no attribute '_market_policy'` (nothing calls the policy yet).
+
+> Run 2026-10-20 (worker): 15 errors, 0 passed. Every test errored in the autouse
+> fixture with `AttributeError: module 'ziro.plugins.discovery' has no attribute
+> 'POLICY_BLOCKED'` (the fixture clears the set the task introduces), and the
+> policy helpers (`marketplace._market_policy`, `check_marketplace`,
+> `check_source`, `source_dict_for_spec`) did not exist yet. The file adds the
+> plan's four tests plus: the blocked-message variant, the raw git and
+> git-subdir sources, the untrusted/trusted project allowlist (four tests), the
+> render escaping, the CLI and the REPL install surfaces, the policy flip at
+> session start and "the policy is not evaluated without a marketplace install".
+
+- [x] **Step 3: Implement** the interfaces above. PR 4's settings fields are read only by `marketplace_allowed` (blocked, strict) and by Task 10's `_extra_marketplaces` and Task 12's `auto_update_enabled` (extra). `cc_settings.py` is not modified in this PR. A wiring test that fails because PR 4's matcher answers wrongly is a PR 4 defect: stop per the runbook.
+
+> Run 2026-10-20 (worker): implemented.
+>
+> - `marketplace.py`: `_market_policy()` (the one place that loads the CC
+>   settings for the policy), `marketplace_source_spec(name)`,
+>   `check_marketplace(name, spec=None)`, `check_source(source)` (a raw
+>   install, decision 19), `source_dict_for_spec(spec, name)` (the CC dict of a
+>   fetch spec) and `install_refusal(spec)` (the policy verdict of an install
+>   argument that names a marketplace). `add_marketplace` refuses with the
+>   policy message.
+> - `installer.py`: `_stage_spec` refuses BEFORE the fetch (a refused source is
+>   never downloaded), `stage_from_arg` checks the marketplace before the
+>   marketplace is fetched, and `update` re-checks the installed plugin's
+>   marketplace (or its recorded source) first.
+> - `discovery.py`: the module level `POLICY_BLOCKED`, `_apply_marketplace_policy`
+>   (called by `discover_plugins`, once per marketplace, the message into the
+>   plugin's `import_errors`) and `effective_active_ids` (a blocked id is never
+>   active and never pulled in as a dependency, so its dependents stay off).
+> - `cc_settings.py` is NOT modified: the trust rule for a project's
+>   allowlist lives in `_market_policy` (see the decisions in the run log).
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_marketplace_policy.py tests/test_plugin_installer_versions.py tests/test_plugin_marketplace_entries.py tests/test_plugins_discovery.py -q -p no:cacheprovider` plus PR 4's settings tests (`grep -l load_cc_settings tests/*.py`). Expected: PASS.
+
+> Run 2026-10-20 (worker): 17 passed (the task file), 109 passed with the plan's
+> step 4 set, and 137 passed with PR 4's settings tests (the task file plus
+> `test_plugin_cc_settings.py`, `test_plugin_cc_marketplace_policy.py` and
+> `test_plugin_activation_order.py`). The whole
+> plugin/marketplace selection (`pytest -q -k "plugin or marketplace"`) is 1561
+> passed, 4406 deselected. `uv run mypy .`: Success (706 source files).
+
+- [x] **Step 5: Commit** `feat(plugins): enforce Claude Code marketplace allowlist and blocklist on add, install, update and session start` (trailer).
+
+> Run 2026-10-20 (worker): committed as `feat(plugins): marketplace policy is
+> enforced at add, install, update, auto-update and session start` (the task
+> prompt's wording). The auto-update enforcement is the `check_marketplace`
+> seam Task 12 consumes (`for each registered marketplace with auto-update on
+> and check_marketplace clean`); the auto-update module itself is Task 12's
+> deliverable and does not exist yet.
 
 ---
 
@@ -1809,7 +2487,7 @@ def test_dependent_of_blocked_plugin_stays_off(plugin_env, monkeypatch):
   - Every caller outside tests passes `cc_settings.default_project_dir()` as `project_dir`.
   - `session_start_notices(project_dir: Path | None, *, interactive: bool) -> list[str]`: (a) for each ledger plugin blocked by policy: `f"{msg} ({plugin_id} stays off)"`; (b) when `interactive` and not strict and pending is non-empty: `Claude Code settings list marketplaces not registered in Ziro: a, b. Run /plugins marketplace accept to add them or /plugins marketplace decline to skip.` Never raises (returns `[]` on any error, logged).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import json
@@ -1868,10 +2546,79 @@ def test_prompt_only_interactive_and_not_strict(settings, monkeypatch):
     assert marketplace.session_start_notices(settings, interactive=True) == []
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_extra_marketplaces.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.plugins.marketplace' has no attribute 'pending_extra_marketplaces'`.
-- [ ] **Step 3: Implement** the interfaces above. `register_extra_marketplaces` routes through `add_marketplace` (reserved-name and policy checks apply). The declined file is written with `json.dumps(..., indent=2, sort_keys=True)`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_extra_marketplaces.py tests/test_plugin_marketplace_policy.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(plugins): offer Claude Code extraKnownMarketplaces with one consent prompt` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_extra_marketplaces.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: module 'ziro.plugins.marketplace' has no attribute 'pending_extra_marketplaces'`.
+
+> Run 2026-10-20 (worker): 14 failed, 0 passed, every one with the expected
+> `AttributeError: module 'ziro.plugins.marketplace' has no attribute
+> 'pending_extra_marketplaces'` (or `register_extra_marketplaces`). The file
+> holds the plan's four tests plus: a blocked extra marketplace (the D58
+> blocklist), a reserved name, an entry outside the allowlist, the project
+> trust rule at accept time, the declined file on disk, a declined name not
+> offered again, a policy-blocked install reported at session start, the ASCII
+> safety of the notice names, a broken source entry and an entry with a `ref`.
+
+- [x] **Step 3: Implement** the interfaces above. `register_extra_marketplaces` routes through `add_marketplace` (reserved-name and policy checks apply). The declined file is written with `json.dumps(..., indent=2, sort_keys=True)`.
+
+> Run 2026-10-20 (worker): implemented in `packages/ziro-core/src/ziro/plugins/marketplace.py`:
+>
+> - `_extra_marketplaces(project_dir)`, `pending_extra_marketplaces(project_dir)`,
+>   `register_extra_marketplaces(project_dir)`,
+>   `decline_extra_marketplaces(project_dir)` and
+>   `session_start_notices(project_dir, *, interactive)`.
+> - `register_extra_marketplaces` maps the CC source dict to the registry's own
+>   source string (github `owner/repo`, git/url the url, directory/file the
+>   path), keeps the `ref` and copies `autoUpdate` to `auto_update`, and routes
+>   through `add_marketplace`: the reserved-name rule and the D58 policy apply
+>   to an accepted marketplace exactly as they do to a hand-added one. A
+>   refused name is reported, never added.
+> - The declined names live in `<USER_ROOT>/marketplace_prompts.json`
+>   (`{"declined": [...]}`), written with `json.dumps(..., indent=2,
+>   sort_keys=True)`.
+> - `session_start_notices` reports every ledger plugin whose marketplace the
+>   policy refuses (`<msg> (<plugin id> stays off)`) and, in an interactive
+>   session that is not strict, the one consent prompt naming the pending
+>   marketplaces. It never raises (an empty list on any error).
+> - The trust rule is PR 4's: `load_cc_settings` keeps the project and local
+>   `extraKnownMarketplaces` entries only for a TRUSTED workspace, so a cloned
+>   repo adds nothing until the user trusts it. No trust check was added here.
+> - `set_auto_update(name, enabled)` (named `set_market_auto_update` until Task 12) was added next to
+>   `add_marketplace`: the registry record needs the `auto_update` key that
+>   Task 12 reads and Task 13's `marketplace auto-update` writes.
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_extra_marketplaces.py tests/test_plugin_marketplace_policy.py -q -p no:cacheprovider`. Expected: PASS.
+
+> Run 2026-10-20 (worker): 32 passed (the task file's 14 plus Task 9's 18).
+> The whole plugin/marketplace selection (`pytest -q -k "plugin or
+> marketplace"`) is 1576 passed, 4406 deselected. The full suite
+> (`pytest tests -q -n 4 -m "not e2e"`) is 5956 passed, 3 skipped (the three
+> pre-existing skips). `uv run mypy .`: Success (707 source files).
+
+- [x] **Step 5: Commit** `feat(plugins): offer Claude Code extraKnownMarketplaces with one consent prompt` (trailer).
+
+> Run 2026-10-20 (worker): committed as `feat(plugins): extra known
+> marketplaces from settings, added after one consent prompt` (the task
+> prompt's wording). The answer surfaces (`/plugins marketplace
+> accept|decline` in the TUI and the REPL, `ziro plugin marketplace
+> accept|decline` in the CLI) are Task 13's and Task 14's deliverable; this
+> task ships the engine side they call.
+
+> Run 2026-10-20 (fix batch 8, after the Task 10 review): the engine API
+> changed, so the answer surfaces (Tasks 13 and 14) must use the new one.
+> - `register_extra_marketplaces(project_dir, *, consent: bool, headless: bool =
+>   False)`: `consent` says a HUMAN answered the prompt (it is required), and
+>   the call is refused under `ZIRO_STRICT_SECURITY` and in a headless run (the
+>   gate `session_start_notices` applies is applied to the mutation too).
+> - An accepted marketplace keeps the source it was consented to: the CC source
+>   dict IS the registry's spec (`add_marketplace_spec`), so a GitHub repo is
+>   never re-typed as a local directory and a `url` stays a `url`.
+> - The consent is keyed by the name AND the canonical source
+>   (`<USER_ROOT>/marketplace_prompts.json`: `{"declined": {name: key},
+>   "refused": {name: {"source": key, "reason": ...}}}`); a changed source is
+>   offered again.
+> - The consent prompt names every pending marketplace WITH its source (and the
+>   auto-update the settings ask for).
+> - The policy notices come from the activation's own set
+>   (`discovery.POLICY_BLOCKED`), so the notice and the activation agree.
 
 ---
 
@@ -1891,7 +2638,7 @@ def test_prompt_only_interactive_and_not_strict(settings, monkeypatch):
   - `installer.next_dependency_stage(plugin_id: str, *, approve_command: ApproveFn | None = None) -> tuple[StagedInstall | None, list[str]]`: walks the installed plugin's `dependencies` in order; skips deps whose id `<market>/<name>` is in the ledger; applies the cross-marketplace rule (decision 27) and the range rule (a git spec: `run_git(["ls-remote", "--tags", spec.url, f"refs/tags/{name}--v*"])`, `best_tag`, staged with `replace(spec, ref=tag, sha=None)`); returns the first stageable dep plus every note gathered on the way (entries with `headersHelper` are skipped with note `dependency "<name>" needs a headersHelper and is not installed automatically`).
   - `install_from_arg` after a successful commit loops `next_dependency_stage` and commits each with the same `consent`, collecting notes into `InstallResult.notes` (stops when it returns `None`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import json
@@ -1963,10 +2710,76 @@ def test_cross_marketplace_allowed_when_listed(deps):
     assert "other/far" in installer.list_installed()
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_semver_deps.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.semver'`.
-- [ ] **Step 3: Implement.** `semver.satisfies`: split on `||`; each alternative split on whitespace into comparators; expand `^a.b.c` to `>=a.b.c <(a+1).0.0` (or `<0.(b+1).0` when `a == 0`, `<0.0.(c+1)` when `a == b == 0`), `~a.b.c` to `>=a.b.c <a.(b+1).0`, `a.x`/`a.*`/`a` to `>=a.0.0 <(a+1).0.0`, `a.b.x` to `>=a.b.0 <a.(b+1).0`, `*`/`x`/`""` to always true, missing minor/patch read as 0; compare `(major, minor, patch)` tuples; a version with a prerelease satisfies only a bare `=`/exact comparator with the same full string. Dependencies' marketplace: a bare name or one equal to the dependent's ledger `marketplace` uses that marketplace; the allowlist is the dependent marketplace's `Marketplace.allow_cross_marketplace_dependencies_on` (Task 2). A plugin without a ledger `marketplace` (raw install) resolves bare names nowhere: note `dependency "<name>" has no marketplace to resolve from`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_semver_deps.py tests/test_plugin_installer_versions.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
-- [ ] **Step 5: Commit** `feat(plugins): install dependencies by semver tag with the cross-marketplace allowlist` (trailer).
+> Run 2026-10-20 (worker): the plan's tests are in `tests/test_plugin_semver_deps.py`,
+> with two fixture corrections (the plan's `app` tree sat outside the marketplace
+> dir, and the plan's `{"source": "url", "url": <local path>}` entry is refused by
+> the landed Task 4 hardening: a marketplace entry never reaches a local repo).
+> The git dependency is now a `git` source whose remote is a LOCAL bare repo,
+> reached through git's `url.<base>.insteadOf` (the real `git ls-remote` and the
+> real clone at the tag run, the network is never touched). The file adds the
+> plan's tests plus: the raw-install note, the headers helper, the blocked
+> marketplace, the cycle, the local source, the no-tag range, the consent and the
+> "the parent stays off" cases.
+
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_semver_deps.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.semver'`.
+
+> Run 2026-10-20 (worker): 50 failed, every one of them with
+> `ModuleNotFoundError: No module named 'ziro.plugins.semver'` (checked against the
+> pre-implementation tree: the semver module and the installer changes removed).
+
+- [x] **Step 3: Implement.** `semver.satisfies`: split on `||`; each alternative split on whitespace into comparators; expand `^a.b.c` to `>=a.b.c <(a+1).0.0` (or `<0.(b+1).0` when `a == 0`, `<0.0.(c+1)` when `a == b == 0`), `~a.b.c` to `>=a.b.c <a.(b+1).0`, `a.x`/`a.*`/`a` to `>=a.0.0 <(a+1).0.0`, `a.b.x` to `>=a.b.0 <a.(b+1).0`, `*`/`x`/`""` to always true, missing minor/patch read as 0; compare `(major, minor, patch)` tuples; a version with a prerelease satisfies only a bare `=`/exact comparator with the same full string. Dependencies' marketplace: a bare name or one equal to the dependent's ledger `marketplace` uses that marketplace; the allowlist is the dependent marketplace's `Marketplace.allow_cross_marketplace_dependencies_on` (Task 2). A plugin without a ledger `marketplace` (raw install) resolves bare names nowhere: note `dependency "<name>" has no marketplace to resolve from`.
+
+> Run 2026-10-20 (worker): implemented.
+>
+> - `ziro/plugins/semver.py` (new): `parse_version`, `satisfies`, `best_tag`
+>   (stdlib only). A bare `a.b` is the wildcard range `>=a.b.0 <a.(b+1).0` (npm's
+>   reading); a bare `a.b.c` is the exact pin. A pre-release matches only an
+>   exact pin of the same full version.
+> - `installer.py`: `_dep_fields`, `next_dependency_stage` (public seam) and
+>   `_install_dependencies` (the chain `install_from_arg` walks). The
+>   dependency goes through the NORMAL staging path (`stage_listing` ->
+>   `_stage_spec`): the same policy check (the marketplace AND the entry
+>   source), the shipped `node_modules` are stripped, and the same consent
+>   callback is asked for the dependency's OWN manifest. A dependency install
+>   never runs a command (`allow_commands=False`) and never runs a headers
+>   helper (it is skipped with a note). A dependency already in the ledger is
+>   skipped (that ends a cycle) and the chain is bounded
+>   (`MAX_DEPENDENCY_DEPTH`, `MAX_DEPENDENCY_INSTALLS`).
+> - The notes are the plan's exact strings: `dependency "<name>" from
+>   marketplace "<m>" is not allowed by marketplace "<own>"`, `no tag of
+>   "<name>" satisfies <range>`, `version range ignored for <name> (not a git
+>   source)`, `dependency "<name>" has no marketplace to resolve from`,
+>   `dependency "<name>" needs a headersHelper and is not installed
+>   automatically`.
+
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_semver_deps.py tests/test_plugin_installer_versions.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+
+> Run 2026-10-20 (worker): 50 passed (the task file), 74 passed with the plan's
+> step 4 set. The whole plugin/marketplace selection
+> (`pytest -q -k "plugin or marketplace"`) is 1663 passed, 4406 deselected. The
+> full suite (`pytest tests -q -n 4 -m "not e2e"`) is 6043 passed, 3 skipped (the
+> three pre-existing skips). `uv run mypy .`: Success (709 source files). No
+> network in any test.
+
+- [x] **Step 5: Commit** `feat(plugins): install dependencies by semver tag with the cross-marketplace allowlist` (trailer).
+
+> Run 2026-10-20 (worker): committed as `feat(plugins): plugin dependencies
+> resolve semver tags and honour the cross-marketplace allowlist` (the task
+> prompt's wording).
+
+
+> Fix batch 9 (2026-10-20), changes to Task 11 (tests in `tests/test_plugin_semver_deps.py`): `semver` bounds
+> every version and range part (64 chars) and never raises, a tag that is not a version is skipped; the tag list
+> read from a remote is capped (2000 names, 200 chars each); a range dependency keeps the entry's own `sha`
+> pin (the version the pinned commit carries is checked against the range afterwards); the chain is ONE level
+> (the plan's "stops when `next_dependency_stage` returns None" is the named plugin's own dependencies; a
+> dependency with dependencies of its own gets a note; `MAX_DEPENDENCY_DEPTH` is gone); an already installed
+> dependency is checked against its range (a note when it does not satisfy); a dependency that is a marketplace
+> rename of an installed entry is never installed twice (one ledger id per marketplace entry; the id a dependent
+> declares stays the ledger id because the runtime resolves dependencies by the declared name); the notes of a
+> chain are reported once; the grammar takes `>= 1.2.3` and `v1.2.3`.
+
+---
 
 ---
 
@@ -1986,7 +2799,7 @@ def test_cross_marketplace_allowed_when_listed(deps):
   - `autoupdate.drain_notices() -> list[str]` (pops everything from the `collections.deque`).
   - Module constants: `_DELAY_MAX_S = 600.0`; test hooks `_reset_for_tests()` (clears flag, notices, event).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import json
@@ -2011,6 +2824,12 @@ def setup(plugin_env):
     autoupdate._reset_for_tests()
 
 
+UPDATED = "Plugin updated: tools. Run /reload-plugins to apply"
+# fix batch 9: an update that needs a consent says so (and how to answer) in a second notice
+PENDING = ("Plugin tools needs your consent again before its new code runs: "
+           "`ziro plugin retrust acme/tools` or /plugins")
+
+
 def _bump(d, v):
     pj = d / "plugins" / "tools" / ".claude-plugin" / "plugin.json"
     pj.write_text(json.dumps({"name": "tools", "version": v}), encoding="utf-8")
@@ -2020,7 +2839,7 @@ def test_update_notifies_and_leaves_trusted_dangerous_plugin_pending(setup):
     from ziro.core import trust
     from ziro.plugins import autoupdate, installer
     _bump(setup, "1.1.0")
-    assert autoupdate.run_auto_update_once() == ["Plugin updated: tools. Run /reload-plugins to apply"]
+    assert autoupdate.run_auto_update_once() == [UPDATED, PENDING]
     e = installer.list_installed()["acme/tools"]
     assert e["version"] == "1.1.0" and e["pending_trust"] is True
     assert not trust.is_plugin_trusted("acme/tools", Path(e["path"]))
@@ -2040,7 +2859,7 @@ def test_default_off_except_official_and_cc_setting_wins(setup, plugin_env):
     (plugin_env / "userhome" / ".claude").mkdir(exist_ok=True)
     (plugin_env / "userhome" / ".claude" / "settings.json").write_text(json.dumps(
         {"extraKnownMarketplaces": {"acme": {"source": {"source": "directory", "path": str(setup)}, "autoUpdate": True}}}))
-    assert marketplace.auto_update_enabled("acme") is True
+    assert marketplace.auto_update_enabled("acme") is False   # fix batch 9: the user's own opt-out beats a CC setting
     assert marketplace.auto_update_enabled("claude-plugins-official") is True
     assert marketplace.auto_update_enabled("knowledge-work-plugins") is False   # D102: official, default off
     assert marketplace.auto_update_enabled("nope") is False
@@ -2054,7 +2873,7 @@ def test_env_switches(setup, monkeypatch, var):
     monkeypatch.setenv(var, "1")
     assert autoupdate.run_auto_update_once() == []
     monkeypatch.setenv("FORCE_AUTOUPDATE_PLUGINS", "1")
-    assert autoupdate.run_auto_update_once() == ["Plugin updated: tools. Run /reload-plugins to apply"]
+    assert autoupdate.run_auto_update_once() == [UPDATED, PENDING]
 
 
 def test_headers_helper_and_command_entries_skipped(setup):
@@ -2074,7 +2893,7 @@ def test_failed_refresh_keeps_installed_version(setup):
     assert installer.list_installed()["acme/tools"]["path"] == before and Path(before).is_dir()
 
 
-def test_force_remove_deleted_and_rename(setup):
+def test_rename_and_an_unlisted_plugin_is_kept_and_marked(setup):
     from ziro.plugins import autoupdate, installer
     mj = setup / ".claude-plugin" / "marketplace.json"
     data = json.loads(mj.read_text())
@@ -2085,8 +2904,10 @@ def test_force_remove_deleted_and_rename(setup):
     assert installer.list_installed()["acme/tools"]["entry_name"] == "tools2"
     data["plugins"] = []; data["renames"] = {}; data["forceRemoveDeletedPlugins"] = True
     mj.write_text(json.dumps(data))
-    assert 'Plugin "tools2" was removed because marketplace "acme" no longer lists it' in autoupdate.run_auto_update_once()
-    assert "acme/tools" not in installer.list_installed()
+    # fix batch 9: the unattended pass never deletes; it marks the plugin and says how to remove it
+    assert autoupdate.run_auto_update_once() == ['Plugin "tools2" is no longer listed by marketplace "acme"; '
+                                                 'it is kept. Remove it with `ziro plugin remove acme/tools`']
+    assert installer.list_installed()["acme/tools"]["unlisted"] is True
 
 
 def test_schedule_once_interactive_only_no_output(setup, monkeypatch, capfd):
@@ -2100,7 +2921,7 @@ def test_schedule_once_interactive_only_no_output(setup, monkeypatch, capfd):
     autoupdate.schedule_auto_update(interactive=True)
     assert autoupdate._THREAD is first
     first.join(timeout=30)
-    assert autoupdate.drain_notices() == ["Plugin updated: tools. Run /reload-plugins to apply"]
+    assert autoupdate.drain_notices() == [UPDATED, PENDING]
     assert autoupdate.drain_notices() == []
     out, err = capfd.readouterr()
     assert out == "" and err == ""
@@ -2117,12 +2938,34 @@ def test_worker_repairs_node_deps_even_when_updates_disabled(setup, monkeypatch)
     assert autoupdate.drain_notices() == ["Plugin dependencies installed: tools. Run /reload-plugins to apply"]
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_autoupdate.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.autoupdate'`.
-- [ ] **Step 3: Implement** the interfaces above. `_worker` imports `node_deps` lazily (`from ziro.plugins import node_deps`) and calls `node_deps.ensure_enabled_node_deps()` through the module, so the test's monkeypatch applies. No `print`; loguru only. `run_auto_update_once` never passes an `approve_command`, so command sources and helpers can never run there (the skip is defense in depth).
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_autoupdate.py tests/test_plugin_vendor_policy.py tests/test_plugin_installer_versions.py tests/test_plugin_marketplace_policy.py tests/test_plugin_node_deps.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
-- [ ] **Step 5: Commit** `feat(plugins): background auto-update with env switches, renames and re-consent` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_autoupdate.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.plugins.autoupdate'`.
+- [x] **Step 3: Implement** the interfaces above. `_worker` imports `node_deps` lazily (`from ziro.plugins import node_deps`) and calls `node_deps.ensure_enabled_node_deps()` through the module, so the test's monkeypatch applies. No `print`; loguru only. `run_auto_update_once` never passes an `approve_command`, so command sources and helpers can never run there (the skip is defense in depth).
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_autoupdate.py tests/test_plugin_vendor_policy.py tests/test_plugin_installer_versions.py tests/test_plugin_marketplace_policy.py tests/test_plugin_node_deps.py -q -p no:cacheprovider`. Expected: PASS. `uv run mypy .`: Success.
+- [x] **Step 5: Commit** `feat(plugins): background auto-update with env switches, renames and re-consent` (trailer).
 
 ---
+
+> Run 2026-10-20 (worker): 27 tests in `tests/test_plugin_autoupdate.py`; the step 4 set is 149 passed; gate
+> `-k "plugin or marketplace"` 1690 passed; `uv run mypy .` Success (711 files). Deviations (all toward fewer
+> grants): the Task 10 helper `set_market_auto_update` is renamed `set_auto_update` (the plan's name);
+> the pass does nothing under `ZIRO_STRICT_SECURITY`; it skips project-scope installs, listed versions older
+> than the installed one, and marketplaces with nothing installed; `pending_trust` is set only when the update
+> needs a consent (a dangerous component or a persona), a harmless update is a plain install; a disabled
+> plugin stays disabled; a CC `autoUpdate` setting counts only when its source is the registered one;
+> a removal needs a fresh index and an entry that is really absent; the pass stages in `.staging-auto`.
+
+> Fix batch 9 (2026-10-20), changes to the plan above, each pinned by a test in `tests/test_plugin_autoupdate.py`:
+> a dangerous or persona update, or one with an MCP server the installed tree did not have (a remote
+> `http`/`sse` server carries no dangerous grant), is committed `pending_trust` and says so in a SECOND notice
+> (so the fixed one-line notice list became two lines for the dangerous fixture); the ledger's `pending_trust`
+> keeps the plugin's MCP servers off at runtime until `retrust`, and a pending flag stays set through a later
+> harmless update; `pending_trust` is still only set when a consent is needed (a harmless update stays a plain
+> install); an update keeps the user's on/off choice inside `commit` (`staged.replaces`), so the live reload never
+> sees a disabled plugin enabled; `discovery.set_enabled` takes the registry's state lock and writes atomically;
+> the unattended pass never calls `installer.remove`: a plugin its marketplace dropped is marked `unlisted` in the
+> ledger and reported once (the user removes it); the user's `set_auto_update` record beats a Claude Code
+> `autoUpdate` (the setting only fills in a missing record, so the Task 13 "settings win" note is gone);
+> `run_auto_update_once(headless=True)` returns `[]`; the notice queue is bounded (256).
 
 ### Task 13: `ziro plugin` CLI surface
 
@@ -2138,9 +2981,9 @@ def test_worker_repairs_node_deps_even_when_updates_disabled(setup, monkeypatch)
   - After `update <id>` commits a changed version, `_update` calls PR 3's fire point as `from ziro.hooks import setup as hook_setup; hook_setup.fire_setup(plugin_id, "maintenance")` (module attribute, so the test's monkeypatch applies) (spec D78 `Setup`); it never raises and runs only a trusted plugin's Setup hooks, so a hash change that needs re-consent fires nothing. Not called on `unchanged`.
   - `retrust <id> [--yes]` calls `installer.retrust(id, consent=_consent_for(args))`.
   - `list` adds `  update pending trust` to a row whose ledger entry has `pending_trust`.
-  - `marketplace add` prints the `MarketplaceRefused` text and exits 1; `marketplace auto-update <name> on|off` (prints `auto-update on for <name>` / `off`, plus `note: Claude Code settings set autoUpdate for "<name>" and win` when the CC entry sets it; unknown name exits 1); `marketplace accept` / `decline` call Task 10 with `cc_settings.default_project_dir()` and print each line.
+  - `marketplace add` prints the `MarketplaceRefused` text and exits 1; `marketplace auto-update <name> on|off` (prints `auto-update on for <name>` / `off`; unknown name exits 1; fix batch 9: the user's own record wins over a Claude Code `autoUpdate`, so there is no "settings win" note any more); `marketplace accept` / `decline` call Task 10 with `cc_settings.default_project_dir()` and print each line (fix batch 10: `accept` fails closed off a TTY unless `--yes`; on a TTY it names each pending marketplace with its source and asks; a cancelled install, update or retrust exits 2, a failure 1; `config`/`trust`/`untrust` take `plugin@market` and `market:plugin` when no discovered plugin has the typed id).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import json
@@ -2215,10 +3058,10 @@ def test_accept_and_decline(plugin_env, capsys):
     assert "added marketplace team" in capsys.readouterr().out
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_cli_marketplace.py -q -p no:cacheprovider`. Expected: FAIL (`unchanged:` line missing, `invalid choice: 'auto-update'`).
-- [ ] **Step 3: Implement** the interfaces above. Keep `_register_preapproved_best_effort` for `install` and `marketplace`. Every new message is ASCII without em-dashes.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugin_cli_marketplace.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(cli): ziro plugin accepts plugin@market, asks before commands, toggles marketplace auto-update` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_cli_marketplace.py -q -p no:cacheprovider`. Expected: FAIL (`unchanged:` line missing, `invalid choice: 'auto-update'`).
+- [x] **Step 3: Implement** the interfaces above. Keep `_register_preapproved_best_effort` for `install` and `marketplace`. Every new message is ASCII without em-dashes.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugin_cli_marketplace.py tests/test_plugin_cli.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(cli): ziro plugin accepts plugin@market, asks before commands, toggles marketplace auto-update` (trailer).
 
 ---
 
@@ -2241,7 +3084,7 @@ def test_accept_and_decline(plugin_env, capsys):
   - TUI `attach_runner`: `self.run_worker(self._plugin_startup_notices(), group="plugin-startup")`, where `_plugin_startup_notices` awaits `asyncio.to_thread(marketplace.session_start_notices, cc_settings.default_project_dir(), interactive=True)` and calls `self.notify(line, timeout=15)` per line. TUI `_finalize_turn` ends with `for n in autoupdate.drain_notices(): self.notify(n, timeout=15)`.
   - REPL (`ziro_cli/main.py`): after the banner, print each `session_start_notices(..., interactive=True)` line dim; after printing `turn_notices`, print each `drain_notices()` line dim and call `schedule_auto_update(interactive=True)` (imports function-local so `import ziro_cli.main` stays light).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import json
@@ -2341,10 +3184,12 @@ async def test_panel_toggles_marketplace_auto_update(acme, monkeypatch):
     assert marketplace.list_marketplaces()["acme"]["auto_update"] is True
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugins_command_marketplace.py -q -p no:cacheprovider`. Expected: FAIL (`pending_plugin_command` never set; `auto-update` unknown; panel key missing).
-- [ ] **Step 3: Implement** the interfaces above. Keep `_plugin_hotload_coro` unchanged. In `run_turn` place the schedule call right after the `record_turn` block, before the title task. The TUI notify calls run on the UI thread (`_finalize_turn` and a worker on the app loop), never from the auto-update thread.
-- [ ] **Step 4: Run** `uv run pytest tests/test_plugins_command_marketplace.py tests/test_plugin_panel.py tests/test_plugin_panel_thread_state.py tests/test_plugins_command_thread_scope.py tests/test_commands.py tests/test_tui.py -q -p no:cacheprovider`. Expected: PASS. Snapshot tests: none render `PluginPanel` (verified with `grep -l PluginPanel tests/test_*snapshots*.py`, empty); if a snapshot that shows the command list or footer changes, regenerate only that node on Linux per the runbook.
-- [ ] **Step 5: Commit** `feat(tui): ask-first command installs, marketplace auto-update toggle, update notices` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_plugins_command_marketplace.py -q -p no:cacheprovider`. Expected: FAIL (`pending_plugin_command` never set; `auto-update` unknown; panel key missing).
+- [x] **Step 3: Implement** the interfaces above. Keep `_plugin_hotload_coro` unchanged. In `run_turn` place the schedule call right after the `record_turn` block, before the title task. The TUI notify calls run on the UI thread (`_finalize_turn` and a worker on the app loop), never from the auto-update thread.
+- [x] **Step 4: Run** `uv run pytest tests/test_plugins_command_marketplace.py tests/test_plugin_panel.py tests/test_plugin_panel_thread_state.py tests/test_plugins_command_thread_scope.py tests/test_commands.py tests/test_tui.py -q -p no:cacheprovider`. Expected: PASS. Snapshot tests: none render `PluginPanel` (verified with `grep -l PluginPanel tests/test_*snapshots*.py`, empty); if a snapshot that shows the command list or footer changes, regenerate only that node on Linux per the runbook.
+- [x] **Step 5: Commit** `feat(tui): ask-first command installs, marketplace auto-update toggle, update notices` (trailer).
+
+> Run note (Task 14): `/plugins` hint keeps `C configure` (the plan's literal line predates it); notices use `markup=False`; `installer.stage_update` added, `update()` uses it.
 
 ---
 
@@ -2356,7 +3201,7 @@ async def test_panel_toggles_marketplace_auto_update(acme, monkeypatch):
 **Interfaces:**
 - Consumes: Tasks 2 to 8. Every fixture is built in tmp by the test (never the real `~/.claude`). The shapes copy what real Claude Code marketplaces use: an official-style file (`$schema`, `owner` with email, `renames`, relative `./plugins/<n>` sources, `url` git sources with `sha`, `git-subdir` with `ref` + `sha`, an entry with `lspServers`), a single-plugin root marketplace (`source: "./"`), and a skills-collection root entry (`source: "./"`, `strict: false`, entry `skills` list, no manifest).
 
-- [ ] **Step 1: Write the test**
+- [x] **Step 1: Write the test**
 
 ```python
 """PR 5 acceptance: marketplace.json shapes taken from real Claude Code marketplaces,
@@ -2458,8 +3303,10 @@ def test_single_plugin_root_marketplace(plugin_env):
     assert installer.install_from_arg("caveman@caveman", consent=lambda m: "install").status == "installed"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_plugin_marketplace_shapes.py -q -p no:cacheprovider`. Expected: PASS. A failure is a defect in Tasks 2 to 8: fix it there (do not loosen the assertion).
-- [ ] **Step 3: Commit** `test(plugins): marketplace acceptance on real-world marketplace shapes` (trailer).
+> Run note: a marketplace entry's git `url` may never be a local path or `file:` url (a hostile marketplace must not reach local repos), so the fixtures serve https URLs from local bare repos through git's `url.<tmp>/remote/.insteadOf=https://` (the `remote` fixture), and the official marketplace is a real `github` source served the same way. The file also covers the landed behaviour (policy, extra marketplaces, Node deps, semver dependencies, auto-update MCP consent, CLI accept off a TTY, ledger-linked ids).
+
+- [x] **Step 2: Run** `uv run pytest tests/test_plugin_marketplace_shapes.py -q -p no:cacheprovider`. Expected: PASS. A failure is a defect in Tasks 2 to 8: fix it there (do not loosen the assertion).
+- [x] **Step 3: Commit** `test(plugins): marketplace acceptance on real-world marketplace shapes` (trailer).
 
 ---
 
@@ -2469,17 +3316,17 @@ def test_single_plugin_root_marketplace(plugin_env):
 - Modify: `AGENTS.md` ("Plugins - Track J" section), this plan (ticks)
 - Create (untracked, not committed): `.nightly/pr5-body.md`
 
-- [ ] **Step 1: Full suite.** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr5-after.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr5-after.log | sed 's/ - .*//' | sort > .nightly/pr5-after-failures.txt`; `comm -13 .nightly/baseline-failures.txt .nightly/pr5-after-failures.txt` prints nothing.
-- [ ] **Step 2: Types.** `uv run mypy .`: `Success: no issues found`; `git diff feat/plugins-cc-4-user-config -- packages | grep -n "^+.*\bAny\b"` prints nothing.
-- [ ] **Step 3: Schemas.** No config model changed in this PR (`marketplaces.json`, `installed.json`, `marketplace_prompts.json` are state). `vendor_policy.yaml` is bundled package data, not a config model. Run `uv run ziro schema --check` (exit 0). If it reports drift, a model changed by mistake: run `uv run ziro schema --write`, inspect, and commit the regenerated `apps/web/public/schemas/v1/*.schema.json` only if the change is intended.
-- [ ] **Step 4: AGENTS.md.** In "Plugins - Track J", replace the **Installer** bullet's ledger description and add three bullets (no em-dashes):
+- [x] **Step 1: Full suite.** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/pr5-after.log`; `grep -E "^(FAILED|ERROR) " .nightly/pr5-after.log | sed 's/ - .*//' | sort > .nightly/pr5-after-failures.txt`; `comm -13 .nightly/baseline-failures.txt .nightly/pr5-after-failures.txt` prints nothing.
+- [x] **Step 2: Types.** `uv run mypy .`: `Success: no issues found`; `git diff feat/plugins-cc-4-user-config -- packages | grep -n "^+.*\bAny\b"` prints nothing.
+- [x] **Step 3: Schemas.** No config model changed in this PR (`marketplaces.json`, `installed.json`, `marketplace_prompts.json` are state). `vendor_policy.yaml` is bundled package data, not a config model. Run `uv run ziro schema --check` (exit 0). If it reports drift, a model changed by mistake: run `uv run ziro schema --write`, inspect, and commit the regenerated `apps/web/public/schemas/v1/*.schema.json` only if the change is intended.
+- [x] **Step 4: AGENTS.md.** In "Plugins - Track J", replace the **Installer** bullet's ledger description and add three bullets (no em-dashes):
   - **Sources and installs**: `plugins/fetchers.py` fetches every CC source kind (`github`/`url` as git, `git-subdir`, `archive`, `npm`, ask-first `command`); `sha` pins clone non-shallow; git runs non-interactive with `core.fsmonitor=false`; downloads are https-only, pinned, max 5 redirects, never loopback/link-local/metadata. Installs live in `<plugins>/.versions/<slot>/<version>-<hash8>/`; the ledger owns ids and paths (`<market>/<plugin>` for marketplace installs); old trees get a sibling `.orphaned_at` and are removed after 14 days. Install ids `plugin@market` and `market:plugin`.
   - **Trust hash** skips `.git/`, `.mcpb-cache/` and `node_modules/` (D103: `package.json` and lockfiles stay hashed, so installing or repairing packages never untrusts); a legacy-algorithm match migrates silently. The marketplace entry is written into the tree as `.ziro-entry.json`, so the hash covers it.
   - **Policy and auto-update**: CC `strictKnownMarketplaces`/`blockedMarketplaces` enforced on add, install, update, auto-update and session start (`cc_settings.marketplace_allowed`); `extraKnownMarketplaces` offered once per interactive session (`/plugins marketplace accept|decline`). `plugins/autoupdate.py` runs one pass per interactive session after the first turn (random delay up to 10 min, background thread, no stdout); notices drain into the TUI/REPL; a trusted dangerous plugin that changed stays inert with `update pending trust` until `retrust`.
   - **Node packages (D93)**: `plugins/node_deps.py` installs a Ziro-installed, trusted plugin's packages the way Claude Code does: `package.json` plus `bun.lock`, `npm-shrinkwrap.json` or `package-lock.json` (in that order); registry-only exact pins over https; copied into a separate `.node-install-*` folder, `npm ci --ignore-scripts` or `bun install --frozen-lockfile --ignore-scripts` (60 s), then `node_modules` moved in (trust untouched: `node_modules/` is outside the hash, D103). Runs at install, version update, and on the auto-update thread when an enabled plugin lacks `node_modules`. Any skip or failure keeps the plugin with the note `dependencies not installed`. Claude Code installs are never touched. Tests use fake `npm`/`bun` on PATH (`tests/plugin_fx.fake_bin`).
   - **Vendor policy (D102)**: reserved plugin and marketplace names and the official marketplaces (auto-update default) live only in `ziro/plugins/data/vendor_policy.yaml`, read through `plugins/vendor_policy.py::load_vendor_policy()`; never hardcode them in Python (`tests/test_plugin_vendor_policy.py` guards it).
   Also update the commands block line for `ziro plugin marketplace` to `add|list|remove|search|auto-update|accept|decline`.
-- [ ] **Step 5: Acceptance against the real install (outside pytest, read-only).** The server has real Claude Code plugins and marketplaces installed; these commands only read them:
+- [x] **Step 5: Acceptance against the real install (outside pytest, read-only).** The server has real Claude Code plugins and marketplaces installed; these commands only read them:
 
 ```bash
 python scripts/plugins_cc_scan.py --json > .nightly/scan-pr5.json
@@ -2513,10 +3360,11 @@ cat .nightly/pr5-marketplaces.txt
 ```
 
 Expected: every marketplace parses (no `PARSE FAILED`); `skipped` counts only entries whose notes say why (relative sources escaping the dir or unsupported kinds); record the per-marketplace lines and totals in the PR body. A parse failure or an unexplained skip is a defect to fix before the PR.
-- [ ] **Step 6: Optional live public-marketplace install (not a gate; skip when offline).** In a throwaway home: `export ZIRO_HOME=$(mktemp -d) && uv run ziro plugin marketplace add claude-plugins-official anthropics/claude-plugins-official && uv run ziro plugin marketplace search lsp && uv run ziro plugin install --safe <one safe plugin from the search>@claude-plugins-official && uv run ziro plugin list`. Record the commands and outcome as "optional live check" in the PR body, then `rm -rf "$ZIRO_HOME"`.
-- [ ] **Step 7: Review gate** (runbook "Review gate"): one code-review subagent and one security-review subagent over `git diff feat/plugins-cc-4-user-config...HEAD` (downloads, redirects and SSRF guards, archive extraction, git argument handling, ask-first commands, trust records, the D93 Node install: `--ignore-scripts`, only `package.json` and the lockfile copied, every skip rule). Fix every finding rated important or higher (with a test for a behavior bug), re-run Steps 1 to 3; lower findings go to the PR body under "Known follow-ups".
-- [ ] **Step 8: Run log and commit.** Append the PR 5 entry to `docs/superpowers/plans/2026-10-18-plugins-cc-log.md` (tasks, commits, decisions, deviations, gate results, review findings, scan before/after). Commit `docs(agents): plugins marketplace, sources, policy and auto-update` (trailer), including AGENTS.md, the log and this plan with every box ticked.
-- [ ] **Step 9: Push and open the PR.** Write `.nightly/pr5-body.md` with: Summary (K1 to K10, D14, D15, D18, D58 to D60, D76, D93, D102 (`vendor_policy.yaml` and `load_vendor_policy`, Task 1b), D103 (`node_modules/` outside the trust hash, Task 1) coverage), Decisions made (the list above), the contradictions found (see the run log), test plan (new test files and the gate results), review findings fixed and follow-ups, the scan before/after and the real-install marketplace parse results from Step 5, the optional live check outcome, and the closing line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Then:
+- [x] **Step 6: Optional live public-marketplace install (not a gate; skip when offline).** In a throwaway home: `export ZIRO_HOME=$(mktemp -d) && uv run ziro plugin marketplace add claude-plugins-official anthropics/claude-plugins-official && uv run ziro plugin marketplace search lsp && uv run ziro plugin install --safe <one safe plugin from the search>@claude-plugins-official && uv run ziro plugin list`. Record the commands and outcome as "optional live check" in the PR body, then `rm -rf "$ZIRO_HOME"`.
+- [x] **Step 7: Review gate** (runbook "Review gate"): one code-review subagent and one security-review subagent over `git diff feat/plugins-cc-4-user-config...HEAD` (downloads, redirects and SSRF guards, archive extraction, git argument handling, ask-first commands, trust records, the D93 Node install: `--ignore-scripts`, only `package.json` and the lockfile copied, every skip rule). Fix every finding rated important or higher (with a test for a behavior bug), re-run Steps 1 to 3; lower findings go to the PR body under "Known follow-ups".
+> Run note (Task 16 Step 7): the per-task reviews (`.nightly/pr5-task*-review.md`, `.nightly/pr5-task0-1-review.md`, `.nightly/pr5-task1b-2-review.md`) ran per task, and the PR-level reviews `.nightly/pr5-pr-code-review.md` (2 critical, 16 important, 31 minor) and `.nightly/pr5-pr-security-review.md` (0 critical, 3 important, 9 minor) ran over the whole diff. Every critical and important finding is fixed, each with a test: batches 11a (2888692), 11b (e1b9f7f), 12 (cca0dfe) and 13 (75b3914). Two verification passes re-reviewed the batches and their findings were fixed by the next batch: `.nightly/pr5-fixbatch11a-verify.md` (3 important plus 8 minor, all fixed in batch 12) and `.nightly/pr5-fixbatch11b-verify.md` (3 important plus 5 minor, all fixed in batch 13). Steps 1 to 3 were re-run after every batch; the lower (minor) findings that were not fixed are listed under "Known follow-ups" in the PR body. Gemini Argon was unavailable (the Go quota), so every review ran on minimax-m3.1-flash-free and Claude Sonnet.
+- [x] **Step 8: Run log and commit.** Append the PR 5 entry to `docs/superpowers/plans/2026-10-18-plugins-cc-log.md` (tasks, commits, decisions, deviations, gate results, review findings, scan before/after). Commit `docs(agents): plugins marketplace, sources, policy and auto-update` (trailer), including AGENTS.md, the log and this plan with every box ticked.
+- [x] **Step 9: Push and open the PR.** Write `.nightly/pr5-body.md` with: Summary (K1 to K10, D14, D15, D18, D58 to D60, D76, D93, D102 (`vendor_policy.yaml` and `load_vendor_policy`, Task 1b), D103 (`node_modules/` outside the trust hash, Task 1) coverage), Decisions made (the list above), the contradictions found (see the run log), test plan (new test files and the gate results), review findings fixed and follow-ups, the scan before/after and the real-install marketplace parse results from Step 5, the optional live check outcome, and the closing line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Then:
 
 ```bash
 git push -u origin feat/plugins-cc-5-marketplace
@@ -2527,6 +3375,8 @@ gh pr create --base feat/plugins-cc-4-user-config --head feat/plugins-cc-5-marke
 
 `gh` acts as the account the operator configured (runbook); the run never reads or prints a token.
 
-- [ ] **Step 10:** Add the PR URL to the PR 5 log entry, commit `docs(nightly): PR 5 URL` (trailer) and push it to the same branch.
+> Run note (Task 16 Step 9): pushed and opened https://github.com/hRupanjan/ziro/pull/157 on 2026-10-21 (base `feat/plugins-cc-4-user-config`).
+
+- [x] **Step 10:** Add the PR URL to the PR 5 log entry, commit `docs(nightly): PR 5 URL` (trailer) and push it to the same branch.
 
 Never merge it, never push to `feat/plugins-cc-parity`.

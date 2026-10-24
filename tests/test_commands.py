@@ -253,6 +253,15 @@ def test_plugins_enable_unknown_id(monkeypatch):
     assert "no such plugin" in console.text.lower()
 
 
+def _drain(s):
+    """Run what the handler queued on ``pending_coro`` (the REPL awaits it; the TUI submits it)."""
+    import asyncio
+
+    coro, s.pending_coro = s.pending_coro, None
+    if coro is not None:
+        asyncio.run(coro)
+
+
 def _local_plugin_src(root, name="mp", *, dangerous=False):
     import json as _json
 
@@ -277,12 +286,14 @@ def test_plugins_install_stage_then_confirm(tmp_path, monkeypatch):
     s = make_session()
     c1 = FakeConsole()
     s.commands.get("plugins").handler(s, f"install {src}", c1)
+    _drain(s)  # the fetch runs in a worker thread behind pending_coro
     assert s.pending_plugin_install is not None
     assert "Plugin:" in c1.text  # consent manifest rendered
     assert "confirm" in c1.text.lower()
 
     c2 = FakeConsole()
     s.commands.get("plugin").handler(s, "confirm", c2)  # /plugin alias resolves
+    _drain(s)  # the commit runs in a worker thread behind pending_coro
     assert s.pending_plugin_install is None
     assert "installed" in c2.text.lower()
     assert "local/mp" in installer.list_installed()
@@ -299,6 +310,7 @@ def test_plugins_install_cancel_discards(tmp_path, monkeypatch):
 
     s = make_session()
     s.commands.get("plugins").handler(s, f"install {src}", FakeConsole())
+    _drain(s)
     assert s.pending_plugin_install is not None
     c = FakeConsole()
     s.commands.get("plugins").handler(s, "cancel", c)
@@ -335,6 +347,7 @@ def test_plugins_marketplace_add_list_search(tmp_path, monkeypatch):
 
     c2 = FakeConsole()
     s.commands.get("plugins").handler(s, "marketplace search git", c2)
+    _drain(s)
     assert "acme:git-tools" in c2.text
 
 

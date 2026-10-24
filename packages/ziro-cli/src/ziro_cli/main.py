@@ -158,6 +158,7 @@ async def chat(
     # Make console writes UTF-8/encoding-safe before the themed banner emits box-drawing
     # (the accent rule) — a legacy Windows cp1252 console would otherwise crash on it.
     _make_console_encoding_safe()
+    _route_autoupdate_logging()
     console = Console(theme=to_rich_theme(active()))
     # The REPL's ONE reader of the terminal (the producer task below). A slash
     # command that needs an answer (e.g. `/plugins config`) asks THIS reader, so
@@ -230,6 +231,14 @@ async def chat(
                 name=session.profile.name,
             ))
             console.print("[meta]Type /help for commands, /quit to exit.[/meta]\n")
+            # Marketplace notices (extra-marketplace prompt, policy-blocked plugins): the REPL
+            # is interactive, so it may ask; markup off, the text comes from settings files.
+            from ziro.plugins import cc_settings, marketplace
+
+            # (a plugin discovery scan: off the loop, so the prompt is not held up by it)
+            for line in await asyncio.to_thread(
+                    marketplace.session_start_notices, cc_settings.default_project_dir(), interactive=True):
+                console.print(line, style="dim", markup=False)
             # A3: the launch flow resolved a thread to RESUME (not a fresh one) —
             # show its prior chat history so resuming isn't indistinguishable from
             # starting over. A no-op on an empty/unknown thread.
@@ -289,7 +298,14 @@ async def chat(
                 nonlocal attach
 
                 # ---- F14: command dispatch BEFORE the graph ----
-                res = commands.dispatch(user_input, session, console)
+                try:
+                    res = commands.dispatch(user_input, session, console)
+                except Exception as exc:  # noqa: BLE001 - a bad command must not end the session
+                    from rich.markup import escape
+
+                    name = user_input[1:].split(" ", 1)[0]
+                    console.print(f"[bold red]/{escape(name)} failed:[/bold red] {escape(str(exc))}")
+                    return False
                 if res.handled:
                     if res.quit:
                         return True
@@ -300,6 +316,10 @@ async def chat(
                             await coro
                         except ValueError as exc:
                             console.print(f"[red]{exc}[/red]")
+                        except Exception as exc:  # noqa: BLE001 - a failed command keeps the session
+                            from rich.markup import escape
+
+                            console.print(f"[bold red]command failed:[/bold red] {escape(str(exc))}")
                         return False
                     # a prompt macro queued a turn to send; fall through to invoke it.
                     human = await _take_pending_turn(session, console)
@@ -403,6 +423,11 @@ async def chat(
                 console.print("\n[agent]Agent:[/agent]")
                 for n in result.get("turn_notices") or []:
                     console.print(n, style="dim", markup=False)
+                from ziro.plugins import autoupdate
+
+                for n in autoupdate.drain_notices():
+                    console.print(n, style="dim", markup=False)
+                autoupdate.schedule_auto_update(interactive=True)
                 display = await asyncio.to_thread(
                     display_text, session._hook_runner, session.config, reply_text,
                     message_id=str(getattr(result["messages"][-1], "id", "") or ""), turn_id=uuid.uuid4().hex)
@@ -456,6 +481,9 @@ async def chat(
 
                 await drain_extractions()  # C4: no extraction task outlives the loop
                 await session.end_session()  # D104: teardown SessionEnd (reason other), bounded
+                from ziro.plugins.autoupdate import stop_auto_update
+
+                stop_auto_update()
                 print("\nGoodbye.")
 
 
@@ -526,6 +554,34 @@ def _make_console_encoding_safe() -> None:
         except Exception:  # noqa: BLE001 — non-reconfigurable stream
             pass
         setattr(sys, name, _ResilientTextIO(stream))
+
+
+def _route_autoupdate_logging() -> None:
+    """Keep the plugin auto-update thread's log lines off the REPL's console.
+
+    The thread logs through loguru (it never writes stderr itself), and loguru's default
+    sink would print those INFO lines in the middle of a prompt. Only that thread's records
+    are filtered off the default sink and sent to a file; every other record still reaches
+    stderr. A no-op once the sinks were redirected already (the TUI removes them all)."""
+    import sys
+
+    from loguru import logger
+
+    from ziro.core.paths import resolve_workspace_data_dir
+    from ziro.plugins.autoupdate import THREAD_NAME
+
+    try:
+        logger.remove(0)  # loguru's default stderr sink
+    except ValueError:
+        return
+    logger.add(sys.stderr, filter=lambda r: r["thread"].name != THREAD_NAME)
+    log_dir = resolve_workspace_data_dir() / "logs"
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        logger.add(str(log_dir / "plugin-autoupdate.log"), level="INFO",
+                   filter=lambda r: r["thread"].name == THREAD_NAME)
+    except OSError:
+        pass  # no log file: the thread's lines are dropped, never printed
 
 
 def _silence_console_logging() -> None:
@@ -698,6 +754,9 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
         resume_id = getattr(r, "thread_id", None) if r else None
     finally:
         stop.set()
+        from ziro.plugins.autoupdate import stop_auto_update
+
+        stop_auto_update()
         graph_loop.call_soon_threadsafe(lambda: None)  # wake the hold loop
         if threads:
             threads[0].join(timeout=5)

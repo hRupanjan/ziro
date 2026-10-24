@@ -22,8 +22,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
+from typing import Protocol
+
+from loguru import logger
 
 from ziro.core.paths import CONFIG_DIRNAME, resolve_user_root
 
@@ -57,13 +60,31 @@ def _load() -> dict:
         return {"version": _TRUST_VERSION, "trusted": {}}
     if not isinstance(data, dict) or "trusted" not in data:
         return {"version": _TRUST_VERSION, "trusted": {}}
+    for section in ("trusted", "plugins", "personas"):  # a corrupt section is an empty one
+        if section in data and not isinstance(data[section], dict):
+            data[section] = {}
     return data
 
 
 def _save(data: dict) -> None:
-    path = _trust_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    from ziro.state.fileio import atomic_write_text
+
+    atomic_write_text(_trust_path(), json.dumps(data, indent=2))
+
+
+def _update(change: Callable[[dict], bool | None]) -> bool:
+    """Read-modify-write the store under a lock, written atomically: two
+    writers (the UI thread and the auto-update thread, two terminals) neither
+    corrupt the file nor lose a record. ``change`` returns False for "nothing
+    to write"; the result says whether the store was written."""
+    from ziro.state.fileio import file_lock
+
+    with file_lock(_trust_path()):
+        data = _load()
+        if change(data) is False:
+            return False
+        _save(data)
+        return True
 
 
 def _key(project_dir: Path) -> str:
@@ -125,15 +146,12 @@ def is_recorded(project_dir: Path | None) -> bool:
 
 def record_trust(project_dir: Path) -> None:
     """Trust ``project_dir`` at its current config hash."""
-    data = _load()
-    data["trusted"][_key(project_dir)] = {"hash": config_hash(project_dir)}
-    _save(data)
+    h = config_hash(project_dir)
+    _update(lambda data: data["trusted"].__setitem__(_key(project_dir), {"hash": h}))
 
 
 def revoke_trust(project_dir: Path) -> None:
-    data = _load()
-    data["trusted"].pop(_key(project_dir), None)
-    _save(data)
+    _update(lambda data: data["trusted"].pop(_key(project_dir), None))
 
 
 # --- plugin trust (Track J F34) --------------------------------------------
@@ -146,6 +164,35 @@ def revoke_trust(project_dir: Path) -> None:
 # editing any file in the plugin re-revokes trust — the same "edit re-confirms"
 # rule as folder trust above. Safe components (skills, agents, non-``!bash``
 # prompt-commands, http MCP) never need trust.
+#
+# The hash covers the plugin's CONTENT only. VCS metadata (``.git``), the
+# marketplace cache (``.mcpb-cache``) and the installed node packages
+# (``node_modules``) are EXCLUDED (D15, D103): they are not plugin content,
+# they churn on their own (a ``git fetch`` must not untrust a plugin), and the
+# packages are fully determined by ``package.json`` and the lockfile, which
+# stay hashed. The one exception is the bundle cache's download folder: the
+# downloaded archive IS plugin content (the extracted MCP server derives from
+# it), the extracted trees are cache.
+#
+# A record written by the previous algorithm is migrated silently (once)
+# instead of revoking trust: the old hash still has to match. The migration
+# is fail-closed: a tree that holds something resolving OUTSIDE the plugin
+# root keeps its legacy record, because the current hash does not cover that
+# file while the legacy one does. Migrating it would weaken the coverage
+# without a new consent, so the legacy comparison keeps applying instead.
+
+# Path components that never contribute to the plugin trust hash (D15, D103).
+HASH_EXCLUDED_DIRS: frozenset[str] = frozenset({".git", ".mcpb-cache", "node_modules"})
+
+# The one exception to the exclusion above: the bundle cache's download folder
+# at the top level of the plugin tree. The archive is hashed like any other
+# file, the extracted trees next to it stay excluded (PR 6 decision 14).
+HASH_INCLUDED_PATHS: tuple[str, ...] = (".mcpb-cache", "downloads")
+
+# The trust-hash algorithm of a record. 2 = the current one (excluded dirs).
+# A record without the marker (or with the one before) was written by the
+# previous algorithm and may be migrated (D15).
+TRUST_HASH_ALGO = 2
 
 
 def _strict_security() -> bool:
@@ -157,45 +204,262 @@ def strict_security() -> bool:
     return _strict_security()
 
 
+def _resolve(path: Path) -> Path | None:
+    """The resolved path, or None when it cannot be resolved (symlink loop)."""
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError):  # symlink loop, unreadable path
+        return None
+
+
+def _inside(base: Path, path: Path) -> bool:
+    """True when ``path`` really lives inside ``base``.
+
+    A plugin tree may hold a symlink that points outside it. The hash covers
+    plugin content only, so such a file is skipped instead of being read."""
+    resolved = _resolve(path)
+    return resolved is not None and resolved.is_relative_to(base)
+
+
+def _hash_excluded(rel: Path) -> bool:
+    """True when the current algorithm skips this file.
+
+    The excluded directory names are skipped at ANY depth, except the bundle
+    cache's download folder at the top level: the archive is plugin content."""
+    if rel.parts[: len(HASH_INCLUDED_PATHS)] == HASH_INCLUDED_PATHS:
+        return False
+    return any(part in HASH_EXCLUDED_DIRS for part in rel.parts)
+
+
+def _read_bytes(path: Path) -> bytes | None:
+    """The file's bytes, or None when it cannot be read (unreadable, symlink loop)."""
+    try:
+        return path.read_bytes()
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+class _Hasher(Protocol):
+    """The part of ``hashlib``'s hash object the tree hashes use."""
+
+    def update(self, data: bytes) -> None: ...
+
+
+def _update_hash(h: _Hasher, rel: str, data: bytes | None) -> None:
+    """Fold one file into a tree hash: its path always, its bytes when readable."""
+    h.update(rel.encode("utf-8"))
+    h.update(b"\0")
+    if data is not None:
+        h.update(data)
+        h.update(b"\0")
+
+
+def _iter_plugin_entries(base: Path) -> Iterator[tuple[Path, Path]]:
+    """Every entry under ``base`` with its path relative to ``base``.
+
+    Symlinked directories are not descended into (the walk the previous
+    algorithm made)."""
+    if not base.is_dir():
+        return
+    for f in sorted(base.rglob("*")):
+        try:
+            rel = f.relative_to(base)
+        except ValueError:  # pragma: no cover - rglob never leaves base
+            continue
+        yield f, rel
+
+
+def _relative_posix(path: Path, base: Path) -> str:
+    """The path relative to ``base`` (the absolute one when it is outside)."""
+    try:
+        return path.relative_to(base).as_posix()
+    except ValueError:  # pragma: no cover - the walk never leaves base
+        return path.as_posix()
+
+
+def _unreadable_dirs(base: Path) -> list[str]:
+    """The relative paths of the directories of the tree that cannot be read.
+
+    A directory the walk cannot enter holds content the hash does not cover,
+    so it is part of the hash: a tree that gains one no longer matches the hash
+    it was consented with, and a tree that holds one is never consented to (the
+    trust record is refused). A tree that hides its content cannot be
+    verified."""
+    found: list[str] = []
+    if not base.is_dir():
+        return found
+    stack: list[Path] = [base]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                entries = sorted(it, key=lambda entry: entry.name)
+        except OSError:
+            found.append(_relative_posix(current, base))
+            continue
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(Path(entry.path))
+            except OSError:
+                found.append(_relative_posix(Path(entry.path), base))
+    return sorted(found)
+
+
+def _plugin_hashes(plugin_dir: Path, *, read_all: bool) -> tuple[str, str, bool]:
+    """The current tree hash, the legacy tree hash, and whether the tree holds
+    an entry that resolves OUTSIDE the plugin root.
+
+    One walk of the tree, one read per file: the current algorithm hashes the
+    plugin content only (the excluded directories and the files that resolve
+    outside the root are skipped), the legacy algorithm covers every file of
+    the tree.
+
+    ``read_all`` decides what is read: the current algorithm reads only the
+    files it hashes, the legacy one reads every file (the targets of the
+    symlinks that point outside the tree included). The legacy digest is the
+    legacy one only with ``read_all=True`` (with ``read_all=False`` the legacy
+    files are never read, so that digest means nothing).
+
+    The current digest also covers the directories the walk cannot enter: the
+    content behind them is not hashed, so the tree that holds one never matches
+    the hash of the same tree without it.
+    """
+    base = Path(plugin_dir).resolve()
+    current = hashlib.sha256()
+    legacy = hashlib.sha256()
+    out_of_tree = False
+    for f, rel in _iter_plugin_entries(base):
+        if f.is_symlink():
+            resolved = _resolve(f)
+            if resolved is not None and not resolved.is_relative_to(base):
+                out_of_tree = True
+        if not f.is_file():
+            continue
+        outside = not _inside(base, f)
+        excluded = _hash_excluded(rel)
+        if read_all:
+            data = _read_bytes(f)
+            _update_hash(legacy, rel.as_posix(), data)
+        elif outside or excluded:
+            data = None
+        else:
+            data = _read_bytes(f)
+        if excluded or outside:
+            continue
+        _update_hash(current, rel.as_posix(), data)
+    for hidden in _unreadable_dirs(base):
+        _update_hash(current, f"!unreadable:{hidden}", None)
+    return current.hexdigest(), legacy.hexdigest(), out_of_tree
+
+
 def plugin_content_hash(plugin_dir: Path) -> str:
     """Stable content hash of every file in the plugin tree (sorted, content-based).
 
     Editing/adding/removing any file changes the hash, which revokes trust until
-    the new content is re-consented."""
-    base = Path(plugin_dir).resolve()
-    h = hashlib.sha256()
-    if base.is_dir():
-        for f in sorted(base.rglob("*")):
-            if not f.is_file():
-                continue
-            h.update(f.relative_to(base).as_posix().encode("utf-8"))
-            h.update(b"\0")
-            try:
-                h.update(f.read_bytes())
-            except OSError:
-                continue
-            h.update(b"\0")
-    return h.hexdigest()
+    the new content is re-consented. The excluded directories (``.git``,
+    ``.mcpb-cache`` except its download folder, ``node_modules``) and any file
+    that resolves outside the plugin tree are skipped (D15, D103)."""
+    return _plugin_hashes(plugin_dir, read_all=False)[0]
+
+
+def _legacy_plugin_content_hash(plugin_dir: Path) -> str:
+    """The hash of the previous algorithm: EVERY file of the tree, VCS metadata
+    and installed packages included.
+
+    Kept so a record written before D15 can be recognized (and migrated once)
+    instead of silently revoking trust."""
+    return _plugin_hashes(plugin_dir, read_all=True)[1]
+
+
+def _bind_entry(tree_hash: str, entry: Mapping[str, object] | None) -> str:
+    """Fold a marketplace entry into a tree hash (canonical JSON)."""
+    if not entry:
+        return tree_hash
+    canon = json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
+    return hashlib.sha256(f"{tree_hash}\0entry\0{canon}".encode()).hexdigest()
+
+
+def _migrate_record(plugin_id: str, plugin_dir: Path, entry: Mapping[str, object] | None, *,
+                    persona: bool = False) -> None:
+    """Rewrite a record written by the previous hash algorithm with the current
+    one (D15). A trust store that cannot be written must not break the check:
+    the plugin keeps its (still matching) trust and the migration is retried
+    later."""
+    try:
+        if persona:
+            record_plugin_persona_consent(plugin_id, plugin_dir, entry)
+        else:
+            record_plugin_trust(plugin_id, plugin_dir, entry)
+    except OSError:  # read-only or full trust store
+        logger.debug("plugin trust record could not be migrated")
 
 
 def plugin_trust_hash(plugin_dir: Path, entry: Mapping[str, object] | None = None) -> str:
     """What plugin trust records and checks: the tree hash, plus the canonical JSON of a
     marketplace entry that lives OUTSIDE the tree (Claude Code discovered plugins), so a
     changed entry re-requires consent. No entry: exactly ``plugin_content_hash``."""
-    base = plugin_content_hash(plugin_dir)
-    if not entry:
-        return base
-    canon = json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
-    return hashlib.sha256(f"{base}\0entry\0{canon}".encode()).hexdigest()
+    return _bind_entry(plugin_content_hash(plugin_dir), entry)
+
+
+def _legacy_plugin_trust_hash(plugin_dir: Path, entry: Mapping[str, object] | None = None) -> str:
+    """The trust hash of the previous algorithm: the legacy tree hash with the
+    same entry binding."""
+    return _bind_entry(_legacy_plugin_content_hash(plugin_dir), entry)
 
 
 def is_plugin_trusted(plugin_id: str, plugin_dir: Path, entry: Mapping[str, object] | None = None) -> bool:
     """True only if ``plugin_id`` was explicitly trusted **and** its trust hash
-    still matches what was trusted (any edit since → untrusted until re-consented)."""
+    still matches what was trusted (any edit since → untrusted until re-consented).
+
+    A record written by the previous algorithm is migrated silently (D15): when
+    the old-algorithm hash still matches, the record is rewritten with the new
+    hash and the algorithm marker, and the plugin stays trusted. A migrated
+    record never falls back to the old algorithm again, and a record of a
+    future algorithm is never downgraded to this one."""
     rec = _load().get("plugins", {}).get(plugin_id)
     if not isinstance(rec, dict):
         return False
+    if _is_legacy_record(rec):
+        return _legacy_record_state(plugin_id, rec, plugin_dir, entry)
     return rec.get("hash") == plugin_trust_hash(plugin_dir, entry)
+
+
+def _is_legacy_record(rec: Mapping[str, object]) -> bool:
+    """True for a record written by the previous algorithm: no marker at all, or
+    the one before the current one. A record of a FUTURE algorithm is never
+    legacy: it must not be rewritten with the current one (a silent downgrade)."""
+    algo = rec.get("algo")
+    return algo is None or algo == TRUST_HASH_ALGO - 1
+
+
+def _legacy_record_state(plugin_id: str, rec: Mapping[str, object], plugin_dir: Path,
+                         entry: Mapping[str, object] | None, *, persona: bool = False) -> bool:
+    """Whether a record written by the previous algorithm still matches the tree.
+
+    It matches when the legacy hash of the tree equals the record. The record is
+    then migrated to the current algorithm (D15), but ONLY when the tree holds
+    nothing that resolves outside the plugin root: the current hash does not
+    cover such a file while the legacy one does, so migrating would weaken the
+    coverage without a new consent. Such a tree keeps its legacy record and the
+    legacy comparison, so the stronger legacy coverage keeps applying.
+
+    The tree is walked once and every file is read once: the check computes
+    both digests in that single walk."""
+    current, legacy, out_of_tree = _plugin_hashes(plugin_dir, read_all=True)
+    if rec.get("hash") == _bind_entry(current, entry):
+        # The legacy and the current hash agree (a tree with nothing excluded):
+        # the record still has to move to the current algorithm, or a later
+        # excluded directory would change the legacy digest and revoke it.
+        if not out_of_tree:
+            _migrate_record(plugin_id, plugin_dir, entry, persona=persona)
+        return True
+    if rec.get("hash") != _bind_entry(legacy, entry):
+        return False  # the tree changed since the consent
+    if out_of_tree:
+        return True  # keep the legacy record, keep comparing with the legacy algorithm
+    _migrate_record(plugin_id, plugin_dir, entry, persona=persona)  # D15 silent one-time migration
+    return True
 
 
 def is_plugin_recorded(plugin_id: str) -> bool:
@@ -221,23 +485,28 @@ def record_plugin_trust(
     expected_hash: str | None = None,
 ) -> bool:
     """Trust ``plugin_id`` at its current trust hash. With ``expected_hash`` (the hash the
-    user consented to) nothing is recorded, and False returned, when the plugin changed since."""
+    user consented to) nothing is recorded, and False returned, when the plugin changed since.
+
+    A tree that holds a directory the walk cannot enter is never consented to:
+    its content is not hashed, so the consent would not cover it. Nothing is
+    recorded and False is returned."""
+    base = Path(plugin_dir).resolve()
+    if _unreadable_dirs(base):
+        logger.debug("the plugin trust record was not written: the plugin tree holds a directory that cannot be read")
+        return False
     h = plugin_trust_hash(plugin_dir, entry)
     if expected_hash is not None and h != expected_hash:
         return False
     global _revision
-    data = _load()
-    data.setdefault("plugins", {})[plugin_id] = {"hash": h}
-    _save(data)
+    _update(lambda data: data.setdefault("plugins", {}).__setitem__(
+        plugin_id, {"hash": h, "algo": TRUST_HASH_ALGO}))
     _revision += 1
     return True
 
 
 def revoke_plugin_trust(plugin_id: str) -> None:
     global _revision
-    data = _load()
-    data.get("plugins", {}).pop(plugin_id, None)
-    _save(data)
+    _update(lambda data: data.get("plugins", {}).pop(plugin_id, None))
     _revision += 1
 
 
@@ -258,12 +527,16 @@ def record_plugin_persona_consent(
     """Record the user's consent to a plugin's persona at its current trust hash.
 
     The hash is the plugin's tree hash (plus its marketplace entry), so an edit
-    re-revokes the consent exactly like the dangerous trust does."""
+    re-revokes the consent exactly like the dangerous trust does. A tree that
+    holds a directory the walk cannot enter is never consented to."""
+    base = Path(plugin_dir).resolve()
+    if _unreadable_dirs(base):
+        logger.debug("the plugin persona consent was not written: the plugin tree holds a directory that cannot be read")
+        return False
     h = plugin_trust_hash(plugin_dir, entry)
     global _revision
-    data = _load()
-    data.setdefault("personas", {})[plugin_id] = {"hash": h}
-    _save(data)
+    _update(lambda data: data.setdefault("personas", {}).__setitem__(
+        plugin_id, {"hash": h, "algo": TRUST_HASH_ALGO}))
     _revision += 1
     return True
 
@@ -272,20 +545,26 @@ def is_plugin_persona_consented(
     plugin_id: str, plugin_dir: Path, entry: Mapping[str, object] | None = None
 ) -> bool:
     """True only if the user consented to this plugin's persona AND the plugin is
-    unchanged since (any edit re-revokes the consent)."""
+    unchanged since (any edit re-revokes the consent).
+
+    A record written by the previous hash algorithm is migrated silently, like
+    the dangerous trust record (D15)."""
     rec = _load().get("personas", {}).get(plugin_id)
     if not isinstance(rec, dict):
         return False
+    if _is_legacy_record(rec):
+        return _legacy_record_state(plugin_id, rec, plugin_dir, entry, persona=True)
     return rec.get("hash") == plugin_trust_hash(plugin_dir, entry)
 
 
 def revoke_plugin_persona_consent(plugin_id: str) -> None:
     """Forget a persona consent (an untrust, a removal, a re-install)."""
     global _revision
-    data = _load()
-    personas = data.get("personas")
-    if isinstance(personas, dict) and personas.pop(plugin_id, None) is not None:
-        _save(data)
+    def drop(data: dict) -> bool:
+        personas = data.get("personas")
+        return isinstance(personas, dict) and personas.pop(plugin_id, None) is not None
+
+    if _update(drop):
         _revision += 1
 
 

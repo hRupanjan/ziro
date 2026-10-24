@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 import stat
 from collections.abc import Mapping
@@ -218,6 +219,16 @@ def _canon(source: Mapping[str, object]) -> str | None:
     return f"https://{f'[{host}]' if ':' in host else host}/{'/'.join(segs)}"
 
 
+def canonical_source(source: Mapping[str, object]) -> str | None:
+    """The canonical form of a NETWORK source (one per repository), or None when
+    it has none (a local path, an unparseable url).
+
+    The public face of the matcher\'s canonicaliser: a caller that must recognise
+    "the same source" (the marketplace consent key) uses the same form the policy
+    matches on, so a GitHub repo and its clone url are one source."""
+    return _canon(source)
+
+
 def _search(pattern: object, text: str | None) -> bool | None:
     """``re.search`` of an untrusted policy pattern; None = undecidable (bad, too long or too slow)."""
     from ziro.hooks.cc import _REGEX_TIMEOUT, _compile_matcher
@@ -265,6 +276,9 @@ def _matches(entry: object, source: Mapping[str, object], *, blocklist: bool) ->
     if kind in ("file", "directory"):
         if not isinstance(path, str):
             return bad
+        if blocklist:  # an entry that pins no ref blocks every ref: a pin must not evade the block
+            return (src_kind == kind and posixpath.normpath(str(source.get("path") or "")) == posixpath.normpath(path)
+                    and (ref is None or source.get("ref") == ref))
         return src_kind == kind and source.get("path") == path and source.get("ref") == ref
     if kind not in _KINDS:
         return False  # a kind Ziro does not know cannot match a source it does
@@ -277,11 +291,13 @@ def _matches(entry: object, source: Mapping[str, object], *, blocklist: bool) ->
             return bad
         canon = _canon(source)  # no ".." or empty segment survives, so this compares the first segment exactly
         return canon is not None and canon.startswith(f"https://github.com/{owner}/")
-    if ref != source.get("ref") or path != source.get("path"):
-        return False
-    if blocklist:
+    if blocklist:  # canonical repository first; a pin narrows the block only when the entry carries one
+        if (ref is not None and ref != source.get("ref")) or (path is not None and path != source.get("path")):
+            return False
         mine, theirs = _canon(entry), _canon(source)
         return bad if mine is None else mine == theirs
+    if ref != source.get("ref") or path != source.get("path"):
+        return False
     return src_kind == kind and source.get("repo" if kind == "github" else "url") == locator
 
 
@@ -293,9 +309,10 @@ def marketplace_allowed(source: Mapping[str, object], settings: CCSettings) -> t
         name = str(source.get("name") or source.get("repo") or source.get("url") or source.get("path") or "")[:200]
     except Exception:  # noqa: BLE001
         pass
+    from ziro.plugins.fetchers import redact
     from ziro.plugins.text import printable_ascii
 
-    shown = printable_ascii(name)
+    shown = printable_ascii(redact(name))
     not_listed = (False, f'Marketplace "{shown}" is not in the allowed marketplace list')
     try:
         strict = settings.strict_known_marketplaces

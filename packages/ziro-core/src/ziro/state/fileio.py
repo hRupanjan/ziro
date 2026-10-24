@@ -6,10 +6,14 @@ treats a missing or corrupt file as empty (these files are rebuildable
 metadata, never the source of truth)."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import sys
 import tempfile
+import threading
 from datetime import datetime, timedelta, timezone
+from collections.abc import Iterator
 from pathlib import Path
 
 _last_stamp = ""
@@ -67,3 +71,46 @@ def atomic_write_text(path: Path, text: str, *, secret: bool = False) -> None:
 
 def atomic_write_json(path: Path, data: dict) -> None:
     _atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2))
+
+
+_FILE_LOCK = threading.RLock()
+
+
+@contextlib.contextmanager
+def file_lock(path: Path) -> Iterator[None]:
+    """Hold an exclusive lock for ``path``'s read-modify-write (a thread lock
+    plus a ``<path>.lock`` file lock, so other processes wait too).
+
+    A lock file that cannot be created or locked is not fatal: the write
+    itself is still atomic.
+    """
+    with _FILE_LOCK:
+        fd: int | None = None
+        try:
+            lock = path.with_name(path.name + ".lock")
+            try:
+                lock.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+                # msvcrt locks a byte of the file, and a zero-length file has
+                # none: the lock would fail and the write would run unlocked.
+                # One byte makes the lock real (and is harmless elsewhere).
+                if os.fstat(fd).st_size == 0:
+                    os.write(fd, b"\0")
+                if sys.platform == "win32":
+                    import msvcrt
+
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+            except OSError:
+                pass
+            yield
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)  # closing releases the lock
+                except OSError:
+                    pass

@@ -103,6 +103,17 @@ def _disable_update_check(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_plugin_autoupdate_thread(request, monkeypatch):
+    """``TurnRunner.run_turn`` starts the plugin auto-update thread once per process; no
+    test may spawn it (it would touch the real plugin ledger). Its own tests reset the flag."""
+    if request.module.__name__.rsplit(".", 1)[-1] == "test_plugin_autoupdate":
+        return
+    from ziro.plugins import autoupdate
+
+    monkeypatch.setattr(autoupdate, "_SCHEDULED", True)
+
+
+@pytest.fixture(autouse=True)
 def memory_keyring(monkeypatch):
     """PR 4: every test sees an in-memory OS credential store, never the real
     one. A test that needs the no-backend path sets keyring.backends.fail.Keyring
@@ -133,6 +144,28 @@ def _isolate_claude_code_settings(monkeypatch, tmp_path_factory):
     import ziro.plugins.cc_settings as _ccs
 
     monkeypatch.setattr(_ccs, "default_project_dir", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_claude_home_for_plugin_tests(request, tmp_path_factory, monkeypatch):
+    """Plugin and marketplace tests must never read the real ~/.claude (plugins or
+    settings). Path.home() honors HOME on POSIX and USERPROFILE on Windows.
+
+    The working directory is a tmp dir too: a plugin or marketplace module that
+    reloads the registry without the ``plugin_env`` fixture would otherwise scan
+    the checkout's own ``<repo>/.claude`` (harmless today, checkout-dependent).
+
+    ``ZIRO_PLUGIN_PREFER_HTTPS=1`` keeps the GitHub clone url on https: the ssh
+    probe (``ssh -T git@github.com``) would reach the network, and no plugin test
+    may do that."""
+    mod = request.node.module.__name__.rsplit(".", 1)[-1]
+    if mod.startswith(("test_plugin", "test_marketplace")):
+        home = tmp_path_factory.mktemp("cc-home")
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.chdir(tmp_path_factory.mktemp("plugin-cwd"))
+        monkeypatch.setenv("ZIRO_PLUGIN_PREFER_HTTPS", "1")
+    yield
 
 
 @pytest.fixture(autouse=True)

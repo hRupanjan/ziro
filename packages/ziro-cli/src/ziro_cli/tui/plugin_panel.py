@@ -58,6 +58,7 @@ class PluginPanel(ModalScreen[None]):
         ("e", "act(True)", "Enable"),
         ("d", "act(False)", "Disable"),
         ("space", "toggle_plugin", "Toggle"),
+        ("a", "toggle_auto_update", "Auto-update"),
         ("enter", "peek", "Info"),
         ("c", "configure", "Configure"),
         ("f", "refresh", "Refresh"),
@@ -83,7 +84,7 @@ class PluginPanel(ModalScreen[None]):
             yield table
             yield Static("", id="plugin-detail")
             yield Static(
-                "↑↓  select      E enable · D disable · Space toggle · "
+                "↑↓  select      E enable · D disable · Space toggle · A auto-update · "
                 "Enter info · C configure      F refresh · Esc close",
                 classes="modal-hint",
             )
@@ -141,12 +142,14 @@ class PluginPanel(ModalScreen[None]):
         return (escape(printable_ascii(label)), state, comp, grant_cell, trust_cell)
 
     def _trust_cell(self, p: "Plugin", dangerous: bool) -> str:
+        pal = active()
+        if self._ledger_entry(p.id).get("pending_trust"):
+            return f"[{pal.error}]update pending trust[/{pal.error}]"
         if not dangerous:
             return "[dim]-[/dim]"
         from ziro.core import trust
         from ziro.plugins import discovery
 
-        pal = active()
         base = discovery._plugin_dir(p)
         trusted = base is not None and trust.is_plugin_trusted(p.id, base, p.trust_entry)
         return (f"[{pal.secondary}]trusted[/{pal.secondary}]" if trusted
@@ -171,7 +174,28 @@ class PluginPanel(ModalScreen[None]):
             return
         ver = f" v{p.version}" if p.version else ""
         extra = f": {p.description}" if p.description else ""
-        detail.update(f"[dim]{escape_markup(printable_ascii(f'{p.id}{ver}{extra}'))}[/dim]")
+        text = f"{p.id}{ver}{extra}"
+        market = self._market(p.id)
+        if market:
+            from ziro.plugins import marketplace
+
+            text += f"  auto-update: {'on' if marketplace.auto_update_enabled(market) else 'off'} ({market})"
+        detail.update(f"[dim]{escape_markup(printable_ascii(text))}[/dim]")
+
+    @staticmethod
+    def _ledger_entry(plugin_id: str) -> dict:
+        from ziro.plugins import installer
+
+        try:
+            entry = installer.list_installed().get(plugin_id)
+        except Exception:  # noqa: BLE001 — a display must never take the panel down
+            return {}
+        return entry if isinstance(entry, dict) else {}
+
+    def _market(self, plugin_id: str) -> str:
+        """The marketplace a ledger install came from ('' for any other plugin)."""
+        market = self._ledger_entry(plugin_id).get("marketplace")
+        return market if isinstance(market, str) else ""
 
     # ---- actions ---------------------------------------------------------
 
@@ -183,6 +207,22 @@ class PluginPanel(ModalScreen[None]):
         p = self._plugin(pid) if pid else None
         if p is not None:
             self.action_act(not self._is_active(p.id))
+
+    def action_toggle_auto_update(self) -> None:
+        """A: flip the auto-update of the selected plugin's marketplace (the policy is
+        checked; a plugin without a marketplace has nothing to toggle)."""
+        from ziro.plugins import marketplace
+
+        pid = self._selected()
+        market = self._market(pid) if pid else ""
+        if not market:
+            return
+        if marketplace.set_auto_update(market, not marketplace.auto_update_enabled(market)):
+            self._render_detail()
+            return
+        reason = marketplace.check_marketplace(market) or "auto-update could not be changed"
+        self.query_one("#plugin-detail", Static).update(
+            f"[{active().error}]{escape_markup(printable_ascii(reason))}[/{active().error}]")
 
     def action_act(self, enable: bool) -> None:
         pid = self._selected()

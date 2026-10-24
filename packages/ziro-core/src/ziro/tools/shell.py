@@ -20,7 +20,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 from pathlib import Path
 from typing import Annotated
@@ -31,6 +30,7 @@ from loguru import logger
 
 from ziro.core.background import resolve_background
 from ziro.core.paths import WORKSPACE_ROOT, resolve_scratch_dir
+from ziro.core.proctree import kill_tree as _kill_tree
 from ziro.tools.shell_models import GateDecision, ShellConfig
 
 # F27: Git Bash install locations probed on Windows when interpreter=="bash" and no
@@ -131,30 +131,6 @@ def _tail_file(path: "Path | None", offset: int) -> tuple[str, int]:
     except Exception:  # noqa: BLE001
         return "", offset
     return data.decode("utf-8", "replace").replace("\r\n", "\n"), offset + len(data)
-
-
-def _kill_tree(proc) -> None:
-    """Kill the process AND its children (a bare ``proc.kill`` orphans children)."""
-    try:
-        if os.name == "nt":
-            import subprocess
-
-            subprocess.run(
-                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
-                capture_output=True,
-            )
-        else:
-            # POSIX-only; resolved dynamically so mypy on Windows doesn't flag the
-            # platform-specific os/signal attributes that are absent there.
-            killpg = getattr(os, "killpg")
-            getpgid = getattr(os, "getpgid")
-            sigkill = getattr(signal, "SIGKILL")
-            killpg(getpgid(proc.pid), sigkill)
-    except Exception:
-        try:
-            proc.kill()
-        except Exception:
-            pass
 
 
 # F27 Phase 4: unique end-of-command marker. bash echoes it with the exit code so

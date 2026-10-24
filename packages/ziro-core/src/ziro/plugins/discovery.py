@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -25,7 +26,15 @@ from typing import TYPE_CHECKING, Callable, TypedDict, Unpack
 from urllib.parse import quote, quote_plus, urlsplit
 
 from ziro.plugins.adapters.import_claude_code import import_claude_code
-from ziro.plugins.models import Plugin, PluginComponent, PluginDependency, PluginSource, add_note
+from ziro.plugins.models import (
+    Plugin,
+    PluginComponent,
+    PluginDependency,
+    PluginSource,
+    SourceKind as PluginSourceKind,
+    add_note,
+)
+from ziro.plugins.notes import is_informational
 from ziro.plugins.registry import PluginRegistry
 from ziro.plugins.text import printable_ascii
 from ziro.state.threads_index import thread_plugin_overrides
@@ -42,6 +51,24 @@ _COMPONENT_MARKERS = (
     "skills", "agents", "commands", "hooks", ".mcp.json", ".lsp.json", "SKILL.md",
     "output-styles", "monitors", "themes", "workflows", "bin",
 )
+
+# The plugin ids the Claude Code marketplace policy forbids (D58): a plugin that
+# came from a marketplace the policy refuses is off for the session (and so are
+# its dependents). It is filled by ``discover_plugins`` and read by
+# ``effective_active_ids``.
+POLICY_BLOCKED: set[str] = set()
+# The reason every policy-blocked plugin id is off. It is filled with
+# ``POLICY_BLOCKED`` and read by the session-start notice, so the notice and the
+# activation always report the same plugins.
+POLICY_BLOCKED_MESSAGES: dict[str, str] = {}
+
+
+def policy_blocked_pairs() -> list[tuple[str, str]]:
+    """The (plugin id, reason) pairs the marketplace policy keeps off.
+
+    The same set the activation drops (``POLICY_BLOCKED``): the session-start
+    notice and the activation can never disagree about which plugins are off."""
+    return sorted(POLICY_BLOCKED_MESSAGES.items())
 
 
 # --- enabled-state ledger ---------------------------------------------------
@@ -66,11 +93,17 @@ def load_enabled_state() -> dict[str, bool]:
 
 def set_enabled(plugin_id: str, enabled: bool) -> None:
     """Persist the enabled flag for one plugin to ``~/.ziro/plugins_state.json``."""
-    state = load_enabled_state()
-    state[plugin_id] = enabled
+    from ziro.plugins.marketplace import _state_guard
+    from ziro.state.fileio import atomic_write_text
+
     path = _state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
+    # the same lock + atomic write the registry and the install ledger use: a reader
+    # never sees a half-written file (an empty map would read as "every plugin on").
+    with _state_guard(path):
+        state = load_enabled_state()
+        state[plugin_id] = enabled
+        atomic_write_text(path, json.dumps(state, indent=2, sort_keys=True))
 
 
 # --- discovery --------------------------------------------------------------
@@ -89,15 +122,159 @@ def _looks_like_plugin(d: Path) -> bool:
     return any((d / marker).exists() for marker in _COMPONENT_MARKERS)
 
 
-def _discover_native(root: Path) -> list[Plugin]:
-    """Every plugin dir directly under a native ``plugins/`` root."""
+def _resolved(path: Path) -> Path | None:
+    """The resolved form of a path (None when it cannot be resolved: a symlink
+    loop, an unreadable parent, a NUL byte)."""
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _within(base: Path, path: Path) -> bool:
+    """Whether ``path`` is a strict child of ``base`` (both resolved).
+
+    The plugins root itself is not a child of itself: a ledger entry that
+    points at the root would make the root a plugin."""
+    b = _resolved(base)
+    p = _resolved(path)
+    if b is None or p is None or p == b:
+        return False
+    return p.is_relative_to(b)
+
+
+def _orphan_marker(tree: Path) -> Path:
+    """The marker a superseded install tree carries (it lives NEXT TO the tree,
+    so it never changes the tree's content hash)."""
+    return Path(f"{tree}.orphaned_at")
+
+
+def _is_orphaned(tree: Path) -> bool:
+    """Whether the tree was superseded (its marker exists)."""
+    try:
+        return _orphan_marker(tree).exists()
+    except OSError:
+        return False
+
+
+def _ledger_entries() -> dict[str, dict]:
+    """The install ledger (empty when it cannot be read). Never raises."""
+    try:
+        from ziro.plugins import installer
+
+        return installer.list_installed()
+    except Exception:  # noqa: BLE001 — a broken ledger never sinks discovery
+        logger.debug("the plugin install ledger could not be read")
+        return {}
+
+
+def _ledger_path(entry: dict) -> Path | None:
+    """The install tree a ledger entry names (None when it names none)."""
+    raw = entry.get("path")
+    if not isinstance(raw, str) or not raw:
+        return None
+    return Path(raw)
+
+
+def _ledger_entry_file(tree: Path) -> dict[str, object] | None:
+    """The marketplace entry stored in an installed tree (None when there is
+    none). Never raises."""
+    try:
+        data = json.loads((tree / ".ziro-entry.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # ValueError covers JSONDecodeError and UnicodeDecodeError
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _ledger_trees(plugins: list[Plugin]) -> frozenset[Path]:
+    """The resolved install trees the ledger owns.
+
+    The native scan skips them: a ledger install is discovered from the ledger
+    (with its recorded id), never re-derived from the tree."""
+    out: set[Path] = set()
+    for p in plugins:
+        if p.source is None:
+            continue
+        resolved = _resolved(Path(p.source.locator))
+        if resolved is not None:
+            out.add(resolved)
+    return frozenset(out)
+
+
+def _discover_ledger(native_roots: list[Path]) -> list[Plugin]:
+    """Every plugin the install ledger records.
+
+    The id and the path come from the ledger (NOT from re-deriving them), so
+    the id the installer recorded is the id discovery surfaces — and the trust
+    and the enabled state apply to git and marketplace installs too. An entry
+    whose tree is gone, was superseded (it carries an orphan marker) or lies
+    outside the plugins roots is skipped.
+    """
+    out: list[Plugin] = []
+    for plugin_id, entry in sorted(_ledger_entries().items()):
+        if not isinstance(entry, dict):
+            continue
+        tree = _ledger_path(entry)
+        if tree is None or not tree.is_dir():
+            continue
+        if not any(_within(root, tree) for root in native_roots):
+            continue
+        if _is_orphaned(tree):
+            continue
+        market = entry.get("marketplace")
+        source = str(entry.get("source") or "")
+        kind: PluginSourceKind = (
+            "marketplace" if isinstance(market, str) and market
+            else "git" if _looks_git_source(source) else "local")
+        scope = "project" if entry.get("scope") == "project" else "user"
+        raw_ref = entry.get("ref")
+        ref = raw_ref if isinstance(raw_ref, str) else None
+        try:
+            plugin = import_claude_code(
+                tree, source=PluginSource(kind=kind, locator=str(tree), ref=ref),
+                scope=scope, entry=_ledger_entry_file(tree),
+                name_hint=plugin_id.rsplit("/", 1)[-1], origin="marketplace",
+                plugin_id=plugin_id)
+        except Exception:  # noqa: BLE001 — one bad plugin never sinks discovery
+            continue
+        plugin.id = plugin_id
+        out.append(plugin)
+    return out
+
+
+def _looks_git_source(source: str) -> bool:
+    """Whether a recorded source names a git remote."""
+    from ziro.plugins import fetchers
+
+    try:
+        return fetchers.looks_git(source)
+    except Exception:  # noqa: BLE001 — never raise from a discovery scan
+        return False
+
+
+def _discover_native(root: Path, skip: frozenset[Path] = frozenset()) -> list[Plugin]:
+    """Every plugin dir directly under a native ``plugins/`` root.
+
+    A dir the ledger already owns (the install tree) and a superseded tree (it
+    carries an orphan marker) are skipped: the ledger is the source of truth
+    for the installed plugins.
+    """
     out: list[Plugin] = []
     if not root.is_dir():
         return out
-    for d in sorted(root.iterdir()):
+    try:
+        children = sorted(root.iterdir())
+    except OSError:
+        return out
+    for d in children:
         if not d.is_dir() or d.name.startswith("."):
             continue
         if not _looks_like_plugin(d):
+            continue
+        if _is_orphaned(d):
+            continue
+        resolved = _resolved(d)
+        if resolved is not None and resolved in skip:
             continue
         try:
             out.append(import_claude_code(
@@ -212,6 +389,64 @@ def _discover_skills_dirs(dirs: list[tuple[Path, str]]) -> list[Plugin]:
     return out
 
 
+def _cc_market_source(cc_dir: Path, market: str) -> dict[str, object]:
+    """The source Claude Code recorded for a marketplace in its own registry
+    (``known_marketplaces.json``); ``{}`` when it names none."""
+    try:
+        data = json.loads((cc_dir / "known_marketplaces.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    record = data.get(market) if isinstance(data, dict) else None
+    source = record.get("source") if isinstance(record, dict) else None
+    return dict(source) if isinstance(source, dict) else {}
+
+
+def _apply_marketplace_policy(plugins: list[Plugin], cc_dir: Path | None = None) -> None:
+    """The session-start marketplace policy (D58).
+
+    A plugin that came from a marketplace the Claude Code policy refuses is off:
+    the refusal message goes into the plugin's import errors and its id into
+    ``POLICY_BLOCKED`` (so the activation drops it, and its dependents with it).
+    A Ziro install is checked against the source recorded when it was installed;
+    a plugin Claude Code installed itself against the source in CC's own marketplace
+    registry (a marketplace CC does not list fails closed while a policy is set).
+
+    The policy is only read when an installed plugin names a marketplace: no CC
+    settings are read for the unrelated installs. Never raises.
+    """
+    POLICY_BLOCKED.clear()
+    POLICY_BLOCKED_MESSAGES.clear()
+    entries = _ledger_entries()
+    cc_markets: dict[str, str | None] = {}
+    for p in plugins:
+        record = entries.get(p.id)
+        try:
+            if isinstance(record, dict):
+                if not (isinstance(record.get("marketplace"), str) and record["marketplace"]):
+                    continue
+                from ziro.plugins import installer
+
+                message: str | None = installer.installed_policy_refusal(record)
+            elif p.origin == "claude-code" and cc_dir is not None and "/" in p.id and not p.id.startswith("cc/"):
+                market = p.id.split("/", 1)[0]
+                if market not in cc_markets:
+                    from ziro.plugins import marketplace
+
+                    cc_markets[market] = marketplace.check_marketplace(market, _cc_market_source(cc_dir, market))
+                message = cc_markets[market]
+            else:
+                continue
+        except Exception:  # noqa: BLE001 - a broken policy never sinks discovery, and never opens the gate
+            logger.debug("the marketplace policy check failed for %s", p.id)
+            message = "Marketplace policy could not be checked"
+        if not message:
+            continue
+        if message not in p.import_errors:
+            p.import_errors.append(message)
+        POLICY_BLOCKED.add(p.id)
+        POLICY_BLOCKED_MESSAGES[p.id] = message
+
+
 def discover_plugins(
     *,
     native_roots: list[Path] | None = None,
@@ -237,8 +472,14 @@ def discover_plugins(
         enabled_state = load_enabled_state()
 
     seen: dict[str, Plugin] = {}
+    # The ledger comes first: its ids and paths are the source of truth, so the
+    # native scan only fills in the plugins Ziro does not own.
+    ledger_plugins = _discover_ledger(native_roots)
+    for p in ledger_plugins:
+        seen.setdefault(p.id, p)
+    ledger_paths = _ledger_trees(ledger_plugins)
     for root in native_roots:
-        for p in _discover_native(Path(root)):
+        for p in _discover_native(Path(root), ledger_paths):
             seen.setdefault(p.id, p)
     for p in _discover_claude_code(Path(claude_code_dir)):
         seen.setdefault(p.id, p)
@@ -248,6 +489,7 @@ def discover_plugins(
     plugins = list(seen.values())
     from ziro.plugins.cc_settings import cc_key
 
+    _apply_marketplace_policy(plugins, Path(claude_code_dir))
     cc = _cc_enabled()
     for p in plugins:
         p.enabled = enabled_state.get(p.id, cc.get(cc_key(p.id), p.default_enabled))
@@ -268,25 +510,29 @@ class _ScanRoots(TypedDict, total=False):
     skills_dirs: list[Path] | None
 
 
+_REGISTRY_LOCK = threading.RLock()  # the build + the scan roots are one step
 _LAST_KW: _ScanRoots = {}  # roots of the last scan, so a fresh re-read sees the same plugins
 
 
 def get_registry() -> PluginRegistry:
-    """The process-cached plugin registry, built on first use."""
-    global _REGISTRY
-    if _REGISTRY is None:
-        _REGISTRY = reload_registry()
-    return _REGISTRY
+    """The process-cached plugin registry, built on first use (once, even when the TUI's
+    startup-notice worker and the UI thread ask at the same time)."""
+    reg = _REGISTRY
+    if reg is None:
+        with _REGISTRY_LOCK:
+            reg = _REGISTRY if _REGISTRY is not None else reload_registry()
+    return reg
 
 
 def reload_registry(**kw: Unpack[_ScanRoots]) -> PluginRegistry:
     """Re-scan disk into a fresh registry and cache it (F42 ``/reload-plugins``)."""
     global _REGISTRY, _LAST_KW
-    _LAST_KW = _ScanRoots(**kw)
-    reg = PluginRegistry()
-    for p in discover_plugins(**kw):
-        reg.add(p)
-    _REGISTRY = reg
+    with _REGISTRY_LOCK:
+        _LAST_KW = _ScanRoots(**kw)
+        reg = PluginRegistry()
+        for p in discover_plugins(**kw):
+            reg.add(p)
+        _REGISTRY = reg
     return reg
 
 
@@ -645,8 +891,9 @@ def enabled_plugin_mcp_servers(
 ) -> dict[str, dict]:
     """``{<plugin>:<server>: server_config}`` for plugins' ``.mcp.json``. When
     ``active_ids`` is given, only those plugin ids surface (thread-scoped); None keeps
-    the legacy global ``reg.enabled()`` behavior. http/sse always safe; stdio and
-    ``headersHelper`` inert unless trusted. ``_REGISTRY`` None → {}."""
+    the legacy global ``reg.enabled()`` behavior. http/sse need no trust; stdio and
+    ``headersHelper`` inert unless trusted; a plugin whose update waits for a new
+    consent (``pending_trust``) surfaces none. ``_REGISTRY`` None → {}."""
     reg = _REGISTRY
     if reg is None:
         return {}
@@ -655,9 +902,12 @@ def enabled_plugin_mcp_servers(
 
     pool = _surface_plugins() if active_ids is not None else reg.enabled()
     out: dict[str, dict] = {}
+    pending = _pending_trust_ids()
     for p in pool:
         if active_ids is not None and p.id not in active_ids:
             continue
+        if p.id in pending:
+            continue  # an update waits for a new consent (a remote server needs no trust, so it is held back here)
         base = _plugin_dir(p)
         if base is None:
             continue
@@ -688,6 +938,19 @@ def enabled_plugin_mcp_servers(
                 continue
             out[f"{ns}:{comp.name}"] = server
     return out
+
+
+def _pending_trust_ids() -> frozenset[str]:
+    """The plugins whose last update waits for a new consent (the install ledger's
+    ``pending_trust``): their MCP servers stay off until ``retrust``. Empty when
+    the ledger cannot be read."""
+    try:
+        from ziro.plugins import installer
+
+        return frozenset(pid for pid, e in installer.list_installed().items()
+                         if isinstance(e, dict) and e.get("pending_trust"))
+    except Exception:  # noqa: BLE001 - an unreadable ledger holds nothing back
+        return frozenset()
 
 
 def merge_plugin_mcp_servers(
@@ -968,9 +1231,69 @@ def _dep_ids(p: Plugin) -> list[str]:
     return [dependency_id(d, p.id) for d in getattr(p, "dependencies", None) or []]
 
 
+def dependency_status_lines(
+    plugin: Plugin, known: "Mapping[str, Plugin] | None" = None
+) -> list[str]:
+    """Why ``plugin`` is off because of a dependency, and how to fix it.
+
+    A dependency that is not installed keeps its dependent OFF: the active set is
+    closed over the dependencies and a plugin whose dependency did not survive the
+    gate is removed (the plan's rule). These lines say what is missing and what to
+    do about it, so a plugin that does nothing is never silent.
+
+    The fix is the install command for the dependency's marketplace; when the
+    marketplace does not offer it at all, the line says that instead (there is no
+    command that could satisfy it).
+    """
+    deps = list(getattr(plugin, "dependencies", None) or [])
+    if not deps:
+        return []
+    if known is None:
+        try:
+            known = {p.id: p for p in get_registry().plugins()}
+        except Exception:  # noqa: BLE001 - a broken registry never breaks a listing
+            known = {}
+    lines: list[str] = []
+    for dep in deps:
+        dep_id = dependency_id(dep, plugin.id)
+        if dep_id in known:
+            continue
+        name = printable_ascii(dep.name)
+        market, _, tail = dep_id.partition("/")
+        market = printable_ascii(market)
+        if not tail:
+            lines.append(f"dependency {dep_id} is not installed - "
+                         f"{plugin.id} stays off until it is")
+            continue
+        fix = f"ziro plugin install {name}@{market}"
+        if not _marketplace_offers(market, dep.name):
+            fix = f'marketplace "{market}" does not offer "{name}", so it cannot be installed'
+        lines.append(
+            f"dependency {dep_id} is not installed - {plugin.id} stays off until it is ({fix})")
+    return lines
+
+
+def _marketplace_offers(market: str, name: str) -> bool:
+    """Whether the marketplace offers the plugin (True when it cannot be read)."""
+    if not market:
+        return True
+    try:
+        from ziro.plugins import marketplace
+
+        listing, _notes = marketplace.find_listing(market, name)
+        return listing is not None
+    except Exception:  # noqa: BLE001 - an unreadable marketplace offers nothing
+        return True
+
+
 def _loaded(p: Plugin) -> bool:
-    """False for a plugin that imported with errors and yielded no components."""
-    return bool(getattr(p, "components", None) or not getattr(p, "import_errors", None))
+    """False for a plugin that imported with errors and yielded no components.
+
+    An INFORMATIONAL note (the Node packages are not installed, the marketplace
+    root's default skills folder was ignored) is not an error: a plugin whose
+    only note is informational works, and it must not be switched off."""
+    errors = [e for e in (getattr(p, "import_errors", None) or []) if not is_informational(e)]
+    return bool(getattr(p, "components", None) or not errors)
 
 
 def _resolve_dependencies(
@@ -1025,7 +1348,8 @@ def _clear_dependency_notes(by_id: Mapping[str, Plugin]) -> None:
 
 
 def _note_dependency_off(
-    wanted: set[str], result: set[str], by_id: Mapping[str, Plugin], blocked: set[str]
+    wanted: set[str], result: set[str], by_id: Mapping[str, Plugin], blocked: set[str],
+    policy_blocked: set[str] | frozenset[str] = frozenset(),
 ) -> None:
     """Tell the user why a plugin that was meant to be on is off: a dependency that is
     disabled, missing or loaded nothing. Skips ones the gate or a failed load removed.
@@ -1037,7 +1361,14 @@ def _note_dependency_off(
         dep = next((d for d in _dep_ids(p) if d not in result), None)
         if dep is None or not _loaded(p):
             continue
-        why = "disabled" if dep in blocked else "not installed" if dep not in by_id else "not available"
+        if dep in policy_blocked:
+            why = "blocked by policy"
+        elif dep in blocked:
+            why = "disabled"
+        elif dep not in by_id:
+            why = "not installed"
+        else:
+            why = "not available"
         note = f"off: dependency {dep} is {why}"
         add_note(p, note)
         _DEPENDENCY_NOTES[pid] = note
@@ -1071,16 +1402,23 @@ def effective_active_ids(
     _clear_dependency_notes(by_id)  # a stale note would keep the plugin off (and it looks unloaded)
     out: set[str] = set()
     blocked: set[str] = set()
+    # The marketplace policy (D58): a plugin from a marketplace the policy
+    # refuses is off, and it is never pulled in as a dependency (so a dependent
+    # of it stays off too).
+    policy_blocked = set(POLICY_BLOCKED)
     for p in plugins:
         explicit = overrides.get(p.id, global_state.get(p.id, cc.get(cc_key(p.id))))
         if explicit is None:
             explicit = getattr(p, "default_enabled", True)
         elif explicit is False:
             blocked.add(p.id)
+        if p.id in policy_blocked:
+            blocked.add(p.id)
+            continue
         if explicit:
             out.add(p.id)
     result = _resolve_dependencies(out, by_id, gate, blocked=frozenset(blocked))
-    _note_dependency_off(apply_plugin_gate(out, gate), result, by_id, blocked)
+    _note_dependency_off(apply_plugin_gate(out, gate), result, by_id, blocked, policy_blocked)
     return result
 
 

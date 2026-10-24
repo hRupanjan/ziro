@@ -1,10 +1,11 @@
 """`ziro plugin …` — the front-door CLI over the F34 installer + F35 marketplace.
 
 Mirrors the in-chat `/plugins` command (F34.3) for a headless / scripting surface:
-``ziro plugin {list | install | remove | enable | disable | update | info | config | trust |
-untrust | marketplace {add|list|remove|search}}``. Consent is interactive on a TTY, else
+``ziro plugin {list | install | remove | enable | disable | update | retrust | info | config |
+trust | untrust | marketplace {add|list|remove|search|auto-update|accept|decline}}``. An id is
+``market/plugin``, ``plugin@market`` or ``market:plugin``. Consent is interactive on a TTY, else
 fail-closed (``auto_deny_dangerous``); ``--yes`` trusts, ``--safe`` installs with
-dangerous parts inert.
+dangerous parts inert. Exit codes: 0 done, 1 failed or refused, 2 the user cancelled.
 
 Thin: all real work lives in ``ziro.plugins.installer`` / ``ziro.plugins.marketplace``.
 Import-light (no torch/graph).
@@ -20,6 +21,7 @@ from typing import TYPE_CHECKING
 from ziro.plugins.text import printable_ascii
 
 if TYPE_CHECKING:
+    from ziro.plugins.installer import ApproveFn, InstallResult
     from ziro.plugins.models import Plugin
 
 _MAX_ASKS = 3  # per field, empty-required and rejected answers together
@@ -38,13 +40,21 @@ def describe_options_lines(plugin: "Plugin") -> list[str]:
         return [OPTIONS_UNREADABLE]
 
 
-def _consent_for(args: argparse.Namespace):
+def _consent_for(args: argparse.Namespace, verb: str = "Install"):
     """A consent callback honouring --yes/--safe, else prompting on a TTY, else
-    fail-closed (dangerous denied)."""
+    fail-closed (dangerous denied). ``verb`` words the question (a retrust trusts, it
+    installs nothing)."""
     from ziro.plugins.consent import render_consent_manifest
     from ziro.plugins.installer import auto_deny_dangerous
 
     def consent(manifest):
+        try:
+            return _ask_consent(manifest)
+        except (EOFError, KeyboardInterrupt):  # Ctrl-D or Ctrl-C at the prompt is a cancel
+            print()
+            return "cancel"
+
+    def _ask_consent(manifest):
         print(render_consent_manifest(manifest))
         if getattr(args, "safe", False):
             return "safe_only"
@@ -55,13 +65,31 @@ def _consent_for(args: argparse.Namespace):
                 print("(non-interactive: dangerous grants denied, installing safe parts only)")
             return auto_deny_dangerous(manifest)
         if not manifest.has_dangerous:
-            ans = input("Install? [Y/n] ").strip().lower()
+            ans = input(f"{verb}? [Y/n] ").strip().lower()
             return "install" if ans in ("", "y", "yes") else "cancel"
-        ans = input("Approve?  install / safe / cancel  [install]: ").strip().lower()
-        return {"": "install", "install": "install", "safe": "safe_only",
+        ans = input(f"Approve?  {verb.lower()} / safe / cancel  [{verb.lower()}]: ").strip().lower()
+        return {"": "install", "install": "install", "trust": "install", "safe": "safe_only",
                 "safe-only": "safe_only", "cancel": "cancel"}.get(ans, "install")
 
     return consent
+
+
+def _approve_command(args: argparse.Namespace) -> "ApproveFn | None":
+    """The ask-first callback for a plugin source that runs a command (D18): None
+    off a TTY (the install is refused), else a prompt that shows the exact text.
+    ``--yes`` never approves a command; only a typed yes does."""
+    if not sys.stdin.isatty():
+        return None
+
+    def approve(command: str) -> bool:
+        print("This plugin source runs a command on this machine:")
+        print(printable_ascii(command))
+        try:
+            return input("Run it? [y/N] ").strip().lower() in ("y", "yes")
+        except (EOFError, KeyboardInterrupt):
+            return False
+
+    return approve
 
 
 # --- plugin subcommands -----------------------------------------------------
@@ -91,10 +119,14 @@ def _register_preapproved_best_effort() -> None:
 def _list() -> int:
     from ziro.plugins import discovery
 
+    from ziro.plugins import installer
+
     plugins = discovery.get_registry().plugins()
     if not plugins:
         print("No plugins installed. `ziro plugin install <git-url|path>`.")
         return 0
+    ledger = installer.list_installed()
+    known = {p.id: p for p in plugins}
     for p in plugins:
         counts: dict[str, int] = {}
         for c in p.components:
@@ -103,35 +135,106 @@ def _list() -> int:
         state = "on " if p.enabled else "off"
         label = f"{p.id} ({p.display_name})" if p.display_name and p.display_name != p.name else p.id
         ver = f" v{p.version}" if p.version else ""
-        print(printable_ascii(f"  {state} {label}{ver}  {comp}"))
+        pending = "  update pending trust" if (ledger.get(p.id) or {}).get("pending_trust") else ""
+        print(printable_ascii(f"  {state} {label}{ver}  {comp}{pending}"))
+        # a plugin whose dependency is missing stays off: say why, and how to fix it
+        for line in discovery.dependency_status_lines(p, known):
+            print(printable_ascii(f"    ! {line}"))
     return 0
 
 
-def _install(args: argparse.Namespace) -> int:
-    from ziro.plugins import installer, marketplace
+def _status_line(res: "InstallResult") -> str:
+    """The one line the CLI prints for an install result: the status, the plugin id
+    and the reason (a refusal says WHY it was refused)."""
+    detail = res.plugin_id or res.message
+    if res.plugin_id and res.message and res.message != res.status:
+        detail = f"{res.plugin_id} ({res.message})"
+    return f"{res.status}: {detail}"
 
-    source, ref = args.source, args.ref
-    resolved = marketplace.resolve(source)
-    if resolved is not None:
-        source, ref = resolved
-    print(printable_ascii(f"fetching {source} ..."))
-    res = installer.install(source, ref=ref, scope=args.scope, consent=_consent_for(args))
-    print(printable_ascii(f"{res.status}: {res.plugin_id or res.message}"))
+
+def _install(args: argparse.Namespace) -> int:
+    from ziro.plugins import fetchers, installer
+
+    # a marketplace install id goes through the marketplace-aware installer, which
+    # applies the policy before any fetch and records the marketplace in the ledger.
+    print(printable_ascii(f"fetching {fetchers.redact(args.source)} ..."))
+    res = installer.install_from_arg(
+        args.source, ref=args.ref, scope=args.scope, consent=_consent_for(args),
+        approve_command=_approve_command(args))
+    if res.status == "needs_approval":
+        print(fetchers.COMMAND_REFUSED)
+        return 1
+    print(printable_ascii(_status_line(res)))
+    _print_notes(res)
     if res.status in ("installed", "safe_only"):
         _maybe_prompt(res.plugin_id)
         return 0
-    return 1
+    return EXIT_CANCELLED if res.status == "cancelled" else 1
+
+
+EXIT_CANCELLED = 2  # the user said no: a script can tell it from a failure (1)
+
+
+def _print_notes(res: "InstallResult") -> None:
+    for note in res.notes:
+        print(printable_ascii(f"note: {note}"))
 
 
 def _update(args: argparse.Namespace) -> int:
-    from ziro.plugins import installer
+    from ziro.plugins import fetchers, installer
 
     if args.id not in installer.list_installed():
         print(printable_ascii(f"not installed: {args.id}"))
         return 1
-    res = installer.update(args.id, consent=_consent_for(args))
-    print(printable_ascii(f"{res.status}: {res.plugin_id or res.message}"))
-    return 0 if res.status in ("installed", "safe_only") else 1
+    _refresh_marketplace(args.id)
+    res = installer.update(args.id, consent=_consent_for(args), approve_command=_approve_command(args))
+    if res.status == "needs_approval":
+        print(fetchers.COMMAND_REFUSED)
+        return 1
+    print(printable_ascii(_status_line(res)))
+    _print_notes(res)
+    if res.status in ("installed", "safe_only"):
+        _fire_setup(args.id)
+        return 0
+    return {"unchanged": 0, "cancelled": EXIT_CANCELLED}.get(res.status, 1)
+
+
+def _refresh_marketplace(plugin_id: str) -> None:
+    """Fetch the plugin's marketplace again, so an update sees what the marketplace lists
+    now. The policy is checked first (a refused marketplace is never fetched). Never raises:
+    a failed refresh updates from the cached listing."""
+    from ziro.plugins import installer, marketplace
+
+    name = (installer.list_installed().get(plugin_id) or {}).get("marketplace")
+    if not isinstance(name, str) or not name:
+        return
+    try:
+        if not marketplace.check_marketplace(name):
+            marketplace.refresh(name)
+    except Exception:  # noqa: BLE001 - the cached listing still serves the update
+        pass
+
+
+def _fire_setup(plugin_id: str) -> None:
+    """The `Setup` hooks of a freshly updated plugin (D78). Never raises; only a
+    trusted plugin's hooks run, so an update that needs re-consent fires nothing."""
+    try:
+        from ziro.hooks import setup as hook_setup
+
+        hook_setup.fire_setup(plugin_id, "maintenance")
+    except Exception:  # noqa: BLE001 - a Setup hook never fails an update
+        pass
+
+
+def _retrust(args: argparse.Namespace) -> int:
+    from ziro.plugins import installer
+
+    res = installer.retrust(args.id, consent=_consent_for(args, "Trust"))
+    print(printable_ascii(_status_line(res)))
+    _print_notes(res)
+    if res.status in ("installed", "safe_only"):
+        return 0
+    return EXIT_CANCELLED if res.status == "cancelled" else 1
 
 
 def _remove(args: argparse.Namespace) -> int:
@@ -320,8 +423,15 @@ def _info(args: argparse.Namespace) -> int:
         print(printable_ascii(f"no such plugin: {args.id}"))
         return 1
     m = build_consent_manifest(plugin)
-    m = dataclasses.replace(m, notes=[*m.notes, *discovery.plugin_runtime_notes(plugin)])
+    notes = [*m.notes, *discovery.plugin_runtime_notes(plugin)]
+    # a missing dependency keeps the plugin off: say why, and how to fix it
+    notes.extend(discovery.dependency_status_lines(plugin))
+    m = dataclasses.replace(m, notes=notes)
     print(render_consent_manifest(m))
+    from ziro.plugins import installer
+
+    if (installer.list_installed().get(plugin.id) or {}).get("pending_trust"):
+        print(printable_ascii(f"update pending trust: run `ziro plugin retrust {plugin.id}`"))
     from ziro.plugins.user_config import blocked_components
 
     options = describe_options_lines(plugin)
@@ -385,13 +495,21 @@ def _marketplace(args: argparse.Namespace) -> int:
 
     op = args.mcmd
     if op == "add":
-        marketplace.add_marketplace(args.name, args.source, args.ref)
-        print(printable_ascii(f"added marketplace {args.name} -> {args.source}"))
+        try:
+            marketplace.add_marketplace(args.name, args.source, args.ref)
+        except marketplace.MarketplaceRefused as exc:
+            print(printable_ascii(str(exc)))
+            return 1
+        print(printable_ascii(f"added marketplace {args.name} -> {_redact(args.source)}"))
         return 0
     if op == "remove":
         ok = marketplace.remove_marketplace(args.name)
         print(printable_ascii(f"removed {args.name}" if ok else f"no such marketplace: {args.name}"))
         return 0 if ok else 1
+    if op == "auto-update":
+        return _auto_update(args.name, args.state == "on")
+    if op in ("accept", "decline"):
+        return _extra_marketplaces(accept=op == "accept", yes=getattr(args, "yes", False))
     if op == "search":
         hits = marketplace.search(args.query)
         if not hits:
@@ -408,8 +526,63 @@ def _marketplace(args: argparse.Namespace) -> int:
         return 0
     for name, entry in sorted(markets.items()):
         ref = f" @ {entry.get('ref')}" if entry.get("ref") else ""
-        print(printable_ascii(f"  {name}  {entry.get('source', '')}{ref}"))
+        print(printable_ascii(f"  {name}  {_redact(str(entry.get('source', '')))}{ref}"))
     return 0
+
+
+def _redact(text: str) -> str:
+    from ziro.plugins.fetchers import redact
+
+    return redact(text)
+
+
+def _auto_update(name: str, on: bool) -> int:
+    from ziro.plugins import marketplace
+
+    shown = printable_ascii(name)
+    if name not in marketplace.list_marketplaces():
+        print(f"no such marketplace: {shown}")
+        return 1
+    if not marketplace.set_auto_update(name, on):
+        print(printable_ascii(
+            marketplace.check_marketplace(name) or f"auto-update could not be changed for {name}"))
+        return 1
+    print(f"auto-update {'on' if on else 'off'} for {shown}")
+    return 0
+
+
+def _extra_marketplaces(*, accept: bool, yes: bool = False) -> int:
+    """Answer the extra-marketplace prompt (D24). Accepting fails closed: off a TTY it needs
+    ``--yes`` (a script never accepts what a project's settings list on its own); on a TTY it
+    names each marketplace with its source and asks."""
+    from ziro.plugins import cc_settings, marketplace
+
+    project_dir = cc_settings.default_project_dir()
+    if not accept:
+        pending = marketplace.pending_extra_marketplaces(project_dir)
+        rc = 0
+        for line in marketplace.decline_extra_marketplaces(project_dir):
+            print(printable_ascii(f"declined {line}" if line in pending else line))
+            rc = rc or int(line not in pending)
+        return rc
+    pending = marketplace.pending_extra_marketplaces(project_dir)
+    if pending and not yes:
+        if not sys.stdin.isatty():
+            print("(non-interactive: pass --yes to add these marketplaces)")
+            return 1
+        for name, entry in sorted(pending.items()):
+            print(printable_ascii(f"  {marketplace.pending_label(name, entry)}"))
+        try:
+            answer = input("Add these marketplaces? [y/N] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer not in ("y", "yes"):
+            print("not added")
+            return 1
+    lines = marketplace.register_extra_marketplaces(project_dir, consent=True)
+    for line in lines:
+        print(printable_ascii(line))
+    return int(any(not line.startswith("added marketplace") for line in lines))
 
 
 # --- argparse router --------------------------------------------------------
@@ -431,6 +604,11 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("id")
     up.add_argument("--yes", action="store_true")
     up.add_argument("--safe", action="store_true")
+
+    rt = sub.add_parser("retrust", help="Consent again to an installed plugin whose update is pending trust.")
+    rt.add_argument("id")
+    rt.add_argument("--yes", action="store_true", help="Trust without prompting.")
+    rt.add_argument("--safe", action="store_true", help="Keep dangerous parts inert.")
 
     for name in ("enable", "disable", "info"):
         sp = sub.add_parser(name)
@@ -463,17 +641,47 @@ def build_parser() -> argparse.ArgumentParser:
     mkr.add_argument("name")
     mks = msub.add_parser("search")
     mks.add_argument("query")
+    mau = msub.add_parser("auto-update", help="Turn a marketplace's background auto-update on or off.")
+    mau.add_argument("name")
+    mau.add_argument("state", choices=("on", "off"))
+    mkacc = msub.add_parser("accept", help="Add the marketplaces Claude Code settings list.")
+    mkacc.add_argument("--yes", action="store_true", help="Add them without prompting (required off a TTY).")
+    msub.add_parser("decline", help="Skip the marketplaces Claude Code settings list.")
     return p
+
+
+_ID_COMMANDS = ("update", "remove", "enable", "disable", "info", "retrust")
+# Discovered plugins (config, trust) keep their own ids, so a spelling is only mapped when no
+# discovered plugin has the typed id.
+_DISCOVERED_ID_COMMANDS = ("config", "trust", "untrust")
 
 
 def run(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
+    try:
+        return _dispatch(args)
+    except OSError as exc:  # a state file that cannot be written ends in an exit code, not a traceback
+        print(printable_ascii(f"ziro plugin: {exc}"))
+        return 1
+
+
+def _dispatch(args: argparse.Namespace) -> int:
     if args.cmd in ("install", "marketplace"):
         # Preapproved marketplaces must be registered before any marketplace
         # resolution — this one call site benefits both `install market:plugin`
         # (marketplace.resolve, in _install) and `marketplace search`/`list`
         # (_marketplace).
         _register_preapproved_best_effort()
+    if args.cmd in _ID_COMMANDS:
+        from ziro.plugins.installer import normalize_plugin_id
+
+        args.id = normalize_plugin_id(args.id)  # plugin@market and market:plugin
+    elif args.cmd in _DISCOVERED_ID_COMMANDS:
+        from ziro.plugins import discovery
+        from ziro.plugins.installer import normalize_plugin_id
+
+        if all(p.id != args.id for p in discovery.get_registry().plugins()):
+            args.id = normalize_plugin_id(args.id)
     if args.cmd == "list" or args.cmd is None:
         return _list()
     if args.cmd == "install":
@@ -486,6 +694,8 @@ def run(argv: list[str]) -> int:
         return _enable(args, True)
     if args.cmd == "disable":
         return _enable(args, False)
+    if args.cmd == "retrust":
+        return _retrust(args)
     if args.cmd == "info":
         return _info(args)
     if args.cmd == "config":

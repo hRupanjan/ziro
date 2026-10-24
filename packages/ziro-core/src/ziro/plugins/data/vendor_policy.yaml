@@ -1,0 +1,31 @@
+# Vendor-specific plugin and marketplace lists (spec D102). Claude Code's values are the
+# defaults. No Python module hardcodes these; a Ziro official list (D92) adds entries here.
+# An empty rule set is the fail-closed policy (the file could not be read): every name
+# is reserved then.
+reserved_plugin_names:
+  error_prefixes: [claude-, anthropic-, anthropics-, cc-plugin-]
+  error_exact: [claude, anthropic, anthropics, claude-code, claude-mods]
+  official_with: [claude, anthropic]
+  warning_words: [claude, anthropic, anthropics]
+reserved_marketplace_names:
+  names:
+    - claude-code-marketplace
+    - claude-code-plugins
+    - claude-plugins-official
+    - anthropic-marketplace
+    - anthropic-plugins
+    - agent-skills
+    - knowledge-work-plugins
+    - life-sciences
+  official_with: [claude, anthropic]
+  allowed_github_org: anthropics
+official_marketplaces:
+  - name: claude-plugins-official
+    source: github:anthropics/claude-plugins-official
+    auto_update: true
+  - name: knowledge-work-plugins
+    source: null
+    auto_update: false
+  - name: first-party-plugins
+    source: null
+    auto_update: false

@@ -142,3 +142,11 @@ class Marketplace(BaseModel):
     name: str
     source: PluginSource
     index: list[dict] = Field(default_factory=list)  # raw marketplace.json plugin entries
+    # the marketplace metadata (K4). Every value comes from an untrusted
+    # marketplace.json: the parser bounds and sanitizes them before they land here.
+    description: str = ""
+    owner: dict[str, str] = Field(default_factory=dict)
+    metadata: dict[str, object] = Field(default_factory=dict)
+    renames: dict[str, str | None] = Field(default_factory=dict)
+    force_remove_deleted_plugins: bool = False
+    allow_cross_marketplace_dependencies_on: list[str] = Field(default_factory=list)

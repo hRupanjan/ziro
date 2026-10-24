@@ -37,7 +37,7 @@ if TYPE_CHECKING:
     from ziro.plugins.models import Grant
 
 __all__ = [
-    "CC_EVENT_MAP", "CC_HANDLER_TYPES", "CcHandler", "CcHookResult", "cap_hook_text", "cc_decision",
+    "CC_EVENT_MAP", "CC_HANDLER_TYPES", "CcHandler", "CcHookResult", "allowed_env", "cap_hook_text", "cc_decision",
     "cc_event_name", "cc_handler", "cc_hook_grants", "cc_hook_import_notes", "cc_hook_matches",
     "cc_matcher_note", "cc_stdin", "cc_tool_name", "effective_timeout", "hook_env", "if_rule_matches",
     "is_tool_failure", "match_cc_matcher", "parse_if_rule", "plugin_may_run", "plugin_option_env",
@@ -691,9 +691,19 @@ _ENV_ALLOW = frozenset({
 _ENV_PREFIXES = ("LC_", "XDG_")
 
 
+def allowed_env() -> dict[str, str]:
+    """The inherited environment of a plugin-run process: the allowlist alone.
+
+    Only the OS basics, the locale and the proxy/CA variables are inherited:
+    a provider key, a token and every ``ZIRO_*`` setting stay out. The plugin
+    fetchers (PR 5) run their commands with the same allowlist.
+    """
+    return {k: v for k, v in os.environ.items() if k.upper() in _ENV_ALLOW or k.upper().startswith(_ENV_PREFIXES)}
+
+
 def hook_env(spec: HookSpec, ctx: HookContext) -> dict[str, str]:
     """Decision 7, tightened to an allowlist: basic OS variables, ``spec.env`` and the V4 variables."""
-    env = {k: v for k, v in os.environ.items() if k.upper() in _ENV_ALLOW or k.upper().startswith(_ENV_PREFIXES)}
+    env = allowed_env()
     env.update(spec.env)
     from ziro.plugins.vars import plugin_data_dir
 
@@ -845,7 +855,7 @@ def run_bounded(argv: list[str], stdin: bytes, *, env: Mapping[str, str] | None,
         cwd=cwd if cwd and os.path.isdir(cwd) else None,
         start_new_session=os.name != "nt", creationflags=0x00000200 if os.name == "nt" else 0)  # own group: killable
     assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
-    from ziro.tools.shell import _kill_tree
+    from ziro.core.proctree import kill_tree
 
     out, err = bytearray(), bytearray()
     pairs = [(proc.stdin, threading.Thread(target=_feed, args=(proc.stdin, stdin), daemon=True)),
@@ -860,7 +870,7 @@ def run_bounded(argv: list[str], stdin: bytes, *, env: Mapping[str, str] | None,
             code = _wait(proc, timeout, cancelled)
         except subprocess.TimeoutExpired:
             timed_out = True
-            _kill_tree(proc)
+            kill_tree(proc)
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -868,7 +878,7 @@ def run_bounded(argv: list[str], stdin: bytes, *, env: Mapping[str, str] | None,
         for _, w in pairs:
             w.join(timeout=2)
     except BaseException:
-        _kill_tree(proc)
+        kill_tree(proc)
         try:
             proc.wait(timeout=5)  # reap it, so the pid is really gone
         except subprocess.TimeoutExpired:
