@@ -127,7 +127,8 @@ def adopt(pid: int, *, resume: bool = False, handle: int | None = None) -> bool:
     job: int | None = None
     try:
         job = _create_job()
-        joined = job is not None and _assign_and_resume(job, pid, resume=resume, handle=handle)
+        # no job (creation failed): job 0 cannot be joined, but a suspended process is still resumed
+        joined = _assign_and_resume(job or 0, pid, resume=resume, handle=handle)
     except Exception:  # noqa: BLE001 - no job object is the old behaviour, never an error
         joined = False
         if resume:
