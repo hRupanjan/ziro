@@ -310,7 +310,7 @@ def test_a_disabled_plugin_offers_no_theme(tmp_path, monkeypatch):
 
     p = _theme_plugin(tmp_path)
     _registry(monkeypatch, p)
-    monkeypatch.setattr(discovery, "load_enabled_state", lambda: {"local/tp": False})
+    monkeypatch.setattr(discovery, "load_enabled_state", lambda **_: {"local/tp": False})
     assert plugin_palettes() == {}
 
 

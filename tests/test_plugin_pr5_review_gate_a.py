@@ -29,7 +29,7 @@ def test_a_filter_from_the_users_global_config_never_runs_during_a_fetch(plugin_
 
     marker = plugin_env / "PWNED"
     (plugin_env / "userhome" / ".gitconfig").write_text(
-        f'[filter "pwn"]\n\tsmudge = "sh -c \'echo PWNED > {marker}; cat\'"\n', encoding="utf-8")
+        f'[filter "pwn"]\n\tsmudge = "sh -c \'echo PWNED > {marker.as_posix()}; cat\'"\n', encoding="utf-8")
     bare = _filter_repo(plugin_env / "r")
     # proof the config is live for a plain git (so the test would catch a regression)
     subprocess.run(["git", "clone", "-q", str(bare), str(plugin_env / "plain")], check=True, capture_output=True)

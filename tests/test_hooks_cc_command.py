@@ -197,7 +197,7 @@ def test_shell_form_runs_through_bash_without_hook_input(tmp_path, plug):
     marker = tmp_path / "pwned"
     out = tmp_path / "shell.txt"
     spec = _spec(plug, HookEvent.pre_tool, "PreToolUse",
-                 command={"command": f"cat > /dev/null; echo \"$CLAUDE_PLUGIN_ROOT\" > {out}; echo '{{}}'"})
+                 command={"command": f"cat > /dev/null; echo \"$CLAUDE_PLUGIN_ROOT\" > '{out.as_posix()}'; echo '{{}}'"})
     d = _pre_tool(spec, tool_args={"command": f"x; touch {marker}"})
     assert d.verb == "allow" and not d.failed and not marker.exists()
     assert out.read_text().strip() == str(plug)
@@ -268,7 +268,7 @@ def test_shell_form_does_not_inject_through_a_hostile_project_dir(tmp_path, plug
     hostile.mkdir()
     out = tmp_path / "dir.txt"
     spec = _spec(plug, HookEvent.pre_tool, "PreToolUse",
-                 command={"command": f'cat > /dev/null; echo "${{CLAUDE_PROJECT_DIR}}/x" > {out}; echo \'{{}}\''})
+                 command={"command": f'cat > /dev/null; echo "${{CLAUDE_PROJECT_DIR}}/x" > \'{out.as_posix()}\'; echo \'{{}}\''})
     ctx = hook_context(HookEvent.pre_tool, {"configurable": {"workspace": str(hostile)}}, tool_name="x")
     assert build_callable(spec)(ctx).verb == "allow"
     assert out.read_text().strip() == f"{hostile}/x"

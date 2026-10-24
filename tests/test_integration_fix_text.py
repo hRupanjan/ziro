@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import json
+import os
 import subprocess
 import threading
 import weakref
@@ -206,7 +207,8 @@ def test_a_credential_value_is_written_to_the_temp_gitconfig_not_passed_in_argv(
     back = real_run(["git", "config", "--file", path, "--get", "credential.https://github.com.helper"],
                     capture_output=True, text=True, check=True).stdout.rstrip("\n")
     assert back == secret                                               # quoting round-trips through real git
-    assert oct(Path(path).stat().st_mode & 0o777) == "0o600"
+    if os.name != "nt":  # Windows has no owner-only mode bits; the file sits in the user's own temp folder
+        assert oct(Path(path).stat().st_mode & 0o777) == "0o600"
 
 
 def test_a_credential_key_that_could_smuggle_a_line_is_dropped():

@@ -14,6 +14,7 @@ import asyncio
 import inspect
 import itertools
 import os
+import re
 import sys
 
 import pytest
@@ -60,6 +61,112 @@ def pytest_pyfunc_call(pyfuncitem):
         asyncio.run(func(**kwargs))
         return True
     return None
+
+
+_MAX_NODEID_CHARS = 20_000
+
+
+def pytest_configure(config):
+    """The deepeval pytest plugin prints every skip as ``rich.print(f"Test {nodeid} ...")``, which parses a
+    parametrized id such as ``test[/abs.txt]`` as markup and dies with ``MarkupError`` in the terminal
+    summary, hiding the whole result. Windows skips far more tests (symlinks, POSIX), so it showed up
+    there; print the line as plain text."""
+    try:
+        from deepeval.plugins import plugin
+    except Exception:  # noqa: BLE001 - no deepeval, nothing to patch
+        return
+    if hasattr(plugin, "print"):
+        plugin.print = print
+
+
+def pytest_collection_finish(session):
+    """A node id lands in an environment variable (the deepeval plugin sets one per test), and Windows
+    refuses a value over 32767 characters: one parametrize over a 200k-char payload killed the whole
+    xdist run with an INTERNALERROR. Give a big payload a short ``ids=``."""
+    too_long = [i.nodeid[:120] for i in session.items if len(i.nodeid) > _MAX_NODEID_CHARS]
+    if too_long:
+        raise pytest.UsageError(f"test ids over {_MAX_NODEID_CHARS} chars (pass ids=): {too_long}")
+
+
+@pytest.fixture(autouse=True)
+def _windows_os_kill_zero_is_a_probe(monkeypatch):
+    """POSIX ``os.kill(pid, 0)`` asks whether a process exists. On Windows ``os.kill`` with any signal
+    that is not CTRL_C_EVENT / CTRL_BREAK_EVENT calls ``TerminateProcess``, so the "is it gone yet?" probes
+    of the process tests killed the very child they were checking (and a dead pid raised a bare
+    ``OSError``, not ``ProcessLookupError``). Give signal 0 its POSIX meaning."""
+    if sys.platform != "win32":
+        return
+    import psutil
+
+    real_kill = os.kill
+
+    def kill(pid: int, sig: int) -> None:
+        if sig == 0:
+            if not psutil.pid_exists(pid):
+                raise ProcessLookupError(3, "No such process")
+            return
+        real_kill(pid, sig)
+
+    monkeypatch.setattr(os, "kill", kill)
+
+
+_POSIX_ONLY_OS = re.compile(r"module 'os' has no attribute '(mkfifo|getpgid|killpg|setsid|geteuid|getuid|getgid|fork)'")
+_TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _raised_in_the_tests(excinfo) -> bool:
+    """Whether the innermost frame of the exception is in this directory (a test or its helper)."""
+    return os.path.abspath(str(excinfo.traceback[-1].path)).startswith(_TESTS_DIR)
+
+
+def _through_product_code(excinfo) -> bool:
+    """Whether any frame of the exception is in the engine or the CLI (a test that only calls ``Path.symlink_to``
+    passes through the standard library, which is fine)."""
+    import ziro
+    import ziro_cli
+
+    roots = tuple(os.path.dirname(os.path.abspath(m.__file__)) for m in (ziro, ziro_cli) if m.__file__)
+    return any(os.path.abspath(str(entry.path)).startswith(roots) for entry in excinfo.traceback)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Creating a symlink on Windows needs Developer Mode or an elevated shell (WinError 1314). A test whose
+    fixture cannot build its link is skipped, as the tests that already guard themselves are, instead of
+    failing with an environment error. Only the test's own failure is converted: product code that probes
+    for symlinks and handles the error is untouched."""
+    outcome = yield
+    report = outcome.get_result()
+    if sys.platform == "win32" and report.failed and call.excinfo is not None:
+        exc = call.excinfo.value
+        reason = None
+        if isinstance(exc, OSError) and getattr(exc, "winerror", 0) == 1314 and not _through_product_code(call.excinfo):
+            reason = "no symlink privilege (turn on Developer Mode)"
+        elif (isinstance(exc, AttributeError) and _POSIX_ONLY_OS.search(str(exc))
+              and _raised_in_the_tests(call.excinfo)):
+            # Only when the test itself reached for it: an AttributeError from product code is the bug
+            # this sweep looks for and must stay a failure.
+            reason = f"POSIX-only API: {exc}"
+        if reason:
+            report.outcome = "skipped"
+            report.longrepr = (str(item.path), item.location[1] or 0, f"Skipped: {reason}")
+
+
+@pytest.fixture(autouse=True)
+def _home_is_userprofile_on_windows(monkeypatch):
+    """The tests isolate the home folder with ``monkeypatch.setenv("HOME", ...)``. ``os.path.expanduser`` and
+    ``Path.home`` read ``USERPROFILE`` on Windows and ignore ``HOME``, so on Windows those tests did not
+    isolate anything (and a ``~`` expanded to the real home). Setting ``HOME`` sets ``USERPROFILE`` too."""
+    if sys.platform != "win32":
+        return
+    real_setenv = pytest.MonkeyPatch.setenv
+
+    def setenv(self, name, value, prepend=None):
+        real_setenv(self, name, value, prepend)
+        if name == "HOME":
+            real_setenv(self, "USERPROFILE", value)
+
+    monkeypatch.setattr(pytest.MonkeyPatch, "setenv", setenv)
 
 
 @pytest.fixture(autouse=True)

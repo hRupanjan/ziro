@@ -28,6 +28,15 @@ def test_the_signature_ignores_the_hash_excluded_root_dirs_and_never_walks_them(
         (d / name / "deep").mkdir(parents=True)
         (d / name / "deep" / "f").write_text("a", encoding="utf-8")
     before = trust.tree_signature_state(d)
+    if os.name == "nt":
+        # NTFS reports a directory entry's size and times lazily, so a baseline taken right after the
+        # writes can still change once with nothing touched; wait for two equal reads
+        for _ in range(100):
+            time.sleep(0.05)
+            again = trust.tree_signature_state(d)
+            if again == before:
+                break
+            before = again
     for name in ("node_modules", ".git", ".mcpb-cache"):
         (d / name / "deep" / "state.log").write_text("server state", encoding="utf-8")
         (d / name / "deep" / "f").write_text("changed", encoding="utf-8")

@@ -63,8 +63,11 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Callable, Literal, Mapping, NamedTuple, Sequence, cast
 from urllib.parse import urljoin, urlparse, urlunparse
 
+from ziro.core import winjob
+from ziro.core.cmdline import split_command
 from ziro.core.proctree import CREATE_NEW_PROCESS_GROUP, kill_tree, track, untrack
-from ziro.core.safepath import UnsafePathError, check_rel_path
+from ziro.core.rmtree import rmtree as force_rmtree
+from ziro.core.safepath import UnsafePathError, check_rel_path, is_link, which_on_path
 from ziro.plugins.text import has_control, printable_ascii
 from ziro.webfetch.ssrf import classify_address
 
@@ -262,7 +265,7 @@ def _argv_text(cmd: str | Sequence[str]) -> str:
     argv: list[str] | None = None
     if isinstance(cmd, str):
         try:
-            argv = shlex.split(cmd)
+            argv = split_command(cmd)
         except ValueError:
             argv = None
     else:
@@ -351,7 +354,9 @@ def _run_bounded(
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             start_new_session=os.name != "nt",
-            creationflags=0x00000200 if os.name == "nt" else 0,  # own group: killable
+            # own group: killable. Windows: suspended, put in a job object, resumed, so that a child which outlives
+            # the command (and has no parent for taskkill /T to find) is still ended with it
+            creationflags=0x00000200 | winjob.CREATE_SUSPENDED if os.name == "nt" else 0,
         )
     except OSError:
         proc = None
@@ -359,6 +364,7 @@ def _run_bounded(
         # Raised outside the except block: the original error never becomes
         # this exception's context.
         raise FetchError("the command could not be started")
+    winjob.adopt(proc.pid, resume=True, handle=winjob.process_handle(proc))  # no-op off Windows
     track(proc)  # the session's teardown (a hangup, a quit) ends it with the rest of the children
     out = bytearray()
     stdout = proc.stdout
@@ -379,6 +385,7 @@ def _run_bounded(
     finally:
         # Also after a normal exit (and an interrupt): no child outlives the run.
         kill_tree(proc)
+        winjob.terminate(proc.pid)
         untrack(proc)
         reader.join(timeout=5)
         if proc.stdout is not None:
@@ -546,7 +553,7 @@ def _git_config_file() -> str:
         folder = tempfile.mkdtemp(prefix="ziro-gitcfg-")
     except (OSError, subprocess.SubprocessError):
         return ""
-    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    atexit.register(force_rmtree, folder, ignore_errors=True)
     path = Path(folder) / "gitconfig"
     # Written from here, never through ``git config --file``: a helper line can hold an inline token, and an
     # argv entry is readable by every user in /proc/<pid>/cmdline.
@@ -598,7 +605,7 @@ def _legacy_git_home() -> tuple[str, str]:
     import atexit
 
     folder = Path(tempfile.mkdtemp(prefix="ziro-git-home-"))
-    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    atexit.register(force_rmtree, folder, ignore_errors=True)
     home = folder / "home"
     xdg = home / ".config"
     (xdg / "git").mkdir(parents=True, exist_ok=True)
@@ -711,8 +718,8 @@ def looks_git(source: str) -> bool:
 # --- fetching ----------------------------------------------------------------
 
 def rmtree(path: Path) -> None:
-    """Delete a tree Ziro created. Never raises."""
-    shutil.rmtree(path, ignore_errors=True)
+    """Delete a tree Ziro created. Never raises. Read-only files (a git clone's packs on Windows) go too."""
+    force_rmtree(path, ignore_errors=True)
 
 
 def refuse_escaping_links(dest: Path, what: str) -> None:
@@ -723,7 +730,7 @@ def refuse_escaping_links(dest: Path, what: str) -> None:
     """
     root = dest.resolve()
     for path in dest.rglob("*"):
-        if path.is_symlink():
+        if is_link(path):  # a junction too: Path.resolve() follows it, is_symlink() does not see it
             try:
                 inside = path.resolve().is_relative_to(root)
             except (OSError, RuntimeError):
@@ -737,7 +744,12 @@ def _fetch_local(spec: SourceSpec, dest: Path) -> str:
     src = Path(spec.path)
     if not src.is_dir():
         raise FetchError(f"local source not found: {_safe(spec.path)}")
-    shutil.copytree(src, dest, symlinks=True)
+    # copytree walks INTO a Windows junction (it is not a symlink to it): the target's files would arrive as
+    # ordinary plugin content, so a junction is left out
+    def junctions(folder: str, names: list[str]) -> set[str]:
+        return {n for n in names if is_link(os.path.join(folder, n)) and not os.path.islink(os.path.join(folder, n))}
+
+    shutil.copytree(src, dest, symlinks=True, ignore=junctions)
     refuse_escaping_links(dest, "local source")
     return ""
 
@@ -1081,6 +1093,31 @@ def _newest_tarball(directory: Path) -> Path | None:
     return packs[-1] if packs else None
 
 
+_CMD_META = re.compile(r'[\^&|<>%"!\r\n]')  # characters cmd.exe reads as syntax inside a .cmd/.bat command line
+
+
+def _npm_argv(exe: str, args: list[str], *, windows: bool = os.name == "nt") -> list[str]:
+    """The argv that runs npm with ``args``.
+
+    On Windows ``npm`` is ``npm.cmd``, and CreateProcess runs a .cmd through ``cmd.exe``, which reads ``^``
+    (the caret of a ``^1.2.0`` version range), ``&``, ``|``, ``<``, ``>`` and ``%`` as syntax: the range was
+    installed as an exact version, a ``>=`` range wrote a file named ``=1.2.0``, and a registry url with ``&``
+    ran a second command. The shim only starts ``node npm-cli.js``, so run that directly and no shell reads the
+    arguments. Without that script, an argument cmd.exe would reinterpret is refused rather than mangled."""
+    if not windows or not exe.lower().endswith((".cmd", ".bat")):
+        return [exe, *args]
+    base = os.path.dirname(exe)
+    cli = os.path.join(base, "node_modules", "npm", "bin", "npm-cli.js")
+    # the node beside the shim, as the shim itself runs it (and so the npm-cli.js bundled with that node, on
+    # purpose): never a PATH or cwd search, the cwd is the user's checkout
+    node = os.path.join(base, "node.exe")
+    if os.path.isabs(base) and os.path.isfile(node) and os.path.isfile(cli):
+        return [node, cli, *args]
+    if any(_CMD_META.search(a) for a in args):
+        raise FetchError("npm is a .cmd script here and cmd.exe would reinterpret the package specification")
+    return [exe, *args]
+
+
 def _fetch_npm(spec: SourceSpec, dest: Path) -> str:
     """``npm pack`` the package and unpack the tarball into ``dest`` (D60).
 
@@ -1089,7 +1126,7 @@ def _fetch_npm(spec: SourceSpec, dest: Path) -> str:
     pack destination is a fresh directory and the tarball is unpacked into a
     fresh staging tree, so a failed pack leaves nothing behind.
     """
-    exe = shutil.which("npm")
+    exe = which_on_path("npm")
     if not exe:
         raise FetchError("npm not found on PATH")
     package = _npm_package(spec)
@@ -1106,7 +1143,8 @@ def _fetch_npm(spec: SourceSpec, dest: Path) -> str:
         env = npm_isolated_env(root)
         out_dir = root / "out"
         out_dir.mkdir()
-        cmd = [exe, "pack", package, "--ignore-scripts", "--pack-destination", str(out_dir), "--registry", registry]
+        cmd = _npm_argv(exe, ["pack", package, "--ignore-scripts", "--pack-destination", str(out_dir),
+                              "--registry", registry])
         code, _out, timed_out = _run_bounded(cmd, cwd=work, timeout=NPM_TIMEOUT_S, env=env)
         if timed_out:
             raise FetchError(f"npm timed out after {NPM_TIMEOUT_S:g} s")
@@ -1137,7 +1175,7 @@ def _command_argv(spec: SourceSpec) -> list[str]:
     broken = False
     if isinstance(spec.command, str):
         try:
-            argv = shlex.split(spec.command)
+            argv = split_command(spec.command)
         except ValueError:
             broken = True
     else:
@@ -1181,7 +1219,7 @@ def _run_headers_helper(cmd: str, cwd: Path | None) -> dict[str, str]:
     argv: list[str] = []
     broken = False
     try:
-        argv = shlex.split(cmd)
+        argv = split_command(cmd)
     except ValueError:
         broken = True
     if broken or not argv:
@@ -1846,15 +1884,15 @@ def safe_extract(archive: Path, dest: Path, *, strip_top: bool = True) -> None:
             _strip_single_top(dest)
     except FetchError:
         if created:
-            shutil.rmtree(dest, ignore_errors=True)
+            force_rmtree(dest, ignore_errors=True)
         raise
     except _ARCHIVE_ERRORS as exc:
         if created:
-            shutil.rmtree(dest, ignore_errors=True)
+            force_rmtree(dest, ignore_errors=True)
         raise FetchError(f"could not extract the archive: {_safe(str(exc))}") from None
     except Exception as exc:  # noqa: BLE001 - a corrupt archive is a FetchError, never a crash
         if created:
-            shutil.rmtree(dest, ignore_errors=True)
+            force_rmtree(dest, ignore_errors=True)
         raise FetchError(f"could not extract the archive: {_safe(str(exc))}") from None
 
 

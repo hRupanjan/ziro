@@ -144,7 +144,8 @@ def test_strict_security_keeps_everything_inert(installed, monkeypatch):
 def _shell(command: str, configurable: dict[str, object]) -> str:
     from ziro.tools.shell import make_shell_tool
     from ziro.tools.shell_models import ShellConfig
-    run_shell = make_shell_tool(ShellConfig(enabled=True, interpreter="host"))[0]
+    # host mode on Windows is cmd.exe, which cannot run the extensionless POSIX script the plugin ships
+    run_shell = make_shell_tool(ShellConfig(enabled=True, interpreter="bash" if os.name == "nt" else "host"))[0]
     msg = asyncio.run(run_shell.ainvoke(
         {"type": "tool_call", "name": "run_shell", "id": "t1", "args": {"command": command}},
         config={"configurable": configurable}))

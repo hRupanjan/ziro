@@ -48,7 +48,11 @@ def test_extract_and_translate(tmp_path):
     assert required_keys(manifest) == ["api_key"] and default_values(manifest, dest) == {"units": "metric"}
 
 
-@pytest.mark.parametrize("bad", ["../evil.txt", "/abs.txt", "a\\b.txt", "C:/x.txt", "ok/../../x"])
+@pytest.mark.parametrize("bad", [
+    "../evil.txt", "/abs.txt",
+    # zipfile turns os.sep into "/" when it writes or reads a name: on Windows this is a plain subfolder
+    pytest.param("a\\b.txt", marks=pytest.mark.skipif(sys.platform == "win32", reason="zipfile maps the separator")),
+    "C:/x.txt", "ok/../../x"])
 def test_zip_slip_names_reject_the_bundle(tmp_path, bad):
     from ziro.plugins.bundles import safe_extract
     arc = _zip(tmp_path / "b.mcpb", {"manifest.json": "{}", bad: "x"})

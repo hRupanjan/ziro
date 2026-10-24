@@ -417,7 +417,7 @@ def test_re_pointing_a_marketplace_does_not_un_block_an_installed_plugin(plugin_
     from ziro.plugins import installer
 
     assert installer.install_from_arg("tools@acme", consent=lambda m: "install").status == "installed"
-    assert installer.list_installed()["acme/tools"]["market_source"]["path"] == str(d1.resolve())
+    assert installer.list_installed()["acme/tools"]["market_source"]["path"] == d1.resolve().as_posix()
     _settings(plugin_env / "userhome", blockedMarketplaces=[{"source": "directory", "path": str(d1.resolve())}])
     discovery.reload_registry(claude_code_dir=plugin_env / "nocc")
     assert discovery.POLICY_BLOCKED == {"acme/tools"}

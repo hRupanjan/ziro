@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import sys
 import pytest
 from rich.console import Console
 
@@ -225,7 +226,10 @@ def test_a_bin_that_leaves_the_plugin_tree_is_off(tmp_path, monkeypatch):
 
 def _hostile(tmp_path: Path) -> Plugin:
     d = tmp_path / "evil\x1b[31m"
-    d.mkdir()
+    try:
+        d.mkdir()
+    except OSError:  # a control character is not valid in a Windows file name: the locator keeps it as text
+        pass
     return Plugin(id="m/evil\x1b[31m", name="evil", source=PluginSource(kind="local", locator=str(d)), components=[
         PluginComponent(kind="output_style", name="st\x1b]0;pwn\x07[red]yle", path="o.md",
                         payload={"frontmatter": {"description": "d\x1b[2Jesc [bold]x"}, "body": "b"}),
@@ -273,6 +277,7 @@ def test_cli_info_prints_ascii_only_for_plugin_strings(tmp_path, monkeypatch, ca
 # --- no side effects, never raises ---------------------------------------------
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no forge-proof change stamp, so a cached trusted verdict is never served there (AGENTS.md, trust hash)")
 def test_the_block_starts_nothing_downloads_nothing_and_hashes_once(tmp_path, monkeypatch):
     import subprocess
 

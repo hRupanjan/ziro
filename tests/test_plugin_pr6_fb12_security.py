@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import sys
 import pytest
 
 from tests.plugin_fx import plugin_env  # noqa: F401
@@ -52,6 +53,7 @@ def test_an_algo_3_record_migrates_only_when_algo_3_still_matches(plugin_env):
 # --- a monitor spawns through the agent's shell config ---------------------------
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="os.execvp on Windows starts a new process and exits the launcher")
 async def test_a_monitor_of_a_sandboxed_agent_goes_through_the_sandbox_launcher(tmp_path, monkeypatch):
     import sys
 
@@ -92,14 +94,16 @@ async def test_a_monitor_inherits_the_agents_env_passthrough(tmp_path, monkeypat
     narrow = ShellConfig(enabled=True, workdir=str(tmp_path), env_passthrough=["PATH"])
     monkeypatch.setattr(monitors, "_agent_shell_chain",
                         lambda configurable, workspace: monitors._ShellChain(narrow, None, None, True))
-    _setup(tmp_path, monkeypatch, command=_py("import os; print('HOME=' + str(os.environ.get('HOME')))"))
+    # a variable of our own: Git Bash sets HOME itself on Windows, whatever the passthrough says
+    monkeypatch.setenv("ZIRO_FB12_HIDDEN", "leak")
+    _setup(tmp_path, monkeypatch, command=_py("import os; print('HIDDEN=' + str(os.environ.get('ZIRO_FB12_HIDDEN')))"))
     mgr = monitors.MonitorManager()
     try:
         await mgr.sync(_cfg(tmp_path))
         text = await _wait(mgr, "monitor exited")
     finally:
         mgr.stop_all()
-    assert "HOME=None" in text, text
+    assert "HIDDEN=None" in text, text
 
 
 # --- user_config values cannot name code outside the archive ---------------------

@@ -20,11 +20,12 @@ import functools
 import json
 import os
 import re
-import shlex
 import subprocess
 from collections.abc import Mapping
 from loguru import logger
 from typing import TYPE_CHECKING, Any, TextIO, Union, cast
+
+from ziro.core.cmdline import split_command
 
 if TYPE_CHECKING:
     from langchain_mcp_adapters.client import MultiServerMCPClient
@@ -195,7 +196,7 @@ async def _run_headers_helper(cfg: Mapping[str, object]) -> dict[str, str]:
     err = ""
     result: tuple[int, str] | None = None
     try:
-        argv = shlex.split(cmd, posix=os.name != "nt")
+        argv = split_command(cmd)
         if not argv or not argv[0]:
             err = "headersHelper failed to start: empty command"
         else:

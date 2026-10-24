@@ -23,6 +23,8 @@ def _script(path: Path, body: str = "pass\n") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
     path.chmod(0o755)
+    if sys.platform == "win32":  # a bare name is found through PATHEXT: only a .cmd/.exe counts as an executable
+        path.with_name(path.name + ".cmd").write_text("@echo off\r\n", encoding="utf-8")
     return path
 
 

@@ -389,8 +389,13 @@ def test_the_enabled_state_is_written_atomically(plugin_env):
 
     def reader():
         while not stop.is_set():
-            if not discovery.load_enabled_state() and discovery._state_path().exists():
-                torn.append(1)
+            try:
+                state = discovery.load_enabled_state(strict=True)
+            except ValueError as exc:  # the file existed and could not be read: say why
+                torn.append(repr(exc.__cause__))
+                continue
+            if not state and discovery._state_path().exists():
+                torn.append("empty map")
 
     discovery.set_enabled("a/b", False)
     t = threading.Thread(target=reader); t.start()

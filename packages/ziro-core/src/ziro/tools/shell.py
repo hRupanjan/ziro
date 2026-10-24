@@ -29,8 +29,11 @@ from langchain_core.tools import InjectedToolArg, tool
 from loguru import logger
 
 from ziro.core.background import resolve_background
+from ziro.core.cmdline import split_command
 from ziro.core.paths import WORKSPACE_ROOT, resolve_scratch_dir
 from ziro.core.proctree import kill_tree as _kill_tree
+from ziro.core.rmtree import remove_file
+from ziro.core.safepath import which_on_path
 from ziro.tools.shell_models import GateDecision, ShellConfig
 
 if TYPE_CHECKING:
@@ -70,6 +73,21 @@ def _resolve_bash(cfg: ShellConfig) -> list[str]:
         "interpreter=bash but no bash was found. Install Git for Windows or WSL, "
         "or set shell_policy.bash_path, or use interpreter=host."
     )
+
+
+def bash_arg(command: str, *, windows: bool = os.name == "nt") -> str:
+    """The command as the ONE argv element after ``bash -c``, safe to hand to ``CreateProcess``.
+
+    Python turns an argv list into a Windows command line with ``list2cmdline``, which quotes an
+    argument only when it holds a space or a tab; otherwise each ``"`` becomes a bare ``\\"``. The MSYS
+    runtime of Git Bash does not unescape that outside quotes, so ``"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh"``
+    reached bash as an unbalanced quote (``unexpected EOF while looking for matching``) and a plugin
+    hook, or a model command, that is one quoted word silently never ran. A trailing space makes
+    ``list2cmdline`` wrap the argument, and bash ignores it. Any one-word command gets it (``*.py`` is a glob
+    the MSYS runtime would expand itself when the argument is left bare)."""
+    if windows and command and " " not in command and "\t" not in command:
+        return command + " "
+    return command
 
 
 def _to_bash_path(p: str) -> str:
@@ -191,7 +209,7 @@ def _npm_global_root() -> str | None:
     """``npm root -g``, or None without npm. Node never searches the global
     ``node_modules`` on its own, so a scratch script could not ``require`` a
     package the task installed with ``npm install -g``."""
-    npm = shutil.which("npm")
+    npm = which_on_path("npm")
     if npm is None:
         return None
     try:
@@ -835,7 +853,7 @@ class ShellGate:
         argv: list[str] = []
         if cfg.mode == "host" and cfg.interpreter == "host" and not cfg.use_shell:
             try:
-                argv = shlex.split(command, posix=(os.name != "nt"))
+                argv = split_command(command)
             except ValueError as exc:
                 return GateDecision(allow=False, reason=f"unparseable command: {exc}")
             if not argv:
@@ -967,7 +985,7 @@ async def spawn_with_config(
         # F27: hand the command verbatim to bash (Git Bash / WSL on Windows) so
         # quoting + heredocs behave identically on every OS.
         return await asyncio.create_subprocess_exec(
-            *_resolve_bash(cfg), _plugin_path_command(cfg, env, command), **kwargs
+            *_resolve_bash(cfg), bash_arg(_plugin_path_command(cfg, env, command)), **kwargs
         )
     # interpreter == "host": legacy host default shell (cmd.exe / /bin/sh).
     if cfg.use_shell:
@@ -1144,7 +1162,7 @@ def make_shell_tool(cfg: ShellConfig):
         for f in (bg.out_file, bg.err_file):
             if f is not None:
                 try:
-                    Path(f).unlink(missing_ok=True)
+                    remove_file(f)
                 except Exception:  # noqa: BLE001
                     pass
 
