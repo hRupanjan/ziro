@@ -91,6 +91,10 @@ def mark_rejected(
     _REJECTED.update((thread, p, model, k) for k in kinds)
 
 
+def effort_rejected(model: str, provider: str | None, level: str) -> bool:
+    return (None, provider_name(provider), model, f"effort:{level}") in _REJECTED
+
+
 def reset_rejections(thread: str | None = None) -> None:
     """Forget rejections for ``thread``, or all of them when ``None``."""
     if thread is None:

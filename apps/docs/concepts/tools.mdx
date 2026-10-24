@@ -87,6 +87,10 @@ Tools from external MCP servers are registered under the **server name** as the
 namespace, and enter the same deferred-discovery surface. See
 [MCP](/guides/mcp).
 
+A trusted plugin's language server adds the deferred `lsp:*` tools (definition,
+references, hover, symbols, call hierarchy) while the agent can read files itself.
+See [Plugins](/guides/plugins).
+
 ## A disabled tool is not registered at all
 
 This is the important consequence of the design. When a feature's section says

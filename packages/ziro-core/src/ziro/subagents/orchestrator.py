@@ -31,7 +31,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
+import dataclasses
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, cast
 
@@ -39,7 +40,8 @@ from langchain_core.messages import HumanMessage
 from langgraph.errors import GraphBubbleUp, GraphRecursionError
 from loguru import logger
 
-from ziro.core.agent_profiles import get_subagent_profile, list_subagent_profiles
+from ziro.core.agent_profiles import AgentProfile, get_subagent_profile, list_subagent_profiles
+from ziro.plugins.text import printable_ascii
 from ziro.graph.graph import build_graph
 from ziro.graph.state import collect_turn_reply, extract_text, is_synthetic_human
 from ziro.memory.models import MemoryConfig
@@ -57,6 +59,9 @@ if TYPE_CHECKING:
     from ziro.memory.provider import ScopeKind
     from ziro.tools.registry import ToolRegistry
     from ziro.sources import ProfileLike, SkillLibrary, SubagentLibrary
+
+
+MAX_SUBAGENT_STOP_CONTINUATIONS = 10  # each child ainvoke gets a fresh step budget, so a Stop hook is bounded here
 
 
 @dataclass
@@ -96,7 +101,7 @@ class SpawnContext:
 # so repeat spawns under identical rights + provider/model are free, while distinct
 # rights or a different failover candidate compile distinctly.
 _GRAPH_CACHE: OrderedDict[
-    tuple[str, str, str | None, str, str | None, int, str],
+    tuple[str, str, str | None, str, str | None, int, str, bool],
     tuple[object, "SubagentLibrary | None"],
 ] = OrderedDict()
 _GRAPH_CACHE_MAX = 64
@@ -154,6 +159,9 @@ def resolve_child_allowed(
     registry: "ToolRegistry",
     child_policy: "ToolPolicy",
     parent_rights: set[str],
+    *,
+    inherit: bool = False,
+    exclude: Iterable[str] = (),
 ) -> set[str]:
     """Intersection of the child profile's tool policy and the parent's rights.
 
@@ -161,9 +169,25 @@ def resolve_child_allowed(
     are the ceiling. The result is what the child may bind / discover / load — never
     wider than what the parent currently holds. Namespace tokens (``rag`` / ``rag:*``)
     in the child's policy are expanded against the full registry first.
+
+    A child whose result lacks ``fs:read_file`` loses every ``lsp:*`` tool (they read source on its behalf).
+
+    ``inherit`` means the request IS the parent's rights (a trusted plugin agent with
+    no ``tools:``); it is still the ceiling, never more. ``exclude`` is subtracted
+    after expansion, so ``shell:run_shell`` also drops its read/kill companions.
     """
-    child_requested = set(registry.expand(list(child_policy.core_tools)))
-    return {q for q in child_requested if q in parent_rights}
+    if inherit:
+        allowed = set(parent_rights)
+    else:
+        child_requested = set(registry.expand(list(child_policy.core_tools)))
+        allowed = {q for q in child_requested if q in parent_rights}
+    banned = list(exclude)
+    if banned:
+        allowed -= set(registry.expand(banned))
+    if "fs:read_file" not in allowed:
+        # the `lsp:*` tools answer with source lines: a child that cannot read files itself gets none
+        allowed = {q for q in allowed if not q.startswith("lsp:")}
+    return allowed
 
 
 # ---------------------------------------------------------------------------
@@ -181,20 +205,47 @@ def get_child_graph(
     model: str,
     reasoning_effort: str | None = None,
     subagents: "SubagentLibrary | None" = None,
+    headless: bool = True,
+    agent_shell: bool = False,
+    trusted: bool | None = None,
 ):
     """An already-compiled child graph (cached) for ``agent_id`` under
     ``parent_rights``, built on the ACTIVE ``provider`` + a specific ``model``
     (the orchestrator walks the candidate list and rebuilds per model on failover).
     Reuses the SINGLE ``build_graph`` entry point. Cache key includes
     provider+model+reasoning_effort — two runs on the same model but a
-    different resolved effort must not share a cached binding."""
+    different resolved effort must not share a cached binding. The key also holds
+    the child's resolved ``allowed`` set, so a trust grant or revoke never reuses a
+    compile built under the other answer. ``trusted`` (optional) is a precomputed ``plugin_trusted()`` verdict. ``headless`` defaults to True (fail
+    closed): a plugin agent in an unattended run gets no tools. ``agent_shell`` (D94)
+    lifts the child's own shell default-deny, only for a trusted plugin agent when not headless."""
     from ziro.compaction.window import resolve_output_budget
     from ziro.core.config import get_llm
 
-    fp = _fingerprint(parent_rights)
+    profile = _child_profile(agent_id, subagents)
+    if trusted is not None and isinstance(profile, AgentProfile):
+        profile._trusted = trusted  # the verdict the caller computed off the event loop
+    plugin_trusted = getattr(profile, "plugin_trusted", None)
+    agent_shell = bool(
+        agent_shell and not headless and getattr(profile, "plugin_owner", None) is not None
+        and plugin_trusted is not None and plugin_trusted()
+    )
+    if agent_shell:
+        verdict = cast(AgentProfile, profile)._trusted
+        profile = dataclasses.replace(cast(AgentProfile, profile), agent_shell=True)
+        profile._trusted = verdict  # replace() drops the init=False verdict; keep the one that gated agent_shell
+    if headless and getattr(profile, "plugin_owner", None) is not None:
+        allowed: set[str] = set()
+    else:
+        allowed = resolve_child_allowed(
+            registry, profile.load_tool_policy(), parent_rights,
+            inherit=bool(getattr(profile, "inherit_tools", False)),
+            exclude=getattr(profile, "disallowed_tools", ()),
+        )
+    fp = _fingerprint(parent_rights) + _fingerprint(allowed)
     token = subagents.token if subagents is not None else 0
     version = subagents.version() if subagents is not None else ""
-    key = (agent_id, fp, provider, model, reasoning_effort, token, version)
+    key = (agent_id, fp, provider, model, reasoning_effort, token, version, agent_shell)
     if key in _GRAPH_CACHE:
         _GRAPH_CACHE.move_to_end(key)
         return _GRAPH_CACHE[key][0]
@@ -202,8 +253,6 @@ def get_child_graph(
         if cached_key[0] == agent_id and cached_key[5] == token and cached_key[6] != version:
             del _GRAPH_CACHE[cached_key]
     if key not in _GRAPH_CACHE:
-        profile = _child_profile(agent_id, subagents)
-        allowed = resolve_child_allowed(registry, profile.load_tool_policy(), parent_rights)
         child_registry = registry.view(allowed)
         max_out = resolve_output_budget(model, profile.load_compaction_config(), provider)
         child_llm = get_llm(
@@ -256,6 +305,45 @@ def _child_skill_library(
         parent_library = default_library
     child_skills = list(getattr(child_profile, "skills", []) or [])
     return parent_library.scoped(child_skills) if child_skills else parent_library
+
+
+def _own_plugin_skill(child_profile: "ProfileLike", skill_id: str, max_bytes: int) -> str | None:
+    """``skill_id``'s SKILL.md from the agent's OWN plugin tree, so a same-named user,
+    project or other-plugin skill in the merged library cannot stand in for it."""
+    from ziro.sources.base import safe_id
+
+    base = getattr(child_profile, "plugin_dir", None)
+    if base is None or not safe_id(skill_id):
+        return None
+    try:
+        path = (base / "skills" / skill_id / "SKILL.md").resolve()
+        if not path.is_file() or not path.is_relative_to(base.resolve()):
+            return None
+        return path.read_bytes()[:max_bytes].decode("utf-8", errors="replace")
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _preloaded_task(task: str, child_profile: "ProfileLike", library: "SkillLibrary") -> str:
+    """The child's first message: its preloaded skills (plugin agent ``skills:``), one
+    ``Skill '<id>':`` block each, then the task. The agent's own plugin's skill wins over
+    the merged library's; a skill neither has is skipped."""
+    names = tuple(getattr(child_profile, "preload_skills", ()) or ())
+    if not names:
+        return task
+    from ziro.core.agent_md import parse_agent_md_text
+
+    blocks: list[str] = []
+    for name in names:
+        skill_id = name.rsplit(":", 1)[-1]
+        try:
+            text = _own_plugin_skill(child_profile, skill_id, library.max_file_bytes) or library.read(skill_id, "SKILL.md")
+        except Exception as exc:  # noqa: BLE001 - a missing or bad skill must not fail the spawn
+            logger.info("preload skill {} skipped: {}", skill_id, type(exc).__name__)
+            continue
+        _, body = parse_agent_md_text(text)
+        blocks.append(f"Skill '{skill_id}':\n{body.strip()}")
+    return "\n\n".join([*blocks, task])
 
 
 # ---------------------------------------------------------------------------
@@ -432,6 +520,12 @@ async def run_subagent(
     run_id = f"{parent_thread}::sub::{agent_id}::{spawns_used + 1}"
     active_provider = cfg.get("provider") or get_default_provider()
     child_profile = _child_profile(agent_id, spawn_ctx.subagents)
+    # The trust verdict hashes the whole plugin tree: do it once per spawn, off the event loop,
+    # and hand it to get_child_graph (which builds its own profile) rather than re-hashing per attempt.
+    trusted_fn = getattr(child_profile, "plugin_trusted", None)
+    trusted_kw = {}
+    if getattr(child_profile, "plugin_owner", None) and callable(trusted_fn):
+        trusted_kw["trusted"] = await asyncio.to_thread(trusted_fn)
     candidates, reasoning_effort = resolve_subagent_run_config(
         agent_id, active_provider, child_profile, policy
     )
@@ -464,43 +558,104 @@ async def run_subagent(
         durable_grants=load_parent_durable_grants(spawn_ctx.store, config, spawn_ctx.ceiling),
     )
     ceiling_rights = parent_rights - withheld_rights
+    # D87: a `#` run's disallowed-tools bind spawned children (and their descendants) too.
+    turn_exclude = list(cfg.get("turn_exclude_tools") or [])
+    if turn_exclude:
+        ceiling_rights -= set(spawn_ctx.registry.expand(turn_exclude))
     # Reported over the FULL parent rights: the message names what the child
     # actually declared, not what survived the ceiling.
     reported: list[str] = []
-    if withheld_rights:
+    # D66: a missing key means no human can answer, so plugin agents stay toolless.
+    headless = cfg.get("plugins_headless", True) is not False
+    if withheld_rights and not (headless and getattr(child_profile, "plugin_owner", None)):
         reported = sorted(
             withheld_rights
             & resolve_child_allowed(
-                spawn_ctx.registry, child_profile.load_tool_policy(), parent_rights
+                spawn_ctx.registry, child_profile.load_tool_policy(), parent_rights,
+                inherit=bool(getattr(child_profile, "inherit_tools", False)),
+                exclude=getattr(child_profile, "disallowed_tools", ()),
             )
         )
         logger.info(
             "spawn {}: tools withheld by parent ceiling: {}", agent_id, ", ".join(reported)
         )
+    from ziro.plugins.agents import agent_shell_allowed
+
+    owner = getattr(child_profile, "plugin_owner", None)
+    shell_ok = agent_shell_allowed(owner, cfg.get("plugin_gate")) if owner else False
+    skill_lib = _child_skill_library(cfg, spawn_ctx, child_profile)
+    # PR 8: the child shares the session's LSP manager (one server per language, not per agent) only when its
+    # OWN tool view holds lsp:* tools: a read-only or plugin-owned child must not start a plugin server.
+    lsp_manager = cfg.get("lsp_manager")
+    if lsp_manager is not None and (owner and headless or not any(n.startswith("lsp:") for n in resolve_child_allowed(
+            spawn_ctx.registry, child_profile.load_tool_policy(), ceiling_rights,
+            inherit=bool(getattr(child_profile, "inherit_tools", False)),
+            exclude=getattr(child_profile, "disallowed_tools", ())))):
+        lsp_manager = None
+    # a descendant keeps at least its parent's narrowing; a plugin agent never sees the user's or project's notes
+    child_memory = getattr(child_profile, "agent_memory", None) or cfg.get("agent_memory") or ("project" if owner else None)
+    first_message = _preloaded_task(task, child_profile, skill_lib)
+    if spawn_ctx.runner is not None:
+        try:
+            from ziro.context.render import escape_context
+            from ziro.graph.nodes import hook_feedback_label
+            from ziro.hooks.models import HookEvent, hook_context
+
+            # arun: off the loop, killed on cancel (a plugin hook can take seconds)
+            start = await spawn_ctx.runner.arun(HookEvent.subagent_start, hook_context(
+                HookEvent.subagent_start, config, state=state, tool_name=agent_id,
+                event_data={"agent_id": run_id, "agent_type": agent_id}))
+            if start.context_text:
+                from ziro.plugins.text import clean_text, prompt_block
+
+                body = clean_text(escape_context(start.context_text), 20000, keep_newlines=True)
+                first_message = f"{first_message}\n\n{prompt_block(hook_feedback_label('SubagentStart'), body)}"
+            for note in start.notices:
+                logger.info("SubagentStart hook notice: {}", printable_ascii(note))
+        except Exception:  # noqa: BLE001 - a hook must never break a subagent run
+            pass
     last_error: Exception | None = None
     for i, model in enumerate(candidates):
+        if i > 0 and spawn_ctx.runner is not None:
+            # failover is the one `auto` switch: tell PostModelSwitch hooks (own guard, so a hook
+            # failure never counts as a model failure)
+            try:
+                from ziro.hooks.model_switch import model_switch_data, post_model_switch
+
+                await post_model_switch(spawn_ctx.runner, config, parent_thread, model_switch_data(
+                    candidates[i - 1], model, model, "auto", []))
+            except Exception:  # noqa: BLE001 - a hook must never break a subagent run
+                pass
         # --- cached compile + isolated, per-attempt thread ---
         child_graph = get_child_graph(
             agent_id, ceiling_rights, store=spawn_ctx.store,
             checkpointer=spawn_ctx.checkpointer, registry=spawn_ctx.registry,
             provider=active_provider, model=model, reasoning_effort=reasoning_effort,
-            subagents=spawn_ctx.subagents,
+            subagents=spawn_ctx.subagents, headless=headless, agent_shell=shell_ok, **trusted_kw,
         )
         child_config: "RunnableConfig" = {
             "configurable": {
                 "thread_id": f"{run_id}::m{i}",   # FRESH thread per attempt — no cross-attempt resume
+                "model_candidate_final": i == len(candidates) - 1,   # StopFailure fires only after the last failover
                 "user_id": cfg.get("user_id", "default"),
                 "agent_id": agent_id,                 # memory keyed ("memory", user_id, agent_id)
                 **({"workspace": cfg["workspace"]} if cfg.get("workspace") else {}),
+                **({"lsp_manager": lsp_manager} if lsp_manager is not None else {}),
                 "subagent_depth": depth + 1,
                 "omit_agents_md": getattr(child_profile, "omit_agents_md", False),
                 "scoped_skills": child_skills,
                 "memory_write_kinds": child_mem_write_kinds,
-                "skill_library": _child_skill_library(cfg, spawn_ctx, child_profile),
+                **({"agent_memory": child_memory} if child_memory else {}),
+                "skill_library": skill_lib,
+                "plugins_headless": cfg.get("plugins_headless", True),
+                **({"turn_exclude_tools": turn_exclude} if turn_exclude else {}),
                 # Thread-scoped plugins: the child inherits the PARENT thread's active
                 # set (its own `::` thread is never indexed, so the resolver couldn't
                 # recover it). active_ids_from_configurable reads this first.
                 "plugin_active_ids": sorted(_parent_active_ids(cfg)),
+                "parent_thread_id": parent_thread,
+                **({"event_channel": cfg["event_channel"]} if cfg.get("event_channel") is not None else {}),
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
             },
             "recursion_limit": policy.child_recursion_count_default,
             "callbacks": config.get("callbacks", []),
@@ -509,7 +664,7 @@ async def run_subagent(
 
         try:
             # Fresh, EMPTY child state — parent history never crosses the boundary.
-            final = await child_graph.ainvoke({"messages": [HumanMessage(content=task)]}, child_config)
+            final = await child_graph.ainvoke({"messages": [HumanMessage(content=first_message)]}, child_config)
         except GraphRecursionError:
             return SubagentRunResult(
                 run_id=run_id, agent_id=agent_id, status="recursion",
@@ -523,25 +678,35 @@ async def run_subagent(
             continue
 
         messages = final.get("messages", []) if isinstance(final, dict) else []
+        if spawn_ctx.runner is not None:
+            from ziro.graph.nodes import _stop_continue_message
+
+            for round_no in range(MAX_SUBAGENT_STOP_CONTINUATIONS + 1):
+                try:
+                    from ziro.hooks.models import HookEvent, hook_context
+
+                    # arun: off the loop, killed on a user abort
+                    stop = await spawn_ctx.runner.arun(HookEvent.subagent_stop, hook_context(
+                        HookEvent.subagent_stop, config, state=state, tool_name=agent_id,
+                        tool_result={"run_id": run_id, "status": "completed"},
+                        event_data={"agent_id": run_id, "agent_type": agent_id, "stop_hook_active": round_no > 0}))
+                except Exception:  # noqa: BLE001 - a hook must never break a subagent run
+                    break
+                for note in stop.notices:
+                    logger.info("SubagentStop hook notice: {}", printable_ascii(note))
+                if stop.verb != "deny" or round_no >= MAX_SUBAGENT_STOP_CONTINUATIONS:
+                    break
+                try:  # the same child graph and config: the child continues its own thread
+                    final = await child_graph.ainvoke(
+                        {"messages": [_stop_continue_message(stop.reason, stop.context_text, "SubagentStop")]}, child_config)
+                except GraphBubbleUp:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - the reply the child already gave stands
+                    logger.warning("subagent run {} stop continuation failed: {}", run_id, type(exc).__name__)
+                    break
+                messages = final.get("messages", []) if isinstance(final, dict) else messages
         summary, artifacts = _extract_handoff(messages)
         _persist_transcript(spawn_ctx.store, parent_thread, run_id, agent_id, messages)
-        if spawn_ctx.runner is not None:
-            try:
-                from ziro.hooks.models import HookContext, HookEvent
-
-                spawn_ctx.runner.run(
-                    HookEvent.subagent_stop,
-                    HookContext(
-                        event=HookEvent.subagent_stop,
-                        state=dict(state) if isinstance(state, dict) else {},
-                        config={k: config.get("configurable", {}).get(k)
-                                for k in ("user_id", "agent_id", "thread_id")},
-                        tool_name=agent_id,
-                        tool_result={"run_id": run_id, "status": "completed"},
-                    ),
-                )
-            except Exception:  # noqa: BLE001 — a hook must never break a subagent run
-                pass
         return SubagentRunResult(
             run_id=run_id, agent_id=agent_id, status="completed",
             summary=summary, artifacts=artifacts, withheld=reported,

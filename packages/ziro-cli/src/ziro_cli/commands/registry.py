@@ -49,6 +49,7 @@ class Command:
     # Literal (not plain str) so a typo like source="pluging" is a type error, not a
     # command silently dispatchable under BOTH / and # with no redirect.
     source: Literal["builtin", "plugin"] = "builtin"  # core (via /) | plugin (via #)
+    argument_hint: str = ""         # plugin skill/command `argument-hint`, shown in the # palette
 
 
 # /help renders sections in this order; unknown categories sort last.
@@ -94,8 +95,6 @@ def group_plugin_commands(
 # NOTE: "flavour" was a real command in flavour-core (Phase C) but was removed —
 # a flavour is chosen once at launch and cannot be switched mid-chat.
 RETIRED_COMMANDS: dict[str, str] = {
-    "clear": "merged into /thread new",
-    "theme": "moved into /settings",
     "flavour": "removed: a flavour is chosen once at launch",
 }
 

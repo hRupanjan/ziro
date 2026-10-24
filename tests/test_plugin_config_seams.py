@@ -276,7 +276,7 @@ def test_macro_declines_when_gate_denies(monkeypatch, capsys):
 
     _seed_active_plugin("cc/x")
     monkeypatch.setattr(disc, "thread_plugin_overrides", lambda tid: {})
-    monkeypatch.setattr(disc, "load_enabled_state", lambda: {})
+    monkeypatch.setattr(disc, "load_enabled_state", lambda **_: {})
 
     cmd = make_prompt_command("x:go", "do $ARGUMENTS", "d", "cc/x")
 
@@ -305,7 +305,7 @@ def test_macro_does_not_decline_when_gate_permits(monkeypatch):
 
     _seed_active_plugin("cc/x")
     monkeypatch.setattr(disc, "thread_plugin_overrides", lambda tid: {})
-    monkeypatch.setattr(disc, "load_enabled_state", lambda: {})
+    monkeypatch.setattr(disc, "load_enabled_state", lambda **_: {})
 
     cmd = make_prompt_command("x:go", "do $ARGUMENTS", "d", "cc/x")
 
@@ -521,7 +521,7 @@ def test_repl_config_gate_master_off_blocks_skills_and_subagents_seam(monkeypatc
 
     _seed_active_plugin("cc/x")
     monkeypatch.setattr(disc, "thread_plugin_overrides", lambda tid: {})
-    monkeypatch.setattr(disc, "load_enabled_state", lambda: {})
+    monkeypatch.setattr(disc, "load_enabled_state", lambda **_: {})
 
     # Sanity: with no gate this thread genuinely sees cc/x as active.
     assert disc.effective_active_ids("t1") == {"cc/x"}
@@ -939,7 +939,7 @@ def test_no_config_anywhere_yields_todays_active_set(monkeypatch):
         reg.add(Plugin(id=pid, name=pid.split("/")[-1]))
     monkeypatch.setattr(disc, "_REGISTRY", reg)
     monkeypatch.setattr(disc, "get_registry", lambda: reg)
-    monkeypatch.setattr(disc, "load_enabled_state", lambda: {"cc/beta": False})
+    monkeypatch.setattr(disc, "load_enabled_state", lambda **_: {"cc/beta": False})
     monkeypatch.setattr(disc, "thread_plugin_overrides", lambda tid: {})
 
     # An AgentProfile with no plugin_config.yaml resolves to all-unset.

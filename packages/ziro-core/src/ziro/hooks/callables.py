@@ -11,35 +11,39 @@ import importlib
 import json
 import os
 import shlex
-import subprocess
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
-from ziro.hooks.models import HookContext, HookDecision, HookEvent, HookSpec
-
-# Reverse of the CC→ziro event map (discovery.enabled_plugin_hook_specs) — the
-# `hook_event_name` a Claude-Code hook expects on its stdin JSON.
-_ZIRO_TO_CC_EVENT: dict[HookEvent, str] = {
-    HookEvent.pre_tool: "PreToolUse",
-    HookEvent.post_tool: "PostToolUse",
-    HookEvent.pre_turn: "UserPromptSubmit",
-    HookEvent.post_turn: "Stop",
-    HookEvent.subagent_stop: "SubagentStop",
-    HookEvent.session_start: "SessionStart",
-    HookEvent.session_end: "SessionEnd",
-    HookEvent.pre_compact: "PreCompact",
-    HookEvent.notification: "Notification",
-}
+from ziro.hooks.cc import CcHookResult, _cancelled, bash_prefix, cc_decision, cc_stdin, hook_env, run_bounded, run_cc_hook
+from ziro.hooks.models import HookContext, HookDecision, HookSpec, coerce_decision
 
 
 def build_callable(spec: HookSpec) -> Callable[[HookContext], HookDecision]:
-    """Turn a HookSpec into an invokable. Python takes precedence over shell."""
+    """Turn a HookSpec into an invokable. Python takes precedence over shell; a Claude Code handler over both."""
+    inner = _build_inner(spec)
+    return _with_plugin_options(spec, inner) if spec.plugin_id else inner
+
+
+def _build_inner(spec: HookSpec) -> Callable[[HookContext], HookDecision]:
+    if spec.cc is not None:
+        return lambda ctx: run_cc_hook(spec, ctx)
     if spec.python:
         fn = _load_python(spec.python)
-        return lambda ctx: _coerce(fn(ctx), spec)
+        return lambda ctx: coerce_decision(fn(ctx))
     if spec.shell:
         return lambda ctx: _run_shell(spec, ctx)
     # neither set → inert allow (config validation should have caught this)
     return lambda ctx: HookDecision.allow()
+
+
+def _with_plugin_options(
+    spec: HookSpec, inner: Callable[[HookContext], HookDecision],
+) -> Callable[[HookContext], HookDecision]:
+    """A plugin's hooks stay off until its required options have values (checked per run, so configuring
+    takes effect without a graph rebuild)."""
+    from ziro.plugins.user_config import hooks_blocked
+
+    plugin_id = spec.plugin_id or ""
+    return lambda ctx: HookDecision.allow() if hooks_blocked(plugin_id) else inner(ctx)
 
 
 def _load_python(dotted: str) -> Callable[[HookContext], Any]:
@@ -63,42 +67,22 @@ def _load_python(dotted: str) -> Callable[[HookContext], Any]:
     return getattr(mod, attr)
 
 
-def _coerce(ret: Any, spec: HookSpec) -> HookDecision:
-    if isinstance(ret, HookDecision):
-        return ret
-    if ret is None:  # convention: None == allow
-        return HookDecision.allow()
-    if isinstance(ret, dict):
-        return HookDecision(**ret)
-    # any other return → allow; keeps trivial side-effect-only python hooks ergonomic
-    return HookDecision.allow()
-
-
-def _cc_stdin(ctx: HookContext) -> str:
-    """A Claude-Code-shaped stdin payload for a surfaced plugin hook (best-effort
-    parity — the fields a CC hook commonly reads)."""
-    payload: dict[str, Any] = {
-        "hook_event_name": _ZIRO_TO_CC_EVENT.get(ctx.event, ctx.event.value),
-        "cwd": os.getcwd(),
-    }
-    if ctx.tool_name is not None:
-        payload["tool_name"] = ctx.tool_name
-    if ctx.tool_args is not None:
-        payload["tool_input"] = ctx.tool_args
-    if ctx.tool_result is not None:
-        payload["tool_response"] = ctx.tool_result
-    return json.dumps(payload)
-
-
 def _shell_argv(spec: HookSpec, cmd: str) -> list[str]:
-    """The argv that runs ``cmd``. ``use_bash`` runs it through ``bash -lc`` (one argv
-    element → bash tokenizes; cross-OS ``${VAR}``/pipes); else host ``shlex.split``."""
+    """The argv that runs ``cmd``. ``use_bash`` runs it through bash (one argv element → bash
+    tokenizes; cross-OS ``${VAR}``/pipes), ``-c`` for a plugin hook and ``-lc`` otherwise; else host
+    ``shlex.split``."""
     if spec.use_bash:
-        from ziro.tools.shell import _resolve_bash
+        from ziro.tools.shell import _resolve_bash, bash_arg
         from ziro.tools.shell_models import ShellConfig
 
-        return [*_resolve_bash(ShellConfig()), cmd]
-    return shlex.split(cmd)
+        return [*bash_prefix(), bash_arg(cmd)] if spec.plugin_id else [*_resolve_bash(ShellConfig()), bash_arg(cmd)]
+    return shlex.split(cmd)  # POSIX quoting: native hook configs are written (and tested) that way
+
+
+class _Done(NamedTuple):
+    returncode: int
+    stdout: str
+    stderr: str
 
 
 def _run_shell(spec: HookSpec, ctx: HookContext) -> HookDecision:
@@ -110,20 +94,20 @@ def _run_shell(spec: HookSpec, ctx: HookContext) -> HookDecision:
             args_json=json.dumps(ctx.tool_args or {}),
             event=ctx.event.value,
         )
-    stdin = _cc_stdin(ctx) if spec.stdin == "claude_code" else ctx.model_dump_json()
-    env = {**os.environ, **spec.env} if spec.env else None
+    stdin = json.dumps(cc_stdin(ctx.event, ctx), default=str) if spec.stdin == "claude_code" else ctx.model_dump_json()
+    # a plugin's hook gets the allowlisted env (no provider keys); a user's own shell hook keeps the full one
+    env = hook_env(spec, ctx) if spec.plugin_id else {**os.environ, **spec.env} if spec.env else None
     try:
-        proc = subprocess.run(
-            _shell_argv(spec, cmd),
-            input=stdin,
-            capture_output=True,
-            text=True,
-            timeout=spec.timeout_s,
-            env=env,
-            cwd=spec.cwd,
-        )
+        code, raw_out, raw_err, timed_out = run_bounded(
+            _shell_argv(spec, cmd), stdin.encode("utf-8"), env=env, cwd=spec.cwd, timeout=spec.timeout_s,
+            cancelled=_cancelled(ctx))
     except Exception:
         return HookDecision(verb=spec.on_error, reason="hook shell error")
+    if timed_out or code is None:
+        return HookDecision(verb=spec.on_error, reason="hook shell error")
+    proc = _Done(code, raw_out.decode("utf-8", "replace"), raw_err.decode("utf-8", "replace"))
+    if spec.stdin == "claude_code":
+        return cc_decision(ctx.event, CcHookResult(proc.returncode, proc.stdout, proc.stderr, hook_name=spec.name))
     # Convention: exit 0 → allow; exit 2 → deny (stderr is the reason);
     # stdout JSON → full decision.
     if proc.returncode == 0:

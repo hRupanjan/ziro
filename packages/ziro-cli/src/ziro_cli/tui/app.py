@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import dataclasses
+import threading
 import time
 from functools import partial
 from typing import TYPE_CHECKING, Any, Callable, TypeVar, cast
@@ -31,7 +32,9 @@ if TYPE_CHECKING:
 
     from langchain_core.messages import HumanMessage
     from textual.timer import Timer
+    from textual.worker import Worker
 
+    from ziro.plugins.invocables import PendingMacro
     from ziro.runtime.runner import TurnResult, TurnRunner
     from ziro_cli.commands.registry import Command, CommandRegistry
     from ziro_cli.tui.path_index import PathIndex
@@ -41,13 +44,16 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 # NB: NOT textual.markup.escape / rich.markup.escape — both leave a lone/unclosed '['
 # (e.g. a plugin fallback title "[Context: …") UNescaped, yet Textual's visualize parser
-# still crashes on it (MarkupError). escape_markup escapes EVERY '['.
-from ziro_cli.tui.widgets import escape_markup as markup_escape
+# still crashes on it (MarkupError). escape_markup escapes EVERY "[" (Textual widgets); log_escape is the same for
+# the Rich TranscriptLog, where a backslash before "[" must be doubled too.
+from ziro_cli.tui.widgets import log_escape as markup_escape
 
 from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 from ziro_cli.tui.messages import (
     BusyChanged,
     ModeChanged,
+    MonitorOutput,
+    LspChanged,
     PluginsChanged,
     SessionSwitched,
     StartupTicked,
@@ -87,6 +93,18 @@ class _LogConsole:
         self._log = log
 
     def print(self, *renderables: Any, **_: Any) -> None:
+        # A queued command coroutine (e.g. `/plugins update`) prints from the graph loop's
+        # thread: the write is posted to the UI thread, the only one that may touch widgets.
+        try:
+            app = self._log.app
+        except Exception:  # noqa: BLE001 - an unmounted log has no app: write directly
+            app = None
+        if isinstance(app, App) and app._loop is not None and app._thread_id != threading.get_ident():
+            app.call_from_thread(self._write, renderables)
+        else:
+            self._write(renderables)
+
+    def _write(self, renderables: tuple[object, ...]) -> None:
         if not renderables:
             self._log.write("")
             return
@@ -96,11 +114,27 @@ class _LogConsole:
 
 _QUIT_DOUBLE_TAP_SECONDS = 1.0  # Ctrl+C must be pressed twice within this window to quit
 
+# The registry commands that queue work on the SAME session: they are utility ops, never a
+# session switch, so the transcript is not cleared and no "Switching ..." line is written.
+_UTILITY_COMMANDS = ("plugins", "reload-plugins", "reload-skills", "capability")
+
 # Task 8: a ModeSpec.badge_color names an abstract color, not a hex — map it to the
 # Palette SLOT (ziro_cli/tui/theme.py) so the badge follows a live theme switch.
 _MODE_BADGE_COLOR_SLOTS = {
     "steel": "secondary", "amber": "primary", "red": "error", "muted": "muted",
 }
+
+
+# Claude Code subagent colours -> Rich names (decision 14); anything else shows no dot.
+_SUBAGENT_RICH_COLOR = {
+    "red": "red", "blue": "blue", "green": "green", "yellow": "yellow",
+    "purple": "purple", "orange": "orange1", "pink": "pink1", "cyan": "cyan",
+}
+
+
+def subagent_badge(color: str | None) -> str:
+    rich = _SUBAGENT_RICH_COLOR.get(color or "")
+    return f"[{rich}]●[/{rich}] " if rich else ""
 
 
 class ZiroTUI(App):
@@ -206,6 +240,36 @@ class ZiroTUI(App):
         # Phase 2 (background subagents): completion events that arrived mid-turn,
         # drained at the turn boundary (sibling of _pending_input).
         self._pending_subagent_events: list = []
+        # D56 (plugin monitors): the lines that arrived while a turn runs, written
+        # to the transcript at the turn boundary (sibling of _pending_input). The
+        # buffer is bounded, and the lines that did not fit are counted.
+        self._pending_monitor_lines: list[str] = []
+        self._monitor_lines_dropped: int = 0
+        # D101 (the opt-in monitor wake): the labels whose monitor output
+        # arrived and may start a turn, the last wake per label (the rate
+        # limit) and the timer that waits for the limit to pass.
+        self._monitor_wake_due: set[str] = set()
+        self._monitor_wake_last: dict[str, float] = {}
+        self._monitor_wake_timers: dict[str, Timer] = {}
+        # The wake turns of the current window (the cap that stops a wake loop:
+        # a monitor whose output the model's own turn keeps re-triggering must
+        # not wake the session forever).
+        self._monitor_wake_turns: list[float] = []
+        # A turn is SCHEDULED or running. The turn worker is exclusive, so a
+        # second one would cancel the first: every turn start goes through
+        # this flag, and the wake waits behind it (a typed line always wins).
+        self._scheduled_worker: "Worker | None" = None
+        self._turn_scheduled_flag = False
+        # The prepared monitor wakes, waiting for their turn (behind the lines
+        # the user typed). They run in the same drain worker as the typed
+        # lines. It is a LIST: a second wake must never drop the first one's
+        # notice.
+        self._pending_wakes: list["HumanMessage"] = []
+        # The prepared subagent auto-re-invokes, waiting for their turn (behind
+        # the lines the user typed). They run in the same drain worker too: the
+        # turn worker is EXCLUSIVE, so a re-invoke that started a worker of its
+        # own would cancel the drain and drop the lines the user typed.
+        self._pending_reinvokes: list["HumanMessage"] = []
         self._build_ready: bool = runner is not None
         # Fires the one-time MCP settle summary on the mcp_done False→True edge.
         # Init True so the boot-phase tick (which posts mcp_done: True) isn't an edge.
@@ -288,6 +352,10 @@ class ZiroTUI(App):
             self.post_message(SubagentDone(run_id=rid, agent_id=aid, status=st))
 
         runner._subagent_done_sink = _subagent_done
+        # D56: the plugin monitors' lines come to the UI through the manager's
+        # display sink, which only POSTS a message (thread-safe): the reader
+        # task runs on the graph loop and never touches a widget.
+        self._wire_monitor_sink()
         if self.commands is None:
             self._register_commands()
         assert self.commands is not None  # _register_commands set it
@@ -300,10 +368,58 @@ class ZiroTUI(App):
         self._drain_pending()
         self.run_worker(self._replay_history(), group="history-replay")
         self._refresh_plugin_sidebar()
+        # D55/D91: a launch theme that could not resolve before the plugin
+        # registry existed (a <plugin>:<slug> theme) is applied now that the
+        # engine build has built the registry. A theme that is gone for good
+        # (its plugin was removed or its theme was refused) falls back to the
+        # default with a note, so the user is never left wondering.
+        name = self._initial_theme
+        if name:
+            from ziro_cli.tui.theme import active
+
+            if active().name != name:
+                if apply_theme(self, name):
+                    self.post_message(ThemeChanged(theme=name))
+                else:
+                    self.notify(
+                        f'Theme "{name}" is not available; using "{active().name}".',
+                        timeout=15,
+                        markup=False,
+                    )
         # Best-effort "newer version on PyPI" check — only on a real engine attach
         # (never bare-mount tests, snapshots, or the demo's constructor runner), off
         # the paint path, fail-silent.
         self.run_worker(self._check_for_update(), group="update-check")
+        self.run_worker(self._plugin_startup_notices(), group="plugin-startup")
+
+    def _reapply_theme(self) -> None:
+        """Re-apply the active palette after a plugin reload (D91).
+
+        A plugin theme's palette object is replaced when the registry is
+        rebuilt, so the colours that are painted are refreshed (the Textual
+        theme cache is keyed by the palette's CONTENT, so the new colours
+        really land). A theme that is gone leaves the active palette alone."""
+        from ziro_cli.tui.theme import active, apply_theme, refresh_active
+
+        before = active()
+        palette = refresh_active()
+        if palette == before:
+            return
+        if apply_theme(self, palette):
+            self.post_message(ThemeChanged(theme=palette.name))
+
+    async def _plugin_startup_notices(self) -> None:
+        """The marketplace notices of a session start (the extra-marketplace prompt, a plugin
+        the policy keeps off), built off the UI loop and shown as toasts. Fail-silent."""
+        from ziro.plugins import cc_settings, marketplace
+
+        try:
+            lines = await asyncio.to_thread(
+                marketplace.session_start_notices, cc_settings.default_project_dir(), interactive=True)
+        except Exception:  # noqa: BLE001 — a notice never breaks the session
+            return
+        for line in lines:
+            self.notify(line, timeout=15, markup=False)
 
     def _advance_flow(self) -> None:
         """F28: present the next launch-flow step as a full-screen Screen; when no
@@ -520,6 +636,25 @@ class ZiroTUI(App):
         if self._flow_state is not None:
             self._advance_flow()
 
+    def on_unmount(self) -> None:
+        """The shell is gone: the monitor manager must not keep posting to it.
+
+        The lines of a monitor that outlives the UI fall back into the
+        engine's display buffer (they are dropped with the session)."""
+        try:
+            from ziro.plugins.monitors import get_monitor_manager
+
+            get_monitor_manager().set_display_sink(None)
+        except Exception:  # noqa: BLE001 - a teardown never raises
+            pass
+        # D101: the wake timers must not fire into a dead shell.
+        for timer in self._monitor_wake_timers.values():
+            try:
+                timer.stop()
+            except Exception:  # noqa: BLE001 - a teardown never raises
+                pass
+        self._monitor_wake_timers.clear()
+
     # ---- reactive store message handlers ----
 
     def on_session_switched(self, msg: SessionSwitched) -> None:
@@ -598,6 +733,9 @@ class ZiroTUI(App):
     def on_plugins_changed(self, msg: PluginsChanged) -> None:
         self.store.active_plugins = msg.active_plugins
 
+    def on_lsp_changed(self, msg: LspChanged) -> None:
+        self.store.lsp_servers = msg.servers
+
     def on_subagent_done(self, msg: SubagentDone) -> None:
         """A background subagent finished (Phase 2). Delivered immediately when
         idle; queued to the turn boundary when a turn is running so it never
@@ -623,8 +761,17 @@ class ZiroTUI(App):
         from ziro.runtime.runner import subagent_done_notice
 
         notice = subagent_done_notice(msg.run_id, msg.agent_id, msg.status)
+        from ziro.plugins.text import printable_ascii
+
+        shown = markup_escape(printable_ascii(notice))  # the agent id is plugin-controlled
         try:
-            self.query_one(TranscriptLog).write(f"[dim]⤷ {notice}[/dim]")
+            color = getattr(self.runner.profile.subagent_library.profile(msg.agent_id), "color", None)
+        except Exception:  # noqa: BLE001 a colour lookup never blocks the notice
+            color = None
+        badge = subagent_badge(color)
+        line = f"[dim]⤷ [/dim]{badge}[dim]{shown}[/dim]" if badge else f"[dim]⤷ {shown}[/dim]"
+        try:
+            self.query_one(TranscriptLog).write(line)
         except Exception:  # noqa: BLE001 — transcript not mounted
             pass
         # ponytail: notice-only parks nothing into model context — the spawn
@@ -632,7 +779,293 @@ class ZiroTUI(App):
         # its own next turn. auto_reinvoke is the "make it act NOW" upgrade.
         if getattr(policy, "auto_reinvoke", False):
             human, _ = self.runner.make_human(notice, attach=None)
-            self._start_turn(human)
+            self._queue_reinvoke(human)
+
+    def _queue_reinvoke(self, human: "HumanMessage") -> None:
+        """Queue the subagent auto-re-invoke behind the lines the user typed.
+
+        The turn worker is EXCLUSIVE: a re-invoke that started a worker of its
+        own would cancel the drain worker (and with it the lines the user
+        typed). So the re-invoke is prepared into the queue and runs in the
+        SAME drain worker, behind the typed lines.
+        """
+        if self._turn_scheduled or self._pending_input or self._pending_reinvokes or self._pending_wakes:
+            self._pending_reinvokes.append(human)
+            self.call_after_refresh(self._drain_pending)
+            return
+        self._start_turn(human)
+
+    # ---- D56: the plugin monitors' lines ----------------------------------
+
+    def _wire_monitor_sink(self) -> None:
+        """D56: route plugin monitor lines here. post_message is thread-safe, so
+        the graph-loop reader never touches widgets or stdio."""
+        from ziro.plugins.monitors import get_monitor_manager
+
+        get_monitor_manager().set_display_sink(self._post_monitor_line)
+
+    def _post_monitor_line(self, line: str) -> None:
+        """Post one monitor line to the UI thread (the sink the manager calls).
+
+        The manager's reader runs on the graph loop; posting a message is
+        thread-safe, so the line is handled by the UI thread like every other
+        message."""
+        self.post_message(MonitorOutput(line=line))
+
+    def on_monitor_output(self, msg: MonitorOutput) -> None:
+        """Queued while a turn runs (like SubagentDone); written at once when idle.
+
+        The line is third-party text (a plugin's monitor output), so it is
+        escaped before it reaches the transcript: it can never inject markup.
+        The buffer is bounded, exactly like the engine's display buffer."""
+        from ziro.plugins.monitors import MAX_DISPLAY_LINES, line_label
+
+        if len(self._pending_monitor_lines) >= MAX_DISPLAY_LINES:
+            # A monitor that floods must not grow the UI's memory: the line is
+            # dropped and counted (the count is shown with the next flush).
+            self._monitor_lines_dropped += 1
+            return
+        self._pending_monitor_lines.append(msg.line)
+        if not self._busy:
+            self._flush_monitor_lines()
+        # D101: the opt-in wake. Only a line the engine DELIVERED reaches this
+        # handler, so a disabled (or untrusted, or pending-consent) plugin's
+        # lines never wake anything.
+        if self._monitor_wake_enabled():
+            label = line_label(msg.line)
+            if label:
+                self._monitor_wake_due.add(label)
+                self._drain_monitor_wake()
+
+    def _drop_monitor_ui_state(self) -> None:
+        """Forget the monitor lines and wakes of the thread that was left.
+
+        The manager drops the unread lines of a cleared or replaced conversation;
+        the UI's own copies (the buffered lines, the due wakes, the prepared wake
+        turns and their timers) would otherwise be written into the NEW
+        thread's transcript or wake it."""
+        self._pending_monitor_lines.clear()
+        self._monitor_lines_dropped = 0
+        self._monitor_wake_due.clear()
+        self._pending_wakes.clear()
+        for timer in self._monitor_wake_timers.values():
+            try:
+                timer.stop()
+            except Exception:  # noqa: BLE001 - a teardown never raises
+                pass
+        self._monitor_wake_timers.clear()
+
+    def _flush_monitor_lines(self) -> None:
+        """Write the queued monitor lines to the transcript (at most 50 at a time).
+
+        Called at the turn boundary (and at once when the session is idle). The
+        lines are escaped and dimmed; the ones that did not fit are counted in
+        one trailing note."""
+        if self._busy or not self._pending_monitor_lines:
+            return
+        lines, self._pending_monitor_lines = self._pending_monitor_lines, []
+        dropped, self._monitor_lines_dropped = self._monitor_lines_dropped, 0
+        try:
+            log = self.query_one(TranscriptLog)
+            for line in lines[:50]:
+                log.write(f"[dim]{markup_escape(line)}[/dim]")
+            rest = len(lines) - 50
+            if rest > 0 or dropped:
+                log.write(f"[dim]({rest + dropped} more monitor lines)[/dim]")
+        except Exception:  # noqa: BLE001 - transcript not mounted
+            pass
+
+    # ---- D101: the opt-in monitor wake -------------------------------------
+
+    def _monitor_wake_enabled(self) -> bool:
+        """Whether a monitor line may start a turn (D101).
+
+        The opt-in is the plugin policy's ``monitor_wake`` (``plugin_config.yaml``),
+        so it is OFF unless the session's plugin gate says so. Only the TUI has
+        a wake path at all: the REPL never starts a turn by itself."""
+        return getattr(getattr(self.runner, "plugin_gate", None), "monitor_wake", False) is True
+
+    def _monitor_wake_content(self) -> bool:
+        """Whether the CURRENT thread still holds monitor output the model has not read.
+
+        The wake notice names the "Plugin monitors" section, so it may only
+        fire when that section really holds something: after a ``/clear`` the
+        lines are dropped, and a line another turn already read is no reason
+        to spend a turn on."""
+        from ziro.plugins.monitors import get_monitor_manager
+
+        thread_id = getattr(self.runner, "thread_id", None)
+        if not thread_id:
+            return False
+        try:
+            return get_monitor_manager().has_pending(str(thread_id))
+        except Exception:  # noqa: BLE001 - a broken manager holds the wake back
+            return False
+
+    def _monitor_wake_allowed(self, label: str) -> bool:
+        """Whether the plugin behind this label may still wake the session.
+
+        Re-checked when the wake fires (not only when the line arrived): the
+        plugin may have been disabled, uninstalled or held back for a new
+        consent in between."""
+        from ziro.plugins.monitors import get_monitor_manager
+
+        thread_id = str(getattr(self.runner, "thread_id", "") or "")
+        try:
+            return get_monitor_manager().wake_allowed(thread_id, label)
+        except Exception:  # noqa: BLE001 - a broken manager holds the wake back
+            return False
+
+    def _monitor_wake_window_left(self, now: float, max_turns: int, window_s: float) -> float:
+        """How long the window cap still holds the wake back (0 = it may wake).
+
+        At most ``max_turns`` wake turns per ``window_s``: the cap that stops a
+        wake loop (a monitor whose output the model's own turn keeps
+        re-triggering)."""
+        turns = [t for t in self._monitor_wake_turns if now - t < window_s]
+        self._monitor_wake_turns = turns
+        if len(turns) < max_turns:
+            return 0.0
+        return max(0.0, window_s - (now - min(turns)))
+
+    def _monitor_wake_delay(self, label: str, now: float) -> float:
+        """How long until this label may wake (0 = it may wake now).
+
+        Two limits: the label's own interval (at most one wake per monitor per
+        ``WAKE_INTERVAL_S``) and the session's window cap."""
+        from ziro.plugins.monitors import WAKE_INTERVAL_S, WAKE_MAX_TURNS, WAKE_WINDOW_S
+
+        wait = 0.0
+        last = self._monitor_wake_last.get(label)
+        if last is not None:
+            wait = max(0.0, WAKE_INTERVAL_S - (now - last))
+        cap = self._monitor_wake_window_left(now, WAKE_MAX_TURNS, WAKE_WINDOW_S)
+        return max(wait, cap)
+
+    def _arm_monitor_wake_timer(self, label: str, delay: float) -> None:
+        """Wait for the limit to pass, then try again (one timer per label)."""
+        if label in self._monitor_wake_timers:
+            return
+        timer = self.set_timer(
+            max(0.05, delay), lambda label=label: self._monitor_wake_timer_fired(label)
+        )
+        self._monitor_wake_timers[label] = timer
+
+    def _monitor_wake_timer_fired(self, label: str) -> None:
+        """The limit passed: try to wake again."""
+        self._monitor_wake_timers.pop(label, None)
+        self._drain_monitor_wake()
+
+    def _drain_monitor_wake(self) -> None:
+        """Start ONE turn for the monitors whose output arrived (D101).
+
+        Mirrors ``_drain_subagent_events``: it returns while a turn runs (the
+        wake waits for the turn boundary) and it never wakes twice for the same
+        label inside the rate limit. Every ready label shares ONE turn, whose
+        message NAMES the monitors only: the lines themselves reach the model
+        through the ``monitors`` context channel (the fenced plugin data),
+        never as the user's message.
+
+        A wake NEVER cancels a user turn: the turn worker is exclusive, so a
+        wake that started its own worker would cancel the turn the session had
+        already scheduled (and with it the line the user typed). The wake
+        therefore waits: it is queued BEHIND the lines the user typed and runs
+        in the same drain worker, and it is skipped while a turn is scheduled
+        or running."""
+        from ziro.graph.state import MONITOR_WAKE
+        from ziro.plugins.monitors import wake_notice
+
+        if self.runner is None or not self._monitor_wake_due:
+            return
+        if not self._monitor_wake_enabled():
+            # The opt-in was turned off after the line arrived: the due labels
+            # are dropped (the wake reads the opt-in when it would fire).
+            self._monitor_wake_due.clear()
+            return
+        if self._busy:
+            return  # a turn runs: the wake waits for the turn boundary
+        now = time.monotonic()
+        ready: list[str] = []
+        for label in sorted(self._monitor_wake_due):
+            delay = self._monitor_wake_delay(label, now)
+            if delay <= 0:
+                ready.append(label)
+            else:
+                self._arm_monitor_wake_timer(label, delay)
+        if not ready:
+            return
+        # The plugin behind a label must still be allowed to wake the session
+        # (trusted, active, no pending consent): the rate limit can hold a
+        # wake back for 30 s, and the plugin may have changed since.
+        allowed = [label for label in ready if self._monitor_wake_allowed(label)]
+        for label in ready:
+            if label not in allowed:
+                self._monitor_wake_due.discard(label)
+        if not allowed:
+            return
+        try:
+            human, _paths = self.runner.make_human(
+                wake_notice(allowed), attach=None, parse_refs=False, synthetic_tag=MONITOR_WAKE,
+            )
+        except Exception:  # noqa: BLE001 - a broken wake must never crash the UI
+            from loguru import logger
+
+            logger.warning("the plugin monitor wake could not be built", exc_info=True)
+            return
+        for label in allowed:
+            self._monitor_wake_last[label] = now
+            self._monitor_wake_due.discard(label)
+        if self._turn_scheduled or self._pending_input or self._pending_reinvokes or self._pending_wakes:
+            # A turn is scheduled or the user has a line queued: the wake waits
+            # BEHIND them (a typed line always wins). It runs in the same drain
+            # worker, after the queued lines.
+            self._pending_wakes.append(human)
+            self.call_after_refresh(self._drain_pending)
+            return
+        self._start_wake_turn(human)
+
+    def _start_wake_turn(self, human: "HumanMessage") -> None:
+        """Start the prepared wake turn (it may still have been overtaken)."""
+        if not self._wake_may_fire():
+            return
+        self._monitor_wake_turns.append(time.monotonic())  # counts against the window only now
+        self._write_wake_notice(human)
+        self._start_turn(human)
+
+    async def _run_wake_turn(self, human: "HumanMessage") -> None:
+        """Run the prepared wake turn inside the drain worker (behind the lines
+        the user typed)."""
+        if not self._wake_may_fire():
+            return
+        self._monitor_wake_turns.append(time.monotonic())  # counts against the window only now
+        self._write_wake_notice(human)
+        await self._drive(human)
+
+    def _wake_may_fire(self) -> bool:
+        """Whether a prepared wake may still start.
+
+        Re-checked at the moment the turn would start: the opt-in may have
+        been turned off, and the monitor content the notice names may have
+        been read (or dropped) by another turn in the meantime."""
+        if self.runner is None:
+            return False
+        if not self._monitor_wake_enabled():
+            return False
+        return self._monitor_wake_content()
+
+    def _write_wake_notice(self, human: "HumanMessage") -> None:
+        """Show the woken turn in the transcript as a MONITOR-triggered turn.
+
+        The typed path writes the user's line; the wake has no user line, so
+        the notice is written dim (like the subagent notice) - otherwise the
+        transcript shows an agent reply with no visible trigger."""
+        from ziro.graph.state import extract_text
+
+        try:
+            log = self.query_one(TranscriptLog)
+            log.write(f"[dim]⤷ {markup_escape(extract_text(human.content))}[/dim]")
+        except Exception:  # noqa: BLE001 - transcript not mounted
+            pass
 
     def _tick_startup(self) -> None:
         if self.runner is None:
@@ -981,6 +1414,40 @@ class ZiroTUI(App):
         # clear=False: _start_new_thread() clears the transcript itself.
         self._switch(self._start_new_thread(), "Started a fresh thread", clear=False)
 
+    def action_clear_conversation(self) -> None:
+        """/clear (D96): like ``action_new_thread``, but SessionEnd and the next SessionStart see ``clear``."""
+        if self.runner is None:  # F26: ignore engine-bound gestures while booting
+            return
+        if self._defer_or_run(
+            "[dim]clear queued, starts when this turn finishes[/dim]",
+            "clear",
+            lambda: self._switch_worker(self._start_new_thread(clear=True),
+                                        "Started a fresh conversation", clear=False),
+        ):
+            return
+        self._switch(self._start_new_thread(clear=True), "Started a fresh conversation", clear=False)
+
+    async def _compact_now(self, instructions: str) -> None:
+        """/compact [instructions] (D96): compact now on the graph loop; the notices go to the transcript."""
+        from rich.markup import escape
+        from ziro.plugins.text import printable_ascii
+
+        assert self.runner is not None
+        log = self.query_one(TranscriptLog)
+        try:  # the caller set `_busy` and the indicator: typed lines queue, a turn cannot start mid-compaction
+            for notice in await self._submit(self.runner.compact_now(instructions)):
+                log.write(f"[dim]{escape(notice)}[/dim]")
+            await self._refresh_usage()
+        except Exception as exc:  # noqa: BLE001 - never wedge the UI
+            log.write(f"[bold red]compact failed:[/bold red] {markup_escape(printable_ascii(str(exc)))}")
+        finally:
+            self._busy = False
+            self.query_one(WorkingIndicator).stop()
+            if self._deferred_actions:
+                await self._drain_deferred_actions()
+            if self._build_ready and (self._pending_input or self._pending_wakes or self._pending_reinvokes):
+                self.call_after_refresh(self._drain_pending)
+
     def action_toggle_sidebar(self) -> None:
         """Ctrl+G / /sidebar: show or hide the right pane (todos / tools / plugins).
         Session-only — default off every launch."""
@@ -1016,7 +1483,8 @@ class ZiroTUI(App):
         self._hide_suggestions()
         self.push_screen(PluginPanel(
             apply=self._apply_plugin_toggle, submit=self._submit,
-            is_active=lambda pid: pid in self._thread_active_ids()))
+            is_active=lambda pid: pid in self._thread_active_ids(),
+            on_configured=self._plugin_config_saved))
 
     def _thread_active_ids(self) -> set[str]:
         from ziro.plugins.discovery import effective_active_ids
@@ -1043,6 +1511,22 @@ class ZiroTUI(App):
         except Exception:  # noqa: BLE001
             labels = []
         self.post_message(PluginsChanged(active_plugins=labels))
+        self._refresh_lsp_badge()
+
+    def _refresh_lsp_badge(self) -> None:
+        """Post the plugin LSP servers' states to the store (SidePane badge). Runs on the UI thread at the
+        refresh points only (never from the LSP loop thread) and reads the manager's cached snapshot: no
+        spawn, no tree hash. Best-effort, never breaks the UI."""
+        servers: list[tuple[str, str]] = []
+        try:
+            mgr = getattr(self.runner, "lsp_manager", None)
+            if mgr is not None:
+                from ziro.lsp.format import display_text
+
+                servers = [(display_text(s.label, 80), display_text(s.state, 20)) for s in mgr.status()[:16]]
+        except Exception:  # noqa: BLE001
+            servers = []
+        self.post_message(LspChanged(servers=servers))
 
     async def _apply_plugin_toggle(self, plugin_id: str, enable: bool) -> None:
         """Toggle a plugin FOR THE CURRENT THREAD: write a thread override, reconcile
@@ -1054,12 +1538,14 @@ class ZiroTUI(App):
         if tid is None:
             return
         if enable:
+            from ziro.plugins.text import printable_ascii
+
             from ziro_cli.commands.prompt_macros import plugin_gate_denies
 
             gate = getattr(self.runner, "plugin_gate", None)
             if plugin_gate_denies(plugin_id, gate):
                 self.notify(
-                    f"'{plugin_id}' is denied by this project's plugin policy "
+                    f"'{markup_escape(printable_ascii(plugin_id))}' is denied by this project's plugin policy "
                     f"(plugin_config.yaml).",
                     severity="error",
                 )
@@ -1079,6 +1565,50 @@ class ZiroTUI(App):
             except Exception:  # noqa: BLE001
                 pass
         self._refresh_plugin_sidebar()
+
+    def _plugin_config_saved(self) -> None:
+        """A plugin's options were saved: re-surface what the values change (the
+        MCP servers, the prompt macros) and refresh the sidebar. Every step is
+        best-effort, so a config change never wedges the UI."""
+        if self.runner is not None:
+            try:
+                self.run_worker(self._submit(self.runner._resync_plugin_mcp()), exclusive=False)
+            except Exception:  # noqa: BLE001
+                pass
+        if self.commands is not None:
+            try:
+                from ziro_cli.commands.prompt_macros import register_plugin_prompt_commands
+
+                register_plugin_prompt_commands(self.commands)
+                self.query_one(CommandSuggestions).set_commands(self.commands.all())
+            except Exception:  # noqa: BLE001
+                pass
+        self._refresh_plugin_sidebar()
+
+    def _open_pending_plugin_config(self) -> None:
+        """Open the config modal for a plugin the command layer deferred (a
+        ``/plugins config <id>``, or an enable that still needs its options)."""
+        runner = self.runner
+        if runner is None:
+            return
+        plugin_id = getattr(runner, "pending_plugin_config", None)
+        if not plugin_id:
+            return
+        runner.pending_plugin_config = None
+        from ziro.plugins import discovery
+        from ziro_cli.tui.plugin_panel import PluginConfigModal
+
+        try:
+            plugin = next(
+                (p for p in discovery.get_registry().plugins() if p.id == plugin_id), None)
+        except Exception:  # noqa: BLE001 — a broken registry must not wedge the UI
+            return
+        if plugin is None:
+            return
+        self.push_screen(
+            PluginConfigModal(plugin),
+            callback=lambda ok: self._plugin_config_saved() if ok else None,
+        )
 
     def action_open_skills(self) -> None:
         """/skills: open a read-only popup listing the skills the agent can reach.
@@ -1370,7 +1900,9 @@ class ZiroTUI(App):
         # drop it) and replay it, in order, once the engine is ready / the turn ends.
         # This is what makes the chat typable mid-turn: typing + Enter is captured,
         # not silently discarded behind the busy guard.
-        if not self._build_ready or self._busy:
+        # A SCHEDULED turn (its worker has not had its first slice yet) queues the
+        # line too: the turn worker is exclusive, so a new one would cancel it.
+        if not self._build_ready or self._busy or self._turn_scheduled:
             self._pending_input.append(text)
             why = "starting…" if not self._build_ready else "after current turn"
             self.query_one(TranscriptLog).write(f"[dim]queued ({why}): {text}[/dim]")
@@ -1393,7 +1925,7 @@ class ZiroTUI(App):
         """Run one input line: a slash-command, or a model turn. ``await_turn=False``
         schedules the turn in the exclusive worker (live input, non-blocking);
         ``await_turn=True`` awaits it to completion (so a queued drain runs in order)."""
-        if text[:1] in ("/", "#") and await self._handle_command(text):
+        if text[:1] in ("/", "#") and await self._handle_command(text, await_turn=await_turn):
             return  # command consumed it; no model turn
         if self.runner is None:  # safety — only reached when build_ready (runner set)
             return
@@ -1405,10 +1937,25 @@ class ZiroTUI(App):
             self._start_turn(human)
 
     def _drain_pending(self) -> None:
-        """F26: replay input queued while booting, in order, once the engine is ready."""
+        """F26: replay input queued while booting, in order, once the engine is ready.
+
+        The queue holds the lines the user typed AND the prepared monitor wakes
+        (D101) AND the prepared subagent auto-re-invokes. They all run BEHIND
+        the typed lines: a typed line always wins.
+
+        The worker is exclusive, so it may only start when no turn is scheduled
+        or running: it would cancel that turn (and with it the line the user
+        typed)."""
+        if self._turn_scheduled:
+            # A turn is scheduled or running: the queue waits for its boundary
+            # (the next turn end drains it again).
+            return
         pending, self._pending_input = self._pending_input, []
-        if pending:
-            self.run_worker(self._drain_seq(pending), exclusive=True)
+        wakes, self._pending_wakes = self._pending_wakes, []
+        reinvokes, self._pending_reinvokes = self._pending_reinvokes, []
+        if not pending and not wakes and not reinvokes:
+            return
+        self._schedule_worker(self._drain_seq(pending, wakes, reinvokes))
 
     def _drain_subagent_events(self) -> None:
         """Phase 2: deliver background-subagent completions queued during a turn,
@@ -1420,11 +1967,98 @@ class ZiroTUI(App):
         for msg in events:
             self._handle_subagent_done(msg)
 
-    async def _drain_seq(self, pending: list[str]) -> None:
-        for text in pending:
-            await self._dispatch_line(text, await_turn=True)
+    async def _drain_seq(
+        self,
+        pending: list[str],
+        wakes: "list[HumanMessage] | None" = None,
+        reinvokes: "list[HumanMessage] | None" = None,
+    ) -> None:
+        """Run the queued work in order: the lines the user typed, then the
+        subagent re-invokes, then the monitor wakes.
 
-    async def _handle_command(self, text: str) -> bool:
+        A queued item that raises never loses the items behind it: the
+        remainder goes back into the queue (in front of the items that
+        arrived meanwhile), so the next drain runs it.
+
+        The failure is CAUGHT here, inside the worker: a worker that raises
+        ends the Textual application (``exit_on_error`` is the default), so
+        the requeued items would be dropped with it. The error is reported to
+        the user and the drain returns normally, so the app lives and the
+        next drain runs what is left.
+        """
+        try:
+            for index, text in enumerate(pending):
+                try:
+                    await self._dispatch_line(text, await_turn=True)
+                except Exception as exc:  # noqa: BLE001 - the drain never dies
+                    self._report_drain_failure(text, exc)
+                    self._requeue(pending[index + 1:], list(reinvokes or []), list(wakes or []))
+                    return
+            for index, human in enumerate(reinvokes or []):
+                try:
+                    await self._run_reinvoke_turn(human)
+                except Exception as exc:  # noqa: BLE001 - the drain never dies
+                    self._report_drain_failure("", exc)
+                    self._requeue([], list((reinvokes or [])[index + 1:]), list(wakes or []))
+                    return
+            for index, wake in enumerate(wakes or []):
+                try:
+                    await self._run_wake_turn(wake)
+                except Exception as exc:  # noqa: BLE001 - the drain never dies
+                    self._report_drain_failure("", exc)
+                    self._requeue([], [], list((wakes or [])[index + 1:]))
+                    return
+        finally:
+            self._turn_scheduled = False
+            # Something was queued while this drain ran (a typed line, a wake,
+            # a re-invoke): it is drained now, in the same worker.
+            if self._pending_input or self._pending_wakes or self._pending_reinvokes:
+                self.call_after_refresh(self._drain_pending)
+
+    def _report_drain_failure(self, text: str, exc: BaseException) -> None:
+        """Tell the user that a queued item failed (the drain keeps going)."""
+        from loguru import logger
+
+        from ziro.plugins.text import printable_ascii
+
+        logger.warning("a queued item failed: {}", exc)
+        try:
+            log = self.query_one(TranscriptLog)
+            shown = f": {markup_escape(text)}" if text else ""
+            log.write(
+                f"[bold red]queued item failed{shown}:[/bold red] "
+                f"{markup_escape(printable_ascii(str(exc)))}"
+            )
+        except Exception:  # noqa: BLE001 - a report never breaks the drain
+            logger.debug("the drain failure could not be reported", exc_info=True)
+
+    def _requeue(
+        self,
+        lines: list[str],
+        reinvokes: "list[HumanMessage]",
+        wakes: "list[HumanMessage]",
+    ) -> None:
+        """Put the items a failed drain did not run back into the queue.
+
+        They go in FRONT of the items that arrived while the drain ran (the
+        queue is a FIFO), so nothing is lost and the order is kept.
+        """
+        if lines:
+            self._pending_input = list(lines) + self._pending_input
+        if reinvokes:
+            self._pending_reinvokes = list(reinvokes) + self._pending_reinvokes
+        if wakes:
+            self._pending_wakes = list(wakes) + self._pending_wakes
+
+    async def _run_reinvoke_turn(self, human: "HumanMessage") -> None:
+        """Run the prepared subagent re-invoke inside the drain worker.
+
+        The notice is already in the transcript (the subagent event wrote it),
+        so the turn itself only runs the model.
+        """
+        await self._drive(human)
+
+    async def _handle_command(self, text: str, *, await_turn: bool = False) -> bool:
         """Execute a slash/hash command in the TUI. Returns True if handled (no
         model turn). Returns False to fall through to a normal turn (e.g. an unknown '#…' line that is really a message)."""
         trigger = text[0]
@@ -1434,7 +2068,7 @@ class ZiroTUI(App):
         log = self.query_one(TranscriptLog)
 
         if trigger == "#":
-            return self._handle_plugin_command(name, arg, log)
+            return await self._handle_plugin_command(name, arg, log, await_turn=await_turn)
 
         if name in ("quit", "exit", "q"):
             self.exit()
@@ -1457,6 +2091,20 @@ class ZiroTUI(App):
             return True
         if name == "new":
             self.action_new_thread()
+            return True
+        if name == "clear":
+            self.action_clear_conversation()
+            return True
+        if name == "compact":
+            if self._busy:  # a turn or switch is running: compacting under it would race its checkpoint
+                log.write("[yellow]Wait for the current turn to finish, then run /compact.[/yellow]")
+                return True
+            self._busy = True
+            self.query_one(WorkingIndicator).start("Compacting…")
+            if await_turn:  # replayed from the queue inside the drain worker: run inline, do not cancel it
+                await self._compact_now(arg)
+            else:
+                self.run_worker(self._compact_now(arg), exclusive=True)
             return True
         if name in ("thread", "threads", "resume"):
             from ziro.state.threads_index import threads_for
@@ -1632,7 +2280,8 @@ class ZiroTUI(App):
 
                     async def _apply_model_pick() -> None:
                         assert self.runner is not None
-                        await self.runner.switch_model(model)
+                        await self.runner.switch_model(
+                            model, source="picker", approve=self._approve_cross)
 
                     if self._defer_or_run(
                         f"[dim]{notice} queued, applies when this turn "
@@ -1651,7 +2300,9 @@ class ZiroTUI(App):
                     _picked_model,
                 )
                 return True
-            self._switch(self.runner.switch_model(arg), f"model → {arg}", clear=False)
+            self._switch(
+                self.runner.switch_model(arg, source="command", approve=self._approve_cross),
+                f"model → {arg}", clear=False)
             return True
         if name in ("capability", "cap"):
             if not arg:
@@ -1663,12 +2314,12 @@ class ZiroTUI(App):
             # add/remove <id> — unchanged: falls through to the shared registry
             # handler (_capability in ziro_cli/commands/builtins.py) below.
         if name == "think":
-            efforts = ("high", "medium", "low", "off")
+            efforts = ("high", "medium", "low", "off", "xhigh", "max")
             if not arg:
                 log.write(
                     f"[dim]Current reasoning effort: "
                     f"{self.runner.reasoning_effort or 'default'}. "
-                    f"Type /think <high|medium|low|off> (or Ctrl+T to cycle).[/dim]"
+                    f"Type /think <high|medium|low|off|xhigh|max> (or Ctrl+T to cycle).[/dim]"
                 )
                 return True
             effort = arg.strip().lower()
@@ -1815,9 +2466,9 @@ class ZiroTUI(App):
                     # The wizard theme section already applied the palette live
                     # (apply_theme) and persisted it (set_theme_pref) — but the
                     # store-bound widgets (HeaderBar/SidePane) re-bake their
-                    # literal hex colors off store.theme, and the retired /theme
-                    # branch was the only ThemeChanged poster. Post it here so a
-                    # settings theme change repaints them too. Pure UI repaint (no
+                    # literal hex colors off store.theme, and /theme is the
+                    # other ThemeChanged poster. Post it here so a settings
+                    # theme change repaints them too. Pure UI repaint (no
                     # runner/graph mutation) — safe to apply immediately even busy.
                     from ziro_cli.tui.theme import active
 
@@ -1878,7 +2529,9 @@ class ZiroTUI(App):
         log.write(f"[yellow]Unknown command: /{name}. Type /help.[/yellow]")
         return True
 
-    def _handle_plugin_command(self, name: str, arg: str, log: TranscriptLog) -> bool:
+    async def _handle_plugin_command(
+        self, name: str, arg: str, log: TranscriptLog, *, await_turn: bool = False
+    ) -> bool:
         """Run a '#' plugin command. A name that isn't a plugin command falls
         through (return False) so a message that merely starts with '#' reaches
         the agent as text; a core command typed under '#' gets a redirect hint."""
@@ -1888,10 +2541,29 @@ class ZiroTUI(App):
         if cmd.source != "plugin":
             log.write(f"[dim]#{name} is a core command: use /{name}.[/dim]")
             return True
-        self._run_registry_command(cmd, arg, log)
+        job = self._run_registry_command(cmd, arg, log)
+        if job is not None:
+            if await_turn:  # the queue drain runs lines in order, so it waits for the macro
+                await job
+            else:
+                self.run_worker(job, exclusive=True)
         return True
 
-    def _run_registry_command(self, cmd: "Command", arg: str, log: TranscriptLog) -> None:
+    def _refresh_plugin_commands(self) -> None:
+        """Re-surface the plugins' `#` commands into the live registry and the palette. Best effort."""
+        if self.commands is None:
+            return
+        try:
+            from ziro_cli.commands.prompt_macros import register_plugin_prompt_commands
+
+            register_plugin_prompt_commands(self.commands)
+            self.query_one(CommandSuggestions).set_commands(self.commands.all())
+        except Exception:  # noqa: BLE001 — never wedge the UI on a refresh
+            pass
+
+    def _run_registry_command(
+        self, cmd: "Command", arg: str, log: TranscriptLog
+    ) -> "Coroutine[Any, Any, None] | None":
         """Run a shared CommandRegistry command (e.g. /capability add) against the
         live runner (which duck-types as the ChatSession the handlers expect),
         rendering its output into the transcript. A handler that queues an async
@@ -1903,13 +2575,22 @@ class ZiroTUI(App):
             cmd.handler(self.runner, arg, console)  # type: ignore[arg-type]
         except Exception as exc:  # noqa: BLE001 — a bad command must not wedge the UI
             log.write(f"[bold red]/{cmd.name} failed:[/bold red] {exc}")
-            return
+            return None
         # Modes (Spec B): /mode's handler calls runner.set_mode() synchronously (no
         # pending_coro — same reason Shift+Tab's action_cycle_mode doesn't rebuild
         # anything) but that means nothing else here would repaint the footer badge.
         # Post the same message action_cycle_mode posts so /mode and Shift+Tab agree.
         if cmd.name == "mode":
             self.post_message(ModeChanged(mode=self.runner.mode))
+        if cmd.name == "theme" and apply_theme(self):
+            # D91: /theme applies the palette live. The handler already made it
+            # the active palette, so apply_theme() (no name) registers it on the
+            # running app; an unknown name leaves the active palette alone, so
+            # the repaint is a no-op. ThemeChanged repaints the store-bound
+            # widgets (they re-bake their literal hex off store.theme).
+            from ziro_cli.tui.theme import active
+
+            self.post_message(ThemeChanged(theme=active().name))
         coro = self.runner.pending_coro
         if coro is not None:
             self.runner.pending_coro = None
@@ -1919,21 +2600,23 @@ class ZiroTUI(App):
             # …) are utility ops on the SAME session, never a session switch — so
             # they must NOT clear the transcript (unlike /agent /model /thread, which
             # have bespoke branches above and clear via their own _switch calls).
-            self._switch(
-                cast("Coroutine[Any, Any, None]", coro),
-                f"/{cmd.name} {arg}".strip(),
-                clear=False,
-            )
+            if cmd.name in _UTILITY_COMMANDS:
+                # A plugin install is NOT a session switch: it must not be announced
+                # as one ("Switching /plugins install ..."), and the transcript stays.
+                self._run_utility(
+                    cast("Coroutine[Any, Any, None]", coro),
+                    f"/{cmd.name} {arg}".strip(),
+                )
+            else:
+                self._switch(
+                    cast("Coroutine[Any, Any, None]", coro),
+                    f"/{cmd.name} {arg}".strip(),
+                    clear=False,
+                )
         # F36: a plugins mutation may add/remove prompt-macro commands — commit runs
         # synchronously in the handler, so re-surface them into the live registry now.
-        if cmd.name in ("plugins", "plugin", "reload-plugins") and self.commands is not None:
-            try:
-                from ziro_cli.commands.prompt_macros import register_plugin_prompt_commands
-
-                register_plugin_prompt_commands(self.commands)
-                self.query_one(CommandSuggestions).set_commands(self.commands.all())
-            except Exception:  # noqa: BLE001 — never wedge the UI on a refresh
-                pass
+        if cmd.name in ("plugins", "plugin", "reload-plugins"):
+            self._refresh_plugin_commands()
         # Final review FIX 2: a typed "/plugins enable|disable|install|remove|reload"
         # runs through this fall-through path (not the PluginPanel), so the "Active
         # plugins" sidebar — otherwise only refreshed by the panel's own toggle/close
@@ -1942,6 +2625,13 @@ class ZiroTUI(App):
         # with the panel.
         if cmd.name in ("plugins", "plugin", "reload-plugins"):
             self._refresh_plugin_sidebar()
+            # A "/plugins config <id>" (or an enable that still needs its options)
+            # defers to the config modal: open it now that the command returned.
+            self._open_pending_plugin_config()
+            # D91: a plugin theme is replaced by the reload (the registry is
+            # rebuilt), so the TUI follows the new palette - the same re-apply
+            # the REPL does.
+            self._reapply_theme()
         # A prompt-macro command queues its expanded turn on pending_human — show a
         # clean plugin label (not the raw expanded blob), then drive it as a turn.
         human = self.runner.pending_human
@@ -1954,6 +2644,59 @@ class ZiroTUI(App):
             else:
                 log.add_user(f"/{cmd.name} {arg}".strip())
             self._start_turn(human)
+            return None
+        # A macro with trusted shell blocks or `context: fork` is finished off the
+        # input path (approvals, the fork run), then drives its turn if it makes one.
+        macro = getattr(self.runner, "pending_macro", None)
+        if macro is not None:
+            from ziro_cli.commands.prompt_macros import plugin_command_label
+
+            self.runner.pending_macro = None
+            log.write(f"[dim]{markup_escape(plugin_command_label(cmd.name, arg))}[/dim]")
+            return self._run_macro(macro, log)
+        return None
+
+    async def _run_macro(self, macro: "PendingMacro", log: TranscriptLog) -> None:
+        from ziro_cli.commands.macro_runner import finish_pending_macro
+
+        assert self.runner is not None
+
+        def notify(s: str) -> None:
+            log.write(f"[yellow]{markup_escape(s)}[/yellow]")
+
+        # The macro phase (shell steps, a blocking fork) counts as a running turn so /stop
+        # can cancel it and a line typed meanwhile is queued, not cancelling it.
+        self._busy = True
+        self._turn_active = True
+        self.query_one(WorkingIndicator).start("Running plugin command…  ·  Ctrl+S to stop")
+        self.post_message(BusyChanged(busy=True, turn_active=True))
+        human = None
+        try:
+            human = await finish_pending_macro(
+                self.runner, macro, approve=self._approve, submit=self._submit, notify=notify,
+            )
+        except asyncio.CancelledError:
+            log.write("[dim]■ stopped[/dim]")
+        finally:
+            self._busy = False
+            self._turn_active = False
+            self.post_message(BusyChanged(busy=False, turn_active=False))
+            self._close_approval_modal()
+        if human is not None:
+            await self._drive(human)
+        else:  # no turn follows, so replay what arrived meanwhile here
+            # D101: the wake is prepared BEFORE the queue drain, so it can be
+            # queued BEHIND the lines the user typed (a typed line wins).
+            if self._monitor_wake_due:
+                self.call_after_refresh(self._drain_monitor_wake)
+            if self._build_ready and (self._pending_input or self._pending_wakes or self._pending_reinvokes):
+                self.call_after_refresh(self._drain_pending)
+            if self._pending_subagent_events:
+                self.call_after_refresh(self._drain_subagent_events)
+            # D56: the plugin monitor lines that arrived during the turn are
+            # written to the transcript now that it is over.
+            if self._pending_monitor_lines:
+                self.call_after_refresh(self._flush_monitor_lines)
 
     _VOICE_ON_MSG = (
         "[green]Voice ON.[/green] [dim]Ctrl+R to start/stop recording "
@@ -2187,6 +2930,47 @@ class ZiroTUI(App):
 
         self.run_worker(run(), exclusive=True)
 
+    def _run_utility(self, coro: "Coroutine[Any, Any, None]", notice: str) -> None:
+        """Run a queued command coroutine that is a UTILITY op on the same session.
+
+        A plugin install (or a skills reindex) is not a session switch: the transcript
+        stays, and nothing is announced as a switch (the old path showed "Switching
+        /plugins install ..." and wrote the command into the transcript as one)."""
+        assert self.runner is not None  # only invoked from command handlers (build_ready)
+        if self._busy:
+            return
+        self._busy = True
+        self.query_one(WorkingIndicator).start(f"{notice}…")
+        self.run_worker(self._utility_worker(coro), exclusive=True)
+
+    async def _utility_worker(self, coro: "Coroutine[Any, Any, None]") -> None:
+        """The worker body ``_run_utility`` schedules: run the coroutine, refresh the
+        footer and the plugin sidebar, and open a config modal the command deferred."""
+        from ziro.plugins.text import printable_ascii
+
+        log = self.query_one(TranscriptLog)
+        try:
+            await self._submit(coro)
+            self._path_index = None
+            self._refresh_footer()
+            self._refresh_plugin_sidebar()
+            self._refresh_plugin_commands()  # the hot-load ran in `coro`: a confirmed plugin's `#` commands are new
+            await self._refresh_usage()
+        except ValueError as exc:  # ModelSwitchRefused carries a plugin hook's reason
+            log.write(f"[red]{markup_escape(printable_ascii(str(exc)))}[/red]")
+        except Exception as exc:  # noqa: BLE001 — never wedge the UI
+            log.write(f"[bold red]command failed:[/bold red] {markup_escape(printable_ascii(str(exc)))}")
+        finally:
+            self._busy = False
+            self.query_one(WorkingIndicator).stop()
+            # a command that queued work (a plugin install) may have deferred a config
+            # prompt: the modal opens now that the work is done.
+            self._open_pending_plugin_config()
+            if self._deferred_actions:
+                await self._drain_deferred_actions()
+            if self._build_ready and (self._pending_input or self._pending_wakes or self._pending_reinvokes):
+                self.call_after_refresh(self._drain_pending)  # lines typed meanwhile were queued: they run now, in order
+
     def _switch(
         self, coro: "Coroutine[Any, Any, None]", notice: str, *,
         clear: bool, replay_history: bool = False,
@@ -2218,9 +3002,14 @@ class ZiroTUI(App):
         replay/notice/error-handling sequence at turn end (``_defer_or_run`` /
         ``_drain_deferred_actions``) instead of a parallel re-implementation
         that could drift from what ``_switch`` does when run immediately."""
+        from ziro.plugins.text import printable_ascii
+
         log = self.query_one(TranscriptLog)
+        thread_before = getattr(self.runner, "thread_id", None)
         try:
             await self._submit(coro)
+            if getattr(self.runner, "thread_id", None) != thread_before:
+                self._drop_monitor_ui_state()  # the old thread's lines are not this one's
             self._path_index = None  # agent may have changed: re-read fs policy
             if clear:
                 log.clear()
@@ -2238,10 +3027,10 @@ class ZiroTUI(App):
             log.write(f"[green]{notice}[/green]  [dim]({self.runner.thread_id})[/dim]")
             if replay_history:
                 await self._replay_history()  # A3: show the resumed thread's history
-        except ValueError as exc:
-            log.write(f"[red]{exc}[/red]")
+        except ValueError as exc:  # ModelSwitchRefused carries a plugin hook's reason
+            log.write(f"[red]{markup_escape(printable_ascii(str(exc)))}[/red]")
         except Exception as exc:  # noqa: BLE001 — never wedge the UI
-            log.write(f"[bold red]switch failed:[/bold red] {exc}")
+            log.write(f"[bold red]switch failed:[/bold red] {markup_escape(printable_ascii(str(exc)))}")
         finally:
             self._busy = False
             self.query_one(WorkingIndicator).stop()
@@ -2260,7 +3049,7 @@ class ZiroTUI(App):
             if self._deferred_actions:
                 await self._drain_deferred_actions()
 
-    async def _start_new_thread(self) -> None:
+    async def _start_new_thread(self, *, clear: bool = False) -> None:
         """Start a fresh thread on the same agent/model — the ONE implementation
         behind every entry point: ``/new``, ``Ctrl+N``, the in-chat picker's
         "+ New thread" row, and ``/thread new`` (which absorbed the retired
@@ -2276,7 +3065,10 @@ class ZiroTUI(App):
         sole announcer. That keeps every spelling of "start a fresh thread"
         producing byte-identical transcript output."""
         assert self.runner is not None
-        self.runner.new_thread()
+        if clear:  # SessionEnd hooks run off the loop inside
+            await self.runner.clear_conversation()
+        else:
+            self.runner.new_thread()
         await self.runner._resync_plugin_mcp()
         self._refresh_plugin_sidebar()
         log = self.query_one(TranscriptLog)
@@ -2377,10 +3169,69 @@ class ZiroTUI(App):
         target.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
         log.write(f"[dim]Saved {len(rows)} messages → {target}[/dim]")
 
+    @property
+    def _turn_scheduled(self) -> bool:
+        """Whether a turn is scheduled in the exclusive worker (or its drain).
+
+        The flag follows the WORKER: a worker that was replaced or cancelled
+        before its coroutine took a first step never runs the coroutine's
+        ``finally`` (and Textual posts no state change for it either), so a
+        flag that only the coroutine clears would stay set forever and the TUI
+        would queue every later line. A cancelled or finished worker is
+        therefore not a scheduled turn."""
+        if not self._turn_scheduled_flag:
+            return False
+        worker = self._scheduled_worker
+        if worker is not None and (worker.is_cancelled or worker.is_finished):
+            self._turn_scheduled_flag = False
+            self._scheduled_worker = None
+        return self._turn_scheduled_flag
+
+    @_turn_scheduled.setter
+    def _turn_scheduled(self, value: bool) -> None:
+        self._turn_scheduled_flag = value
+        self._scheduled_worker = None  # the caller that schedules assigns the new worker
+
+    def _schedule_worker(self, coro: "Coroutine[Any, Any, None]") -> None:
+        """Run ``coro`` in the exclusive worker and mark a turn as SCHEDULED.
+
+        A worker that cannot even be created clears the mark again (and closes
+        the coroutine it will never await), so the TUI cannot stay stuck on
+        "queued (after current turn)"."""
+        self._turn_scheduled = True
+        try:
+            self._scheduled_worker = self.run_worker(coro, exclusive=True)
+        except BaseException:
+            self._turn_scheduled = False
+            coro.close()
+            raise
+
+    def on_worker_state_changed(self, event: "Worker.StateChanged") -> None:
+        """The scheduled turn's worker ended: whatever was queued behind it runs."""
+        from textual.worker import WorkerState
+
+        if event.worker is not self._scheduled_worker:
+            return  # an older worker's end: a newer turn was scheduled since
+        if event.state in (WorkerState.SUCCESS, WorkerState.ERROR, WorkerState.CANCELLED):
+            self._turn_scheduled = False
+            if self._pending_input or self._pending_wakes or self._pending_reinvokes:
+                self.call_after_refresh(self._drain_pending)
+
     def _start_turn(self, human: "HumanMessage") -> None:
         """Live-input path: schedule the turn in the exclusive worker (non-blocking,
-        so typing stays responsive). The queue-drain path awaits ``_drive`` directly."""
-        self.run_worker(self._drive(human), exclusive=True)
+        so typing stays responsive). The queue-drain path awaits ``_drive`` directly.
+
+        The flag marks the turn as SCHEDULED: the worker is exclusive, so a
+        second turn worker would cancel this one. Every other turn start (the
+        wake, the queue drain) checks it and waits instead."""
+        self._schedule_worker(self._drive_turn(human))
+
+    async def _drive_turn(self, human: "HumanMessage") -> None:
+        """Run one scheduled turn and clear the scheduled flag when it ends."""
+        try:
+            await self._drive(human)
+        finally:
+            self._turn_scheduled = False
 
     def _show_help(self) -> None:
         """/help: a scrollable popup listing commands grouped under
@@ -2413,7 +3264,8 @@ class ZiroTUI(App):
         self.post_message(BusyChanged(busy=True, turn_active=True))
         try:
             res = await self._submit_turn(human)
-            self._finalize_turn(res)
+            shown = await self.runner.display_reply(res) if self.runner is not None else None
+            self._finalize_turn(res, shown=shown)
             # F11: read the reply back aloud when voice is on (fail-open).
             if self._voice_on and self._voice_session is not None:
                 await asyncio.to_thread(self._voice_session.speak, res.reply)
@@ -2469,14 +3321,26 @@ class ZiroTUI(App):
             # from here would cancel this one mid-finally.
             if self._deferred_actions:
                 await self._drain_deferred_actions()
+            # D101: a monitor line that arrived during the turn may start the
+            # next one (the wake waits for the turn boundary). It is scheduled
+            # BEFORE the queue drain: the wake is queued BEHIND the lines the
+            # user typed (a typed line always wins), so the drain must see it.
+            if self._monitor_wake_due:
+                self.call_after_refresh(self._drain_monitor_wake)
             # Replay anything typed while the turn ran, in order, once it's done.
-            if self._build_ready and self._pending_input:
+            # The drain also carries the prepared monitor wake, so it is
+            # scheduled whenever the queue holds anything.
+            if self._build_ready and (self._pending_input or self._pending_wakes or self._pending_reinvokes):
                 self.call_after_refresh(self._drain_pending)
             # Phase 2: deliver background-subagent completions that arrived during
             # the turn, now that it's over (after input replay — a re-invoke turn
             # should not jump an actually-typed line).
             if self._pending_subagent_events:
                 self.call_after_refresh(self._drain_subagent_events)
+            # D56: the plugin monitor lines that arrived during the turn are
+            # written to the transcript now that it is over.
+            if self._pending_monitor_lines:
+                self.call_after_refresh(self._flush_monitor_lines)
             # F28 N1: the AI thread title lands fire-and-forget ~1-2s after the
             # first turn (ziro.core.thread_titles, via run_turn) — refresh the
             # footer once more so the generated name appears without waiting for
@@ -2580,12 +3444,18 @@ class ZiroTUI(App):
             log.commit_reasoning(elapsed)
             self._reasoning_t0 = None
 
-    def _finalize_turn(self, res: "TurnResult") -> None:
-        """Commit the streamed turn to scrollback + reconcile with res.reply."""
+    def _finalize_turn(self, res: "TurnResult", *, shown: str | None = None) -> None:
+        """Commit the streamed turn to scrollback + reconcile with res.reply. ``shown`` (MessageDisplay)
+        replaces only what is printed: state, the checkpoint and voice keep res.reply."""
         log = self.query_one(TranscriptLog)
         live = self.query_one(LiveTurn)
         self._commit_reasoning_if_open(log, live)
-        if live.has_answer:
+        if shown and shown != res.reply:
+            if live.has_answer:
+                live.take_answer()
+            log.add_agent(shown)
+            self._answer_committed = True
+        elif live.has_answer:
             log.add_agent(live.take_answer())
             self._answer_committed = True
         live.clear()
@@ -2595,6 +3465,12 @@ class ZiroTUI(App):
         # already equal res.reply — do not double-commit.
         if not self._answer_committed and res.reply:
             log.add_agent(res.reply)
+        # Plugin auto-update results, queued by its own thread: shown from here (the UI thread).
+        from ziro.plugins import autoupdate
+
+        for n in autoupdate.drain_notices():
+            self.notify(n, timeout=15, markup=False)
+        self._refresh_lsp_badge()
 
     def _set_phase(self, label: str) -> None:
         try:

@@ -90,8 +90,11 @@ def test_search_matches_name_and_description(tmp_path):
     assert {l.name for l in marketplace.search("markdown")} == {"notes"}   # by description
 
 
-def test_github_source_resolves_to_git_url(tmp_path):
-    from ziro.plugins import marketplace
+def test_github_source_resolves_to_git_url(tmp_path, monkeypatch):
+    from ziro.plugins import fetchers, marketplace
+
+    # hermetic: the probe really runs `ssh -T git@github.com`, which succeeds on a machine with a GitHub key
+    monkeypatch.setattr(fetchers, "ssh_github_ok", lambda: False)
 
     mkt = _make_marketplace(tmp_path / "mkts", "acme", [
         {"name": "remote", "description": "r",

@@ -46,6 +46,11 @@ class FakeProfile:
     # B4: /voice's lazy-build + guided-setup path reads this.
     voice_enabled: bool = False
 
+    def load_fs_config(self):
+        from ziro.fs.models import FsConfig
+
+        return FsConfig()
+
     def load_voice_config(self):
         from ziro.voice.models import VoiceConfig
 
@@ -253,6 +258,15 @@ def test_plugins_enable_unknown_id(monkeypatch):
     assert "no such plugin" in console.text.lower()
 
 
+def _drain(s):
+    """Run what the handler queued on ``pending_coro`` (the REPL awaits it; the TUI submits it)."""
+    import asyncio
+
+    coro, s.pending_coro = s.pending_coro, None
+    if coro is not None:
+        asyncio.run(coro)
+
+
 def _local_plugin_src(root, name="mp", *, dangerous=False):
     import json as _json
 
@@ -277,12 +291,14 @@ def test_plugins_install_stage_then_confirm(tmp_path, monkeypatch):
     s = make_session()
     c1 = FakeConsole()
     s.commands.get("plugins").handler(s, f"install {src}", c1)
+    _drain(s)  # the fetch runs in a worker thread behind pending_coro
     assert s.pending_plugin_install is not None
     assert "Plugin:" in c1.text  # consent manifest rendered
     assert "confirm" in c1.text.lower()
 
     c2 = FakeConsole()
     s.commands.get("plugin").handler(s, "confirm", c2)  # /plugin alias resolves
+    _drain(s)  # the commit runs in a worker thread behind pending_coro
     assert s.pending_plugin_install is None
     assert "installed" in c2.text.lower()
     assert "local/mp" in installer.list_installed()
@@ -299,6 +315,7 @@ def test_plugins_install_cancel_discards(tmp_path, monkeypatch):
 
     s = make_session()
     s.commands.get("plugins").handler(s, f"install {src}", FakeConsole())
+    _drain(s)
     assert s.pending_plugin_install is not None
     c = FakeConsole()
     s.commands.get("plugins").handler(s, "cancel", c)
@@ -335,6 +352,7 @@ def test_plugins_marketplace_add_list_search(tmp_path, monkeypatch):
 
     c2 = FakeConsole()
     s.commands.get("plugins").handler(s, "marketplace search git", c2)
+    _drain(s)
     assert "acme:git-tools" in c2.text
 
 
@@ -412,6 +430,10 @@ def test_make_config_shape():
         # plugin-config (Task 7b): FakeProfile has no load_plugin_config, so
         # ChatSession.__post_init__ resolves plugin_gate to None (no gating).
         "plugin_gate": None,
+        # PR 2 Task 6 (D66): the REPL is interactive, so plugin shell/tools are not inert.
+        "plugins_headless": False,
+        # D56: the REPL is an interactive session, so plugin monitors run here.
+        "monitors": True,
     }
     assert "callbacks" not in cfg  # no langfuse handler attached
 
@@ -780,7 +802,7 @@ def test_rebuild_for_agent_reassigns_objects(monkeypatch):
     )
     monkeypatch.setattr(
         sess_mod, "build_graph",
-        lambda llm, store, cp, registry, profile, model=None, provider=None: "NEW_GRAPH",
+        lambda llm, store, cp, registry, profile, model=None, provider=None, **_kw: "NEW_GRAPH",
     )
 
     s = make_session()
@@ -851,7 +873,7 @@ def test_rebuild_for_model_reassigns_llm_keeps_registry(monkeypatch):
     )
     monkeypatch.setattr(
         sess_mod, "build_graph",
-        lambda llm, store, cp, registry, profile, model=None, provider=None: "NEW_G",
+        lambda llm, store, cp, registry, profile, model=None, provider=None, **_kw: "NEW_G",
     )
 
     asyncio.run(s.rebuild_for_model("vendor/new-model"))
@@ -874,20 +896,21 @@ def test_both_entry_points_use_register_builtins():
     r2 = CommandRegistry()
     register_builtins(r2)
     assert {c.name for c in r1.all()} == {c.name for c in r2.all()}
-    # the shipped set: /clear/theme retired, /threads collapsed into /thread as
-    # an alias. Flavour is chosen once at launch and is NOT switchable mid-chat,
-    # so there is deliberately no /flavour command. F40 adds /reload-skills; F42
+    # the shipped set: /threads collapsed into /thread as an alias. Flavour is
+    # chosen once at launch and is NOT switchable mid-chat, so there is
+    # deliberately no /flavour command. F40 adds /reload-skills; F42
     # adds /plugins + /reload-plugins; /new is the dedicated spelling of
     # /thread new (2026-07-15); /memory (D8) lists/forgets project-memory facts;
     # /scratch (2026-07-16) lists/clears the thread's tmp:// scratch dir (21);
     # /sidebar (Task 6) toggles the TUI's right pane (default off). /mode
-    # (Task 9, Spec B) shows/switches the agent's execution mode.
+    # (Task 9, Spec B) shows/switches the agent's execution mode. D91 restores
+    # /theme (the UI theme list) as a dedicated command.
     assert {c.name for c in r1.all()} == {
         "help", "agent", "thread", "model", "img", "save", "quit",
         "voice", "think", "mcp", "skills", "stop",
         "capability", "user", "settings", "reload-skills",
         "plugins", "reload-plugins", "new", "memory", "scratch", "sidebar",
-        "mode", "tasks",
+        "mode", "tasks", "clear", "compact", "output-style", "theme", "lsp",
     }
 
 
@@ -1218,8 +1241,7 @@ def test_retired_commands_hint_and_consume():
         res = registry.dispatch(f"/{name}", session=None, console=console)  # type: ignore[arg-type]
         assert res.handled and not res.quit
     out = console.export_text()
-    assert "merged into /thread new" in out
-    assert "moved into /settings" in out
+    assert "removed: a flavour is chosen once at launch" in out
 
 
 def test_unknown_command_still_falls_through():

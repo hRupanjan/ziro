@@ -684,3 +684,39 @@ def test_spawn_subagent_detach_refused_over_max_spawns_per_thread(monkeypatch):
     assert "in the background as" in first
     assert "spawn budget reached" in second
     assert "max_spawns_per_thread" in second
+
+
+class _ForcedLibrary:
+    """Minimal subagent library: one profile that asks to always run detached."""
+
+    def profile(self, agent_id):
+        import types
+
+        return types.SimpleNamespace(agent_id=agent_id, force_background=True)
+
+    def profiles(self, include_disabled=False):
+        return []
+
+
+@pytest.mark.parametrize("mode, detaches", [("auto", True), ("never", False)])
+def test_force_background_profile_detaches_unless_never(monkeypatch, mode, detaches):
+    import types
+
+    from ziro.subagents.tool import make_subagent_tools
+
+    monkeypatch.setattr(orch, "run_subagent", _fake_run("forced-result"))
+    policy = SpawnPolicy(allowed_children=["fd:bg"], background=mode)
+    tools = {t.name: t for t in make_subagent_tools(types.SimpleNamespace(subagents=_ForcedLibrary()), policy)}
+
+    async def go():
+        out = await _call(
+            tools["spawn_subagent"],
+            {"agent_id": "fd:bg", "task": "t", "state": {}, "background": False},
+            "forced-" + mode,
+        )
+        orch.close_subagent_bg("forced-" + mode)
+        return _text(out)
+
+    text = asyncio.run(go())
+    assert ("Started subagent" in text and "in the background" in text) is detaches
+    assert ("forced-result" in text) is (not detaches)

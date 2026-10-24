@@ -26,7 +26,9 @@ def pytest_collection_modifyitems(config, items):
         if "tests/e2e/" not in item.nodeid.replace("\\", "/"):
             continue
         item.add_marker(pytest.mark.e2e)
-        if ci_skip is not None:
+        # tests/e2e/hermetic needs no key, no Langfuse and no network (a local scripted model), so CI
+        # may run it where tui-test exists; it stays out of `-m "not e2e"` because a launch costs ~8 s.
+        if ci_skip is not None and "tests/e2e/hermetic/" not in item.nodeid.replace("\\", "/"):
             item.add_marker(ci_skip)
 
 

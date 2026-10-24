@@ -89,7 +89,7 @@ def test_host_provider_replaces_and_sorts():
         key, order = "memory", 5
         async def snapshot(self, turn): return None
     got = merge_providers(builtin_providers(FakeMemory(), None), [H()])
-    assert [p.key for p in got] == ["memory", "agents_md", "mode", "skills", "todos"]
+    assert [p.key for p in got] == ["memory", "agents_md", "mode", "skills", "todos", "monitors"]
     assert isinstance(got[0], H)
 
 

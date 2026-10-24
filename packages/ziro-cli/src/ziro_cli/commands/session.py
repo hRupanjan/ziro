@@ -14,12 +14,15 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Awaitable
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Literal, cast
 
 from langchain_core.runnables import RunnableConfig
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from langchain_core.callbacks import BaseCallbackHandler
     from langchain_core.language_models import BaseChatModel
     from langchain_core.messages import HumanMessage
@@ -28,12 +31,19 @@ if TYPE_CHECKING:
     from langgraph.store.base import BaseStore
 
     from ziro_cli.commands.registry import CommandRegistry
+    from ziro_cli.repl_input import ReplInput
     from ziro.core.agent_profiles import AgentProfile
+    from ziro.lsp.manager import LspManager
+    from ziro.plugins.invocables import PendingMacro
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
+    from ziro.graph.interrupts import InterruptRequest, InterruptResponse
+    from ziro.hooks.runner import HookRunner
+    from ziro.fs.models import FsConfig
     from ziro.io.attachments import AttachmentConfig
     from ziro.modes.models import ModesConfig
     from ziro.spec import PluginConfig
+    from ziro.subagents.orchestrator import SpawnContext
     from ziro.tools.mcp_manager import McpManager
     from ziro.tools.registry import ToolRegistry
     from ziro.voice.pipeline import VoiceSession
@@ -45,6 +55,39 @@ def _new_thread_id() -> str:
 
 def _empty_config() -> RunnableConfig:
     return {}
+
+
+def _move_monitors(
+    old_thread_id: str, new_thread_id: str, *, drop_lines: bool = False
+) -> None:
+    """The plugin monitors follow the thread that is now active.
+
+    They are session level (a thread switch does not stop them), so their
+    lines are re-keyed to the new thread: the model of that thread reads them
+    and the REPL prints them there. ``drop_lines`` drops them instead
+    (``/clear``: the conversation was cleared).
+
+    Never raises: a broken monitor state must not break the switch."""
+    try:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        get_monitor_manager().switch_thread(
+            old_thread_id, new_thread_id, drop_pending=drop_lines
+        )
+    except Exception:  # noqa: BLE001 - a clear must never raise
+        pass
+
+
+def _drop_monitor_lines(thread_id: str) -> None:
+    """Drop the monitor lines a cleared conversation had not read.
+
+    Never raises: a broken monitor state must not break the clear."""
+    try:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        get_monitor_manager().drop_thread_lines(thread_id)
+    except Exception:  # noqa: BLE001 - a clear must never raise
+        pass
 
 
 def build_graph(*args: Any, **kwargs: Any) -> Any:
@@ -89,9 +132,16 @@ class ChatSession:
     # F18: live MCP connection manager (owns sessions; a /mcp command + the F17
     # panel drive it). Rebuilt on /agent; preserved across /model.
     mcp_manager: "McpManager | None" = None
+    # PR 8: plugin language servers of this session (ziro/lsp/); None until a trusted, active plugin
+    # declares one. One manager per session: reconciled on a rebuild/switch, ended by shutdown_lsp.
+    lsp_manager: "LspManager | None" = None
+    spawn_ctx: "SpawnContext | None" = None
+    # the one hook runner of this session (graph, spawn context, model-switch events); rebuilt with the graph
+    _hook_runner: "HookRunner | None" = field(default=None, init=False, repr=False)
     graph: "CompiledStateGraph | None" = None
     config: RunnableConfig = field(default_factory=_empty_config)
     attach_cfg: "AttachmentConfig | None" = None
+    fs_cfg: "FsConfig | None" = None  # the file policy of the last agent build: `read_file` and the lsp tools share it
     # plugin-config: the plugin policy ceiling for this agent (None ⇒ no gating,
     # today's behavior). Resolved once in __post_init__ (AFTER flavour activation
     # — flavour activation changes what the config loaders see, same invariant as
@@ -120,9 +170,23 @@ class ChatSession:
     # human message). `@path` references are expanded in the graph, not here.
     pending_coro: "Awaitable[None] | None" = None
     pending_human: "HumanMessage | None" = None
+    # a # run with trusted shell blocks or `context: fork`: the front-end finishes it
+    pending_macro: "PendingMacro | None" = None
     # F34.3: a staged (fetched, not-yet-committed) plugin install awaiting a
     # /plugins confirm|cancel decision (surface-agnostic consent, no blocking).
     pending_plugin_install: "Any" = None
+    # A command source waiting for its ask-first yes: (install arg, ref, exact command text).
+    pending_plugin_command: tuple[str, str | None, str] | None = None
+    # An installed plugin whose update is pending trust, waiting for /plugins confirm.
+    pending_plugin_retrust: tuple[str, str] | None = None
+    # The REPL's ONE reader of the terminal (the producer task in ziro_cli/main.py
+    # owns it). A slash command that needs an answer (e.g. `/plugins config`)
+    # asks THIS reader, so exactly one reader consumes each line: a second reader
+    # on the same stdin races the chat reader and the typed answer is sent to the
+    # model as a chat message. None outside the REPL (the TUI has its own input).
+    repl_input: "ReplInput | None" = None
+    # `/plugins trust <id>` step one: (plugin id, content hash) whose grants were shown
+    pending_plugin_trust: tuple[str, str] | None = None
 
     # The turn task currently in flight (the REPL loop runs each turn as a task and
     # parks it here so /stop can cancel it mid-flight). None between turns.
@@ -176,6 +240,10 @@ class ChatSession:
             pass
 
     # ---- turn control ----
+
+    def _plugins_headless(self) -> bool:
+        """The REPL is attended (the config says ``plugins_headless: False``), so trust may be recorded."""
+        return False
 
     def request_stop(self) -> bool:
         """Cancel the in-flight turn, if any. Returns True if a live turn was
@@ -241,6 +309,10 @@ class ChatSession:
 
         set_thread_mode(self.thread_id, name)
         self.mode = name
+        # D56: the mode is part of the chain a plugin monitor is vetted with,
+        # so a monitor that runs under the new mode is vetted again (and one
+        # the new mode refuses is stopped).
+        self._revalidate_monitors()
 
     def cycle_mode(self) -> str:
         """Advance to the next mode in the agent's list (wrapping) and persist
@@ -280,8 +352,16 @@ class ChatSession:
                 # the thread's active plugin set through (active_ids_from_configurable).
                 # None ⇒ no gating (today's behavior).
                 "plugin_gate": self.plugin_gate,
+                # The REPL is an interactive session: trusted plugin agents keep tools.
+                "plugins_headless": False,
+                # D56: the REPL is an interactive session, so plugin monitors run
+                # here (the key is the single start seam's gate). `-p`, a queue
+                # job and the SDK never set it.
+                "monitors": True,
             },
         }
+        if self.lsp_manager is not None:  # PR 8: the graph seam and the child config read it
+            cfg["configurable"]["lsp_manager"] = self.lsp_manager
         if self.langfuse_handler is not None:
             cfg["callbacks"] = [self.langfuse_handler]
             cfg["metadata"] = {
@@ -318,10 +398,13 @@ class ChatSession:
         from ziro.tools.bootstrap import register_subagent_tools
 
         assert self.tool_registry is not None  # rebuild_for_agent runs first at startup
-        # F30: NOT wired here (unlike TurnRunner._wire_graph) — a `_FakeProfile` test
-        # double used across test_session_coupling.py lacks `load_hooks_config`, so
-        # wiring this legacy REPL path would require test-fixture plumbing outside
-        # this task's scope. runner stays None: safe, behavior-identical to today.
+        from ziro.graph.graph import build_hook_runner
+
+        # One runner per session, as in TurnRunner._wire_graph: build_hook_runner tolerates a
+        # profile without load_hooks_config (a test double), which gets no native hooks.
+        hook_runner = build_hook_runner(self.profile, headless=self._plugins_headless(), top_level=True)
+        hook_runner.adopt_session(self._hook_runner)  # a rebuild is not a new session
+        self._hook_runner = hook_runner
         spawn_ctx = SpawnContext(
             llm=self.llm, store=self.store, checkpointer=self.checkpointer,
             registry=self.tool_registry,
@@ -330,12 +413,15 @@ class ChatSession:
             skills=getattr(self.profile, "skill_library", None),
             memory_write_kinds=profile_write_kinds(self.profile),
             ceiling=build_spawn_ceiling(self.profile),
+            runner=hook_runner,
         )
+        self.spawn_ctx = spawn_ctx
         register_subagent_tools(self.tool_registry, spawn_ctx, self.profile)
         self.graph = build_graph(
             self.llm, self.store, self.checkpointer,
             registry=self.tool_registry, profile=self.profile,
             model=self.active_model, provider=self.active_provider,
+            hook_runner=hook_runner,
         )
         self.config = self._make_config()
 
@@ -390,7 +476,11 @@ class ChatSession:
         self.active_provider = profile.provider or get_default_provider()
         self.active_model = compatible_model(profile.model, self.active_provider)
 
+        self.fs_cfg = profile.load_fs_config()
         self.tool_registry = build_local_registry(self.store, profile=profile)
+        # PR 8: plugin LSP servers + lsp:* tools for the new agent (the following _bind_graph
+        # rebuilds self.config, which carries the manager).
+        self._resync_plugin_lsp()
         # F18: live MCP connection manager replaces the stateless build+ingest. A
         # prior manager (agent switch) is torn down first. connect_all is non-fatal.
         if self.mcp_manager is not None:
@@ -410,8 +500,38 @@ class ChatSession:
         self.mcp_manager = McpManager(self.tool_registry, mcp_cfg)
         await self.mcp_manager.connect_all()
         self._bind_graph()
+        # D56: the new agent has its own shell policy, so the plugin monitors
+        # that are running are vetted again (and one the new agent refuses is
+        # stopped).
+        self._revalidate_monitors()
 
-    async def rebuild_for_model(self, model: str) -> None:
+    def _revalidate_monitors(self) -> None:
+        """Re-vet the running plugin monitors (an agent or a mode switch)."""
+        try:
+            from ziro.core.paths import resolve_workspace_root
+            from ziro.plugins.monitors import revalidate_monitors
+
+            revalidate_monitors({
+                "agent_id": getattr(self.profile, "agent_id", None),
+                "thread_id": getattr(self, "thread_id", None),
+                "workspace": str(resolve_workspace_root()),
+            })
+        except Exception:  # noqa: BLE001 - a broken chain holds nothing back
+            pass
+
+    async def _state_messages(self) -> list:
+        """The live thread's checkpointed messages (empty on any miss), for the model-switch events."""
+        try:
+            assert self.graph is not None
+            snapshot = await self.graph.aget_state(self.config)
+            return list(snapshot.values.get("messages", [])) if snapshot else []
+        except Exception:  # noqa: BLE001 - a hook payload detail, never worth failing a switch
+            return []
+
+    async def rebuild_for_model(
+        self, model: str, *, source: Literal["command", "picker"] | None = None,
+        approve: Callable[[InterruptRequest], Awaitable[InterruptResponse]] | None = None,
+    ) -> None:
         """/model <id>: change the model -> rebuild the llm (and the graph that binds
         it). Tool-registry is unchanged; only the bound model + provider differ.
 
@@ -419,7 +539,11 @@ class ChatSession:
         model choice carries its OWN provider (inferred from the id), overriding
         the agent's pin/default, and persists to the thread so a later /thread
         switch or resume restores it (mirrors TurnRunner._resolve_provider_model /
-        switch_model)."""
+        switch_model).
+
+        ``source`` marks a switch the user asked for (D78, mirrors TurnRunner.switch_model):
+        PreModelSwitch may refuse it (``ModelSwitchRefused``) or ask the human via ``approve``,
+        PostModelSwitch follows. ``None`` is an internal rebind and fires nothing."""
         from ziro.core.config import get_default_provider
         from ziro.llm.capabilities import provider_of_model
 
@@ -427,6 +551,12 @@ class ChatSession:
             provider_of_model(model) or self.active_provider
             or self.profile.provider or get_default_provider()
         )
+        prev, data = self.active_model or "", None
+        if source is not None and self._hook_runner is not None:
+            from ziro.hooks.model_switch import gate_model_switch, model_switch_data
+
+            data = model_switch_data(prev, model, model, source, await self._state_messages())
+            await gate_model_switch(self._hook_runner, self.config, data, approve)
         # F15: _build_override_llm threads the CURRENT effort so a /model swap
         # preserves the chosen effort.
         self._build_override_llm(model, provider)
@@ -436,6 +566,11 @@ class ChatSession:
 
         set_thread_llm(self.thread_id, provider, model)
         self._bind_graph()
+        if data is not None and self._hook_runner is not None:
+            from ziro.hooks.model_switch import post_model_switch
+
+            await post_model_switch(
+                self._hook_runner, self.config, self.thread_id, {**data, "to_model": model})
 
     async def rebuild_for_effort(self, effort: str) -> None:
         """/think <high|medium|low|off>: re-bind the LLM at a new reasoning effort and
@@ -480,6 +615,41 @@ class ChatSession:
         self._last_flavour = await apply_flavour(manifest, self, manager, mode="auto")
         return self._last_flavour
 
+    @asynccontextmanager
+    async def turn_overrides(self, overrides: "Mapping[str, object] | None") -> AsyncIterator[None]:
+        """D87, REPL twin of ``TurnRunner._turn_overrides``: a ``#`` run's model,
+        effort and disallowed-tools apply to the turn it starts, then restore. The
+        model pins to the active provider (one pair); tools are only ever removed;
+        ``set_thread_llm`` is never called, so the thread's own choice is untouched."""
+        if not overrides:
+            yield
+            return
+        from ziro.core.config import get_default_model
+        from ziro.llm.model_tiers import resolve_model_token
+
+        saved = (self.llm, self.active_model, self.reasoning_effort)
+        model, effort, exclude = (overrides.get(k) for k in ("model", "effort", "exclude_tools"))
+        rebuilt = bool(model or effort)
+        try:
+            if effort:
+                self.reasoning_effort = str(effort)
+            if rebuilt:
+                current = self.active_model or self.profile.model or get_default_model()
+                target = (resolve_model_token(str(model), self.active_provider) if model and self.active_provider else None) or current
+                self._build_override_llm(target, self.active_provider)
+                self.active_model = target
+                self._bind_graph()
+            if exclude:
+                self.config["configurable"]["turn_exclude_tools"] = list(cast("list[str]", exclude))
+            yield
+        finally:
+            try:
+                self.llm, self.active_model, self.reasoning_effort = saved
+                if rebuilt:
+                    self._bind_graph()
+            finally:
+                self.config["configurable"].pop("turn_exclude_tools", None)
+
     def switch_thread(self, thread_id: str) -> None:
         """/thread <id>: resume/switch a thread — restore its stored (provider,
         model) choice AND rebind the llm/graph to it when the pair actually
@@ -495,7 +665,13 @@ class ChatSession:
 
         prev = (self.active_provider, self.active_model)
         self._close_bash_session()
+        old_thread = getattr(self, "thread_id", "")
         self.thread_id = thread_id
+        self.pending_macro = None  # a queued macro belongs to the thread it was typed in
+        self.pending_plugin_trust = None
+        # The plugin monitors are session level: their lines follow the thread
+        # that is now active (the model of that thread reads them).
+        _move_monitors(old_thread, thread_id)
         stored_provider, stored_model = thread_llm(thread_id)
         if stored_model:
             provider = (stored_provider or provider_of_model(stored_model)
@@ -513,14 +689,62 @@ class ChatSession:
             self._bind_graph()
         else:
             self.config = self._make_config()
+        if (provider, model) != prev and self._hook_runner is not None:
+            from ziro.hooks.model_switch import fire_resume_switch, model_switch_data
+
+            fire_resume_switch(self._hook_runner, self.config, thread_id,
+                               model_switch_data(prev[1] or "", model, model, "resume", []))
         # Thread-scoped plugins: reconcile MCP + refresh the sidebar for the new
         # thread's active set at the next turn-end boundary.
         self.pending_coro = self._resync_plugin_mcp()
 
+    def _resync_plugin_lsp(self) -> None:
+        """PR 8: reconcile plugin LSP servers + lsp:* tools for this thread and agent. Headless is
+        the session's own answer (the REPL is attended, so False, as ``plugins_headless`` in the
+        config says); ``shutdown_lsp`` (the REPL's teardown) and the manager's atexit hook end the
+        servers. Never raises."""
+        if self.tool_registry is None:
+            return
+        try:
+            from ziro.core.paths import resolve_workspace_root
+            from ziro.lsp import sync_session_lsp
+
+            self.lsp_manager = sync_session_lsp(
+                self.lsp_manager, self.tool_registry, thread_id=self.thread_id, gate=self.plugin_gate,
+                headless=self._plugins_headless(), workspace=resolve_workspace_root(),
+                fs_cfg=self.fs_cfg or self.profile.load_fs_config())
+            conf = self.config.get("configurable")
+            if conf is not None:  # in place: session_start_source / turn_exclude_tools must survive
+                if self.lsp_manager is not None:
+                    conf["lsp_manager"] = self.lsp_manager
+                else:
+                    conf.pop("lsp_manager", None)
+        except Exception:  # noqa: BLE001 - LSP is optional; never break a switch
+            from loguru import logger
+
+            logger.opt(exception=True).debug("LSP resync skipped")
+
+    async def shutdown_lsp(self) -> None:
+        """Stop the plugin language servers (bounded: a short grace, then the group kill). The REPL's
+        session end calls it first. Never raises; a cancelled teardown still kills the groups."""
+        mgr, self.lsp_manager = self.lsp_manager, None
+        if mgr is None:
+            return
+        self.config.get("configurable", {}).pop("lsp_manager", None)
+        try:
+            await mgr.ashutdown()
+        except asyncio.CancelledError:
+            mgr.kill_all_now()
+            raise
+        except Exception:  # noqa: BLE001 - never raise during teardown
+            mgr.kill_all_now()
+
     async def _resync_plugin_mcp(self) -> None:
         """Reconcile the live McpManager to THIS thread's active plugin set (connect
         newly-active plugin servers, disconnect ones the thread deactivated). Cheap
-        no-op when there is no manager. Best-effort — never raises into the loop."""
+        no-op when there is no manager. Best-effort, never raises into the loop.
+        Also reconciles the plugin LSP servers, which need no MCP manager."""
+        self._resync_plugin_lsp()
         mgr = getattr(self, "mcp_manager", None)
         prof = getattr(self, "profile", None)
         if mgr is None or prof is None:
@@ -547,9 +771,46 @@ class ChatSession:
         """/clear: start a fresh thread on the SAME agent/model (drops in-context
         history for the new turns; old checkpoints remain resumable by id)."""
         self._close_bash_session()
+        old_thread = getattr(self, "thread_id", "")
+        # D101: the monitors survive a /clear, but the lines the cleared
+        # conversation had not read belong to the thread that is gone.
+        _drop_monitor_lines(old_thread)
         self.thread_id = _new_thread_id()
+        self.pending_macro = None
+        self.pending_plugin_trust = None
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self.config = self._make_config()
+        if self.lsp_manager is not None:  # the servers' gate is the NEW thread's active set
+            self._resync_plugin_lsp()
+        _move_monitors(old_thread, self.thread_id)
+
+    async def end_session(self, reason: str = "other") -> None:
+        """SessionEnd for the current thread, off the loop and bounded (never raises)."""
+        from ziro.runtime.runner import afire_session_end
+
+        await afire_session_end(self.profile, self.thread_id, reason=reason, runner=self._hook_runner)
+
+    async def clear_conversation(self) -> None:
+        """/clear (D96): SessionEnd (reason ``clear``) for the old thread, then a fresh thread whose first
+        SessionStart has source ``clear``. Old checkpoints stay resumable by id."""
+        old = self.thread_id
+        await self.end_session("clear")
+        # D101: the monitors survive a /clear, but the lines the cleared
+        # conversation had not read belong to the thread that is gone.
+        _drop_monitor_lines(old)
+        self.clear_thread()
+        # The rest of the per-thread state follows the new thread (the lines
+        # that arrive from now on belong to it).
+        _move_monitors(old, self.thread_id)
+        self.config["configurable"]["session_start_source"] = "clear"
+
+    async def compact_now(self, instructions: str = "") -> list[str]:
+        """/compact [instructions] (D96): compact this thread now, no model call. Returns the notices."""
+        from ziro.compaction.node import run_manual_compaction
+
+        assert self.graph is not None
+        return await run_manual_compaction(self.graph, self.config, enabled=self.profile.load_compaction_config().enabled,
+                                           instructions=instructions)
 
     async def delete_thread(self, thread_id: str) -> bool:
         """/threads (Del) · REPL ``/thread delete <n|id>``: permanently delete a
@@ -577,10 +838,18 @@ class ChatSession:
 
         touch_user(user_id)  # validates + stamps + sets last_user
         self._close_bash_session()
+        old_thread = getattr(self, "thread_id", "")
         self.user_id = user_id
         self.thread_id = _new_thread_id()
+        self.pending_macro = None
+        self.pending_plugin_trust = None
         self.mode = "normal"  # a brand-new thread has no stored mode yet
         self.config = self._make_config()
+        if self.lsp_manager is not None:  # the servers' gate is the NEW thread's active set
+            self._resync_plugin_lsp()
+        # The plugin monitors are session level: their lines follow the thread
+        # that is now active.
+        _move_monitors(old_thread, self.thread_id)
 
     async def get_state_messages(self) -> list:
         """Read the live thread's checkpointed messages (empty list on any miss).

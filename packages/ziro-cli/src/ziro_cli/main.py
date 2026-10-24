@@ -2,7 +2,8 @@ import argparse
 import asyncio
 import threading
 import uuid
-from typing import Any, TextIO
+from collections.abc import MutableMapping
+from typing import TYPE_CHECKING, Any, TextIO
 
 from rich.console import Console, Group
 from rich.markdown import Markdown
@@ -11,6 +12,13 @@ from rich.text import Text
 from rich.theme import Theme as RichTheme
 
 from ziro_cli.tui.theme import ASH, BONE, NEON, SLATE
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from langchain_core.messages import HumanMessage
+
+    from ziro_cli.commands.session import ChatSession
+
 # F26: the rest of the app surface (commands/session/graph/memory) pulls in the graph
 # stack (torch). It is used only by the REPL ``chat`` and is imported lazily there, so
 # ``import ziro_cli.main`` stays torch-free and the TUI shell (``_launch_tui``) can paint
@@ -66,6 +74,50 @@ def _resolve_initial_theme(flag: str | None) -> str:
     return flag or get_theme_pref() or "ziro"
 
 
+def _initial_theme_state(flag: str | None) -> tuple[str, bool]:
+    """The startup theme and whether it still has to be applied later.
+
+    A PLUGIN theme (``<plugin>:<slug>``) cannot resolve before the plugin
+    registry exists, and the registry is only built by the engine build - so
+    the palette is applied after that build (like the TUI's ``attach_runner``).
+    The second value is True when the theme is still pending."""
+    from ziro_cli.tui.theme import set_active
+
+    theme_name = _resolve_initial_theme(flag)
+    try:
+        set_active(theme_name)
+    except Exception:  # noqa: BLE001 — unknown saved/flagged theme → ziro
+        set_active("ziro")
+        return theme_name, True
+    return theme_name, False
+
+
+def _apply_startup_theme(console: Console, theme_name: str) -> bool:
+    """Apply the startup theme NOW that the plugin registry exists (D91).
+
+    A PLUGIN theme (``<plugin>:<slug>``) cannot resolve before the engine
+    build created the registry, so the REPL applies it here - exactly like the
+    TUI's ``attach_runner`` does. Returns True when the theme was applied; a
+    theme that is really gone (its plugin was removed, or the name is a typo)
+    falls back to the default and the user is told why."""
+    from rich.markup import escape
+
+    from ziro_cli.tui.theme import active, set_active, to_rich_theme
+
+    try:
+        set_active(theme_name)
+    except Exception:  # noqa: BLE001 — an unknown theme is not fatal
+        console.print(
+            f'[yellow]Theme "{escape(theme_name)}" is not available; using "ziro".[/yellow]'
+        )
+        return False
+    # The console was built with the default palette: the new one is pushed on
+    # top of it, so the themed styles (you, agent, meta, wordmark, rule.line)
+    # follow the plugin palette.
+    console.push_theme(to_rich_theme(active()))
+    return True
+
+
 def _resolve_headless_flavour(flag: str | None, user_id: str) -> str | None:
     """Headless (-p / chat_once) flavour resolution — never prompts: --flavour
     flag > the user's remembered last_flavour > the sole configured flavour
@@ -87,6 +139,29 @@ def _resolve_headless_flavour(flag: str | None, user_id: str) -> str | None:
     return names[0] if len(names) == 1 else None
 
 
+async def _take_pending_turn(session: "ChatSession", console: Console) -> "HumanMessage | None":
+    """The turn a handled command queued: a macro (it wins over ``pending_human``) finished
+    first, else the plain human message. ``None`` when nothing was queued or the macro aborted."""
+    import rich.markup
+
+    from ziro.graph.interrupts import render_interactive
+    from ziro_cli.commands.macro_runner import finish_pending_macro
+
+    async def _inline(c):  # type: ignore[no-untyped-def]
+        return await c
+
+    macro, session.pending_macro = session.pending_macro, None
+    human, session.pending_human = session.pending_human, None
+    if macro is None:
+        return human
+    return await finish_pending_macro(
+        session, macro,
+        approve=lambda req: asyncio.to_thread(render_interactive, req, console),
+        submit=_inline,
+        notify=lambda s: console.print(f"[yellow]{rich.markup.escape(s)}[/yellow]"),
+    )
+
+
 async def chat(
     user_id: str,
     thread_id: str | None = None,
@@ -98,15 +173,17 @@ async def chat(
     flavour: str | None = None,
     mode: str | None = None,
 ) -> None:
-    from ziro_cli.tui.theme import active, set_active, to_rich_theme
+    from ziro_cli.tui.theme import active, to_rich_theme
     # F26: lazy (pull the graph stack / torch) — keeps `import ziro_cli.main` torch-free.
     from ziro_cli.commands.builtins import _print_resume_history, is_stop_command, register_builtins
     from ziro_cli.commands.registry import CommandRegistry
     from ziro_cli.commands.session import ChatSession
+    from ziro_cli.repl_input import ReplInput
     from ziro.core.agent_profiles import select_profile
     from ziro.core.config import get_langfuse_handler
     from ziro.graph.interrupts import InterruptRequest, render_interactive
     from ziro.graph.state import collect_turn_reply, extract_text
+    from ziro.hooks.display import display_text
     from ziro.io.attachments import build_turn
     from ziro.memory.checkpointer import get_checkpointer
     from ziro.memory.store import get_store
@@ -114,6 +191,7 @@ async def chat(
     from langgraph.errors import GraphRecursionError
     from langgraph.types import Command
 
+    _install_lsp_process_hooks()  # main thread (asyncio.run): the manager is built on a worker later
     profile = select_profile(agent, interactive=True)
     # A3: an explicit thread_id means the launch flow resolved a thread to RESUME
     # (vs. minting a fresh one below) — used after the banner to replay its history.
@@ -121,14 +199,21 @@ async def chat(
     thread_id = thread_id or uuid.uuid4().hex
     langfuse_handler = get_langfuse_handler()
     # Resolve the startup theme (flag > saved pref > ziro) before building the console.
-    try:
-        set_active(_resolve_initial_theme(theme))
-    except Exception:  # noqa: BLE001 — unknown saved/flagged theme → ziro
-        set_active("ziro")
+    # A PLUGIN theme cannot resolve yet: the plugin registry is only built by
+    # the engine build below. The palette is applied after that build (like the
+    # TUI's attach_runner), so the "not available" note is only printed when
+    # the theme really is unavailable.
+    theme_name, theme_pending = _initial_theme_state(theme)
     # Make console writes UTF-8/encoding-safe before the themed banner emits box-drawing
     # (the accent rule) — a legacy Windows cp1252 console would otherwise crash on it.
     _make_console_encoding_safe()
+    _route_autoupdate_logging()
     console = Console(theme=to_rich_theme(active()))
+    # The REPL's ONE reader of the terminal (the producer task below). A slash
+    # command that needs an answer (e.g. `/plugins config`) asks THIS reader, so
+    # exactly one reader consumes each line - a second reader on the same stdin
+    # races the chat reader and the typed answer is sent to the model.
+    repl_input = ReplInput(console)
 
     commands = CommandRegistry()
     register_builtins(commands)  # F11/F13/F12 also register here
@@ -146,6 +231,9 @@ async def chat(
                 langfuse_handler=langfuse_handler, commands=commands,
                 flavour=flavour,
             )
+            # The REPL's one terminal reader, shared with the slash commands that
+            # need an answer (the producer below is its only reader).
+            session.repl_input = repl_input
             # Build llm / tool-registry / graph / config for the chosen agent.
             # rebuild_for_agent starts a fresh thread; honour an explicit --thread
             # by swapping it back in afterwards.
@@ -155,6 +243,12 @@ async def chat(
                 session.reasoning_effort = think
             await session.rebuild_for_agent(profile.agent_id)
             session.switch_thread(thread_id)
+            # D91: the plugin registry exists now (the engine build created
+            # it), so a saved PLUGIN theme resolves. The palette is applied
+            # here - like the TUI's attach_runner - and the "not available"
+            # note is only printed when the theme really is unavailable.
+            if theme_pending:
+                _apply_startup_theme(console, theme_name)
 
             # Modes (Spec B): --mode seeds this thread's mode AFTER the build (so
             # modes_config is loaded) via set_mode — same persisted-state path as
@@ -192,6 +286,14 @@ async def chat(
                 name=session.profile.name,
             ))
             console.print("[meta]Type /help for commands, /quit to exit.[/meta]\n")
+            # Marketplace notices (extra-marketplace prompt, policy-blocked plugins): the REPL
+            # is interactive, so it may ask; markup off, the text comes from settings files.
+            from ziro.plugins import cc_settings, marketplace
+
+            # (a plugin discovery scan: off the loop, so the prompt is not held up by it)
+            for line in await asyncio.to_thread(
+                    marketplace.session_start_notices, cc_settings.default_project_dir(), interactive=True):
+                console.print(line, style="dim", markup=False)
             # A3: the launch flow resolved a thread to RESUME (not a fresh one) —
             # show its prior chat history so resuming isn't indistinguishable from
             # starting over. A no-op on an empty/unknown thread.
@@ -214,7 +316,7 @@ async def chat(
             async def _producer() -> None:
                 while not stop.is_set():
                     try:
-                        if session.voice_on and session.voice_session is not None:
+                        if session.voice_on and session.voice_session is not None and not repl_input.has_request():
                             # F11: push-to-talk capture → STT. Off-loop in a thread so
                             # mic record + transcription never block the event loop.
                             line = (await asyncio.to_thread(session.voice_session.listen)).strip()
@@ -222,17 +324,12 @@ async def chat(
                                 console.print(f"[dim]You (voice):[/dim] {line}")
                             else:
                                 # empty transcription (no speech / STT fail) → typed fallback
-                                line = (
-                                    await asyncio.to_thread(
-                                        console.input, "[you]You:[/you] "
-                                    )
-                                ).strip()
+                                line = await repl_input.aread_chat_line()
                         else:
-                            line = (
-                                await asyncio.to_thread(
-                                    console.input, "[you]You:[/you] "
-                                )
-                            ).strip()
+                            # The ONE reader of the terminal: a waiting prompt (e.g.
+                            # `/plugins config`) takes the line instead of the chat.
+                            line = await repl_input.aread_chat_line()
+                        line = line.strip()
                     except (EOFError, KeyboardInterrupt):
                         stop.set()
                         break
@@ -252,7 +349,14 @@ async def chat(
                 nonlocal attach
 
                 # ---- F14: command dispatch BEFORE the graph ----
-                res = commands.dispatch(user_input, session, console)
+                try:
+                    res = commands.dispatch(user_input, session, console)
+                except Exception as exc:  # noqa: BLE001 - a bad command must not end the session
+                    from rich.markup import escape
+
+                    name = user_input[1:].split(" ", 1)[0]
+                    console.print(f"[bold red]/{escape(name)} failed:[/bold red] {escape(str(exc))}")
+                    return False
                 if res.handled:
                     if res.quit:
                         return True
@@ -263,12 +367,15 @@ async def chat(
                             await coro
                         except ValueError as exc:
                             console.print(f"[red]{exc}[/red]")
+                        except Exception as exc:  # noqa: BLE001 - a failed command keeps the session
+                            from rich.markup import escape
+
+                            console.print(f"[bold red]command failed:[/bold red] {escape(str(exc))}")
                         return False
                     # a prompt macro queued a turn to send; fall through to invoke it.
-                    if session.pending_human is None:
+                    human = await _take_pending_turn(session, console)
+                    if human is None:
                         return False
-                    human = session.pending_human
-                    session.pending_human = None
                 else:
                     if user_input.startswith("/"):
                         name = user_input[1:].split(" ", 1)[0]
@@ -291,39 +398,44 @@ async def chat(
                 # rendering the tail, render each request, and resume the SAME thread.
                 invoke_input: "dict | Command" = {"messages": [human], "turn_notices": []}
                 assert session.graph is not None  # built by rebuild_for_agent at startup
-                while True:
-                    try:
-                        result = await session.graph.ainvoke(invoke_input, config=session.config)
-                    except GraphRecursionError:
-                        # F27: stuck loop hit the super-step bound — surface partial
-                        # work + a readable notice instead of an opaque traceback.
-                        from langchain_core.messages import AIMessage
+                from ziro.graph.state import TURN_OVERRIDES_KEY
 
-                        snap = await session.graph.aget_state(session.config)
-                        partial = list((snap.values or {}).get("messages", []))
-                        result = {
-                            "messages": [
-                                *partial,
-                                AIMessage(
-                                    content=(
-                                        "I stopped because I hit the step limit for "
-                                        "this turn without finishing: likely repeating "
-                                        "an approach that wasn't working. Let me know if "
-                                        "you'd like me to continue differently."
-                                    )
-                                ),
-                            ]
-                        }
-                        break
-                    interrupts = result.get("__interrupt__")
-                    if not interrupts:
-                        break
-                    resume_map = {}
-                    for intr in interrupts:
-                        req = InterruptRequest(**intr.value)
-                        resp = render_interactive(req, console)
-                        resume_map[intr.id] = resp.model_dump()
-                    invoke_input = Command(resume=resume_map)
+                async with session.turn_overrides(
+                    getattr(human, "additional_kwargs", {}).get(TURN_OVERRIDES_KEY)
+                ):
+                    while True:
+                        try:
+                            result = await session.graph.ainvoke(invoke_input, config=session.config)
+                        except GraphRecursionError:
+                            # F27: stuck loop hit the super-step bound — surface partial
+                            # work + a readable notice instead of an opaque traceback.
+                            from langchain_core.messages import AIMessage
+
+                            snap = await session.graph.aget_state(session.config)
+                            partial = list((snap.values or {}).get("messages", []))
+                            result = {
+                                "messages": [
+                                    *partial,
+                                    AIMessage(
+                                        content=(
+                                            "I stopped because I hit the step limit for "
+                                            "this turn without finishing: likely repeating "
+                                            "an approach that wasn't working. Let me know if "
+                                            "you'd like me to continue differently."
+                                        )
+                                    ),
+                                ]
+                            }
+                            break
+                        interrupts = result.get("__interrupt__")
+                        if not interrupts:
+                            break
+                        resume_map = {}
+                        for intr in interrupts:
+                            req = InterruptRequest(**intr.value)
+                            resp = render_interactive(req, console)
+                            resume_map[intr.id] = resp.model_dump()
+                        invoke_input = Command(resume=resume_map)
 
                 # On a guardrail block the last message is the sole refusal; surface
                 # it verbatim. Otherwise assemble the whole turn so answer text the
@@ -360,10 +472,24 @@ async def chat(
                 except Exception:  # noqa: BLE001 — titling must never break a turn
                     pass
 
+                # D56: the plugin monitors' lines, printed dim before the reply.
+                # The REPL has no sink: the lines wait in the manager's display
+                # buffer, and this is the ONE place that drains it - on the main
+                # loop, between the prompts (never from a background thread).
+                _print_monitor_lines(console, session.thread_id)
+
                 console.print("\n[agent]Agent:[/agent]")
                 for n in result.get("turn_notices") or []:
                     console.print(n, style="dim", markup=False)
-                console.print(Markdown(reply_text))
+                from ziro.plugins import autoupdate
+
+                for n in autoupdate.drain_notices():
+                    console.print(n, style="dim", markup=False)
+                autoupdate.schedule_auto_update(interactive=True)
+                display = await asyncio.to_thread(
+                    display_text, session._hook_runner, session.config, reply_text,
+                    message_id=str(getattr(result["messages"][-1], "id", "") or ""), turn_id=uuid.uuid4().hex)
+                console.print(Markdown(display))
                 console.print()
 
                 # F11: read the post-output-guard reply back aloud (fail-open). Skip a
@@ -409,10 +535,84 @@ async def chat(
             finally:
                 stop.set()
                 producer.cancel()
+                repl_input.close()
+                from ziro.plugins.autoupdate import stop_auto_update
+
+                stop_auto_update()  # first: its npm/git child must not outlive the awaits below
+                # D56: the plugin monitors stop FIRST, before any long await: a
+                # slow teardown (an extraction drain, the session-end hook) must
+                # never leave a monitor process alive.
+                _stop_monitors()
+                # PR 8: then the language servers, first of the awaits (bounded: a short grace per
+                # server, then the group kill). A Ctrl-C, an exception and /quit all end here.
+                await session.shutdown_lsp()
+                await _await_monitors_gone()
                 from ziro.memory.extract import drain_extractions
 
                 await drain_extractions()  # C4: no extraction task outlives the loop
+                await session.end_session()  # D104: teardown SessionEnd (reason other), bounded
+                _cancel_children()
                 print("\nGoodbye.")
+
+
+def _cancel_children() -> None:
+    """The session is over: every plugin child still running (an install's npm or git, a hook, the headers
+    helper) is killed with its process tree and no new one starts. They run in their own session, so the
+    exit of this process would not reach them, and a worker thread that waits for one would hold the
+    interpreter's exit (the executor is joined before any atexit hook). Never raises."""
+    try:
+        from ziro.core.proctree import cancel_session
+
+        cancel_session()
+    except Exception:  # noqa: BLE001 - teardown must never raise
+        pass
+
+
+def _stop_monitors() -> None:
+    """D56: the REPL's session end stops every plugin monitor.
+
+    Every monitor process is killed as a tree, so no child outlives the REPL
+    (a normal exit, a Ctrl-C or a crash). Never raises."""
+    try:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        get_monitor_manager().stop_all()
+    except Exception:  # noqa: BLE001 - teardown must never raise
+        pass
+
+
+async def _await_monitors_gone(timeout_s: float = 5.0) -> None:
+    """Wait (bounded) until the stopped monitor processes are really gone.
+
+    The kill is a SIGKILL and returns at once; the OS may need a moment to
+    reap the child. The wait is bounded, so a stuck process never hangs the
+    teardown. Never raises."""
+    try:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        await get_monitor_manager().wait_gone(timeout_s)
+    except Exception:  # noqa: BLE001 - teardown must never raise
+        pass
+
+
+def _print_monitor_lines(console: Console, thread_id: str) -> None:
+    """D56: the REPL's ONE place that shows the plugin monitors' lines.
+
+    The REPL has no sink (the TUI has one), so the lines wait in the engine's
+    display buffer and are printed here: on the main loop, between the prompts
+    (never from a background thread - a background stdout write froze the TUI
+    once). The lines are printed with the markup OFF (a monitor line is
+    third-party text) and dimmed like every other notice. The buffer is drained
+    PER THREAD, so one thread's plugin output is never shown under another.
+
+    Never raises: a monitor line must never break a reply."""
+    try:
+        from ziro.plugins.monitors import get_monitor_manager
+
+        for line in get_monitor_manager().drain_display(thread_id):
+            console.print(line, style="dim", markup=False)
+    except Exception:  # noqa: BLE001 - a monitor line must never break a turn
+        pass
 
 
 def _silence_ml_output() -> None:
@@ -484,6 +684,50 @@ def _make_console_encoding_safe() -> None:
         setattr(sys, name, _ResilientTextIO(stream))
 
 
+def _install_lsp_process_hooks() -> None:
+    """Every front end calls this once at startup, on the MAIN thread: only there can the SIGTERM/SIGHUP handler
+    that kills the language servers' process groups be installed, and the manager is built later on a worker
+    (the TUI's graph thread, a ``to_thread`` prewarm). Idempotent; chains an existing handler."""
+    from ziro.lsp.process import install_process_hooks
+
+    install_process_hooks()
+
+
+def _route_autoupdate_logging() -> None:
+    """Keep the plugin auto-update and LSP log lines off the REPL's (and a ``-p`` run's) console.
+
+    Those threads log through loguru (they never write stderr themselves), and loguru's default
+    sink would print their lines in the middle of a prompt. Only those threads' records are
+    filtered off the default sink and sent to a file each; every other record still reaches
+    stderr. A no-op once the sinks were redirected already (the TUI removes them all)."""
+    import sys
+
+    from loguru import logger
+
+    from ziro.core.paths import resolve_workspace_data_dir
+    from ziro.lsp import LSP_THREAD_NAME
+    from ziro.plugins.autoupdate import THREAD_NAME
+
+    try:
+        logger.remove(0)  # loguru's default stderr sink
+    except ValueError:
+        return
+
+    def _lsp(r) -> bool:  # by module, not thread: the manager also logs from its to_thread workers
+        return str(r["name"]).startswith("ziro.lsp") or r["thread"].name == LSP_THREAD_NAME
+
+    # diagnose=False: a traceback must not print the values of local variables (a plugin secret, a key)
+    logger.add(sys.stderr, diagnose=False, filter=lambda r: r["thread"].name != THREAD_NAME and not _lsp(r))
+    log_dir = resolve_workspace_data_dir() / "logs"
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        logger.add(str(log_dir / "plugin-autoupdate.log"), level="INFO", diagnose=False,
+                   filter=lambda r: r["thread"].name == THREAD_NAME)
+        logger.add(str(log_dir / "lsp.log"), level="INFO", diagnose=False, filter=_lsp)
+    except OSError:
+        pass  # no log file: the threads' lines are dropped, never printed
+
+
 def _silence_console_logging() -> None:
     """Redirect loguru + stdlib logging off the console to a file.
 
@@ -504,7 +748,7 @@ def _silence_console_logging() -> None:
     log_dir.mkdir(parents=True, exist_ok=True)
     log_file = str(log_dir / "tui.log")
     logger.remove()  # drop loguru's default stderr sink
-    logger.add(log_file, level="INFO", enqueue=True)
+    logger.add(log_file, level="INFO", enqueue=True, diagnose=False)
     # stdlib logging (httpx, langchain, mcp, …) → same file, off the console.
     root = logging.getLogger()
     for h in list(root.handlers):
@@ -575,6 +819,9 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
     # thread must not reach the raw writer (see tui-bg-thread-stdout-freeze).
     prewarm = _start_import_prewarm() if compute_steps(state) else None
 
+    # The LSP manager is built on the graph thread, where a signal handler cannot be installed: a
+    # SIGTERM/SIGHUP (closed tab, kill) would end the TUI and leave the servers' process groups.
+    _install_lsp_process_hooks()
     graph_loop = asyncio.new_event_loop()
     stop = threading.Event()
 
@@ -590,6 +837,7 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
                 runner = TurnRunner(
                     user_id, agent=agent_id, thread_id=thread_id, interactive=True,
                     reasoning_effort=getattr(args, "think", None), flavour=flavour_id,
+                    monitors=True,  # D56: the TUI is an interactive session: plugin monitors run here
                 )
                 async with runner.session():  # build graph; keep store/cp open
                     # Modes (Spec B): --mode seeds THIS thread's mode after the
@@ -654,11 +902,15 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
         resume_id = getattr(r, "thread_id", None) if r else None
     finally:
         stop.set()
+        from ziro.plugins.autoupdate import stop_auto_update
+
+        stop_auto_update()
         graph_loop.call_soon_threadsafe(lambda: None)  # wake the hold loop
         if threads:
             threads[0].join(timeout=5)
         else:
             graph_loop.close()  # flow never completed → nobody else closes it
+        _cancel_children()
     if resume_id:
         # Main thread, post-teardown (alt-screen released) — never from the graph bg thread.
         print(f"\nResume:  ziro --resume {resume_id}")
@@ -739,7 +991,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="UI theme name (overrides the saved preference for this launch).",
     )
     parser.add_argument(
-        "--think", default=None, choices=["high", "medium", "low", "off"],
+        "--think", default=None, choices=["high", "medium", "low", "off", "xhigh", "max"],
         help="Seed the reasoning effort for this session (F15; /think to change live).",
     )
     parser.add_argument(
@@ -752,7 +1004,72 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Execution mode to run in (agent-defined; Spec B). Empty = the "
              "agent's default / the thread's stored mode. /mode to change live.",
     )
+    parser.add_argument(
+        "--output-style", dest="output_style", default=None,
+        help="With -p: the output style for this run (a plugin style id, or "
+             "'default' for none).",
+    )
+    parser.add_argument(
+        "--plugin-dir", dest="plugin_dir", action="append", default=None, metavar="PATH",
+        help="Load a plugin folder or .zip for this session only (repeatable; also ZIRO_PLUGIN_DIRS).",
+    )
     return parser
+
+
+def _is_plugin_target(target: "Path") -> bool:
+    """A directory with a manifest or a standard component dir, or a ``.zip`` that holds one.
+
+    The zip check reads only the central directory (no extraction): a root-level or one-folder-deep
+    ``.claude-plugin/plugin.json`` or component marker."""
+    import zipfile
+
+    from ziro.plugins.discovery import _COMPONENT_MARKERS, _looks_like_plugin
+
+    if target.is_dir():
+        return _looks_like_plugin(target)
+    if target.suffix.lower() != ".zip":
+        return False
+    try:
+        with zipfile.ZipFile(target) as zf:
+            for name in zf.namelist()[:100_000]:
+                parts = name.strip("/").split("/")
+                for head in (parts, parts[1:]):  # at the root, or inside the one folder
+                    if head[:2] == [".claude-plugin", "plugin.json"] or (head and head[0] in _COMPONENT_MARKERS):
+                        return True
+    except (OSError, zipfile.BadZipFile, ValueError):
+        return False
+    return False
+
+
+def _apply_plugin_dirs(
+    paths: list[str] | None, environ: MutableMapping[str, str] | None = None
+) -> str | None:
+    """Fold ``--plugin-dir`` values into ``ZIRO_PLUGIN_DIRS`` (flag first, then the
+    existing env entries) so every front-end and ``/reload-plugins`` read one list.
+
+    The flag may name a relative path (the user typed it); the value written is
+    always absolute, so a later chdir or a child process cannot re-read it against
+    another directory. Naming a path grants no trust: that is ``/plugins trust``."""
+    import os
+    from pathlib import Path
+
+    env = os.environ if environ is None else environ
+    if not paths:
+        return None
+    resolved: list[str] = []
+    for raw in paths:
+        p = Path(raw).expanduser()
+        if not p.exists():
+            return f"error: --plugin-dir {raw} does not exist"
+        target = p.resolve()
+        if os.pathsep in str(target):  # ZIRO_PLUGIN_DIRS is os.pathsep separated: it would split into other paths
+            return f"error: --plugin-dir {raw} contains {os.pathsep!r} and cannot be passed through ZIRO_PLUGIN_DIRS"
+        if not _is_plugin_target(target):
+            return f"error: --plugin-dir {raw} is not a plugin folder or a .zip that holds one"
+        resolved.append(str(target))
+    existing = [s for s in env.get("ZIRO_PLUGIN_DIRS", "").split(os.pathsep) if s.strip()]
+    env["ZIRO_PLUGIN_DIRS"] = os.pathsep.join(dict.fromkeys([*resolved, *existing]))
+    return None
 
 
 def main() -> None:
@@ -823,9 +1140,18 @@ def main() -> None:
 
     args = _build_parser().parse_args()
 
+    err = _apply_plugin_dirs(args.plugin_dir)
+    if err:
+        print(err, file=sys.stderr)
+        sys.exit(2)
+
     # 1) HEADLESS — the -p path (back-compat with chat_once's JSON contract).
     if args.print_msg is not None:
-        from ziro.runtime.runner import EXIT_STEP_LIMIT, print_once
+        from ziro.runtime.runner import (
+            EXIT_STEP_LIMIT,
+            OutputStyleUnavailable,
+            print_once,
+        )
         from ziro.state.env_store import load_env_layers
         from ziro.state.users import last_user
 
@@ -845,8 +1171,18 @@ def main() -> None:
                   "(or 'ziro setup') to set it", file=sys.stderr)
             sys.exit(1)
 
+        # a language server controls how many log lines it causes: its records go to lsp.log, never to the
+        # stderr a script keeps for its own error contract
+        _route_autoupdate_logging()
+        _install_lsp_process_hooks()
         msg = args.print_msg or None  # "" (bare -p) → print_once reads stdin
         flavour = _resolve_headless_flavour(getattr(args, "flavour", None), user_id)
+        # D54: the run's explicit output style. The availability is decided ONCE,
+        # inside print_once, against the run's own config (the same answer the
+        # runtime resolution gives): a style this run cannot apply is refused
+        # with a non-zero exit, so the run never silently continues without the
+        # style the caller asked for.
+        style_arg = getattr(args, "output_style", None)
         try:
             out = asyncio.run(print_once(
                 user_id=user_id, message=msg, thread_id=args.thread,
@@ -854,11 +1190,15 @@ def main() -> None:
                 reasoning_effort=getattr(args, "think", None),
                 mode=getattr(args, "mode", "") or None,
                 flavour=flavour,
+                output_style=style_arg,
             ))
+        except OutputStyleUnavailable:
+            # The stderr warning was already printed by the engine.
+            sys.exit(1)
         except Exception as exc:  # noqa: BLE001 — match chat_once's error contract
             print(json.dumps({"error": str(exc)}), file=sys.stderr)
             sys.exit(1)
-        print(json.dumps(out, ensure_ascii=False) if args.json else out["reply"])
+        print(json.dumps(out, ensure_ascii=False) if args.json else out.get("display_reply", out["reply"]))
         if out.get("recursion_limited"):
             # Stopped unfinished at the step limit: scripts and CI must be able to
             # tell that from a finished turn (resume with the same --thread).
@@ -899,6 +1239,9 @@ def main() -> None:
         )
     except KeyboardInterrupt:
         pass
+    from ziro_cli.repl_input import exit_if_reader_blocked
+
+    exit_if_reader_blocked()  # Ctrl-C at the prompt or /quit left a read blocked in input(): see its docstring
 
 
 if __name__ == "__main__":

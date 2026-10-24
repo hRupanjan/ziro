@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, NotRequired, Protocol, TypedDict
 
+from langchain_core.messages import BaseMessage
 from langchain_core.runnables import RunnableConfig
 
 if TYPE_CHECKING:
@@ -16,6 +18,18 @@ class TurnContext:
     profile: ProfileLike
     user_message: str
     todos: list[Todo]
+    messages: tuple[BaseMessage, ...] = ()
+    reset: bool = False  # the context run follows a compaction
+    notices: list[str] = field(default_factory=list)  # a provider appends user-visible notices
+    state: Mapping[str, object] = field(default_factory=dict)  # the graph state, for hooks that read it
+
+
+class TurnBlocked(Exception):
+    """A provider refuses the turn (a UserPromptSubmit hook); the context node ends it with the reason."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 @dataclass(frozen=True)

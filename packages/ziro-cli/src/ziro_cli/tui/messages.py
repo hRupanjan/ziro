@@ -74,6 +74,15 @@ class PluginsChanged(Message):
         super().__init__()
 
 
+class LspChanged(Message):
+    """Plugin LSP server states changed (pushed at attach, plugin refresh points
+    and turn end, from the UI thread; never from the LSP thread)."""
+
+    def __init__(self, *, servers: list[tuple[str, str]]) -> None:
+        self.servers = servers
+        super().__init__()
+
+
 class SubagentDone(Message):
     """A background subagent finished. Posted (thread-safe) from the detached
     run's done-callback via the runner's sink; the App's handler surfaces a
@@ -83,4 +92,13 @@ class SubagentDone(Message):
         self.run_id = run_id
         self.agent_id = agent_id
         self.status = status
+        super().__init__()
+
+
+class MonitorOutput(Message):
+    """One line printed by a plugin monitor (D56). Posted thread-safe from the
+    graph loop through the MonitorManager display sink."""
+
+    def __init__(self, *, line: str) -> None:
+        self.line = line
         super().__init__()

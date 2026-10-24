@@ -9,11 +9,13 @@ Design: docs/superpowers/specs/2026-07-31-config-consolidation-design.md
 """
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import yaml
 
 from ziro.schemas.finalize import schema_url
+from ziro.state.fileio import atomic_write_text, file_lock
 
 # Legacy per-agent filename → settings.yaml section key (file stem minus the
 # ``_policy``/``_servers``/``_config`` suffixes). The inverse of the mapping the
@@ -102,16 +104,53 @@ def read_settings(agent_dir: str | Path) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 
 
+def settings_lock_path(path: Path) -> Path:
+    """Where the lock file of a ``settings.yaml`` write lives.
+
+    NOT next to the file it protects: a project's ``.ziro`` tree is HASHED
+    (the project's trust record), so a ``settings.yaml.lock`` written into it
+    would change the hash and silently revoke the project's trust. The lock
+    therefore lives in the user root, keyed by the path it protects.
+
+    The lock file holds no content (one byte), so nothing can be hidden in it
+    and no loader ever reads it."""
+    from ziro.core.paths import resolve_user_root
+
+    digest = hashlib.sha256(str(Path(path).resolve()).encode("utf-8")).hexdigest()[:16]
+    return resolve_user_root() / "locks" / f"{Path(path).name}.{digest}.lock"
+
+
 def write_section(agent_dir: str | Path, section: str, data: dict) -> None:
     """Set one ``settings.yaml`` section in ``agent_dir`` and rewrite the file,
     leaving the other sections untouched. The single write-seam for config
     mutation. The file is rewritten through dump_config, so its schema modeline
-    is kept."""
-    doc = read_settings(agent_dir)
-    doc[section] = data
+    is kept, and it is written ATOMICALLY under the file lock (the same
+    helpers the UI prefs use), so a config file (the ``plugins`` section's
+    ``monitor_wake`` opt-in among them) is never half-written and two writers
+    never lose a record.
+
+    The read, the merge and the write all happen UNDER the lock, so two
+    writers can never lose each other's section."""
     d = Path(agent_dir)
     d.mkdir(parents=True, exist_ok=True)
-    (d / _SETTINGS).write_text(dump_config(doc, "agent-settings"), encoding="utf-8")
+    path = d / _SETTINGS
+    with file_lock(path, lock_path=settings_lock_path(path)):
+        doc = read_settings(d)
+        doc[section] = data
+        _write_settings(path, doc)
+
+
+def _write_settings(path: Path, doc: dict) -> None:
+    """Write a settings.yaml atomically (the caller holds the lock).
+
+    The write goes to a temp file in the same directory and is then renamed
+    (``os.replace``), so a crash mid-write can never leave a truncated config.
+
+    The lock file lives OUTSIDE the tree it protects (see
+    ``settings_lock_path``): a lock file inside a hashed project tree would
+    change its hash and revoke the project's trust."""
+    text = dump_config(doc, "agent-settings")
+    atomic_write_text(path, text)
 
 
 def fold_agent_dir(
@@ -133,9 +172,13 @@ def fold_agent_dir(
         return []
     if dry_run:
         return sorted(folded)
-    doc = read_settings(d)
-    doc.update(folded)  # folded split files win over any existing section
-    (d / _SETTINGS).write_text(dump_config(doc, "agent-settings"), encoding="utf-8")
+    path = d / _SETTINGS
+    # The read, the merge and the write happen under the lock, so a concurrent
+    # writer cannot lose a section.
+    with file_lock(path, lock_path=settings_lock_path(path)):
+        doc = read_settings(d)
+        doc.update(folded)  # folded split files win over any existing section
+        _write_settings(path, doc)
     for filename, section in SECTION_MAP.items():
         if section not in folded:
             continue

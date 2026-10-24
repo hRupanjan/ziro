@@ -304,6 +304,18 @@
           "default": 0.75,
           "title": "Trigger Pct",
           "type": "number"
+        },
+        "window_cap": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Cap"
         }
       },
       "title": "CompactionConfig",
@@ -471,7 +483,21 @@
         "session_end",
         "pre_compact",
         "subagent_stop",
-        "notification"
+        "notification",
+        "subagent_start",
+        "post_compact",
+        "permission_request",
+        "setup",
+        "prompt_expansion",
+        "permission_denied",
+        "post_tool_batch",
+        "message_display",
+        "task_created",
+        "task_completed",
+        "stop_failure",
+        "instructions_loaded",
+        "pre_model_switch",
+        "post_model_switch"
       ],
       "title": "HookEvent",
       "type": "string"
@@ -528,6 +554,12 @@
           ],
           "title": "On Error",
           "type": "string"
+        },
+        "parallel": {
+          "default": false,
+          "description": "Run this hook at the same time as the event's other parallel hooks. Results merge: any deny wins, the last modify in declaration order wins, contexts concatenate.",
+          "title": "Parallel",
+          "type": "boolean"
         },
         "plugin_id": {
           "anyOf": [
@@ -606,6 +638,13 @@
           },
           "title": "Hooks",
           "type": "array"
+        },
+        "max_context_chars_per_hook": {
+          "default": 10000,
+          "description": "Characters kept per hook output field before the full text moves to a file.",
+          "minimum": 1,
+          "title": "Max Context Chars Per Hook",
+          "type": "integer"
         },
         "version": {
           "default": "1",
@@ -1310,7 +1349,7 @@
             }
           ],
           "default": null,
-          "description": "high, medium, low or \"off\". Quote \"off\": bare off is YAML false and reads as unset. Unset uses the environment default.",
+          "description": "high, medium, low, xhigh, max or \"off\". Quote \"off\": bare off is YAML false and reads as unset. Unset uses the environment default.",
           "title": "Reasoning Effort"
         },
         "retry": {
@@ -1716,6 +1755,21 @@
     "PluginsSection": {
       "additionalProperties": false,
       "properties": {
+        "agent_shell": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Plugin ids, or \"*\", whose agents may use shell under the parent's shell rules. Trusted plugins only; a parent that asks before shell still withholds it.",
+          "title": "Agent Shell"
+        },
         "allow": {
           "anyOf": [
             {
@@ -1758,6 +1812,12 @@
           "default": null,
           "description": "false surfaces no plugins for this agent. Unset leaves the gate open (allow and deny still apply).",
           "title": "Enabled"
+        },
+        "monitor_wake": {
+          "default": false,
+          "description": "In the TUI, a plugin monitor line that arrives while idle starts a turn (at most once per 30 s per monitor, and at most 3 wake turns per 5 minutes); lines during a turn wait for its end. The REPL never starts a turn by itself.",
+          "title": "Monitor Wake",
+          "type": "boolean"
         },
         "preapproved_marketplaces": {
           "anyOf": [

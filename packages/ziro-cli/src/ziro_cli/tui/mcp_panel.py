@@ -28,6 +28,10 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Markdown, Static
 
+from ziro.plugins.text import printable_ascii
+
+from ziro_cli.tui.widgets import escape_markup
+
 from ziro_cli.tui.theme import active
 
 if TYPE_CHECKING:
@@ -42,6 +46,11 @@ _POLL_INTERVAL_S = 1.0
 # A "submit" maps a coroutine onto the loop the manager lives on. The app passes
 # ZiroTUI._submit (graph-loop marshalling); tests pass an inline awaiter.
 Submit = Callable[[Coroutine[Any, Any, Any]], Awaitable[Any]]
+
+def _safe(value: object) -> str:
+    """Server names, errors and tool names can come from a plugin: never markup, never raw escapes."""
+    return escape_markup(printable_ascii(str(value)))
+
 
 _STATE_GLYPH = {
     "connected": "●",
@@ -138,7 +147,7 @@ class McpPanel(ModalScreen[None]):
                  "connecting": p.primary}.get(state, p.muted)
         lock = "🔒" if st.auth_kind == "oauth" else ""
         return (
-            st.name,
+            _safe(st.name),
             f"[{color}]{glyph} {state}[/{color}]",
             st.transport,
             f"{st.auth_kind} {lock}".strip(),
@@ -163,9 +172,9 @@ class McpPanel(ModalScreen[None]):
         st = self._manager.status().get(name)
         if st is not None and st.state == "error" and st.last_error:
             p = active()
-            detail.update(f"[{p.error}]error:[/{p.error}] {st.last_error}")
+            detail.update(f"[{p.error}]error:[/{p.error}] {_safe(st.last_error)}")
         elif st is not None and st.tools:
-            detail.update(f"[dim]{name}: {st.tool_count} tools, press Enter to peek[/dim]")
+            detail.update(f"[dim]{_safe(name)}: {st.tool_count} tools, press Enter to peek[/dim]")
         else:
             detail.update("")
 
@@ -252,13 +261,13 @@ class McpToolsModal(ModalScreen[None]):
         p = active()
         with Vertical(id="mcp-tools"):
             yield Static(
-                f"{st.name}: {st.tool_count} tools",
+                f"{_safe(st.name)}: {st.tool_count} tools",
                 id="mcp-tools-title", classes="modal-title",
             )
             with VerticalScroll(id="mcp-tools-list"):
                 if st.tool_specs:
                     for spec in st.tool_specs:
-                        sig = f"{spec.name}({spec.args})" if spec.args else f"{spec.name}()"
+                        sig = _safe(f"{spec.name}({spec.args})" if spec.args else f"{spec.name}()")
                         # One bordered entry per tool: bold accent signature on top,
                         # the description rendered as Markdown (muted, subordinate).
                         with Vertical(classes="tool-entry"):
@@ -267,9 +276,9 @@ class McpToolsModal(ModalScreen[None]):
                                 yield Markdown(spec.description, classes="tool-desc")
                 elif st.tools:
                     for name in st.tools:
-                        yield Static(f"[dim]-[/dim] {name}", classes="tool-entry")
+                        yield Static(f"[dim]-[/dim] {_safe(name)}", classes="tool-entry")
                 else:
-                    yield Static(f"[{p.muted}]{st.name}: no tools[/{p.muted}]")
+                    yield Static(f"[{p.muted}]{_safe(st.name)}: no tools[/{p.muted}]")
             yield Static(
                 "↑↓ · PgUp/PgDn  scroll      Esc  back", classes="modal-hint"
             )

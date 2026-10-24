@@ -3,6 +3,7 @@
 The codebase has no source of truth for the context window — the model is only
 the ``OPENROUTER_MODEL`` (or per-agent ``meta.yaml``) string. Resolution order:
 
+0. ``cfg.window_cap`` (agent ``autoCompactWindow``) only ever lowers the result of 1-3.
 1. ``cfg.model_context_window`` override (deterministic, offline, testable).
 2. OpenRouter ``/models`` lookup (cached, network-guarded) — auto-tracks swaps.
 3. ``cfg.default_context_window`` — conservative fallback; never crash, never
@@ -42,6 +43,11 @@ def resolve_context_window(
     model: str, cfg: CompactionConfig, provider: str | None = None
 ) -> int:
     """Resolve the active model's context window (override → lookup → default)."""
+    window = _resolve_window(model, cfg, provider)
+    return window if cfg.window_cap is None else min(window, cfg.window_cap)
+
+
+def _resolve_window(model: str, cfg: CompactionConfig, provider: str | None) -> int:
     if cfg.model_context_window is not None:
         return cfg.model_context_window
     looked_up = _lookup_openrouter_window(model, provider)

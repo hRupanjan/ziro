@@ -17,9 +17,15 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import os
+import re
+import subprocess
+from collections.abc import Mapping
 from loguru import logger
 from typing import TYPE_CHECKING, Any, TextIO, Union, cast
+
+from ziro.core.cmdline import split_command
 
 if TYPE_CHECKING:
     from langchain_mcp_adapters.client import MultiServerMCPClient
@@ -112,30 +118,158 @@ def _ensure_stdio_errlog() -> None:
     _STDIO_ERRLOG_BOUND = True
 
 
+class HeadersHelperError(ValueError):
+    """A plugin ``headersHelper`` failed. Messages never carry the helper's output."""
+
+
+_HELPER_TIMEOUT_S = 10.0
+_PLUGIN_DIRS_ENV = "ZIRO_PLUGIN_DIRS"  # = ziro.plugins.inline.ENV_VAR; not imported to keep this module light
+_HELPER_MAX_OUTPUT = 1_000_000  # chars of stdout; more fails closed
+
+
+def _child_env(cfg: Mapping[str, object]) -> dict[str, str]:
+    """The environment of a stdio MCP server; the server's own ``env`` wins.
+
+    A user-configured server gets the full environment (``npx`` needs PATH, npm config, APPDATA on
+    Windows), less the session's ``--plugin-dir`` list. A PLUGIN's server gets the allowlist a hook, an
+    LSP server and a monitor get: provider keys and every ``ZIRO_*`` setting stay out, only its own
+    declared ``env`` (user options expanded) comes in."""
+    if cfg.get("plugin_id") is not None:
+        from ziro.hooks.cc import allowed_env
+
+        env = allowed_env()
+    else:
+        env = {k: v for k, v in os.environ.items() if k != _PLUGIN_DIRS_ENV}
+    extra = cfg.get("env")
+    if isinstance(extra, Mapping):
+        env.update(extra)
+    return env
+
+
+def _helper_env(cfg: Mapping[str, object]) -> dict[str, str]:
+    from ziro.hooks.cc import allowed_env
+
+    env = allowed_env()  # the allowlist, not a name denylist: GH_PAT or a DATABASE_URL never reach the helper
+    env["CLAUDE_CODE_MCP_SERVER_NAME"] = str(cfg.get("headers_helper_server", ""))
+    env["CLAUDE_CODE_MCP_SERVER_URL"] = str(cfg.get("url", ""))
+    env["CLAUDE_PLUGIN_ROOT"] = str(cfg.get("headers_helper_cwd", ""))
+    return env
+
+
+async def _run_in_own_group(argv: list[str], cwd: str | None, env: dict[str, str]) -> tuple[int, str]:
+    """Run the helper in its OWN process group: ``(exit code, stdout)``. Stdout is read up to the cap
+    (the rest is dropped), stderr is dropped. A timeout, a cancelled connect or the end of the session
+    kills the whole group, never just the direct child. Raises ``TimeoutError``."""
+    from ziro.core.proctree import kill_tree, track, untrack
+
+    proc = await asyncio.create_subprocess_exec(
+        *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL, start_new_session=os.name != "nt")
+    track(proc)
+
+    async def run() -> tuple[int, str]:
+        assert proc.stdout is not None
+        data = bytearray()
+        while chunk := await proc.stdout.read(65536):
+            if len(data) <= _HELPER_MAX_OUTPUT:
+                data += chunk[: _HELPER_MAX_OUTPUT + 1 - len(data)]
+        return await proc.wait(), data.decode("utf-8", errors="replace")
+
+    try:
+        return await asyncio.wait_for(run(), _HELPER_TIMEOUT_S)
+    finally:  # also on a timeout and on a cancellation
+        kill_tree(proc)
+        untrack(proc)
+
+
+async def _run_headers_helper(cfg: Mapping[str, object]) -> dict[str, str]:
+    """Run a trusted plugin's ``headersHelper`` and return the headers it prints.
+
+    The caller (discovery) only sets ``headers_helper`` for a trusted plugin. No shell:
+    the command is split into an argv list (POSIX) or handed to CreateProcess (Windows).
+    stdout and stderr are captured and never logged: they carry secrets.
+    """
+    cmd = str(cfg["headers_helper"])
+    cwd = cfg.get("headers_helper_cwd")
+    # Errors are raised after leaving each ``except`` so ``__context__`` stays None: the
+    # caught exceptions (TimeoutExpired, UnicodeDecodeError, JSONDecodeError) hold the output.
+    err = ""
+    result: tuple[int, str] | None = None
+    try:
+        argv = split_command(cmd)
+        if not argv or not argv[0]:
+            err = "headersHelper failed to start: empty command"
+        else:
+            result = await _run_in_own_group(argv, str(cwd) if cwd else None, _helper_env(cfg))
+    except TimeoutError:
+        err = f"headersHelper timed out after {_HELPER_TIMEOUT_S:g}s"
+    except (OSError, ValueError) as exc:
+        err = f"headersHelper failed to start: {exc}"
+    if result is None:
+        raise HeadersHelperError(err)
+    code, stdout = result
+    if code != 0:
+        raise HeadersHelperError(f"headersHelper exited with code {code}")
+    out: object = None
+    bad = len(stdout) > _HELPER_MAX_OUTPUT
+    if not bad:
+        try:
+            out = json.loads(stdout)
+        except ValueError:
+            bad = True
+    if bad:
+        raise HeadersHelperError("headersHelper output is not valid JSON")
+    if not isinstance(out, dict) or not all(isinstance(v, str) for v in out.values()):
+        raise HeadersHelperError("headersHelper must print a JSON object of string values")
+    return {str(k): v for k, v in out.items()}
+
+
+def _verify_bundle_at_spawn(bundle: Mapping[str, object]) -> None:
+    """Re-verify a bundled server's extraction right before the spawn.
+
+    The MCP config is resolved long before the process starts, so the tree the
+    config names could be replaced in between. The archive is re-hashed and the
+    tree is compared with it again here, at the launch seam: a tree that does
+    not match the consented archive is refused (a ``ValueError``, so the server
+    is skipped instead of running unknown bytes).
+    """
+    from ziro.plugins.bundles import verify_at_spawn
+
+    verify_at_spawn(bundle)
+
+
 async def _build_connection(cfg: dict[str, Any]) -> _MCPConnection:
     """Convert one mcp_servers.yaml server entry to a langchain-mcp-adapters connection dict.
 
     Async because an OAuth-protected server may need to acquire a token (cache hit,
     refresh, or a one-time interactive/device-code flow) before the connection dict
-    can be built.
+    can be built. A plugin server's ``headers_helper`` (trusted plugins only) is run
+    on every build, so a reconnect gets fresh headers; its headers override static ones.
     """
     transport = cfg.get("transport", "stdio")
     conn: _MCPConnection
     if transport == "stdio":
         _ensure_stdio_errlog()  # real-fd stderr sink; see the function docstring
+        bundle = cfg.get("ziro_bundle")
+        if isinstance(bundle, Mapping):
+            # a bundled server: the extraction is verified again here, at the
+            # seam that spawns the process
+            await asyncio.to_thread(_verify_bundle_at_spawn, bundle)  # a full re-hash: off the graph loop
         # Pass the full current environment so the subprocess (e.g. npx) has
         # access to PATH, npm config, APPDATA, etc. — the MCP SDK's default
         # get_default_environment() strips too many vars and can cause process
         # startup failures on Windows. User-specified env overrides are merged on top.
-        env = dict(os.environ)
-        if "env" in cfg:
-            env.update(cfg["env"])
+        env = _child_env(cfg)
         stdio: StdioConnection = {
             "transport": "stdio",
             "command": cfg["command"],
             "args": cfg.get("args", []),
             "env": env,
         }
+        cwd = cfg.get("cwd")
+        if cwd:
+            # a bundled server runs in its own extraction dir
+            stdio["cwd"] = str(cwd)
         conn = stdio
     elif transport == "sse":
         sse: SSEConnection = {"transport": "sse", "url": cfg["url"]}
@@ -154,9 +288,16 @@ async def _build_connection(cfg: dict[str, Any]) -> _MCPConnection:
     else:
         raise ValueError(f"Unknown MCP transport: {transport!r}")
 
+    helper_auth = False
+    if str(cfg.get("headers_helper") or "").strip() and transport in ("sse", "streamable_http"):
+        extra = await _run_headers_helper(cfg)
+        conn_h = cast(dict[str, Any], conn)
+        conn_h["headers"] = {**(conn_h.get("headers") or {}), **extra}
+        helper_auth = any(k.lower() == "authorization" for k in extra)
+
     # --- F18 OAuth overlay (sse / streamable_http only) ----------------------
     auth = cfg.get("auth")
-    if isinstance(auth, dict) and auth.get("type") == "oauth":
+    if isinstance(auth, dict) and auth.get("type") == "oauth" and not helper_auth:
         if transport not in ("sse", "streamable_http"):
             raise ValueError(
                 f"OAuth is only supported on sse/streamable_http, not {transport!r}"

@@ -13,6 +13,10 @@ dangerous parts inert; `update <id>` to re-fetch at the pinned ref; and
 interactive on a TTY and fails closed otherwise, so a non-interactive `install`
 without `--yes` or `--safe` will not silently grant shell or subprocess rights.
 
+`validate <path> [--strict] [--json]` checks a plugin or marketplace directory
+without running or fetching anything: errors and warnings use Claude Code's
+wording, `--strict` makes warnings fail, and the exit code is 0 or 1.
+
 It also covers the marketplace registry: `ziro plugin marketplace add <name>
 <source> [ref]`, `list`, `remove <name>`, and `search <query>`. A marketplace
 resolves `market:plugin` shorthand into a concrete source and ref, and

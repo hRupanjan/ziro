@@ -1,6 +1,6 @@
 ---
 title: "Plugins"
-description: "Install Claude Code-compatible plugins that add skills, subagents, commands, MCP servers, and hooks, all under an explicit trust and policy gate."
+description: "Install Claude Code-compatible plugins that add skills, subagents, commands, MCP servers, LSP servers, and hooks, all under an explicit trust and policy gate."
 icon: "puzzle"
 keywords: ["plugins", "marketplace", "trust", "consent", "claude code", "plugin_config"]
 ---
@@ -30,11 +30,37 @@ component on a name clash.
 | Agents | `agents/*.md` | Spawn-only subagents, subject to the usual rights intersection |
 | Commands | `commands/*.md` | Prompt macros: `/<plugin>:<name> args` expands into a user message |
 | MCP servers | `.mcp.json` | Folded into the live MCP manager |
+| LSP servers | `lspServers` in `plugin.json`, `.lsp.json` | Language servers started lazily for the files they own: edit diagnostics and `lsp:*` tools (see below) |
 | Hooks | `hooks/hooks.json` | Mapped onto Ziro lifecycle events |
 
 Prompt macros expand `$ARGUMENTS`, `$1`–`$9`, and `@file` references, then run as
 a normal turn. Macros whose body is a shell (`!bash`) command are filtered out:
 a command file is a prompt template, not an execution channel.
+
+### LSP servers
+
+A plugin's `lspServers` (or `.lsp.json`) entry describes a language server process.
+Ziro honours `command`, `args`, `extensionToLanguage`, `env`, `workspaceFolder`,
+`settings`, `initializationOptions`, the timeouts (clamped), `maxRestarts`,
+`restartOnCrash` and `diagnostics`. A server stays inert unless its plugin is
+trusted at its current content, enabled and active in the thread, and has no
+pending consent or missing option. It never runs in unattended (queue) runs or
+under `ZIRO_STRICT_SECURITY`. It starts lazily, the first time a file of one of
+its extensions is read or edited, in the workspace directory, with the same
+scrubbed environment as plugin hooks. Language servers read project files and may
+run project-defined code by design, so only trust a plugin whose server you accept
+running on that repository.
+
+- After a successful `write_file` or `edit_file`, the server's errors and warnings
+  for that file are appended to the result as untrusted plugin data. When the
+  server cannot answer (failed, restarting, slow) the result says so instead of
+  staying silent.
+- The `lsp:*` tools (definition, references, hover, symbols, call hierarchy) are
+  deferred: find them with `search_tools` and activate them with `load_tools`.
+  They exist only for an agent that can read files itself, and a call is never
+  more permitted than `read_file`.
+- `/lsp` lists the servers and their state. An MCP server named `lsp` is reserved
+  and skipped.
 
 Hook events are mapped from Claude Code's vocabulary onto Ziro's. An event with
 no Ziro equivalent is skipped rather than guessed at.
@@ -67,7 +93,7 @@ Three grant kinds are treated as dangerous:
 | Grant | Emitted by | Why it is dangerous |
 | --- | --- | --- |
 | `shell_exec` | Each shell hook, each `!bash` command | Runs arbitrary commands on your machine |
-| `process_spawn` | Each stdio MCP server | Launches a long-lived subprocess |
+| `process_spawn` | Each stdio MCP server, each LSP server | Launches a long-lived subprocess |
 | `permission_widen` | A request for broader tool rights | Enlarges what the agent may do |
 
 Network access and http/sse MCP servers are **not** dangerous grants. They
@@ -286,6 +312,43 @@ until you add one.
 The `plugins` section is dangerous config. A project-layer copy is ignored
 wholesale until you trust the folder, and folder trust is content-hashed the same
 way plugin trust is. A cloned untrusted repo cannot set plugin policy on you.
+
+## Try a plugin for one session
+
+Point `--plugin-dir` at a plugin folder or a `.zip` that holds one (repeatable), or export
+`ZIRO_PLUGIN_DIRS` (absolute paths, separated by `:`, `;` on Windows):
+
+```bash
+ziro --plugin-dir ~/src/my-plugin
+ZIRO_PLUGIN_DIRS=~/src/my-plugin ziro plugin list    # `ziro plugin ...` reads the variable only
+```
+
+The plugin loads for that session only, with nothing written to the installed, enabled or
+trust records. It gets an id of its own, `inline/<hash>/<name>`, where the hash comes from
+where the plugin lives: **config values, secrets, data and trust belong to that source**, so
+two plugins that happen to share a name never see each other's settings, and moving the
+folder (or rebuilding the zip) asks again. An installed plugin with the same name is replaced
+for the session. Switch an inline plugin off with `"<name>@inline": false` in the
+`enabledPlugins` of your Claude Code settings.
+
+An inline plugin is **never trusted by being named**: hooks, stdio MCP servers and remote MCP
+servers stay off until you run `/plugins trust inline/<hash>/<name>` (the id is shown in
+`/plugins` and `ziro plugin info`). Because a folder loaded this way is not copied, a root
+`node_modules` or `.mcpb-cache` that holds files (code the content hash cannot cover) makes the
+plugin impossible to trust; remove it or install the plugin instead. A `.zip` is unpacked
+into a Ziro-owned cache, never your working directory.
+
+## Check a plugin before you ship it
+
+```bash
+ziro plugin validate .            # a plugin folder, or a marketplace folder
+ziro plugin validate . --strict   # warnings fail too
+ziro plugin validate . --json
+```
+
+The validator only reads: it extracts nothing, hashes nothing and writes no file. It reports
+errors (the plugin or a component would not load, including a `hooks/hooks.json`, `.mcp.json`
+or `.lsp.json` that is not valid JSON), warnings and notes, and exits non-zero on an error.
 
 ## The SDK is hermetic
 

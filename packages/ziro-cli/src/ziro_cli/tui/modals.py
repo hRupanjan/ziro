@@ -82,9 +82,12 @@ class ApprovalModal(ModalScreen[InterruptResponse]):
                 f"⏸  {self.req.kind.value}: action required",
                 id="title", classes="modal-title",
             )
-            yield Static(self.req.reason, id="reason")
+            chip = self.req.payload.get("chip") if isinstance(self.req.payload, dict) else None
+            if chip:
+                yield Static(markup_escape(str(chip).upper()), id="chip", classes="approval-chip")
+            yield Static(markup_escape(self.req.reason), id="reason")
             if self.req.payload:
-                yield Static(str(self.req.payload), id="detail")
+                yield Static(markup_escape(str(self.req.payload)), id="detail")
 
             if self.req.kind == InterruptKind.HANDOFF:
                 yield Input(placeholder="Type your reply…", id="handoff-reply")

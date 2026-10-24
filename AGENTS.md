@@ -37,9 +37,11 @@ First, because this file is size-capped at ingestion and these are the expensive
 - **MCP**: per-call invocation timeout in `mcp_client.py` (slow remote once froze turns);
   `_PrintCapture.fileno()==-1` + mcp import-time errlog default once killed stdio spawns under Textual.
 - **Strong typing** — replace declared `Any` with the concrete inferred type; keep `mypy .` green.
-- **Synthetic user-role messages** (`reprompt_nudge`, `budget_nudge`, `ziro_media_followup`, `ziro_ref_inline`) are
+- **Synthetic user-role messages** (`reprompt_nudge`, `budget_nudge`, `ziro_media_followup`, `ziro_ref_inline`,
+  `ziro_monitor_wake`) are
   not the user. Any scan for the latest user message or a turn boundary must use `is_synthetic_human`
-  (`ziro/graph/state.py`).
+  (`ziro/graph/state.py`). A monitor wake (D101) is synthetic but IS a turn start
+  (`is_turn_start` returns True for it): the context must refresh so the model reads the monitor output.
 
 ## Commands
 
@@ -64,8 +66,10 @@ python -m ziro_cli.cli.manage_agents list|add|remove|enable|disable|set-default|
 python -m ziro_cli.cli.manage_agents add-subagent <A> --tools a,b --namespaces rag --skills x  # → .subagents/<id>.agent.md
 python -m ziro_cli.cli.manage_agents remove-subagent <A>
 python -m ziro_cli.cli.guard_check         # smoke-check the guardrail backends
-ziro plugin list|install|update|remove|enable|disable|info ...   # Track J plugins (consent-gated; --yes|--safe)
-ziro plugin marketplace add|list|remove|search ...              # F35 marketplace registry
+ziro plugin list|install|update|remove|enable|disable|info|config ...   # Track J plugins (consent-gated; --yes|--safe; config prompts on a TTY)
+ziro plugin validate <dir> [--strict] [--json]   # read-only check of a plugin or marketplace dir (exit 1 on errors; --strict: warnings too)
+ziro plugin marketplace add|list|remove|search|auto-update|accept|decline ...  # F35 registry; `accept` needs --yes off a TTY
+python -m ziro_cli.main --plugin-dir <dir|zip> ...   # session-only plugin (repeatable; ZIRO_PLUGIN_DIRS; `ziro plugin ...` honours only the env)
 python -m ziro_cli.cli.run_scenarios       # replay scenario files in tmp/
 python -m ziro.rag.indexer <path>          # index docs (dir, .txt, or .pdf)
 python -m ziro.skills.loader               # build + count the skills keyword index (optional; searches self-build)
@@ -76,6 +80,7 @@ mypy .                                     # type check
 uv run pytest tests/e2e -m e2e             # local-only PTY e2e (tui-test >= 0.1.0 + langfuse creds); ZIRO_E2E_LIVE=1 adds the live-web research flow
 uv run pytest tests/e2e/test_coding_agent.py -m e2e -n 4   # coding-agent regressions (-p + TUI); ZIRO_E2E_PROVIDERS=openrouter,OpenCode, ZIRO_E2E_REPEAT=N
 ZIRO_E2E_BIN=installed uv run pytest tests/e2e -m e2e   # same, against the installed `ziro` on PATH (default: this checkout via uv run)
+uv run pytest tests/e2e/hermetic -q [-n 4]  # hermetic PTY e2e: real ziro (TUI/REPL/-p/plugin CLI) vs a local scripted OpenAI-compatible model; no key, no network, ~1 min; marker e2e_hermetic (+e2e), skips without tui-test; see tests/e2e/hermetic/README.md
 pytest tests/test_*_snapshots.py --snapshot-update   # regen SVG baselines after UI change — RUN ON LINUX (see UI snapshots)
 docker compose up -d [searxng|pdf-sandbox] # PostgreSQL+pgvector (prod); optional SearXNG; F10 sandbox image
 ```
@@ -163,7 +168,10 @@ persona + running compaction summary into the system prompt each call.
   `v1` is additive-only. Schema strictness (`additionalProperties: false`) is schema-side; runtime stays
   `extra="ignore"`. Every config YAML writer goes through `settings_io.dump_config`, which writes the
   `yaml-language-server` modeline that `yaml.dump` would drop; `tests/test_config_writers.py`
-  fails on a writer that bypasses it.
+  fails on a writer that bypasses it. `settings_io.write_section`/`fold_agent_dir` write ATOMICALLY under
+  `state.fileio.file_lock` (the read, the merge and the write all under the lock), and the lock FILE lives
+  OUTSIDE the tree it protects (`settings_io.settings_lock_path` → `<user root>/locks/`): a lock file inside a
+  hashed project `.ziro` tree would change its trust hash and silently revoke the project's trust.
   `meta`, `persona`, `tools`, `mcp`, `plugins`, `registry.yaml` and the layer-root `security` / `skills` load through models (`ziro/core/agent_models.py`,
   `ziro/tools/mcp_models.py`) via `validate_lenient` (bad value = default + a `ziro.config` warning; an
   MCP server with invalid `auth` is dropped whole). The MCP runtime still takes plain dicts:
@@ -236,6 +244,7 @@ persist for the thread (`max_active`, LRU evict). Tracked in `AgentState.active_
 | `read_shell(handle)`/`kill_shell(handle)` | Deferred (`shell`) | Read/stop any shell run regardless of how it started (see Background execution) |
 | `read_file`/`grep`/`glob_files` | Core (`fs`) | Read numbered lines / regex search / glob; path-confined, binary-safe |
 | `write_file`/`edit_file` | Deferred (`fs_write`) | F27 mutating writes, byte-capped. Separate ns so F06 `ask`s on writes |
+| `lsp:definition` / `references` / `hover` / `document_symbols` / `workspace_symbols` / `implementation` / `call_hierarchy` | Deferred (`lsp`) | Read-only code intelligence from trusted plugin LSP servers; registered only while a server is active and the agent can read files |
 
 Each subsystem has a matching `<ns>_policy.yaml`. `/tasks` lists a thread's running bg tasks
 (shells + subagents); read-only, safe mid-turn.
@@ -424,7 +433,7 @@ instant shell. `ziro setup` re-opens the wizard.
 
 - **`UIStore`** (`ziro_cli/tui/store.py`) — single non-visual reactive state holder, the source of truth.
   **`ziro_cli/tui/messages.py`** = the ONLY vocabulary that mutates it (`SessionSwitched`/`BusyChanged`/
-  `StartupTicked`/`StateChanged`/`UsageChanged`/`ThemeChanged`/`PluginsChanged`); widgets bind read-only
+  `StartupTicked`/`StateChanged`/`UsageChanged`/`ThemeChanged`/`PluginsChanged`/`LspChanged`); widgets bind read-only
   via `_bind_store`.
 - **Live streaming** `ziro/io/turn_stream.py` (`TurnStream`, pure, textual/torch-free so any front-end can share it): runner `token`/`state` events →
   reasoning/answer deltas + `tool_start`/`tool_end`. `ziro_cli/tui/app.py::_on_event` streams into `LiveTurn`; finished
@@ -470,7 +479,7 @@ per-agent `deny`, optional allowlist, optional `confine` cwd. **Backstop, not a 
   running on teardown, `bg_shell_ttl_hours` GCs them, and the rich REPL is not wired for recovery.
   Docs: `docs/superpowers/{specs,plans}/2026-07-24-durable-background-shells*.md`.
 - **Always-on safety**: `timeout_s` + process-tree kill (`taskkill /T` / `killpg`); output capped twice;
-  env scrubbed to `env_passthrough` only. **Audit** `ziro/tools/shell_audit.py` (`log_intent`/`log_outcome`,
+  env scrubbed to `env_passthrough` only, plus trusted plugin `bin/` dirs appended to PATH (see Plugins). **Audit** `ziro/tools/shell_audit.py` (`log_intent`/`log_outcome`,
   wired in `hooks.yaml` matcher `*run_shell`) → `data/audit/shell-audit.jsonl` + `tool_audit` table.
   Shipped opt-in: `researcher` (host). Sandbox mode ships the image `ziro-pdf:latest`
   (`docker compose build pdf-sandbox`) for any agent that sets `mode: sandbox`.
@@ -491,13 +500,68 @@ denied, gitignored, or out-of-root files. Git invoked by Ziro runs with `-c core
 
 ## Hooks (F01, `ziro/hooks/`, `hooks.yaml`)
 
-Declarative lifecycle interception. Events: `session_start`, `pre/post_turn`, `pre/post_tool`,
-`pre/post_model`, `session_end`, `pre_compact`, `subagent_stop`, `notification`. `HookSpec`
-(`name`/`event`/`matcher` glob over tool qualified names / dotted-path-or-shell / `timeout_s`/`on_error`).
-Modules: `models.py`, `registry.py`, `runner.py` (short-circuit on deny/interrupt, fold `modify`),
+Declarative lifecycle interception. Events (`hooks/models.py::HookEvent`): `session_start`, `pre/post_turn`,
+`pre/post_tool`, `pre/post_model`, `session_end`, `pre_compact`, `post_compact`, `subagent_start`, `subagent_stop`,
+`notification`, `permission_request`, and the 11 D78 events `setup`, `prompt_expansion` (UserPromptExpansion),
+`permission_denied`, `post_tool_batch`, `message_display`, `task_created`, `task_completed`, `stop_failure`,
+`instructions_loaded`, `pre_model_switch`, `post_model_switch` (24 Claude Code events map in `hooks/cc.py::CC_EVENT_MAP`;
+the D80 ones are not supported and surface an import note). Seams: `graph/nodes.py` (tool node: `permission_request`,
+`permission_denied`, `post_tool_batch`, `task_created/completed`; agent node: `stop_failure`),
+`subagents/orchestrator.py` (`subagent_start`/`subagent_stop`), `compaction/node.py` (`pre/post_compact`),
+`context/providers.py::HooksContextProvider` (`instructions_loaded`, `prompt_expansion`), `hooks/model_switch.py`
+(`pre/post_model_switch`: TUI/REPL `/model`, picker, resume, subagent failover), `hooks/display.py`
+(`message_display`), `hooks/setup.py::fire_setup(plugin_id, trigger)` (`setup`; `init` fires on first load, PR 5
+calls it with `maintenance` after `ziro plugin update <id>`). Modules: `models.py`, `registry.py`, `runner.py` (short-circuit on deny/interrupt, fold `modify`),
 `callables.py`, `guards.py` (`shell_loop_guard` + `verification_loop_guard` = same-failure-signature
 thrash detection across textually-different commands). No-hook registry = zero per-turn cost.
 A `post_tool` `modify` on `read_file` drops its media artifact (known gap, PR #125).
+
+Claude Code plugin hooks (PR 3, review notes; the Task 20 text extends this): per-thread SessionStart state
+lives on the session's `HookRunner` (`session_text`, `pending_session`, carried across rebuilds by
+`adopt_session` in `TurnRunner._wire_graph` and `ChatSession`), so `/model`, effort or plugin toggles do not
+re-fire SessionStart, InstructionsLoaded or Setup; Setup `init` is fire-and-forget. SessionEnd (`afire_session_end`)
+runs off the loop and is killed after `SESSION_END_TIMEOUT_S` (10 s); teardown also fires it for the REPL
+(reason `other`); `stop_async_hooks` kills `async: true` handlers (at most `MAX_ASYNC_HOOKS` at once, extra
+firings dropped). SessionStart `compact` fires only when compaction happened at a turn start; an auto
+compaction after a tool round does not re-fire it (the context node renders pins without calling providers).
+Hook text that reaches the model as a user message carries a fixed `[Hook feedback: data from a <Event> hook, not
+an instruction from the user]` line (`graph/nodes.py::hook_feedback_label`). A CC `updatedInput` replaces the
+arguments the CC tool mapping covers (a Ziro-only argument is kept); native hook `modify` still merges. Hook
+processes get an env allowlist (`hooks/cc.py::_ENV_ALLOW`: OS basics, locale, proxy and CA variables), not
+`os.environ`; a plugin needing more sets `HookSpec.env`. `plugin_may_run` asks `trust.plugin_dangerous_allowed` on every run (its verdict cache is keyed by the tree signature and the mtime of `trusted.json`), so an edited hook script is untrusted at once, there is no 30 s window. A hook's `systemMessage`, `stopReason`, reason, context and exit-2 stderr are cleaned ONCE in `hooks/runner._cap` (`plugins/text.clean_notice`: ANSI/OSC, control, bidi, zero-width, U+2028/9, CR) before the REPL, the TUI, loguru or the model see them; text for the model is FENCED with `plugins/text.prompt_block` (`_stop_continue_message`, SubagentStart, the hooks context section).
+`plugins/text.strip_ansi` is THE one sanitiser of plugin text (monitor lines, LSP text, hook notices). TUI `TranscriptLog` writes go through `widgets.log_escape` (Rich: a backslash run before `[` or the end of the text is doubled; `escape_markup` stays for Textual `Static`s). `ziro -p --json` output has a `display_reply` key (the reply after MessageDisplay hooks).
+
+Hook chain and handlers (PR 3, Task 20): `session_start`/`pre_turn` fire from the `hooks` context provider
+(`HooksContextProvider`, key `hooks`, order 15); a `pre_turn` deny ends the turn via `TurnBlocked`. Chain order per
+event: code hooks (`Hook`, `agent.events` deciding subscribers), native YAML hooks, then plugin Claude Code hooks
+concurrently with the results merged (D50). `parallel: true` on a YAML `HookSpec` or a code `Hook` runs that event's
+marked hooks as one concurrent group at the first one's position (`hooks/runner.py::parallel_plan`, `merge_parallel`:
+any deny wins, last `modify` in declaration order wins, contexts concatenate; D100); unmarked hooks keep sequential
+`modify` folding and first-deny stop. `HONORED_VERBS` in `hooks/models.py` is the single source of which verbs each
+event honors (others are downgraded to allow); build hook contexts with `hooks/models.py::hook_context`, never by
+hand. `hooks/cc.py` owns every Claude Code rule (event map, `CC_HANDLER_TYPES` matrix per event: `command`, `http`,
+`mcp_tool`, `prompt`; `SessionStart` takes `command`/`mcp_tool`, `Setup` only `command`; matchers use the `regex`
+package with a timeout; the `if` rule; stdin/env; output translation). `mcp_tool` hooks need an async call site
+(`HookRunner.arun`). One runner per top-level session (`graph.py::build_hook_runner`); child graphs run no plugin
+hooks. A Stop deny loops back to `agent` with a `ziro_stop_continue` synthetic message, at most
+`MAX_STOP_CONTINUATIONS` (10) per turn. `/clear` (`TurnRunner.clear_conversation` / `ChatSession.clear_conversation`)
+fires `SessionEnd` reason `clear` through `runtime/runner.py::afire_session_end` and the new thread's first
+`SessionStart` has source `clear` (`configurable["session_start_source"]`); `/new` and `/thread new` stay `startup`.
+`/compact [instructions]` runs the graph's own compaction node now via `compaction/node.py::run_manual_compaction`
+(`configurable["compact_manual"]` routes `START -> compaction -> END`, no model call), trigger `manual`,
+instructions reach the summarizer prompt. Stdin never carries `transcript_path` (D89: Ziro writes no Claude Code
+transcript; hookify, plugin-dev, ralph-loop, remember, skill-creator, customaize-agent, reflexion and
+langfuse-observability mention it). Plugins side: hooks surface with the full handler (`hooks/cc.py::CcHandler` on
+`HookSpec.cc`, schema-hidden), import notes report unsupported events and types, skill hooks register per thread on
+the skill's first successful read, `agent.events` (`ziro.hooks.events.EventChannel`) serves SDK hosts.
+`MessageDisplay` (`hooks/display.py::display_text`) rewrites only what a front-end prints, once per final answer, so
+a `-p` call with background follow-up turns prints each turn's replacement joined by a blank line; an empty or blank
+replacement means no change. Hook text on a tool result goes through `graph/nodes.py::_hook_data` (labelled as data,
+escaped, capped by what `max_tool_message_tokens` leaves after the result); a Command-returning tool gets no
+pre/post hook context (notices still go out); a resume replays `permission_request`/`pre_tool` hooks; the
+`PermissionDenied` retry hint is offered once per call; `StopFailure` fires only after the last failover candidate
+(`configurable["model_candidate_final"]`) and defaults to a 10 s timeout. `regex` is a direct ziro-core dependency
+for the ReDoS-safe matchers.
 
 ## Tool permissions (F06, `ziro/permissions/`, `permissions.yaml`)
 
@@ -579,25 +643,354 @@ install (git/local/marketplace) → manage. Driven from `/plugins` (alias `/plug
 (`ziro_cli/cli/plugin.py`). Dangerous third-party code (shell hooks, stdio-MCP subprocesses) is **inert until
 explicitly trusted** — the security spine.
 
-- **Model + CC import** `models.py` + `adapters/import_claude_code.py` (parses `.claude-plugin/plugin.json`
-  + skills/agents/commands/`hooks/hooks.json`/`.mcp.json`, extracts `Grant`s). `registry.py`
-  `PluginRegistry`. Marketplace registry `<USER_ROOT>/marketplaces.json` (`marketplace.py`).
-- **Surfacing** enabled components fold into the running agent, namespaced `<plugin-seg>:<name>`,
-  native-shadows-plugin: skills (root chain), agents (spawn-only subagents), commands (prompt-macros
-  `ziro_cli/commands/prompt_macros.py`, `$ARGUMENTS`/`$1..9`/`@file`; `!bash` filtered), MCP
-  (`merge_plugin_mcp_servers`; http/sse safe, stdio inert unless trusted), hooks (CC→ziro event map, gated
+- **Model + CC import** `models.py` + `manifest.py` (pure: `load_manifest`, `resolve_path`,
+  `resolve_components`; every manifest key incl. `lspServers`/`outputStyles`/`experimental.themes`/
+  `experimental.monitors`/`workflows`, nested `agents/`+`commands/` as `a:b`, single-skill dirs and a root
+  `SKILL.md` via `discovery.enabled_plugin_skill_dirs()`, CC marketplace entry `strict` merge) +
+  `adapters/import_claude_code.py` (thin caller). Import never raises: rejects land in
+  `Plugin.import_errors`, shown by `/plugins info` and `ziro plugin info`. `vars.py::expand_plugin_vars`
+  fills `${CLAUDE_PLUGIN_ROOT}`/`${CLAUDE_PLUGIN_DATA}`/`${CLAUDE_PROJECT_DIR}` only at plugin read sites
+  (`ZiroDefaults.read` for plugin `SKILL.md`, `SubagentLibrary.profile`, command templates, MCP config),
+  never native ones; data dir `<USER_ROOT>/plugins/data/<id>`. Discovery also reads `<name>@skills-dir`
+  plugins (`skills-dir/<name>`) from `.claude/skills` and `.ziro/skills`. Plugin http/sse `headersHelper`
+  runs only when trusted (`mcp_client._run_headers_helper`, fails closed, in its own process group killed on a timeout or a cancel, the `hooks/cc.allowed_env()` allowlist plus the three `CLAUDE_*` variables); a plugin's stdio MCP server gets the same allowlist plus its declared `env` (`mcp_client._child_env` for a config carrying `plugin_id`; a user-configured server keeps the full environment); `ws` with headers is refused.
+  `registry.py` `PluginRegistry`. Marketplace registry `<USER_ROOT>/marketplaces.json` (`marketplace.py`); the registry and the consent records are
+  written only through `_update_marketplaces` / `_update_prompt_records` (read, change and atomic write inside one lock).
+- **One frontmatter splitter** (D86): `ziro/skills/frontmatter.py::split_frontmatter` / `read_frontmatter`
+  serve native skills, plugin skills, commands and agents (`core/agent_md.py::parse_agent_md_text`
+  delegates to it); `tool_list` parses `allowed-tools`/`tools` in both the Agent Skills space form and the
+  CC comma or list forms. Never add a second YAML splitter. **YAML from a tree someone else controls
+  (frontmatter, agent-folder `settings.yaml`/`meta.yaml`) loads through `core/safe_yaml.py::safe_load`**: it
+  refuses aliases (a 468-byte "billion laughs" file froze the validator and discovery) and stops at 10,000
+  nodes, raising `yaml.YAMLError` like any broken YAML; never call `yaml.safe_load` on such a file.
+- **Spawn ceilings (per session; there is NO single total)**: plugin monitors have no cap of their own (one process per declared monitor of an active trusted plugin; the integration review counted 4 in its setup), language
+  servers 16 (`lsp/manager.MAX_SERVERS`, also the per-plugin cap `LSP_MAX_SERVERS`; 4 starting at once, each may fork its own children), CC command hooks:
+  sync ones run on 8 workers, `async: true` ones at most `MAX_ASYNC_HOOKS` = 8 in flight plus a 4-worker pool,
+  plugin stdio MCP servers UNCAPPED (`connect_all` gathers every trusted plugin's servers at once; each is one trusted plugin's
+  declared server, consented), plus the one-shot children of an install (npm/bun, git; one install per plugin slot at a time).
+  A worst case is therefore the sum of these, not any one of them. Every such child is in `core/proctree`'s registry
+  (`cancel_session` ends them all).
+- **Surfacing** enabled components fold into the running agent, namespaced `<plugin-seg>:<name>` (`discovery.plugin_namespaces`: the last id segment, but the WHOLE id with `/` as `-` when two plugins share it, `aaa-foo:rev` and `bbb-foo:rev`, so an agent, its owner, trust, tree and shell grant always come from ONE plugin; skill ownership compares FULL ids),
+  native-shadows-plugin: skills (root chain; `disable-model-invocation` skills never reach the model,
+  `SkillLibrary._read_source`), agents (spawn-only subagents `<plugin>:<sub>:<name>`; `tools`/`disallowedTools`
+  map through `plugins/tool_map.py::CC_TOOL_MAP`, no `tools` inherits the parent's rights, both only when the
+  plugin is trusted; capped by `resolve_child_allowed` then `ceiling_withheld`; `model`/`effort` map to tiers
+  in `plugins/model_map.py`; `autoCompactWindow` becomes the child's `CompactionConfig.model_context_window`
+  and `memory: user|project|local` gives a trusted child `memory:*` (within parent rights) on its own agent
+  scope only via `configurable["agent_memory"]` read by `memory/scopes.py::resolve_scopes` (`local` acts as
+  `project`, D99); runs whose config has no `plugins_headless: False` (queue jobs) spawn them toolless),
+  skills and commands under `#` (`plugins/invocables.py`, CC naming, skill wins a clash, one argument standard
+  `$ARGUMENTS`/`$N` 0-based/`$name` everywhere through `skills/frontmatter.py::substitute_arguments` (D95; there
+  is no `$1`-first `expand_template` any more), `context: fork` via `subagents/fork.py`; an inline `#` run
+  applies the entry's `model`/`effort`/`disallowed-tools` to that turn via `additional_kwargs["ziro_turn_overrides"]`,
+  `TurnRunner._turn_overrides` and `ChatSession.turn_overrides`, `configurable["turn_exclude_tools"]` (D87)),
+  MCP (`merge_plugin_mcp_servers`; http/sse safe, stdio inert unless trusted), hooks (CC→ziro event map, gated
   at fold time in `graph.py::_fold_plugin_hooks`).
+- **Plugin shell steps**: trusted `!` blocks run UI-side before the turn through the agent's own
+  `shell:run_shell` and F06 verdict (`plugins/shell_blocks.py`), `ask` shows `ApprovalModal` with the
+  `plugin command` chip, output `@` escaped; untrusted blocks are stripped. `/plugins trust|untrust <id>` and
+  `ziro plugin trust|untrust <id>` trust a discovered (CC-installed) plugin.
+- **Extras (PR 6)** `ziro/plugins/{extras,output_styles,bundles}.py`, `ziro_cli/tui/cc_theme.py`. Each is
+  inert until the plugin is ACTIVE and trusted (`plugin_dangerous_allowed`, no `pending_trust`). **`bin/`**:
+  `extras.plugin_bin_dirs` APPENDS (never prepends) the dirs to the `run_shell` PATH on EVERY call (computed in a worker thread, off the graph loop, and NOT memoised: it costs a tree signature per trusted plugin with `bin/`, about 20 to 40 ms, because an edit inside a trusted tree must revoke the dir at once), through
+  `ZIRO_PLUGIN_BIN` (`tools/shell.py`) and an export that runs AFTER the login profile, so a `bash -l` profile
+  that assigns PATH cannot drop them; it needs `configurable["plugins_headless"] is False` (missing = inert), a
+  dir that stays inside the tree (no escaping symlink) and no path separator in it; a persistent bash respawns
+  when the set changes. **Output styles** `<plugin>:<name>`: a consent-gated prompt grant (`prompt_grant`, bound
+  to the content hash), main agent prompt only, the body FENCED as plugin text (`text.prompt_block`) and re-read from the style file after the trust check (never the import snapshot);
+  precedence `force-for-plugin` > `-p --output-style` > `/output-style` (per workspace, `ui_prefs.json`). **Themes**
+  `<plugin>:<slug>` (built by `text.theme_id`, the one function behind `/theme` and the info block) are read-only data palettes (hex colours only, known keys only); a WCAG AA contrast guard
+  (4.5:1 text, 3:1 borders) falls back per slot until every approval, consent and error pair passes, and
+  `/theme` and the `/settings` list build their names from one `discover_palettes()` snapshot (`theme_choices(palettes)`) (the REPL re-applies it after `/plugins`).
+  **Bundles** `.mcpb`/`.dxt` extract (zip-slip and size caps) to `<plugin>/.mcpb-cache/` (Claude Code installs:
+  `<USER_ROOT>/plugins/data/<id>/mcpb-cache/`) ONLY once the plugin is trusted (run-time `bundle_runtime_config`; the import reads `manifest.json` straight from the zip for the consent and extracts nothing; a cache dir that is a link is refused, and a local archive under a root `node_modules`/`.git`/`.mcpb-cache` or behind a symlink is "not found", because the trust hash would not cover its bytes); the archive binding, env consent and url-bundle rules are under
+  "Trust hash" and "Bundle consent". **Info block**: `/plugins info` and `ziro plugin info` list each extra with its state as the RUNTIME sees it
+  (the same functions that launch: thread override, policy gate, headless flag, cached trust verdict; the archive digest is
+  memoized per path, size, mtime and inode, and a tree that has to be rebuilt IS rebuilt, under the bundle lock) and the real reason when one would not start (missing archive, blocked, option unset,
+  needs consent).
+- **Plugin monitors (D56, D101)** `plugins/monitors.py`: a trusted plugin's long-running watcher, one
+  process-wide `MonitorManager` per session. **Fail closed**: a monitor starts only when the run carries the
+  EXPLICIT interactive marker (`plugins_headless: False`, D66) AND the `monitors` key (only the TUI launcher
+  and the REPL set it, never `-p`, a queue job or the SDK) AND the plugin is trusted
+  (`trust.plugin_dangerous_allowed`, force-inert under `ZIRO_STRICT_SECURITY`) AND the ledger holds no
+  `pending_trust` for it; a child (`subagent_depth`) never starts one. The command is vetted with the SAME chain
+  `run_shell` uses for the RUNNING agent (`tools/shell.py::evaluate_shell_command`): the F06 verdict for
+  `shell:run_shell` (a `deny` refuses the command, and so does an `ask`: a monitor starts without a human, so
+  an unattended process can never be approved; only an explicit `allow` starts one), the agent's own
+  `ShellConfig` (its denylist, its allowlist, its confinement) and the `ShellGate` backstop (`DEFAULT_DENY`);
+  a refused command is never started and the refusal is reported ONCE (to the USER only: a refusal is not a
+  monitor line, so it reaches neither the model nor the wake). A refusal is NOT final: the monitor is re-armed
+  as soon as the chain allows the command again (the user switched to an agent or a mode that permits it), so
+  the "ask" verdict of the shipped `default` agent does not kill a monitor for the whole session. A permission
+  policy that cannot be LOADED is a refusal too (fail closed): without the F06 verdict no monitor runs. The
+  chain is RE-EVALUATED when the agent or the
+  mode changes (`monitors.revalidate`, called by `TurnRunner.switch_agent`/`set_mode` and by every sync): a
+  monitor whose new verdict is a refusal is stopped. The process is a file-backed background shell under `<scratch>/monitors/`
+  (invisible to `/tasks`, `read_shell` and `kill_shell`), leads its own process group (killed as a tree), is
+  SPAWNED through the agent's own `ShellConfig` (`shell.spawn_with_config`, the seam `run_shell` uses: the sandbox
+  launcher, the interpreter, `env_passthrough`), so a monitor never escapes a sandbox the agent has, and
+  gets the scrubbed `env_passthrough` plus the plugin's `bin/` (host mode only) through `PLUGIN_BIN_ENV` (the path-separator
+  guard of `extras.bin_path_is_safe` applies). The output is read on a background task every 0.5 s as RAW bytes (`BackgroundShell.read_new_raw`: no human
+  footer, an incremental decoder; the tail of an exited monitor is drained, bounded), never
+  stdout/stderr, the delta READ is bounded at the source (`_tail_file`), the line at 1,000 chars, the output
+  file at 8 MiB, the pending lines at 1,000 per thread; every line is SANITIZED (no ANSI, no control
+  characters) and reaches the model FENCED as plugin data (never an instruction). **One per session**: the
+  "already started" mark and the spawn ceiling belong to the manager, so a thread switch never starts a second
+  copy and an exited monitor frees its slot (its process GROUP is killed too: a child the command backgrounded does not outlive it, `BackgroundShell.kill_leftovers`). The `${CLAUDE_PLUGIN_ROOT}`/`${CLAUDE_PLUGIN_DATA}`/`${CLAUDE_PROJECT_DIR}` paths are quoted for the quote context they land in (`monitors._quote_path`: plain paths as they are, otherwise single-, double- or no-quote style; a path with special characters inside `$(..)`, backticks, `<<` or `$'..'` refuses the monitor). The lines follow the session's CURRENT thread
+  (`manager.switch_thread`, called by `TurnRunner.switch_thread`/`new_thread` and
+  `ChatSession.switch_thread`/`clear_thread`): the model of the active thread reads them and the REPL prints
+  them there; a `/clear` drops the lines the cleared conversation had not read but keeps the processes (D101).
+  A plugin that leaves the registry (an uninstall) or loses its trust has its monitor stopped; a plugin that is
+  merely DISABLED keeps its process but its lines reach neither the model nor the UI (D56). The teardown stops
+  the monitors FIRST (before any long await) and waits (bounded) for the killed trees. The opt-in wake (D101,
+  `plugin_config.yaml`'s `monitor_wake`) is TUI-only: a delivered line may start a turn (at most one per 30 s
+  per monitor, at most 3 turns per 5 min); the REPL never starts a turn by itself. **A wake never cancels a user
+  turn**: the turn worker is EXCLUSIVE, so the wake is queued BEHIND the lines the user typed (`_pending_wake` +
+  `_turn_scheduled`, which follows the worker handle: a worker cancelled or replaced before its first step is not a scheduled turn) and runs in the same drain worker, and the drain RE-READS the opt-in, the plugin's
+  trust/active state and the thread's unread content before it fires. The plugin-controlled label is reduced to a
+  safe charset (no `@`, no bracket, no whitespace: it is a name, not free text) and the wake's human message is
+  tagged synthetic (`ziro_monitor_wake`) and built with `parse_refs=False`, so it never becomes a file reference.
+- **Frontmatter (D86)**: one parser `ziro/skills/frontmatter.py` (re-exported as `ziro.plugins.frontmatter`)
+  for Ziro's own skills, plugin skills and plugin commands: Agent Skills core (`name`, `description`,
+  `license`, `compatibility`, `metadata`, `allowed-tools`), CC extensions, unknown keys ignored, both
+  `allowed-tools` forms; it never rejects, `validate_open_standard` returns the warnings (PR 7). Native skills
+  gain `disable-model-invocation` and `when_to_use`. `plugins/frontmatter.py::apply_frontmatter` runs at import
+  (skill `hooks` stored as `payload["hooks"]`, registered by PR 3).
+- **Effort (D88)**: levels `off`, `low`, `medium`, `high`, `xhigh`, `max` (`core/config.py::VALID_REASONING_EFFORTS`);
+  each adapter's `supported_efforts(model)` and `llm/registry.py::clamp_effort` lower an unsupported level
+  (logged once); a provider 400 naming effort or reasoning marks the level rejected (`mark_rejected`, kind
+  `effort:<level>`) and `agent_node` retries one level lower via `lower_effort_adapter`.
+- **Plugin agents and shell (D70, D94)**: plugin agents get shell only through Ziro's native subagent rules
+  (`resolve_child_allowed`, the spawn ceiling, the child's own permission policy); where a native child is
+  denied shell, a plugin child is too, unless the parent agent's `plugin_config.yaml` `agent_shell` lists the
+  plugin (ids or `"*"`, trusted plugins only, recorded as a `permission_widen` grant): then the child's own
+  default shell deny is lifted and the parent's shell verdict decides, so a parent that asks before shell
+  still withholds it. `configurable["plugins_headless"]` (missing means headless) is the one source of "no
+  human can answer" for plugin trust (D66). A plugin agent's narrowed tool set does not confine its own
+  children: descendants take their rights from the parent core plus their own state (ceilings, exclusions,
+  memory narrowing and headless still propagate).
 - **Trust** `ziro/core/trust.py` — keyed `plugin_id + content-hash` (file edit → hash drift → auto-revoke).
   Gate `plugin_dangerous_allowed(...)` **force-inert under `ZIRO_STRICT_SECURITY` or an unattended
   queue job** (fail-closed); a `-p` run honors recorded trust like the TUI (`TurnRunner._plugins_headless`). `consent.py` manifest.
 - **Installer** `installer.py` `stage()`→`commit(decision)` (`install`/`safe_only`/`cancel`); ledger
-  `<USER_ROOT>/plugins/installed.json`. Never raises. `/plugins install <src> [ref]` is staged→confirm
-  (`/plugins confirm [safe]`/`cancel`), then live hot-load (skills reindex + `McpManager.sync_servers()` +
-  macro re-register, no restart). TUI `PluginPanel`.
+  `<USER_ROOT>/plugins/installed.json` (owns ids and paths: `<market>/<plugin>` for marketplace installs,
+  and records `market_source`). Never raises. Ids are `plugin@market` or `market:plugin` (CLI, REPL and
+  `config`/`trust`/`untrust` take both; a discovered Claude Code id wins a clash). The engine normalizes the id itself in
+  `update`/`remove`/`enable`/`disable`/`retrust` (`normalize_plugin_id`, which falls back to the ledger, so both forms
+  still resolve after the marketplace is unregistered). A plugin the marketplace renamed and installed again keeps its
+  ledger id (`_id_of_entry` follows the marketplace's `renames`): one id, one tree, one consent. `remove` puts the
+  ledger entry back when the tree could not be deleted. `install_from_arg` /
+  `stage_from_arg` are the one entry for CLI and REPL, so every marketplace install is ledger-linked.
+  `/plugins install <src> [ref]` is staged→confirm (`/plugins confirm [safe]`/`cancel`; a second staging
+  cancels the first; every staging has its own `.staging-<pid>-<id>` dir, stale ones swept by `cleanup_orphans` (only the dirs of a process that is GONE: a staging of a live owner is never swept, so an install that waits for a consent overnight survives)), then live hot-load (skills reindex + `McpManager.sync_servers()` + macro re-register,
+  no restart). `/plugins install`, the command-source `confirm`, `update` and `marketplace search` run their fetch in a worker
+  thread behind `pending_coro` (`builtins._stage_in_thread`), never on the UI thread; the `confirm` COMMIT
+  (`installer.commit`: the tree copy + the Node install) and the retrust run the same way
+  (`builtins._commit_in_thread`), and the dependency staging after a commit is a worker job too;
+  `_LogConsole.print` posts
+  non-UI-thread writes to the UI thread. `update` never pre-revokes trust and never re-enables a disabled
+  plugin; `retrust` re-consents an installed tree and is BOUND to the tree shown: the dry run returns its
+  `content_hash`, `/plugins confirm` passes it as `expected_hash` (a newer version refuses), and the tree is
+  re-checked after the consent returns; `/plugins confirm safe` never runs a pending command source. A cancelled install, update or retrust exits 2 in the CLI.
+  A plugin command is a UTILITY op, not a session switch: the TUI runs it through `_run_utility` (no
+  "Switching ..." notice, the transcript is not cleared).
+  TUI `PluginPanel`.
+- **Validator** `plugins/validate.py` (`ziro plugin validate`, standalone, never `config doctor`): strict checks over the lenient
+  PR 1 parser, plus skill frontmatter against the open standard (D86). PURE READ-ONLY (no extraction, no trust or binding hash,
+  no cache writes; a test pins zero files created). Every read is capped (`read_json_capped` 1 MiB, FIFOs, deep YAML/JSON, 5000
+  components per kind, depth-32 `scandir` walk, 1000 findings per level) and each stage is isolated, so one hostile tree
+  cannot crash or hang it. Messages are sanitised AT SOURCE in `ValidationReport.add` (`printable_ascii`, 400 chars, URL
+  credentials redacted). ONE reserved-name rule: `vendor_policy.plugin_name_verdict`, shared with the installer (D102);
+  a vendor policy that cannot be read is one error, not a pass. Bundle components are notes, never errors. A
+  `hooks`/`.mcp.json`/`.lsp.json`/themes/monitors file that is not valid JSON is an error (the loader drops the whole file).
+  `core/readonly.py` (`read_capped`, `read_text_capped`, `read_only()`/`is_read_only()`) is the ONE capped reader of
+  plugin-controlled files and the read-only switch: route any new plugin read through it. A marketplace.json is capped
+  at the runtime's `marketplace.MAX_MARKETPLACE_JSON_BYTES` (one constant), a plugin.json at 1 MiB. A
+  `.agents/plugins` marketplace lacking `owner` is a warning (CC never reads it).
+- **Inline plugins and `--plugin-dir`** `plugins/inline.py` (`ZIRO_PLUGIN_DIRS`, `os.pathsep` list, max 16): a session-only
+  plugin with its OWN id `inline/<8 hex of its resolved root>/<name>` (the source is part of the id, so two sources that
+  declare one manifest name never share user config, keyring secrets, data dir or trust; the last segment stays the name every
+  namespace uses; moving the source, or rebuilding a zip, is a new identity and a new consent; the disable flag stays
+  `<name>@inline`, and a CC `pluginConfigs["<name>@inline"]` entry is not read; `inline` and `skills-dir` are reserved
+  marketplace and owner names). It never inherits an installed plugin's trust, user config, keyring secrets, data dir or
+  enabled flag, and a same-named install is shadowed for the session only (D60). Loading writes no installed, enabled
+  or trust ledger. Trust is PR 2's hash-keyed `/plugins trust inline/<hex>/<name>`; every inline MCP server, remote too,
+  needs it (no install consent; the consent block and `plugin info` list a remote one as a `remote_mcp` grant). Discovery with injected roots (tests, the SDK) never reads the env list unless `inline_dirs` is passed. **An inline tree is loaded in place, never staged, so the hash-excluded root dirs are not
+  stripped: a plugin whose root holds unhashed code there (see "Trust hash") is never trusted** (note on the plugin), and
+  its bundle cache lives in the plugin data dir, not in the tree. Relative or non-plugin env entries, `/` and the home dir
+  are refused; `--plugin-dir` stores resolved absolute paths, refuses a path that holds `os.pathsep` or is no plugin
+  (exit 2), and `ZIRO_PLUGIN_DIRS` is stripped from MCP/helper children and never read from a dotenv layer
+  (`env_store.load_env_layers` restores the process value; only the real env and the flag count). Disable flags FAIL
+  CLOSED: unreadable flags load nothing. A `.zip` goes ONLY through `bundles.ensure_extracted` -> PR 5
+  `fetchers.safe_extract` into `<USER_ROOT>/plugins/.inline/<stem>-<sha256[:12]>/` (a link as that dir is refused),
+  bound to the zip sha256 (re-verified each use, rebuilt on mismatch); never the cwd. A zip without a plugin leaves
+  nothing behind, and extractions nobody loaded for 14 days are swept (`<tree>.used` stamp next to the tree).
+- **Sources and installs**: `plugins/fetchers.py` fetches every CC source kind (`github`/`url` as git,
+  `git-subdir`, `archive`, `npm`, ask-first `command`); `sha` pins clone non-shallow; git runs
+  non-interactive with `core.fsmonitor=false` and WITHOUT the user's global and system config
+  (`git_env`: `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL` = a temp file holding only the user's
+  `credential.*` entries, so a fetched repo's `.gitattributes` can never reach a filter the user's config
+  defines; the command-line scope variables `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_*`/`GIT_CONFIG_VALUE_*`/
+  `GIT_CONFIG_PARAMETERS` are dropped from the child env, because they outrank the global file;
+  `HOME` stays for ssh, unless the git is older than 2.32 (which ignores `GIT_CONFIG_GLOBAL`): such a
+  git gets a scratch `HOME` and `XDG_CONFIG_HOME` holding only the credential section, so the user's
+  config stays out of it too — the git version is read once and cached (`fetchers.git_version`)); a source
+  that carries a credential ANYWHERE (the userinfo of a url, a `token=`/`access_token=`/`key=` query or
+  option, a `ghp_`/`glpat-`-shaped value, a `Bearer`/`Basic` value, or a header value) is refused
+  everywhere a source is stored (marketplace add, install, download) so it never reaches the registry, the
+  ledger or a log, and any stored one is shown through `fetchers.redact`; downloads are https-only, DNS-pinned, max 5 redirects, never
+  loopback/link-local/metadata (`classify_address`), archives bounded (entries, bytes, zip directory) and
+  extracted through `safe_extract` (a corrupt archive of any kind leaves as `FetchError`); `installer._stage_spec` refuses a link that resolves outside the staged tree for EVERY source kind
+  (`fetchers.refuse_escaping_links`, after the strip; it runs once, so a new kind is covered); npm runs in an empty tmp cwd with empty user/global config and the
+  registry forced, and refuses tarball-looking names. Every child runs in its own process group and a
+  timeout kills the tree (`core/proctree.py::kill_tree`, the one helper, shared with shell and CC hooks; it
+  only signals a group the child leads and never our own). Every such child (npm/bun, git, command sources, CC hooks, monitors, the `headersHelper`) is also registered with
+  `proctree.track`/`untrack`; SIGHUP/SIGTERM (`lsp/process.py`) and the front ends' teardown (`_cancel_children`) call `proctree.cancel_session()`, which kills them all and refuses new ones
+  (`track` kills a child started afterwards), and `stop_auto_update()` kills the auto-update thread's children by thread name. `install_node_deps`/`prepare_node_deps` hold a
+  cross-process per-slot lock (`locks/node-install-<hash>.lock`), so the sweep of `.node-install-*` never deletes a running install; `ensure_enabled_node_deps(stop)` ends between plugins.
+  `state/fileio.file_lock` is ONE lock per lock file (a long bundle extraction blocks only its own path) and re-entrant per thread. `fetchers.download` has ONE policy: every hop goes through
+  `policy_hop_refusal` (archives, url marketplaces and url bundles alike); behind `HTTPS_PROXY` it connects through the proxy by NAME after vetting the target (`NO_PROXY` is judged on the original host; a
+  malformed proxy setting is a `FetchError`); git runs with `protocol.allow=never` plus `https`/`ssh` allowed (`GIT_PROTOCOL_CONFIG`), `marketplace add` accepts only https/ssh/`git@` git remotes, and a dependency's own source is
+  judged (`spec_refusal`) before `git ls-remote`. A `command`
+  source refuses control characters and shows its argv with visible escapes before the prompt; off a TTY
+  it is refused. Installs live in `<plugins>/.versions/<slot>/<version>-<hash8>/` (slot = last id segment,
+  so same-named plugins of two marketplaces collide); old trees get a sibling `.orphaned_at` and are
+  removed after 14 days. Local installs record the resolved source path and refuse symlinks that escape
+  the tree. A dependency in `plugin.json` (the marketplace entry's `dependencies` when the manifest declares none) installs one level only (the named plugin's own `dependencies`,
+  `semver.py` ranges, an entry `sha` pin kept and checked against the range); nested ones get a note.
+  A dependency that is NOT installed keeps its dependent OFF (the plan's rule: the active set is closed over
+  the dependencies), and `discovery.dependency_status_lines` says so, with the fix (the install command, or
+  "the marketplace does not offer it"), in `ziro plugin list`, `ziro plugin info` and `/plugins`; installing
+  the dependency later brings the plugin back on its own, with no reinstall.
+- **Trust hash** (`core/trust.py`, `TRUST_HASH_ALGO = 4`: every path and content is length-prefixed, so no two trees share a hash; a record of algorithm 3 (or older) is recomputed under ITS OWN framing and migrates only when that still matches) skips `.git/`, `.mcpb-cache/` (except top-level `.mcpb-cache/downloads/`,
+  which is hashed; a staged tree has every `.mcpb-cache`, `node_modules` and `.git` (any depth) stripped, so a plugin cannot ship unhashed code there; every tree LOADED IN PLACE (a Claude Code install, an unledgered native plugin, a `skills-dir` plugin, an inline one) is never staged, so `trust.unhashed_root_content` makes a non-empty root `node_modules`, a `.mcpb-cache` holding more than `downloads/` and any of the three as a link block the consent and every trust verdict for it (only a tree the install ledger owns, `installer.is_staged_tree`, is exempt; discovery adds a "never trusted" note); the walk does not even list the excluded root dirs) and `node_modules/` (D103: `package.json` and every lockfile stay hashed, so installing
+  or repairing packages never untrusts). An extracted `.mcpb`/`.dxt` bundle lives in that excluded cache, so it
+  is bound to the consented ARCHIVE bytes: the ARCHIVE is the authority (`plugins/bundles.py`: the archive is
+  re-hashed and the tree is compared with the files the archive holds, derived from the archive's own bytes),
+  and the record OUTSIDE the plugin tree (`<USER_ROOT>/bundle-records.json`, keyed by the install's cache dir,
+  the archive's sha256 AND the plugin's content hash, holding the path of the tree it vouches for) is only a
+  CACHE: a record that was planted together with a tree never makes that tree pass, because the tree is
+  compared with the archive and never with the record. Before every use (the run-time resolution
+  and the MCP launch alike; the import extracts nothing) the tree is verified, and a mismatch (a planted tree, an edited file, an archive
+  that was touched after the extraction) is removed and rebuilt from the archive; the check, the delete and the extraction run under a cross-process
+  lock keyed by the cache dir (`state/fileio.file_lock`), the archive digest is memoized per (path, size, mtime_ns, inode)
+  except at the launch seam (`verify_at_spawn` hashes for real), and the record file never decides what is deleted (only
+  a `<stem>-<digest>` tree of the same cache). A file that was ADDED to the
+  tree is ignored (a server may write its own state next to its code), but a file the server's interpreter
+  would load (any code suffix, `.pth`/`.pyc`/native libraries, `sitecustomize`/`usercustomize`, `.npmrc`/`package.json`,
+  anything under `node_modules` or `__pycache__`), a symlink, a hard link or a device
+  file among the new ones is a rebuild (bundle servers run with `PYTHONDONTWRITEBYTECODE=1`), and a recorded file that was modified or removed is a rebuild too. The
+  marker inside the tree
+  is information only and is never honoured. The skip applies to the ROOT of the plugin tree ONLY: a nested
+  `.git/`, `.mcpb-cache/` or `node_modules/` is content and stays hashed, because a plugin's `bin/` can put
+  an executable of a nested directory on the PATH and the consent has to cover it (D53). A tree holding a directory the walk cannot enter is never
+  consented to and its hash folds that path in. The trust store is written under a file lock, atomically (`state/fileio.file_lock`; the lock file holds one byte, so the Windows `msvcrt` lock really engages; on POSIX a SYMLINK at the lock path is refused (`O_NOFOLLOW`) and the write is refused too, because a lock that acts on another file is not a lock; on Windows there is no `O_NOFOLLOW`, so the lock path is opened as it is and the write stays atomic). An algorithm-1 record (no marker: every file of the tree was hashed) migrates silently (also when the legacy and current hashes agree) only when the
+  tree holds no symlink resolving outside the plugin root; otherwise the legacy comparison keeps
+  applying. A link resolving outside the root is folded into the algorithm-4 hash as its link TEXT (tag `O`), so such a link
+  can never join a consented tree (also a root `.mcpb-cache` that is a link: the old consent stops matching and the extraction still refuses it; the number stays 4 because algorithm 4 was introduced in this same stack, and an algorithm-4 record of such a tree simply mismatches, so it re-consents); an algorithm-2/3 record of a tree holding one is marked `needs_consent`. An algorithm-2 record (the excluded names were skipped at any depth) migrates only when the tree holds nothing under a nested excluded directory: otherwise that content was never covered by the consent, so the hash changed and the plugin needs a new consent (the record is left in place, MARKED `needs_consent`, so `ziro plugin list` / `/plugins` show "pending consent" and the retrust hint; it is never silently re-trusted). A future-algorithm record is never rewritten. The marketplace entry is written into the tree
+  as `.ziro-entry.json`, so the hash covers it, and the entry `source` is rewritten to the canonical `./`
+  when it resolves to the marketplace root (`plugins/entry_source.py::source_resolves_to_root`, the one
+  place that decides "is root"). K10: a root entry that lists `skills` loads only those, never the default
+  `skills/` folder. **The trust verdict is CACHED** (`core/trust.py::tree_signature_state` + `_verdict_cache`): a
+  check hashes the tree only when its cheap signature (the paths, the sizes, the mtimes, the file ids, the
+  directory mtimes, the file count and the CHANGE STAMP of every entry) or the record changed, so a hot path (the
+  output style on every model call, the `bin/` set on every shell call) never re-hashes an unchanged tree. The
+  signature walk is PRUNED like the hash (the root `.git`, `node_modules` and `.mcpb-cache`, but `downloads`, are never
+  entered), so a bundled server writing state in its extraction dir does not change it. The
+  signature is a change detector, not a hash: the change stamp (the ctime on POSIX, which `utimes` cannot forge)
+  catches an edit that restores both the mtime and the size, and the file id catches an atomic replace. Where the
+  platform has NO such stamp (Windows, where the ctime is the CREATION time) the signature is only a hint, so a
+  cached "trusted" verdict is never served there (the tree is hashed again): a stale "trusted" can never outlive an
+  edit on any platform.
+- **Bundle consent and its residual** (`plugins/bundles.py`, `plugins/extras.py`): a bundled MCP server carries a
+  `process_spawn` grant, so the consent asks for it and shows what runs: the command, the argv, the ENVIRONMENT
+  (the names and the values, a sensitive option redacted, a loader variable like `PATH`, `LD_PRELOAD`,
+  `NODE_OPTIONS` or `PYTHONPATH` marked as dangerous) and the sha256 of the archive the server runs from. A
+  sensitive value NEVER reaches a command line (PR 4's rule: an argv entry shows in `ps`): the bundle is refused
+  and the env carries `CLAUDE_PLUGIN_OPTION_<KEY>` instead. A url bundle is only served from the HASHED tree of
+  the plugin (a Claude Code install's url bundle gets the "not downloaded" note, because its cache lives in the
+  Ziro data dir, outside the trust hash), a url that carries a credential is refused before it is fetched, stored
+  or printed, and a bundled server is ANCHORED to its extraction (its working directory is the extraction dir, and
+  a path it names has to stay inside it; the entry point, the command and the paths in argv must be files the ARCHIVE holds, so a file added to the tree can never be the code that runs). A url bundle's download is guarded (https, PR 5's `fetchers.download`, count and total-byte caps) and lands in `.mcpb-cache/downloads/`, which is hashed: changed bytes change the trust hash and need a new consent. The extraction is verified again at the launch seam
+  (`tools/mcp_client.py::_build_connection`), because the config is resolved long before the process starts.
+  **RESIDUAL**: the binding between a tree and the consented archive is a digest, not an authenticated channel:
+  a writer to the USER ROOT can already edit `trusted.json` (and the plugin tree with it), so it can already make
+  Ziro run code it consented to. The bundle rules close the gap that existed BEFORE the consent (a planted tree
+  and a forged record next to it, a bundle served from outside the trust hash, a secret on the command line), not
+  the user root itself.
+- **Policy and auto-update**: CC `strictKnownMarketplaces`/`blockedMarketplaces` enforced on add, install,
+  update, auto-update, search/refresh (a refused marketplace is never fetched) and session start
+  (`cc_settings.marketplace_allowed`; `discovery.policy_blocked_pairs()` is the one set the activation and
+  the notices read). An unpinned blocklist entry blocks every ref/path of that repo (a pinned one only its
+  own); the allowlist stays exact. The entry's own source is checked against the blocklist only, for EVERY kind (`marketplace.spec_refusal`):
+  an `archive` as its url (`_canon` folds the GitHub archive, `codeload`, `api` tarball and `ssh.github.com`
+  spellings into `github.com/<owner>/<repo>`) plus its host, an `npm` entry as its registry host, a `command`
+  is refused while any policy is set (no policy can read what a command fetches). Entry git sources are
+  `https`/`ssh` only. The ledger
+  records `market_source`, so re-pointing a marketplace does not un-block an installed plugin; untrusted
+  project settings contribute nothing to either list. `extraKnownMarketplaces` are offered once per source
+  (`marketplace_prompts.json`, keyed by name plus canonical source, global across projects; a refusal is
+  recorded and not re-offered) and registered with the structured CC source (kind, `ref`, `sha` kept) only
+  with a human consent (`register_extra_marketplaces(consent=True)`, refused under `ZIRO_STRICT_SECURITY`
+  and headless). `ziro plugin marketplace accept` needs a TTY or `--yes` and fails closed otherwise;
+  `/plugins marketplace accept|decline` is the REPL form (accept prints each name and source before it records);
+  the prompt names each source and any auto-update.
+  `plugins/autoupdate.py` runs one pass per interactive session after the first turn (random delay up to
+  10 min, daemon thread `THREAD_NAME`, `stop_auto_update()` at teardown; never headless, never
+  `ZIRO_STRICT_SECURITY`); each session gets its OWN stop event, so a slow pass of a previous session
+  cannot silence the next one; auto-update default is off except the official marketplaces
+  (`vendor_policy.yaml`) and a CC `autoUpdate` only fills a missing user record (the user's opt-out wins). It
+  never removes (a plugin the marketplace dropped is marked `unlisted` and kept) and a dangerous, persona
+  or new/changed MCP-server update stays `pending_trust`: inert, with no MCP server surfaced, until
+  `retrust`. Notices go to the TUI/REPL with markup off, never stdout in `-p`/`--json`, and the thread's
+  loguru records go to `<workspace data>/logs/plugin-autoupdate.log`, never stderr
+  (`main._route_autoupdate_logging`).
+- **Node packages (D93)**: `plugins/node_deps.py` installs a Ziro-installed, consented plugin's packages the
+  way Claude Code does, under strict rules. A `node_modules`, `.mcpb-cache` or `.git` a plugin SHIPS is never kept: every staged
+  tree is stripped before hashing (fail-closed on an unreadable dir) and the packages are rebuilt from the
+  hashed lockfile; the record of what Ziro installed lives in a Ziro-owned state file keyed by the install id
+  (`<USER_ROOT>/node-deps.json`: the tree path plus the lockfile and `package.json` digests), NEVER in the
+  tree or next to it, so a tree (or a shipped marker file) can never vouch for its own packages: only a
+  tree whose record matches counts as `present`, every other one is removed and rebuilt. The shared strip
+  also removes a shipped marker file (any `*.node-deps.json` or `.ziro-node-deps` in the tree). Inputs:
+  `package.json` plus `bun.lock`, `npm-shrinkwrap.json` or `package-lock.json`
+  (in that order, next manager if one is missing); exact pins from the default registry host over https (a backslash, userinfo or whitespace in the url means no host),
+  no git/file/tarball deps, no `overrides`/`resolutions`/`pnpm.overrides`. Runs in a separate
+  `.node-install-*` folder holding only those two files, scrubbed env, empty npm/bun config, 60 s,
+  `npm ci --ignore-scripts` or `bun install --frozen-lockfile --ignore-scripts`, then `node_modules` is
+  moved in. Gate is `node_deps.consent_block`, one function for every path: not `ZIRO_STRICT_SECURITY`, not a
+  headless run (`ziro plugin` with no TTY and no `--yes`/`--safe`; the session repair and auto-update thread only
+  run in interactive sessions), and the install ledger holds `consent` = `install` or `safe_only` for this tree
+  (not `pending_trust`, ledger `content_hash` equal to the tree, and the trust record valid when the plugin has
+  one). NOT a dangerous-trust record, and NOT "no dangerous component": "dangerous" is not a static analysis of the plugin, it is the set of
+  components the importer attaches `shell_exec`/`process_spawn`/`permission_widen` grants to (hooks with commands,
+  MCP/LSP servers and `headersHelper`, monitors, `bin/`, bundles, `!bash` in commands/skills) plus prompt-injecting
+  extras (output styles, persona), summed in `ConsentManifest.has_dangerous`. A script shipped in the tree that the
+  model later runs through `run_shell` is not a component; the shell permission policy governs it. So the safety of the
+  install rests on it executing nothing (the rules above) and on the consent, never on "nothing dangerous in
+  the plugin"; a `safe_only` plugin gets packages too (nothing runs them unless a trusted component does). Skip
+  reasons: `not consented`, `consent needs renewal`, `blocked by strict security`, `not installed in a non-interactive
+  run`. A ledger entry written BEFORE the `consent` field existed gets a one-time, lazy, conservative backfill
+  (`installer.backfill_consent`, called where `consent_block` first meets an entry without the field, so the
+  session repair covers it; never per turn, never raises, under the ledger lock, the field's presence is the
+  marker): an installed entry exists only because the consent flow completed, so `consent` becomes `install` when
+  the entry is `trusted` or the plugin has no dangerous grants, else `safe_only` (a dangerous plugin installed
+  untrusted). Never for a `pending_trust` entry, a tree whose hash no longer matches the ledger (stays
+  `consent needs renewal`), or a source the marketplace policy now blocks; inline plugins are never in the ledger. Runs at install, version update, `retrust`, and on the auto-update thread (after its
+  start delay) when an enabled plugin lacks them. Any skip or failure keeps the plugin with the note
+  `dependencies not installed: <reason>` (informational, does not switch the plugin off). Residual: a
+  Ziro-installed `node_modules` stays mutable on disk after consent. Claude Code installs are never
+  touched. Tests use fake `npm`/`bun` on PATH (`tests/plugin_fx.fake_bin`).
+- **Vendor policy (D102)**: reserved plugin and marketplace names and the official marketplaces (auto-update
+  default) live only in `ziro/plugins/data/vendor_policy.yaml`, read through
+  `plugins/vendor_policy.py::load_vendor_policy()`; never hardcode them in Python
+  (`tests/test_plugin_vendor_policy.py` guards it).
 - **Thread-scoped activation**: installation/trust are global, ACTIVATION is per-thread
   (`threads.json plugins:{id:bool}` override). `discovery.effective_active_ids(tid,*,gate=)` precedence
-  thread override → global default (`plugins_state.json`) → installed-on; enforced hybrid at point of use
-  per surface. In-session `/plugins enable|disable` + TUI panel write only the thread override.
+  thread override -> Ziro global state (plugins_state.json) -> CC enabledPlugins -> defaultEnabled, then
+  dependencies close the set before the gate (a missing or gate-denied dependency keeps its dependent off);
+  enforced hybrid at point of use per surface. In-session `/plugins enable|disable` + TUI panel write only
+  the thread override.
 - **Plugin policy (`plugin_config.yaml`)**: config is a GATE, state stays state. `PluginConfig`
   (`ziro/spec.py`: `enabled`/`allow`/`deny` globs/`preapproved_marketplaces`; the last is discovery-only —
   it auto-registers fetch origins, never skips consent/trust). **Per-agent opt-in**: an agent with NO
@@ -609,6 +1002,89 @@ explicitly trusted** — the security spine.
   (`TurnRunner`, `ChatSession`, `WorkerPool`) resolve it independently → `configurable["plugin_gate"]`.
 - **SDK hermetic**: `create_agent` surfaces zero plugins by default; opt in
   `plugins=True|["cc/x"]|PluginConfig`. Docs: `docs/superpowers/specs/2026-07-1{0,4}-*.md`.
+- **User config (PR 4)** `plugins/user_config.py`: strict `userConfig` schema; non-sensitive values in
+  `<USER_ROOT>/plugins/config.json`, sensitive ONLY in the OS credential store via `keyring` (no backend, or a plaintext/file one
+  such as `keyrings.alt` or priority < 1 = refuse, never plaintext). The `$sensitive_set` marker in `config.json` is
+  AUTHORITATIVE: a secret it does not list is never read; `unset` with the marker set and no store raises;
+  `installer.remove` (without `--keep-data`) deletes the secrets and the options (`forget_plugin`); a store entry also carries `$origin`, the canonical hash of the marketplace SOURCE behind the id (`Plugin.origin_key`, `marketplace.source_key`): a marketplace alias is a local name, so another source under the same alias reads nothing (no options, no keyring secret, no CC `pluginConfigs` default unless CC's marketplace has the same source), its first write drops what the old source stored, an entry from before the mark is adopted by the first source that reads it, and the plugin data dir marker is `<id>#<key>` (a bare marker is adopted); a
+  `config.json` that is not JSON is kept as `config.json.bad`. `untrust` also revokes the persona consent. CC `pluginConfigs` from `~/.claude/settings.json` (user file only,
+  `$CLAUDE_CONFIG_DIR` honored, as it is for the CC plugin and skills dirs) are defaults.
+  `${user_config.KEY}` expands in MCP config and exec-form hook args (all values) and in Markdown
+  (sensitive becomes `<sensitive:KEY>`); refused at import in shell-form hooks, monitors, `headersHelper`.
+  Hooks get `CLAUDE_PLUGIN_OPTION_<KEY>` at run time. A component needing a missing required value is off
+  (hooks: any missing required). Prompts: TUI `PluginConfigModal`, REPL `/plugins config`,
+  `ziro plugin config`; headless never prompts. CC settings reader `plugins/cc_settings.py` (read-only;
+  tests patch `default_project_dir` and set `CLAUDE_CONFIG_DIR`, conftest does it). Plugin `settings.agent`
+  replaces the top-level soul while active; `subagentStatusLine` and `channels` are parsed and noted,
+  never run.
+- **LSP servers (PR 8, `ziro/lsp/`).** A plugin `lspServers` entry is a plugin-controlled process, so it is inert
+  unless the plugin is trusted at its current hash, enabled and active in the thread, free of pending consent and of a
+  missing `user_config` value, and the run is neither headless (queue jobs build no manager; `-p` runs like the TUI) nor
+  `ZIRO_STRICT_SECURITY`. `config.verify_spec_at_spawn` is the ONE gate (discovery caches a verdict for 5 s, so it never
+  decides a spawn): it runs before EVERY spawn and restart and again before a running server gets a file text or a query
+  (`GATE_TTL_S`), and it re-checks that the command and EVERY path argument still come from the hashed plugin tree (a bare
+  name is looked up on the inherited PATH only, `..` and escapes refused, sensitive options only in `env`). A server that
+  fails it is killed and replaced. The check is not atomic with the exec: a PATH swap cannot redirect it (`argv[0]` is
+  the absolute file the check compared), a swap of a file inside the plugin tree can, and only a writer to the user's own
+  plugin root can do that (the "Bundle consent" residual). The child gets `spawn_env(spec)` (hook allowlist plus the
+  plugin's env, plus `PYTHONSAFEPATH=1` unless the consented env sets it), `cwd` = the workspace (the plan's decision
+  10, what Claude Code does), three PIPEs (never inherited stdio; nothing is printed). Residual: because the cwd is the
+  workspace, a language server reads and may execute project-defined code by design (tsserver plugins from the
+  workspace `node_modules`, Rust build scripts and proc macros, `node -e` resolving from the cwd), so on an untrusted
+  repository an LSP plugin is code execution and the read-path prewarm makes it implicit. `-m`/`-r`/`--require`/`--import`
+  values are module names, and a name that also exists in the workspace (`<name>.py`, `<name>/`, `node_modules/<name>`)
+  is refused. Nothing logs an exception's text or a traceback from `build_spec`/spec verification (class and server
+  key only), `LspServerSpec.env` and `CodeValues` are hidden from reprs, and the CLI's loguru sinks use `diagnose=False`.
+  Process: `LspServer` is lazy (first use or `prewarm`) and runs in its own session; every exit path ends in
+  `proc.kill_server` (process group plus every descendant in the leader's psutil snapshot, also after the leader exited).
+  `stop()` wins over a pending start; a cancelled start returns to its prior state (`idle`, or `crashed` with its
+  backoff and reason) and spends nothing, a restart is accounted (`restarts`, the session budget) only when it ran to an
+  outcome. A server refused at spawn is `failed` but replaced at the next `configure` (a thread, gate or trust change)
+  and retried after `REFUSAL_RETRY_S`; a budget exhaustion is not retried. A crash restarts lazily after a 1 s doubling
+  backoff, at most `maxRestarts` (clamped to 5) and 10 per session (`RestartBudget`); three request timeouts in a row
+  count as a hung server and a crash. Residual: a daemonised grandchild reparented to init before any snapshot (setsid or
+  double fork, then the leader died) survives; closing that needs a cgroup or `PR_SET_CHILD_SUBREAPER`.
+  Protocol (`jsonrpc.py`): 64 KiB header and 32 MiB body caps, one plain decimal `Content-Length`; non-protocol stdout, bad
+  JSON, a flood or a peer that stops reading disconnects the server and counts as a crash. Every request, write and
+  server-to-client handler is timed. The client is read-only: `workspace/applyEdit` and `window/showDocument` are refused.
+  Documents (64 open, 4 MiB each), stored diagnostics (256 URIs, 200 entries per publish) and answers are cut BEFORE cattrs
+  structures them. Uri-derived paths are read with `uris.read_text_safe` and must stay inside the workspace realpath
+  (`uris.path_key` is the one key for documents and diagnostics).
+  Server text is untrusted: `format.clean_text` strips ANSI, control, bidi and invisible characters and clips, and the
+  block is framed (`ziro.plugins.text.prompt_block` / `frame_untrusted`); only an `_Own` line built from constants is
+  unframed. Server text in `LspUnavailable` goes through `_detail` (cleaned, quote-safe, labelled).
+  `lsp:*` tools (`lsp/tools.py`, namespace `lsp`, not core): every `file` argument and every location a server names must
+  pass `ziro.fs.tools.read_refusal(path, manager.fs_cfg)` (the `read_file` policy: deny floor on the real path, gitignore,
+  confinement, regular file); a refused location is dropped and counted, never read or named. Permissions go through
+  `permissions.mode.apply_mode`: an `lsp:*` call is the STRICTER of its own verdict and `fs:read_file`'s (deny > ask >
+  allow) in every front-end, mode and subagent. They register only while `has_servers()` AND the agent can read files
+  itself (`fs.enabled` and `fs:read_file` in its registry). An MCP server named `lsp` is skipped (reserved namespace).
+  Diagnostics seam (`graph/nodes.py::_lsp_after_tool`): entered only when `configurable["lsp_manager"]` is set; acts only
+  for the built-in `fs_write:write_file|edit_file` / `fs:read_file` (qualified name, source `local`, function from
+  `ziro.fs.tools`); success is read from the tool's own answer before any hook rewrite; the block (at most 20 items and
+  4,000 chars, 2 s wait for the server) is appended last. One `_LSP_EDIT_DEADLINE_S` budget per tool-node ROUND
+  (`_LspRound`) plus a per-manager circuit breaker (`_LspBreaker`: skipped for 30 s after a hit, doubling to 5 min; only a
+  diagnostics call resets it, never a read); a skipped or late edit gets the own-text `_LSP_UNAVAILABLE` line, and a
+  server that owns the file but cannot answer (failed, crashed or backing off, not ready, closed mid-edit, file not
+  sendable) makes `diagnostics_after_edit` return `format.unavailable_hint(...)` (constants only), so silence never reads
+  as "no errors". A server whose `diagnostics` is off, a withheld file and a clean file stay silent. `prewarm` and
+  `diagnostics_after_edit` refuse files the fs policy withholds. `resolve_child_allowed` drops every `lsp:*` name from a
+  child whose resolved set lacks `fs:read_file` (an excluded `fs`, a policy naming `lsp` alone), and the child config
+  copies `lsp_manager` only when the child's own tool view holds `lsp:*` tools (so a write-capable child such as
+  `tester` gets no edit diagnostics, the safe direction). `diagnostics: false` in a server's config turns the append off for it.
+  Session wiring (`lsp/wiring.py::sync_session_lsp`, the one reconcile entry; called from `TurnRunner._rebuild`,
+  `_resync_plugin_mcp`, `ChatSession.rebuild_for_agent` and the plugin hot-load): builds a manager only when a trusted,
+  active plugin declares a server (nothing imported otherwise), hands it the session's REAL `FsConfig` (`set_fs_cfg`
+  follows an `/agent` switch) and `configure(active_ids=)` for the current thread; a repeat sync with the same specs,
+  thread, gate and trust revision does nothing. Headless is `_plugins_headless()`. ONE manager per session, shut down on
+  EVERY end path: `TurnRunner.session()` (`await ashutdown()`, then `kill_all_now()`), the REPL's `finally`
+  (`shutdown_lsp()`), an atexit hook, and SIGTERM/SIGHUP (which also end every other own-session child, see `proctree.cancel_session`; installed only over the default action, chained in front of an
+  application handler, never over `SIG_IGN`; `lsp/process.py`; EVERY front end (TUI launcher, rich REPL `chat()`, `-p`,
+  `ziro-once`) calls `_install_lsp_process_hooks()` on the MAIN thread at startup, because the manager itself is built
+  on a worker thread where a handler cannot be installed). Managers of one workspace share the `ziro-lsp` loop thread; every `ziro.lsp*` record goes to `lsp.log`, never stderr, in
+  the REPL, the TUI and `-p` (`_route_autoupdate_logging`).
+  `/lsp` (shared registry command, `interactive_only`) lists servers and state; the TUI side pane shows an `LSP` badge from
+  the manager's cached `status()` on the UI thread (all strings pass `format.display_text`).
 
 ## Key modules — entry points and non-obvious homes
 
@@ -632,6 +1108,7 @@ list plus the files whose location surprises people.
 | `ziro/io/{references,media_filter}.py`, `ziro/graph/refs_node.py`, `ziro_cli/tui/path_index.py` | `@` references, send-time media filter, ref pre-read node, picker file index |
 | `ziro_cli/tui/` | Textual front-end (`app`/`store`/`messages`/`widgets`/`theme`/`demo`, `screens/`) |
 | `ziro_cli/onboarding/` | F28 flow, torch-free + config-free |
+| `ziro/lsp/` | Plugin LSP client: `LspManager` (`ensure_for` / `diagnostics_after_edit` / `shutdown`), `LspServer`, `make_lsp_tools`, `sync_session_lsp` |
 | `ziro/skills/` | Bundled SKILL.md files, read by path; `loader.py` builds the skills index |
 | `ziro/sources/` | Skill/subagent sources (`DirectorySource`/`MappingSource`/`StoreSource`/`ZiroDefaults`) and per-instance `SkillLibrary`/`SubagentLibrary`; skill tools read `configurable["skill_library"]` (fallback: the `ZiroDefaults` pair); children resolve via `SpawnContext.subagents` |
 

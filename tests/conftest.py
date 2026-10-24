@@ -12,10 +12,44 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import itertools
 import os
+import re
 import sys
 
 import pytest
+
+from keyring.backend import KeyringBackend
+from keyring.errors import PasswordDeleteError
+
+
+class _MemoryKeyring(KeyringBackend):
+    """PR 4: the in-memory OS credential store every test sees (never the real one).
+
+    Defined once (not per test): the class body ran for every one of the ~5 450
+    tests, which is setup cost nobody needs. A test that needs the no-backend path
+    sets ``keyring.backends.fail.Keyring`` itself; the previous backend is restored
+    either way. Subprocesses get the fail backend through the env, so they can never
+    reach the real store."""
+
+    priority = 1
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.store: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service, username):
+        return self.store.get((service, username))
+
+    def set_password(self, service, username, password):
+        self.store[(service, username)] = password
+
+    def delete_password(self, service, username):
+        if self.store.pop((service, username), None) is None:
+            raise PasswordDeleteError(username)
+
+
+_CLAUDE_HOME_SEQ = itertools.count()
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -27,6 +61,112 @@ def pytest_pyfunc_call(pyfuncitem):
         asyncio.run(func(**kwargs))
         return True
     return None
+
+
+_MAX_NODEID_CHARS = 20_000
+
+
+def pytest_configure(config):
+    """The deepeval pytest plugin prints every skip as ``rich.print(f"Test {nodeid} ...")``, which parses a
+    parametrized id such as ``test[/abs.txt]`` as markup and dies with ``MarkupError`` in the terminal
+    summary, hiding the whole result. Windows skips far more tests (symlinks, POSIX), so it showed up
+    there; print the line as plain text."""
+    try:
+        from deepeval.plugins import plugin
+    except Exception:  # noqa: BLE001 - no deepeval, nothing to patch
+        return
+    if hasattr(plugin, "print"):
+        plugin.print = print
+
+
+def pytest_collection_finish(session):
+    """A node id lands in an environment variable (the deepeval plugin sets one per test), and Windows
+    refuses a value over 32767 characters: one parametrize over a 200k-char payload killed the whole
+    xdist run with an INTERNALERROR. Give a big payload a short ``ids=``."""
+    too_long = [i.nodeid[:120] for i in session.items if len(i.nodeid) > _MAX_NODEID_CHARS]
+    if too_long:
+        raise pytest.UsageError(f"test ids over {_MAX_NODEID_CHARS} chars (pass ids=): {too_long}")
+
+
+@pytest.fixture(autouse=True)
+def _windows_os_kill_zero_is_a_probe(monkeypatch):
+    """POSIX ``os.kill(pid, 0)`` asks whether a process exists. On Windows ``os.kill`` with any signal
+    that is not CTRL_C_EVENT / CTRL_BREAK_EVENT calls ``TerminateProcess``, so the "is it gone yet?" probes
+    of the process tests killed the very child they were checking (and a dead pid raised a bare
+    ``OSError``, not ``ProcessLookupError``). Give signal 0 its POSIX meaning."""
+    if sys.platform != "win32":
+        return
+    import psutil
+
+    real_kill = os.kill
+
+    def kill(pid: int, sig: int) -> None:
+        if sig == 0:
+            if not psutil.pid_exists(pid):
+                raise ProcessLookupError(3, "No such process")
+            return
+        real_kill(pid, sig)
+
+    monkeypatch.setattr(os, "kill", kill)
+
+
+_POSIX_ONLY_OS = re.compile(r"module 'os' has no attribute '(mkfifo|getpgid|killpg|setsid|geteuid|getuid|getgid|fork)'")
+_TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _raised_in_the_tests(excinfo) -> bool:
+    """Whether the innermost frame of the exception is in this directory (a test or its helper)."""
+    return os.path.abspath(str(excinfo.traceback[-1].path)).startswith(_TESTS_DIR)
+
+
+def _through_product_code(excinfo) -> bool:
+    """Whether any frame of the exception is in the engine or the CLI (a test that only calls ``Path.symlink_to``
+    passes through the standard library, which is fine)."""
+    import ziro
+    import ziro_cli
+
+    roots = tuple(os.path.dirname(os.path.abspath(m.__file__)) for m in (ziro, ziro_cli) if m.__file__)
+    return any(os.path.abspath(str(entry.path)).startswith(roots) for entry in excinfo.traceback)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Creating a symlink on Windows needs Developer Mode or an elevated shell (WinError 1314). A test whose
+    fixture cannot build its link is skipped, as the tests that already guard themselves are, instead of
+    failing with an environment error. Only the test's own failure is converted: product code that probes
+    for symlinks and handles the error is untouched."""
+    outcome = yield
+    report = outcome.get_result()
+    if sys.platform == "win32" and report.failed and call.excinfo is not None:
+        exc = call.excinfo.value
+        reason = None
+        if isinstance(exc, OSError) and getattr(exc, "winerror", 0) == 1314 and not _through_product_code(call.excinfo):
+            reason = "no symlink privilege (turn on Developer Mode)"
+        elif (isinstance(exc, AttributeError) and _POSIX_ONLY_OS.search(str(exc))
+              and _raised_in_the_tests(call.excinfo)):
+            # Only when the test itself reached for it: an AttributeError from product code is the bug
+            # this sweep looks for and must stay a failure.
+            reason = f"POSIX-only API: {exc}"
+        if reason:
+            report.outcome = "skipped"
+            report.longrepr = (str(item.path), item.location[1] or 0, f"Skipped: {reason}")
+
+
+@pytest.fixture(autouse=True)
+def _home_is_userprofile_on_windows(monkeypatch):
+    """The tests isolate the home folder with ``monkeypatch.setenv("HOME", ...)``. ``os.path.expanduser`` and
+    ``Path.home`` read ``USERPROFILE`` on Windows and ignore ``HOME``, so on Windows those tests did not
+    isolate anything (and a ``~`` expanded to the real home). Setting ``HOME`` sets ``USERPROFILE`` too."""
+    if sys.platform != "win32":
+        return
+    real_setenv = pytest.MonkeyPatch.setenv
+
+    def setenv(self, name, value, prepend=None):
+        real_setenv(self, name, value, prepend)
+        if name == "HOME":
+            real_setenv(self, "USERPROFILE", value)
+
+    monkeypatch.setattr(pytest.MonkeyPatch, "setenv", setenv)
 
 
 @pytest.fixture(autouse=True)
@@ -56,6 +196,8 @@ def _neutralize_llm_env(monkeypatch):
         "ZIRO_LLM_PROVIDER",
         "ZIRO_REASONING_EFFORT",
         "OPENROUTER_REASONING_EFFORT",
+        "ZIRO_PLUGIN_PREFER_HTTPS",
+        "ZIRO_PLUGIN_DIRS",  # names plugin code to load: a developer's exported value must not reach a test
     ):
         monkeypatch.delenv(_var, raising=False)
 
@@ -67,6 +209,72 @@ def _disable_update_check(monkeypatch):
     dedicated ``test_update_check.py`` monkeypatches the internals it needs, so
     this global opt-out never hides its own coverage."""
     monkeypatch.setenv("ZIRO_NO_UPDATE_CHECK", "1")
+
+
+@pytest.fixture(autouse=True)
+def _no_plugin_autoupdate_thread(request, monkeypatch):
+    """``TurnRunner.run_turn`` starts the plugin auto-update thread once per process; no
+    test may spawn it (it would touch the real plugin ledger). Its own tests reset the flag."""
+    if request.module.__name__.rsplit(".", 1)[-1] == "test_plugin_autoupdate":
+        return
+    from ziro.plugins import autoupdate
+
+    monkeypatch.setattr(autoupdate, "_SCHEDULED", True)
+
+
+@pytest.fixture(autouse=True)
+def memory_keyring(monkeypatch):
+    """PR 4: every test sees an in-memory OS credential store, never the real
+    one. A test that needs the no-backend path sets keyring.backends.fail.Keyring
+    itself; the previous backend is restored either way. Subprocesses get the
+    fail backend through the env, so they can never reach the real store."""
+    import keyring
+    from keyring import core as keyring_core
+
+    # Read the private slot instead of get_keyring(): no backend auto-discovery (D-Bus probe) per test.
+    previous = keyring_core._keyring_backend
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
+    backend = _MemoryKeyring()
+    keyring.set_keyring(backend)
+    yield backend
+    keyring_core._keyring_backend = previous
+
+
+@pytest.fixture(autouse=True)
+def _isolate_claude_code_settings(monkeypatch, tmp_path_factory):
+    """PR 4: Claude Code settings are read from a per-test empty dir, and the
+    project layer (the repo commits its own .claude/settings.json) is off unless
+    a test patches ziro.plugins.cc_settings.default_project_dir itself.
+
+    The dir is NOT created: a test that writes settings creates it (and only it),
+    so the per-test cost is a path, not a mkdir for every test in the suite."""
+    home = tmp_path_factory.getbasetemp() / f"claude-home-{next(_CLAUDE_HOME_SEQ)}"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    import ziro.plugins.cc_settings as _ccs
+
+    monkeypatch.setattr(_ccs, "default_project_dir", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_claude_home_for_plugin_tests(request, tmp_path_factory, monkeypatch):
+    """Plugin and marketplace tests must never read the real ~/.claude (plugins or
+    settings). Path.home() honors HOME on POSIX and USERPROFILE on Windows.
+
+    The working directory is a tmp dir too: a plugin or marketplace module that
+    reloads the registry without the ``plugin_env`` fixture would otherwise scan
+    the checkout's own ``<repo>/.claude`` (harmless today, checkout-dependent).
+
+    ``ZIRO_PLUGIN_PREFER_HTTPS=1`` keeps the GitHub clone url on https: the ssh
+    probe (``ssh -T git@github.com``) would reach the network, and no plugin test
+    may do that."""
+    mod = request.node.module.__name__.rsplit(".", 1)[-1]
+    if mod.startswith(("test_plugin", "test_marketplace")):
+        home = tmp_path_factory.mktemp("cc-home")
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.chdir(tmp_path_factory.mktemp("plugin-cwd"))
+        monkeypatch.setenv("ZIRO_PLUGIN_PREFER_HTTPS", "1")
+    yield
 
 
 @pytest.fixture(autouse=True)
@@ -210,3 +418,14 @@ def fake_links(monkeypatch):
             return real(p, *a, **kw)
         monkeypatch.setattr(os, "readlink", readlink)
     return install
+
+
+@pytest.fixture(autouse=True)
+def _no_cancelled_session():
+    """A test that ends a session (``proctree.cancel_session``) must not stop the children of the next one."""
+    from ziro.core import proctree
+
+    proctree.reset_cancel()
+    yield
+    proctree.kill_all()
+    proctree.reset_cancel()

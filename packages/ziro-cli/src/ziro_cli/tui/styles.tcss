@@ -159,7 +159,7 @@ ModalScreen Button:focus { text-style: bold reverse; }
    pickers' DEFAULT_CSS; added here (not per-class DEFAULT_CSS) since these
    classes' box CSS already lives in this shared sheet. */
 ApprovalModal, QuestionModal, PlanApprovalModal, SkillsModal, McpPanel, McpToolsModal,
-OAuthPromptModal, PluginPanel, PluginInfoModal {
+OAuthPromptModal, PluginPanel, PluginInfoModal, PluginConfigModal {
     align: center middle;
 }
 
@@ -218,7 +218,8 @@ OAuthPromptModal, PluginPanel, PluginInfoModal {
 }
 /* Short chip label (e.g. "AUTH METHOD") anchors the question — quiet, not competing
    with the amber title rule. */
-.question-chip {
+.question-chip,
+.approval-chip {
     color: $secondary;
     text-style: bold;
 }
@@ -342,6 +343,22 @@ OAuthPromptModal, PluginPanel, PluginInfoModal {
     padding: 1 2;
 }
 #plugin-info-list { height: auto; max-height: 22; margin-top: 1; }
+
+/* Plugin config modal (PR 4) — one input per plugin option; the buttons stay
+   outside the scroll area, so Save is always reachable. */
+#plugin-config {
+    align: center middle;
+    width: 64;
+    height: auto;
+    max-height: 100%;
+    border: round $primary;
+    background: $surface;
+    padding: 1 2;
+}
+#plugin-config-list { height: auto; max-height: 12; margin-top: 1; }
+.ucfg-label { color: $secondary; }
+/* The error line takes no room until there is an error to show. */
+#ucfg-error { color: $error; height: 0; }
 
 /* Skills panel — read-only popup listing the agent's skills (mirrors #mcp-tools). */
 #skills-panel {

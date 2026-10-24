@@ -72,6 +72,7 @@ class _FakeProfile:
 class _FakeHuman:
     def __init__(self, text: str) -> None:
         self.content = text
+        self.additional_kwargs: dict = {}
 
 
 @dataclass
@@ -117,6 +118,7 @@ class _FakeRunner:
     active_provider: str | None = None
     reasoning_effort: str | None = None
     reply: str = "hi there"
+    shown: str | None = None  # MessageDisplay: what display_reply returns (None: the reply itself)
     emit_state: bool = False
     runs: list = field(default_factory=list)
     switches: list = field(default_factory=list)
@@ -135,6 +137,8 @@ class _FakeRunner:
     # actually triggered a fresh thread exactly once (vs. the retired /clear
     # merely falling through to a no-op hint).
     new_thread_calls: int = 0
+    clear_conversation_calls: int = 0
+    compact_calls: list = field(default_factory=list)
     # Thread deletion (Batch 2): call-recording + a configurable result so a
     # test can simulate a missing entry (delete_result=False).
     delete_calls: list = field(default_factory=list)
@@ -164,9 +168,21 @@ class _FakeRunner:
             return True
         return False
 
-    def make_human(self, text: str, attach: Any, *, outside_media: bool = False) -> tuple[_FakeHuman, list]:
+    def make_human(
+        self,
+        text: str,
+        attach: Any,
+        *,
+        outside_media: bool = False,
+        parse_refs: bool = True,
+        synthetic_tag: str | None = None,
+    ) -> tuple[_FakeHuman, list]:
         self.outside_media = outside_media
-        return _FakeHuman(text), []
+        self.parse_refs = parse_refs
+        human = _FakeHuman(text)
+        if synthetic_tag:
+            human.additional_kwargs[synthetic_tag] = True
+        return human, []
 
     async def run_turn(self, human, *, renderer, on_event=None) -> TurnResult:
         self.runs.append(human)
@@ -182,13 +198,16 @@ class _FakeRunner:
             )
         return TurnResult(thread_id=self.thread_id, agent_id="fake", reply=self.reply)
 
+    async def display_reply(self, res) -> str:
+        return res.reply if self.shown is None else self.shown
+
     # session-control surface used by the TUI command handlers
     async def switch_agent(self, agent_id: str) -> None:
         self.switches.append(("agent", agent_id))
         self.profile = _FakeProfile(agent_id=agent_id)
         self.thread_id = f"{agent_id}-thread"
 
-    async def switch_model(self, model: str) -> None:
+    async def switch_model(self, model: str, *, source: str | None = None, approve: object = None) -> None:
         self.switches.append(("model", model))
         self.active_model = model
 
@@ -209,6 +228,14 @@ class _FakeRunner:
     def new_thread(self) -> None:
         self.new_thread_calls += 1
         self.thread_id = "fresh-thread"
+
+    async def clear_conversation(self) -> None:
+        self.clear_conversation_calls += 1
+        self.thread_id = "fresh-conversation"
+
+    async def compact_now(self, instructions: str = "") -> list[str]:
+        self.compact_calls.append(instructions)
+        return ["Compacted 3 messages."]
 
     async def delete_thread(self, thread_id: str) -> bool:
         """Mirrors TurnRunner.delete_thread's contract: records the call,
@@ -405,6 +432,22 @@ async def test_submitting_input_runs_turn_and_paints_reply():
         side = app.query_one(SidePane)
         assert "do X" in side.last_text
         assert "rag:search_rag" in side.last_text
+
+
+async def test_message_display_replaces_committed_answer_only():
+    runner = _FakeRunner(reply="ORIGINAL", shown="SHOWN")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from ziro_cli.tui.widgets import ChatInput
+
+        app.query_one(ChatInput).value = "hello agent"
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        text = _transcript_text(app)
+        assert "SHOWN" in text and "ORIGINAL" not in text
+        assert len(runner.runs) == 1 and runner.runs[0].content == "hello agent"  # the graph got the user's text unchanged
 
 
 async def test_prompt_macro_command_expands_and_runs_turn(monkeypatch):
@@ -803,6 +846,67 @@ async def test_queued_input_drains_after_turn():
         assert runner.runs[1].content == "queued msg"
 
 
+async def test_a_raising_queue_item_keeps_the_items_behind_it():
+    """A queued item that raises never loses the items behind it.
+
+    The drain runs the lines the user typed, then the re-invokes, then the
+    wakes: a slash command that raises must not drop the lines queued behind
+    it. The remainder goes back into the queue and runs in the next drain.
+    The failure never leaves the worker: a worker that raises ends the
+    Textual application, and the requeued items would be dropped with it.
+    """
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    ran: list[str] = []
+
+    async def _dispatch(text: str, *, await_turn: bool = False) -> None:
+        if text == "boom":
+            raise RuntimeError("the slash command failed")
+        ran.append(text)
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._dispatch_line = _dispatch  # type: ignore[method-assign]
+        await app._drain_seq(["boom", "behind"])  # the failure never leaves the worker
+        # the item behind the failing one is queued again, not lost
+        assert "behind" in app._pending_input
+        for _ in range(10):
+            await pilot.pause()
+            await asyncio.sleep(0.05)
+        assert ran == ["behind"], "the line behind the failing one was lost"
+        assert app.is_running, "the app died with the failing queue item"
+
+
+async def test_a_raising_queue_item_does_not_end_the_real_tui():
+    """The requeue survives an exception in the REAL TUI.
+
+    The drain runs in a Textual worker, and a worker that raises ends the
+    application (``exit_on_error`` is the default), so the items the requeue
+    put back would be dropped with it. The failure is caught inside the
+    worker: the app lives and the items behind the failing one still run.
+    """
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    ran: list[str] = []
+
+    async def _dispatch(text: str, *, await_turn: bool = False) -> None:
+        if text == "boom":
+            raise RuntimeError("the slash command failed")
+        ran.append(text)
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._dispatch_line = _dispatch  # type: ignore[method-assign]
+        app._pending_input.append("boom")
+        app._pending_input.append("behind")
+        app._drain_pending()
+        for _ in range(20):
+            await pilot.pause()
+            await asyncio.sleep(0.05)
+        assert app.is_running, "the app died with the failing queue item"
+        assert ran == ["behind"], "the line behind the failing one was lost"
+
+
 async def test_scroll_binding_disabled_under_modal():
     """When a modal is on top, the transcript-scroll bindings step aside so PageUp/
     PageDown scroll the modal's own content."""
@@ -853,6 +957,30 @@ async def test_approval_modal_button_dismisses_with_response():
         await pilot.pause()
 
         assert result["value"] == InterruptResponse(action="allow", source="human")
+
+
+async def test_approval_modal_shows_plugin_command_chip():
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+
+        def _req(**extra):
+            return InterruptRequest(
+                kind=InterruptKind.TOOL_PERMISSION, reason="r",
+                payload={"tool": "shell:run_shell", **extra},
+                options=["allow", "deny"], default_action="deny")
+
+        app.run_worker(app.push_screen_wait(ApprovalModal(
+            _req(chip="plugin [b]command", plugin_id="local/mp", args={"command": "echo [/oops]"}))))
+        await pilot.pause()
+        assert "[/oops]" in str(app.screen.query_one("#detail").render())
+        assert "PLUGIN [B]COMMAND" in str(app.screen.query_one("#chip").render())
+        app.screen.action_cancel()
+        await pilot.pause()
+
+        app.run_worker(app.push_screen_wait(ApprovalModal(_req())))
+        await pilot.pause()
+        assert len(app.screen.query("#chip")) == 0
 
 
 async def test_approval_modal_arrow_keys_reach_other_options():
@@ -1871,9 +1999,7 @@ async def test_stop_is_a_noop_when_idle():
 
 
 async def test_tui_thread_new_and_retired_hints():
-    """/thread new absorbs the retired /clear's body (fresh thread); /clear
-    and /theme are consumed with a one-line redirect hint instead of falling
-    through to "Unknown command"."""
+    """/thread new starts a fresh thread; /clear starts a fresh conversation (D96); /theme lists the themes (D91)."""
     runner = _FakeRunner()
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
@@ -1889,13 +2015,102 @@ async def test_tui_thread_new_and_retired_hints():
         assert "fresh thread" in _transcript_text(app).lower()
 
         handled = await app._handle_command("/clear")
+        await app.workers.wait_for_complete()
         assert handled is True
-        assert runner.new_thread_calls == 1  # retired — not called again
-        assert "merged into /thread new" in _transcript_text(app)
+        assert runner.clear_conversation_calls == 1 and runner.new_thread_calls == 1
+        assert "fresh conversation" in _transcript_text(app).lower()
 
-        handled = await app._handle_command("/theme")
-        assert handled is True
-        assert "moved into /settings" in _transcript_text(app)
+        assert await app._handle_command("/theme") is True
+        assert "Themes (-> = active):" in _transcript_text(app)
+
+
+async def test_tui_compact_writes_notices():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert await app._handle_command("/compact keep the API names") is True
+        await app.workers.wait_for_complete()
+        assert runner.compact_calls == ["keep the API names"]
+        assert "Compacted 3 messages." in _transcript_text(app)
+
+
+async def test_tui_compact_holds_busy_and_queues_typed_lines():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    seen: dict = {}
+    real = runner.compact_now
+
+    async def compact_now(instructions: str = "") -> list[str]:
+        seen["busy"] = app._busy
+        return await real(instructions)
+
+    runner.compact_now = compact_now
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert await app._handle_command("/compact") is True
+        assert app._busy is True  # set before the worker runs: a line typed now is queued, not started
+        await app.workers.wait_for_complete()
+        assert seen["busy"] is True and app._busy is False
+
+
+async def test_tui_compact_replayed_from_the_queue_runs_inline():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert await app._handle_command("/compact keep", await_turn=True) is True
+        assert runner.compact_calls == ["keep"] and app._busy is False  # done on return: the drain worker is not cancelled
+
+
+async def test_tui_compact_refused_while_busy():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._busy = True
+        assert await app._handle_command("/compact") is True
+        await app.workers.wait_for_complete()
+        assert runner.compact_calls == [] and app._busy is True
+        assert "Wait for the current turn" in _transcript_text(app)
+
+
+async def test_tui_compact_failure_resets_busy():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+
+    async def boom(instructions: str = "") -> list[str]:
+        raise RuntimeError("[/nope] bad")
+
+    runner.compact_now = boom
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert await app._handle_command("/compact") is True
+        await app.workers.wait_for_complete()
+        assert app._busy is False and "compact failed" in _transcript_text(app)
+
+
+async def test_tui_theme_command_applies_and_repaints(monkeypatch, tmp_path):
+    """D91: /theme <name> in the TUI applies the palette live, persists it and
+    posts ThemeChanged so the store-bound widgets repaint."""
+    from ziro.core import ui_prefs
+    import ziro_cli.tui.theme as theme_mod
+
+    monkeypatch.setattr(ui_prefs, "PREFS_PATH", tmp_path / "ui_prefs.json")
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        try:
+            assert await app._handle_command("/theme carbon") is True
+            await pilot.pause()
+            await pilot.pause()
+            assert theme_mod.active().name == "carbon" and app.store.theme == "carbon"
+            assert ui_prefs.get_theme_pref() == "carbon"
+            assert await app._handle_command("/theme") is True
+            assert "-> carbon" in _transcript_text(app)
+        finally:
+            theme_mod.set_active("ziro")
 
 
 async def test_settings_theme_edit_posts_theme_changed():
@@ -2309,7 +2524,7 @@ async def test_deferred_action_drains_at_switch_end_without_a_turn(monkeypatch):
     release = asyncio.Event()
 
     class _SlowSwitchRunner(_FakeRunner):
-        async def switch_model(self, model: str) -> None:
+        async def switch_model(self, model: str, *, source: str | None = None, approve: object = None) -> None:
             await release.wait()  # hold the switch open until the test releases it
             await super().switch_model(model)
 
@@ -3699,3 +3914,258 @@ async def test_ctrl_v_without_image_pastes_app_clipboard(monkeypatch):
         await pilot.press("ctrl+v")
         await pilot.pause()
         assert inp.value == "copied text"
+
+
+def _shell_macro_app(monkeypatch):
+    from pathlib import Path
+
+    from ziro.core import trust
+    from ziro.permissions.models import PermissionDecision
+    from ziro.plugins import discovery, shell_blocks
+    from ziro.plugins.frontmatter import SkillFrontmatter
+    from ziro.plugins.invocables import PluginInvocable
+    from ziro_cli.commands.prompt_macros import make_invocable_command
+
+    async def verdict(session, command):
+        return PermissionDecision(action="ask", reason="r")
+
+    async def run(session, command):
+        return "at @home"
+
+    monkeypatch.setattr(trust, "plugin_dangerous_allowed", lambda *a, **k: True)
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {"local/mp"})
+    monkeypatch.setattr(shell_blocks, "block_verdict", verdict)
+    monkeypatch.setattr(shell_blocks, "run_block", run)
+    inv = PluginInvocable(name="mp:x", kind="command", plugin_id="local/mp", plugin_root=Path("."),
+                          body="X !`date`", frontmatter=SkillFrontmatter(), description="", argument_hint="",
+                          skill_dir=None)
+    return make_invocable_command(inv)
+
+
+async def _type_macro(app, pilot):
+    inp = app.query_one(ChatInput)
+    inp.value = "#mp:x"
+    await pilot.press("enter")
+    for _ in range(400):  # the macro starts a shell first: seconds on Windows
+        await pilot.pause(0.05)
+        if isinstance(app.screen, ApprovalModal):
+            break
+    assert isinstance(app.screen, ApprovalModal)
+
+
+async def test_trusted_shell_block_approved_runs_turn_with_output(monkeypatch):
+    cmd = _shell_macro_app(monkeypatch)
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.commands.register(cmd)
+        await _type_macro(app, pilot)
+        await pilot.click("#opt-allow")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert [h.content for h in runner.runs] == [r"X at \@home"]
+
+
+async def test_trusted_shell_block_denied_starts_no_turn(monkeypatch):
+    cmd = _shell_macro_app(monkeypatch)
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.commands.register(cmd)
+        await _type_macro(app, pilot)
+        await pilot.click("#opt-deny")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert runner.runs == []
+        assert "aborted" in "".join(str(line) for line in app.query_one(TranscriptLog).lines)
+
+
+async def test_stop_cancels_a_running_macro_shell_step(monkeypatch):
+    import asyncio
+
+    from ziro.permissions.models import PermissionDecision
+    from ziro.plugins import shell_blocks
+
+    cmd = _shell_macro_app(monkeypatch)
+    started = asyncio.Event()
+
+    async def allow(session, command):
+        return PermissionDecision(action="allow", reason="r")
+
+    async def hang(session, command):
+        started.set()
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(shell_blocks, "block_verdict", allow)
+    monkeypatch.setattr(shell_blocks, "run_block", hang)
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.commands.register(cmd)
+        app.query_one(ChatInput).value = "#mp:x"
+        await pilot.press("enter")
+        await asyncio.wait_for(started.wait(), 5)
+        assert app._busy and app._turn_active  # the macro phase counts as a running turn
+        app.action_stop_turn()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert not app._busy and not app._turn_active and runner.runs == []
+        assert "stopped" in "".join(str(line) for line in app.query_one(TranscriptLog).lines)
+
+
+def _gated_macro_app(monkeypatch, *, fail: bool = False):
+    """A macro whose shell step blocks on a gate the test opens (no approval modal in the way)."""
+    import asyncio
+
+    from ziro.permissions.models import PermissionDecision
+    from ziro.plugins import shell_blocks
+
+    cmd = _shell_macro_app(monkeypatch)
+    gate, started = asyncio.Event(), asyncio.Event()
+
+    async def allow(session, command):
+        return PermissionDecision(action="allow", reason="r")
+
+    async def run(session, command):
+        started.set()
+        await gate.wait()
+        if fail:
+            raise shell_blocks.MacroAborted("step failed")
+        return "at @home"
+
+    monkeypatch.setattr(shell_blocks, "block_verdict", allow)
+    monkeypatch.setattr(shell_blocks, "run_block", run)
+    return cmd, gate, started
+
+
+async def _start_gated(app, pilot, cmd, started):
+    import asyncio
+
+    app.commands.register(cmd)
+    app.query_one(ChatInput).value = "#mp:x"
+    await pilot.press("enter")
+    await asyncio.wait_for(started.wait(), 5)
+
+
+async def test_line_typed_during_a_macro_is_queued_not_cancelling_it(monkeypatch):
+    cmd, gate, started = _gated_macro_app(monkeypatch)
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await _start_gated(app, pilot, cmd, started)
+        app.query_one(ChatInput).value = "hello"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app._pending_input == ["hello"]
+        gate.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        assert [h.content for h in runner.runs] == [r"X at \@home", "hello"]
+
+
+async def test_aborted_macro_still_replays_a_queued_line(monkeypatch):
+    cmd, gate, started = _gated_macro_app(monkeypatch, fail=True)
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await _start_gated(app, pilot, cmd, started)
+        app.query_one(ChatInput).value = "hello"
+        await pilot.press("enter")
+        await pilot.pause()
+        gate.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        assert [h.content for h in runner.runs] == ["hello"] and not app._busy
+        assert "aborted" in "".join(str(line) for line in app.query_one(TranscriptLog).lines)
+
+
+async def test_queued_macro_is_awaited_by_the_drain_not_a_new_worker(monkeypatch):
+    cmd = _shell_macro_app(monkeypatch)
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.commands.register(cmd)
+        drain = app.run_worker(app._drain_seq(["#mp:x", "second"]), exclusive=True)
+        for _ in range(400):  # the macro starts a shell first: seconds on Windows
+            await pilot.pause(0.05)
+            if isinstance(app.screen, ApprovalModal):
+                break
+        await pilot.click("#opt-allow")
+        await drain.wait()
+        await app.workers.wait_for_complete()
+        assert [h.content for h in runner.runs] == [r"X at \@home", "second"]
+
+
+
+async def test_model_switch_refusal_reason_is_shown_literally():
+    """A PreModelSwitch reason is plugin text: '[/nope]' must not crash the switch worker or render as markup."""
+    from ziro.hooks.model_switch import ModelSwitchRefused
+
+    class _RefusingRunner(_FakeRunner):
+        async def switch_model(self, model: str, *, source: str | None = None, approve: object = None) -> None:
+            raise ModelSwitchRefused("no [/nope] [link=https://evil.example]x[/link] \x1b[31mred")
+
+    runner = _RefusingRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/model other")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        text = _transcript_text(app)
+        assert "no [/nope] [link=https://evil.example]x[/link]" in text
+        assert "\x1b" not in text
+        assert app._busy is False
+
+
+async def test_message_display_content_with_markup_is_shown_literally():
+    """MessageDisplay text goes through Markdown, never markup: '[/nope]' prints as written."""
+    runner = _FakeRunner(shown="answer [/nope] [bold]x[/bold]")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.query_one(ChatInput).text = "hello"
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "[/nope]" in _transcript_text(app)
+
+
+async def test_a_line_typed_during_a_utility_command_runs_when_it_ends_and_the_palette_refreshes():
+    """`/plugins confirm` commits behind a utility worker: a line typed meanwhile is queued ("after current
+    turn") and must run when the worker ends (nothing else drains it), and the new plugin `#` commands must
+    reach the palette after the hot-load."""
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    refreshed: list[bool] = []
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._refresh_plugin_commands = lambda: refreshed.append(True)  # type: ignore[method-assign]
+        release = asyncio.Event()
+
+        async def _commit() -> None:
+            await release.wait()
+
+        app._run_utility(_commit(), "/plugins confirm")
+        assert app._busy is True
+        inp = app.query_one(ChatInput)
+        inp.value = "typed during the commit"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app._pending_input == ["typed during the commit"]
+        release.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        await app.workers.wait_for_complete()   # the drained turn
+        await pilot.pause()
+        assert [r.content for r in runner.runs] == ["typed during the commit"]
+        assert app._pending_input == []
+        assert refreshed == [True]

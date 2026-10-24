@@ -15,7 +15,8 @@ def _lib(skills: dict[str, str]) -> SkillLibrary:
 
 
 def _t(name):
-    return {t.name: t for t in r.make_skill_tools()}[name].func
+    f = {t.name: t for t in r.make_skill_tools()}[name].func  # the skill tools also return a success artifact
+    return lambda *a, **k: out[0] if isinstance(out := f(*a, **k), tuple) else out
 
 
 def _cfg(lib):

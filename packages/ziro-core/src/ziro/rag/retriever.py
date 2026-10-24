@@ -138,6 +138,14 @@ def pinned_skill_ids(state: Mapping[str, object]) -> "frozenset[str] | None":
     return frozenset(str(item) for item in ids)
 
 
+_Loaded = Optional[dict[str, list[str]]]
+
+
+def _loaded(*skill_ids: str) -> dict[str, list[str]]:
+    """The tool-message artifact that says a skill read really succeeded (D35 hook registration reads it)."""
+    return {"skills_loaded": list(dict.fromkeys(skill_ids))}
+
+
 def pin_refusal(
     skill_id: str, pinned: "frozenset[str] | None", current: Collection[str]
 ) -> Optional[str]:
@@ -287,7 +295,7 @@ def _filter_plugin_skills(results: list, config: Optional[RunnableConfig]) -> li
     (not owned by any plugin) always pass. Fails OPEN: any plugin-layer error
     degrades to no filtering — ``search_skills`` is a core tool bound every turn,
     so a plugin-layer failure must never raise into a turn."""
-    from ziro.plugins.discovery import plugin_skill_owners
+    from ziro.plugins.discovery import plugin_skill_config_block, plugin_skill_owners
 
     try:
         active = _plugin_active_ids(config)
@@ -298,7 +306,7 @@ def _filter_plugin_skills(results: list, config: Optional[RunnableConfig]) -> li
         for d in results:
             name = d.metadata.get("skill_name", "")
             owner = owners.get(name)
-            if owner is None or owner in active:
+            if owner is None or (owner in active and plugin_skill_config_block(name) is None):
                 kept.append(d)
         return kept
     except Exception:  # noqa: BLE001 — fail open: plugin layer never breaks a turn
@@ -313,7 +321,7 @@ def _skill_plugin_blocked(
     Shared by ``search_skills`` (via ``_filter_plugin_skills``) and ``load_skill_ref``
     so a deactivated plugin's files can't be read directly. Fails OPEN: any
     plugin-layer error degrades to allow (returns ``None``)."""
-    from ziro.plugins.discovery import plugin_skill_owners
+    from ziro.plugins.discovery import plugin_skill_config_block, plugin_skill_owners
 
     try:
         active = _plugin_active_ids(config)
@@ -325,6 +333,9 @@ def _skill_plugin_blocked(
                 f"Skill '{skill_name}' belongs to plugin '{owner}', "
                 f"which is not active in this thread."
             )
+        block = plugin_skill_config_block(skill_name)
+        if block:
+            return f"Skill '{skill_name}' is unavailable: {block}"
         return None
     except Exception:  # noqa: BLE001 — fail open: plugin layer never breaks a turn
         return None
@@ -368,25 +379,25 @@ def render_skill_refs(library: SkillLibrary, skill_id: str) -> str:
 
 
 def make_skill_tools() -> list[BaseTool]:
-    @tool
+    @tool(response_format="content_and_artifact")
     def search_skills(
         query: str,
         state: Annotated[dict, InjectedState],
         config: Annotated[RunnableConfig, InjectedToolArg],
-    ) -> str:
+    ) -> tuple[str, _Loaded]:
         """Search the skills library for task-specific instructions and capabilities."""
         library = _skill_library(config)
         pinned = pinned_skill_ids(state)
         refresh = pinned is None
         if library.stats(refresh=refresh)["chunks"] == 0:
-            return "No skills found in the skill library."
+            return "No skills found in the skill library.", None
         hits = library.search(query, k=3, refresh=refresh)
         if pinned is not None:
             hits = [hit for hit in hits if hit.skill_id in pinned]
         if not hits:
             if library.scope is not None:
-                return "No relevant skills found within your scoped skills: " + ", ".join(sorted(library.scope)) + "."
-            return "No relevant skills found for this query."
+                return "No relevant skills found within your scoped skills: " + ", ".join(sorted(library.scope)) + ".", None
+            return "No relevant skills found for this query.", None
         metas = {m.skill_id: m for m in library.catalog(refresh=refresh)}
         hits = [hit for hit in hits if not (
             (meta := metas.get(hit.skill_id)) is not None
@@ -394,7 +405,7 @@ def make_skill_tools() -> list[BaseTool]:
             and _skill_plugin_blocked(hit.skill_id, config) is not None
         )]
         if not hits:
-            return "No relevant skills found for this query."
+            return "No relevant skills found for this query.", None
         content = "\n\n---\n\n".join(hit.text for hit in hits)
         seen: set[str] = set()
         ref_lines: list[str] = []
@@ -405,15 +416,15 @@ def make_skill_tools() -> list[BaseTool]:
             refs = render_skill_refs(library, hit.skill_id)
             if refs:
                 ref_lines.append(refs)
-        return content + ("\n\n---\n\n" + "\n".join(ref_lines) if ref_lines else "")
+        return content + ("\n\n---\n\n" + "\n".join(ref_lines) if ref_lines else ""), _loaded(*(h.skill_id for h in hits))
 
-    @tool
+    @tool(response_format="content_and_artifact")
     def load_skill_ref(
         skill_name: str,
         filename: str,
         state: Annotated[dict, InjectedState],
         config: Annotated[RunnableConfig, InjectedToolArg],
-    ) -> str:
+    ) -> tuple[str, _Loaded]:
         """Load a specific reference or script file from a skill on demand.
 
         ``filename`` is a name or path exactly as search_skills() listed it: a bare
@@ -428,50 +439,67 @@ def make_skill_tools() -> list[BaseTool]:
         metas = {m.skill_id: m for m in library.catalog(refresh=pinned is None)}
         refusal = pin_refusal(skill_name, pinned, set(metas))
         if refusal is not None:
-            return refusal
+            return refusal, None
         parts = _ref_parts(filename)
         if not _safe_name(skill_name) or parts is None:
-            return "Invalid skill_name or filename."
+            return "Invalid skill_name or filename.", None
         if library.scope is not None and skill_name not in library.scope:
-            return f"Skill '{skill_name}' is outside your scoped skills ({', '.join(sorted(library.scope))})."
+            return f"Skill '{skill_name}' is outside your scoped skills ({', '.join(sorted(library.scope))}).", None
         meta = metas.get(skill_name)
         if meta is not None and meta.origin == "plugin":
             blocked = _skill_plugin_blocked(skill_name, config)
             if blocked is not None:
-                return blocked
+                return blocked, None
+        _note_skill_run(config, skill_name)  # D56: a plugin monitor may wait for this skill
         exts = library.ref_extensions()
         if not _ref_allowed(parts[-1], exts):
             shown = sorted(e or "(no extension)" for e in exts)
-            return f"File type of '{filename}' is not allowed (skills.ref_extensions: {', '.join(shown) or 'none'})."
+            return f"File type of '{filename}' is not allowed (skills.ref_extensions: {', '.join(shown) or 'none'}).", None
         for subdir in _REF_SUBDIRS:
             path = "/".join(part for part in (subdir, *parts) if part)
             try:
-                return library.read(skill_name, path)
+                return library.read(skill_name, path), _loaded(skill_name)
             except FileNotFoundError:
                 continue
             except KeyError:
                 break
             except UnsafePathError:
-                return "Invalid path."
+                return "Invalid path.", None
             except Exception as exc:
-                return f"Error reading file: {exc}"
+                return f"Error reading file: {exc}", None
         available = _list_skill_refs(library, skill_name)[:_MAX_LISTED_REFS]
         hint = f" Available: {', '.join(available)}" if available else ""
-        return f"File '{filename}' not found in skill '{skill_name}'.{hint}"
+        return f"File '{filename}' not found in skill '{skill_name}'.{hint}", None
 
     return [search_skills, load_skill_ref]
+
+
+def _note_skill_run(config: "RunnableConfig | None", skill_id: str) -> None:
+    """D56: record a skill run so a plugin monitor ``when: on-skill-invoke:<skill>``
+    starts at the next turn start. Sync tools cannot start processes; record only.
+
+    Never raises: a monitor is a convenience, not a reason to fail a tool call."""
+    try:
+        tid = ((config or {}).get("configurable") or {}).get("thread_id")
+        if not tid:
+            return
+        from ziro.plugins.monitors import get_monitor_manager
+
+        get_monitor_manager().note_skill_run(str(tid), skill_id)
+    except Exception:  # noqa: BLE001 - a broken monitor manager never fails a tool
+        logger.debug("the skill run of {} could not be noted", skill_id)
 
 
 def make_load_skill_tool() -> BaseTool:
     """The ``load_skill`` tool (4.2): a skill's full SKILL.md plus its reference
     line. Bound as core only in a non-legacy ``skill_discovery`` mode."""
 
-    @tool
+    @tool(response_format="content_and_artifact")
     def load_skill(
         skill_id: str,
         state: Annotated[dict, InjectedState],
         config: Annotated[RunnableConfig, InjectedToolArg],
-    ) -> str:
+    ) -> tuple[str, _Loaded]:
         """Load a skill's full instructions by id. Use the skills context (or
         search_skills) to pick the id first, then load it before producing an
         artifact."""
@@ -481,24 +509,25 @@ def make_load_skill_tool() -> BaseTool:
         current = {m.skill_id for m in metas}
         refusal = pin_refusal(skill_id, pinned, current)
         if refusal is not None:
-            return refusal
+            return refusal, None
         meta = next((m for m in metas if m.skill_id == skill_id), None)
         if meta is not None and meta.origin == "plugin":
             blocked = _skill_plugin_blocked(skill_id, config)
             if blocked is not None:
-                return blocked
+                return blocked, None
         near = difflib.get_close_matches(skill_id, sorted(current), n=5, cutoff=0.3)
 
-        def _unknown() -> str:
-            return f"Unknown skill '{skill_id}'. Nearest: {', '.join(near) or 'none'}."
+        def _unknown() -> tuple[str, _Loaded]:
+            return f"Unknown skill '{skill_id}'. Nearest: {', '.join(near) or 'none'}.", None
 
         if meta is None:
             return _unknown()
+        _note_skill_run(config, skill_id)  # D56: a plugin monitor may wait for this skill
         try:
             body = library.read(skill_id, "SKILL.md")
         except (KeyError, FileNotFoundError):
             return _unknown()
         footer = render_skill_refs(library, skill_id)
-        return body + ("\n\n---\n\n" + footer if footer else "")
+        return body + ("\n\n---\n\n" + footer if footer else ""), _loaded(skill_id)
 
     return load_skill

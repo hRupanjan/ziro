@@ -15,7 +15,7 @@ def three_plugins(monkeypatch):
         reg.add(Plugin(id=pid, name=pid.split("/")[-1]))
     monkeypatch.setattr(disc, "_REGISTRY", reg)
     monkeypatch.setattr(disc, "get_registry", lambda: reg)
-    monkeypatch.setattr(disc, "load_enabled_state", lambda: {})
+    monkeypatch.setattr(disc, "load_enabled_state", lambda **_: {})
     monkeypatch.setattr(disc, "thread_plugin_overrides", lambda tid: {})
     return reg
 
@@ -72,7 +72,7 @@ def test_unknown_id_in_deny_is_ignored_silently(three_plugins):
 def test_gate_cannot_be_widened_by_a_thread_override(three_plugins, monkeypatch):
     """A thread override turns a plugin ON, but the gate still denies it."""
     monkeypatch.setattr(disc, "thread_plugin_overrides", lambda tid: {"cc/beta": True})
-    monkeypatch.setattr(disc, "load_enabled_state", lambda: {"cc/beta": False})
+    monkeypatch.setattr(disc, "load_enabled_state", lambda **_: {"cc/beta": False})
     gate = PluginConfig(enabled=True, allow=("cc/alpha",))
     assert disc.effective_active_ids("t1", gate=gate) == {"cc/alpha"}
 

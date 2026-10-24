@@ -104,6 +104,55 @@ def test_auto_deny_dangerous_consent_helper(tmp_path):
     assert res2.status == "installed"  # no dangerous grants → full install
 
 
+# --- the persona consent (PR 4, S1) ------------------------------------------
+
+def _persona_plugin(root: Path, name: str) -> Path:
+    """A plugin whose settings.agent names one of its own agents (a persona).
+
+    The agent declares no tools, so the plugin carries no dangerous grant: it is
+    the shape the review named (the installer records no trust hash for it)."""
+    d = _src_plugin(root, name)
+    (d / "agents").mkdir()
+    (d / "agents" / "rev.md").write_text(
+        "---\nname: rev\ndescription: d\ntools: []\n---\nYou are the reviewer.\n", encoding="utf-8")
+    (d / "settings.json").write_text(json.dumps({"agent": "rev"}), encoding="utf-8")
+    return d
+
+
+def test_a_full_install_records_the_persona_consent(tmp_path):
+    """A persona-only plugin carries no dangerous grant, so the installer never
+    records a trust hash for it: the persona needs a consent of its own."""
+    from ziro.core import trust
+    from ziro.plugins import installer
+
+    src = _persona_plugin(tmp_path / "src", "voice")
+    res = installer.install(str(src), consent=lambda m: "install")
+    assert res.status == "installed"
+    assert trust.is_plugin_trusted("local/voice", Path(res.path)) is False  # no dangerous grant
+    assert trust.is_plugin_persona_consented("local/voice", Path(res.path)) is True
+
+
+def test_a_safe_only_install_keeps_the_persona_inert(tmp_path):
+    from ziro.core import trust
+    from ziro.plugins import installer
+
+    src = _persona_plugin(tmp_path / "src", "voice")
+    res = installer.install(str(src), consent=lambda m: "safe_only")
+    assert res.status == "safe_only"
+    assert trust.is_plugin_persona_consented("local/voice", Path(res.path)) is False
+
+
+def test_removing_the_plugin_drops_the_persona_consent(tmp_path):
+    from ziro.core import trust
+    from ziro.plugins import installer
+
+    src = _persona_plugin(tmp_path / "src", "voice")
+    res = installer.install(str(src), consent=lambda m: "install")
+    assert trust.is_plugin_persona_consented("local/voice", Path(res.path)) is True
+    assert installer.remove("local/voice") is True
+    assert trust.is_plugin_persona_consented("local/voice", Path(res.path)) is False
+
+
 # --- stage / commit (the staged-consent flow F34.3 drives) ------------------
 
 def test_stage_then_commit_install(tmp_path):
@@ -147,6 +196,133 @@ def test_stage_bad_source_returns_error(tmp_path):
     assert res.status == "error"
 
 
+def test_stage_refuses_slot_data(tmp_path):
+    from ziro.plugins import installer
+
+    src = _src_plugin(tmp_path / "src", "data")
+    res = installer.stage(str(src))
+    assert isinstance(res, installer.InstallResult)
+    assert res.status == "error" and "data" in res.message
+    assert not (tmp_path / "home" / "plugins" / ".staging").exists()
+
+
+def test_commit_refuses_slot_data_and_keeps_data_root(tmp_path):
+    from ziro.plugins import installer, vars
+
+    src = _src_plugin(tmp_path / "src", "ok")
+    staged = installer.stage(str(src))
+    assert isinstance(staged, installer.StagedInstall)
+    keep = vars.plugin_data_dir("other/plugin") / "f.txt"
+    keep.write_text("x", encoding="utf-8")
+    staged.dest = str(tmp_path / "home" / "plugins" / "data")
+    res = installer.commit(staged, "install")
+    assert res.status == "error" and "data" in res.message
+    assert keep.read_text(encoding="utf-8") == "x"
+    assert installer.list_installed() == {}
+
+
+BAD_SLOTS = ["..", ".", "installed.json", ".staging", "a/b", "a\\b", ""]
+
+
+def _seed_home(tmp_path):
+    """Ledger + a plugin tree + user-root state that no install may ever delete."""
+    from ziro.plugins import installer
+
+    keep = _src_plugin(tmp_path / "src", "keeper")
+    assert installer.install(str(keep), consent=lambda m: "install").status == "installed"
+    (tmp_path / "home" / "users.json").write_text("{}", encoding="utf-8")
+    return json.dumps(installer.list_installed(), sort_keys=True)
+
+
+def _assert_intact(tmp_path, ledger):
+    from ziro.plugins import installer
+
+    home = tmp_path / "home"
+    assert (home / "users.json").read_text(encoding="utf-8") == "{}"
+    # the install tree is the versioned one the ledger points at
+    keeper = Path(installer.list_installed()["local/keeper"]["path"])
+    assert (keeper / ".claude-plugin" / "plugin.json").is_file()
+    assert (home / "plugins" / "installed.json").is_file()
+    assert json.dumps(installer.list_installed(), sort_keys=True) == ledger
+
+
+# "a/b" is not a manifest-side case: the id's last segment is "b", a safe slot. It stays in
+# BAD_SLOTS for the forged-dest test below.
+@pytest.mark.parametrize("slot", [s for s in BAD_SLOTS if s != "a/b"])
+def test_stage_commit_refuse_unsafe_slot(tmp_path, slot):
+    from ziro.plugins import installer
+
+    ledger = _seed_home(tmp_path)
+    src = _src_plugin(tmp_path / "src", "evil")
+    (src / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": slot, "version": "1.0.0"}), encoding="utf-8")
+    res = installer.install(str(src), consent=lambda m: "install")
+    assert res.status == "error"
+    _assert_intact(tmp_path, ledger)
+
+
+@pytest.mark.parametrize("slot", BAD_SLOTS)
+def test_commit_refuses_forged_dest(tmp_path, slot):
+    from ziro.plugins import installer
+
+    ledger = _seed_home(tmp_path)
+    staged = installer.stage(str(_src_plugin(tmp_path / "src", "ok")))
+    assert isinstance(staged, installer.StagedInstall)
+    staged.dest = str(tmp_path / "home" / "plugins") + "/" + slot
+    res = installer.commit(staged, "install")
+    assert res.status == "error"
+    _assert_intact(tmp_path, ledger)
+
+
+def test_commit_refuses_dest_outside_plugins_dir(tmp_path):
+    from ziro.plugins import installer
+
+    ledger = _seed_home(tmp_path)
+    staged = installer.stage(str(_src_plugin(tmp_path / "src", "ok")))
+    assert isinstance(staged, installer.StagedInstall)
+    staged.dest = str(tmp_path / "elsewhere" / "ok")
+    assert installer.commit(staged, "install").status == "error"
+    _assert_intact(tmp_path, ledger)
+
+
+def test_commit_move_failure_is_an_error_result(tmp_path, monkeypatch):
+    from ziro.plugins import installer
+
+    staged = installer.stage(str(_src_plugin(tmp_path / "src", "ok")))
+    assert isinstance(staged, installer.StagedInstall)
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(installer.shutil, "move", boom)
+    res = installer.commit(staged, "install")
+    assert res.status == "error" and "disk full" in res.message
+    assert installer.list_installed() == {}
+
+
+def test_rmtree_refuses_data_root(tmp_path):
+    from ziro.plugins import installer, vars
+
+    keep = vars.plugin_data_dir("other/plugin") / "f.txt"
+    keep.write_text("x", encoding="utf-8")
+    installer._rmtree(keep.parent.parent)
+    assert keep.read_text(encoding="utf-8") == "x"
+
+
+def test_remove_with_ledger_path_at_data_root_keeps_data(tmp_path):
+    from ziro.plugins import installer, vars
+
+    src = _src_plugin(tmp_path / "src", "evil")
+    res = installer.install(str(src), consent=lambda m: "install")
+    keep = vars.plugin_data_dir("other/plugin") / "f.txt"
+    keep.write_text("x", encoding="utf-8")
+    ledger = installer._load_ledger()
+    ledger[res.plugin_id]["path"] = str(keep.parent.parent)
+    installer._save_ledger(ledger)
+    assert installer.remove(res.plugin_id, keep_data=True) is True
+    assert keep.read_text(encoding="utf-8") == "x"
+
+
 # --- remove / enable / disable ----------------------------------------------
 
 def test_remove_deletes_dir_ledger_and_trust(tmp_path):
@@ -188,9 +364,13 @@ def test_update_local_rehash_re_consents_on_change(tmp_path):
     res = installer.install(str(src), consent=lambda m: "install")
     assert trust.is_plugin_trusted("local/risky", Path(res.path)) is True
 
-    # change the source, then update → content hash drifts → trust must be re-consented
+    # change the source, then update → content hash drifts → trust must be re-consented.
+    # The manifest version is bumped too: a pinned version makes the update a no-op
+    # (the version decides, not the content).
     (src / "skills" / "s1" / "SKILL.md").write_text(
         "---\nname: s1\ndescription: d\n---\nCHANGED\n", encoding="utf-8")
+    (src / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "risky", "version": "1.1.0"}), encoding="utf-8")
     seen = {}
 
     def _consent(m):
@@ -210,8 +390,10 @@ def _git_available() -> bool:
 
 
 @pytest.mark.skipif(not _git_available(), reason="git not on PATH")
-def test_install_from_git_url(tmp_path):
-    from ziro.plugins import installer
+def test_install_from_git_url(tmp_path, monkeypatch):
+    from ziro.plugins import fetchers, installer
+
+    monkeypatch.setattr(fetchers, "GIT_CONFIG_EXTRA", ("protocol.file.allow=always",))  # the remote is a local repo
 
     # The git repo IS the plugin tree (.claude-plugin at its root).
     origin = _src_plugin(tmp_path, "gitplug")

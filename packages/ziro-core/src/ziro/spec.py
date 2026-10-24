@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from ziro.agents_md import AgentsMdConfig
     from ziro.context import ContextProvider
     from ziro.guardrails.models import GuardrailBackend, PolicyConfig
-    from ziro.hooks.models import HooksConfig
+    from ziro.hooks.models import Hook, HooksConfig
     from ziro.llm.adapter import LLMAdapter
     from ziro.memory.extract import ExtractFn
     from ziro.memory.models import MemoryConfig
@@ -74,6 +74,11 @@ class PluginConfig:
     allow: tuple[str, ...] = ()
     deny: tuple[str, ...] = ()
     preapproved_marketplaces: tuple[str, ...] = ()
+    agent_shell: tuple[str, ...] = ()
+    # D101: the opt-in that lets a plugin monitor line start a TUI turn. Off by
+    # default: a monitor line then only reaches the model on the next turn (D56).
+    # The REPL never starts a turn by itself.
+    monitor_wake: bool = False
 
 
 def _none_is_empty(value: object) -> object:
@@ -106,6 +111,18 @@ class PluginsSection(BaseModel):
     preapproved_marketplaces: _GlobList = Field(
         default_factory=list,
         description="Marketplace URLs registered as fetch origins. Consent and trust still apply.",
+    )
+    agent_shell: _GlobList = Field(
+        default_factory=list,
+        description='Plugin ids, or "*", whose agents may use shell under the parent\'s shell rules. '
+        "Trusted plugins only; a parent that asks before shell still withholds it.",
+    )
+    monitor_wake: bool = Field(
+        default=False,
+        description="In the TUI, a plugin monitor line that arrives while idle starts a turn "
+        "(at most once per 30 s per monitor, and at most 3 wake turns per 5 minutes); "
+        "lines during a turn wait for its end. "
+        "The REPL never starts a turn by itself.",
     )
 
 
@@ -156,6 +173,7 @@ class AgentSpec:
     subagents: "SpawnPolicy | None" = None
     mcp_servers: Mapping[str, dict] | None = None
     hooks: "HooksConfig | None" = None
+    code_hooks: tuple["Hook", ...] = ()  # D27: Python callables, run ahead of the YAML hooks
     reasoning_effort: str | None = None
     plugins: PluginConfig | None = None
     context: tuple["ContextProvider", ...] = ()

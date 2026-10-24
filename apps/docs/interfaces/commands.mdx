@@ -76,6 +76,7 @@ back to a truncated first message. Titles are what the thread picker shows.
 | `/settings` | None | Edit the API key, model, Langfuse keys, database URL, theme, and the per-tier default models. |
 | `/model [id]` | None | List the active provider's model catalog, or switch the model (rebuilds the LLM). |
 | `/think <high\|medium\|low\|off>` | None | Set the reasoning effort and rebuild the graph at the new setting. |
+| `/theme [name]` | None | List the UI themes (built-in, bundled, project, home, and the plugin themes) or apply one. |
 
 `/settings` only rebinds the part of the session you actually changed. Opening
 the panel and closing it without edits triggers no rebuild.
@@ -96,6 +97,7 @@ header shows the current effort, and Ctrl+T cycles it.
 | `/voice [on\|off]` | None | Toggle push-to-talk voice I/O. Requires the `voice` section enabled. |
 | `@path` | None | Not a command: reference a file, folder, or image inline in your message. See [File references](/interfaces/file-references). |
 | `/mcp [server]` | None | Show MCP server status. In the TUI this opens the control panel. |
+| `/lsp [server]` | None | Show the language servers of trusted, active plugins (state, restarts, files). Reads the cached status only and starts nothing. |
 | `/capability [list\|add <id>\|remove <id>]` | `/cap` | List, add, or remove a capability. |
 | `/skills` | None | Show the skills the agent can reach, tagged by source. |
 | `/reload-skills` | None | Re-index skills across the project and global roots. |
@@ -158,7 +160,7 @@ behind the model:
 
 ```text
 /mcp  /skills  /help  /settings  /thread  /threads  /resume
-/user  /voice  /agent  /model  /capability  /new  /sidebar
+/user  /voice  /agent  /model  /capability  /new  /sidebar  /lsp
 ```
 
 The **popup** opens immediately. Any **mutation** it commits (switching thread or
@@ -177,8 +179,21 @@ Typing one of these prints a one-line redirect instead of doing anything:
 | Retired | Where it went |
 | --- | --- |
 | `/clear` | Merged into `/thread new` |
-| `/theme` | Moved into `/settings` |
 | `/flavour` | Removed: a flavour is chosen once at launch |
+
+`/theme` is not retired: it is a command again. It lists every theme Ziro knows
+(the built-in ones, the bundled ones, the ones in your project or home
+directory, and the themes a plugin ships) and applies one live:
+
+```
+/theme            # list the themes
+/theme nord       # apply a theme and remember it for the next session
+```
+
+A plugin theme is listed as `<plugin>:<theme>` (for example `/theme
+acme:ocean`). A theme is only data: it cannot run, reach the model, or fetch
+anything, and the contrast guard keeps the approval, consent, and error screens
+readable whatever colours it asks for.
 
 `/flavour` is the notable one. A flavour scopes which agents are visible, which
 threads exist, and which shared memory is in play, and it is fixed for the life of
@@ -194,7 +209,7 @@ around.
 | Rich REPL | All except TUI-only popups | Interactive commands render as numbered prompts. |
 | `chat_once` | Recognition plus the `/agent`, `/model`, and `/thread` prefixes | Shares the same registry. |
 
-Commands marked interactive-only (`/new`, `/voice`, `/mcp`, `/skills`,
+Commands marked interactive-only (`/new`, `/voice`, `/mcp`, `/lsp`, `/skills`,
 `/memory`, `/scratch`, `/sidebar`) are not available in a headless run, because
 there is no session to mutate.
 

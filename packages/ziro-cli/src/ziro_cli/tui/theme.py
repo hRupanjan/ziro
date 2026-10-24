@@ -12,6 +12,8 @@ Carbon (amber + steel) ships alongside it as the previous default.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
@@ -66,6 +68,9 @@ class Palette:
     secondary: str
     muted: str
     error: str
+    # D55: a light palette (a plugin theme with ``base: "light"``) is a dark
+    # palette for the renderers unless this says otherwise.
+    dark: bool = True
 
 
 BUILTIN_ZIRO = Palette(
@@ -140,13 +145,33 @@ def load_palette(path: Path) -> Palette:
     return Palette(name=name, label=str(m.label or name.title()), **slots)
 
 
-# Per-name Textual Theme cache so a palette maps to a stable object (and carbon
-# maps to the legacy CARBON instance the back-compat tests pin).
-_THEME_CACHE: dict[str, Theme] = {}
+# Per-palette Textual Theme cache so a palette maps to a stable object (and
+# carbon maps to the legacy CARBON instance the back-compat tests pin). The
+# key is the palette's CONTENT (its slots and its polarity), not its name: a
+# plugin theme keeps its id across a reload, so a name-keyed cache would hand
+# out the OLD colours after the theme file changed.
+_THEME_CACHE: dict[tuple[object, ...], Theme] = {}
+
+
+def _palette_key(p: Palette) -> tuple[object, ...]:
+    """The cache key of a palette: its name, its polarity and its eight slots."""
+    return (
+        p.name,
+        p.dark,
+        p.background,
+        p.surface,
+        p.panel,
+        p.foreground,
+        p.primary,
+        p.secondary,
+        p.muted,
+        p.error,
+    )
 
 
 def to_textual_theme(p: Palette) -> Theme:
-    cached = _THEME_CACHE.get(p.name)
+    key = _palette_key(p)
+    cached = _THEME_CACHE.get(key)
     if cached is not None:
         return cached
     theme = Theme(
@@ -154,11 +179,11 @@ def to_textual_theme(p: Palette) -> Theme:
         primary=p.primary, secondary=p.secondary, accent=p.primary,
         warning=p.primary, error=p.error, success=p.secondary,
         foreground=p.foreground, background=p.background,
-        surface=p.surface, panel=p.panel, dark=True,
+        surface=p.surface, panel=p.panel, dark=p.dark,
         variables={"text-muted": p.muted, "border": p.secondary,
                    "border-blurred": p.muted},
     )
-    _THEME_CACHE[p.name] = theme
+    _THEME_CACHE[key] = theme
     return theme
 
 
@@ -196,12 +221,41 @@ def _scan(root: Path, out: dict[str, Palette]) -> None:
 
 def discover_palettes() -> dict[str, Palette]:
     """All themes by name, across the three roots (later overrides earlier).
-    Ziro and carbon are always present even if no file defines them."""
+    Ziro and carbon are always present even if no file defines them.
+
+    D55: the plugin themes join the list (they are data, and a plugin theme is
+    only offered when its plugin is active). A built-in, bundled, project or
+    home theme with the same name wins: a plugin never shadows a theme the
+    user owns."""
     out: dict[str, Palette] = {"ziro": BUILTIN_ZIRO, "carbon": BUILTIN_CARBON}
     _scan(BUNDLED_THEMES, out)
     _scan(PROJECT_ROOT / "themes", out)
     _scan(HOME_THEMES, out)
+    from ziro_cli.tui.cc_theme import plugin_palettes
+
+    for name, pal in plugin_palettes().items():
+        out.setdefault(name, pal)
     return out
+
+
+def theme_choices(palettes: "Mapping[str, Palette] | None" = None) -> list[tuple[str, str]]:
+    """The ONE list of themes: ``(name, label)`` per palette, sorted by name.
+
+    Both ``/theme`` (D91) and the ``/settings`` theme picker read it, so the
+    two can never drift apart. A caller that also needs the palettes passes
+    its own ``discover_palettes()`` snapshot, so the names and the palettes
+    come from ONE discovery (a theme that appears in between is not listed
+    without being resolvable)."""
+    found = discover_palettes() if palettes is None else palettes
+    return sorted((name, pal.label) for name, pal in found.items())
+
+
+def resolve_theme(name: str | None) -> Palette | None:
+    """The palette of ``name`` (None when it is not available: a plugin theme
+    whose plugin is gone, a typo, an empty name)."""
+    if not name:
+        return None
+    return discover_palettes().get(name)
 
 
 _ACTIVE: Palette = BUILTIN_ZIRO
@@ -212,7 +266,9 @@ def active() -> Palette:
 
 
 def set_active(name_or_palette: "str | Palette") -> Palette:
-    """Set the active palette. A str is resolved via discovery (KeyError if unknown)."""
+    """Set the active palette. A str is resolved via discovery (KeyError if
+    unknown); a Palette is taken as it is (the caller already resolved it, so
+    a theme that vanishes in between can never race the apply)."""
     global _ACTIVE
     if isinstance(name_or_palette, Palette):
         _ACTIVE = name_or_palette
@@ -221,16 +277,39 @@ def set_active(name_or_palette: "str | Palette") -> Palette:
     return _ACTIVE
 
 
-def apply_theme(app: "App", name: str | None = None) -> bool:
+def refresh_active() -> Palette:
+    """Re-resolve the active palette from the current discovery.
+
+    A plugin theme's palette object is REPLACED when the plugin registry is
+    rebuilt (a plugin reload), so the colours that are painted are refreshed
+    here. A theme that is gone (its plugin was removed) leaves the active
+    palette alone: the user keeps the colours they had."""
+    current = active()
+    palette = discover_palettes().get(current.name)
+    if palette is not None and palette != current:
+        set_active(palette)
+    return active()
+
+
+def apply_theme(app: "App", name: "str | Palette | None" = None) -> bool:
     """Register + activate a palette's Textual theme on ``app`` and set it active.
 
-    ``name`` None ⇒ use the current active palette. Wrapped: failure returns False
-    and the app keeps its built-in theme."""
+    ``name`` None ⇒ use the current active palette. A ``Palette`` is applied
+    as it is (the caller resolved it). Wrapped: failure returns False and the
+    app keeps its built-in theme."""
     try:
         p = set_active(name) if name else active()
         theme = to_textual_theme(p)
         app.register_theme(theme)
+        changed = getattr(app, "theme", None) != theme.name
         app.theme = theme.name
+        if not changed:
+            # The same theme name with new colours (a reloaded plugin theme):
+            # the reactive watcher only fires on a NAME change, so the CSS
+            # variables are refreshed by hand.
+            refresh = getattr(app, "refresh_css", None)
+            if callable(refresh):
+                refresh()
         return True
     except Exception:  # noqa: BLE001 — never fail startup on a cosmetic step
         return False

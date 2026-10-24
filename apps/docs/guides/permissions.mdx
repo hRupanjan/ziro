@@ -46,6 +46,10 @@ prompt shows `git status` and `git diff --stat`, so you see what the command
 would touch, or says plainly when that could not be read. The `auto`
 execution mode skips both, in the TUI and in `ziro -p --mode auto` alike.
 
+A plugin language server's `lsp:*` tools read source on the agent's behalf, so a
+call is never more permitted than `read_file`: the stricter of the two verdicts
+(deny, then ask, then allow) applies in every mode, front end and subagent.
+
 <Warning>
   This is a backstop, not a sandbox. It reads one command at a time, so it can
   miss git reached another way: a wrapper binary, code assembled at run time,

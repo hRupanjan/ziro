@@ -105,3 +105,75 @@ def test_run_subagent_fires_subagent_stop_with_real_payload(monkeypatch):
     assert hctx.tool_result["status"] == "completed"
     assert hctx.tool_result.get("run_id")
     assert hctx.config == {"user_id": "u1", "agent_id": "parent", "thread_id": "t1"}
+
+
+def _stub_child(monkeypatch):
+    monkeypatch.setattr("ziro.subagents.orchestrator.get_child_graph", lambda *a, **k: _FakeChildGraph())
+    monkeypatch.setattr("ziro.subagents.orchestrator.resolve_parent_rights", lambda *a, **k: set())
+    monkeypatch.setattr("ziro.subagents.orchestrator._is_allowed_child", lambda *a, **k: True)
+    monkeypatch.setattr(
+        "ziro.subagents.orchestrator.get_subagent_profile",
+        lambda aid: type("P", (), {"skills": [], "model": None, "reasoning_effort": None})(),
+    )
+    monkeypatch.setattr("ziro.subagents.orchestrator._persist_transcript", lambda *a, **k: None)
+    monkeypatch.setattr("ziro.subagents.orchestrator.resolve_subagent_run_config", lambda *a, **k: (["m/ok"], None))
+
+
+def _run_subagent(runner, cfg):
+    from ziro.subagents.models import SpawnPolicy
+    from ziro.subagents.orchestrator import SpawnContext, run_subagent
+
+    ctx = SpawnContext(llm=None, store=object(), checkpointer=None, registry=ToolRegistry(),
+                       parent_core=[], runner=runner)
+    return run_subagent("scout", "do it", state={}, config=cfg, spawn_ctx=ctx, policy=SpawnPolicy())
+
+
+def test_slow_subagent_stop_hook_does_not_block_the_loop(monkeypatch):
+    """The stop hook runs via ``arun`` (a worker thread), so a slow plugin hook cannot freeze the session loop."""
+    import time
+
+    from ziro.hooks import HookRegistry, HookRunner
+    from ziro.hooks.models import HooksConfig, HookSpec
+
+    def slow(ctx):
+        time.sleep(0.5)
+        return HookDecision.allow()
+
+    setattr(sys.modules[__name__], "_slow_substop", slow)
+    runner = HookRunner(HookRegistry.from_config(HooksConfig(hooks=[
+        HookSpec(name="ss", event=HookEvent.subagent_stop, python=f"{__name__}:_slow_substop"),
+    ])))
+    _stub_child(monkeypatch)
+    ticks = []
+
+    async def main():
+        async def ticker():
+            while True:
+                ticks.append(1)
+                await asyncio.sleep(0.02)
+
+        t = asyncio.create_task(ticker())
+        res = await _run_subagent(runner, {"configurable": {"thread_id": "t1", "agent_id": "parent"}})
+        t.cancel()
+        return res
+
+    assert asyncio.run(main()).status == "completed"
+    assert len(ticks) > 10  # a blocked loop would tick once or twice during the 0.5 s hook
+
+
+def test_subagent_stop_reaches_agent_events_observers(monkeypatch):
+    import time
+
+    from ziro.hooks import HookRegistry, HookRunner
+    from ziro.hooks.events import EventChannel
+    from ziro.hooks.models import HooksConfig
+
+    ch, got = EventChannel(), []
+    ch.subscribe(lambda ev: ev.event is HookEvent.subagent_stop and got.append((ev.event, ev.tool_name)))
+    _stub_child(monkeypatch)
+    runner = HookRunner(HookRegistry.from_config(HooksConfig()))
+    asyncio.run(_run_subagent(runner, {"configurable": {"thread_id": "t1", "event_channel": ch}}))
+    end = time.monotonic() + 2
+    while not got and time.monotonic() < end:
+        time.sleep(0.01)
+    assert got == [(HookEvent.subagent_stop, "scout")]

@@ -665,7 +665,7 @@ async def test_run_one_config_gate_master_off_blocks_skills_and_subagents_seam(m
 
     _seed_active_plugin("cc/x")
     monkeypatch.setattr(disc, "thread_plugin_overrides", lambda tid: {})
-    monkeypatch.setattr(disc, "load_enabled_state", lambda: {})
+    monkeypatch.setattr(disc, "load_enabled_state", lambda **_: {})
 
     gate = PluginConfig(enabled=False)  # master-off: nothing permitted
     captured = _patch_run_one_pipeline(

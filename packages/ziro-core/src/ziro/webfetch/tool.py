@@ -24,6 +24,7 @@ from urllib.parse import urljoin, urlparse, urlunparse
 from langchain_core.tools import tool
 
 from ziro.webfetch.models import WebFetchConfig
+from ziro.webfetch.ssrf import classify_address as _classify
 
 # Tags whose textual content is noise, not page content.
 _SKIP_TAGS = {"script", "style", "noscript", "head", "template", "svg"}
@@ -82,23 +83,7 @@ def _host_is_blocked(host: str, cfg: WebFetchConfig) -> str | None:
         return f"host '{host}' could not be resolved"
     for info in infos:
         addr = str(info[4][0])
-        try:
-            ip = ipaddress.ip_address(addr.split("%", 1)[0])  # strip zone id
-        except ValueError:
-            continue
-        # Unwrap IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1) so the classification
-        # below sees the real v4 address — IPv6Address.is_loopback is False for it.
-        mapped = getattr(ip, "ipv4_mapped", None)
-        if mapped is not None:
-            ip = mapped
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_reserved
-            or ip.is_multicast
-            or ip.is_unspecified
-        ):
+        if _classify(addr):
             return f"host '{host}' resolves to a non-public address ({addr})"
     return None
 
@@ -111,25 +96,6 @@ def _validate(url: str, cfg: WebFetchConfig) -> str | None:
     if not parsed.hostname:
         return "URL has no host"
     return _host_is_blocked(parsed.hostname, cfg)
-
-
-def _classify(addr: str) -> bool:
-    """True when ``addr`` is a non-public (private/loopback/etc.) IP."""
-    try:
-        ip = ipaddress.ip_address(addr.split("%", 1)[0])  # strip zone id
-    except ValueError:
-        return False
-    mapped = getattr(ip, "ipv4_mapped", None)
-    if mapped is not None:
-        ip = mapped
-    return (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_reserved
-        or ip.is_multicast
-        or ip.is_unspecified
-    )
 
 
 class _Pin(NamedTuple):
@@ -177,13 +143,13 @@ def _vet(url: str, cfg: WebFetchConfig) -> tuple[str | None, _Pin | None]:
     return None, _Pin(scheme, host, port, vetted[0], tuple(parsed))
 
 
-def _pinned_get(client, pin: _Pin):
-    """Issue ``GET`` for ``pin``. When an IP is pinned, connect to the IP literal
+def pin_request(pin: _Pin) -> tuple[str, dict[str, str], dict[str, str]]:
+    """``(url, headers, extensions)`` for ``pin``. When an IP is pinned, connect to the IP literal
     while presenting the original host (Host header + TLS SNI) so the second DNS
-    lookup that a plain ``client.get(hostname_url)`` would do never happens."""
+    lookup that a plain hostname request would do never happens."""
     scheme, host, port, ip, parsed = pin
     if ip is None:
-        return client.get(urlunparse(parsed))  # guard off → connect normally
+        return urlunparse(parsed), {}, {}  # guard off → connect normally
     ipobj = ipaddress.ip_address(ip.split("%", 1)[0])
     netloc = f"[{ip}]:{port}" if ipobj.version == 6 else f"{ip}:{port}"
     # Rebuild the URL with the vetted IP as the authority; keep path/query/fragment.
@@ -191,11 +157,16 @@ def _pinned_get(client, pin: _Pin):
     # Host header carries the original authority (with explicit non-default port).
     default_port = 443 if scheme == "https" else 80
     host_header = host if port == default_port else f"{host}:{port}"
-    return client.get(
-        pinned_url,
-        headers={"Host": host_header},
-        extensions={"sni_hostname": host},  # TLS verifies against the hostname, not the IP
-    )
+    # sni_hostname: TLS verifies against the hostname, not the IP
+    return pinned_url, {"Host": host_header}, {"sni_hostname": host}
+
+
+def _pinned_get(client, pin: _Pin):
+    """Issue ``GET`` for ``pin`` (see ``pin_request``)."""
+    url, headers, extensions = pin_request(pin)
+    if pin.ip is None:
+        return client.get(url)
+    return client.get(url, headers=headers, extensions=extensions)
 
 
 def make_webfetch_tools(cfg: WebFetchConfig | None = None) -> list:

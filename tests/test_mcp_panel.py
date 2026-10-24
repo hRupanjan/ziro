@@ -356,6 +356,16 @@ async def test_error_row_renders_last_error_in_detail():
         assert "auth failed" in detail
 
 
+async def test_plugin_controlled_server_name_and_error_never_parse_as_markup():
+    """A plugin's .mcp.json server name is attacker text: '[/dim]' used to raise MarkupError."""
+    mgr = make_manager(**{"[/dim]": _err("[/dim]", "[red]boom[/red]")})
+    app = _make_host_app(mgr, make_submit([]))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert "[/dim]" in str(_table(app).get_row_at(0)[0]).replace("\\[", "[")
+        assert "[red]boom[/red]" in _detail_text(app)
+
+
 # --------------------------------------------------------------------------- #
 # Worker actions → row refresh
 # --------------------------------------------------------------------------- #
@@ -535,6 +545,20 @@ def test_repl_mcp_prints_status_table():
     assert "alpha" in con.text
     assert "gamma" in con.text
     assert "🔒" in con.text  # oauth lock glyph
+
+
+def test_repl_mcp_table_escapes_plugin_controlled_name():
+    from ziro_cli.commands.builtins import _mcp
+
+    import io
+
+    from rich.console import Console
+
+    s = _repl_session(make_manager(**{"[/dim]": _err("[/dim]", "[red]boom")}))
+    for arg in ("", "[/dim]"):  # a real Console, so a markup error would raise
+        buf = io.StringIO()
+        _mcp(s, arg, Console(file=buf, width=200))
+        assert "[/dim]" in buf.getvalue()
 
 
 def test_repl_mcp_server_arg_lists_tools():

@@ -314,3 +314,20 @@ def test_bootstrap_skips_webfetch_tool_when_disabled(monkeypatch):
     registry = bootstrap.build_local_registry(InMemoryStore())
     names = [d.qualified_name for d in registry.all_descriptors()]
     assert "webfetch:web_fetch" not in names
+
+
+def test_classify_refuses_the_shared_address_range_python_calls_not_private():
+    from ziro.webfetch.tool import _classify
+
+    assert _classify("100.100.100.200") and _classify("100.64.0.1") and _classify("::ffff:100.100.100.200")
+    assert not _classify("93.184.216.34")
+
+
+def test_classify_unwraps_ipv6_forms_that_embed_ipv4():
+    from ziro.webfetch.tool import _classify
+
+    for addr in ("2002:7f00:1::1", "2002:a9fe:a9fe::1", "2001:0:4136:e378:8000:63bf:80ff:fffe",  # 6to4, Teredo (127.0.0.1)
+                 "64:ff9b::7f00:1", "64:ff9b::a9fe:a9fe", "::7f00:1", "::ffff:7f00:1"):  # NAT64, compatible, mapped
+        assert _classify(addr), addr
+    assert not _classify("2002:5db8:d822::1")  # 6to4 of 93.184.216.34
+    assert not _classify("64:ff9b::5db8:d822")

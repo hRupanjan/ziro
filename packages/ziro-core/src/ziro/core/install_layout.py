@@ -126,7 +126,9 @@ def _write_pointer(name: str, value: str) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(".tmp")
     tmp.write_text(value, encoding="utf-8")
-    os.replace(tmp, target)
+    from ziro.state.fileio import replace_file  # a shim reading the pointer right now would deny the replace
+
+    replace_file(tmp, target)
 
 
 def current_version() -> str | None:

@@ -29,6 +29,7 @@ from textual.widgets import RichLog, Static, TextArea
 from ziro_cli.tui.theme import active
 from ziro.core.paths import WORKSPACE_ROOT
 from ziro.core.ui_prefs import get_show_thread_in_footer
+from ziro.plugins.text import printable_ascii
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -53,6 +54,18 @@ def escape_markup(value: object) -> str:
     literal ``[`` in Textual markup) is the robust fix; verified through the real
     ``Static.update`` path against both escape helpers, which do NOT prevent the crash."""
     return str(value).replace("[", r"\[")
+
+
+def log_escape(value: object) -> str:
+    """Escape data for a Rich markup string written to the ``TranscriptLog`` (a ``RichLog``).
+
+    ``escape_markup`` is right for Textual widgets, but Rich reads ``\\[`` as an escaped bracket only when
+    the backslashes before it are ODD in number: plugin text holding ``\\[link=...]`` turned the escape into a
+    literal backslash plus a LIVE tag (a clickable link), and a trailing backslash swallowed the closing tag
+    the caller appends. Every backslash run that precedes a ``[`` or the end of the text is doubled first,
+    so each ``[`` is a literal and no tag is live. Text that is not markup at all should be written as a
+    ``rich.text.Text`` instead."""
+    return re.sub(r"(\\*)(\[|$)", lambda m: m.group(1) * 2 + (r"\[" if m.group(2) else ""), str(value))
 
 
 _VERSION_CACHE: str | None = None
@@ -475,16 +488,19 @@ class SidePane(Static):
         """Repaint from the store whenever todos, active_tools or active_plugins change."""
         def _repaint(_value: object = None) -> None:
             self.update_state(
-                list(store.todos), list(store.active_tools), list(store.active_plugins))
+                list(store.todos), list(store.active_tools), list(store.active_plugins),
+                list(store.lsp_servers))
         self.watch(store, "todos", _repaint, init=False)
         self.watch(store, "active_tools", _repaint, init=False)
         self.watch(store, "active_plugins", _repaint, init=False)
+        self.watch(store, "lsp_servers", _repaint, init=False)
         # Re-render with the new palette when the theme changes (active() colors
         # are baked into update_state markup, so repaint from current store values).
         self.watch(store, "theme", _repaint, init=False)
 
     def update_state(self, todos: list, active_tools: list[str],
-                     active_plugins: "Sequence[str]" = ()) -> None:
+                     active_plugins: "Sequence[str]" = (),
+                     lsp_servers: "Sequence[tuple[str, str]]" = ()) -> None:
         p = active()
 
         # Canonical status vocabulary (app/tasks/render.py / _VALID_STATUS):
@@ -515,9 +531,19 @@ class SidePane(Static):
             lines.append("  [dim](none)[/dim]")
         lines += ["", f"[b][{p.secondary}]Active plugins[/{p.secondary}][/b]"]
         if active_plugins:
-            lines += [f"  [dim]-[/dim] {n}" for n in active_plugins]
+            lines += [f"  [dim]-[/dim] {escape_markup(printable_ascii(n))}" for n in active_plugins]
         else:
             lines.append("  [dim](none)[/dim]")
+        if lsp_servers:
+            colors = {"running": p.secondary, "starting": p.primary, "crashed": p.error,
+                      "failed": p.error, "missing": p.error}
+            lines += ["", f"[b][{p.secondary}]LSP[/{p.secondary}][/b]"]
+            for label, state in lsp_servers:
+                clean_state = printable_ascii(str(state))
+                color = colors.get(clean_state)
+                shown = escape_markup(clean_state)
+                badge = f"[{color}]{shown}[/{color}]" if color else f"[dim]{shown}[/dim]"
+                lines.append(f"  [dim]-[/dim] {escape_markup(printable_ascii(str(label)))}  {badge}")
         text = "\n".join(lines)
         self.last_text = text
         self.update(text)
@@ -786,7 +812,8 @@ class CommandSuggestions(Static):
         for _pid, cmds in group_plugin_commands(matched):
             for cmd in cmds:
                 short = cmd.name.split(":", 1)[1] if ":" in cmd.name else cmd.name
-                items.append((f"{short:<20} {cmd.help}", f"#{cmd.name} "))
+                label = f"{short} {cmd.argument_hint}".rstrip()
+                items.append((f"{label:<20} {cmd.help}", f"#{cmd.name} "))
         return items
 
     def move(self, delta: int) -> None:
@@ -859,8 +886,10 @@ class CommandSuggestions(Static):
             if grouped:
                 pid = insert[1:].split(":", 1)[0]
                 if pid != prev_pid:
-                    lines.append(f"[dim]{pid}[/dim]")
+                    lines.append(f"[dim]{escape_markup(printable_ascii(pid))}[/dim]")
                     prev_pid = pid
+                # plugin-controlled (hint, help): escaped at paint so prefix matching sees raw text
+                disp = escape_markup(printable_ascii(disp))
             if n == self.selected:
                 lines.append(f"[reverse {p.primary}]› {disp}[/reverse {p.primary}]")
             else:

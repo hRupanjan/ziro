@@ -4,13 +4,13 @@ import asyncio
 from collections.abc import Awaitable, Sequence
 from typing import Protocol
 
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, RemoveMessage
 from langchain_core.runnables import RunnableConfig
 from loguru import logger
 
 from ziro.context.render import context_message, render_changes, render_full
-from ziro.context.types import ContextPin, ContextProvider, ContextSnapshot, TurnContext
-from ziro.graph.state import AgentState, extract_text, is_synthetic_human, is_turn_start
+from ziro.context.types import ContextPin, ContextProvider, ContextSnapshot, TurnBlocked, TurnContext
+from ziro.graph.state import HOOK_BLOCK_TAG, AgentState, extract_text, is_synthetic_human, is_turn_start
 from ziro.sources import ProfileLike
 
 PROVIDER_TIMEOUT_S = 5.0
@@ -48,11 +48,19 @@ def make_context_node(providers: Sequence[ContextProvider], profile: ProfileLike
             return out
 
         user_message = next((extract_text(m.content) for m in reversed(messages) if m.type == "human" and not is_synthetic_human(m)), "")
-        turn = TurnContext(config=config, profile=profile, user_message=user_message, todos=list(state.get("todos") or []))
+        turn = TurnContext(config=config, profile=profile, user_message=user_message, todos=list(state.get("todos") or []),
+                           messages=tuple(messages), reset=reset, state=dict(state))
         results = await asyncio.gather(
-            *(asyncio.wait_for(provider.snapshot(turn), timeout=PROVIDER_TIMEOUT_S) for provider in ordered),
+            *(asyncio.wait_for(provider.snapshot(turn), timeout=getattr(provider, "timeout_s", PROVIDER_TIMEOUT_S)) for provider in ordered),
             return_exceptions=True,
         )
+        notices = {"turn_notices": list(state.get("turn_notices") or []) + turn.notices} if turn.notices else {}
+        blocked = next((r for r in results if isinstance(r, TurnBlocked)), None)
+        if blocked is not None:  # pins stay as they were: the refused turn changes no context
+            refusal = AIMessage(f"Prompt blocked by hook: {blocked.reason}", additional_kwargs={HOOK_BLOCK_TAG: True})
+            # the blocked prompt leaves the thread (it may hold a secret); the refusal is UI-only, agent_node filters it from model input
+            erased = [RemoveMessage(id=m.id) for m in reversed(messages) if m.type == "human" and not is_synthetic_human(m) and m.id][:1]
+            return {"messages": [*erased, refusal], **notices}
         changes: list[tuple[str, str | None]] = []
         for provider, result in zip(ordered, results):
             key = provider.key
@@ -83,7 +91,7 @@ def make_context_node(providers: Sequence[ContextProvider], profile: ProfileLike
 
         full = reset or not state.get("context") or state.get("context_owner") != owner
         body = render_full(_ordered_pins(pins, ordered), summary) if full else render_changes(changes)
-        out = {"context": pins, "context_owner": owner, "context_reset": False}
+        out = {"context": pins, "context_owner": owner, "context_reset": False, **notices}
         if body:
             out["messages"] = [context_message(body, "full" if full else "changes")]
         return out

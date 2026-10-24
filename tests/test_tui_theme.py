@@ -128,10 +128,10 @@ def test_sidepane_marks_are_colored_but_vocabulary_preserved():
     assert active().secondary in text
 
 
-async def test_tui_theme_command_is_retired(monkeypatch):
-    """/theme is retired by the command consolidation: even WITH an argument it
-    must not switch or persist — only print the redirect hint. Live theme
-    changes now go through /settings → theme (which posts ThemeChanged; see
+async def test_tui_theme_command_applies_the_palette(monkeypatch):
+    """/theme is a command again (D91): a name applies the palette live and
+    persists it. The retired redirect hint is gone; live theme changes also
+    go through /settings → theme (which posts ThemeChanged; see
     test_settings_theme_edit_posts_theme_changed in test_tui.py)."""
     import ziro.core.ui_prefs as ui_prefs
     import ziro_cli.tui.theme as theme_mod
@@ -147,10 +147,11 @@ async def test_tui_theme_command_is_retired(monkeypatch):
         handled = await app._handle_command("/theme nord")
         assert handled is True
         await pilot.pause()
-        assert app.theme == "ziro-ziro"           # unchanged — no live switch
-        assert theme_mod.active().name == "ziro"  # active palette untouched
-        assert saved == {}                          # nothing persisted
-        assert "moved into /settings" in _transcript_text(app)
+        assert app.theme == "ziro-nord"              # the live switch happened
+        assert theme_mod.active().name == "nord"      # active palette switched
+        assert saved == {"theme": "nord"}             # and it was persisted
+        assert "moved into /settings" not in _transcript_text(app)
+    theme_mod.set_active("ziro")
 
 
 async def test_tui_initial_theme_applied_on_mount():
@@ -163,6 +164,30 @@ async def test_tui_initial_theme_applied_on_mount():
         await pilot.pause()
         assert app.theme == "ziro-gruvbox"
     theme_mod.set_active("ziro")  # _reset_active_palette also covers this
+
+
+async def test_the_tui_follows_a_plugin_theme_that_changed(tmp_path, monkeypatch):
+    """D91: a plugin reload rebuilds the registry, so a plugin theme's palette
+    is replaced. The TUI repaints with the new colours (the Textual theme
+    cache is keyed by the palette's CONTENT)."""
+    import ziro_cli.tui.theme as theme_mod
+    from ziro_cli.tui.app import ZiroTUI
+    from tests.test_repl_theme import _plugin_theme, _registry
+    from tests.test_tui import _FakeRunner
+
+    monkeypatch.setattr(theme_mod, "_ACTIVE", theme_mod.BUILTIN_ZIRO)
+    _registry(monkeypatch, _plugin_theme(tmp_path, accent="#00aaff"))
+    theme_mod.set_active("tp:ocean")
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        # The reload: a NEW registry whose theme file carries other colours.
+        _registry(monkeypatch, _plugin_theme(tmp_path, accent="#ff7a45"))
+        app._reapply_theme()
+        await pilot.pause()
+        assert theme_mod.active().primary == "#ff7a45"
+        assert app.current_theme.primary == "#ff7a45"
+    theme_mod.set_active("ziro")
 
 
 def test_transcript_labels_import_the_accents():

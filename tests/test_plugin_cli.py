@@ -87,6 +87,40 @@ def test_enable_disable_and_info(tmp_path, capsys):
     assert run(["remove", "nope/x"]) == 1  # unknown → nonzero exit
 
 
+def test_a_plugin_that_needs_a_new_consent_is_shown_as_pending(tmp_path, capsys, monkeypatch):
+    """A trust record whose tree holds content the consent never covered (an
+    algorithm 2 record of a tree with a nested excluded directory) is MARKED:
+    the plugin list and the plugin info say so, so the user learns why the
+    plugin went inert (and how to fix it)."""
+    from tests.test_plugin_trust_hash import _algo2_hash
+
+    from ziro.core import trust
+    from ziro.plugins import discovery
+    from ziro.plugins.models import Plugin, PluginSource
+    from ziro.plugins.registry import PluginRegistry
+
+    d = _local_plugin(tmp_path / "src", "mp")
+    (d / "sub" / "node_modules" / "x").mkdir(parents=True)
+    (d / "sub" / "node_modules" / "x" / "i.js").write_text("x", encoding="utf-8")
+    reg = PluginRegistry()
+    reg.add(Plugin(id="local/mp", name="mp", source=PluginSource(kind="local", locator=str(d))))
+    monkeypatch.setattr(discovery, "_REGISTRY", reg)
+    algo2 = _algo2_hash(d)
+    path = trust._trust_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "version": 1, "trusted": {},
+        "plugins": {"local/mp": {"hash": algo2, "algo": 2}},
+    }), encoding="utf-8")
+    # the check marks the record (the plugin is never re-trusted silently)
+    assert trust.is_plugin_trusted("local/mp", d) is False
+    assert trust.plugin_needs_consent("local/mp") is True
+    assert run(["list"]) == 0
+    assert "pending consent" in capsys.readouterr().out
+    assert run(["info", "local/mp"]) == 0
+    assert "pending consent" in capsys.readouterr().out
+
+
 def test_marketplace_add_list_search(tmp_path, capsys):
     mkt = tmp_path / "mkt"
     (mkt / ".claude-plugin").mkdir(parents=True)
@@ -119,8 +153,8 @@ def test_install_via_marketplace_spec(tmp_path, capsys):
     run(["marketplace", "add", "acme", str(mkt)])
     capsys.readouterr()
     assert run(["install", "acme:git-tools", "--yes"]) == 0
-    assert "installed: local/git-tools" in capsys.readouterr().out
-    assert "local/git-tools" in installer.list_installed()
+    assert "installed: acme/git-tools" in capsys.readouterr().out
+    assert installer.list_installed()["acme/git-tools"]["marketplace"] == "acme"
 
 
 # --- Finding 1: `ziro plugin install market:plugin` must self-register any
@@ -158,8 +192,8 @@ def test_install_market_plugin_uses_preapproved_marketplace_without_prior_add(
     assert marketplace.list_marketplaces() == {}  # no prior `marketplace add`
     assert run(["install", "premkt:git-tools", "--yes"]) == 0
     out = capsys.readouterr().out
-    assert "installed: local/git-tools" in out
-    assert "local/git-tools" in installer.list_installed()
+    assert "installed: premkt/git-tools" in out
+    assert installer.list_installed()["premkt/git-tools"]["marketplace"] == "premkt"
     # The CLI registered the preapproved origin as a side effect of `install`.
     assert "premkt" in marketplace.list_marketplaces()
 

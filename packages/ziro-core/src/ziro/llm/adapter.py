@@ -80,6 +80,11 @@ def session_headers(
 class LLMAdapter(ABC):
     """Provider-agnostic chat-model interface."""
 
+    @classmethod
+    def supported_efforts(cls, model: str) -> frozenset[str]:
+        """Reasoning effort levels accepted by the provider adapter."""
+        return frozenset({"off", "low", "medium", "high"})
+
     @abstractmethod
     def invoke(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None

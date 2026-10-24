@@ -31,6 +31,11 @@ network checks at startup; `ZIRO_HOME` relocates the user config root; and
 `ZIRO_PYPI_HOST` sets the release index `ziro upgrade` pulls from. Tracing uses the
 Langfuse keys `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_HOST`.
 
+**Plugins:** `ZIRO_PLUGIN_DIRS` lists plugin folders or `.zip` files (at most 16, separated by
+`:` or `;` on Windows) that load for one session, exactly like `--plugin-dir`. Entries must be
+absolute (or start with `~`). It is read from the real process environment only: a `.env` file
+cannot set it. It is not passed to plugin hooks, shell commands or MCP servers.
+
 <Note>
 This page is in progress. See the [providers guide](/guides/providers) for how the
 provider and model resolve as one coupled pair.

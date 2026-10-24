@@ -6,11 +6,9 @@ canonical plugin model (``ziro.plugins.discovery.enabled_plugin_command_specs``)
 into the shared ``CommandRegistry`` so the REPL and TUI both surface enabled
 plugins' commands.
 
-Interpolation v1 (``expand_template``):
-- ``$ARGUMENTS`` → the whole argument string.
-- ``$1`` .. ``$9`` → positional args (shell-split, missing → empty).
-- ``@path`` → inlined file contents, confined to the project root (missing or
-  out-of-tree → the token is left verbatim, never raises).
+Arguments use ``ziro.skills.frontmatter.substitute_arguments`` (0-based ``$0``,
+``$ARGUMENTS[N]``, ``$name``); ``@path`` is inlined by ``_inline_files`` (confined to
+the project root, missing or out-of-tree → the token is left verbatim, never raises).
 
 ``!bash`` inline execution is deliberately unsupported by ziro. Rather than hide such
 commands, ``enabled_plugin_command_specs`` now SURFACES them with their ``!bash`` forms
@@ -25,7 +23,6 @@ Pure stdlib + the canonical model; no graph/torch import at module load.
 from __future__ import annotations
 
 import re
-import shlex
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -33,6 +30,8 @@ from ziro_cli.commands.registry import Command, CommandResult
 
 if TYPE_CHECKING:
     from rich.console import Console
+
+    from ziro.plugins.invocables import PluginInvocable
 
     from ziro_cli.commands.registry import CommandRegistry
     from ziro_cli.commands.session import ChatSession
@@ -67,14 +66,6 @@ def plugin_command_label(name: str, args: str = "") -> str:
     return f"▶ plugin · {name}" + (f": {args}" if args else "")
 
 
-def _split_args(arg: str) -> list[str]:
-    """Shell-split the argument string for ``$1``..``$9`` (whitespace fallback)."""
-    try:
-        return shlex.split(arg)
-    except ValueError:
-        return arg.split()
-
-
 def _inline_files(text: str) -> str:
     """Replace each ``@path`` token with the file's contents, confined to the project
     root. A missing / out-of-tree / unreadable path leaves the token verbatim."""
@@ -95,59 +86,97 @@ def _inline_files(text: str) -> str:
     return _FILE_TOKEN.sub(_sub, text)
 
 
-def expand_template(template: str, arg: str) -> str:
-    """Expand ``$ARGUMENTS``/``$1``..``$9``/``@path`` in a prompt-macro template."""
-    parts = _split_args(arg)
-    out = template.replace("$ARGUMENTS", arg)
-    # Replace $9..$1 (high-to-low so $1 never eats the '1' of $10-style tokens; only
-    # single digits are supported in v1, but the ordering keeps it unambiguous).
-    for i in range(9, 0, -1):
-        out = out.replace(f"${i}", parts[i - 1] if i <= len(parts) else "")
-    return _inline_files(out)
-
-
-def make_prompt_command(name: str, template: str, description: str,
-                        plugin_id: str) -> Command:
-    """Build a ``Command`` that expands ``template`` and queues the turn on
-    ``session.pending_human``. Thread-scoped plugins: the macro is DECLINED (no turn
-    queued) when its owning plugin is inactive for the session's current thread."""
-    help_text = (description or "plugin prompt macro").strip().splitlines()[0][:80]
+def make_invocable_command(inv: "PluginInvocable", *, allow_shell: bool = True) -> Command:
+    """Build a ``#`` ``Command`` for a plugin skill or command. A plain macro queues its
+    rendered turn on ``session.pending_human``; one with trusted shell blocks or
+    ``context: fork`` queues ``session.pending_macro`` for the front-end to finish.
+    Thread-scoped plugins: the macro is DECLINED (no turn queued) when its owning
+    plugin is inactive for the session's current thread. ``allow_shell=False`` never
+    runs shell blocks (no trust lookup), for an invocable with no real plugin root."""
+    help_text = (inv.description or "plugin prompt macro").strip().splitlines()[0][:80]
 
     def _handler(session: "ChatSession", arg: str, console: "Console") -> CommandResult:
         from langchain_core.messages import HumanMessage
 
-        from ziro.plugins.discovery import effective_active_ids
+        from rich.markup import escape
 
-        if plugin_id not in effective_active_ids(
+        from ziro.core import trust
+        from ziro.graph.state import TURN_OVERRIDES_KEY
+        from ziro.plugins.discovery import effective_active_ids
+        from ziro.plugins.invocables import (
+            PendingMacro,
+            has_shell_blocks,
+            render_invocable,
+            turn_overrides,
+        )
+        from ziro.plugins.text import printable_ascii
+
+        safe_id = escape(printable_ascii(inv.plugin_id))
+        if inv.plugin_id not in effective_active_ids(
             getattr(session, "thread_id", None), gate=_session_gate(session)
         ):
             console.print(
-                f"[yellow]Plugin '{plugin_id}' is not active in this thread. "
-                f"Enable it with /plugins enable {plugin_id}[/yellow]"
+                f"[yellow]Plugin '{safe_id}' is not active in this thread. "
+                f"Enable it with /plugins enable {safe_id}[/yellow]"
             )
             return CommandResult()
-        expanded = expand_template(template, arg)
-        # The expanded template IS the prompt (like Claude Code) — no injected
+        conf = (getattr(session, "config", None) or {}).get("configurable", {})
+        # same headless rule as finish_pending_macro, so the render and the run agree
+        trusted = allow_shell and has_shell_blocks(inv.body) and trust.plugin_dangerous_allowed(
+            inv.plugin_id, inv.plugin_root, headless=conf.get("plugins_headless", True) is not False,
+            entry=inv.trust_entry,
+        )
+        rendered = render_invocable(
+            inv,
+            arg,
+            thread_id=str(getattr(session, "thread_id", "") or ""),
+            effort=str(getattr(session, "reasoning_effort", None) or ""),
+            project_dir=Path(conf["workspace"]) if conf.get("workspace") else None,
+            trusted=trusted,
+            inline=_inline_files,
+        )
+        if rendered.commands or inv.frontmatter.context == "fork":
+            session.pending_human = None
+            session.pending_macro = PendingMacro(inv, arg, rendered)
+            return CommandResult()
+        # The rendered body IS the prompt (like Claude Code) - no injected
         # environment note: it made the model write long "this is a no-op / I won't
         # fabricate" essays. The tag drives the compact chip on display/replay.
-        session.pending_human = HumanMessage(
-            content=expanded,
-            additional_kwargs={"ziro_plugin_command": name, "ziro_plugin_args": arg},
-        )
+        tags: dict[str, object] = {"ziro_plugin_command": inv.name, "ziro_plugin_args": arg, "ziro_plugin_id": inv.plugin_id}
+        overrides = turn_overrides(inv)
+        if overrides is not None:
+            tags[TURN_OVERRIDES_KEY] = overrides
+        session.pending_macro = None
+        session.pending_human = HumanMessage(content=rendered.text, additional_kwargs=tags)
         return CommandResult()
 
     return Command(
-        name=name,
+        name=inv.name,
         help=help_text,
         handler=_handler,
-        usage=f"/{name} [args]",
+        usage=f"#{inv.name} {inv.argument_hint}".rstrip(),
+        argument_hint=inv.argument_hint,
         category="tools",
         source="plugin",
     )
 
 
+def make_prompt_command(name: str, template: str, description: str,
+                        plugin_id: str) -> Command:
+    """A ``#`` command for a bare template (no frontmatter): a thin wrapper over
+    ``make_invocable_command``. Test-only: it has no plugin root, so shell blocks are off."""
+    from ziro.plugins.frontmatter import SkillFrontmatter
+    from ziro.plugins.invocables import PluginInvocable
+
+    return make_invocable_command(PluginInvocable(
+        name=name, kind="command", plugin_id=plugin_id, plugin_root=Path("."),
+        body=template, frontmatter=SkillFrontmatter(description=description),
+        description=description, argument_hint="", skill_dir=None,
+    ), allow_shell=False)
+
+
 def register_plugin_prompt_commands(registry: "CommandRegistry") -> int:
-    """Register every installed plugin's prompt-macro command into ``registry``.
+    """Register every installed plugin's skill and command into ``registry``.
 
     Activation (enabled/disabled) is gated at dispatch time, not here. Forces the
     plugin registry to build (so a fresh process surfaces macros), then
@@ -161,13 +190,15 @@ def register_plugin_prompt_commands(registry: "CommandRegistry") -> int:
         from ziro.plugins import discovery
 
         discovery.get_registry()  # ensure _REGISTRY is built (like combined_skill_roots)
-        specs = discovery.enabled_plugin_command_specs()
+        from ziro.plugins.invocables import plugin_invocables
+
+        invocables = plugin_invocables()
     except Exception:  # noqa: BLE001 — plugin surfacing is best-effort
         return 0
     added = 0
-    for name, template, description, plugin_id in specs:
-        if registry.get(name) is not None:
+    for inv in invocables:
+        if registry.get(inv.name) is not None:
             continue  # control/native/earlier plugin wins the exact-name clash
-        registry.register(make_prompt_command(name, template, description, plugin_id))
+        registry.register(make_invocable_command(inv))
         added += 1
     return added

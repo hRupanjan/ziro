@@ -74,6 +74,7 @@ exclude_lines = [
 [tool.pytest.ini_options]
 markers = [
     "e2e: real end-to-end run driving the TUI over a PTY (tui-test) with langfuse assertions; slow, opt-in, self-skips without the tui-test CLI or LANGFUSE_* creds",
+    "e2e_hermetic: real ziro driven over a PTY / pipes against a local scripted model; no key, no Langfuse, no network (tests/e2e/hermetic)",
 ]
 
 # tests/evals is a flat script dir, not a package: its modules import each other
@@ -96,6 +97,16 @@ module = ["reportlab", "reportlab.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
+# regex ships no type information; hook matchers use its search timeout.
+module = ["regex", "regex.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
 # onnxruntime / tokenizers ship no type information; the ONNX embeddings use them.
 module = ["onnxruntime", "onnxruntime.*", "tokenizers", "tokenizers.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# keyring's type information varies by release; the plugin user-config store uses it.
+module = ["keyring", "keyring.*"]
 ignore_missing_imports = true
