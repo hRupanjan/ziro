@@ -70,3 +70,26 @@ def test_the_enable_command_reports_an_unreadable_state_instead_of_crashing(stat
     assert cli._enable(argparse.Namespace(id="cc/a"), False) == 1
     assert "could not change cc/a" in capsys.readouterr().out
     assert state_file.read_text(encoding="utf-8") == "{not json"
+
+
+def test_the_scan_shows_what_activation_does_when_the_state_is_unreadable(tmp_path, monkeypatch):
+    """`plugin list` and the /plugins panel read `Plugin.enabled`: it said "on" for a plugin that activation
+    keeps off, because the scan read the state with the lenient loader."""
+    from tests.test_plugins_discovery import _make_plugin
+
+    path = tmp_path / "plugins_state.json"
+    monkeypatch.setattr(disc, "_state_path", lambda: path)
+    monkeypatch.setattr(disc, "_LAST_GOOD_STATE", None)
+    root = tmp_path / "plugins"
+    for name in ("a", "b"):
+        _make_plugin(root, name)
+
+    def scan() -> dict[str, bool]:
+        return {p.id: p.enabled for p in disc.discover_plugins(native_roots=[root], claude_code_dir=tmp_path / "nope")}
+
+    path.write_text("{not json", encoding="utf-8")
+    assert scan() == {"local/a": False, "local/b": False}  # no good map yet: nothing without a choice is on
+    path.write_text('{"local/b": false}', encoding="utf-8")
+    assert scan() == {"local/a": True, "local/b": False}
+    path.write_text('{"local/b": fal', encoding="utf-8")  # unreadable again: the last good map stands in
+    assert scan() == {"local/a": True, "local/b": False}
