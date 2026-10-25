@@ -205,6 +205,22 @@ async def test_the_repl_prints_notices_as_plain_text_and_schedules_the_auto_upda
     assert stopped == [True]                                   # and stopped when the session ends
 
 
+async def test_the_repl_ends_with_a_message_when_the_input_reader_fails(monkeypatch, capsys):
+    """A non-EOF error in the producer used to kill it silently and leave the consumer waiting forever."""
+    import asyncio
+
+    from ziro_cli import repl_input
+
+    cli_main = _repl_stack(monkeypatch, [])
+
+    def boom(self):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    monkeypatch.setattr(repl_input.ReplInput, "read_chat_line", boom)
+    await asyncio.wait_for(cli_main.chat("u"), timeout=30)
+    assert "input failed, ending the session" in capsys.readouterr().out
+
+
 # --- the REPL's logging --------------------------------------------------------------------------
 
 def test_the_auto_update_thread_never_writes_stderr_in_the_repl(tmp_path):

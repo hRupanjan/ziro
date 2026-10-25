@@ -333,6 +333,12 @@ async def chat(
                     except (EOFError, KeyboardInterrupt):
                         stop.set()
                         break
+                    except Exception as exc:  # noqa: BLE001 - a dead producer would leave the consumer waiting forever
+                        from rich.markup import escape
+
+                        console.print(f"[bold red]input failed, ending the session:[/bold red] {escape(str(exc))}")
+                        stop.set()
+                        break
                     if line:
                         # /stop must take effect mid-turn, so intercept it here (the
                         # consumer only drains between turns — too late to interrupt).
