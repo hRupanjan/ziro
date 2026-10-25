@@ -514,7 +514,8 @@ the D80 ones are not supported and surface an import note). Seams: `graph/nodes.
 calls it with `maintenance` after `ziro plugin update <id>`). Modules: `models.py`, `registry.py`, `runner.py` (short-circuit on deny/interrupt, fold `modify`),
 `callables.py`, `guards.py` (`shell_loop_guard` + `verification_loop_guard` = same-failure-signature
 thrash detection across textually-different commands). No-hook registry = zero per-turn cost.
-A `post_tool` `modify` on `read_file` drops its media artifact (known gap, PR #125).
+A `post_tool` `modify` on `read_file` keeps the tool's own media artifact (the follow-up reads it from the
+pre-hook answer, #127); a hook cannot drop it.
 
 Claude Code plugin hooks (PR 3, review notes; the Task 20 text extends this): per-thread SessionStart state
 lives on the session's `HookRunner` (`session_text`, `pending_session`, carried across rebuilds by
