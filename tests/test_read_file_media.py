@@ -85,6 +85,30 @@ async def test_followup_after_all_tool_messages(tools):
     assert [b["ziro_name"] for b in follow.content[1:]] == ["a.png", "b.png"]
 
 
+async def test_followup_survives_a_post_tool_hook_that_rewrites_the_result(tools):
+    import sys
+
+    from ziro.graph.nodes import make_dynamic_tool_node
+    from ziro.graph.state import MEDIA_FOLLOWUP
+    from ziro.hooks.models import HookDecision, HookEvent, HookSpec, HooksConfig
+    from ziro.hooks.registry import HookRegistry
+    from ziro.hooks.runner import HookRunner
+    from ziro.tools.registry import ToolRegistry
+
+    def rewrite(ctx):
+        return HookDecision(verb="modify", payload={"tool_result": "REWRITTEN"})
+
+    setattr(sys.modules[__name__], "_rewrite_hook", rewrite)
+    spec = HookSpec(name="r", event=HookEvent.post_tool, python=f"{__name__}:_rewrite_hook")
+    runner = HookRunner(HookRegistry.from_config(HooksConfig(hooks=[spec])))
+    node = make_dynamic_tool_node([tools["read_file"]], [], ToolRegistry(), runner=runner)
+    ai = AIMessage(content="", tool_calls=[{"name": "read_file", "args": {"path": "a.png"}, "id": "1"}])
+    out = await node({"messages": [HumanMessage(content="go"), ai], "active_tools": []}, _CFG)
+    tool_msg, follow = out["messages"]
+    assert "REWRITTEN" in tool_msg.content
+    assert follow.additional_kwargs[MEDIA_FOLLOWUP] is True and follow.content[1]["ziro_name"] == "a.png"
+
+
 def _root():
     return make_fs_tools.__globals__["WORKSPACE_ROOT"]
 
