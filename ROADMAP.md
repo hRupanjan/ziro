@@ -157,7 +157,7 @@ time. The high-contention files are `graph.py`, `state.py`, and `nodes.py`.
 | **G** | Distribution & Packaging | **Installable Package + Project Config (F19)** | `pyproject.toml`, `app/core/paths.py`, `app/core/agent_profiles.py`, new `app/cli/init.py`, CI release matrix | **Low** — own track; coordinate config-discovery with `agent_profiles.py` |
 | **H** | Embeddability & Extensibility | **SDK Facade (F20)**, **Capability Registry+Manager (F21)**, **Flavours (F22)**, **Capability TUI+Cmds (F23)** | new `ziro/`, new `app/capabilities/`, `flavours/`, CLI re-wire (`main.py`/`runner.py`/`chat_once.py`), `app/tui/capability_panel.py`, `agent_profiles.py` (flavour loader) | **Low** — new packages + front-door re-wire; no graph/`AgentState` change. Coordinate `agent_profiles.py` (flavour loader) + `app/tui/app.py` (panel) |
 | **I** | Performance & Startup | **Fast Startup & Background Model Warmup (F24)**, **Background MCP Connect + Startup Indicator (F25)**, **Instant Usable TUI (F26)** | `app/core/embeddings.py` (new), `config.py`, `store.py`, `graph.py`, `registry.py`, `retriever.py`, `model_specs.py`, `runner.py`, `main.py`, `app/tui/` | **Low** — no graph/`AgentState` change; "defer, don't degrade" overlays existing seams. Coordinate the `get_embeddings()` callers (memory/tools/rag) through the new provider |
-| **J** | Open Standards & Plugins | **Hook Surface Expansion (F30)**, **AGENTS.md Ingestion (F31)**, **Canonical Plugin Model + CC Import (F32)**, **Surface Adapters + Prompt-Macros (F33)**, **Installer + Trust/Consent (F34)**, **Marketplace Client (F35)**, **Plugin CLI + `/plugin` (F36)**, **Plugin TUI Panel (F37, deferred)**, **Export/Publish (F38, deferred)** | new `ziro/plugins/` (models/registry/adapters/marketplace/installer), `ziro/agents_md.py`, `app/commands/` (`PromptCommand`), `app/core/trust.py`, hooks engine (new events), `agent_profiles.py`/`retriever.py` (plugin layer), `McpManager` | **Low** — new `ziro.plugins` package + front-door re-wire + four additive engine hook fire-sites (F30); no graph/`AgentState` change. Read-foreign/keep-native, trust-gated per component |
+| **J** | Open Standards & Plugins | **Hook Surface Expansion (F30)**, **AGENTS.md Ingestion (F31)**, **Canonical Plugin Model + CC Import (F32)**, **Surface Adapters + Prompt-Macros (F33)**, **Installer + Trust/Consent (F34)**, **Marketplace Client (F35)**, **Plugin CLI + `/plugin` (F36)**, **Plugin TUI Panel (F37, partial)**, **Export/Publish (F38, deferred)** | new `ziro/plugins/` (models/registry/adapters/marketplace/installer), `ziro/agents_md.py`, `app/commands/` (`PromptCommand`), `app/core/trust.py`, hooks engine (new events), `agent_profiles.py`/`retriever.py` (plugin layer), `McpManager` | **Low** — new `ziro.plugins` package + front-door re-wire + four additive engine hook fire-sites (F30); no graph/`AgentState` change. Read-foreign/keep-native, trust-gated per component |
 
 **Rule:** Track B owns `graph.py` topology changes and is internally sequenced
 (Hooks → Permission/Handoff). Tracks A, C, D run concurrently with B but
@@ -1387,7 +1387,7 @@ Parallel-safe · Risks · Acceptance · Size.**
               ▼                                                  ▼
    ┌──────────────────────┐                        ┌──────────────────────────┐
    │ MARKETPLACE CLIENT    │───────────────────────▶│ PLUGIN CLI + /plugin (F36)│
-   │ (F35)                 │                        │  (F37 TUI panel deferred) │
+   │ (F35)                 │                        │  (F37 TUI panel partial)  │
    └──────────────────────┘                        └──────────────────────────┘
 ```
 
@@ -1704,13 +1704,26 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ---
 
-### F37 — Plugin TUI Panel  *(Track J · Wave 15 · deferred)*
+### F37 — Plugin TUI Panel  *(Track J · Wave 15 · **PARTIAL**)*
 
 - **Goal:** A Textual panel to browse installed/available plugins and
   install/enable/disable from a button click — mirrors the F17 MCP panel / F23
   capability panel pattern.
-- **Depends on:** F36. **Size:** M. **Status:** deferred (CLI + `/plugin` cover
-  TUI+REPL first; panel follows once the flow is proven, like F23's deferral).
+- **Depends on:** F36. **Size:** M. **Status:** **PARTIAL** (checked
+  2026-10-26).
+- **Delivered:** `PluginPanel` in
+  [ziro_cli/tui/plugin_panel.py](packages/ziro-cli/src/ziro_cli/tui/plugin_panel.py),
+  opened from `app.py`: a table of discovered plugins; enable/disable for the
+  current thread with live hot-load (MCP + prompt-macro reconcile, no restart);
+  per-marketplace auto-update toggle; `PluginConfigModal` (userConfig) and
+  `PluginInfoModal`.
+- **Remaining scope:**
+  - Browse plugins *available* from registered marketplaces but not installed.
+  - Install from the panel (through the existing `installer.stage()` →
+    consent → `commit()` flow, so the consent dialog still appears).
+  - Uninstall and update from the panel.
+  Until then these stay on `/plugins install|update|remove` and
+  `ziro plugin ...`.
 
 ---
 
@@ -2373,6 +2386,183 @@ Full design: [docs/superpowers/specs/2026-09-18-action-classifier-design.md](doc
 
 ---
 
+## 5f. Batch 7 (F52–F53) — modular install + cross-OS sandboxes
+
+Two gaps left after F48 and F10. Turning a feature off in YAML stops it from
+registering, but its dependencies are still installed, so a minimal install
+still pulls FAISS, ONNX Runtime, the Postgres stack and Textual. And sandboxing
+works only through a hand-written launcher command that covers `run_shell`
+alone.
+
+---
+
+### F52 — Modular Install (optional deps + front-end extension points)  *(Track G/H · post-F21/F48)*
+
+- **Already in place (build on it, do not redo):** two dists (`ziro-core`,
+  `ziro`); real extras `guardrails-local` and `voice-local`; the F21 capability
+  plane installs a capability's declared extras on demand (`ziro[<extra>]` via
+  uv/pip, guided fallback); a `ziro.capabilities` entry-point group already
+  exists in `capabilities/registry.py::_load_entrypoint_capabilities` (no
+  package publishes one yet); F24/F26 lazy imports; policy `enabled: false`
+  means the tool is never registered.
+- **Goal:** Anything a user does not use can be left out of the install, in
+  both the engine and the front-end, and added later with one command
+  (`/capability add <x>` or `pip install "ziro[<x>]"`).
+- **Gap today:** `ziro-core` hard-depends on RAG (`faiss-cpu`, `onnxruntime`,
+  `tokenizers`, `huggingface-hub`, `langchain-text-splitters`, `pypdf`), prod
+  storage (`psycopg`, `langchain-postgres`, `langgraph-checkpoint-postgres`),
+  `langfuse`, `langchain-anthropic`, `langchain-community`, `ddgs`, `lsprotocol`
+  + `cattrs`, and `keyring`. `ziro` hard-depends on `textual`, so a REPL-only or
+  `-p`-only install is impossible. The TUI has no extension point: panels,
+  footer widgets and slash commands can only come from `ziro_cli` itself.
+- **Approach:**
+  1. **Dependency audit:** map each hard dependency to the subsystem that
+     imports it, and confirm those imports are function-local (the F24
+     torch-free pattern).
+  2. **New extras:** `rag`, `postgres`, `langfuse`, `anthropic`, `websearch`,
+     `lsp`, `keyring`, plus a `tui` extra on `ziro`. The base keeps what the
+     default path needs (LangGraph, SQLite, `langchain-openai` for OpenRouter).
+     `all` keeps today's behaviour, and the install scripts default to `all`, so
+     existing users see no change.
+  3. **One guard per subsystem:** each subsystem registers as a `Capability`
+     with its `extras`. If the deps are missing, its tools and nodes are not
+     registered and a single readable "install `ziro[x]`" note is shown.
+     Security-relevant features fail **closed** (guardrails already do).
+  4. **Turn on the entry-point groups:** document `ziro.capabilities` for
+     out-of-tree dists, and add front-end groups (`ziro.tui.panels`,
+     `ziro.commands`) so a separate package can add UI without editing
+     `ziro_cli`.
+- **Files:** both `pyproject.toml`s, `capabilities/{registry,builtins}.py`,
+  `core/config.py` (RAG and embeddings factories), `llm/providers/anthropic`,
+  `state/` (Postgres path), `lsp/`, `ziro_cli/main.py` (launch the REPL when
+  `textual` is absent), `ziro_cli/tui/app.py` (panel and command entry points),
+  `apps/web/public/install.{sh,ps1}`, `cli/upgrade.py`.
+- **Depends on:** F21 (shipped), F48 (shipped). Coordinate with F49 `ziro-acp`,
+  which wants exactly this bare core.
+- **Risks:** an `ImportError` deep in a turn instead of at registration (needs a
+  test that imports every module with optional deps blocked); `uv.lock` and CI
+  matrix growth; RAG and memory currently assume embeddings exist, so memory
+  needs a no-embeddings path; breaking `pip install ziro` users who expect
+  everything (mitigated by the `all` default in the install scripts).
+- **Acceptance:** a CI job installs bare `ziro-core` and runs `chat_once`
+  end to end with none of FAISS, ONNX, Postgres, Langfuse or `textual`
+  installed; a disabled-and-uninstalled capability never raises at startup or
+  mid-turn; `ziro` without the `tui` extra opens the REPL; a test package
+  registers a capability and a TUI panel through entry points; install-size
+  numbers recorded before and after; `uv run pytest` + `uv run mypy .` clean.
+- **Size:** XL. Can ship in slices, one extra per PR, starting with `rag` and
+  `postgres` (the largest).
+
+---
+
+### F53 — Cross-OS Sandbox (`srt` first, native Python backends later)  *(Track B · post-F10)*
+
+- **Already in place:** F10 `mode: sandbox` in `shell_policy.yaml` prefixes
+  every `run_shell` argv with a user-written `sandbox_launcher` template
+  (`{workdir}/{cwd}/{image}/{scratch}`); `docs/audit-log.md` gives Docker, WSL
+  and nsjail examples; the `ziro-pdf:latest` image is the worked example. Always
+  on, whichever mode: `ShellGate` deny-list, `confine`, env scrubbing, timeouts,
+  process-tree kill (`core/proctree.py`, Windows job objects in
+  `core/winjob.py`), audit log. Plugin monitors spawn through the same seam
+  (`shell.spawn_with_config`).
+- **Goal:** A real filesystem and network boundary that works out of the box
+  on Linux, macOS and Windows, with no hand-written launcher and Docker optional.
+- **Gap today:** sandboxing is opt-in and needs Docker, WSL or a hand-written
+  nsjail line; there are no native backends. It covers only `run_shell` and
+  monitors: MCP stdio servers (`tools/mcp_client.py`), Claude Code hook commands
+  (`hooks/cc.py`), LSP servers (`lsp/server.py`) and plugin installers
+  (`plugins/{fetchers,node_deps}.py`) all spawn on the host. There is no network
+  policy beyond Docker `--network none`, no availability check, and no per-OS
+  escape tests.
+- **Decision (2026-10-26): `srt` first, native Python backends later.** Phase 1
+  uses Anthropic's `@anthropic-ai/sandbox-runtime` (`srt`, Apache-2.0, beta), the
+  runtime under Claude Code's sandbox. It already solves the hard parts on all
+  three OSes: macOS Seatbelt profiles, Linux `bubblewrap` + seccomp + no network
+  namespace, Windows (alpha) a dedicated `srt-sandbox` user + write-restricted
+  token + WFP firewall filters, and one host-side HTTP/SOCKS proxy with a domain
+  allowlist and a resolved-address check against DNS rebinding. Its CLI takes
+  argv directly (`srt [-s settings.json] <command...>`, or `-c "<string>"`), so it
+  fits the F10 launcher-prefix seam. Phase 2 replaces it with Python backends
+  behind the same interface, so phase 1 is not throwaway work.
+- **What other harnesses use (checked 2026-10-26):**
+
+  | Harness | macOS | Linux | Windows | Network |
+  |---|---|---|---|---|
+  | Claude Code | Seatbelt (via `srt`) | `bwrap` + seccomp (via `srt`) | none natively; WSL2 (`srt` has an alpha native mode) | host proxy, domain allowlist |
+  | Codex CLI | Seatbelt | `bwrap` + seccomp (Landlock now a legacy fallback) | native: sandbox users + restricted tokens + firewall rules (`elevated`), or restricted token only (`unelevated`) | off by default |
+  | Cursor | Seatbelt | Landlock + seccomp + overlay FS | WSL2 | off by default, opt-in |
+  | Gemini CLI | Seatbelt profiles (`permissive`/`restrictive`/`strict` × `open`/`proxied`) | Docker, Podman, gVisor (`runsc`), LXC | Low integrity level via `icacls`, or Docker | per profile; proxy option |
+  | OpenCode, Goose, Cline, Aider | none built in (permission prompts; Goose: optional Docker) | same | same | none |
+
+  Takeaways: every harness with a native sandbox uses Seatbelt on macOS; on
+  Linux the field converged on `bwrap` + seccomp (Codex moved off Landlock
+  because it cannot isolate Unix sockets); on Windows only Codex ships a
+  mature native sandbox, the rest use WSL2. A community OpenCode plugin
+  (`opencode-sandbox`) wraps commands with `srt`, the same plan as phase 1.
+- **Approach:**
+  1. **One interface:** a `SandboxBackend` protocol (`available()`,
+     `wrap(argv, policy) -> argv + env`) and a `SandboxPolicy` value object
+     (read-write roots = workspace + scratch, denied reads such as `~/.ssh`,
+     network `off | allowlist | on`, env passthrough).
+  2. **Phase 1, `srt` backend:** render `SandboxPolicy` to an `srt` settings
+     JSON per session (in scratch, outside every writable root) and prefix argv
+     with `srt -s <file>`. `available()` checks for `srt` on PATH and its
+     per-OS needs (`ripgrep` everywhere; `bubblewrap` + `socat` on Linux, plus
+     the Ubuntu 24.04+ AppArmor userns note; `srt windows-install` done on
+     Windows). Install path: a `sandbox` capability (F21) that installs `srt`
+     globally, outside the project, never into a writable root. `template`
+     keeps today's `sandbox_launcher` as the escape hatch.
+  3. **Route every spawner through it:** MCP stdio, hook commands and LSP
+     servers move onto the same spawn seam, with a per-surface policy (Claude
+     Code leaves these unsandboxed; doing it is a step past parity).
+  4. **Show it to the user:** a doctor check reports which backend is active
+     and what it enforces; the TUI footer shows a sandbox badge; a blocked
+     network request surfaces as an `ask` through the existing HITL path.
+  5. **Phase 2, native Python backends:** Linux `bwrap` + a seccomp filter
+     (follow Codex, not Landlock-only); macOS a generated Seatbelt profile via
+     `sandbox-exec`; Windows sandbox users + restricted tokens + firewall rules
+     (Codex's `elevated` design), with WSL2 as the fallback; a Python port of
+     the domain-allowlist proxy. Each replaces `srt` per OS only after it
+     passes the same escape suite. `auto` picks the strongest available.
+- **Files:** new `ziro/sandbox/` (`models.py`, `select.py`,
+  `backends/{srt,template}.py`; phase 2 adds `backends/{bwrap,seatbelt,
+  windows}.py` and `proxy.py`), `tools/shell.py`, `tools/shell_models.py`,
+  `tools/mcp_client.py`, `hooks/cc.py`, `lsp/server.py`, `core/config.py`
+  (`load_sandbox_config`), `capabilities/builtins.py`, `config_doctor/`,
+  `docs/audit-log.md`.
+- **Depends on:** F10 (shipped). Hard: a security review before any backend is
+  allowed to be selected by `auto`. Unblocks F46 (code-interpreter subagents)
+  and F50 (ACP terminal delegation), which both need a sandbox decision.
+- **Risks:**
+  - `srt` is beta (config format may change: pin a version), needs Node (a new
+    runtime dependency for the sandbox path only), and its Windows mode is alpha
+    and breaks Schannel TLS clients (PowerShell `Invoke-WebRequest`, NuGet,
+    winget, cargo).
+  - Linux `srt` globs cover only files that exist at wrap time; seccomp
+    blocks nested user namespaces (rootless podman, Chromium) unless weakened.
+  - `sandbox-exec` is deprecated by Apple (every harness above still relies on
+    it). Seatbelt escapes have happened in practice (Cursor "Beltdown2", a
+    workspace `.git/` path), so the deny list must cover `.git/hooks` and
+    config.
+  - Tools that ignore `HTTP(S)_PROXY` (plain `ssh`, most DB drivers) and all
+    UDP lose network inside the sandbox.
+  - MCP servers that legitimately need the network or `$HOME`; bash-parity
+    mode (`_resolve_bash`, Git Bash) under a restricted token.
+  - Claiming a boundary that is not there: each backend states in the doctor
+    output what it does not cover.
+- **Acceptance:** on `ubuntu-latest`, `macos-latest` and `windows-latest`, CI
+  shows that a sandboxed command cannot write outside the workspace and scratch
+  (including `.git/hooks`), cannot read a denied path, and cannot reach a
+  non-allowlisted host, while normal project commands still pass; `auto` falls
+  back with a clear note when no backend is available and never silently runs
+  on the host while claiming to be sandboxed; MCP stdio and hook commands run
+  under the policy; `uv run pytest` + `uv run mypy .` clean.
+- **Size:** XL overall. Phase 1 (`srt` + interface + `run_shell`) is M; ship
+  Linux and macOS first, Windows behind a flag while `srt` Windows is alpha.
+  Phase 2 is per OS, L each.
+
+---
+
 ## 6. Cross-Cutting Concerns
 
 - **Deployment target — both, dev-first:** Build and validate every feature in
@@ -2451,7 +2641,7 @@ Full design: [docs/superpowers/specs/2026-09-18-action-classifier-design.md](doc
 > | 13 | F43 Per-Subagent Provider + Tier | D/LLM | 13 | F9 (shipped); soft F29 | M |
 > | 14 | F35 Marketplace Client | J | 14 | F34 | M |
 > | 14 | F36 Plugin CLI + `/plugin` commands | J | 14 | F34, F35 | M |
-> | — | F37 Plugin TUI Panel | J | 15 | F36 | deferred |
+> | — | F37 Plugin TUI Panel | J | 15 | F36 | partial |
 > | — | F38 Export Adapter / Publish | J | 15 | F32 | deferred |
 > | 13 | F44 Subagent Fork Mode + Structured Response | D | 13 | F9 (shipped); soft F43 | M |
 > | 14 | F45 Per-Subagent HITL + Middleware + Compiled | D | 14 | F9, F2, F6 (shipped) | L |
@@ -2461,6 +2651,8 @@ Full design: [docs/superpowers/specs/2026-09-18-action-classifier-design.md](doc
 > | 16 | F49 ACP Front-End (`ziro-acp`) | J | 16 | F48 | L |
 > | — | F50 ACP Client Delegation (`fs/*` + `terminal/*`) | J | backlog | F49; security review | L |
 > | 14 | F51 ActionClassifier (gating + routing, shadow-first) | D/LLM | 14 | F6, F9 (shipped) | L |
+> | 17 | F52 Modular Install (optional deps + front-end extension points) | G/H | 17 | F21, F48 (shipped) | XL |
+> | 17 | F53 Cross-OS Sandbox (`srt` first, native Python later) | B | 17 | F10 (shipped); security review | XL |
 >
 > **F48 runs alone.** It renames 45 modules and touches 67 test files, so every
 > in-flight branch holding `app/` conflicts with it. Land it on a quiet tree and
