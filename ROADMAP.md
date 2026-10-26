@@ -1889,57 +1889,95 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ---
 
-### F43 — Per-Subagent Provider + Tier Selection  *(Track D/LLM · post-F9 · soft dep F29)*
+### F43 — Parent-Chosen Subagent Route (provider + model at spawn)  *(Track D/LLM · post-F9 · soft dep F29)*
 
-- **Goal:** Let a spawned child run on a **provider distinct from the parent's
-  active provider** while still choosing its model by **tier** — e.g. parent on
-  `openrouter`, a `researcher` child pinned to `anthropic` at the planning tier and
-  a `formatter` child on a cheap `execution`-tier model on a third provider — instead
-  of today's rule where every child inherits the session's active provider and can
-  only vary its tier/model *within* it.
-- **Codebase impact:** Low, LLM/subagent-layer-local; **no graph/`AgentState` change**.
-  The data model is already provider-keyed: `SpawnPolicy.model_defaults` is
-  `dict[subagent_id, dict[provider, SubagentModelDefault]]`
-  ([subagents/models.py](packages/ziro-core/src/ziro/subagents/models.py:72)), the
-  graph cache key already carries `provider`
-  ([orchestrator.py](packages/ziro-core/src/ziro/subagents/orchestrator.py:78)), and
-  `resolve_tier_model(tier, provider)` / `get_llm(..., provider=…)` /
-  `resolve_output_budget(model, …, provider)` all already take `provider`. The only
-  thing hardwired is *selection*: `resolve_subagent_run_config` reads
-  `entry[active_provider]` and never lets a child pick a different provider
-  ([orchestrator.py:262-289](packages/ziro-core/src/ziro/subagents/orchestrator.py:262)).
-- **Files:** [orchestrator.py](packages/ziro-core/src/ziro/subagents/orchestrator.py)
-  (`resolve_subagent_run_config` returns a `provider` too; `run_subagent` threads it
-  into `get_child_graph` instead of `active_provider`),
-  [subagents/models.py](packages/ziro-core/src/ziro/subagents/models.py) (a
-  `provider` override on the resolution — `*.agent.md` `provider:` frontmatter and/or
-  a per-entry field), the `.agent.md` frontmatter loader in
-  [agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py) (surface `provider`), docs +
+> **Replan 2026-10-26:** the provider is no longer pinned in the subagent file.
+> The agent that spawns the child picks the provider, and the model if it needs
+> one, at spawn time. Files stay provider-neutral.
+
+- **Goal:** `spawn_subagent` / `dispatch_subagents` take an optional **route**
+  so the parent LLM can send a child to the provider and model that suit the
+  task (e.g. parent on `openrouter`, a deep review on `anthropic` at the
+  planning tier, a bulk formatter on a cheap execution-tier model elsewhere).
+  Nobody writes `provider:` in an `*.agent.md` or per-provider keys in
+  `subagent_policy.yaml`. When the parent passes no route, behaviour is exactly
+  today's (active provider + existing precedence).
+- **Codebase impact:** Low, subagent/LLM-layer-local; **no graph/`AgentState`
+  change**. The plumbing already takes a provider: the child graph cache key
+  carries it ([orchestrator.py](packages/ziro-core/src/ziro/subagents/orchestrator.py)),
+  and `resolve_tier_model(tier, provider)` / `get_llm(..., provider=…)` /
+  `resolve_output_budget(…, provider)` accept it. What is hardwired is
+  *selection*: `resolve_subagent_run_config(agent_id, provider, …)` is always
+  called with the session's active provider, and the spawn tools have no
+  route argument ([subagents/tool.py](packages/ziro-core/src/ziro/subagents/tool.py)).
+- **Approach:**
+  1. **Route = one pair, never two arguments.** The tool gains one optional
+     `route: str` such as `anthropic:planning`, `openai:execution` or
+     `anthropic:claude-sonnet-5-5`, not separate `provider` and `model`
+     parameters (AGENTS.md: provider and model resolve as one pair). The
+     second half is a tier token (resolved with
+     `resolve_tier_model(tier, provider)`) or a concrete model id.
+  2. **The parent chooses from a menu of legal routes.** At tool-build time,
+     enumerate routes from providers that are registered and have credentials
+     (F29 registry, `missing_provider_key`-style check) × tiers, and render
+     them in the tool description with what the parent needs to choose: tier,
+     context window, reasoning/vision support (`llm/capabilities.py`). The
+     menu is the same enumeration F51's routing classifier scores, so the two
+     stay aligned.
+  3. **Policy bounds the choice, the file does not pin it.** A
+     provider-neutral `subagent_policy.yaml` block, e.g.
+     `routing: {enabled, allowed_providers, allowed_tiers, allow_explicit_models}`.
+     Default: on, `allowed_providers` = all credentialed providers,
+     `allowed_tiers` = all, `allow_explicit_models: false` (tier tokens only).
+     A route outside the policy is refused with a readable `ToolMessage`
+     listing the legal routes, never silently rewritten.
+  4. **The subagent file states needs, not providers.** `*.agent.md` `model:`
+     keeps working but is read as a provider-neutral hint: a tier token
+     (`planning`, `execution`) resolves against whichever provider the route
+     picked. A hard model pin in a file still wins over the parent's route
+     (the author knows the child needs it) and the spawn trace notes the
+     override. Per-provider `model_defaults` keys stay readable for back-compat
+     and are documented as deprecated.
+  5. **Resolution order** for a spawn: file hard pin > parent's route >
+     policy/`model_defaults` for the active provider > execution-tier fallback.
+     Candidate failover stays **inside** the chosen provider.
+  6. **Visible.** The spawn trace, the TUI subagent line and Langfuse metadata
+     show the route and who chose it (parent, file pin, default).
+- **Files:** [subagents/tool.py](packages/ziro-core/src/ziro/subagents/tool.py)
+  (`route` arg on both spawn tools; menu in the description),
+  [orchestrator.py](packages/ziro-core/src/ziro/subagents/orchestrator.py)
+  (`resolve_subagent_run_config` returns `(provider, candidates, effort)`;
+  `run_subagent` threads the chosen provider into `get_child_graph`),
+  [subagents/models.py](packages/ziro-core/src/ziro/subagents/models.py)
+  (`SpawnPolicy.routing`), new `subagents/routes.py` (enumerate + validate
+  routes), `llm/model_tiers.py`, `llm/capabilities.py`, docs +
   `subagent_policy.yaml` schema.
-- **Approach:** Resolve **provider and model as one pair, never independently**
-  (AGENTS.md invariant): a new precedence rung — child's `.agent.md` `provider:`,
-  else `model_defaults[id]` picks among its provider keys, else fall back to the
-  parent's active provider. Once the provider is chosen, tier tokens resolve against
-  *that* provider (`resolve_tier_model(tier, chosen_provider)`), keep the ordered
-  candidate failover *inside* the chosen provider (or an explicit cross-provider
-  chain), and pass `chosen_provider` down the existing `provider=` plumbing. Validate
-  the pinned provider is **registered and has credentials** (F29 registry) before
-  spawn; missing creds → clean error / documented fallback, never a raw 400.
-- **Depends on:** F9 Subagents (shipped). Soft: **F29 LLM Provider Registry** — its
-  per-provider connection/credential resolver is what makes several live providers in
-  one session clean; without it, multi-provider means every provider's env key must be
-  present up front.
-- **Parallel-safe:** Yes — owns the subagent resolver + LLM provider seam; no graph
-  topology or `AgentState` change.
-- **Risks:** Splitting provider/model resolution (invariant — resolve as a pair);
-  credentials for a pinned provider absent at spawn (fail closed with a clear message);
-  capability drift (a pinned provider/model that lacks `reasoning` when a tier implies
-  it — reuse the `model_specs`/`capabilities` guard, provider-scoped); cost surprise
-  from a heavy-tier child on a pricier provider (surface it in the spawn trace).
-- **Acceptance:** A child pinned to a non-active provider spawns on that provider at
-  its declared tier; another child on a third provider runs concurrently; tier tokens
-  resolve against each child's own provider; a pinned provider with no creds fails
-  cleanly; `uv run pytest` + `uv run mypy .` clean.
+- **Depends on:** F9 Subagents (shipped). Soft: **F29 LLM Provider Registry**
+  (shipped; its credential resolver decides which providers appear in the
+  menu). Coordinate with **F44** (fork mode: a forked child inherits the
+  parent's route unless one is passed) and **F51** (its routing surface
+  validates exactly this choice; F51 shadow data tells us whether parents pick
+  well).
+- **Parallel-safe:** Yes — owns the subagent resolver + spawn tool signature;
+  no graph topology or `AgentState` change.
+- **Risks:** the parent LLM picking expensive routes by default (menu lists
+  tier and cost class; `allowed_tiers` caps it; spawn trace surfaces it);
+  splitting provider/model (prevented by the single `route` value);
+  hallucinated routes (validated against the menu, refused with the legal
+  list); credentials disappearing mid-session (re-checked at spawn, fail
+  closed); a tier that implies reasoning on a model without it (reuse the
+  provider-scoped capabilities guard); tool-description bloat with many
+  providers (cap the rendered menu, group by provider).
+- **Acceptance:** with no `route`, every existing subagent test passes
+  unmodified; a parent passes `anthropic:planning` and the child runs on
+  Anthropic at that provider's planning model while the parent stays on
+  OpenRouter; two children on two different providers run concurrently; a tier
+  hint in `*.agent.md` resolves against the routed provider; a file hard pin
+  overrides the route and the trace says so; a route to a provider without
+  credentials, outside `allowed_providers`, or an explicit model id while
+  `allow_explicit_models: false` is refused with the legal list; no
+  `*.agent.md` or policy file in the repo contains a provider name for
+  routing; `uv run pytest` + `uv run mypy .` clean.
 - **Size:** M.
 
 ---
@@ -2638,7 +2676,7 @@ alone.
 > | 13 | F34 Installer + Trust/Consent | J | 13 | F32, F33 | L |
 > | 13 | F41 Plugin Disk Discovery + Enabled-State | J | 13 | F32 | M |
 > | 13 | F42 Plugin Surface Cmds (`/plugins`, `/reload-plugins`) | J | 13 | F41 | S/M |
-> | 13 | F43 Per-Subagent Provider + Tier | D/LLM | 13 | F9 (shipped); soft F29 | M |
+> | 13 | F43 Parent-Chosen Subagent Route (provider + model at spawn) | D/LLM | 13 | F9 (shipped); soft F29 | M |
 > | 14 | F35 Marketplace Client | J | 14 | F34 | M |
 > | 14 | F36 Plugin CLI + `/plugin` commands | J | 14 | F34, F35 | M |
 > | — | F37 Plugin TUI Panel | J | 15 | F36 | partial |
