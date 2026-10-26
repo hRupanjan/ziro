@@ -1926,22 +1926,58 @@ Parallel-safe · Risks · Acceptance · Size.**
      only (the default for that child). A new optional `requires:` list
      (`vision`, `reasoning`, `long_context`) hides routes whose resolved model
      lacks the capability. A child needs vision without naming a model.
-  4. **Policy bounds the choice.** Provider-neutral `subagent_policy.yaml`
+  4. **One standard way to discover model capabilities.** Today the facade
+     (`llm/capabilities.py` over each provider's `CapabilitySource`) answers
+     raw questions: `context_length`, `max_completion_tokens`,
+     `supports_parameter`, `input_modalities`. Quality varies: OpenRouter reads
+     its live catalog (`supported_parameters`, `input_modalities`); Anthropic
+     and OpenAI list model ids live but answer the rest from fallback tables
+     and blanket rules (Anthropic reports `reasoning` and image input for
+     every model). Add:
+     - `model_capabilities(model, provider) -> ModelCapabilities`, a frozen
+       record with `vision`, `reasoning`, `tools`, `long_context`,
+       `context_length`, `max_output`, each `True | False | None` (unknown),
+       plus `source` per field (`catalog`, `fallback`, `override`, `probe`).
+     - Derived rules in one place: `vision` = `image` in input modalities;
+       `reasoning` / `tools` = the matching supported parameter;
+       `long_context` = context length ≥ a configurable threshold
+       (`long_context_tokens`, default 200000).
+     - A user override table in the models config (below) for custom or
+       unlisted models, which wins over catalog and fallback.
+     - Rejections learned at runtime (the existing `mark_rejected` /
+       `effort_rejected`) subtract from the record, as `input_modalities`
+       already does.
+     - Unknown never satisfies a `requires:` entry, so routing fails closed and
+       the menu shows the field as unknown.
+     - Consumers: the F43 route menu, `requires:`, the media filter, and
+       `/model` info, so there is one answer everywhere.
+  5. **Tier models are set in a config file and can be overridden by env.**
+     Today the mapping comes from env only (`<PROVIDER>_<TIER>_MODEL`, falling
+     back to `<PROVIDER>_MODEL`, via `state/env_store.py::tier_env_var`). Add a
+     `models.yaml` in the layered config roots (project `./.ziro/` > user
+     `~/.ziro/` > bundled defaults):
+     `tiers: {anthropic: {planning: ..., execution: ..., fast_execution: ...}, ...}`
+     plus the capability overrides and `long_context_tokens`. Resolution for
+     one provider and tier: **env `<PROVIDER>_<TIER>_MODEL` > `models.yaml`
+     (most specific layer) > env `<PROVIDER>_MODEL` > provider default**. An
+     untrusted project layer may set tiers only to models the provider lists.
+     `/model` and `config doctor` show which source won.
+  6. **Policy bounds the choice.** Provider-neutral `subagent_policy.yaml`
      block: `routing: {enabled, allowed_providers, allowed_tiers}`. Default: on,
      every credentialed provider, every tier. A route outside the policy, or one
      that fails `requires:`, is refused with a `ToolMessage` listing the legal
      routes, never silently rewritten.
-  5. **Resolution order:** parent's route > the file's tier on the active
+  7. **Resolution order:** parent's route > the file's tier on the active
      provider > `model_defaults` tier for the active provider > `execution`.
      Candidate failover stays inside the chosen provider.
-  6. **Back-compat:** a literal model id in an existing `*.agent.md` or
+  8. **Back-compat:** a literal model id in an existing `*.agent.md` or
      `model_defaults` still runs, with a deprecation warning and a
      `config doctor` issue pointing at the tier mapping. Per-provider
      `model_defaults` keys stay readable and are documented as deprecated.
      The main agent's `meta.yaml` `model:` is out of scope.
-  7. **Visible.** The spawn trace, the TUI subagent line and Langfuse metadata
+  9. **Visible.** The spawn trace, the TUI subagent line and Langfuse metadata
      show the route and who chose it (parent or default).
-  8. **Need a fourth class of model?** Add a tier, not a pin.
+  10. **Need a fourth class of model?** Add a tier, not a pin.
 - **Files:** [subagents/tool.py](packages/ziro-core/src/ziro/subagents/tool.py)
   (`route` arg on both spawn tools; menu in the description),
   [orchestrator.py](packages/ziro-core/src/ziro/subagents/orchestrator.py)
@@ -1950,8 +1986,11 @@ Parallel-safe · Risks · Acceptance · Size.**
   [subagents/models.py](packages/ziro-core/src/ziro/subagents/models.py)
   (`SpawnPolicy.routing`), [core/agent_md.py](packages/ziro-core/src/ziro/core/agent_md.py)
   (`requires:`), new `subagents/routes.py` (enumerate + validate routes),
-  `llm/model_tiers.py`, `llm/capabilities.py`, `config_doctor/`, docs +
-  `subagent_policy.yaml` schema.
+  `llm/model_tiers.py` (layered tier resolution), `llm/capabilities.py`
+  (`ModelCapabilities`, `model_capabilities`), `llm/models.py`,
+  `llm/providers/*/catalog.py` (fill per-field sources), new `models.yaml`
+  loader in `core/config.py`, `io/media_filter.py` (read the record),
+  `config_doctor/`, docs + `subagent_policy.yaml` schema.
 - **Depends on:** F9 Subagents (shipped). Soft: **F29 LLM Provider Registry**
   (shipped; its credential resolver decides which providers appear in the
   menu). Coordinate with **F44** (a forked child inherits the parent's route
@@ -1973,8 +2012,12 @@ Parallel-safe · Risks · Acceptance · Size.**
   is refused a route whose model lacks vision; a route with a model id, an
   unknown tier, a provider without credentials or outside `allowed_providers`
   is refused with the legal list; a literal model id in a file warns and shows
-  in `config doctor`; `uv run pytest` + `uv run mypy .` clean.
-- **Size:** M.
+  in `config doctor`; `model_capabilities` returns the same record shape for
+  every registered provider, with `None` for what is unknown and a per-field
+  source; an override in `models.yaml` changes the answer; a tier set in
+  `models.yaml` is used, and the same tier set in env wins over it; `/model`
+  shows which source won; `uv run pytest` + `uv run mypy .` clean.
+- **Size:** M/L (the capability record and the tier config add about half again).
 
 ---
 
@@ -2793,6 +2836,196 @@ agent harness.
 
 ---
 
+## 5h. Batch 9 (F57–F58) — secrets out of the agent's reach, queue and steering
+
+Two user-control items. API keys live in plaintext `.env` files that the agent
+process loads into its own environment. And input typed during a turn can only
+wait for the turn to end; there is no way to correct an agent mid-turn.
+
+---
+
+### F57 — Secret Store Out of the Agent's Reach  *(Track B · security)*
+
+- **Goal:** API keys and other secrets are set only by the user, through a
+  front-end dialog or CLI, stored outside any file the agent can read, and
+  used by ziro on the agent's behalf. The agent never sees, reads, prints or
+  passes on a secret value, by any tool.
+- **Already in place:**
+  - Onboarding and the CLI prompt for keys with hidden input (`getpass`), but
+    then write them in plaintext to `~/.ziro/.env` (`state/env_store.py`), and
+    `load_env_layers()` loads every layer (repo `.env`, trusted project
+    `.env`, `~/.ziro/.env`) into `os.environ`.
+  - Plugin `userConfig` sensitive values already live only in the OS keyring
+    (`plugins/user_config.py`, `keyring` is a dependency;
+    `keyring_available()` refuses plaintext backends).
+  - Partial shields: `fs` deny list blocks `.env` / `.env.*`
+    (`fs/models.py`); `run_shell` scrubs its env to `env_passthrough`; the
+    egress guard flags commands that reference `.env` or key files
+    (`hooks/guards.py`, a backstop, not a boundary).
+- **Gap today:** a host-mode shell can still read `~/.ziro/.env` with any
+  interpreter (the guard is regex-based); keys sit in `os.environ` of the
+  agent process, and user-configured MCP stdio servers inherit the **full**
+  environment (`tools/mcp_client.py::_child_env`); a project `.env` can hold
+  keys inside the workspace; nothing stops a key value from appearing in a
+  tool result, transcript or Langfuse trace.
+- **Approach:**
+  1. **`SecretStore`** (`ziro/secrets/`): OS keyring by default (macOS
+     Keychain, Windows Credential Manager, Secret Service on Linux), with an
+     encrypted-file fallback only when the user opts in on a headless box (key
+     from a user-supplied passphrase or `ZIRO_SECRETS_KEY`, never stored next
+     to the file). Names are namespaced (`ziro/<NAME>`).
+  2. **Set only by the user.** TUI: a `SecretsModal` (list names with
+     set/unset state, never values; set, replace, delete) opened from
+     onboarding, `/secrets` and the capability panel. REPL: `/secrets` with
+     hidden input. CLI: `ziro secrets set|list|delete NAME` (value from a
+     hidden prompt or stdin, never argv). Onboarding writes to the store
+     instead of `.env`.
+  3. **No tool can touch it.** There is no agent tool for secrets. The store
+     is read only inside ziro's own code: the LLM adapters' connection
+     resolvers (`llm/providers/*/connection.py`), MCP OAuth and headers, and
+     plugin `userConfig`. Values are resolved at the call site and handed to
+     the client object, not exported to `os.environ`.
+  4. **Child processes get secrets only by explicit grant.** A per-server or
+     per-tool `secrets: [NAME]` list in config injects named values into that
+     child's env; user MCP servers move from full env to allowlist +
+     granted secrets; `run_shell` never gets one unless the agent config
+     grants it, and the grant is shown in the permission prompt.
+  5. **Redaction.** A redaction filter over tool results, transcripts, logs
+     and Langfuse metadata replaces any known secret value (and common key
+     shapes) with `[secret:NAME]`.
+  6. **Migration.** On first run after upgrade, keys found in `~/.ziro/.env`
+     are offered for import into the store and then removed from the file
+     (with a backup the user can delete). `.env` keeps working for non-secret
+     settings and as a deprecated fallback, with a `config doctor` warning
+     when a known secret name is found in any `.env`.
+  7. **Headless and CI:** `-p`, queue jobs and CI read the store too; an env
+     var still works as an explicit override for CI, documented as the
+     less-safe path.
+- **Files:** new `ziro/secrets/` (`store.py`, `keyring_backend.py`,
+  `file_backend.py`, `redact.py`, `migrate.py`), `state/env_store.py`,
+  `core/config.py` (key lookups), `llm/providers/*/connection.py`,
+  `llm/custom.py`, `tools/mcp_client.py` (`_child_env`), `tools/shell.py`,
+  `plugins/user_config.py` (share the backend), `ziro_cli/onboarding/`,
+  `ziro_cli/tui/` (`SecretsModal`), `ziro_cli/commands/builtins.py`
+  (`/secrets`), `ziro_cli/cli/` (`secrets` subcommand), `config_doctor/`, docs.
+- **Depends on:** nothing hard. Soft: F53 (the sandbox makes "cannot read the
+  file" a real boundary in host mode), F52 (`keyring` becomes an optional
+  extra; the secret store needs a fallback when it is absent).
+- **Parallel-safe:** Mostly — touches every key lookup; coordinate with F52.
+- **Risks:** Linux boxes without a Secret Service (headless, WSL, containers):
+  the opt-in encrypted file plus a clear doctor message; the agent can still
+  reach secrets through a granted child process (grants are explicit and shown
+  in prompts); redaction misses a transformed value (base64, split strings),
+  so it is defence in depth, not the boundary; migration losing a key (backup
+  first, verify import before removing); `onboarding` must stay config-free
+  (AGENTS.md), so it calls the store directly.
+- **Acceptance:** a fresh install stores the provider key in the OS keyring
+  and no `.env` contains it; `read_file`, `glob_files` and a host `run_shell`
+  (`cat`, `python -c`, `env`) cannot reveal the value; `os.environ` of the
+  agent process does not hold provider keys after startup; a user MCP server
+  without a grant does not see the key, and one with a grant does; a key value
+  echoed into a tool result is shown as `[secret:NAME]` in the transcript and
+  in Langfuse; `/secrets` and `ziro secrets` never print a value; migration
+  imports and removes keys from `~/.ziro/.env`; `uv run pytest` +
+  `uv run mypy .` clean.
+- **Size:** L.
+
+---
+
+### F58 — Message Queue Revamp + `/steer`  *(Track E · post-F13)*
+
+- **Goal:** One queue for everything the user sends while the agent is busy,
+  including multi-agent turns where background subagents are still running.
+  Two ways in:
+  - **Normal message:** waits in the queue and is delivered when the agent is
+    idle (the parent turn has ended).
+  - **`/steer <message>`:** enters the running turn at the next safe point and
+    the agent sees it before its next model call, so the user can correct
+    course without stopping the turn.
+- **Already in place (what we build on):**
+  - **TUI:** typing during a turn is never dropped: `_submit` appends to
+    `_pending_input` and prints `queued (after current turn)`; `_drain_pending`
+    replays the lines, together with `_pending_wakes` and `_pending_reinvokes`,
+    at the turn boundary. Subagent completion events and monitor lines have
+    their own lists (`_pending_subagent_events`, `_pending_monitor_lines`).
+  - **REPL:** `InflightBuffer` (`queue/inflight.py`, an `asyncio.Queue` with
+    `inflight_max_depth`); one line per turn boundary, never jumping an open
+    approval.
+  - **Background:** `WorkerPool` / `JobRegistry` for durable headless jobs.
+  - **Mid-turn text already reaches the model in one form:** hook decisions
+    carry a `payload.message` (the loop guards in `hooks/guards.py`), and
+    `turn_notices` flow through `graph/nodes.py`.
+  - **`/stop`** aborts a turn.
+- **Gap today:**
+  - No `/steer`, and no way to put user text into a running turn.
+  - Slash commands typed mid-turn are queued like chat (only `/quit` is
+    handled while busy, `_try_local_command`).
+  - The TUI and the REPL keep separate queue implementations, and the TUI's
+    is several parallel lists instead of one ordered queue.
+  - The queue is not visible or editable: you cannot list, reorder, edit or
+    drop a queued line.
+  - "Idle" means the parent turn ended; background subagents may still be
+    running, and a queued line then starts a turn alongside them without the
+    user knowing.
+- **Approach:**
+  1. **One `SessionQueue` in core** (`ziro/queue/session.py`), shared by TUI
+     and REPL: ordered items `{id, kind: message|steer|wake|reinvoke|command,
+     text, created_at, source}`; the TUI's lists and `InflightBuffer` become
+     views over it. Keeps today's ordering rules (wakes wait behind typed
+     lines; never jump an open approval).
+  2. **Delivery for normal messages:** at the parent turn boundary, as today.
+     A policy setting `deliver_when: turn_end | all_idle` (default
+     `turn_end`) lets the user wait for running background subagents too; the
+     status line shows "queued: N, waiting for 2 subagents".
+  3. **`/steer` delivery:** a `steer` item goes to a per-thread steering inbox
+     the graph reads at safe points: the start of each agent-node step (after
+     a tool round, before the next model call) and after compaction. It is
+     appended as a `HumanMessage` tagged `ziro_steer` so the model sees it as
+     the user speaking now. Never mid-stream, never mid-tool, never while an
+     approval or question modal is open (it waits for the answer). If the
+     turn ends before a safe point, the steer is delivered as the next normal
+     message, ahead of the queue.
+  4. **Steering children:** `/steer @<handle> <message>` routes to a running
+     background subagent through the F47 steering seam; with no handle it
+     targets the parent.
+  5. **Commands while busy:** a small allowlist runs immediately even
+     mid-turn (`/steer`, `/stop`, `/queue`, `/quit`, read-only status
+     commands); everything else queues as today.
+  6. **Visible and editable:** `/queue` lists items; `/queue drop|edit|up
+     <id>`; the TUI shows the queue above the input with edit and delete keys.
+  7. **Headless:** `-p` and queue jobs have no interactive input, so no steer;
+     the SDK gets `Agent.steer(thread, text)` for embedders.
+- **Files:** new `queue/session.py`, `queue/inflight.py` (becomes a view),
+  `graph/nodes.py` (read the steering inbox at the agent-node seam),
+  `graph/state.py` (steer tag constant), `runtime/runner.py`
+  (`steer(text)`), `ziro_cli/tui/app.py` (replace the pending lists, queue
+  widget, busy allowlist), `ziro_cli/main.py` (REPL), `ziro_cli/commands/
+  builtins.py` (`/steer`, `/queue`), `agent.py` (`Agent.steer`), docs.
+- **Depends on:** F13 (shipped). Soft: F47 (child steering), F55 (scheduled
+  wakes are queue items too).
+- **Parallel-safe:** No for `tui/app.py`: the pending-list refactor touches
+  many call sites; land it alone or batch with other `app.py` work.
+- **Risks:** the model treating a steer as a new task and dropping the
+  current one (the tag plus a short system note: "the user added this while
+  you were working; adjust, do not restart"); a steer racing an interrupt
+  (inbox is read only at safe points, after any modal resolves); prompt-cache
+  churn from mid-turn messages (accepted; steers are rare); regressions in
+  today's careful TUI ordering (port the existing ordering tests to the new
+  queue first); writing to stdout from the graph thread when reading the inbox
+  (forbidden; the inbox is a thread-safe structure only).
+- **Acceptance:** a line typed mid-turn is delivered after the turn as today;
+  `/steer` typed during a long tool loop appears to the model before its next
+  model call and the reply reflects it; a steer sent while an approval modal
+  is open is delivered only after the answer; a steer sent too late becomes
+  the next message, ahead of other queued lines; `/steer @handle` reaches a
+  running background child; `/queue` lists, edits and drops items in TUI and
+  REPL; `deliver_when: all_idle` holds lines until background subagents
+  finish; all existing queue ordering tests pass; `uv run pytest` +
+  `uv run mypy .` clean.
+- **Size:** L.
+
+---
+
 ## 6. Cross-Cutting Concerns
 
 - **Deployment target — both, dev-first:** Build and validate every feature in
@@ -2868,7 +3101,7 @@ agent harness.
 > | 13 | F34 Installer + Trust/Consent | J | 13 | F32, F33 | L |
 > | 13 | F41 Plugin Disk Discovery + Enabled-State | J | 13 | F32 | M |
 > | 13 | F42 Plugin Surface Cmds (`/plugins`, `/reload-plugins`) | J | 13 | F41 | S/M |
-> | 13 | F43 Parent-Chosen Subagent Route (provider + tier at spawn) | D/LLM | 13 | F9 (shipped); soft F29 | M |
+> | 13 | F43 Parent-Chosen Subagent Route (provider + tier, capability discovery, layered tier config) | D/LLM | 13 | F9 (shipped); soft F29 | M/L |
 > | 14 | F35 Marketplace Client | J | 14 | F34 | M |
 > | 14 | F36 Plugin CLI + `/plugin` commands | J | 14 | F34, F35 | M |
 > | — | F37 Plugin TUI Panel | J | 15 | F36 | partial |
@@ -2886,6 +3119,8 @@ agent harness.
 > | 13 | F54 System Information Tool + Date/Time Context | D | 13 | — | S |
 > | 15 | F55 Scheduler: Wakeups and Cron Schedules | E | 15 | F13, F6 (shipped); soft F54, F53 | L |
 > | 16 | F56 Harness Orchestration Groundwork (external agents as subagents) | D/J | 16 | F9 (shipped); soft F43, F47, F49, F53 | L |
+> | 14 | F57 Secret Store Out of the Agent's Reach | B | 14 | — ; soft F53, F52 | L |
+> | 14 | F58 Message Queue Revamp + `/steer` | E | 14 | F13 (shipped); soft F47, F55 | L |
 >
 > **F48 runs alone.** It renames 45 modules and touches 67 test files, so every
 > in-flight branch holding `app/` conflicts with it. Land it on a quiet tree and
