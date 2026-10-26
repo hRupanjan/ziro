@@ -1916,15 +1916,16 @@ Parallel-safe · Risks · Acceptance · Size.**
 - **Approach:**
   1. **Route = `instance:tier`, one value.** Never separate `provider` and
      `model` arguments (AGENTS.md: provider and model resolve as one pair), and
-     never a model id. An **instance** is a provider plus an F57 credential
-     profile: `openrouter@work`, `openrouter@personal`, `anthropic@default`. A
-     bare provider name means `<provider>@<active profile>`, so `anthropic:planning`
-     still works. This generalises today's custom providers
-     (`~/.ziro/custom_providers.json`), which already mint a separate provider per
-     label. The model comes from `resolve_tier_model(tier, provider)`, with the
-     tier mapping resolvable per instance (two accounts may map tiers differently).
+     never a model id. An **instance** is a provider label in the current ziro
+     home: a built-in provider (`anthropic`) or a custom provider label
+     (`llm/custom.py`, e.g. `openrouter-team` with its own secret name), so
+     `openrouter-team:planning` is a second OpenRouter account in the same
+     session. Accounts that live in a different home are not routable here;
+     they are reached through an F56 child started with `--home`. The model
+     comes from `resolve_tier_model(tier, provider)`, with the tier mapping
+     resolvable per instance (two accounts may map tiers differently).
   2. **The parent chooses from a menu of legal routes.** At tool-build time,
-     enumerate instances whose credential profile has a secret set (F57 store,
+     enumerate instances whose secret is set in the current home (F57 store,
      F29 registry) × tiers, and render each
      with what the parent needs: tier, resolved model's context window,
      reasoning/vision support (`llm/capabilities.py`). The same enumeration is
@@ -2000,8 +2001,8 @@ Parallel-safe · Risks · Acceptance · Size.**
   `config_doctor/`, docs + `subagent_policy.yaml` schema.
 - **Depends on:** F9 Subagents (shipped). Soft: **F29 LLM Provider Registry**
   (shipped; its credential resolver decides which providers appear in the
-  menu); **F57** (credential profiles behind provider instances; until it
-  lands, an instance maps to today's env key or custom provider). Coordinate with **F44** (a forked child inherits the parent's route
+  menu); **F57** (secrets per home; until it lands, an instance maps to
+  today's env key or custom provider). Coordinate with **F44** (a forked child inherits the parent's route
   unless one is passed), **F51** (its routing surface validates exactly this
   choice) and **F56** (an external-harness child takes the same `route`).
 - **Parallel-safe:** Yes — owns the subagent resolver + spawn tool signature;
@@ -2017,8 +2018,8 @@ Parallel-safe · Risks · Acceptance · Size.**
   unmodified; a parent passes `anthropic:planning` and the child runs on
   Anthropic's planning-tier model while the parent stays on OpenRouter; two
   children on two providers run concurrently; two children on
-  `openrouter@work` and `openrouter@personal` run concurrently on separate
-  accounts; a child with `requires: [vision]`
+  `openrouter` and a custom `openrouter-team` label run concurrently on
+  separate accounts; a child with `requires: [vision]`
   is refused a route whose model lacks vision; a route with a model id, an
   unknown tier, a provider without credentials or outside `allowed_providers`
   is refused with the legal list; a literal model id in a file warns and shows
@@ -2810,14 +2811,15 @@ agent harness.
      fallback where ACP is not available.
   4. **Routing and credentials:** the harness child takes the F43 `route` where
      the harness supports choosing a model; otherwise the route is refused for
-     that child. A child `ziro` gets `--credentials <profile>` (a name, never a
-     value) and reads its own secret from the F57 store, so one instance can
-     orchestrate another on a separate account, plan or subscription. The
-     parent can **discover** other profiles (names and which secrets are set,
-     from the F57 index) to choose one, but it can never read or change
-     another profile's values: the `work` instance edits only `work` keys and
-     the `personal` instance only `personal` keys (F57 item 5). A child cannot
-     change the parent's profile either. Other harnesses use their own login;
+     that child. A child `ziro` gets `--home <name>` (a name, never a value) and
+     reads its own secrets from that home's F57 store, so one instance can
+     orchestrate another on a separate account, plan or subscription, with
+     fully separate settings like two `CLAUDE_CONFIG_DIR`s. The parent can
+     **discover** other homes (names and which secrets are set, from the F57
+     homes index) to choose one, but it can never read or change another
+     home's values: the `work` instance edits only `work` keys and the
+     `personal` instance only `personal` keys (F57 item 5). A child cannot
+     change the parent's home either. Other harnesses use their own login;
      ziro passes no secret unless a grant names it.
   5. **Safety (the hard part).** ziro cannot enforce its permission ceiling
      inside another harness, so (AGENTS.md: a subagent evaluates its own
@@ -2833,7 +2835,7 @@ agent harness.
   `subagents/orchestrator.py` (dispatch on backend), `subagents/models.py`
   (`harness_children`, `require_sandbox`), `core/agent_md.py` (`backend`,
   `harness`), `subagents/tool.py` (menu marking), docs.
-- **Depends on:** F9 (shipped). Soft: F43 (route), F57 (credential profiles), F47 (steering + remote
+- **Depends on:** F9 (shipped). Soft: F43 (route), F57 (per-home secrets, `--home`), F47 (steering + remote
   transport share the `ChildBackend` seam), F49 (ACP types reused by the
   client), F53 (sandbox; strongly recommended before enabling by default).
 - **Parallel-safe:** Mostly — the backend refactor touches `run_subagent`;
@@ -2865,25 +2867,29 @@ wait for the turn to end; there is no way to correct an agent mid-turn.
 
 ### F57 — Secret Store Out of the Agent's Reach  *(Track B · security)*
 
-> **Replan 2026-10-26:** envelope encryption instead of one keyring entry per
-> secret, credential profiles for multiple accounts, and a core interface so
-> embedders and every front-end share one store.
+> **Replan 2026-10-26:** a **profile is a ziro home** (`ZIRO_HOME`, ziro's
+> equivalent of Claude Code's `CLAUDE_CONFIG_DIR`). Each home has its own
+> settings, plugins, trust, data and secrets, so isolation comes from the
+> directory, not from sections inside one shared store. Secrets use envelope
+> encryption (one encrypted file per home, its key in the OS keyring), behind
+> a core interface that embedders and every front-end share.
 
 - **Goal:** API keys, subscription tokens and other secrets are set only by
   the user, through a front-end dialog or CLI, stored encrypted outside any
   file the agent may read, and used by ziro on the agent's behalf. The agent
   never sees, reads, prints or passes on a secret value through any tool.
-  Several accounts of the same provider work side by side, across workspaces,
-  flavours and concurrent instances.
+  Several accounts, plans or subscriptions run side by side as separate ziro
+  homes, like separate `CLAUDE_CONFIG_DIR`s.
 - **Already in place:**
+  - `ZIRO_HOME` relocates the whole user root
+    (`core/paths.py::resolve_user_root()`: `.env`, plugins, marketplaces,
+    trust records, threads index, user data).
   - Onboarding and the CLI prompt for keys with hidden input (`getpass`), but
-    then write them in plaintext to `~/.ziro/.env` (`state/env_store.py`), and
+    then write them in plaintext to `<home>/.env` (`state/env_store.py`), and
     `load_env_layers()` loads every layer (repo `.env`, trusted project
-    `.env`, `~/.ziro/.env`) into `os.environ`. Per-workspace keys work today
-    only because a trusted project `.env` loads first, and two concurrent
-    instances are isolated only because each is its own process.
-  - Custom providers (`llm/custom.py`, `~/.ziro/custom_providers.json`)
-    already give a second account of a provider its own label and key var.
+    `.env`, `<home>/.env`) into `os.environ`.
+  - Custom providers (`llm/custom.py`) already give a second account of a
+    provider its own label and key var within one home.
   - Plugin `userConfig` sensitive values already live only in the OS keyring
     (`plugins/user_config.py`; `keyring_available()` refuses plaintext
     backends). `cryptography` (50.0) is already installed, pulled in by
@@ -2892,17 +2898,25 @@ wait for the turn to end; there is no way to correct an agent mid-turn.
     (`fs/models.py`); `run_shell` scrubs its env to `env_passthrough`; the
     egress guard flags commands that reference `.env` or key files
     (`hooks/guards.py`, a backstop, not a boundary).
-- **Gap today:** a host-mode shell can still read `~/.ziro/.env` with any
-  interpreter (the guard is regex-based); keys sit in `os.environ` of the
-  agent process, and user-configured MCP stdio servers inherit the **full**
-  environment (`tools/mcp_client.py::_child_env`); a project `.env` can hold
-  keys inside the workspace; nothing stops a key value from appearing in a
-  tool result, transcript or Langfuse trace; `get_api_key()` reads one global
-  `OPENROUTER_API_KEY`, so there is no notion of "which account".
+- **Gap today:**
+  - A host-mode shell can still read `<home>/.env` with any interpreter (the
+    guard is regex-based).
+  - Keys sit in `os.environ` of the agent process, and user-configured MCP
+    stdio servers inherit the **full** environment
+    (`tools/mcp_client.py::_child_env`).
+  - A project `.env` can hold keys inside the workspace.
+  - Nothing stops a key value from appearing in a tool result, transcript or
+    Langfuse trace.
+  - **`ZIRO_HOME` isolation leaks in three places:**
+    `llm/custom.py::CUSTOM_PROVIDERS_FILE` and
+    `ziro_cli/tui/theme.py::HOME_THEMES` hardcode `~/.ziro` instead of
+    `resolve_user_root()`, and plugin `userConfig` secrets use one keyring
+    service (`ziro-plugins`, account `<plugin_id>:<key>`) shared by every
+    home, so two homes with the same plugin overwrite each other's secret.
 - **Approach:**
   1. **Core owns the interface, not the storage choice.** `ziro-core` gets a
-     `SecretStore` protocol (`get(profile, name)`, `names(profile)`,
-     `profiles()`), the same pattern as `BaseStore` / `LLMAdapter`. Provider
+     `SecretStore` protocol (`get(name)`, `names()`, bound to one home or
+     tenant), the same pattern as `BaseStore` / `LLMAdapter`. Provider
      connection resolvers (`llm/providers/*/connection.py`, `llm/custom.py`),
      MCP OAuth and headers, and plugin `userConfig` read through it. SDK
      agents stay hermetic: `create_agent(..., secrets=<store>)` or injected
@@ -2911,104 +2925,99 @@ wait for the turn to end; there is no way to correct an agent mid-turn.
      (TUI dialog, `/secrets`, `ziro secrets`, onboarding) and later
      `ziro-acp` (F49) write through the same interface. Onboarding stays
      config-free (AGENTS.md) and calls the store directly.
-  2. **Envelope encryption, one key per profile.** The default desktop backend
-     is `EncryptedFileStore`: each profile's secrets live in their own file,
-     `~/.ziro/secrets/<profile>.enc` (AES-GCM via `cryptography`, declared as a
-     direct dependency), encrypted with **that profile's own data key**. A
-     plaintext `~/.ziro/secrets/index.json` lists profile names and secret
-     names with set/unset state, never values, so profiles are discoverable
-     without any key. Where a profile's data key comes from is a `KeySource`:
-     - **OS keyring** (default): one entry per profile,
-       `ziro/data-key/<profile>`. One entry per profile instead of one per
-       secret means fewer OS prompts and no per-entry size limit (Windows
-       Credential Manager caps an entry at about 2.5 KB; subscription tokens
-       can be larger).
+  2. **One home = one profile.** Launch with `ZIRO_HOME=~/.ziro-work ziro` or
+     the new `ziro --home work` shorthand (`~/.ziro-<name>`, or a path). Two
+     instances on two homes are fully isolated, the same way two
+     `CLAUDE_CONFIG_DIR`s are. Fix the three leaks above so a home really
+     holds everything user-level.
+  3. **Envelope encryption per home.** The default desktop backend is
+     `EncryptedFileStore`: the home's secrets live in `<home>/secrets.enc`
+     (AES-GCM via `cryptography`, declared as a direct dependency), encrypted
+     with that home's own data key. The file is not a `.env`:
+     `load_env_layers()` would otherwise load the ciphertext, or decrypted
+     values, into `os.environ`. `.env` stays for settings that are not
+     secret; the ciphertext is useless without the key, so a home can be
+     backed up. Where the data key comes from is a `KeySource`:
+     - **OS keyring** (default): one entry per home, service `ziro`, account
+       `data-key:<home-id>`. `<home-id>` is a stable id written once into
+       `<home>/home.json` (not the path, so moving the directory keeps the
+       key). One entry per home instead of one per secret means fewer OS
+       prompts and no per-entry size limit (Windows Credential Manager caps an
+       entry at about 2.5 KB; subscription tokens can be larger).
      - **Passphrase** (headless boxes, WSL, containers without a Secret
        Service): key derived with scrypt; asked once per session by the
        front-end.
      - **`ZIRO_SECRETS_KEY` env** (CI): the documented less-safe path.
      - **KMS** (servers): the data key is stored wrapped and unwrapped by a
-       cloud KMS or Vault transit key at start. Optional extra, see item 10.
+       cloud KMS or Vault transit key at start. Optional extra, see item 11.
      Core never chooses a key source on its own: the front-end (or the
      embedding host) builds the store with its key source and hands it to
-     core, and the YAML-config path reads one setting,
+     core. The YAML-config path reads one setting in the home,
      `secrets: {backend, key_source}`, resolved by the front-end at launch.
-     The file is not a `.env`: `load_env_layers()` would otherwise load the
-     ciphertext, or decrypted values, into `os.environ`. `.env` stays for
-     settings that are not secret. The ciphertext is useless without the key,
-     so the file can be backed up.
-  3. **Credential profiles.** A profile is a named set of secrets (`personal`,
-     `work`, `client-x`), each an API key or a subscription token. Config
-     selects one by name, never by value: `credentials: <profile>` in a
-     workspace `./.ziro/`, a flavour or an agent, most specific wins; default
-     profile `default`. A profile name is safe to commit to a project file.
-     Provider instances (`openrouter@work`) pair a provider with a profile and
-     are what F43 routes name.
-  4. **Concurrent and orchestrated instances.** Reads are safe in parallel;
-     each process resolves its own profile at start. A child `ziro` launched by
-     another (F56, or a plain subprocess) gets `--credentials <profile>`, a
-     name, and decrypts its own secret. No value crosses a process boundary or
-     appears in a prompt. So one instance on `personal` can orchestrate
-     another on `work`, billed to a separate account or plan.
-  5. **Profile isolation: discover all, read and write only your own.** An
-     instance loads the data key of its **active profile only**. It can list
-     every profile and its secret names from `index.json` (so a parent can
-     pick a `--credentials` name for a child), but it can neither read nor
-     change another profile's values: the store API refuses a write or read
-     outside the active profile, the front-ends offer no way to switch the
-     target, and the other profile's file cannot be decrypted without a key
-     the process never loads. The `work` instance changes only `work` keys;
-     the `personal` instance changes only `personal` keys. Creating a new
-     profile is allowed from any instance (it gets a fresh data key); renaming
-     or deleting a profile must be done from that profile's own instance or
-     from `ziro secrets` run outside any session with `--profile`.
-     Honest limit: all keyring entries belong to the same OS user, so a
-     same-user process could fetch another profile's keyring entry directly.
-     The separation is enforced by ziro's API and by F53's sandbox (no keyring
-     access from agent commands); for hard separation between accounts, use
-     the passphrase key source per profile or separate OS users.
-  6. **Set only by the user.** TUI: a `SecretsModal` (profiles and names with
-     set/unset state, never values; set, replace, delete, add profile) opened
+  4. **Concurrent and orchestrated instances.** Each process loads only its
+     own home. A child `ziro` launched by another (F56, or a plain subprocess)
+     is started with `--home <name>` and decrypts its own secrets. No value
+     crosses a process boundary or appears in a prompt. So an instance on the
+     `personal` home can orchestrate one on the `work` home, billed to a
+     separate account, plan or subscription.
+  5. **Discover all homes, read and write only your own.** Each home
+     registers its name, path and `<home-id>` (never values) in a small shared
+     index in the platform's user state dir (`$XDG_STATE_HOME/ziro/homes.json`,
+     `~/Library/Application Support/ziro/`, `%LOCALAPPDATA%\ziro\`), and lists
+     which secret names are set in its own `home.json`. Any instance can list
+     the other homes and their secret names (so a parent can pick
+     `--home work` for a child), but it can neither read nor change another
+     home's values: the store is bound to the instance's own home, the
+     front-ends offer no way to target another one, and the other home's file
+     cannot be decrypted without a key the process never loads. The `work`
+     instance changes only `work` keys; the `personal` instance changes only
+     `personal` keys. Honest limit: all keyring entries belong to the same OS
+     user, so a same-user process could fetch another home's keyring entry
+     directly. The separation is enforced by ziro's API and by F53's sandbox
+     (no keyring access from agent commands); for hard separation, use the
+     passphrase key source per home or separate OS users.
+  6. **Set only by the user.** TUI: a `SecretsModal` for the current home
+     (names with set/unset state, never values; set, replace, delete) opened
      from onboarding, `/secrets` and the capability panel. REPL: `/secrets`
-     with hidden input. CLI: `ziro secrets set|list|delete [--profile P] NAME`
+     with hidden input. CLI: `ziro [--home H] secrets set|list|delete NAME`
      (value from a hidden prompt or stdin, never argv). Onboarding writes to
      the store instead of `.env`.
   7. **No tool can touch it.** There is no agent tool for secrets. Values are
      resolved at the call site and handed to the client object, never
      exported to `os.environ`.
   8. **Child processes get secrets only by explicit grant.** A per-server or
-     per-tool `secrets: [NAME]` list injects named values from the active
-     profile into that child's env; user MCP servers move from full env to
+     per-tool `secrets: [NAME]` list injects named values from the current
+     home into that child's env; user MCP servers move from full env to
      allowlist + granted secrets; `run_shell` never gets one unless the agent
      config grants it, and the grant is shown in the permission prompt.
   9. **Redaction.** A filter over tool results, transcripts, logs and Langfuse
      metadata replaces any known secret value (and common key shapes) with
      `[secret:NAME]`.
-  10. **Migration.** On first run after upgrade, keys found in `~/.ziro/.env`
-     or a trusted project `.env` are offered for import (a project's keys into
-     a profile named after it) and then removed from the file, with a backup
-     the user can delete. `.env` keys keep working as a deprecated fallback,
-     with a `config doctor` warning.
+  10. **Migration.** On first run after upgrade, keys found in `<home>/.env`
+     or a trusted project `.env` are offered for import (into the current
+     home, or a project's keys into a new home named after it) and then
+     removed from the file, with a backup the user can delete. `.env` keys
+     keep working as a deprecated fallback, with a `config doctor` warning.
   11. **Servers and API backends (no keyring, often many tenants).** Do not
      use files on disk; use the platform's secret manager through a
      `SecretStore` adapter:
      - `EnvSecretStore` (built in): reads values the platform injects as env
-       vars (Kubernetes secrets, Docker/compose secrets, systemd credentials),
-       named `ZIRO_CRED_<PROFILE>_<NAME>` or plain `<NAME>` for the `default`
-       profile. Simple deployments need nothing else.
+       vars under their plain names (`OPENROUTER_API_KEY`): Kubernetes
+       secrets, Docker/compose secrets, systemd credentials. One process
+       serves one home, as on the desktop. Simple deployments need nothing
+       else.
      - Adapters for AWS Secrets Manager, GCP Secret Manager, Azure Key Vault
        and HashiCorp Vault ship as optional extras or third-party packages
        through a `ziro.secret_stores` entry-point group (F52), so core takes
        no cloud SDK dependency.
-     - Multi-tenant hosts map **profile = tenant** and pass the tenant's store
-       (or profile name) per request: `create_agent(..., secrets=store)` or
-       `configurable["credentials"]`. The isolation rule of item 5 applies:
-       a request can resolve only its own tenant's profile.
+     - Multi-tenant hosts map **one tenant = one store** and pass it per
+       request: `create_agent(..., secrets=store)`. The rule of item 5
+       applies: a request resolves only its own tenant's store.
      - Prod mode (`DATABASE_URL`) may optionally keep encrypted secrets in
-       Postgres with a KMS-wrapped key (`DbSecretStore`), for hosts that
-       want rotation without redeploying; not the default.
-     In every case core only calls `SecretStore.get(profile, name)` at the
-     point of use; where the value lives is the host's decision.
+       Postgres with a KMS-wrapped key (`DbSecretStore`), for hosts that want
+       rotation without redeploying; not the default.
+     In every case core only calls `SecretStore.get(name)` at the point of
+     use; where the value lives is the host's decision.
 - **The honest limit:** any process running as the same OS user can ask the
   keyring for the data key, including a host-mode `run_shell` command
   (`keyring get`, macOS `security find-generic-password`). Encryption makes a
@@ -3018,49 +3027,50 @@ wait for the turn to end; there is no way to correct an agent mid-turn.
   and the secrets file. F57 ships the store; F53 makes it unreachable.
 - **Files:** new `ziro/secrets/` (`store.py` protocol, `encrypted_file.py`,
   `key_sources.py` (keyring, passphrase, env; KMS behind an extra),
-  `env_store.py` (`EnvSecretStore`), `profiles.py` (index + active-profile
-  guard), `redact.py`, `migrate.py`), the `ziro.secret_stores` entry-point
-  group, `state/env_store.py`, `core/config.py` (`get_api_key` →
-  profile-aware lookup), `llm/providers/*/connection.py`, `llm/custom.py`
-  (instances), `agent.py` / `spec.py` (`secrets=`), `tools/mcp_client.py`
-  (`_child_env`), `tools/shell.py`, `plugins/user_config.py` (share the
-  store), `ziro_cli/onboarding/`, `ziro_cli/tui/` (`SecretsModal`),
-  `ziro_cli/commands/builtins.py` (`/secrets`), `ziro_cli/cli/` (`secrets`
-  subcommand, `--credentials`), `config_doctor/`, both `pyproject.toml`s
-  (`cryptography`), docs.
+  `env_store.py` (`EnvSecretStore`), `homes.py` (`home.json`, the shared
+  homes index, the own-home guard), `redact.py`, `migrate.py`), the
+  `ziro.secret_stores` entry-point group, `core/paths.py` (`--home`),
+  `state/env_store.py`, `core/config.py` (`get_api_key` → store lookup),
+  `llm/providers/*/connection.py`, `llm/custom.py` (honour `ZIRO_HOME`),
+  `ziro_cli/tui/theme.py` (honour `ZIRO_HOME`), `agent.py` / `spec.py`
+  (`secrets=`), `tools/mcp_client.py` (`_child_env`), `tools/shell.py`,
+  `plugins/user_config.py` (move into the home's store, or at least
+  namespace the keyring account by `<home-id>`), `ziro_cli/onboarding/`,
+  `ziro_cli/tui/` (`SecretsModal`), `ziro_cli/commands/builtins.py`
+  (`/secrets`), `ziro_cli/cli/` (`secrets` subcommand, `--home`),
+  `config_doctor/`, both `pyproject.toml`s (`cryptography`), docs.
 - **Depends on:** nothing hard. Soft but strongly recommended: **F53** (blocks
   keyring and file access from sandboxed commands). Coordinate with **F52**
   (`keyring` optional; passphrase and env key sources cover its absence),
-  **F43** (instances in routes) and **F56** (`--credentials` handoff).
+  **F43** (instances in routes) and **F56** (`--home` handoff).
 - **Parallel-safe:** Mostly — touches every key lookup; coordinate with F52.
-- **Risks:** losing the data key loses every secret (export/rotate command,
-  clear warning, the passphrase source as a recovery path); keyring
+- **Risks:** losing the data key loses the home's secrets (export/rotate
+  command, clear warning, the passphrase source as a recovery path); keyring
   unavailable or locked (fall back to passphrase with a doctor message); the
   agent reaching secrets through a granted child (grants are explicit and
   shown); redaction missing a transformed value (defence in depth, not the
-  boundary); concurrent writers corrupting the file (atomic write under a file
-  lock, like the plugin ledger); migration losing a key (backup first, verify
-  the import before removing).
+  boundary); concurrent writers corrupting the file (atomic write under a
+  file lock, like the plugin ledger); migration losing a key (backup first,
+  verify the import before removing).
 - **Acceptance:** a fresh install stores the provider key in
-  `secrets/default.enc` with only that profile's data key in the keyring, and
-  no `.env` contains it; the `work` instance lists the `personal` profile and
-  its secret names but a read or write of a `personal` value is refused, and
-  `/secrets` in the `work` instance offers only `work`; a server deployment
-  with `EnvSecretStore` and no keyring runs with keys injected as
-  `ZIRO_CRED_<PROFILE>_<NAME>`; a multi-tenant host resolves only the
-  request's tenant profile; the same
-  works with the passphrase source on a box without a keyring; `read_file`,
-  `glob_files` and a sandboxed `run_shell` cannot reveal a value;
-  `os.environ` of the agent process holds no provider key after startup; two
-  instances with `credentials: personal` and `credentials: work` run at the
-  same time on separate OpenRouter accounts; a child `ziro` started with
-  `--credentials work` uses that account and no value appears in its argv,
-  env or prompt; a user MCP server without a grant does not see the key; a
-  key echoed into a tool result shows as `[secret:NAME]` in the transcript
-  and Langfuse; `/secrets` and `ziro secrets` never print a value; an SDK
-  agent built with `create_agent(secrets=...)` works with no keyring
-  installed; migration imports and removes keys from `.env`; `uv run pytest`
-  + `uv run mypy .` clean.
+  `<home>/secrets.enc` with only that home's data key in the keyring, and no
+  `.env` contains it; the same works with the passphrase source on a box
+  without a keyring; `read_file`, `glob_files` and a sandboxed `run_shell`
+  cannot reveal a value; `os.environ` of the agent process holds no provider
+  key after startup; two instances on the `personal` and `work` homes run at
+  the same time on separate OpenRouter accounts; an instance on `work` lists
+  the `personal` home and its secret names but cannot read or change a
+  `personal` value, and `/secrets` there edits only `work`; with two homes,
+  custom providers, themes and plugin `userConfig` secrets stay separate; a
+  child `ziro` started with `--home work` uses that account and no value
+  appears in its argv, env or prompt; a user MCP server without a grant does
+  not see the key; a key echoed into a tool result shows as `[secret:NAME]`
+  in the transcript and Langfuse; `/secrets` and `ziro secrets` never print a
+  value; an SDK agent built with `create_agent(secrets=...)` works with no
+  keyring installed; a server deployment with `EnvSecretStore` runs with keys
+  injected as env vars, and a multi-tenant host resolves only the request's
+  tenant store; migration imports and removes keys from `.env`;
+  `uv run pytest` + `uv run mypy .` clean.
 - **Size:** L.
 ---
 
@@ -3251,7 +3261,7 @@ wait for the turn to end; there is no way to correct an agent mid-turn.
 > | 13 | F54 System Information Tool + Date/Time Context | D | 13 | — | S |
 > | 15 | F55 Scheduler: Wakeups and Cron Schedules | E | 15 | F13, F6 (shipped); soft F54, F53 | L |
 > | 16 | F56 Harness Orchestration Groundwork (external agents as subagents) | D/J | 16 | F9 (shipped); soft F43, F47, F49, F53 | L |
-> | 14 | F57 Secret Store Out of the Agent's Reach (encrypted file + keyring key, credential profiles) | B | 14 | — ; soft F53, F52 | L |
+> | 14 | F57 Secret Store Out of the Agent's Reach (per-`ZIRO_HOME` encrypted store, key in keyring) | B | 14 | — ; soft F53, F52 | L |
 > | 14 | F58 Message Queue Revamp + `/steer` | E | 14 | F13 (shipped); soft F47, F55 | L |
 >
 > **F48 runs alone.** It renames 45 modules and touches 67 test files, so every
