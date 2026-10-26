@@ -1889,95 +1889,91 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ---
 
-### F43 — Parent-Chosen Subagent Route (provider + model at spawn)  *(Track D/LLM · post-F9 · soft dep F29)*
+### F43 — Parent-Chosen Subagent Route (provider + tier at spawn)  *(Track D/LLM · post-F9 · soft dep F29)*
 
-> **Replan 2026-10-26:** the provider is no longer pinned in the subagent file.
-> The agent that spawns the child picks the provider, and the model if it needs
-> one, at spawn time. Files stay provider-neutral.
+> **Replan 2026-10-26:** the provider is no longer pinned in the subagent file,
+> and nobody pins a concrete model either. The agent that spawns the child
+> picks a provider and a **tier**; the tier resolves to a model at runtime.
+> Concrete model ids live in exactly one place: the per-provider tier mapping
+> (`<PROVIDER>_<TIER>_MODEL`, read by `llm/model_tiers.py::resolve_tier_model`).
 
 - **Goal:** `spawn_subagent` / `dispatch_subagents` take an optional **route**
-  so the parent LLM can send a child to the provider and model that suit the
-  task (e.g. parent on `openrouter`, a deep review on `anthropic` at the
-  planning tier, a bulk formatter on a cheap execution-tier model elsewhere).
-  Nobody writes `provider:` in an `*.agent.md` or per-provider keys in
-  `subagent_policy.yaml`. When the parent passes no route, behaviour is exactly
-  today's (active provider + existing precedence).
-- **Codebase impact:** Low, subagent/LLM-layer-local; **no graph/`AgentState`
-  change**. The plumbing already takes a provider: the child graph cache key
-  carries it ([orchestrator.py](packages/ziro-core/src/ziro/subagents/orchestrator.py)),
-  and `resolve_tier_model(tier, provider)` / `get_llm(..., provider=…)` /
-  `resolve_output_budget(…, provider)` accept it. What is hardwired is
-  *selection*: `resolve_subagent_run_config(agent_id, provider, …)` is always
-  called with the session's active provider, and the spawn tools have no
-  route argument ([subagents/tool.py](packages/ziro-core/src/ziro/subagents/tool.py)).
+  so the parent LLM can send a child to the provider and tier that suit the
+  task (e.g. parent on `openrouter`, a deep review on `anthropic:planning`, a
+  bulk formatter on `openai:fast_execution`). Nobody writes `provider:` or a
+  model id in an `*.agent.md`, or per-provider keys in `subagent_policy.yaml`.
+  When the parent passes no route, behaviour is exactly today's.
+- **Already in place:** tiers `planning` / `execution` / `fast_execution`
+  (`state/env_store.py::MODEL_TIERS`) resolve per provider; every shipped
+  subagent already sets `model:` to a tier token (`${PLANNING_MODEL}`, …), none
+  to a model id; Claude Code plugin agents' `sonnet`/`opus`/`haiku` map to tiers
+  in `plugins/model_map.py`. The child graph cache key and `get_llm` /
+  `resolve_output_budget` already take a provider.
+- **Gap today:** `resolve_subagent_run_config(agent_id, provider, …)` is always
+  called with the session's active provider, the spawn tools have no route
+  argument ([subagents/tool.py](packages/ziro-core/src/ziro/subagents/tool.py)),
+  and a literal model id in `*.agent.md` or `model_defaults` is still honoured.
 - **Approach:**
-  1. **Route = one pair, never two arguments.** The tool gains one optional
-     `route: str` such as `anthropic:planning`, `openai:execution` or
-     `anthropic:claude-sonnet-5-5`, not separate `provider` and `model`
-     parameters (AGENTS.md: provider and model resolve as one pair). The
-     second half is a tier token (resolved with
-     `resolve_tier_model(tier, provider)`) or a concrete model id.
+  1. **Route = `provider:tier`, one value.** Never separate `provider` and
+     `model` arguments (AGENTS.md: provider and model resolve as one pair), and
+     never a model id. The model comes from `resolve_tier_model(tier, provider)`.
   2. **The parent chooses from a menu of legal routes.** At tool-build time,
-     enumerate routes from providers that are registered and have credentials
-     (F29 registry, `missing_provider_key`-style check) × tiers, and render
-     them in the tool description with what the parent needs to choose: tier,
-     context window, reasoning/vision support (`llm/capabilities.py`). The
-     menu is the same enumeration F51's routing classifier scores, so the two
-     stay aligned.
-  3. **Policy bounds the choice, the file does not pin it.** A
-     provider-neutral `subagent_policy.yaml` block, e.g.
-     `routing: {enabled, allowed_providers, allowed_tiers, allow_explicit_models}`.
-     Default: on, `allowed_providers` = all credentialed providers,
-     `allowed_tiers` = all, `allow_explicit_models: false` (tier tokens only).
-     A route outside the policy is refused with a readable `ToolMessage`
-     listing the legal routes, never silently rewritten.
-  4. **The subagent file states needs, not providers.** `*.agent.md` `model:`
-     keeps working but is read as a provider-neutral hint: a tier token
-     (`planning`, `execution`) resolves against whichever provider the route
-     picked. A hard model pin in a file still wins over the parent's route
-     (the author knows the child needs it) and the spawn trace notes the
-     override. Per-provider `model_defaults` keys stay readable for back-compat
-     and are documented as deprecated.
-  5. **Resolution order** for a spawn: file hard pin > parent's route >
-     policy/`model_defaults` for the active provider > execution-tier fallback.
-     Candidate failover stays **inside** the chosen provider.
-  6. **Visible.** The spawn trace, the TUI subagent line and Langfuse metadata
-     show the route and who chose it (parent, file pin, default).
+     enumerate credentialed providers (F29 registry) × tiers, and render each
+     with what the parent needs: tier, resolved model's context window,
+     reasoning/vision support (`llm/capabilities.py`). The same enumeration is
+     what F51's routing classifier scores.
+  3. **Files state needs, not models.** `*.agent.md` `model:` takes a tier
+     only (the default for that child). A new optional `requires:` list
+     (`vision`, `reasoning`, `long_context`) hides routes whose resolved model
+     lacks the capability. A child needs vision without naming a model.
+  4. **Policy bounds the choice.** Provider-neutral `subagent_policy.yaml`
+     block: `routing: {enabled, allowed_providers, allowed_tiers}`. Default: on,
+     every credentialed provider, every tier. A route outside the policy, or one
+     that fails `requires:`, is refused with a `ToolMessage` listing the legal
+     routes, never silently rewritten.
+  5. **Resolution order:** parent's route > the file's tier on the active
+     provider > `model_defaults` tier for the active provider > `execution`.
+     Candidate failover stays inside the chosen provider.
+  6. **Back-compat:** a literal model id in an existing `*.agent.md` or
+     `model_defaults` still runs, with a deprecation warning and a
+     `config doctor` issue pointing at the tier mapping. Per-provider
+     `model_defaults` keys stay readable and are documented as deprecated.
+     The main agent's `meta.yaml` `model:` is out of scope.
+  7. **Visible.** The spawn trace, the TUI subagent line and Langfuse metadata
+     show the route and who chose it (parent or default).
+  8. **Need a fourth class of model?** Add a tier, not a pin.
 - **Files:** [subagents/tool.py](packages/ziro-core/src/ziro/subagents/tool.py)
   (`route` arg on both spawn tools; menu in the description),
   [orchestrator.py](packages/ziro-core/src/ziro/subagents/orchestrator.py)
   (`resolve_subagent_run_config` returns `(provider, candidates, effort)`;
   `run_subagent` threads the chosen provider into `get_child_graph`),
   [subagents/models.py](packages/ziro-core/src/ziro/subagents/models.py)
-  (`SpawnPolicy.routing`), new `subagents/routes.py` (enumerate + validate
-  routes), `llm/model_tiers.py`, `llm/capabilities.py`, docs +
+  (`SpawnPolicy.routing`), [core/agent_md.py](packages/ziro-core/src/ziro/core/agent_md.py)
+  (`requires:`), new `subagents/routes.py` (enumerate + validate routes),
+  `llm/model_tiers.py`, `llm/capabilities.py`, `config_doctor/`, docs +
   `subagent_policy.yaml` schema.
 - **Depends on:** F9 Subagents (shipped). Soft: **F29 LLM Provider Registry**
   (shipped; its credential resolver decides which providers appear in the
-  menu). Coordinate with **F44** (fork mode: a forked child inherits the
-  parent's route unless one is passed) and **F51** (its routing surface
-  validates exactly this choice; F51 shadow data tells us whether parents pick
-  well).
+  menu). Coordinate with **F44** (a forked child inherits the parent's route
+  unless one is passed), **F51** (its routing surface validates exactly this
+  choice) and **F56** (an external-harness child takes the same `route`).
 - **Parallel-safe:** Yes — owns the subagent resolver + spawn tool signature;
   no graph topology or `AgentState` change.
-- **Risks:** the parent LLM picking expensive routes by default (menu lists
-  tier and cost class; `allowed_tiers` caps it; spawn trace surfaces it);
-  splitting provider/model (prevented by the single `route` value);
-  hallucinated routes (validated against the menu, refused with the legal
-  list); credentials disappearing mid-session (re-checked at spawn, fail
-  closed); a tier that implies reasoning on a model without it (reuse the
-  provider-scoped capabilities guard); tool-description bloat with many
-  providers (cap the rendered menu, group by provider).
+- **Risks:** the parent picking the expensive tier by default (menu shows tier
+  and cost class; `allowed_tiers` caps it; spawn trace surfaces it); a provider
+  whose tier env var is unset collapses to `<PROVIDER>_MODEL` (the menu shows the
+  resolved model so this is visible); hallucinated routes (validated, refused
+  with the legal list); credentials disappearing mid-session (re-checked at
+  spawn, fail closed); tool-description bloat with many providers (cap the
+  menu, group by provider).
 - **Acceptance:** with no `route`, every existing subagent test passes
   unmodified; a parent passes `anthropic:planning` and the child runs on
-  Anthropic at that provider's planning model while the parent stays on
-  OpenRouter; two children on two different providers run concurrently; a tier
-  hint in `*.agent.md` resolves against the routed provider; a file hard pin
-  overrides the route and the trace says so; a route to a provider without
-  credentials, outside `allowed_providers`, or an explicit model id while
-  `allow_explicit_models: false` is refused with the legal list; no
-  `*.agent.md` or policy file in the repo contains a provider name for
-  routing; `uv run pytest` + `uv run mypy .` clean.
+  Anthropic's planning-tier model while the parent stays on OpenRouter; two
+  children on two providers run concurrently; a child with `requires: [vision]`
+  is refused a route whose model lacks vision; a route with a model id, an
+  unknown tier, a provider without credentials or outside `allowed_providers`
+  is refused with the legal list; a literal model id in a file warns and shows
+  in `config doctor`; `uv run pytest` + `uv run mypy .` clean.
 - **Size:** M.
 
 ---
@@ -2601,6 +2597,202 @@ alone.
 
 ---
 
+## 5g. Batch 8 (F54–F56) — host awareness, scheduling, harness orchestration
+
+Three agent capabilities with no code today. The model is never told the date,
+time, timezone or OS it runs on, so it guesses (and guesses wrong about
+"today" and about shell syntax). Nothing lets an agent wake itself later or on a
+cron schedule. And a subagent can only be another ziro graph, never an external
+agent harness.
+
+---
+
+### F54 — System Information Tool + Date/Time Context  *(Track D · standalone)*
+
+- **Goal:** The agent knows its host: current date and time with timezone,
+  OS and version, architecture, shell and interpreter in use (bash parity or
+  host), workspace root, sandbox mode, and basic resources. Date and time are
+  always present; the rest is one tool call away.
+- **Gap today:** no context provider or system-prompt block carries the date,
+  time or OS (`context/providers.py` has AGENTS.md, mode, memory, todos, hooks
+  and monitors only). The model infers the date from training data.
+- **Approach:**
+  1. **`DateTimeProvider`** (new built-in `ContextProvider`): local date, time,
+     timezone name and UTC offset, plus OS family. It reuses the diff-based
+     snapshot mechanism, so it re-renders only when the date or timezone
+     changes, not every turn (time-of-day stays accurate via the tool).
+  2. **`system_info` tool** (core namespace, read-only, no permission prompt):
+     returns structured JSON: `datetime` (local ISO, UTC ISO, tz, epoch),
+     `os` (family, release, version), `arch`, `python`, `shell` (resolved
+     interpreter from `shell_policy.yaml`: bash path or host shell),
+     `workspace_root`, `scratch_dir`, `sandbox` (mode and backend once F53
+     lands), `resources` (CPU count, memory total/available via `psutil`,
+     already a dependency), `locale`. Optional `sections` arg to fetch a subset.
+  3. **Privacy:** no environment variables, no hostname or username unless
+     `system_info_policy` opts in (`include_identity: false` default); paths
+     are already known to the agent. Output passes through the existing tool
+     text cap.
+  4. **Subagents and headless:** the provider and tool apply to children and
+     `-p` runs as well; a forked child inherits the parent's snapshot.
+- **Files:** `context/providers.py` (`DateTimeProvider`, added to
+  `builtin_providers`), new `tools/system_info.py`, `tools/bootstrap.py`
+  (register in the core set), `core/config.py` (optional policy loader),
+  docs.
+- **Depends on:** nothing. Soft: F53 (sandbox field), F55 (the scheduler wants
+  the agent to reason in local time).
+- **Parallel-safe:** Yes — one new provider, one new tool; no topology or
+  `AgentState` change.
+- **Risks:** prompt-cache churn if the provider re-rendered every turn (it
+  re-renders on date change only); leaking identity (off by default); clock or
+  tz misconfiguration on the host (report what the OS says, include UTC).
+- **Acceptance:** a fresh turn's system prompt contains today's date and the
+  timezone; asking "what day is it" needs no tool call; `system_info` returns
+  the documented keys on Linux, macOS and Windows CI; identity fields absent by
+  default; the context block does not change between two turns on the same
+  day; `uv run pytest` + `uv run mypy .` clean.
+- **Size:** S.
+
+---
+
+### F55 — Scheduler: Wakeups and Cron Schedules  *(Track E · post-F13)*
+
+- **Goal:** An agent (or the user) can schedule work: wake this thread at a
+  date/time or after a delay, or run a prompt on a cron schedule, and have it
+  fire whether the TUI is open or not.
+- **Already in place:** the F13 `WorkerPool` runs headless background turns and
+  recovers orphaned jobs from the store after a restart; the TUI already has a
+  wake path for plugin monitors and `auto_reinvoke` (`_pending_wakes`); the
+  headless gate (plugins' dangerous parts off, `ask` → deny) already applies to
+  unattended runs. Claude Code's `ScheduleWakeup` is mapped to nothing in
+  `plugins/tool_map.py`.
+- **Approach:**
+  1. **One schedule record** in the store, namespace `("schedules", user_id)`:
+     `{id, kind: once|cron, at | cron_expr, tz, prompt, thread_id, agent_id,
+     flavour, workspace, target: thread|job, created_by: agent|user, enabled,
+     next_run, last_run, last_status}`. Times stored in UTC with the creating
+     timezone, so DST shifts are explicit.
+  2. **Tools (deferred namespace `schedule`, permission-gated):**
+     `schedule_wakeup(at | delay, prompt)` for one-shot,
+     `create_schedule(cron, prompt)`, `list_schedules`, `delete_schedule(id)`.
+     Cron is standard 5-field; a small in-house parser (no new dependency)
+     with tests over DST and month-end edges. F06 defaults: `schedule:*` is
+     `ask`, so a model cannot create recurring work without the user agreeing.
+  3. **Two fire paths, one record:**
+     - **In session:** `TurnRunner.session()` runs a scheduler task that
+       sleeps until the next due record for open threads and injects the prompt
+       through the existing wake path (queued to the turn boundary, never
+       barging into a running turn).
+     - **Out of session:** due records become `WorkerPool` jobs (headless,
+       same gate as queue jobs). `ziro schedule run` is a small long-lived
+       loop, and `ziro schedule install` writes an OS entry that starts it:
+       systemd user timer (Linux), launchd agent (macOS), Task Scheduler
+       (Windows). Nothing installs itself without that command.
+  4. **Missed runs:** a once-schedule that was due while nothing ran fires once
+     on next start; a cron schedule fires at most once for missed windows
+     (`catch_up: one|none`, default `one`).
+  5. **Surfaces:** `/schedule` (list, pause, delete) in TUI and REPL, a TUI
+     panel row per schedule, and the result of an out-of-session run lands in
+     its thread so the user sees it on next open.
+  6. **Plugin parity:** map Claude Code `ScheduleWakeup` onto
+     `schedule_wakeup` in `plugins/tool_map.py`.
+- **Files:** new `ziro/scheduler/` (`models.py`, `cron.py`, `store.py`,
+  `runner.py`, `tools.py`, `os_install.py`), `runtime/runner.py` (in-session
+  task), `queue/worker.py` (job handoff), `ziro_cli/cli/` (`schedule`
+  subcommand), `ziro_cli/commands/builtins.py` (`/schedule`),
+  `ziro_cli/tui/app.py` (wake injection), `plugins/tool_map.py`,
+  `core/config.py` (`load_schedule_config`), docs.
+- **Depends on:** F13 queue (shipped), F06 permissions (shipped). Soft: F54
+  (local-time reasoning), F53 (unattended runs are the case that most needs a
+  sandbox).
+- **Parallel-safe:** Yes — new package; touches `runner.py` and `app.py` at one
+  seam each.
+- **Risks:** runaway recurring cost (permission `ask`, a per-user cap on active
+  schedules, a minimum interval, and every run tagged in Langfuse); prompt
+  injection creating schedules (the `ask` gate; headless runs cannot create
+  schedules unless policy allows); timezone and DST bugs (UTC storage + tests);
+  double firing when both the TUI and `ziro schedule run` are alive (a store
+  lease per record); OS scheduler differences (each installer is opt-in and
+  has an uninstall); never write stdout/stderr from the scheduler task (the
+  TUI-freeze rule).
+- **Acceptance:** `schedule_wakeup(delay=60s)` in an open TUI injects the prompt
+  into that thread at the next turn boundary; a cron schedule fires on time via
+  `ziro schedule run` with the TUI closed and its reply is in the thread on
+  next open; a restart after a missed window fires once; the same record never
+  fires twice with two runners alive; creating a schedule asks for approval by
+  default; `ziro schedule install` / `uninstall` work on Linux, macOS and
+  Windows CI; cron parser tests cover DST and month-end; `uv run pytest` +
+  `uv run mypy .` clean.
+- **Size:** L.
+
+---
+
+### F56 — Harness Orchestration Groundwork (external agents as subagents)  *(Track D/J · post-F9 · groundwork)*
+
+- **Goal:** Lay the seam so the existing spawn system can run a child on an
+  **external agent harness** (Claude Code, Codex CLI, Gemini CLI, OpenCode, or
+  another ziro) as well as on a ziro graph, with the same `spawn_subagent`
+  surface, background lifecycle, caps and trace. This item is the groundwork:
+  the interface, one reference backend, and the safety rules. Breadth comes
+  later.
+- **Already in place:** `spawn_subagent` / `dispatch_subagents`, background
+  children with `read` / `kill`, spawn caps and depth limits, the namespaced
+  child thread, one folded-back `ToolMessage`, `SubagentLibrary` sources, the
+  F47 plan for remote children over Agent Protocol, the F49 plan for an ACP
+  front-end, and process-tree cleanup in `core/proctree.py`.
+- **Gap today:** `run_subagent` always calls `build_graph`; there is no
+  notion of a child that is not a ziro graph.
+- **Approach:**
+  1. **`ChildBackend` protocol** in `subagents/backends/`: `start(task,
+     spec, ctx) -> handle`, `read(handle)`, `steer(handle, msg)` (optional,
+     F47), `kill(handle)`, `result(handle) -> SubagentRunResult`. Today's path
+     becomes `GraphBackend` with no behaviour change.
+  2. **Harness children are declared, not improvised.** An `*.agent.md` gets
+     `backend: harness` plus `harness: claude-code | codex | gemini | opencode
+     | acp:<command>`; the model never names a binary or command line. The
+     child menu marks them so the parent knows what it is delegating to.
+  3. **One reference backend: ACP client.** ACP (the same protocol F49 serves)
+     is the most portable way to drive another harness with structured
+     events. Phase 1 adds an ACP client backend plus per-harness launch
+     presets; a plain headless-CLI preset (`claude -p`, `codex exec`) is a
+     fallback where ACP is not available.
+  4. **Routing:** the harness child takes the F43 `route` where the harness
+     supports choosing a model; otherwise the route is refused for that child.
+  5. **Safety (the hard part).** ziro cannot enforce its permission ceiling
+     inside another harness, so (AGENTS.md: a subagent evaluates its own
+     policy): a harness child is treated as **shell + write capable** and is
+     only spawnable when the parent's rights already include both; it runs
+     under the F53 sandbox when one is available and the policy says
+     `require_sandbox: true` (default); its env is scrubbed to an allowlist;
+     default **off** in `subagent_policy.yaml` (`harness_children: false`);
+     never in headless queue jobs unless policy allows.
+  6. **Accounting:** the child's own cost and token use, when the harness
+     reports it, land in the spawn trace and Langfuse as a child span.
+- **Files:** new `subagents/backends/{__init__,graph,acp,cli}.py`,
+  `subagents/orchestrator.py` (dispatch on backend), `subagents/models.py`
+  (`harness_children`, `require_sandbox`), `core/agent_md.py` (`backend`,
+  `harness`), `subagents/tool.py` (menu marking), docs.
+- **Depends on:** F9 (shipped). Soft: F43 (route), F47 (steering + remote
+  transport share the `ChildBackend` seam), F49 (ACP types reused by the
+  client), F53 (sandbox; strongly recommended before enabling by default).
+- **Parallel-safe:** Mostly — the backend refactor touches `run_subagent`;
+  land it before F44/F45/F47 or coordinate with them.
+- **Risks:** a harness child escaping ziro's permission ceiling (the shell +
+  write precondition, sandbox requirement and default-off flag); credentials
+  of the external harness (inherited only through the env allowlist, never
+  copied into prompts); cost blow-up from nested agents (spawn caps apply; the
+  child's own spend is surfaced); protocol drift across harness versions
+  (presets pinned, the ACP backend is the stable path); zombie processes
+  (registered with `core/proctree`, killed with the session).
+- **Acceptance:** with `GraphBackend` only, every existing subagent test
+  passes unmodified; with the flag on, a declared ACP harness child starts,
+  streams progress into `read_subagent`, can be killed, and folds back one
+  `ToolMessage`; a parent without shell + write rights cannot spawn it; with
+  `require_sandbox: true` and no sandbox available the spawn is refused with
+  a readable reason; `uv run pytest` + `uv run mypy .` clean.
+- **Size:** L (groundwork). Each additional harness preset is S.
+
+---
+
 ## 6. Cross-Cutting Concerns
 
 - **Deployment target — both, dev-first:** Build and validate every feature in
@@ -2676,7 +2868,7 @@ alone.
 > | 13 | F34 Installer + Trust/Consent | J | 13 | F32, F33 | L |
 > | 13 | F41 Plugin Disk Discovery + Enabled-State | J | 13 | F32 | M |
 > | 13 | F42 Plugin Surface Cmds (`/plugins`, `/reload-plugins`) | J | 13 | F41 | S/M |
-> | 13 | F43 Parent-Chosen Subagent Route (provider + model at spawn) | D/LLM | 13 | F9 (shipped); soft F29 | M |
+> | 13 | F43 Parent-Chosen Subagent Route (provider + tier at spawn) | D/LLM | 13 | F9 (shipped); soft F29 | M |
 > | 14 | F35 Marketplace Client | J | 14 | F34 | M |
 > | 14 | F36 Plugin CLI + `/plugin` commands | J | 14 | F34, F35 | M |
 > | — | F37 Plugin TUI Panel | J | 15 | F36 | partial |
@@ -2691,6 +2883,9 @@ alone.
 > | 14 | F51 ActionClassifier (gating + routing, shadow-first) | D/LLM | 14 | F6, F9 (shipped) | L |
 > | 17 | F52 Modular Install (optional deps + front-end extension points) | G/H | 17 | F21, F48 (shipped) | XL |
 > | 17 | F53 Cross-OS Sandbox (`srt` first, native Python later) | B | 17 | F10 (shipped); security review | XL |
+> | 13 | F54 System Information Tool + Date/Time Context | D | 13 | — | S |
+> | 15 | F55 Scheduler: Wakeups and Cron Schedules | E | 15 | F13, F6 (shipped); soft F54, F53 | L |
+> | 16 | F56 Harness Orchestration Groundwork (external agents as subagents) | D/J | 16 | F9 (shipped); soft F43, F47, F49, F53 | L |
 >
 > **F48 runs alone.** It renames 45 modules and touches 67 test files, so every
 > in-flight branch holding `app/` conflicts with it. Land it on a quiet tree and
