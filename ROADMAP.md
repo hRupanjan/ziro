@@ -1914,11 +1914,18 @@ Parallel-safe · Risks · Acceptance · Size.**
   argument ([subagents/tool.py](packages/ziro-core/src/ziro/subagents/tool.py)),
   and a literal model id in `*.agent.md` or `model_defaults` is still honoured.
 - **Approach:**
-  1. **Route = `provider:tier`, one value.** Never separate `provider` and
+  1. **Route = `instance:tier`, one value.** Never separate `provider` and
      `model` arguments (AGENTS.md: provider and model resolve as one pair), and
-     never a model id. The model comes from `resolve_tier_model(tier, provider)`.
+     never a model id. An **instance** is a provider plus an F57 credential
+     profile: `openrouter@work`, `openrouter@personal`, `anthropic@default`. A
+     bare provider name means `<provider>@<active profile>`, so `anthropic:planning`
+     still works. This generalises today's custom providers
+     (`~/.ziro/custom_providers.json`), which already mint a separate provider per
+     label. The model comes from `resolve_tier_model(tier, provider)`, with the
+     tier mapping resolvable per instance (two accounts may map tiers differently).
   2. **The parent chooses from a menu of legal routes.** At tool-build time,
-     enumerate credentialed providers (F29 registry) × tiers, and render each
+     enumerate instances whose credential profile has a secret set (F57 store,
+     F29 registry) × tiers, and render each
      with what the parent needs: tier, resolved model's context window,
      reasoning/vision support (`llm/capabilities.py`). The same enumeration is
      what F51's routing classifier scores.
@@ -1993,7 +2000,8 @@ Parallel-safe · Risks · Acceptance · Size.**
   `config_doctor/`, docs + `subagent_policy.yaml` schema.
 - **Depends on:** F9 Subagents (shipped). Soft: **F29 LLM Provider Registry**
   (shipped; its credential resolver decides which providers appear in the
-  menu). Coordinate with **F44** (a forked child inherits the parent's route
+  menu); **F57** (credential profiles behind provider instances; until it
+  lands, an instance maps to today's env key or custom provider). Coordinate with **F44** (a forked child inherits the parent's route
   unless one is passed), **F51** (its routing surface validates exactly this
   choice) and **F56** (an external-harness child takes the same `route`).
 - **Parallel-safe:** Yes — owns the subagent resolver + spawn tool signature;
@@ -2008,7 +2016,9 @@ Parallel-safe · Risks · Acceptance · Size.**
 - **Acceptance:** with no `route`, every existing subagent test passes
   unmodified; a parent passes `anthropic:planning` and the child runs on
   Anthropic's planning-tier model while the parent stays on OpenRouter; two
-  children on two providers run concurrently; a child with `requires: [vision]`
+  children on two providers run concurrently; two children on
+  `openrouter@work` and `openrouter@personal` run concurrently on separate
+  accounts; a child with `requires: [vision]`
   is refused a route whose model lacks vision; a route with a model id, an
   unknown tier, a provider without credentials or outside `allowed_providers`
   is refused with the legal list; a literal model id in a file warns and shows
@@ -2798,8 +2808,13 @@ agent harness.
      events. Phase 1 adds an ACP client backend plus per-harness launch
      presets; a plain headless-CLI preset (`claude -p`, `codex exec`) is a
      fallback where ACP is not available.
-  4. **Routing:** the harness child takes the F43 `route` where the harness
-     supports choosing a model; otherwise the route is refused for that child.
+  4. **Routing and credentials:** the harness child takes the F43 `route` where
+     the harness supports choosing a model; otherwise the route is refused for
+     that child. A child `ziro` gets `--credentials <profile>` (a name, never a
+     value) and reads its own secret from the F57 store, so one instance can
+     orchestrate another on a separate account, plan or subscription. Other
+     harnesses use their own login; ziro passes no secret unless a grant names
+     it.
   5. **Safety (the hard part).** ziro cannot enforce its permission ceiling
      inside another harness, so (AGENTS.md: a subagent evaluates its own
      policy): a harness child is treated as **shell + write capable** and is
@@ -2814,7 +2829,7 @@ agent harness.
   `subagents/orchestrator.py` (dispatch on backend), `subagents/models.py`
   (`harness_children`, `require_sandbox`), `core/agent_md.py` (`backend`,
   `harness`), `subagents/tool.py` (menu marking), docs.
-- **Depends on:** F9 (shipped). Soft: F43 (route), F47 (steering + remote
+- **Depends on:** F9 (shipped). Soft: F43 (route), F57 (credential profiles), F47 (steering + remote
   transport share the `ChildBackend` seam), F49 (ACP types reused by the
   client), F53 (sandbox; strongly recommended before enabling by default).
 - **Parallel-safe:** Mostly — the backend refactor touches `run_subagent`;
@@ -2846,18 +2861,29 @@ wait for the turn to end; there is no way to correct an agent mid-turn.
 
 ### F57 — Secret Store Out of the Agent's Reach  *(Track B · security)*
 
-- **Goal:** API keys and other secrets are set only by the user, through a
-  front-end dialog or CLI, stored outside any file the agent can read, and
-  used by ziro on the agent's behalf. The agent never sees, reads, prints or
-  passes on a secret value, by any tool.
+> **Replan 2026-10-26:** envelope encryption instead of one keyring entry per
+> secret, credential profiles for multiple accounts, and a core interface so
+> embedders and every front-end share one store.
+
+- **Goal:** API keys, subscription tokens and other secrets are set only by
+  the user, through a front-end dialog or CLI, stored encrypted outside any
+  file the agent may read, and used by ziro on the agent's behalf. The agent
+  never sees, reads, prints or passes on a secret value through any tool.
+  Several accounts of the same provider work side by side, across workspaces,
+  flavours and concurrent instances.
 - **Already in place:**
   - Onboarding and the CLI prompt for keys with hidden input (`getpass`), but
     then write them in plaintext to `~/.ziro/.env` (`state/env_store.py`), and
     `load_env_layers()` loads every layer (repo `.env`, trusted project
-    `.env`, `~/.ziro/.env`) into `os.environ`.
+    `.env`, `~/.ziro/.env`) into `os.environ`. Per-workspace keys work today
+    only because a trusted project `.env` loads first, and two concurrent
+    instances are isolated only because each is its own process.
+  - Custom providers (`llm/custom.py`, `~/.ziro/custom_providers.json`)
+    already give a second account of a provider its own label and key var.
   - Plugin `userConfig` sensitive values already live only in the OS keyring
-    (`plugins/user_config.py`, `keyring` is a dependency;
-    `keyring_available()` refuses plaintext backends).
+    (`plugins/user_config.py`; `keyring_available()` refuses plaintext
+    backends). `cryptography` (50.0) is already installed, pulled in by
+    `keyring` and `mcp[crypto]`.
   - Partial shields: `fs` deny list blocks `.env` / `.env.*`
     (`fs/models.py`); `run_shell` scrubs its env to `env_passthrough`; the
     egress guard flags commands that reference `.env` or key files
@@ -2867,69 +2893,117 @@ wait for the turn to end; there is no way to correct an agent mid-turn.
   agent process, and user-configured MCP stdio servers inherit the **full**
   environment (`tools/mcp_client.py::_child_env`); a project `.env` can hold
   keys inside the workspace; nothing stops a key value from appearing in a
-  tool result, transcript or Langfuse trace.
+  tool result, transcript or Langfuse trace; `get_api_key()` reads one global
+  `OPENROUTER_API_KEY`, so there is no notion of "which account".
 - **Approach:**
-  1. **`SecretStore`** (`ziro/secrets/`): OS keyring by default (macOS
-     Keychain, Windows Credential Manager, Secret Service on Linux), with an
-     encrypted-file fallback only when the user opts in on a headless box (key
-     from a user-supplied passphrase or `ZIRO_SECRETS_KEY`, never stored next
-     to the file). Names are namespaced (`ziro/<NAME>`).
-  2. **Set only by the user.** TUI: a `SecretsModal` (list names with
-     set/unset state, never values; set, replace, delete) opened from
-     onboarding, `/secrets` and the capability panel. REPL: `/secrets` with
-     hidden input. CLI: `ziro secrets set|list|delete NAME` (value from a
-     hidden prompt or stdin, never argv). Onboarding writes to the store
-     instead of `.env`.
-  3. **No tool can touch it.** There is no agent tool for secrets. The store
-     is read only inside ziro's own code: the LLM adapters' connection
-     resolvers (`llm/providers/*/connection.py`), MCP OAuth and headers, and
-     plugin `userConfig`. Values are resolved at the call site and handed to
-     the client object, not exported to `os.environ`.
-  4. **Child processes get secrets only by explicit grant.** A per-server or
-     per-tool `secrets: [NAME]` list in config injects named values into that
-     child's env; user MCP servers move from full env to allowlist +
-     granted secrets; `run_shell` never gets one unless the agent config
-     grants it, and the grant is shown in the permission prompt.
-  5. **Redaction.** A redaction filter over tool results, transcripts, logs
-     and Langfuse metadata replaces any known secret value (and common key
-     shapes) with `[secret:NAME]`.
-  6. **Migration.** On first run after upgrade, keys found in `~/.ziro/.env`
-     are offered for import into the store and then removed from the file
-     (with a backup the user can delete). `.env` keeps working for non-secret
-     settings and as a deprecated fallback, with a `config doctor` warning
-     when a known secret name is found in any `.env`.
-  7. **Headless and CI:** `-p`, queue jobs and CI read the store too; an env
-     var still works as an explicit override for CI, documented as the
-     less-safe path.
-- **Files:** new `ziro/secrets/` (`store.py`, `keyring_backend.py`,
-  `file_backend.py`, `redact.py`, `migrate.py`), `state/env_store.py`,
-  `core/config.py` (key lookups), `llm/providers/*/connection.py`,
-  `llm/custom.py`, `tools/mcp_client.py` (`_child_env`), `tools/shell.py`,
-  `plugins/user_config.py` (share the backend), `ziro_cli/onboarding/`,
-  `ziro_cli/tui/` (`SecretsModal`), `ziro_cli/commands/builtins.py`
-  (`/secrets`), `ziro_cli/cli/` (`secrets` subcommand), `config_doctor/`, docs.
-- **Depends on:** nothing hard. Soft: F53 (the sandbox makes "cannot read the
-  file" a real boundary in host mode), F52 (`keyring` becomes an optional
-  extra; the secret store needs a fallback when it is absent).
+  1. **Core owns the interface, not the storage choice.** `ziro-core` gets a
+     `SecretStore` protocol (`get(profile, name)`, `names(profile)`,
+     `profiles()`), the same pattern as `BaseStore` / `LLMAdapter`. Provider
+     connection resolvers (`llm/providers/*/connection.py`, `llm/custom.py`),
+     MCP OAuth and headers, and plugin `userConfig` read through it. SDK
+     agents stay hermetic: `create_agent(..., secrets=<store>)` or injected
+     connections, and core never assumes a keyring exists (F52 makes
+     `keyring` an optional extra). Writing is a front-end job: `ziro_cli`
+     (TUI dialog, `/secrets`, `ziro secrets`, onboarding) and later
+     `ziro-acp` (F49) write through the same interface. Onboarding stays
+     config-free (AGENTS.md) and calls the store directly.
+  2. **Envelope encryption.** The default backend is `EncryptedFileStore`:
+     all secrets live encrypted in `~/.ziro/secrets.enc` (AES-GCM via
+     `cryptography`, declared as a direct dependency), one section per
+     profile. One data key encrypts the file. Where the data key comes from is
+     pluggable:
+     - **OS keyring** (default): one entry, `ziro/data-key`. One entry instead
+       of one per secret means fewer OS prompts and no per-entry size limit
+       (Windows Credential Manager caps an entry at about 2.5 KB; subscription
+       tokens can be larger).
+     - **Passphrase** (headless boxes, WSL, containers without a Secret
+       Service): key derived with scrypt; asked once per session by the
+       front-end.
+     - **`ZIRO_SECRETS_KEY` env** (CI): the documented less-safe path.
+     The file is not a `.env`: `load_env_layers()` would otherwise load the
+     ciphertext, or decrypted values, into `os.environ`. `.env` stays for
+     settings that are not secret. The ciphertext is useless without the key,
+     so the file can be backed up.
+  3. **Credential profiles.** A profile is a named set of secrets (`personal`,
+     `work`, `client-x`), each an API key or a subscription token. Config
+     selects one by name, never by value: `credentials: <profile>` in a
+     workspace `./.ziro/`, a flavour or an agent, most specific wins; default
+     profile `default`. A profile name is safe to commit to a project file.
+     Provider instances (`openrouter@work`) pair a provider with a profile and
+     are what F43 routes name.
+  4. **Concurrent and orchestrated instances.** Reads are safe in parallel;
+     each process resolves its own profile at start. A child `ziro` launched by
+     another (F56, or a plain subprocess) gets `--credentials <profile>`, a
+     name, and decrypts its own secret. No value crosses a process boundary or
+     appears in a prompt. So one instance on `personal` can orchestrate
+     another on `work`, billed to a separate account or plan.
+  5. **Set only by the user.** TUI: a `SecretsModal` (profiles and names with
+     set/unset state, never values; set, replace, delete, add profile) opened
+     from onboarding, `/secrets` and the capability panel. REPL: `/secrets`
+     with hidden input. CLI: `ziro secrets set|list|delete [--profile P] NAME`
+     (value from a hidden prompt or stdin, never argv). Onboarding writes to
+     the store instead of `.env`.
+  6. **No tool can touch it.** There is no agent tool for secrets. Values are
+     resolved at the call site and handed to the client object, never
+     exported to `os.environ`.
+  7. **Child processes get secrets only by explicit grant.** A per-server or
+     per-tool `secrets: [NAME]` list injects named values from the active
+     profile into that child's env; user MCP servers move from full env to
+     allowlist + granted secrets; `run_shell` never gets one unless the agent
+     config grants it, and the grant is shown in the permission prompt.
+  8. **Redaction.** A filter over tool results, transcripts, logs and Langfuse
+     metadata replaces any known secret value (and common key shapes) with
+     `[secret:NAME]`.
+  9. **Migration.** On first run after upgrade, keys found in `~/.ziro/.env`
+     or a trusted project `.env` are offered for import (a project's keys into
+     a profile named after it) and then removed from the file, with a backup
+     the user can delete. `.env` keys keep working as a deprecated fallback,
+     with a `config doctor` warning.
+- **The honest limit:** any process running as the same OS user can ask the
+  keyring for the data key, including a host-mode `run_shell` command
+  (`keyring get`, macOS `security find-generic-password`). Encryption makes a
+  stolen file useless; it does not stop a same-user process from fetching the
+  key. The real boundary is **F53**: the sandbox denies keyring access
+  (Seatbelt denies the keychain service, `bwrap` withholds the D-Bus socket)
+  and the secrets file. F57 ships the store; F53 makes it unreachable.
+- **Files:** new `ziro/secrets/` (`store.py` protocol, `encrypted_file.py`,
+  `key_sources.py` (keyring, passphrase, env), `profiles.py`, `redact.py`,
+  `migrate.py`), `state/env_store.py`, `core/config.py` (`get_api_key` →
+  profile-aware lookup), `llm/providers/*/connection.py`, `llm/custom.py`
+  (instances), `agent.py` / `spec.py` (`secrets=`), `tools/mcp_client.py`
+  (`_child_env`), `tools/shell.py`, `plugins/user_config.py` (share the
+  store), `ziro_cli/onboarding/`, `ziro_cli/tui/` (`SecretsModal`),
+  `ziro_cli/commands/builtins.py` (`/secrets`), `ziro_cli/cli/` (`secrets`
+  subcommand, `--credentials`), `config_doctor/`, both `pyproject.toml`s
+  (`cryptography`), docs.
+- **Depends on:** nothing hard. Soft but strongly recommended: **F53** (blocks
+  keyring and file access from sandboxed commands). Coordinate with **F52**
+  (`keyring` optional; passphrase and env key sources cover its absence),
+  **F43** (instances in routes) and **F56** (`--credentials` handoff).
 - **Parallel-safe:** Mostly — touches every key lookup; coordinate with F52.
-- **Risks:** Linux boxes without a Secret Service (headless, WSL, containers):
-  the opt-in encrypted file plus a clear doctor message; the agent can still
-  reach secrets through a granted child process (grants are explicit and shown
-  in prompts); redaction misses a transformed value (base64, split strings),
-  so it is defence in depth, not the boundary; migration losing a key (backup
-  first, verify import before removing); `onboarding` must stay config-free
-  (AGENTS.md), so it calls the store directly.
-- **Acceptance:** a fresh install stores the provider key in the OS keyring
-  and no `.env` contains it; `read_file`, `glob_files` and a host `run_shell`
-  (`cat`, `python -c`, `env`) cannot reveal the value; `os.environ` of the
-  agent process does not hold provider keys after startup; a user MCP server
-  without a grant does not see the key, and one with a grant does; a key value
-  echoed into a tool result is shown as `[secret:NAME]` in the transcript and
-  in Langfuse; `/secrets` and `ziro secrets` never print a value; migration
-  imports and removes keys from `~/.ziro/.env`; `uv run pytest` +
-  `uv run mypy .` clean.
+- **Risks:** losing the data key loses every secret (export/rotate command,
+  clear warning, the passphrase source as a recovery path); keyring
+  unavailable or locked (fall back to passphrase with a doctor message); the
+  agent reaching secrets through a granted child (grants are explicit and
+  shown); redaction missing a transformed value (defence in depth, not the
+  boundary); concurrent writers corrupting the file (atomic write under a file
+  lock, like the plugin ledger); migration losing a key (backup first, verify
+  the import before removing).
+- **Acceptance:** a fresh install stores the provider key in `secrets.enc`
+  with only the data key in the keyring, and no `.env` contains it; the same
+  works with the passphrase source on a box without a keyring; `read_file`,
+  `glob_files` and a sandboxed `run_shell` cannot reveal a value;
+  `os.environ` of the agent process holds no provider key after startup; two
+  instances with `credentials: personal` and `credentials: work` run at the
+  same time on separate OpenRouter accounts; a child `ziro` started with
+  `--credentials work` uses that account and no value appears in its argv,
+  env or prompt; a user MCP server without a grant does not see the key; a
+  key echoed into a tool result shows as `[secret:NAME]` in the transcript
+  and Langfuse; `/secrets` and `ziro secrets` never print a value; an SDK
+  agent built with `create_agent(secrets=...)` works with no keyring
+  installed; migration imports and removes keys from `.env`; `uv run pytest`
+  + `uv run mypy .` clean.
 - **Size:** L.
-
 ---
 
 ### F58 — Message Queue Revamp + `/steer`  *(Track E · post-F13)*
@@ -3119,7 +3193,7 @@ wait for the turn to end; there is no way to correct an agent mid-turn.
 > | 13 | F54 System Information Tool + Date/Time Context | D | 13 | — | S |
 > | 15 | F55 Scheduler: Wakeups and Cron Schedules | E | 15 | F13, F6 (shipped); soft F54, F53 | L |
 > | 16 | F56 Harness Orchestration Groundwork (external agents as subagents) | D/J | 16 | F9 (shipped); soft F43, F47, F49, F53 | L |
-> | 14 | F57 Secret Store Out of the Agent's Reach | B | 14 | — ; soft F53, F52 | L |
+> | 14 | F57 Secret Store Out of the Agent's Reach (encrypted file + keyring key, credential profiles) | B | 14 | — ; soft F53, F52 | L |
 > | 14 | F58 Message Queue Revamp + `/steer` | E | 14 | F13 (shipped); soft F47, F55 | L |
 >
 > **F48 runs alone.** It renames 45 modules and touches 67 test files, so every
