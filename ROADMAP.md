@@ -936,7 +936,7 @@ Parallel-safe · Risks · Acceptance · Size.**
 >   pip can't install), **fail-closed** guardrails degrade when enabled with
 >   deps missing, wheel force-include for bundled YAML/`SKILL.md`/dot-dir
 >   `.subagents`, pipx smoke.
-> - **F19d Binaries: DEFERRED** — the planned PyInstaller `excludes` strip
+> - **F19d Binaries: DEFERRED** (tracked in [#207](https://github.com/hRupanjan/ziro/issues/207)) — the planned PyInstaller `excludes` strip
 >   torch/transformers that base RAG hard-requires.
 > Full audit: [`docs/superpowers/specs/2026-07-03-pending-features-replan-design.md`](docs/superpowers/specs/2026-07-03-pending-features-replan-design.md).
 
@@ -1706,38 +1706,13 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ### F37 — Plugin TUI Panel  *(Track J · Wave 15 · **PARTIAL**)*
 
-- **Goal:** A Textual panel to browse installed/available plugins and
-  install/enable/disable from a button click — mirrors the F17 MCP panel / F23
-  capability panel pattern.
-- **Depends on:** F36. **Size:** M. **Status:** **PARTIAL** (checked
-  2026-10-26).
-- **Delivered:** `PluginPanel` in
-  [ziro_cli/tui/plugin_panel.py](packages/ziro-cli/src/ziro_cli/tui/plugin_panel.py),
-  opened from `app.py`: a table of discovered plugins; enable/disable for the
-  current thread with live hot-load (MCP + prompt-macro reconcile, no restart);
-  per-marketplace auto-update toggle; `PluginConfigModal` (userConfig) and
-  `PluginInfoModal`.
-- **Remaining scope:**
-  - Browse plugins *available* from registered marketplaces but not installed.
-  - Install from the panel (through the existing `installer.stage()` →
-    consent → `commit()` flow, so the consent dialog still appears).
-  - Uninstall and update from the panel.
-  Until then these stay on `/plugins install|update|remove` and
-  `ziro plugin ...`.
+**Full specification: [#203](https://github.com/hRupanjan/ziro/issues/203).** A Textual panel to browse installed/available plugins and install/enable/disable from a button click — mirrors the F17 MCP panel / F23 capability panel pattern.
 
 ---
 
 ### F38 — Export Adapter / Publish  *(Track J · Wave 15 · deferred)*
 
-- **Goal:** The reverse direction — canonical `Plugin` → Claude-Code layout, and a
-  `ziro plugin package` command, so Ziro's own agents/skills/commands publish AS a
-  standard plugin other harnesses consume (interop goal #4).
-- **Codebase impact:** New export adapter over the canonical model (shaped for
-  this in F32). No runtime change.
-- **Files:** new `ziro/plugins/adapters/export_claude_code.py`, `app/cli/plugin.py`
-  (`package` subcommand).
-- **Depends on:** F32. **Size:** M. **Status:** deferred — the canonical model
-  exists so this is additive, not a rewrite.
+**Full specification: [#204](https://github.com/hRupanjan/ziro/issues/204).** The reverse direction — canonical `Plugin` → Claude-Code layout, and a `ziro plugin package` command, so Ziro's own agents/skills/commands publish AS a standard plugin other harnesses consume (interop goal #4).
 
 ---
 
@@ -1891,335 +1866,31 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ### F43 — Parent-Chosen Subagent Route (provider + tier at spawn)  *(Track D/LLM · post-F9 · soft dep F29)*
 
-> **Replan 2026-10-26:** the provider is no longer pinned in the subagent file,
-> and nobody pins a concrete model either. The agent that spawns the child
-> picks a provider and a **tier**; the tier resolves to a model at runtime.
-> Concrete model ids live in exactly one place: the per-provider tier mapping
-> (`<PROVIDER>_<TIER>_MODEL`, read by `llm/model_tiers.py::resolve_tier_model`).
-
-- **Goal:** `spawn_subagent` / `dispatch_subagents` take an optional **route**
-  so the parent LLM can send a child to the provider and tier that suit the
-  task (e.g. parent on `openrouter`, a deep review on `anthropic:planning`, a
-  bulk formatter on `openai:fast_execution`). Nobody writes `provider:` or a
-  model id in an `*.agent.md`, or per-provider keys in `subagent_policy.yaml`.
-  When the parent passes no route, behaviour is exactly today's.
-- **Already in place:** tiers `planning` / `execution` / `fast_execution`
-  (`state/env_store.py::MODEL_TIERS`) resolve per provider; every shipped
-  subagent already sets `model:` to a tier token (`${PLANNING_MODEL}`, …), none
-  to a model id; Claude Code plugin agents' `sonnet`/`opus`/`haiku` map to tiers
-  in `plugins/model_map.py`. The child graph cache key and `get_llm` /
-  `resolve_output_budget` already take a provider.
-- **Gap today:** `resolve_subagent_run_config(agent_id, provider, …)` is always
-  called with the session's active provider, the spawn tools have no route
-  argument ([subagents/tool.py](packages/ziro-core/src/ziro/subagents/tool.py)),
-  and a literal model id in `*.agent.md` or `model_defaults` is still honoured.
-- **Approach:**
-  1. **Route = `instance:tier`, one value.** Never separate `provider` and
-     `model` arguments (AGENTS.md: provider and model resolve as one pair), and
-     never a model id. An **instance** is a provider label in the current ziro
-     home: a built-in provider (`anthropic`) or a custom provider label
-     (`llm/custom.py`, e.g. `openrouter-team` with its own secret name), so
-     `openrouter-team:planning` is a second OpenRouter account in the same
-     session. Accounts that live in a different home are not routable here;
-     they are reached through an F56 child started with `--home`. The model
-     comes from `resolve_tier_model(tier, provider)`, with the tier mapping
-     resolvable per instance (two accounts may map tiers differently).
-  2. **The parent chooses from a menu of legal routes.** At tool-build time,
-     enumerate instances whose secret is set in the current home (F57 store,
-     F29 registry) × tiers, and render each
-     with what the parent needs: tier, resolved model's context window,
-     reasoning/vision support (`llm/capabilities.py`). The same enumeration is
-     what F51's routing classifier scores.
-  3. **Files state needs, not models.** `*.agent.md` `model:` takes a tier
-     only (the default for that child). A new optional `requires:` list
-     (`vision`, `reasoning`, `long_context`) hides routes whose resolved model
-     lacks the capability. A child needs vision without naming a model.
-  4. **One standard way to discover model capabilities.** Today the facade
-     (`llm/capabilities.py` over each provider's `CapabilitySource`) answers
-     raw questions: `context_length`, `max_completion_tokens`,
-     `supports_parameter`, `input_modalities`. Quality varies: OpenRouter reads
-     its live catalog (`supported_parameters`, `input_modalities`); Anthropic
-     and OpenAI list model ids live but answer the rest from fallback tables
-     and blanket rules (Anthropic reports `reasoning` and image input for
-     every model). Add:
-     - `model_capabilities(model, provider) -> ModelCapabilities`, a frozen
-       record with `vision`, `reasoning`, `tools`, `long_context`,
-       `context_length`, `max_output`, each `True | False | None` (unknown),
-       plus `source` per field (`catalog`, `fallback`, `override`, `probe`).
-     - Derived rules in one place: `vision` = `image` in input modalities;
-       `reasoning` / `tools` = the matching supported parameter;
-       `long_context` = context length ≥ a configurable threshold
-       (`long_context_tokens`, default 200000).
-     - A user override table in the models config (below) for custom or
-       unlisted models, which wins over catalog and fallback.
-     - Rejections learned at runtime (the existing `mark_rejected` /
-       `effort_rejected`) subtract from the record, as `input_modalities`
-       already does.
-     - Unknown never satisfies a `requires:` entry, so routing fails closed and
-       the menu shows the field as unknown.
-     - Consumers: the F43 route menu, `requires:`, the media filter, and
-       `/model` info, so there is one answer everywhere.
-  5. **Tier models are set in a config file and can be overridden by env.**
-     Today the mapping comes from env only (`<PROVIDER>_<TIER>_MODEL`, falling
-     back to `<PROVIDER>_MODEL`, via `state/env_store.py::tier_env_var`). Add a
-     `models.yaml` in the layered config roots (project `./.ziro/` > user
-     `~/.ziro/` > bundled defaults):
-     `tiers: {anthropic: {planning: ..., execution: ..., fast_execution: ...}, ...}`
-     plus the capability overrides and `long_context_tokens`. Resolution for
-     one provider and tier: **env `<PROVIDER>_<TIER>_MODEL` > `models.yaml`
-     (most specific layer) > env `<PROVIDER>_MODEL` > provider default**. An
-     untrusted project layer may set tiers only to models the provider lists.
-     `/model` and `config doctor` show which source won.
-  6. **Policy bounds the choice.** Provider-neutral `subagent_policy.yaml`
-     block: `routing: {enabled, allowed_providers, allowed_tiers}`. Default: on,
-     every credentialed provider, every tier. A route outside the policy, or one
-     that fails `requires:`, is refused with a `ToolMessage` listing the legal
-     routes, never silently rewritten.
-  7. **Resolution order:** parent's route > the file's tier on the active
-     provider > `model_defaults` tier for the active provider > `execution`.
-     Candidate failover stays inside the chosen provider.
-  8. **Back-compat:** a literal model id in an existing `*.agent.md` or
-     `model_defaults` still runs, with a deprecation warning and a
-     `config doctor` issue pointing at the tier mapping. Per-provider
-     `model_defaults` keys stay readable and are documented as deprecated.
-     The main agent's `meta.yaml` `model:` is out of scope.
-  9. **Visible.** The spawn trace, the TUI subagent line and Langfuse metadata
-     show the route and who chose it (parent or default).
-  10. **Need a fourth class of model?** Add a tier, not a pin.
-- **Files:** [subagents/tool.py](packages/ziro-core/src/ziro/subagents/tool.py)
-  (`route` arg on both spawn tools; menu in the description),
-  [orchestrator.py](packages/ziro-core/src/ziro/subagents/orchestrator.py)
-  (`resolve_subagent_run_config` returns `(provider, candidates, effort)`;
-  `run_subagent` threads the chosen provider into `get_child_graph`),
-  [subagents/models.py](packages/ziro-core/src/ziro/subagents/models.py)
-  (`SpawnPolicy.routing`), [core/agent_md.py](packages/ziro-core/src/ziro/core/agent_md.py)
-  (`requires:`), new `subagents/routes.py` (enumerate + validate routes),
-  `llm/model_tiers.py` (layered tier resolution), `llm/capabilities.py`
-  (`ModelCapabilities`, `model_capabilities`), `llm/models.py`,
-  `llm/providers/*/catalog.py` (fill per-field sources), new `models.yaml`
-  loader in `core/config.py`, `io/media_filter.py` (read the record),
-  `config_doctor/`, docs + `subagent_policy.yaml` schema.
-- **Depends on:** F9 Subagents (shipped). Soft: **F29 LLM Provider Registry**
-  (shipped; its credential resolver decides which providers appear in the
-  menu); **F57** (secrets per home; until it lands, an instance maps to
-  today's env key or custom provider). Coordinate with **F44** (a forked child inherits the parent's route
-  unless one is passed), **F51** (its routing surface validates exactly this
-  choice) and **F56** (an external-harness child takes the same `route`).
-- **Parallel-safe:** Yes — owns the subagent resolver + spawn tool signature;
-  no graph topology or `AgentState` change.
-- **Risks:** the parent picking the expensive tier by default (menu shows tier
-  and cost class; `allowed_tiers` caps it; spawn trace surfaces it); a provider
-  whose tier env var is unset collapses to `<PROVIDER>_MODEL` (the menu shows the
-  resolved model so this is visible); hallucinated routes (validated, refused
-  with the legal list); credentials disappearing mid-session (re-checked at
-  spawn, fail closed); tool-description bloat with many providers (cap the
-  menu, group by provider).
-- **Acceptance:** with no `route`, every existing subagent test passes
-  unmodified; a parent passes `anthropic:planning` and the child runs on
-  Anthropic's planning-tier model while the parent stays on OpenRouter; two
-  children on two providers run concurrently; two children on
-  `openrouter` and a custom `openrouter-team` label run concurrently on
-  separate accounts; a child with `requires: [vision]`
-  is refused a route whose model lacks vision; a route with a model id, an
-  unknown tier, a provider without credentials or outside `allowed_providers`
-  is refused with the legal list; a literal model id in a file warns and shows
-  in `config doctor`; `model_capabilities` returns the same record shape for
-  every registered provider, with `None` for what is unknown and a per-field
-  source; an override in `models.yaml` changes the answer; a tier set in
-  `models.yaml` is used, and the same tier set in env wins over it; `/model`
-  shows which source won; `uv run pytest` + `uv run mypy .` clean.
-- **Size:** M/L (the capability record and the tier config add about half again).
+**Full specification: [#190](https://github.com/hRupanjan/ziro/issues/190).** `spawn_subagent` / `dispatch_subagents` take an optional **route** so the parent LLM can send a child to the provider and tier that suit the task.
 
 ---
 
 ### F44 — Subagent Fork Mode + Structured Response  *(Track D · post-F9)*
 
-- **Goal:** Bring two capability gaps from the deepagents `subagents` contract to
-  ziro's spawn layer: (1) a **`fork` execution mode** where a child starts from
-  the **parent's conversation history and system prompt** (a scoped continuation)
-  instead of today's isolated-only child that starts from a fresh profile; and
-  (2) a per-subagent **`response_format`** so a child can return a **typed/JSON
-  object** the parent consumes structurally, not just the single free-text
-  `ToolMessage` summary ziro folds back today.
-- **Codebase impact:** Medium, subagent-layer-local plus one graph-seed seam.
-  `run_subagent` currently seeds an isolated `ainvoke` and the only thing rendered
-  back is `SubagentRunResult.summary`
-  ([orchestrator.py](packages/ziro-core/src/ziro/subagents/orchestrator.py),
-  [models.py](packages/ziro-core/src/ziro/subagents/models.py)). Fork mode needs
-  the parent's message window threaded into the child seed; structured output
-  needs a `response_format` carried on the profile and a typed field on
-  `SubagentRunResult`.
-- **Files:** [orchestrator.py](packages/ziro-core/src/ziro/subagents/orchestrator.py)
-  (`run_subagent` seeds parent history when `mode == "fork"`; binds
-  `response_format` and captures the structured result),
-  [models.py](packages/ziro-core/src/ziro/subagents/models.py)
-  (`SpawnPolicy`/profile gains `mode` + `response_format`; `SubagentRunResult`
-  gains a typed `structured` payload), the `.agent.md` frontmatter loader in
-  [agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py) (surface `mode:` and
-  `response_format:`), [tool.py](packages/ziro-core/src/ziro/subagents/tool.py)
-  (fold structured result into the parent `ToolMessage` / state channel),
-  `subagent_policy.yaml` schema + docs.
-- **Approach:** Keep **isolated** the default; add `fork` as an opt-in that copies
-  the parent's trimmed message window and system prompt into the child seed while
-  keeping the **rights-intersection and depth/cap invariants unchanged** (fork
-  widens context, never rights). For structured output, bind the child model with
-  the declared `response_format`, validate the returned object, and attach it to
-  `SubagentRunResult.structured`; the parent-facing `ToolMessage` still carries a
-  compact human summary so nothing downstream breaks when a child omits a format.
-- **Depends on:** F9 Subagents (shipped). Soft: F43 (per-child provider/model)
-  since a fork child inherits the parent tier unless it pins its own.
-- **Parallel-safe:** Yes for `response_format` (result-shape only). Fork mode
-  touches the child seed path, so batch it with any other `run_subagent` seed
-  change to avoid collisions.
-- **Risks:** Fork context bloat (trim the inherited window to the compaction
-  budget, do not copy raw history); rights leak via inherited tool-calls in the
-  forked transcript (re-apply the intersection at bind, never trust the carried
-  messages); malformed structured output (validate and fall back to the summary,
-  never surface a raw parse error to the parent); token cost of duplicated history
-  (surface it in the spawn trace).
-- **Acceptance:** A `mode: fork` child resumes with the parent's context and
-  system prompt yet still cannot exceed parent rights or depth; a child with a
-  declared `response_format` returns a validated object the parent reads
-  structurally; an isolated child with no format behaves exactly as today;
-  `uv run pytest` + `uv run mypy .` clean.
-- **Size:** M.
+**Full specification: [#191](https://github.com/hRupanjan/ziro/issues/191).** Bring two capability gaps from the deepagents `subagents` contract to ziro's spawn layer: (1) a **`fork` execution mode** where a child starts from the **parent's conversation history and system prompt** (a scoped continuation) instead of today's isolated-only child that starts from a fresh profile; and (2) a per-subagent **`response_format`** so a child can return a **typed/JSON object** the parent consumes structurally, not just the single free-text `ToolMessage` summary ziro folds back today.
 
 ---
 
 ### F45 — Per-Subagent HITL, Middleware, and Compiled Children  *(Track D · post-F9)*
 
-- **Goal:** Close the composition gaps in the deepagents `subagents` contract:
-  (1) per-subagent **`interrupt_on`** so a specific child can pause for HITL
-  approval on a named tool independent of the parent; (2) per-subagent
-  **`middleware`** injection so a child can carry its own middleware stack; and
-  (3) a **`CompiledSubAgent`** escape hatch that registers a **prebuilt LangGraph
-  graph** as a child instead of a profile ziro builds.
-- **Codebase impact:** Medium. The parent already has F2 HITL interrupt plumbing
-  and F6 permission gates; the work is scoping an interrupt config to a child run
-  and letting the child graph carry extra middleware. `CompiledSubAgent` is a new
-  registration path alongside the profile-driven one in
-  [agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py).
-- **Files:** [models.py](packages/ziro-core/src/ziro/subagents/models.py)
-  (`interrupt_on`, `middleware`, and a compiled-graph registration variant on the
-  subagent definition), [orchestrator.py](packages/ziro-core/src/ziro/subagents/orchestrator.py)
-  (thread the child interrupt config + middleware into `get_child_graph`; branch
-  to run a supplied compiled graph directly), the `.agent.md` loader in
-  [agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py),
-  [tool.py](packages/ziro-core/src/ziro/subagents/tool.py) (surface the child
-  interrupt back to the parent HITL surface), docs + schema.
-- **Approach:** Reuse the existing interrupt/permission machinery, scoped to the
-  child thread namespace so a child pause does not stall siblings. Middleware is
-  an additive list merged onto the child build. `CompiledSubAgent` is a thin
-  adapter: accept a compiled graph, still run it behind `spawn_subagent` with the
-  **rights intersection, depth, and cap invariants enforced at the boundary**, and
-  fold its final message back as the usual `ToolMessage`. AGENTS.md invariant: a
-  HITL-gated parent must not hand a shell- or write-capable child, so a compiled
-  or middleware-bearing child re-evaluates its own permission policy at spawn.
-- **Depends on:** F9 (shipped), F2 HITL (shipped), F6 Permission (shipped).
-- **Parallel-safe:** Mostly. `interrupt_on` and `middleware` are additive config;
-  `CompiledSubAgent` adds a registration branch. Batch the `get_child_graph`
-  signature change with F44 if both land together.
-- **Risks:** Child interrupt deadlocking a background/parallel fan-out (scope the
-  pause to the child thread, time-box it); a compiled child bypassing the rights
-  intersection (enforce at the spawn boundary, not inside the supplied graph);
-  middleware ordering surprises (document the merge order, parent-last).
-- **Acceptance:** A child pins `interrupt_on` for a tool and pauses only that
-  child for approval; a child runs with an extra middleware entry; a prebuilt
-  compiled graph registers and runs as a subagent under the same depth/rights
-  caps; a HITL-gated parent cannot spawn a shell-capable compiled child;
-  `uv run pytest` + `uv run mypy .` clean.
-- **Size:** L.
+**Full specification: [#193](https://github.com/hRupanjan/ziro/issues/193).** Close the composition gaps in the deepagents `subagents` contract: (1) per-subagent **`interrupt_on`** so a specific child can pause for HITL approval on a named tool independent of the parent; (2) per-subagent **`middleware`** injection so a child can carry its own middleware stack; and (3) a **`CompiledSubAgent`** escape hatch that registers a **prebuilt LangGraph graph** as a child instead of a profile ziro builds.
 
 ---
 
 ### F46 — Dynamic Subagents via Code Interpreter  *(Track D · post-F9 · net-new)*
 
-- **Goal:** Implement the deepagents `dynamic-subagents` model, which ziro has
-  **none of today**: a sandboxed code-interpreter middleware exposes a **`task()`
-  primitive** to child code so an agent can **dispatch subagents programmatically
-  from within a sandboxed script** (the "workflow" pattern), rather than only via
-  the fixed `spawn_subagent` / `dispatch_subagents` tool surface.
-- **Codebase impact:** High and net-new. Requires a sandboxed execution
-  substrate (the deepagents reference uses a QuickJS `CodeInterpreterMiddleware`)
-  plus a bridge that maps an in-sandbox `task()` call back onto ziro's existing
-  `run_subagent` orchestration under the same policy caps.
-- **Files:** new `packages/ziro-core/src/ziro/subagents/dynamic.py` (interpreter
-  middleware + `task()` bridge), registration in
-  [tool.py](packages/ziro-core/src/ziro/subagents/tool.py) /
-  [orchestrator.py](packages/ziro-core/src/ziro/subagents/orchestrator.py)
-  (route `task()` dispatches through `run_subagents` with the existing
-  depth/cap/rights checks), `subagent_policy.yaml` (enable flag + sandbox limits),
-  docs.
-- **Approach:** Land behind a **default-off policy flag** given the sandbox and
-  cost surface. Pick a sandbox with a Python-embeddable JS/py runtime; expose only
-  a minimal `task(agent_id, prompt)` binding that calls back into `run_subagent`,
-  so every dynamic dispatch still passes the **rights intersection, hard depth
-  limit, and spawn cap** rather than a parallel unchecked path. No stdout/stderr
-  from any background dispatch thread (AGENTS.md invariant). Ship a single
-  workflow example as the acceptance harness.
-- **Depends on:** F9 (shipped). Hard: a sandbox runtime dependency decision (spike
-  QuickJS-style embedding vs an existing sandbox in the tree before committing).
-- **Parallel-safe:** Yes as a new module behind a flag; no change to the default
-  tool surface until enabled.
-- **Risks:** Sandbox escape / arbitrary code execution (default-off, strict
-  resource + import limits, no host FS or network by default); recursion blow-up
-  via `task()` loops (reuse the depth/cap guards, add a per-workflow dispatch
-  budget); new heavyweight dependency (gate the spike first, keep it optional).
-- **Acceptance:** With the flag on, a sandboxed workflow script calls `task()` to
-  spawn a child and collect its result, and every dispatch obeys the existing
-  depth/cap/rights limits; with the flag off, the tool surface is unchanged;
-  `uv run pytest` + `uv run mypy .` clean.
-- **Size:** XL.
+**Full specification: [#205](https://github.com/hRupanjan/ziro/issues/205).** Implement the deepagents `dynamic-subagents` model, which ziro has **none of today**: a sandboxed code-interpreter middleware exposes a **`task()` primitive** to child code so an agent can **dispatch subagents programmatically from within a sandboxed script** (the "workflow" pattern), rather than only via the fixed `spawn_subagent` / `dispatch_subagents` tool surface.
 
 ---
 
 ### F47 — Async Subagent Steering + Agent-Protocol Transport  *(Track D · post-F9)*
 
-- **Goal:** Close the deepagents `async-subagents` API gap. Ziro already runs
-  children in the **background** (`start_background_subagent` +
-  `list/read/get/kill`), but has **no way to steer a running child**. Add an
-  **`update_async_task`-equivalent** (inject a new instruction into an in-flight
-  background subagent) and, optionally, expose background children over the
-  **Agent Protocol** transport (`start/check/update/cancel/list` against a
-  `graph_id`/`url`, with an `async_tasks` state channel) so a child can run in a
-  separate process/server.
-- **Codebase impact:** Medium for steering (in-process message injection into a
-  live background run), higher if the Agent-Protocol transport lands (a new
-  remote-run adapter). Background lifecycle already exists in
-  [orchestrator.py](packages/ziro-core/src/ziro/subagents/orchestrator.py)
-  (`BackgroundSubagent`, `start_background_subagent`, and the list/read/get/kill
-  tools in [tool.py](packages/ziro-core/src/ziro/subagents/tool.py)).
-- **Files:** [orchestrator.py](packages/ziro-core/src/ziro/subagents/orchestrator.py)
-  (`update_background_subagent` injects a queued message into a running child),
-  [tool.py](packages/ziro-core/src/ziro/subagents/tool.py) (register the steer
-  tool alongside the existing background tools), optionally a new
-  `packages/ziro-core/src/ziro/subagents/protocol.py` (Agent-Protocol client:
-  `graph_id`/`url`/`headers`, ASGI vs HTTP) plus an `async_tasks` channel in
-  [state.py](packages/ziro-core/src/ziro/graph/state.py), docs + schema.
-- **Approach:** Ship **steering first, transport second**. Steering: enqueue the
-  new instruction onto the live child's input and let its next turn pick it up,
-  reusing the F-chat-queue pattern; guard against steering a finished/killed run.
-  Transport (optional, larger): add a remote-run adapter that maps
-  `start/check/update/cancel/list` onto an Agent-Protocol server keyed by
-  `graph_id`, mirror runs into an `async_tasks` state channel so `read`/`list`
-  work uniformly across local and remote children, and keep the same rights/cap
-  gating at dispatch. No stdout/stderr from the background thread (AGENTS.md
-  invariant).
-- **Depends on:** F9 + the shipped background-subagent lifecycle. Soft: the
-  chat-queue plumbing for the steer-message pattern.
-- **Parallel-safe:** Steering is additive (one new tool). The Agent-Protocol
-  transport adds a state channel, so batch its `state.py` field with the other
-  subagent state additions per the cross-cutting coordination rule.
-- **Risks:** Steering a run that already completed or was killed (no-op with a
-  clear message, never a crash); message-injection races with the child's turn
-  loop (single-writer queue); remote transport auth/secret handling (reuse the
-  MCP secret-scrub discipline); partial-failure semantics across local vs remote
-  children (uniform status via `async_tasks`).
-- **Acceptance:** A running background child accepts a mid-flight instruction and
-  its next turn reflects it; steering a finished/killed child fails cleanly;
-  (if transport lands) a child runs against an Agent-Protocol `graph_id` and shows
-  up in `list`/`read` like a local one; `uv run pytest` + `uv run mypy .` clean.
-- **Size:** L (steering); XL with Agent-Protocol transport.
+**Full specification: [#194](https://github.com/hRupanjan/ziro/issues/194).** Close the deepagents `async-subagents` API gap.
 
 ---
 
@@ -2302,94 +1973,13 @@ client-delegation half of ACP that moves a security boundary and so waits.
 
 ### F49 — ACP Front-End (`ziro-acp`)  *(Track J · post-F48)*
 
-- **Goal:** Ship a third face for the same engine: an **Agent Client Protocol**
-  server (JSON-RPC 2.0 over stdio) so editors that speak ACP drive Ziro directly,
-  with streaming output, tool-call visibility, permission prompts rendered by the
-  editor, and thread resume. Distributed as its own dist so a headless editor
-  integration installs **engine + protocol only, no TUI stack**.
-- **Codebase impact:** Additive and package-local. The seams already exist:
-  `TurnRunner.run_turn(human, renderer=, on_event=)` is the shared turn core
-  ([runner.py](packages/ziro-core/src/ziro/runtime/runner.py)), the resume loop
-  **already awaits async renderers** (`if hasattr(resp, "__await__")`), interrupt
-  envelopes are already JSON-serializable
-  ([interrupts.py](packages/ziro-core/src/ziro/graph/interrupts.py)), and the
-  checkpointer already resumes a thread across processes. No engine change is
-  expected beyond bug-level fixes.
-- **Files:** new `packages/ziro-acp/` with `pyproject.toml` (depends on
-  `ziro-core` **only**, never `ziro-cli`) and `src/ziro_acp/`: `server.py` (stdio
-  JSON-RPC loop, `main()`, loguru pinned to stderr), `session.py` (ACP session ↔
-  `TurnRunner` lifecycle), `translate.py` (pure mapping, unit-testable on plain
-  dicts like `turn_stream.py`); [pyproject.toml](pyproject.toml) gains the
-  `ziro-acp` console script.
-- **Approach:** v1 covers `initialize`, `session/new`, `session/load`,
-  `session/prompt`, `session/cancel`; outbound `session/update`
-  (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`,
-  `plan`, `available_commands_update`, `current_mode_update`), `session/set_mode`,
-  and `session/request_permission`. ACP `sessionId` maps 1:1 to ziro `thread_id`;
-  `session/load` resumes from the checkpointer and replays history as
-  `session/update` notifications. `ziro.io.turn_stream.StreamEvent`s map to the
-  update variants; `InterruptRequest.options` map onto ACP permission option kinds
-  and the chosen option returns as `InterruptResponse(action=…, source="human")`,
-  with `redact_args()` ([gate.py](packages/ziro-core/src/ziro/permissions/gate.py))
-  applied before any payload leaves the process. Mode and command updates are thin
-  reads of the existing `ziro/modes` and `CommandRegistry` surfaces. F07 handoff
-  interrupts have no ACP equivalent and ride `request_permission` with their own
-  options rather than inventing a method. Verify every method name against the
-  published spec before freezing acceptance.
-- **Depends on:** F48 (hard — `ziro-acp` cannot depend on `ziro-cli`, so the
-  `turn_stream` move must have landed). Soft: F14 commands, modes plan persistence.
-- **Parallel-safe:** Yes once F48 lands. New package, no shared files.
-- **Risks:** **stdout is the protocol channel** — one stray `print` or loguru line
-  corrupts JSON-RPC framing and desyncs the client; this is the recorded
-  never-write-stdout-from-the-graph-background-thread rule escalated from a frozen
-  TUI to an unparseable protocol. Also: a convenience import later dragging
-  `textual` across the `ziro-acp` → `ziro-core` edge and silently killing the
-  headless promise; `session/cancel` leaving a `session/prompt` unanswered instead
-  of returning a `cancelled` stop reason; unbounded live sessions each holding a
-  `TurnRunner` with MCP connections and a built graph (cap and close on idle);
-  `session/load` replay cost on a long thread.
-- **Acceptance:** A real ACP client opens a session, streams a reply, approves a
-  tool through the editor's permission UI, cancels mid-turn and gets a `cancelled`
-  stop reason, and reloads the thread after a process restart. A scripted-turn test
-  asserts **every stdout byte parses as JSON-RPC**. Import guards assert
-  `import ziro_cli` never pulls `ziro_acp`, and `import ziro_acp.server` never
-  pulls `textual`. `uv run pytest` + `uv run mypy .` clean.
-- **Size:** L.
+**Full specification: [#199](https://github.com/hRupanjan/ziro/issues/199).** Ship a third face for the same engine: an **Agent Client Protocol** server (JSON-RPC 2.0 over stdio) so editors that speak ACP drive Ziro directly, with streaming output, tool-call visibility, permission prompts rendered by the editor, and thread resume.
 
 ---
 
 ### F50 — ACP Client Delegation (`fs/*` + `terminal/*`)  *(Track J · backlog · net-new)*
 
-- **Goal:** Complete the ACP surface by routing file reads/writes through the
-  **editor** (`fs/read_text_file`, `fs/write_text_file`) so Ziro sees unsaved
-  buffers rather than stale disk, and mapping `terminal/*` onto the existing
-  background shell engine so the editor renders live command output.
-- **Codebase impact:** High, and it **moves a trust boundary** — unlike F49, this
-  is not translation. Today `deny_paths`, gitignore honoring, and
-  `ZIRO_STRICT_SECURITY` hold because the read happens in-process under
-  [ziro/fs](packages/ziro-core/src/ziro/fs); delegating means re-establishing those
-  guarantees over content fetched by a client Ziro does not control.
-- **Files:** `packages/ziro-acp/src/ziro_acp/` (fs + terminal bridges),
-  [ziro/fs](packages/ziro-core/src/ziro/fs) (a delegating backend behind the
-  existing validator seam), the background shell layer (terminal id ↔ durable
-  shell mapping).
-- **Approach:** Deferred pending a security review that answers: which validations
-  re-run on client-supplied content, what happens when the client reports a path
-  the local policy denies (deny wins), and how `ZIRO_STRICT_SECURITY` behaves when
-  the filesystem of record is the editor's. Terminals likely map onto the durable
-  file-backed shells rather than spawning a second execution path.
-- **Depends on:** F49; explicit security review. Soft: the F10 shell layer.
-- **Parallel-safe:** Yes (new package surface), but must not land before the
-  review.
-- **Risks:** Sandbox escape via a client-reported path outside the workspace;
-  gitignore/deny_paths silently bypassed because the bytes arrived over RPC;
-  divergence between the editor's buffer and disk during a write; a second
-  execution path competing with the durable background shells.
-- **Acceptance:** Reads reflect unsaved editor buffers; a path denied by local
-  policy stays denied regardless of what the client offers; terminal output streams
-  into the editor and maps to one durable shell; the security review's checks land
-  as tests; `uv run pytest` + `uv run mypy .` clean.
-- **Size:** L.
+**Full specification: [#206](https://github.com/hRupanjan/ziro/issues/206).** Complete the ACP surface by routing file reads/writes through the **editor** (`fs/read_text_file`, `fs/write_text_file`) so Ziro sees unsaved buffers rather than stale disk, and mapping `terminal/*` onto the existing background shell engine so the editor renders live command output.
 
 ---
 
@@ -2408,69 +1998,7 @@ Full design: [docs/superpowers/specs/2026-09-18-action-classifier-design.md](doc
 
 ### F51 — ActionClassifier (gating + routing, shadow-first)  *(Track D/LLM · post-F6/F9)*
 
-- **Goal:** A provider-neutral `ActionClassifier` consulted at two seams: the
-  permission gate (may move `allow` → `ask`, never the reverse) and subagent
-  spawn (validates the parent's route against legal alternatives). Both ship at
-  `mode: log`, which classifies and records but changes nothing, because no
-  threshold data exists yet and any number chosen today would be invented.
-- **Codebase impact:** Medium, additive. New `ziro/classifier/` package; one new
-  config loader; two call-site hooks; one JSONL sink. **No `AgentState` change,
-  no graph topology change.** `permissions/policy.py:evaluate` stays pure,
-  offline, and the sole authority for *opening* a gate: the classifier is rung
-  three after `evaluate` → `apply_mode`, in the same position modes already
-  occupy ([nodes.py:686](packages/ziro-core/src/ziro/graph/nodes.py:686)).
-- **Files:** new `ziro/classifier/` (`models.py` protocol + question/answer
-  types, `backends/`, `routing.py`, `gating.py`, `sink.py`),
-  [core/config.py](packages/ziro-core/src/ziro/core/config.py)
-  (`load_classifier_config`, matching the ~20 existing loaders),
-  [graph/nodes.py](packages/ziro-core/src/ziro/graph/nodes.py) (gating seam),
-  [subagents/orchestrator.py](packages/ziro-core/src/ziro/subagents/orchestrator.py:263)
-  (routing seam after `resolve_subagent_run_config`), `scripts/classifier-report.py`.
-- **Approach:** Tri-state `off | log | on` **per surface**, not a boolean, so
-  graduation is a one-word edit rather than a config migration. Backend is also
-  per surface because the two are different problems: routing is relevance
-  ranking (`local` CrossEncoder, reuses the RAG reranker and its warm-load
-  scheduling, no new dep), gating is reasoning about consequences (`llm` via the
-  existing `get_llm` / `resolve_tier_model` seam, following the
-  `get_summary_llm` precedent). `jev` (`langchain-typesafe`) is an import-guarded
-  optional extra for either. Routing asks **one `Choice` over enumerated legal
-  routes** built from `model_defaults`, never separate provider and tier
-  questions — parallel questions score independently, which would break the
-  "provider and model resolve as one pair" invariant; enumeration makes illegal
-  pairs unrepresentable. Scope filter reuses `modes_config.mutating_globs`, so
-  read-only tools never reach the classifier (Claude Code's cut: that is where
-  the volume is). Scope is identical in `log` and `on` so shadow samples come
-  from the population enforcement will face.
-- **Depends on:** F6 Permissions (shipped), F9 Subagents (shipped). **No F29 or
-  F43 dependency** — shadow observes what *was* chosen against what *could* be
-  and never needs to spawn cross-provider. Its samples are the evidence for
-  whether F43's cross-provider routing is worth building.
-- **Parallel-safe:** Yes — owns a new package plus two call-site hooks; no state
-  or topology change. Coordinate with F45 (both touch the permission seam).
-  Should land **before F48** or be rebased after it, since F48 moves every module
-  it touches.
-- **Risks:** A probabilistic model widening a gate (structurally prevented:
-  `allow` → `ask` only, and the other transitions are not representable);
-  classifier prompts riding LangChain callbacks into `cloud.langfuse.com` by
-  default (the `llm` backend **must** invoke with `config={"callbacks": []}`,
-  with a test asserting zero callback events); unbounded classifier calls
-  freezing a turn (hard per-call timeout, same hazard as the pre-fix MCP client);
-  prompt injection steering the classifier (three layers: non-instructable
-  routing backend, enumerated output space, and a single `build_classifier_input`
-  that no `ToolMessage` can reach); a miscalibrated classifier causing a prompt
-  storm (per-session circuit breaker pauses gating); fire-and-forget observers
-  writing to stdout from a background task (the TUI-freeze class) or being
-  garbage-collected mid-flight.
-- **Acceptance:** `off` is byte-equivalent to today and the existing permission
-  tests pass **unmodified**; `log` never changes a decision and never blocks, even
-  with a hanging backend; read-only tools never reach the classifier; an
-  exhaustive verdict-matrix test proves the final action is never wider than the
-  static verdict; gating `on` fails **closed** (timeout → `ask`) while routing
-  `on` falls through to the parent's pick; the breaker pauses gating at its
-  thresholds and resets correctly; the sink writes versioned records carrying only
-  `redact_args` output and joins human verdicts by `call_id`; one PTY e2e covers
-  gating `on` end to end; `uv run pytest` + `uv run mypy .` clean.
-- **Size:** L.
+**Full specification: [#195](https://github.com/hRupanjan/ziro/issues/195).** A provider-neutral `ActionClassifier` consulted at two seams: the permission gate (may move `allow` → `ask`, never the reverse) and subagent spawn (validates the parent's route against legal alternatives).
 
 ---
 
@@ -2486,168 +2014,13 @@ alone.
 
 ### F52 — Modular Install (optional deps + front-end extension points)  *(Track G/H · post-F21/F48)*
 
-- **Already in place (build on it, do not redo):** two dists (`ziro-core`,
-  `ziro`); real extras `guardrails-local` and `voice-local`; the F21 capability
-  plane installs a capability's declared extras on demand (`ziro[<extra>]` via
-  uv/pip, guided fallback); a `ziro.capabilities` entry-point group already
-  exists in `capabilities/registry.py::_load_entrypoint_capabilities` (no
-  package publishes one yet); F24/F26 lazy imports; policy `enabled: false`
-  means the tool is never registered.
-- **Goal:** Anything a user does not use can be left out of the install, in
-  both the engine and the front-end, and added later with one command
-  (`/capability add <x>` or `pip install "ziro[<x>]"`).
-- **Gap today:** `ziro-core` hard-depends on RAG (`faiss-cpu`, `onnxruntime`,
-  `tokenizers`, `huggingface-hub`, `langchain-text-splitters`, `pypdf`), prod
-  storage (`psycopg`, `langchain-postgres`, `langgraph-checkpoint-postgres`),
-  `langfuse`, `langchain-anthropic`, `langchain-community`, `ddgs`, `lsprotocol`
-  + `cattrs`, and `keyring`. `ziro` hard-depends on `textual`, so a REPL-only or
-  `-p`-only install is impossible. The TUI has no extension point: panels,
-  footer widgets and slash commands can only come from `ziro_cli` itself.
-- **Approach:**
-  1. **Dependency audit:** map each hard dependency to the subsystem that
-     imports it, and confirm those imports are function-local (the F24
-     torch-free pattern).
-  2. **New extras:** `rag`, `postgres`, `langfuse`, `anthropic`, `websearch`,
-     `lsp`, `keyring`, plus a `tui` extra on `ziro`. The base keeps what the
-     default path needs (LangGraph, SQLite, `langchain-openai` for OpenRouter).
-     `all` keeps today's behaviour, and the install scripts default to `all`, so
-     existing users see no change.
-  3. **One guard per subsystem:** each subsystem registers as a `Capability`
-     with its `extras`. If the deps are missing, its tools and nodes are not
-     registered and a single readable "install `ziro[x]`" note is shown.
-     Security-relevant features fail **closed** (guardrails already do).
-  4. **Turn on the entry-point groups:** document `ziro.capabilities` for
-     out-of-tree dists, and add front-end groups (`ziro.tui.panels`,
-     `ziro.commands`) so a separate package can add UI without editing
-     `ziro_cli`.
-- **Files:** both `pyproject.toml`s, `capabilities/{registry,builtins}.py`,
-  `core/config.py` (RAG and embeddings factories), `llm/providers/anthropic`,
-  `state/` (Postgres path), `lsp/`, `ziro_cli/main.py` (launch the REPL when
-  `textual` is absent), `ziro_cli/tui/app.py` (panel and command entry points),
-  `apps/web/public/install.{sh,ps1}`, `cli/upgrade.py`.
-- **Depends on:** F21 (shipped), F48 (shipped). Coordinate with F49 `ziro-acp`,
-  which wants exactly this bare core.
-- **Risks:** an `ImportError` deep in a turn instead of at registration (needs a
-  test that imports every module with optional deps blocked); `uv.lock` and CI
-  matrix growth; RAG and memory currently assume embeddings exist, so memory
-  needs a no-embeddings path; breaking `pip install ziro` users who expect
-  everything (mitigated by the `all` default in the install scripts).
-- **Acceptance:** a CI job installs bare `ziro-core` and runs `chat_once`
-  end to end with none of FAISS, ONNX, Postgres, Langfuse or `textual`
-  installed; a disabled-and-uninstalled capability never raises at startup or
-  mid-turn; `ziro` without the `tui` extra opens the REPL; a test package
-  registers a capability and a TUI panel through entry points; install-size
-  numbers recorded before and after; `uv run pytest` + `uv run mypy .` clean.
-- **Size:** XL. Can ship in slices, one extra per PR, starting with `rag` and
-  `postgres` (the largest).
+**Full specification: [#201](https://github.com/hRupanjan/ziro/issues/201).** Anything a user does not use can be left out of the install, in both the engine and the front-end, and added later with one command (`/capability add <x>` or `pip install "ziro[<x>]"`).
 
 ---
 
 ### F53 — Cross-OS Sandbox (`srt` first, native Python backends later)  *(Track B · post-F10)*
 
-- **Already in place:** F10 `mode: sandbox` in `shell_policy.yaml` prefixes
-  every `run_shell` argv with a user-written `sandbox_launcher` template
-  (`{workdir}/{cwd}/{image}/{scratch}`); `docs/audit-log.md` gives Docker, WSL
-  and nsjail examples; the `ziro-pdf:latest` image is the worked example. Always
-  on, whichever mode: `ShellGate` deny-list, `confine`, env scrubbing, timeouts,
-  process-tree kill (`core/proctree.py`, Windows job objects in
-  `core/winjob.py`), audit log. Plugin monitors spawn through the same seam
-  (`shell.spawn_with_config`).
-- **Goal:** A real filesystem and network boundary that works out of the box
-  on Linux, macOS and Windows, with no hand-written launcher and Docker optional.
-- **Gap today:** sandboxing is opt-in and needs Docker, WSL or a hand-written
-  nsjail line; there are no native backends. It covers only `run_shell` and
-  monitors: MCP stdio servers (`tools/mcp_client.py`), Claude Code hook commands
-  (`hooks/cc.py`), LSP servers (`lsp/server.py`) and plugin installers
-  (`plugins/{fetchers,node_deps}.py`) all spawn on the host. There is no network
-  policy beyond Docker `--network none`, no availability check, and no per-OS
-  escape tests.
-- **Decision (2026-10-26): `srt` first, native Python backends later.** Phase 1
-  uses Anthropic's `@anthropic-ai/sandbox-runtime` (`srt`, Apache-2.0, beta), the
-  runtime under Claude Code's sandbox. It already solves the hard parts on all
-  three OSes: macOS Seatbelt profiles, Linux `bubblewrap` + seccomp + no network
-  namespace, Windows (alpha) a dedicated `srt-sandbox` user + write-restricted
-  token + WFP firewall filters, and one host-side HTTP/SOCKS proxy with a domain
-  allowlist and a resolved-address check against DNS rebinding. Its CLI takes
-  argv directly (`srt [-s settings.json] <command...>`, or `-c "<string>"`), so it
-  fits the F10 launcher-prefix seam. Phase 2 replaces it with Python backends
-  behind the same interface, so phase 1 is not throwaway work.
-- **What other harnesses use (checked 2026-10-26):**
-
-  | Harness | macOS | Linux | Windows | Network |
-  |---|---|---|---|---|
-  | Claude Code | Seatbelt (via `srt`) | `bwrap` + seccomp (via `srt`) | none natively; WSL2 (`srt` has an alpha native mode) | host proxy, domain allowlist |
-  | Codex CLI | Seatbelt | `bwrap` + seccomp (Landlock now a legacy fallback) | native: sandbox users + restricted tokens + firewall rules (`elevated`), or restricted token only (`unelevated`) | off by default |
-  | Cursor | Seatbelt | Landlock + seccomp + overlay FS | WSL2 | off by default, opt-in |
-  | Gemini CLI | Seatbelt profiles (`permissive`/`restrictive`/`strict` × `open`/`proxied`) | Docker, Podman, gVisor (`runsc`), LXC | Low integrity level via `icacls`, or Docker | per profile; proxy option |
-  | OpenCode, Goose, Cline, Aider | none built in (permission prompts; Goose: optional Docker) | same | same | none |
-
-  Takeaways: every harness with a native sandbox uses Seatbelt on macOS; on
-  Linux the field converged on `bwrap` + seccomp (Codex moved off Landlock
-  because it cannot isolate Unix sockets); on Windows only Codex ships a
-  mature native sandbox, the rest use WSL2. A community OpenCode plugin
-  (`opencode-sandbox`) wraps commands with `srt`, the same plan as phase 1.
-- **Approach:**
-  1. **One interface:** a `SandboxBackend` protocol (`available()`,
-     `wrap(argv, policy) -> argv + env`) and a `SandboxPolicy` value object
-     (read-write roots = workspace + scratch, denied reads such as `~/.ssh`,
-     network `off | allowlist | on`, env passthrough).
-  2. **Phase 1, `srt` backend:** render `SandboxPolicy` to an `srt` settings
-     JSON per session (in scratch, outside every writable root) and prefix argv
-     with `srt -s <file>`. `available()` checks for `srt` on PATH and its
-     per-OS needs (`ripgrep` everywhere; `bubblewrap` + `socat` on Linux, plus
-     the Ubuntu 24.04+ AppArmor userns note; `srt windows-install` done on
-     Windows). Install path: a `sandbox` capability (F21) that installs `srt`
-     globally, outside the project, never into a writable root. `template`
-     keeps today's `sandbox_launcher` as the escape hatch.
-  3. **Route every spawner through it:** MCP stdio, hook commands and LSP
-     servers move onto the same spawn seam, with a per-surface policy (Claude
-     Code leaves these unsandboxed; doing it is a step past parity).
-  4. **Show it to the user:** a doctor check reports which backend is active
-     and what it enforces; the TUI footer shows a sandbox badge; a blocked
-     network request surfaces as an `ask` through the existing HITL path.
-  5. **Phase 2, native Python backends:** Linux `bwrap` + a seccomp filter
-     (follow Codex, not Landlock-only); macOS a generated Seatbelt profile via
-     `sandbox-exec`; Windows sandbox users + restricted tokens + firewall rules
-     (Codex's `elevated` design), with WSL2 as the fallback; a Python port of
-     the domain-allowlist proxy. Each replaces `srt` per OS only after it
-     passes the same escape suite. `auto` picks the strongest available.
-- **Files:** new `ziro/sandbox/` (`models.py`, `select.py`,
-  `backends/{srt,template}.py`; phase 2 adds `backends/{bwrap,seatbelt,
-  windows}.py` and `proxy.py`), `tools/shell.py`, `tools/shell_models.py`,
-  `tools/mcp_client.py`, `hooks/cc.py`, `lsp/server.py`, `core/config.py`
-  (`load_sandbox_config`), `capabilities/builtins.py`, `config_doctor/`,
-  `docs/audit-log.md`.
-- **Depends on:** F10 (shipped). Hard: a security review before any backend is
-  allowed to be selected by `auto`. Unblocks F46 (code-interpreter subagents)
-  and F50 (ACP terminal delegation), which both need a sandbox decision.
-- **Risks:**
-  - `srt` is beta (config format may change: pin a version), needs Node (a new
-    runtime dependency for the sandbox path only), and its Windows mode is alpha
-    and breaks Schannel TLS clients (PowerShell `Invoke-WebRequest`, NuGet,
-    winget, cargo).
-  - Linux `srt` globs cover only files that exist at wrap time; seccomp
-    blocks nested user namespaces (rootless podman, Chromium) unless weakened.
-  - `sandbox-exec` is deprecated by Apple (every harness above still relies on
-    it). Seatbelt escapes have happened in practice (Cursor "Beltdown2", a
-    workspace `.git/` path), so the deny list must cover `.git/hooks` and
-    config.
-  - Tools that ignore `HTTP(S)_PROXY` (plain `ssh`, most DB drivers) and all
-    UDP lose network inside the sandbox.
-  - MCP servers that legitimately need the network or `$HOME`; bash-parity
-    mode (`_resolve_bash`, Git Bash) under a restricted token.
-  - Claiming a boundary that is not there: each backend states in the doctor
-    output what it does not cover.
-- **Acceptance:** on `ubuntu-latest`, `macos-latest` and `windows-latest`, CI
-  shows that a sandboxed command cannot write outside the workspace and scratch
-  (including `.git/hooks`), cannot read a denied path, and cannot reach a
-  non-allowlisted host, while normal project commands still pass; `auto` falls
-  back with a clear note when no backend is available and never silently runs
-  on the host while claiming to be sandboxed; MCP stdio and hook commands run
-  under the policy; `uv run pytest` + `uv run mypy .` clean.
-- **Size:** XL overall. Phase 1 (`srt` + interface + `run_shell`) is M; ship
-  Linux and macOS first, Windows behind a flag while `srt` Windows is alpha.
-  Phase 2 is per OS, L each.
+**Full specification: [#202](https://github.com/hRupanjan/ziro/issues/202).** A real filesystem and network boundary that works out of the box on Linux, macOS and Windows, with no hand-written launcher and Docker optional.
 
 ---
 
@@ -2663,197 +2036,19 @@ agent harness.
 
 ### F54 — System Information Tool + Date/Time Context  *(Track D · standalone)*
 
-- **Goal:** The agent knows its host: current date and time with timezone,
-  OS and version, architecture, shell and interpreter in use (bash parity or
-  host), workspace root, sandbox mode, and basic resources. Date and time are
-  always present; the rest is one tool call away.
-- **Gap today:** no context provider or system-prompt block carries the date,
-  time or OS (`context/providers.py` has AGENTS.md, mode, memory, todos, hooks
-  and monitors only). The model infers the date from training data.
-- **Approach:**
-  1. **`DateTimeProvider`** (new built-in `ContextProvider`): local date, time,
-     timezone name and UTC offset, plus OS family. It reuses the diff-based
-     snapshot mechanism, so it re-renders only when the date or timezone
-     changes, not every turn (time-of-day stays accurate via the tool).
-  2. **`system_info` tool** (core namespace, read-only, no permission prompt):
-     returns structured JSON: `datetime` (local ISO, UTC ISO, tz, epoch),
-     `os` (family, release, version), `arch`, `python`, `shell` (resolved
-     interpreter from `shell_policy.yaml`: bash path or host shell),
-     `workspace_root`, `scratch_dir`, `sandbox` (mode and backend once F53
-     lands), `resources` (CPU count, memory total/available via `psutil`,
-     already a dependency), `locale`. Optional `sections` arg to fetch a subset.
-  3. **Privacy:** no environment variables, no hostname or username unless
-     `system_info_policy` opts in (`include_identity: false` default); paths
-     are already known to the agent. Output passes through the existing tool
-     text cap.
-  4. **Subagents and headless:** the provider and tool apply to children and
-     `-p` runs as well; a forked child inherits the parent's snapshot.
-- **Files:** `context/providers.py` (`DateTimeProvider`, added to
-  `builtin_providers`), new `tools/system_info.py`, `tools/bootstrap.py`
-  (register in the core set), `core/config.py` (optional policy loader),
-  docs.
-- **Depends on:** nothing. Soft: F53 (sandbox field), F55 (the scheduler wants
-  the agent to reason in local time).
-- **Parallel-safe:** Yes — one new provider, one new tool; no topology or
-  `AgentState` change.
-- **Risks:** prompt-cache churn if the provider re-rendered every turn (it
-  re-renders on date change only); leaking identity (off by default); clock or
-  tz misconfiguration on the host (report what the OS says, include UTC).
-- **Acceptance:** a fresh turn's system prompt contains today's date and the
-  timezone; asking "what day is it" needs no tool call; `system_info` returns
-  the documented keys on Linux, macOS and Windows CI; identity fields absent by
-  default; the context block does not change between two turns on the same
-  day; `uv run pytest` + `uv run mypy .` clean.
-- **Size:** S.
+**Full specification: [#192](https://github.com/hRupanjan/ziro/issues/192).** The agent knows its host: current date and time with timezone, OS and version, architecture, shell and interpreter in use (bash parity or host), workspace root, sandbox mode, and basic resources.
 
 ---
 
 ### F55 — Scheduler: Wakeups and Cron Schedules  *(Track E · post-F13)*
 
-- **Goal:** An agent (or the user) can schedule work: wake this thread at a
-  date/time or after a delay, or run a prompt on a cron schedule, and have it
-  fire whether the TUI is open or not.
-- **Already in place:** the F13 `WorkerPool` runs headless background turns and
-  recovers orphaned jobs from the store after a restart; the TUI already has a
-  wake path for plugin monitors and `auto_reinvoke` (`_pending_wakes`); the
-  headless gate (plugins' dangerous parts off, `ask` → deny) already applies to
-  unattended runs. Claude Code's `ScheduleWakeup` is mapped to nothing in
-  `plugins/tool_map.py`.
-- **Approach:**
-  1. **One schedule record** in the store, namespace `("schedules", user_id)`:
-     `{id, kind: once|cron, at | cron_expr, tz, prompt, thread_id, agent_id,
-     flavour, workspace, target: thread|job, created_by: agent|user, enabled,
-     next_run, last_run, last_status}`. Times stored in UTC with the creating
-     timezone, so DST shifts are explicit.
-  2. **Tools (deferred namespace `schedule`, permission-gated):**
-     `schedule_wakeup(at | delay, prompt)` for one-shot,
-     `create_schedule(cron, prompt)`, `list_schedules`, `delete_schedule(id)`.
-     Cron is standard 5-field; a small in-house parser (no new dependency)
-     with tests over DST and month-end edges. F06 defaults: `schedule:*` is
-     `ask`, so a model cannot create recurring work without the user agreeing.
-  3. **Two fire paths, one record:**
-     - **In session:** `TurnRunner.session()` runs a scheduler task that
-       sleeps until the next due record for open threads and injects the prompt
-       through the existing wake path (queued to the turn boundary, never
-       barging into a running turn).
-     - **Out of session:** due records become `WorkerPool` jobs (headless,
-       same gate as queue jobs). `ziro schedule run` is a small long-lived
-       loop, and `ziro schedule install` writes an OS entry that starts it:
-       systemd user timer (Linux), launchd agent (macOS), Task Scheduler
-       (Windows). Nothing installs itself without that command.
-  4. **Missed runs:** a once-schedule that was due while nothing ran fires once
-     on next start; a cron schedule fires at most once for missed windows
-     (`catch_up: one|none`, default `one`).
-  5. **Surfaces:** `/schedule` (list, pause, delete) in TUI and REPL, a TUI
-     panel row per schedule, and the result of an out-of-session run lands in
-     its thread so the user sees it on next open.
-  6. **Plugin parity:** map Claude Code `ScheduleWakeup` onto
-     `schedule_wakeup` in `plugins/tool_map.py`.
-- **Files:** new `ziro/scheduler/` (`models.py`, `cron.py`, `store.py`,
-  `runner.py`, `tools.py`, `os_install.py`), `runtime/runner.py` (in-session
-  task), `queue/worker.py` (job handoff), `ziro_cli/cli/` (`schedule`
-  subcommand), `ziro_cli/commands/builtins.py` (`/schedule`),
-  `ziro_cli/tui/app.py` (wake injection), `plugins/tool_map.py`,
-  `core/config.py` (`load_schedule_config`), docs.
-- **Depends on:** F13 queue (shipped), F06 permissions (shipped). Soft: F54
-  (local-time reasoning), F53 (unattended runs are the case that most needs a
-  sandbox).
-- **Parallel-safe:** Yes — new package; touches `runner.py` and `app.py` at one
-  seam each.
-- **Risks:** runaway recurring cost (permission `ask`, a per-user cap on active
-  schedules, a minimum interval, and every run tagged in Langfuse); prompt
-  injection creating schedules (the `ask` gate; headless runs cannot create
-  schedules unless policy allows); timezone and DST bugs (UTC storage + tests);
-  double firing when both the TUI and `ziro schedule run` are alive (a store
-  lease per record); OS scheduler differences (each installer is opt-in and
-  has an uninstall); never write stdout/stderr from the scheduler task (the
-  TUI-freeze rule).
-- **Acceptance:** `schedule_wakeup(delay=60s)` in an open TUI injects the prompt
-  into that thread at the next turn boundary; a cron schedule fires on time via
-  `ziro schedule run` with the TUI closed and its reply is in the thread on
-  next open; a restart after a missed window fires once; the same record never
-  fires twice with two runners alive; creating a schedule asks for approval by
-  default; `ziro schedule install` / `uninstall` work on Linux, macOS and
-  Windows CI; cron parser tests cover DST and month-end; `uv run pytest` +
-  `uv run mypy .` clean.
-- **Size:** L.
+**Full specification: [#198](https://github.com/hRupanjan/ziro/issues/198).** An agent (or the user) can schedule work: wake this thread at a date/time or after a delay, or run a prompt on a cron schedule, and have it fire whether the TUI is open or not.
 
 ---
 
 ### F56 — Harness Orchestration Groundwork (external agents as subagents)  *(Track D/J · post-F9 · groundwork)*
 
-- **Goal:** Lay the seam so the existing spawn system can run a child on an
-  **external agent harness** (Claude Code, Codex CLI, Gemini CLI, OpenCode, or
-  another ziro) as well as on a ziro graph, with the same `spawn_subagent`
-  surface, background lifecycle, caps and trace. This item is the groundwork:
-  the interface, one reference backend, and the safety rules. Breadth comes
-  later.
-- **Already in place:** `spawn_subagent` / `dispatch_subagents`, background
-  children with `read` / `kill`, spawn caps and depth limits, the namespaced
-  child thread, one folded-back `ToolMessage`, `SubagentLibrary` sources, the
-  F47 plan for remote children over Agent Protocol, the F49 plan for an ACP
-  front-end, and process-tree cleanup in `core/proctree.py`.
-- **Gap today:** `run_subagent` always calls `build_graph`; there is no
-  notion of a child that is not a ziro graph.
-- **Approach:**
-  1. **`ChildBackend` protocol** in `subagents/backends/`: `start(task,
-     spec, ctx) -> handle`, `read(handle)`, `steer(handle, msg)` (optional,
-     F47), `kill(handle)`, `result(handle) -> SubagentRunResult`. Today's path
-     becomes `GraphBackend` with no behaviour change.
-  2. **Harness children are declared, not improvised.** An `*.agent.md` gets
-     `backend: harness` plus `harness: claude-code | codex | gemini | opencode
-     | acp:<command>`; the model never names a binary or command line. The
-     child menu marks them so the parent knows what it is delegating to.
-  3. **One reference backend: ACP client.** ACP (the same protocol F49 serves)
-     is the most portable way to drive another harness with structured
-     events. Phase 1 adds an ACP client backend plus per-harness launch
-     presets; a plain headless-CLI preset (`claude -p`, `codex exec`) is a
-     fallback where ACP is not available.
-  4. **Routing and credentials:** the harness child takes the F43 `route` where
-     the harness supports choosing a model; otherwise the route is refused for
-     that child. A child `ziro` gets `--home <name>` (a name, never a value) and
-     reads its own secrets from that home's F57 store, so one instance can
-     orchestrate another on a separate account, plan or subscription, with
-     fully separate settings like two `CLAUDE_CONFIG_DIR`s. The parent can
-     **discover** other homes (names and which secrets are set, from the F57
-     homes index) to choose one, but it can never read or change another
-     home's values: the `work` instance edits only `work` keys and the
-     `personal` instance only `personal` keys (F57 item 5). A child cannot
-     change the parent's home either. Other harnesses use their own login;
-     ziro passes no secret unless a grant names it.
-  5. **Safety (the hard part).** ziro cannot enforce its permission ceiling
-     inside another harness, so (AGENTS.md: a subagent evaluates its own
-     policy): a harness child is treated as **shell + write capable** and is
-     only spawnable when the parent's rights already include both; it runs
-     under the F53 sandbox when one is available and the policy says
-     `require_sandbox: true` (default); its env is scrubbed to an allowlist;
-     default **off** in `subagent_policy.yaml` (`harness_children: false`);
-     never in headless queue jobs unless policy allows.
-  6. **Accounting:** the child's own cost and token use, when the harness
-     reports it, land in the spawn trace and Langfuse as a child span.
-- **Files:** new `subagents/backends/{__init__,graph,acp,cli}.py`,
-  `subagents/orchestrator.py` (dispatch on backend), `subagents/models.py`
-  (`harness_children`, `require_sandbox`), `core/agent_md.py` (`backend`,
-  `harness`), `subagents/tool.py` (menu marking), docs.
-- **Depends on:** F9 (shipped). Soft: F43 (route), F57 (per-home secrets, `--home`), F47 (steering + remote
-  transport share the `ChildBackend` seam), F49 (ACP types reused by the
-  client), F53 (sandbox; strongly recommended before enabling by default).
-- **Parallel-safe:** Mostly — the backend refactor touches `run_subagent`;
-  land it before F44/F45/F47 or coordinate with them.
-- **Risks:** a harness child escaping ziro's permission ceiling (the shell +
-  write precondition, sandbox requirement and default-off flag); credentials
-  of the external harness (inherited only through the env allowlist, never
-  copied into prompts); cost blow-up from nested agents (spawn caps apply; the
-  child's own spend is surfaced); protocol drift across harness versions
-  (presets pinned, the ACP backend is the stable path); zombie processes
-  (registered with `core/proctree`, killed with the session).
-- **Acceptance:** with `GraphBackend` only, every existing subagent test
-  passes unmodified; with the flag on, a declared ACP harness child starts,
-  streams progress into `read_subagent`, can be killed, and folds back one
-  `ToolMessage`; a parent without shell + write rights cannot spawn it; with
-  `require_sandbox: true` and no sandbox available the spawn is refused with
-  a readable reason; `uv run pytest` + `uv run mypy .` clean.
-- **Size:** L (groundwork). Each additional harness preset is S.
+**Full specification: [#200](https://github.com/hRupanjan/ziro/issues/200).** Lay the seam so the existing spawn system can run a child on an **external agent harness** (Claude Code, Codex CLI, Gemini CLI, OpenCode, or another ziro) as well as on a ziro graph, with the same `spawn_subagent` surface, background lifecycle, caps and trace.
 
 ---
 
@@ -2867,304 +2062,13 @@ wait for the turn to end; there is no way to correct an agent mid-turn.
 
 ### F57 — Secret Store Out of the Agent's Reach  *(Track B · security)*
 
-> **Replan 2026-10-26:** a **profile is a ziro home** (`ZIRO_HOME`, ziro's
-> equivalent of Claude Code's `CLAUDE_CONFIG_DIR`). Each home has its own
-> settings, plugins, trust, data and secrets, so isolation comes from the
-> directory, not from sections inside one shared store. Secrets use envelope
-> encryption (one encrypted file per home, its key in the OS keyring), behind
-> a core interface that embedders and every front-end share.
+**Full specification: [#196](https://github.com/hRupanjan/ziro/issues/196).** API keys, subscription tokens and other secrets are set only by the user, through a front-end dialog or CLI, stored encrypted outside any file the agent may read, and used by ziro on the agent's behalf.
 
-- **Goal:** API keys, subscription tokens and other secrets are set only by
-  the user, through a front-end dialog or CLI, stored encrypted outside any
-  file the agent may read, and used by ziro on the agent's behalf. The agent
-  never sees, reads, prints or passes on a secret value through any tool.
-  Several accounts, plans or subscriptions run side by side as separate ziro
-  homes, like separate `CLAUDE_CONFIG_DIR`s.
-- **Already in place:**
-  - `ZIRO_HOME` relocates the whole user root
-    (`core/paths.py::resolve_user_root()`: `.env`, plugins, marketplaces,
-    trust records, threads index, user data).
-  - Onboarding and the CLI prompt for keys with hidden input (`getpass`), but
-    then write them in plaintext to `<home>/.env` (`state/env_store.py`), and
-    `load_env_layers()` loads every layer (repo `.env`, trusted project
-    `.env`, `<home>/.env`) into `os.environ`.
-  - Custom providers (`llm/custom.py`) already give a second account of a
-    provider its own label and key var within one home.
-  - Plugin `userConfig` sensitive values already live only in the OS keyring
-    (`plugins/user_config.py`; `keyring_available()` refuses plaintext
-    backends). `cryptography` (50.0) is already installed, pulled in by
-    `keyring` and `mcp[crypto]`.
-  - Partial shields: `fs` deny list blocks `.env` / `.env.*`
-    (`fs/models.py`); `run_shell` scrubs its env to `env_passthrough`; the
-    egress guard flags commands that reference `.env` or key files
-    (`hooks/guards.py`, a backstop, not a boundary).
-- **Gap today:**
-  - A host-mode shell can still read `<home>/.env` with any interpreter (the
-    guard is regex-based).
-  - Keys sit in `os.environ` of the agent process, and user-configured MCP
-    stdio servers inherit the **full** environment
-    (`tools/mcp_client.py::_child_env`).
-  - A project `.env` can hold keys inside the workspace.
-  - Nothing stops a key value from appearing in a tool result, transcript or
-    Langfuse trace.
-  - **`ZIRO_HOME` isolation leaks in three places:**
-    `llm/custom.py::CUSTOM_PROVIDERS_FILE` and
-    `ziro_cli/tui/theme.py::HOME_THEMES` hardcode `~/.ziro` instead of
-    `resolve_user_root()`, and plugin `userConfig` secrets use one keyring
-    service (`ziro-plugins`, account `<plugin_id>:<key>`) shared by every
-    home, so two homes with the same plugin overwrite each other's secret.
-- **Approach:**
-  1. **Core owns the interface, not the storage choice.** `ziro-core` gets a
-     `SecretStore` protocol (`get(name)`, `names()`, bound to one home or
-     tenant), the same pattern as `BaseStore` / `LLMAdapter`. Provider
-     connection resolvers (`llm/providers/*/connection.py`, `llm/custom.py`),
-     MCP OAuth and headers, and plugin `userConfig` read through it. SDK
-     agents stay hermetic: `create_agent(..., secrets=<store>)` or injected
-     connections, and core never assumes a keyring exists (F52 makes
-     `keyring` an optional extra). Writing is a front-end job: `ziro_cli`
-     (TUI dialog, `/secrets`, `ziro secrets`, onboarding) and later
-     `ziro-acp` (F49) write through the same interface. Onboarding stays
-     config-free (AGENTS.md) and calls the store directly.
-  2. **One home = one profile.** Launch with `ZIRO_HOME=~/.ziro-work ziro` or
-     the new `ziro --home work` shorthand (`~/.ziro-<name>`, or a path). Two
-     instances on two homes are fully isolated, the same way two
-     `CLAUDE_CONFIG_DIR`s are. Fix the three leaks above so a home really
-     holds everything user-level.
-  3. **Envelope encryption per home.** The default desktop backend is
-     `EncryptedFileStore`: the home's secrets live in `<home>/secrets.enc`
-     (AES-GCM via `cryptography`, declared as a direct dependency), encrypted
-     with that home's own data key. The file is not a `.env`:
-     `load_env_layers()` would otherwise load the ciphertext, or decrypted
-     values, into `os.environ`. `.env` stays for settings that are not
-     secret; the ciphertext is useless without the key, so a home can be
-     backed up. Where the data key comes from is a `KeySource`:
-     - **OS keyring** (default): one entry per home, service `ziro`, account
-       `data-key:<home-id>`. `<home-id>` is a stable id written once into
-       `<home>/home.json` (not the path, so moving the directory keeps the
-       key). One entry per home instead of one per secret means fewer OS
-       prompts and no per-entry size limit (Windows Credential Manager caps an
-       entry at about 2.5 KB; subscription tokens can be larger).
-     - **Passphrase** (headless boxes, WSL, containers without a Secret
-       Service): key derived with scrypt; asked once per session by the
-       front-end.
-     - **`ZIRO_SECRETS_KEY` env** (CI): the documented less-safe path.
-     - **KMS** (servers): the data key is stored wrapped and unwrapped by a
-       cloud KMS or Vault transit key at start. Optional extra, see item 11.
-     Core never chooses a key source on its own: the front-end (or the
-     embedding host) builds the store with its key source and hands it to
-     core. The YAML-config path reads one setting in the home,
-     `secrets: {backend, key_source}`, resolved by the front-end at launch.
-  4. **Concurrent and orchestrated instances.** Each process loads only its
-     own home. A child `ziro` launched by another (F56, or a plain subprocess)
-     is started with `--home <name>` and decrypts its own secrets. No value
-     crosses a process boundary or appears in a prompt. So an instance on the
-     `personal` home can orchestrate one on the `work` home, billed to a
-     separate account, plan or subscription.
-  5. **Discover all homes, read and write only your own.** Each home
-     registers its name, path and `<home-id>` (never values) in a small shared
-     index in the platform's user state dir (`$XDG_STATE_HOME/ziro/homes.json`,
-     `~/Library/Application Support/ziro/`, `%LOCALAPPDATA%\ziro\`), and lists
-     which secret names are set in its own `home.json`. Any instance can list
-     the other homes and their secret names (so a parent can pick
-     `--home work` for a child), but it can neither read nor change another
-     home's values: the store is bound to the instance's own home, the
-     front-ends offer no way to target another one, and the other home's file
-     cannot be decrypted without a key the process never loads. The `work`
-     instance changes only `work` keys; the `personal` instance changes only
-     `personal` keys. Honest limit: all keyring entries belong to the same OS
-     user, so a same-user process could fetch another home's keyring entry
-     directly. The separation is enforced by ziro's API and by F53's sandbox
-     (no keyring access from agent commands); for hard separation, use the
-     passphrase key source per home or separate OS users.
-  6. **Set only by the user.** TUI: a `SecretsModal` for the current home
-     (names with set/unset state, never values; set, replace, delete) opened
-     from onboarding, `/secrets` and the capability panel. REPL: `/secrets`
-     with hidden input. CLI: `ziro [--home H] secrets set|list|delete NAME`
-     (value from a hidden prompt or stdin, never argv). Onboarding writes to
-     the store instead of `.env`.
-  7. **No tool can touch it.** There is no agent tool for secrets. Values are
-     resolved at the call site and handed to the client object, never
-     exported to `os.environ`.
-  8. **Child processes get secrets only by explicit grant.** A per-server or
-     per-tool `secrets: [NAME]` list injects named values from the current
-     home into that child's env; user MCP servers move from full env to
-     allowlist + granted secrets; `run_shell` never gets one unless the agent
-     config grants it, and the grant is shown in the permission prompt.
-  9. **Redaction.** A filter over tool results, transcripts, logs and Langfuse
-     metadata replaces any known secret value (and common key shapes) with
-     `[secret:NAME]`.
-  10. **Migration.** On first run after upgrade, keys found in `<home>/.env`
-     or a trusted project `.env` are offered for import (into the current
-     home, or a project's keys into a new home named after it) and then
-     removed from the file, with a backup the user can delete. `.env` keys
-     keep working as a deprecated fallback, with a `config doctor` warning.
-  11. **Servers and API backends (no keyring, often many tenants).** Do not
-     use files on disk; use the platform's secret manager through a
-     `SecretStore` adapter:
-     - `EnvSecretStore` (built in): reads values the platform injects as env
-       vars under their plain names (`OPENROUTER_API_KEY`): Kubernetes
-       secrets, Docker/compose secrets, systemd credentials. One process
-       serves one home, as on the desktop. Simple deployments need nothing
-       else.
-     - Adapters for AWS Secrets Manager, GCP Secret Manager, Azure Key Vault
-       and HashiCorp Vault ship as optional extras or third-party packages
-       through a `ziro.secret_stores` entry-point group (F52), so core takes
-       no cloud SDK dependency.
-     - Multi-tenant hosts map **one tenant = one store** and pass it per
-       request: `create_agent(..., secrets=store)`. The rule of item 5
-       applies: a request resolves only its own tenant's store.
-     - Prod mode (`DATABASE_URL`) may optionally keep encrypted secrets in
-       Postgres with a KMS-wrapped key (`DbSecretStore`), for hosts that want
-       rotation without redeploying; not the default.
-     In every case core only calls `SecretStore.get(name)` at the point of
-     use; where the value lives is the host's decision.
-- **The honest limit:** any process running as the same OS user can ask the
-  keyring for the data key, including a host-mode `run_shell` command
-  (`keyring get`, macOS `security find-generic-password`). Encryption makes a
-  stolen file useless; it does not stop a same-user process from fetching the
-  key. The real boundary is **F53**: the sandbox denies keyring access
-  (Seatbelt denies the keychain service, `bwrap` withholds the D-Bus socket)
-  and the secrets file. F57 ships the store; F53 makes it unreachable.
-- **Files:** new `ziro/secrets/` (`store.py` protocol, `encrypted_file.py`,
-  `key_sources.py` (keyring, passphrase, env; KMS behind an extra),
-  `env_store.py` (`EnvSecretStore`), `homes.py` (`home.json`, the shared
-  homes index, the own-home guard), `redact.py`, `migrate.py`), the
-  `ziro.secret_stores` entry-point group, `core/paths.py` (`--home`),
-  `state/env_store.py`, `core/config.py` (`get_api_key` → store lookup),
-  `llm/providers/*/connection.py`, `llm/custom.py` (honour `ZIRO_HOME`),
-  `ziro_cli/tui/theme.py` (honour `ZIRO_HOME`), `agent.py` / `spec.py`
-  (`secrets=`), `tools/mcp_client.py` (`_child_env`), `tools/shell.py`,
-  `plugins/user_config.py` (move into the home's store, or at least
-  namespace the keyring account by `<home-id>`), `ziro_cli/onboarding/`,
-  `ziro_cli/tui/` (`SecretsModal`), `ziro_cli/commands/builtins.py`
-  (`/secrets`), `ziro_cli/cli/` (`secrets` subcommand, `--home`),
-  `config_doctor/`, both `pyproject.toml`s (`cryptography`), docs.
-- **Depends on:** nothing hard. Soft but strongly recommended: **F53** (blocks
-  keyring and file access from sandboxed commands). Coordinate with **F52**
-  (`keyring` optional; passphrase and env key sources cover its absence),
-  **F43** (instances in routes) and **F56** (`--home` handoff).
-- **Parallel-safe:** Mostly — touches every key lookup; coordinate with F52.
-- **Risks:** losing the data key loses the home's secrets (export/rotate
-  command, clear warning, the passphrase source as a recovery path); keyring
-  unavailable or locked (fall back to passphrase with a doctor message); the
-  agent reaching secrets through a granted child (grants are explicit and
-  shown); redaction missing a transformed value (defence in depth, not the
-  boundary); concurrent writers corrupting the file (atomic write under a
-  file lock, like the plugin ledger); migration losing a key (backup first,
-  verify the import before removing).
-- **Acceptance:** a fresh install stores the provider key in
-  `<home>/secrets.enc` with only that home's data key in the keyring, and no
-  `.env` contains it; the same works with the passphrase source on a box
-  without a keyring; `read_file`, `glob_files` and a sandboxed `run_shell`
-  cannot reveal a value; `os.environ` of the agent process holds no provider
-  key after startup; two instances on the `personal` and `work` homes run at
-  the same time on separate OpenRouter accounts; an instance on `work` lists
-  the `personal` home and its secret names but cannot read or change a
-  `personal` value, and `/secrets` there edits only `work`; with two homes,
-  custom providers, themes and plugin `userConfig` secrets stay separate; a
-  child `ziro` started with `--home work` uses that account and no value
-  appears in its argv, env or prompt; a user MCP server without a grant does
-  not see the key; a key echoed into a tool result shows as `[secret:NAME]`
-  in the transcript and Langfuse; `/secrets` and `ziro secrets` never print a
-  value; an SDK agent built with `create_agent(secrets=...)` works with no
-  keyring installed; a server deployment with `EnvSecretStore` runs with keys
-  injected as env vars, and a multi-tenant host resolves only the request's
-  tenant store; migration imports and removes keys from `.env`;
-  `uv run pytest` + `uv run mypy .` clean.
-- **Size:** L.
 ---
 
 ### F58 — Message Queue Revamp + `/steer`  *(Track E · post-F13)*
 
-- **Goal:** One queue for everything the user sends while the agent is busy,
-  including multi-agent turns where background subagents are still running.
-  Two ways in:
-  - **Normal message:** waits in the queue and is delivered when the agent is
-    idle (the parent turn has ended).
-  - **`/steer <message>`:** enters the running turn at the next safe point and
-    the agent sees it before its next model call, so the user can correct
-    course without stopping the turn.
-- **Already in place (what we build on):**
-  - **TUI:** typing during a turn is never dropped: `_submit` appends to
-    `_pending_input` and prints `queued (after current turn)`; `_drain_pending`
-    replays the lines, together with `_pending_wakes` and `_pending_reinvokes`,
-    at the turn boundary. Subagent completion events and monitor lines have
-    their own lists (`_pending_subagent_events`, `_pending_monitor_lines`).
-  - **REPL:** `InflightBuffer` (`queue/inflight.py`, an `asyncio.Queue` with
-    `inflight_max_depth`); one line per turn boundary, never jumping an open
-    approval.
-  - **Background:** `WorkerPool` / `JobRegistry` for durable headless jobs.
-  - **Mid-turn text already reaches the model in one form:** hook decisions
-    carry a `payload.message` (the loop guards in `hooks/guards.py`), and
-    `turn_notices` flow through `graph/nodes.py`.
-  - **`/stop`** aborts a turn.
-- **Gap today:**
-  - No `/steer`, and no way to put user text into a running turn.
-  - Slash commands typed mid-turn are queued like chat (only `/quit` is
-    handled while busy, `_try_local_command`).
-  - The TUI and the REPL keep separate queue implementations, and the TUI's
-    is several parallel lists instead of one ordered queue.
-  - The queue is not visible or editable: you cannot list, reorder, edit or
-    drop a queued line.
-  - "Idle" means the parent turn ended; background subagents may still be
-    running, and a queued line then starts a turn alongside them without the
-    user knowing.
-- **Approach:**
-  1. **One `SessionQueue` in core** (`ziro/queue/session.py`), shared by TUI
-     and REPL: ordered items `{id, kind: message|steer|wake|reinvoke|command,
-     text, created_at, source}`; the TUI's lists and `InflightBuffer` become
-     views over it. Keeps today's ordering rules (wakes wait behind typed
-     lines; never jump an open approval).
-  2. **Delivery for normal messages:** at the parent turn boundary, as today.
-     A policy setting `deliver_when: turn_end | all_idle` (default
-     `turn_end`) lets the user wait for running background subagents too; the
-     status line shows "queued: N, waiting for 2 subagents".
-  3. **`/steer` delivery:** a `steer` item goes to a per-thread steering inbox
-     the graph reads at safe points: the start of each agent-node step (after
-     a tool round, before the next model call) and after compaction. It is
-     appended as a `HumanMessage` tagged `ziro_steer` so the model sees it as
-     the user speaking now. Never mid-stream, never mid-tool, never while an
-     approval or question modal is open (it waits for the answer). If the
-     turn ends before a safe point, the steer is delivered as the next normal
-     message, ahead of the queue.
-  4. **Steering children:** `/steer @<handle> <message>` routes to a running
-     background subagent through the F47 steering seam; with no handle it
-     targets the parent.
-  5. **Commands while busy:** a small allowlist runs immediately even
-     mid-turn (`/steer`, `/stop`, `/queue`, `/quit`, read-only status
-     commands); everything else queues as today.
-  6. **Visible and editable:** `/queue` lists items; `/queue drop|edit|up
-     <id>`; the TUI shows the queue above the input with edit and delete keys.
-  7. **Headless:** `-p` and queue jobs have no interactive input, so no steer;
-     the SDK gets `Agent.steer(thread, text)` for embedders.
-- **Files:** new `queue/session.py`, `queue/inflight.py` (becomes a view),
-  `graph/nodes.py` (read the steering inbox at the agent-node seam),
-  `graph/state.py` (steer tag constant), `runtime/runner.py`
-  (`steer(text)`), `ziro_cli/tui/app.py` (replace the pending lists, queue
-  widget, busy allowlist), `ziro_cli/main.py` (REPL), `ziro_cli/commands/
-  builtins.py` (`/steer`, `/queue`), `agent.py` (`Agent.steer`), docs.
-- **Depends on:** F13 (shipped). Soft: F47 (child steering), F55 (scheduled
-  wakes are queue items too).
-- **Parallel-safe:** No for `tui/app.py`: the pending-list refactor touches
-  many call sites; land it alone or batch with other `app.py` work.
-- **Risks:** the model treating a steer as a new task and dropping the
-  current one (the tag plus a short system note: "the user added this while
-  you were working; adjust, do not restart"); a steer racing an interrupt
-  (inbox is read only at safe points, after any modal resolves); prompt-cache
-  churn from mid-turn messages (accepted; steers are rare); regressions in
-  today's careful TUI ordering (port the existing ordering tests to the new
-  queue first); writing to stdout from the graph thread when reading the inbox
-  (forbidden; the inbox is a thread-safe structure only).
-- **Acceptance:** a line typed mid-turn is delivered after the turn as today;
-  `/steer` typed during a long tool loop appears to the model before its next
-  model call and the reply reflects it; a steer sent while an approval modal
-  is open is delivered only after the answer; a steer sent too late becomes
-  the next message, ahead of other queued lines; `/steer @handle` reaches a
-  running background child; `/queue` lists, edits and drops items in TUI and
-  REPL; `deliver_when: all_idle` holds lines until background subagents
-  finish; all existing queue ordering tests pass; `uv run pytest` +
-  `uv run mypy .` clean.
-- **Size:** L.
+**Full specification: [#197](https://github.com/hRupanjan/ziro/issues/197).** One queue for everything the user sends while the agent is busy, including multi-agent turns where background subagents are still running.
 
 ---
 
@@ -3220,6 +2124,28 @@ wait for the turn to end; there is no way to correct an agent mid-turn.
 
 ## 7. Sequencing Summary
 
+> **Open items live in GitHub Issues** (label `roadmap`), one per feature with the full specification. This file keeps the delivery order and timeline only. In delivery order:
+>
+> - F43: [#190](https://github.com/hRupanjan/ziro/issues/190)
+> - F44: [#191](https://github.com/hRupanjan/ziro/issues/191)
+> - F54: [#192](https://github.com/hRupanjan/ziro/issues/192)
+> - F45: [#193](https://github.com/hRupanjan/ziro/issues/193)
+> - F47: [#194](https://github.com/hRupanjan/ziro/issues/194)
+> - F51: [#195](https://github.com/hRupanjan/ziro/issues/195)
+> - F57: [#196](https://github.com/hRupanjan/ziro/issues/196)
+> - F58: [#197](https://github.com/hRupanjan/ziro/issues/197)
+> - F55: [#198](https://github.com/hRupanjan/ziro/issues/198)
+> - F49: [#199](https://github.com/hRupanjan/ziro/issues/199)
+> - F56: [#200](https://github.com/hRupanjan/ziro/issues/200)
+> - F52: [#201](https://github.com/hRupanjan/ziro/issues/201)
+> - F53: [#202](https://github.com/hRupanjan/ziro/issues/202)
+> - F37: [#203](https://github.com/hRupanjan/ziro/issues/203)
+> - F38: [#204](https://github.com/hRupanjan/ziro/issues/204)
+> - F46: [#205](https://github.com/hRupanjan/ziro/issues/205)
+> - F50: [#206](https://github.com/hRupanjan/ziro/issues/206)
+> - F19d: [#207](https://github.com/hRupanjan/ziro/issues/207)
+>
+
 > **Replan 2026-07-03:** rows 1–6 below (F1–F18) plus F24/F25/F26/F27 are
 > **SHIPPED**. Remaining work only:
 >
@@ -3228,7 +2154,7 @@ wait for the turn to end; there is no way to correct an agent mid-turn.
 > | 8 | F19a Roots & Data | G | 8 | — | M |
 > | 8 | F19b Layering + Trust | G | 8 | F19a | L |
 > | 8 | F19c Packaging (extras/wheel/pipx) | G | 8 | F19a | M |
-> | — | F19d Binaries | G | backlog | deferred | — |
+> | — | F19d Binaries ([#207](https://github.com/hRupanjan/ziro/issues/207)) | G | backlog | deferred | — |
 > | 9 | F20 SDK Facade (rescoped: lifecycle, interrupts, lazy import) | H | 9 | F19a | L |
 > | 9 | F21 Capability Registry+Manager (rescoped: uv-aware, scoped policy writes) | H | 9 | F19b, F19c | XL |
 > | 10 | F22 Flavours (owns flavour API + `/flavour`) | H | 10 | F21 | M |
@@ -3243,26 +2169,26 @@ wait for the turn to end; there is no way to correct an agent mid-turn.
 > | 13 | F34 Installer + Trust/Consent | J | 13 | F32, F33 | L |
 > | 13 | F41 Plugin Disk Discovery + Enabled-State | J | 13 | F32 | M |
 > | 13 | F42 Plugin Surface Cmds (`/plugins`, `/reload-plugins`) | J | 13 | F41 | S/M |
-> | 13 | F43 Parent-Chosen Subagent Route (provider + tier, capability discovery, layered tier config) | D/LLM | 13 | F9 (shipped); soft F29 | M/L |
+> | 13 | F43 Parent-Chosen Subagent Route (provider + tier, capability discovery, layered tier config) ([#190](https://github.com/hRupanjan/ziro/issues/190)) | D/LLM | 13 | F9 (shipped); soft F29 | M/L |
 > | 14 | F35 Marketplace Client | J | 14 | F34 | M |
 > | 14 | F36 Plugin CLI + `/plugin` commands | J | 14 | F34, F35 | M |
-> | — | F37 Plugin TUI Panel | J | 15 | F36 | partial |
-> | — | F38 Export Adapter / Publish | J | 15 | F32 | deferred |
-> | 13 | F44 Subagent Fork Mode + Structured Response | D | 13 | F9 (shipped); soft F43 | M |
-> | 14 | F45 Per-Subagent HITL + Middleware + Compiled | D | 14 | F9, F2, F6 (shipped) | L |
-> | 14 | F47 Async Subagent Steering (+ Agent-Protocol) | D | 14 | F9 (shipped) | L/XL |
-> | — | F46 Dynamic Subagents via Code Interpreter | D | backlog | F9; sandbox spike | XL |
+> | — | F37 Plugin TUI Panel ([#203](https://github.com/hRupanjan/ziro/issues/203)) | J | 15 | F36 | partial |
+> | — | F38 Export Adapter / Publish ([#204](https://github.com/hRupanjan/ziro/issues/204)) | J | 15 | F32 | deferred |
+> | 13 | F44 Subagent Fork Mode + Structured Response ([#191](https://github.com/hRupanjan/ziro/issues/191)) | D | 13 | F9 (shipped); soft F43 | M |
+> | 14 | F45 Per-Subagent HITL + Middleware + Compiled ([#193](https://github.com/hRupanjan/ziro/issues/193)) | D | 14 | F9, F2, F6 (shipped) | L |
+> | 14 | F47 Async Subagent Steering (+ Agent-Protocol) ([#194](https://github.com/hRupanjan/ziro/issues/194)) | D | 14 | F9 (shipped) | L/XL |
+> | — | F46 Dynamic Subagents via Code Interpreter ([#205](https://github.com/hRupanjan/ziro/issues/205)) | D | backlog | F9; sandbox spike | XL |
 > | 15 | F48 Workspace Restructure (`ziro_cli` split) **SHIPPED** | H | 15 | F20, F19c (shipped) | L |
-> | 16 | F49 ACP Front-End (`ziro-acp`) | J | 16 | F48 | L |
-> | — | F50 ACP Client Delegation (`fs/*` + `terminal/*`) | J | backlog | F49; security review | L |
-> | 14 | F51 ActionClassifier (gating + routing, shadow-first) | D/LLM | 14 | F6, F9 (shipped) | L |
-> | 17 | F52 Modular Install (optional deps + front-end extension points) | G/H | 17 | F21, F48 (shipped) | XL |
-> | 17 | F53 Cross-OS Sandbox (`srt` first, native Python later) | B | 17 | F10 (shipped); security review | XL |
-> | 13 | F54 System Information Tool + Date/Time Context | D | 13 | — | S |
-> | 15 | F55 Scheduler: Wakeups and Cron Schedules | E | 15 | F13, F6 (shipped); soft F54, F53 | L |
-> | 16 | F56 Harness Orchestration Groundwork (external agents as subagents) | D/J | 16 | F9 (shipped); soft F43, F47, F49, F53 | L |
-> | 14 | F57 Secret Store Out of the Agent's Reach (per-`ZIRO_HOME` encrypted store, key in keyring) | B | 14 | — ; soft F53, F52 | L |
-> | 14 | F58 Message Queue Revamp + `/steer` | E | 14 | F13 (shipped); soft F47, F55 | L |
+> | 16 | F49 ACP Front-End (`ziro-acp`) ([#199](https://github.com/hRupanjan/ziro/issues/199)) | J | 16 | F48 | L |
+> | — | F50 ACP Client Delegation (`fs/*` + `terminal/*`) ([#206](https://github.com/hRupanjan/ziro/issues/206)) | J | backlog | F49; security review | L |
+> | 14 | F51 ActionClassifier (gating + routing, shadow-first) ([#195](https://github.com/hRupanjan/ziro/issues/195)) | D/LLM | 14 | F6, F9 (shipped) | L |
+> | 17 | F52 Modular Install (optional deps + front-end extension points) ([#201](https://github.com/hRupanjan/ziro/issues/201)) | G/H | 17 | F21, F48 (shipped) | XL |
+> | 17 | F53 Cross-OS Sandbox (`srt` first, native Python later) ([#202](https://github.com/hRupanjan/ziro/issues/202)) | B | 17 | F10 (shipped); security review | XL |
+> | 13 | F54 System Information Tool + Date/Time Context ([#192](https://github.com/hRupanjan/ziro/issues/192)) | D | 13 | — | S |
+> | 15 | F55 Scheduler: Wakeups and Cron Schedules ([#198](https://github.com/hRupanjan/ziro/issues/198)) | E | 15 | F13, F6 (shipped); soft F54, F53 | L |
+> | 16 | F56 Harness Orchestration Groundwork (external agents as subagents) ([#200](https://github.com/hRupanjan/ziro/issues/200)) | D/J | 16 | F9 (shipped); soft F43, F47, F49, F53 | L |
+> | 14 | F57 Secret Store Out of the Agent's Reach (per-`ZIRO_HOME` encrypted store, key in keyring) ([#196](https://github.com/hRupanjan/ziro/issues/196)) | B | 14 | — ; soft F53, F52 | L |
+> | 14 | F58 Message Queue Revamp + `/steer` ([#197](https://github.com/hRupanjan/ziro/issues/197)) | E | 14 | F13 (shipped); soft F47, F55 | L |
 >
 > **F48 runs alone.** It renames 45 modules and touches 67 test files, so every
 > in-flight branch holding `app/` conflicts with it. Land it on a quiet tree and
