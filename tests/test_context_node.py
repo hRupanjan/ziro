@@ -223,3 +223,11 @@ async def test_midturn_reset_does_not_render_env():
     out = await make_context_node([EnvP(DAY2)], Profile())(
         {"messages": [HumanMessage("hi"), AIMessage("tool")], "context": pins, "context_reset": True}, CFG)
     assert "Working directory" not in out["messages"][0].content and "## a\naa" in out["messages"][0].content
+
+
+async def test_midturn_reset_promotes_env_tail():
+    # compaction after a tool round may drop the change note; the frozen pin takes the announced env
+    pins = {"env": {"version": DAY1, "text": DAY1}, "env@tail": {"version": DAY2, "text": DAY2}}
+    out = await make_context_node([EnvP(DAY3)], Profile())(
+        {"messages": [HumanMessage("hi"), AIMessage("tool")], "context": pins, "context_reset": True}, CFG)
+    assert out["context"] == {"env": {"version": DAY2, "text": DAY2}}

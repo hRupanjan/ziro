@@ -60,6 +60,9 @@ def make_context_node(providers: Sequence[ContextProvider], profile: ProfileLike
                 return {}
             body = render_full(_ordered_pins(pins, ordered), summary)
             out: dict[str, object] = {"context_reset": False}
+            if ENV_TAIL_KEY in pins:  # mid-turn compaction may have dropped the change note: the prompt carries it now
+                pins[ENV_KEY] = pins.pop(ENV_TAIL_KEY)
+                out["context"] = pins
             if body:
                 out["messages"] = [context_message(body, "full")]
             return out
