@@ -12,6 +12,10 @@ The registry is imported lazily inside each function to avoid an import cycle
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Literal
+
 
 def _caps(provider: str | None):
     from ziro.llm.registry import get_provider
@@ -116,3 +120,85 @@ def input_modalities(
     if rejected:
         return (mods if mods is not None else _ALL_KINDS) - rejected
     return mods
+
+
+Cap = bool | None  # None = unknown
+Source = Literal["catalog", "fallback", "override", "runtime"]
+
+
+@dataclass(frozen=True)
+class ModelCapabilities:
+    """What ``model`` can do on one provider, with where each field came from."""
+
+    vision: Cap
+    reasoning: Cap
+    tools: Cap
+    long_context: Cap
+    context_length: int | None
+    max_output: int | None
+    sources: Mapping[str, Source]  # field name -> where the value came from
+
+
+def model_capabilities(
+    model: str, provider: str | None = None, thread: str | None = None
+) -> ModelCapabilities:
+    """The capability record for ``model``: the provider's source, then
+    ``models.yaml`` overrides, then this thread's media rejections (which only
+    narrow). Computed on demand; the catalogs underneath are cached."""
+    from ziro.core.config import load_models_config
+    from ziro.llm.custom import CustomCapabilities
+
+    src = _caps(provider)
+    p = provider_name(provider)
+    cfg = load_models_config()
+    base: Source = getattr(src, "answers_from", "fallback")
+    sources: dict[str, Source] = dict.fromkeys(
+        ("vision", "reasoning", "tools", "long_context", "context_length", "max_output"), base
+    )
+    reasoning: Cap = None
+    tools: Cap = None
+    ctx: int | None = None
+    max_out: int | None = None
+    if isinstance(src, CustomCapabilities):
+        # Its other answers are permissive send defaults, not knowledge.
+        mods = src.declared_modalities()
+    else:
+        mods = src.input_modalities(model)
+        reasoning = src.supports_parameter(model, "reasoning")
+        tools = src.supports_parameter(model, "tools")
+        ctx = src.context_length(model)
+        max_out = src.max_completion_tokens(model)
+    vision: Cap = None if mods is None else "image" in mods
+
+    over = cfg.capabilities.get(p, {}).get(model, {})
+
+    def flag(name: str, value: Cap) -> Cap:
+        if isinstance(over.get(name), bool):
+            sources[name] = "override"
+            return bool(over[name])
+        return value
+
+    def count(name: str, value: int | None) -> int | None:
+        v = over.get(name)
+        if isinstance(v, int) and not isinstance(v, bool):
+            sources[name] = "override"
+            return v
+        return value
+
+    vision = flag("vision", vision)
+    reasoning = flag("reasoning", reasoning)
+    tools = flag("tools", tools)
+    ctx, max_out = count("context_length", ctx), count("max_output", max_out)
+    sources["long_context"] = sources["context_length"]
+    long_context = flag("long_context", None if ctx is None else ctx >= cfg.long_context_tokens)
+    if thread is not None and (thread, p, model, "image") in _REJECTED:
+        vision, sources["vision"] = False, "runtime"
+    return ModelCapabilities(
+        vision=vision,
+        reasoning=reasoning,
+        tools=tools,
+        long_context=long_context,
+        context_length=ctx,
+        max_output=max_out,
+        sources=sources,
+    )

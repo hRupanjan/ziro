@@ -86,3 +86,102 @@ def test_custom_declared_modalities():
         input_modalities=["text", "image"],
     )
     assert declared.declared_modalities() == frozenset({"text", "image"})
+
+
+_FIELDS = {"vision", "reasoning", "tools", "long_context", "context_length", "max_output"}
+
+
+def _seed_r(monkeypatch):
+    monkeypatch.setitem(
+        client._CATALOG, "r", ModelSpec("r", None, None, frozenset({"max_tokens", "tools", "reasoning"}))
+    )
+
+
+def _user_models_yaml(text):
+    import os
+    from pathlib import Path
+
+    home = Path(os.environ["ZIRO_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "models.yaml").write_text(text)
+
+
+def test_record_shape_per_builtin_provider():
+    for model, provider in (("m", "openrouter"), ("claude-sonnet-5", "anthropic"), ("gpt-4o", "openai")):
+        rec = capabilities.model_capabilities(model, provider)
+        assert set(rec.sources) == _FIELDS
+        expected = "catalog" if provider == "openrouter" else "fallback"
+        assert set(rec.sources.values()) == {expected}
+    rec = capabilities.model_capabilities("m", "openrouter")
+    assert rec.vision is True
+    assert rec.tools is False
+    assert rec.reasoning is False
+    assert rec.context_length == 200000
+    assert rec.max_output == 8192
+    assert rec.long_context is True
+    rec = capabilities.model_capabilities("claude-sonnet-5", "anthropic")
+    assert rec.vision is True and rec.reasoning is True and rec.tools is True
+    assert rec.context_length == 200000
+    assert rec.max_output == 64000
+
+
+def test_long_context_threshold_and_unknown(monkeypatch):
+    _seed_r(monkeypatch)
+    _user_models_yaml("long_context_tokens: 300000")
+    assert capabilities.model_capabilities("m", "openrouter").long_context is False
+    assert capabilities.model_capabilities("r", "openrouter").long_context is None
+
+
+def test_override_flips_and_labels():
+    _user_models_yaml("capabilities: {openrouter: {m: {vision: false, context_length: 500000}}}")
+    rec = capabilities.model_capabilities("m", "openrouter")
+    assert rec.vision is False
+    assert rec.sources["vision"] == "override"
+    assert rec.context_length == 500000
+    assert rec.sources["context_length"] == "override"
+    assert rec.long_context is True
+    assert rec.sources["long_context"] == "override"
+
+
+def test_untrusted_override_only_narrows(tmp_path, monkeypatch):
+    root = tmp_path / "proj"
+    (root / ".ziro").mkdir(parents=True)
+    (root / ".ziro" / "models.yaml").write_text("capabilities: {openrouter: {m: {tools: true}}}")
+    monkeypatch.setenv("ZIRO_PROJECT", str(root))
+    rec = capabilities.model_capabilities("m", "openrouter")
+    assert rec.tools is False
+    assert rec.sources["tools"] == "catalog"
+
+
+def test_media_rejection_is_per_thread(monkeypatch):
+    monkeypatch.setattr(capabilities, "_REJECTED", set())
+    capabilities.mark_rejected("m", "openrouter", {"image"}, thread="t1")
+    rec = capabilities.model_capabilities("m", "openrouter", "t1")
+    assert rec.vision is False
+    assert rec.sources["vision"] == "runtime"
+    for thread in ("t2", None):
+        rec = capabilities.model_capabilities("m", "openrouter", thread)
+        assert rec.vision is True
+        assert rec.sources["vision"] == "catalog"
+
+
+def test_custom_provider_without_data_is_unknown(monkeypatch):
+    from ziro.llm import registry
+    from ziro.llm.custom import CustomCapabilities, CustomConnection
+    from ziro.llm.models import ProviderSpec
+
+    monkeypatch.setitem(
+        registry._PROVIDERS,
+        "acme",
+        ProviderSpec(
+            name="acme",
+            adapter_loader=lambda: object,
+            capabilities=CustomCapabilities(label="acme", style="openai", base_url="", headers={}, models=["x"]),
+            connection=CustomConnection("acme", "", {}),
+        ),
+    )
+    rec = capabilities.model_capabilities("x", "acme")
+    values = (rec.vision, rec.reasoning, rec.tools, rec.long_context, rec.context_length, rec.max_output)
+    assert values == (None,) * 6
+    assert set(rec.sources) == _FIELDS
+    assert set(rec.sources.values()) == {"fallback"}

@@ -149,17 +149,17 @@
   - `@dataclass(frozen=True) class ModelCapabilities: vision: Cap; reasoning: Cap; tools: Cap; long_context: Cap; context_length: int | None; max_output: int | None; sources: Mapping[str, Source]` (keys: the six field names).
   - `def model_capabilities(model: str, provider: str | None = None, thread: str | None = None) -> ModelCapabilities`
 
-- [ ] **Step 1: Write the failing tests** (the module's autouse `_seed` gives `"m"`: ctx `200000`, max `8192`, params `{"max_tokens", "image_url"}`; add a second seeded `"r"` with params `{"max_tokens", "tools", "reasoning"}` and ctx `None` in the tests that need it):
+- [x] **Step 1: Write the failing tests** (the module's autouse `_seed` gives `"m"`: ctx `200000`, max `8192`, params `{"max_tokens", "image_url"}`; add a second seeded `"r"` with params `{"max_tokens", "tools", "reasoning"}` and ctx `None` in the tests that need it):
   - `test_record_shape_per_builtin_provider`: for `("m", "openrouter")`, `("claude-sonnet-5", "anthropic")`, `("gpt-4o", "openai")`: `set(rec.sources) == {"vision", "reasoning", "tools", "long_context", "context_length", "max_output"}`; openrouter sources all `"catalog"`, the other two all `"fallback"`. Openrouter `"m"`: `vision is True`, `tools is False`, `reasoning is False`, `context_length == 200000`, `max_output == 8192`, `long_context is True`. Anthropic `claude-sonnet-5`: `vision is reasoning is tools is True`, `context_length == 200000`, `max_output == 64000`.
   - `test_long_context_threshold_and_unknown`: user `models.yaml` `long_context_tokens: 300000` -> `"m"` `long_context is False`; `"r"` (ctx `None`) -> `long_context is None`.
   - `test_override_flips_and_labels`: user `capabilities: {openrouter: {m: {vision: false, context_length: 500000}}}` -> `vision is False`, `sources["vision"] == "override"`, `context_length == 500000`, `sources["context_length"] == "override"`, `long_context is True`, `sources["long_context"] == "override"`.
   - `test_untrusted_override_only_narrows`: untrusted project `capabilities: {openrouter: {m: {tools: true}}}` -> `tools is False`, `sources["tools"] == "catalog"`.
   - `test_media_rejection_is_per_thread`: `capabilities.mark_rejected("m", "openrouter", {"image"}, thread="t1")`; `model_capabilities("m", "openrouter", "t1")` -> `vision is False`, `sources["vision"] == "runtime"`; `thread="t2"` and `thread=None` -> `vision is True`, `"catalog"`.
   - `test_custom_provider_without_data_is_unknown`: `monkeypatch.setitem(registry._PROVIDERS, "acme", ProviderSpec(name="acme", adapter_loader=lambda: object, capabilities=CustomCapabilities(label="acme", style="openai", base_url="", headers={}, models=["x"]), connection=CustomConnection("acme", "", {})))` -> all six values `None`, all sources `"fallback"`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_llm_capabilities.py -q -p no:cacheprovider`. Expected: new tests FAIL (ImportError).
-- [ ] **Step 3: Implement** spec 3.3 derivation (`vision` = `"image" in mods` or `None` when `mods is None`, read from the raw source, not the thread-filtered `input_modalities`), then decisions 4, 5, 6 in the order base -> override -> runtime. Import `load_models_config` inside the function (`ziro.core.config` freezes env at import). No cache.
-- [ ] **Step 4: Run** the test file plus `tests/test_media_filter.py`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(llm): one capability record per model with per-field sources`.
+- [x] **Step 2: Run** `uv run pytest tests/test_llm_capabilities.py -q -p no:cacheprovider`. Expected: new tests FAIL (ImportError).
+- [x] **Step 3: Implement** spec 3.3 derivation (`vision` = `"image" in mods` or `None` when `mods is None`, read from the raw source, not the thread-filtered `input_modalities`), then decisions 4, 5, 6 in the order base -> override -> runtime. Import `load_models_config` inside the function (`ziro.core.config` freezes env at import). No cache.
+- [x] **Step 4: Run** the test file plus `tests/test_media_filter.py`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(llm): one capability record per model with per-field sources`.
 
 ### Task 4: `/model info` shows the record
 
