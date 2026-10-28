@@ -562,6 +562,17 @@ def _model(session: ChatSession, arg: str, console: Console) -> CommandResult:
     if not arg:
         console.print(f"[dim]Current model: {session.active_model}[/dim]")
         return CommandResult()
+    if arg.strip() == "info":
+        from ziro_cli.commands.model_info import model_info_lines
+
+        if not session.active_model:
+            console.print("[dim]No active model.[/dim]")
+            return CommandResult()
+        for line in model_info_lines(
+            session.active_model, session.active_provider, session.thread_id
+        ):
+            console.print(line)
+        return CommandResult()
     from ziro.hooks.model_switch import ModelSwitchRefused
 
     async def _switch() -> None:
@@ -2249,7 +2260,7 @@ def register_builtins(registry: CommandRegistry) -> None:
     )
     registry.register(
         Command("model", "Switch the model (rebuilds the llm).", _model,
-                usage="/model [id]", category="config")
+                usage="/model [id|info]", category="config")
     )
     registry.register(
         Command("settings", "Edit API key / model / langfuse / database.", _settings,

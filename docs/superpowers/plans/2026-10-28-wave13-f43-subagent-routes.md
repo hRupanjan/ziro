@@ -172,13 +172,13 @@
 - Consumes: `model_capabilities`.
 - Produces: `def model_info_lines(model: str, provider: str | None, thread: str | None = None) -> list[str]`: first line `Model: {model} ({provider_name(provider)})`, then one line per field `  {field}: {value} ({source})` in the order of `ModelCapabilities` fields. Model and values pass through `rich.markup.escape`.
 
-- [ ] **Step 1: Write the failing tests** in `tests/test_commands.py`:
+- [x] **Step 1: Write the failing tests** in `tests/test_commands.py`:
   - `test_model_info_prints_record_with_sources`: seed openrouter `_CATALOG` with `"m"` as Task 3; `s = make_session()`; `s.active_model, s.active_provider = "m", "openrouter"`; `s.commands.get("model").handler(s, "info", con)` -> `s.pending_coro is None`, `"vision: yes (catalog)" in con.text`, `"context_length: 200000 (catalog)" in con.text`, `"tools: no (catalog)" in con.text`.
   - `test_model_info_lines_unknown_renders_question_mark`: with `_CATALOG = {}`, `model_info_lines("z/z", "openrouter")` contains `"  vision: ? (catalog)"`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_commands.py -q -p no:cacheprovider -k model_info`. Expected: FAIL.
-- [ ] **Step 3: Implement** `model_info_lines`; in `_model`, `if arg.strip() == "info":` print each line with `session.active_model, session.active_provider, session.thread_id` and return `CommandResult()` before the switch path. In the TUI branch, before `if not arg:`, the same check writes each line with `log.write(...)` (the same `log` the `/think` branch uses) using `self.runner.active_model, self.runner.active_provider, self.runner.thread_id`, then `return True`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_commands.py -q -p no:cacheprovider`. Expected: PASS (including `test_model_queues_pending_coro`).
-- [ ] **Step 5: Commit** `feat(cli): /model info shows the capability record`.
+- [x] **Step 2: Run** `uv run pytest tests/test_commands.py -q -p no:cacheprovider -k model_info`. Expected: FAIL.
+- [x] **Step 3: Implement** `model_info_lines`; in `_model`, `if arg.strip() == "info":` print each line with `session.active_model, session.active_provider, session.thread_id` and return `CommandResult()` before the switch path. In the TUI branch, before `if not arg:`, the same check writes each line with `log.write(...)` (the same `log` the `/think` branch uses) using `self.runner.active_model, self.runner.active_provider, self.runner.thread_id`, then `return True`.
+- [x] **Step 4: Run** `uv run pytest tests/test_commands.py -q -p no:cacheprovider`. Expected: PASS (including `test_model_queues_pending_coro`).
+- [x] **Step 5: Commit** `feat(cli): /model info shows the capability record`.
 
 ### Task 5: PR 1 gates + PR
 

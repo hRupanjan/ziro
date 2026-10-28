@@ -687,6 +687,37 @@ def test_model_queues_pending_coro():
     s.pending_coro.close()
 
 
+def _seed_m(monkeypatch):
+    from ziro.llm.providers.openrouter import catalog
+    from ziro.llm.providers.openrouter.catalog import ModelSpec
+
+    monkeypatch.setattr(
+        catalog,
+        "_CATALOG",
+        {"m": ModelSpec("m", 200000, 8192, frozenset({"max_tokens", "image_url"}))},
+    )
+
+
+def test_model_info_prints_record_with_sources(monkeypatch):
+    _seed_m(monkeypatch)
+    s = make_session()
+    s.active_model, s.active_provider = "m", "openrouter"
+    con = FakeConsole()
+    s.commands.get("model").handler(s, "info", con)
+    assert s.pending_coro is None
+    assert "vision: yes (catalog)" in con.text
+    assert "context_length: 200000 (catalog)" in con.text
+    assert "tools: no (catalog)" in con.text
+
+
+def test_model_info_lines_unknown_renders_question_mark(monkeypatch):
+    from ziro.llm.providers.openrouter import catalog
+    from ziro_cli.commands.model_info import model_info_lines
+
+    monkeypatch.setattr(catalog, "_CATALOG", {})
+    assert "  vision: ? (catalog)" in model_info_lines("z/z", "openrouter")
+
+
 def test_img_is_removed_notice():
     s = make_session()
     con = FakeConsole()
