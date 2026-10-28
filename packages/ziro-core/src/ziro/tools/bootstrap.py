@@ -22,6 +22,7 @@ from ziro.core.config import (
     load_handoff_config,
     load_modes_config,
     load_shell_config,
+    load_system_info_config,
     load_webfetch_config,
     load_websearch_config,
 )
@@ -167,6 +168,14 @@ def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
             getattr(profile, "agent_id", "?"),
             scfg.mode,
         )
+    # F54 system_info: read-only host facts under "system" (core tool), gated by
+    # system_info_policy.yaml `enabled`. Placed after scfg so it reports the same shell.
+    sicfg = profile.load_system_info_config() if profile is not None else load_system_info_config()
+    if sicfg.enabled:
+        from ziro.tools.system_info import make_system_info_tools
+
+        for t in make_system_info_tools(sicfg, scfg):
+            registry.register(t, "system")
     # Monorepo phase 3 (create_agent): a SpecProfile carries consumer-supplied
     # BaseTool objects; register them under their declared namespaces. Plain
     # AgentProfiles don't have the hook — duck-typed, zero cost for YAML agents.

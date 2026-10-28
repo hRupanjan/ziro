@@ -419,16 +419,16 @@ Output keys (exact):
 - Consumes: `make_system_info_tools(cfg, shell_cfg)` (Task 6), `profile.load_system_info_config()` (Task 5), `scfg` (the shell config `build_local_registry` already loads).
 - Produces: registry entry `system:system_info`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_bootstrap_registers_system_info`: `"system:system_info" in [d.qualified_name for d in build_local_registry(InMemoryStore()).all_descriptors()]`.
   - `test_bootstrap_skips_when_disabled`: `monkeypatch.setattr(bootstrap, "load_system_info_config", lambda: SystemInfoConfig(enabled=False))`; name absent (mirror `tests/test_clarify.py::test_bootstrap_skips_clarify_tool_when_disabled`).
   - `test_system_info_is_core_for_all_shipped_agents`: for the seven ids, `"system:system_info" in get_agent_profile(i).load_tool_policy().core_tools`.
   - `test_system_namespace_is_trusted_local`: `validate._has_untrusted_content({"system"}) is False`; `tool_map.LOCAL_NAMESPACES` contains `"system"`.
   - `test_system_info_allowed_without_prompt`: `evaluate(get_agent_profile("default").load_permissions(), "system:system_info", "local", set(), set()).action == "allow"` (use `ziro.permissions.policy.evaluate` as `tools/shell.py` does).
-- [ ] **Step 2: Run** `uv run pytest tests/test_system_info.py -q`. Expected: the five new tests FAIL.
-- [ ] **Step 3: Implement** the registration (`registry.register(t, "system")` when `cfg.enabled`), the two namespace sets and the seven YAML lines.
-- [ ] **Step 4: Run** `uv run pytest tests/test_system_info.py tests/test_clarify.py tests/test_security_validate.py tests/test_plugin_agent_profile.py tests/test_bundled_modelines.py -q`. Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -am "feat(tools): F54 register system_info as a trusted core tool"`
+- [x] **Step 2: Run** `uv run pytest tests/test_system_info.py -q`. Expected: the five new tests FAIL.
+- [x] **Step 3: Implement** the registration (`registry.register(t, "system")` when `cfg.enabled`), the two namespace sets and the seven YAML lines.
+- [x] **Step 4: Run** `uv run pytest tests/test_system_info.py tests/test_clarify.py tests/test_security_validate.py tests/test_plugin_agent_profile.py tests/test_bundled_modelines.py -q`. Expected: PASS.
+- [x] **Step 5: Commit** `git commit -am "feat(tools): F54 register system_info as a trusted core tool"`
 
 ### Task 8: PR 2 gates + PR
 

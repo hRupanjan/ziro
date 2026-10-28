@@ -119,3 +119,48 @@ def test_env_var_never_leaks(monkeypatch):
 def test_workspace_from_config():
     out = _call(config={"configurable": {"workspace": "/w"}}, sections=["workspace"])
     assert out["workspace"] == {"root": "/w", "scratch": "tmp://"}
+
+
+_SHIPPED = ("analyst", "architect", "coder", "default", "product_manager", "researcher", "writer")
+
+
+def test_bootstrap_registers_system_info():
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.tools.bootstrap import build_local_registry
+
+    names = [d.qualified_name for d in build_local_registry(InMemoryStore()).all_descriptors()]
+    assert "system:system_info" in names
+
+
+def test_bootstrap_skips_when_disabled(monkeypatch):
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.tools import bootstrap
+
+    monkeypatch.setattr(bootstrap, "load_system_info_config", lambda: SystemInfoConfig(enabled=False))
+    names = [d.qualified_name for d in bootstrap.build_local_registry(InMemoryStore()).all_descriptors()]
+    assert "system:system_info" not in names
+
+
+def test_system_info_is_core_for_all_shipped_agents():
+    from ziro.core.agent_profiles import get_agent_profile
+
+    for agent_id in _SHIPPED:
+        assert "system:system_info" in get_agent_profile(agent_id).load_tool_policy().core_tools, agent_id
+
+
+def test_system_namespace_is_trusted_local():
+    from ziro.permissions import validate
+    from ziro.plugins import tool_map
+
+    assert validate._has_untrusted_content({"system"}) is False
+    assert "system" in tool_map.LOCAL_NAMESPACES
+
+
+def test_system_info_allowed_without_prompt():
+    from ziro.core.agent_profiles import get_agent_profile
+    from ziro.permissions.policy import evaluate
+
+    decision = evaluate(get_agent_profile("default").load_permissions(), "system:system_info", "local", set(), set())
+    assert decision.action == "allow"
