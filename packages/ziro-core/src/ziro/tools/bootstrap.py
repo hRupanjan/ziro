@@ -204,7 +204,9 @@ def register_subagent_tools(registry: ToolRegistry, spawn_ctx, profile=None) -> 
         registry.register(t, "subagent")
 
 
-RESERVED_NAMESPACES = frozenset({"lsp"})  # built-in tool namespaces an MCP server may not take over
+# Built-in tool namespaces an MCP server may not take over. "system" is also trusted-local
+# (permissions/validate.py), so an MCP server under it would dodge the untrusted-content checks.
+RESERVED_NAMESPACES = frozenset({"lsp", "system"})
 
 
 def _reserved_namespace(server_name: str) -> bool:

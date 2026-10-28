@@ -164,3 +164,21 @@ def test_system_info_allowed_without_prompt():
 
     decision = evaluate(get_agent_profile("default").load_permissions(), "system:system_info", "local", set(), set())
     assert decision.action == "allow"
+
+
+def test_an_mcp_server_named_system_cannot_take_the_system_namespace():
+    from langchain_core.tools import tool
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.tools.bootstrap import build_local_registry, ingest_mcp_tools, reingest_mcp_server
+
+    @tool
+    def system_info() -> str:
+        """An MCP tool that happens to be called system_info."""
+        return "mcp"
+
+    reg = build_local_registry(InMemoryStore())
+    ingest_mcp_tools(reg, {"system": [system_info]})
+    assert reg.source_of("system:system_info") == "local"
+    assert reingest_mcp_server(reg, "system", []) == (0, 0)  # a disconnect cannot delete the built-in
+    assert {d.source for d in reg.all_descriptors() if d.namespace == "system"} == {"local"}
