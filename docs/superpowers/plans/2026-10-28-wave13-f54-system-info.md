@@ -434,8 +434,8 @@ Output keys (exact):
 
 **Files:** `AGENTS.md` ("Tools available to the LLM" table), this plan (ticks).
 
-- [ ] **Step 1:** Follow `docs/superpowers/plans/2026-10-28-wave13-runbook.md` gates; `uv run ziro schema --check` must exit 0 (schemas were regenerated in Task 5).
-- [ ] **Step 2:** AGENTS.md table row after `ask_user_question`: `| system_info(sections?) | Core (system) | Read-only host facts (time, OS, shell, workspace, resources, locale); identity only with system_info_policy include_identity |`.
+- [x] **Step 1:** Follow `docs/superpowers/plans/2026-10-28-wave13-runbook.md` gates; `uv run ziro schema --check` must exit 0 (schemas were regenerated in Task 5).
+- [x] **Step 2:** AGENTS.md table row after `ask_user_question`: `| system_info(sections?) | Core (system) | Read-only host facts (time, OS, shell, workspace, resources, locale); identity only with system_info_policy include_identity |`.
 - [ ] **Step 3:** Push `feat/wave13-f54-2-system-info`, open the PR with base `feat/wave13-f54-1-env` per the runbook (title `feat(tools): F54 system_info tool (2/3)`).
 
 ---

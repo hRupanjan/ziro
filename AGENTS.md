@@ -234,6 +234,7 @@ persist for the thread (`max_active`, LRU evict). Tracked in `AgentState.active_
 | `write_todos` / `update_todo` | Core (`tasks`) | F08 todo list; returns `Command`; renders in TUI side pane |
 | `request_handoff(reason)` | Core (`handoff`) | F07: pause turn for a human, inject their reply |
 | `ask_user_question(qs)` | Core (`clarify`) | Pause to ask 1-4 structured questions |
+| `system_info(sections?)` | Core (`system`) | Read-only host facts (time, OS, shell, workspace, resources, locale); identity only with `system_info_policy` `include_identity` |
 | `exit_plan_mode(plan)` | Core, when `plan_gate` | The only approved exit from plan mode |
 | `search_tools`/`load_tools`/`list_tools`/`unload_tools` | Meta | Progressive-loading discovery surface |
 | `spawn_subagent(id,task,background?)` / `dispatch_subagents(tasks)` | Deferred (`subagent`) | Delegate isolated subtask; fan-out gated by `enable_parallel` |
