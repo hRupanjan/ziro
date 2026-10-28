@@ -150,6 +150,9 @@
         "^([^/]+/)?subagent_policy\\.yaml$": {
           "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/subagents"
         },
+        "^([^/]+/)?system_info_policy\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/system_info"
+        },
         "^([^/]+/)?tool_policy\\.yaml$": {
           "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/tools"
         },
@@ -252,6 +255,9 @@
         },
         "subagent_policy.yaml": {
           "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/subagents"
+        },
+        "system_info_policy.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/system_info"
         },
         "tool_policy.yaml": {
           "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/tools"

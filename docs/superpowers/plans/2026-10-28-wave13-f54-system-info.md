@@ -359,14 +359,14 @@ A non-`None` note is appended to `changes` as `(ENV_KEY, note)`; `render_changes
 **Interfaces:**
 - Produces: `class SystemInfoConfig(BaseModel): enabled: bool = True; include_identity: bool = False`; `load_system_info_config(path: str | Path | None = None, *, data: dict | None = None) -> SystemInfoConfig`; `AgentProfile.load_system_info_config() -> SystemInfoConfig`; `SpecProfile.load_system_info_config() -> SystemInfoConfig`.
 
-- [ ] **Step 1: Write the failing tests** in `tests/test_system_info.py`:
+- [x] **Step 1: Write the failing tests** in `tests/test_system_info.py`:
   - `test_config_defaults`: `load_system_info_config(tmp_path / "missing.yaml") == SystemInfoConfig(enabled=True, include_identity=False)` (a missing file yields defaults, as `load_clarify_config` does).
   - `test_config_from_data`: `load_system_info_config(data={"enabled": False, "include_identity": True})` has both fields set.
   - `test_spec_profile_default`: `SpecProfile(AgentSpec()).load_system_info_config().enabled is True`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_system_info.py tests/test_schema_sections.py -q`. Expected: FAIL (`ImportError`, then `KeyError: 'system_info'`).
-- [ ] **Step 3: Implement** by copying the `clarify` pattern at each listed site.
-- [ ] **Step 4: Run** `uv run ziro schema --write`, then `uv run pytest tests/test_system_info.py tests/test_schema_sections.py -q` and `uv run ziro schema --check`. Expected: PASS, "Config schemas are up to date."
-- [ ] **Step 5: Commit** `git add packages/ziro-core/src/ziro/tools/system_info_models.py tests/test_system_info.py apps/web/public/schemas && git commit -am "feat(config): F54 system_info_policy section"`
+- [x] **Step 2: Run** `uv run pytest tests/test_system_info.py tests/test_schema_sections.py -q`. Expected: FAIL (`ImportError`, then `KeyError: 'system_info'`).
+- [x] **Step 3: Implement** by copying the `clarify` pattern at each listed site.
+- [x] **Step 4: Run** `uv run ziro schema --write`, then `uv run pytest tests/test_system_info.py tests/test_schema_sections.py -q` and `uv run ziro schema --check`. Expected: PASS, "Config schemas are up to date."
+- [x] **Step 5: Commit** `git add packages/ziro-core/src/ziro/tools/system_info_models.py tests/test_system_info.py apps/web/public/schemas && git commit -am "feat(config): F54 system_info_policy section"`
 
 ### Task 6: The `system_info` tool
 

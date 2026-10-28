@@ -51,6 +51,7 @@ if TYPE_CHECKING:
     from ziro.spec import PluginConfig
     from ziro.subagents.models import SpawnPolicy
     from ziro.tools.shell_models import ShellConfig
+    from ziro.tools.system_info_models import SystemInfoConfig
     from ziro.voice.models import VoiceConfig
     from ziro.webfetch.models import WebFetchConfig
     from ziro.tools.mcp_models import McpSelector
@@ -92,6 +93,7 @@ _LEGACY_FILE: dict[str, str] = {
     "webfetch": "webfetch_policy.yaml",
     "websearch": "websearch_policy.yaml",
     "clarify": "clarify_policy.yaml",
+    "system_info": "system_info_policy.yaml",
     "agents_md": "agents_md_policy.yaml",
     "fs": "fs_policy.yaml",
     "plugins": "plugin_config.yaml",
@@ -525,6 +527,11 @@ class AgentProfile:
         from ziro.core.config import load_clarify_config
 
         return self._cfg("clarify", "clarify_policy.yaml", load_clarify_config)
+
+    def load_system_info_config(self) -> "SystemInfoConfig":
+        from ziro.core.config import load_system_info_config
+
+        return self._cfg("system_info", "system_info_policy.yaml", load_system_info_config)
 
     def load_agents_md_config(self) -> "AgentsMdConfig":
         from ziro.core.config import load_agents_md_config

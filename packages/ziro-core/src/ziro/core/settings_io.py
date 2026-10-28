@@ -37,6 +37,7 @@ SECTION_MAP: dict[str, str] = {
     "webfetch_policy.yaml": "webfetch",
     "websearch_policy.yaml": "websearch",
     "clarify_policy.yaml": "clarify",
+    "system_info_policy.yaml": "system_info",
     "agents_md_policy.yaml": "agents_md",
     "fs_policy.yaml": "fs",
     "plugin_config.yaml": "plugins",
