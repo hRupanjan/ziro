@@ -9,7 +9,6 @@ from typing import Mapping
 
 from loguru import logger
 
-from ziro.context.env import env_lines
 from ziro.context.skills import SkillsContextProvider
 from ziro.context.types import ContextProvider, ContextSnapshot, TurnBlocked, TurnContext
 from ziro.core.paths import resolve_workspace_root
@@ -30,6 +29,8 @@ def _version(text: str) -> str:
 
 
 def _env_text(profile: ProfileLike, workspace: str) -> str:
+    from ziro.context.env import env_lines  # lazy: render imports graph.state, which imports this package
+
     try:
         shell_cfg = profile.load_shell_config()
     except Exception:  # no shell config on this profile: the line says unavailable

@@ -414,6 +414,10 @@ def make_agent_node(
 
         if _budget_note:
             prompt = prompt + _budget_note
+        # F54: from the frozen per-thread pin, never the live clock, so the prompt prefix stays cacheable
+        env_pin = (state.get("context") or {}).get("env")
+        if env_pin:
+            prompt = prompt + "\n\n<env>\n" + env_pin["text"] + "\n</env>"
 
         system = SystemMessage(content=prompt)
 

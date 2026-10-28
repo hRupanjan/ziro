@@ -321,20 +321,20 @@ A non-`None` note is appended to `changes` as `(ENV_KEY, note)`; `render_changes
 - Consumes: `state["context"]["env"]["text"]` (Task 2), `ziro.context.env._now` seam (Task 1).
 - Produces: system prompt suffix `"\n\n<env>\n" + text + "\n</env>"`.
 
-- [ ] **Step 1: Write the failing tests** (a `freeze(monkeypatch, when, tz)` helper patches `ziro.context.env._now` and sets `TZ`; `_system(llm)` returns the `SystemMessage` content of `llm.invoke.call_args[0][0]`):
+- [x] **Step 1: Write the failing tests** (a `freeze(monkeypatch, when, tz)` helper patches `ziro.context.env._now` and sets `TZ`; `_system(llm)` returns the `SystemMessage` content of `llm.invoke.call_args[0][0]`):
 
   - `test_system_prompt_ends_with_env_block`: freeze `2026-10-28 09:00 +05:30`, `Asia/Kolkata`; one turn; assert `"\n\n<env>\nWorking directory: " in system` and `system.endswith("Today's date: 2026-10-28 (Wednesday)\nTimezone: Asia/Kolkata (UTC+05:30)\n</env>")`.
   - `test_date_change_keeps_system_prompt_and_adds_one_note`: turn 1 on the 28th; turn 2 same day: `system2 == system1`, no message contains `"Environment (changed)"`; freeze `2026-10-29 00:10`; turn 3: `system3 == system1` and the last request's final message contains `"## Environment (changed)\nThe date has changed. Today's date is now 2026-10-29 (Thursday)."`; turn 4: `system4 == system1` and `sum("Environment (changed)" in str(m.content) for m in request4) == 1`.
   - `test_tz_change_adds_one_tz_note`: turn 1 IST, turn 2 frozen `2026-10-28 12:00 +09:00`, `TZ=Asia/Tokyo`: system unchanged, final message contains `"The timezone has changed. Timezone is now Asia/Tokyo (UTC+09:00)."`.
   - `test_subagent_system_prompt_has_env`: config adds `"subagent_depth": 1`; `"<env>\n" in system`.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_context_graph.py -q`. Expected: new tests FAIL (`"<env>"` missing).
+- [x] **Step 2: Run** `uv run pytest tests/test_context_graph.py -q`. Expected: new tests FAIL (`"<env>"` missing).
 
-- [ ] **Step 3: Implement** in `agent_node`: `env_pin = (state.get("context") or {}).get("env")`; when truthy, `prompt = prompt + "\n\n<env>\n" + env_pin["text"] + "\n</env>"`. Never import `ziro.context.env` here (no live clock in the agent node).
+- [x] **Step 3: Implement** in `agent_node`: `env_pin = (state.get("context") or {}).get("env")`; when truthy, `prompt = prompt + "\n\n<env>\n" + env_pin["text"] + "\n</env>"`. Never import `ziro.context.env` here (no live clock in the agent node).
 
-- [ ] **Step 4: Run** `uv run pytest tests/test_context_graph.py tests/test_nodes.py tests/test_context_node.py -q`. Expected: PASS (existing `test_nodes.py` states carry no env pin, so their prompts are unchanged).
+- [x] **Step 4: Run** `uv run pytest tests/test_context_graph.py tests/test_nodes.py tests/test_context_node.py -q`. Expected: PASS (existing `test_nodes.py` states carry no env pin, so their prompts are unchanged).
 
-- [ ] **Step 5: Commit** `git commit -am "feat(graph): F54 render frozen <env> block at the end of the system prompt"`
+- [x] **Step 5: Commit** `git commit -am "feat(graph): F54 render frozen <env> block at the end of the system prompt"`
 
 ### Task 4: PR 1 gates + PR
 
