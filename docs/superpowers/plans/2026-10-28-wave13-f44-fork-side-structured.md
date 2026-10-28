@@ -544,13 +544,13 @@ Test scaffolding: `tests/test_subagent_structured.py` imports `_FakeChildGraph`-
 - Consumes: `schema_problem` (B1), `parse_agent_md` (`ziro/core/agent_md.py`), `_subagents_root` (`ziro/core/agent_profiles.py:110`).
 - Produces: `def check_subagent(f: ConfigFile, ctx: Context) -> list[Issue]`: when frontmatter has `response_format` and `schema_problem` returns a message, one `Issue(str(f.path), None, f.layer, "error", "response_format", <message>, E.RESPONSE_FORMAT)`; else `[]`.
 
-- [ ] **Step 1: Write the failing tests** (follow the existing layer fixtures in `tests/test_config_doctor.py`)
+- [x] **Step 1: Write the failing tests** (follow the existing layer fixtures in `tests/test_config_doctor.py`)
   - `test_doctor_reports_invalid_response_format`: project layer `.subagents/x.agent.md` with `response_format: {type: array}`; `run_doctor()` has one error issue with `path == "response_format"`, message `response_format root must be type: object`, effect `E.RESPONSE_FORMAT`.
   - `test_doctor_accepts_valid_response_format_and_counts_file`: valid schema; no issue for that file; `files_checked` grew by 1.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_config_doctor.py -q -k response_format`
-- [ ] **Step 3: Implement**.
-- [ ] **Step 4: Run, verify PASS** plus `uv run pytest tests/test_config_doctor.py tests/test_config_doctor_core.py tests/test_config_doctor_cli.py -q`.
-- [ ] **Step 5: Commit** `git commit -m "feat(doctor): report invalid subagent response_format schemas"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_config_doctor.py -q -k response_format`
+- [x] **Step 3: Implement**.
+- [x] **Step 4: Run, verify PASS** plus `uv run pytest tests/test_config_doctor.py tests/test_config_doctor_core.py tests/test_config_doctor_cli.py -q`.
+- [x] **Step 5: Commit** `git commit -m "feat(doctor): report invalid subagent response_format schemas"`
 
 ### Task B6: Gates + PR B
 

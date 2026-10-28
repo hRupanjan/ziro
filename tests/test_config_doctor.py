@@ -336,3 +336,28 @@ def test_literal_model_id_warns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     issues = [i for i in _mine(root) if i.effect == E.LITERAL_MODEL]
     assert [i.path for i in issues] == ["model_defaults.default.openrouter.model[0]"]
     assert issues[0].severity == "warning"
+
+
+def test_doctor_reports_invalid_response_format(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {".subagents/x.agent.md":
+                                            "---\nname: X\nresponse_format: {type: array}\n---\nBody.\n"})
+    issues = [i for i in _mine(root) if i.severity == "error"]
+    assert len(issues) == 1, issues
+    got = issues[0]
+    assert got.path == "response_format"
+    assert got.message == "response_format root must be type: object"
+    assert got.effect == E.RESPONSE_FORMAT
+    (root / ".ziro" / ".subagents" / "x.agent.md").write_text(
+        "---\nname: X\nresponse_format: [1]\n---\nBody.\n", encoding="utf-8")
+    assert [i.effect for i in _mine(root) if i.path == "response_format"] == [E.IGNORED]
+
+
+def test_doctor_accepts_valid_response_format_and_counts_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {".subagents/keep.md": "not an agent file\n"})
+    before = run_doctor().files_checked
+    (root / ".ziro" / ".subagents" / "x.agent.md").write_text(
+        "---\nname: X\nresponse_format:\n  type: object\n  properties:\n    n: {type: integer}\n---\nBody.\n",
+        encoding="utf-8")
+    report = run_doctor()
+    assert [i for i in report.issues if i.file.endswith("x.agent.md")] == []
+    assert report.files_checked == before + 1
