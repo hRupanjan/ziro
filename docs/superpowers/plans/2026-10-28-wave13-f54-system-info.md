@@ -490,17 +490,17 @@ def fork_root(thread_id: str) -> str:
 - Consumes: `cache_routing_key`, `routing_hints_enabled` (Task 9).
 - Produces: `OpenAIAdapter.__init__(self, chat_model, retry_cfg: RetryConfig | None = None, header_templates: dict[str, str] | None = None, routing_hints: bool = False)`; private `_cache_key_state: dict[str, bool]` (`{"rejected": False}`) copied by reference in `bind_tools`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_openai_sends_prompt_cache_key_thread_id`: build with `Connection(api_key="k", base_url="http://gw/v1")`, invoke with `thread_id="T-9"` after `bind_tools([])`: body `prompt_cache_key == "T-9"`.
   - `test_openai_fork_keys_on_origin`: index chain `C -> B -> A`; thread `"C"`: key `"A"`.
   - `test_openai_subagent_keys_on_run_thread`: thread `"run1::m0"`: key `"run1::m0"`.
   - `test_openai_no_thread_uses_stable_fallback`: two calls without config carry the same non-empty key.
   - `test_openai_routing_hints_off_sends_no_key`: `monkeypatch.setattr("ziro.llm.adapter.routing_hints_enabled", lambda: False)` before `build`: `"prompt_cache_key" not in body`.
   - `test_rejected_prompt_cache_key_dropped_after_first_rejection`: transport answers 400 `{"error": {"message": "Unrecognized request argument supplied: prompt_cache_key"}}` when the body has the key, else 200; call twice: both succeed, three requests seen, the second and third lack the key; a patched `logger.warning` was called exactly once.
-- [ ] **Step 2: Run** `uv run pytest tests/test_cache_routing.py -q -k "openai or rejected"`. Expected: FAIL.
-- [ ] **Step 3: Implement** Decision 19. `build()` does `from ziro.llm.adapter import routing_hints_enabled` inside the function and passes `routing_hints=routing_hints_enabled()`. `_call_kwargs` adds `prompt_cache_key=cache_routing_key(config, self._fallback_session)` when `routing_hints` and not rejected. A `_rejects_cache_key(exc: BaseException) -> bool` helper checks `getattr(exc, "status_code", None) in (400, 422) and "prompt_cache_key" in str(exc)`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_cache_routing.py tests/test_openai_adapter.py tests/test_session_headers.py -q`. Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -am "feat(llm): F54 prompt_cache_key on OpenAI requests"`
+- [x] **Step 2: Run** `uv run pytest tests/test_cache_routing.py -q -k "openai or rejected"`. Expected: FAIL.
+- [x] **Step 3: Implement** Decision 19. `build()` does `from ziro.llm.adapter import routing_hints_enabled` inside the function and passes `routing_hints=routing_hints_enabled()`. `_call_kwargs` adds `prompt_cache_key=cache_routing_key(config, self._fallback_session)` when `routing_hints` and not rejected. A `_rejects_cache_key(exc: BaseException) -> bool` helper checks `getattr(exc, "status_code", None) in (400, 422) and "prompt_cache_key" in str(exc)`.
+- [x] **Step 4: Run** `uv run pytest tests/test_cache_routing.py tests/test_openai_adapter.py tests/test_session_headers.py -q`. Expected: PASS.
+- [x] **Step 5: Commit** `git commit -am "feat(llm): F54 prompt_cache_key on OpenAI requests"`
 
 ### Task 11: OpenRouter header templates and `x-session-id`
 

@@ -61,3 +61,106 @@ def test_routing_hints_opt_out_from_models_yaml():
     home.mkdir(parents=True, exist_ok=True)
     (home / "models.yaml").write_text("cache:\n  routing_hints: false\n")
     assert routing_hints_enabled() is False
+
+
+def _capture(reject_key: bool = False):
+    import httpx
+
+    seen: list[dict] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        seen.append({"headers": dict(req.headers), "body": body})
+        if reject_key and "prompt_cache_key" in body:
+            return httpx.Response(400, json={"error": {
+                "message": "Unrecognized request argument supplied: prompt_cache_key"}})
+        if body.get("stream"):
+            chunk = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": "m",
+                     "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"},
+                                  "finish_reason": "stop"}]}
+            sse = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
+            return httpx.Response(200, content=sse.encode(),
+                                  headers={"content-type": "text/event-stream"})
+        return httpx.Response(200, json={
+            "id": "x", "object": "chat.completion", "created": 0, "model": "m",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
+                         "finish_reason": "stop"}]})
+
+    return seen, httpx.MockTransport(handle)
+
+
+def _openai(transport, headers: dict[str, str] | None = None):
+    import httpx
+
+    from ziro.llm.models import Connection, GenParams
+    from ziro.llm.providers.openai.adapter import OpenAIAdapter
+
+    conn = Connection(api_key="k", base_url="http://gw/v1", headers=headers or {})
+    adapter = OpenAIAdapter.build(model="m", connection=conn, params=GenParams())
+    adapter.chat_model.client._client._client = httpx.Client(transport=transport)
+    return adapter
+
+
+def _cfg(thread: str) -> dict:
+    return {"configurable": {"thread_id": thread}}
+
+
+def test_openai_sends_prompt_cache_key_thread_id(index):
+    seen, transport = _capture()
+    _openai(transport).bind_tools([]).invoke("hi", _cfg("T-9"))  # type: ignore[arg-type]
+    assert seen[0]["body"]["prompt_cache_key"] == "T-9"
+
+
+def test_openai_fork_keys_on_origin(index):
+    index(_CHAIN)
+    seen, transport = _capture()
+    _openai(transport).invoke("hi", _cfg("C"))  # type: ignore[arg-type]
+    assert seen[0]["body"]["prompt_cache_key"] == "A"
+
+
+def test_openai_subagent_keys_on_run_thread(index):
+    seen, transport = _capture()
+    _openai(transport).invoke("hi", _cfg("run1::m0"))  # type: ignore[arg-type]
+    assert seen[0]["body"]["prompt_cache_key"] == "run1::m0"
+
+
+def test_openai_no_thread_uses_stable_fallback(index):
+    seen, transport = _capture()
+    adapter = _openai(transport)
+    adapter.invoke("hi")
+    adapter.invoke("hi")
+    first = seen[0]["body"]["prompt_cache_key"]
+    assert first and first == seen[1]["body"]["prompt_cache_key"]
+
+
+def test_openai_routing_hints_off_sends_no_key(index, monkeypatch):
+    monkeypatch.setattr("ziro.llm.adapter.routing_hints_enabled", lambda: False)
+    seen, transport = _capture()
+    _openai(transport).invoke("hi", _cfg("T-9"))  # type: ignore[arg-type]
+    assert "prompt_cache_key" not in seen[0]["body"]
+
+
+def test_rejected_prompt_cache_key_dropped_after_first_rejection(index, monkeypatch):
+    from unittest.mock import MagicMock
+
+    from ziro.llm.providers.openai import adapter as mod
+
+    warn = MagicMock()
+    monkeypatch.setattr(mod.logger, "warning", warn)
+    seen, transport = _capture(reject_key=True)
+    adapter = _openai(transport)
+    assert adapter.bind_tools([]).invoke("hi", _cfg("T-1")).content == "ok"  # type: ignore[arg-type]
+    assert adapter.invoke("hi", _cfg("T-1")).content == "ok"  # type: ignore[arg-type]
+    assert len(seen) == 3
+    assert "prompt_cache_key" in seen[0]["body"]
+    assert "prompt_cache_key" not in seen[1]["body"]
+    assert "prompt_cache_key" not in seen[2]["body"]
+    warn.assert_called_once()
+
+
+def test_rejected_prompt_cache_key_stream_retries_before_first_chunk(index):
+    seen, transport = _capture(reject_key=True)
+    adapter = _openai(transport)
+    chunks = list(adapter.stream("hi", _cfg("T-1")))  # type: ignore[arg-type]
+    assert chunks
+    assert "prompt_cache_key" not in seen[-1]["body"]
