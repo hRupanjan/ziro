@@ -440,6 +440,9 @@ instant shell. `ziro setup` re-opens the wizard.
   first msg). Thread deletion (index + checkpoints, never memory): `checkpointer.py::delete_thread`. Popups
   open instantly even mid-turn (`SAFE_WHILE_BUSY_COMMANDS`); mutations defer via `_deferred_actions` to the
   turn boundary. Design: `docs/superpowers/specs/2026-07-04-first-run-onboarding-design.md`.
+  `/fork [pick|<n>] [name]` branches the thread via `ziro/state/fork.py::fork_thread` (settled checkpoint
+  copy; `forked_from` in `threads.json`; media and transcripts stay with the source); `--resume <id>
+  --fork-session` does the same at launch.
 
 ## TUI (F12/F16/F26) — reactive state + live streaming
 
