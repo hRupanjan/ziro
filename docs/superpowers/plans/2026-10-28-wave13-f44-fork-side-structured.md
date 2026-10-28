@@ -697,5 +697,5 @@ return out
 
 ### Task C6: Gates + PR C
 
-- [ ] **Step 1:** Add one line to `AGENTS.md` "TUI" section: `/side <q>` asks a tool-less side question (`ziro/runtime/side.py`): reads the latest checkpoint read-only, drops a dangling tool-call tail, reuses `render_system_prompt`/`model_input` from `graph/nodes.py` for prefix caching; TUI runs it via `_submit` with the model call in a worker thread; nothing is saved.
+- [x] **Step 1:** Add one line to `AGENTS.md` "TUI" section: `/side <q>` asks a tool-less side question (`ziro/runtime/side.py`): reads the latest checkpoint read-only, drops a dangling tool-call tail, reuses `render_system_prompt`/`model_input` from `graph/nodes.py` for prefix caching; TUI runs it via `_submit` with the model call in a worker thread; nothing is saved.
 - [ ] **Step 2:** Follow `docs/superpowers/plans/2026-10-28-wave13-runbook.md` for gates and the PR (branch `feat/wave13-f44-c-side`, base `feat/wave13-f44-b-structured`; title `feat: F44 /side side questions`).

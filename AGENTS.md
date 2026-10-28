@@ -472,6 +472,9 @@ instant shell. `ziro setup` re-opens the wizard.
   `PYTHONPYCACHEPREFIX` to a Linux dir, or Windows-compiled pyc (`D:\` paths) fail every snapshot test with
   `'str' object has no attribute 'parent'`. (Related: regen `.vscode/launch.json` with empty
   `ZIRO_HOME` to match CI's clean-home order.)
+- **`/side <q>`** (F44) asks a tool-less side question (`ziro/runtime/side.py`): reads the latest checkpoint
+  read-only, drops a dangling tool-call tail, reuses `render_system_prompt`/`model_input` from `graph/nodes.py` for
+  prefix caching; the TUI runs it via `_submit` with the model call in a worker thread; nothing is saved.
 - **UI peek**: `ziro_cli/tui/demo.py` (`ScriptedRunner` torch-free fake + `build_demo_app()`);
   `python -m ziro_cli.tui.demo` / `textual serve "..."` / `--real`. Docs: `docs/tui-peek.md`.
 
