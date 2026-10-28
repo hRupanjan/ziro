@@ -309,3 +309,30 @@ def test_models_yaml_untrusted_unlisted_tier_warns(tmp_path: Path, monkeypatch: 
     got = _by_path(_mine(root))
     i = got["tiers.openrouter.planning"]
     assert (i.severity, i.effect) == ("warning", E.UNTRUSTED)
+
+
+def test_subagent_md_unknown_requires_is_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {".subagents/x.agent.md":
+                                            "---\nname: X\nrequires: [vision, telepathy]\n---\nBody.\n"})
+    issues = _mine(root)
+    assert len(issues) == 1, issues
+    got = issues[0]
+    assert got.path == "requires"
+    assert got.severity == "error"
+    assert "telepathy" in got.message
+    assert got.effect == E.IGNORED
+
+
+def test_literal_model_id_warns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {".subagents/x.agent.md":
+                                            "---\nname: X\nmodel: openai/gpt-6\n---\nBody.\n"})
+    got = _by_path(_mine(root))
+    assert got["model"].severity == "warning"
+    assert got["model"].effect == E.LITERAL_MODEL
+
+    root = _project(tmp_path / "two", monkeypatch, {"agents/a/subagent_policy.yaml":
+                                            "model_defaults:\n  default:\n    openrouter:\n"
+                                            "      model: [openai/gpt-6, \"${EXECUTION_MODEL}\"]\n"})
+    issues = [i for i in _mine(root) if i.effect == E.LITERAL_MODEL]
+    assert [i.path for i in issues] == ["model_defaults.default.openrouter.model[0]"]
+    assert issues[0].severity == "warning"

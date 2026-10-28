@@ -404,14 +404,14 @@
 - Consumes: `parse_requires`, `REQUIREMENTS` (Task 12), `parse_agent_md`, `TIER_TOKENS`.
 - Produces: `def check_subagent(f: ConfigFile, ctx: Context) -> list[Issue]`; effect `LITERAL_MODEL = "Runs on this model; literal ids are deprecated, map a tier in models.yaml."`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_subagent_md_unknown_requires_is_error`: project `.subagents/x.agent.md` with `requires: [vision, telepathy]` -> one issue at path `requires`, `severity == "error"`, message contains `"telepathy"`, `effect == E.IGNORED`.
   - `test_literal_model_id_warns`: project `.subagents/x.agent.md` with `model: openai/gpt-6` -> warning at `model`, `effect == E.LITERAL_MODEL`; project `agents/a/subagent_policy.yaml` with `model_defaults: {default: {openrouter: {model: [openai/gpt-6, "${EXECUTION_MODEL}"]}}}` -> exactly one warning at `model_defaults.default.openrouter.model.0`.
   - `test_bundled_and_repo_config_clean` stays green (bundled subagents use tier tokens, bundled `model_defaults` too).
-- [ ] **Step 2: Run** `uv run pytest tests/test_config_doctor.py -q -p no:cacheprovider`. Expected: new tests FAIL.
-- [ ] **Step 3: Implement**; `check_subagent` reads the file with `parse_agent_md` and reports with `parsed=None` (no line), `layer=f.layer`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_config_doctor*.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(doctor): requires values and literal subagent model ids`.
+- [x] **Step 2: Run** `uv run pytest tests/test_config_doctor.py -q -p no:cacheprovider`. Expected: new tests FAIL.
+- [x] **Step 3: Implement**; `check_subagent` reads the file with `parse_agent_md` and reports with `parsed=None` (no line), `layer=f.layer`.
+- [x] **Step 4: Run** `uv run pytest tests/test_config_doctor*.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(doctor): requires values and literal subagent model ids`.
 
 ### Task 17: PR 3 gates + PR
 

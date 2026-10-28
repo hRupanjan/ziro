@@ -28,6 +28,7 @@ THEME_COLOUR = "The built-in Ziro colour is used for this slot."
 DUPLICATE = "The earlier value is ignored."
 MODELS_YAML = "File ignored; tiers and capability overrides come from env and defaults."
 TOOLS_OFF_TIER = "Routes to this tier are refused."
+LITERAL_MODEL = "Runs on this model; literal ids are deprecated, map a tier in models.yaml."
 
 LEGACY_IMAGE_CAP = "Read as max_bytes.image; move it there."
 

@@ -141,6 +141,7 @@ def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
         section = str(p.loc[0]) if p.loc else ""
         effect = E.section_effect(section, p.loc[1:], unknown_key=p.unknown_key)
         issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
+    issues += _literal_model_issues(f, parsed, doc.get("subagents"), ("subagents",))
     if f.untrusted:
         for section in sorted(DANGEROUS_SECTIONS & {k for k in doc if isinstance(k, str)}):
             issues.append(_issue(f, parsed, (section,), "warning",
@@ -166,6 +167,8 @@ def check_split(f: ConfigFile, ctx: Context) -> list[Issue]:
         for p in strict_problems(section_model(f.section), checked):
             effect = E.section_effect(f.section, p.loc, unknown_key=p.unknown_key)
             issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
+        if f.section == "subagents":
+            issues += _literal_model_issues(f, parsed, data, ())
     if f.shadowed:
         issues.append(Issue(str(f.path), None, f.layer, "warning", "",
                             f"settings.yaml in this folder has a {f.section} section", E.SHADOWED))
@@ -346,6 +349,47 @@ def check_models(f: ConfigFile, ctx: Context) -> list[Issue]:
     return issues
 
 
+def _is_literal_model(value: object) -> bool:
+    from ziro.llm.model_tiers import TIER_TOKENS
+
+    return isinstance(value, str) and value not in TIER_TOKENS
+
+
+def _literal_model_issues(f: ConfigFile, parsed: Parsed, section: object,
+                          prefix: tuple[str, ...]) -> list[Issue]:
+    """A literal model id in ``model_defaults`` still runs but is deprecated."""
+    defaults = section.get("model_defaults") if isinstance(section, dict) else None
+    out: list[Issue] = []
+    for aid, providers in defaults.items() if isinstance(defaults, dict) else ():
+        for prov, entry in providers.items() if isinstance(providers, dict) else ():
+            models = entry.get("model") if isinstance(entry, dict) else None
+            for i, m in enumerate(models) if isinstance(models, list) else ():
+                if _is_literal_model(m):
+                    out.append(_issue(f, parsed, (*prefix, "model_defaults", aid, prov, "model", i), "warning",
+                                      f"literal model id {m!r}", E.LITERAL_MODEL))
+    return out
+
+
+def check_subagent(f: ConfigFile, ctx: Context) -> list[Issue]:
+    """``*.agent.md``: unknown ``requires:`` values and literal ``model:`` ids."""
+    from ziro.core.agent_md import parse_agent_md, parse_requires
+
+    try:
+        frontmatter, _ = parse_agent_md(f.path)
+    except (OSError, ValueError) as exc:
+        return [Issue(str(f.path), None, f.layer, "error", "", f"cannot read: {exc}", E.FILE_IGNORED)]
+    issues: list[Issue] = []
+    _, unknown = parse_requires(frontmatter)
+    if unknown:
+        issues.append(Issue(str(f.path), None, f.layer, "error", "requires",
+                            f"unknown requires: {', '.join(unknown)}", E.IGNORED))
+    model = frontmatter.get("model")
+    if _is_literal_model(model):
+        issues.append(Issue(str(f.path), None, f.layer, "warning", "model",
+                            f"literal model id {model!r}", E.LITERAL_MODEL))
+    return issues
+
+
 def check_registry_default(f: ConfigFile, ctx: Context) -> list[Issue]:
     """The effective registry (the most specific one) names an existing agent."""
     from ziro.core.agent_models import RegistrySpec
@@ -381,4 +425,5 @@ CHECKS: dict[str, Callable[[ConfigFile, Context], list[Issue]]] = {
     "registry": check_registry,
     "flavour": check_flavour,
     "models": check_models,
+    "subagent": check_subagent,
 }
