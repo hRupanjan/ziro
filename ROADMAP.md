@@ -1870,9 +1870,9 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ---
 
-### F44 — Subagent Fork Mode + Structured Response  *(Track D · post-F9)*
+### F44 — Session Fork, /side and Structured Subagent Results  *(Track D · post-F9)*
 
-**Full specification: [#191](https://github.com/hRupanjan/ziro/issues/191).** Bring two capability gaps from the deepagents `subagents` contract to ziro's spawn layer: (1) a **`fork` execution mode** where a child starts from the **parent's conversation history and system prompt** (a scoped continuation) instead of today's isolated-only child that starts from a fresh profile; and (2) a per-subagent **`response_format`** so a child can return a **typed/JSON object** the parent consumes structurally, not just the single free-text `ToolMessage` summary ziro folds back today.
+**Full specification: [#191](https://github.com/hRupanjan/ziro/issues/191).** Branch a conversation into a new thread at any agent reply (`/fork`, `--resume <id> --fork-session`), ask a tool-less `/side` question over the current context without touching it, and let a subagent return a validated JSON object via `response_format`.
 
 ---
 
@@ -2174,7 +2174,7 @@ wait for the turn to end; there is no way to correct an agent mid-turn.
 > | 14 | F36 Plugin CLI + `/plugin` commands | J | 14 | F34, F35 | M |
 > | — | F37 Plugin TUI Panel ([#203](https://github.com/hRupanjan/ziro/issues/203)) | J | 15 | F36 | partial |
 > | — | F38 Export Adapter / Publish ([#204](https://github.com/hRupanjan/ziro/issues/204)) | J | 15 | F32 | deferred |
-> | 13 | F44 Subagent Fork Mode + Structured Response ([#191](https://github.com/hRupanjan/ziro/issues/191)) | D | 13 | F9 (shipped); soft F43 | M |
+> | 13 | F44 Session Fork, /side + Structured Subagent Results ([#191](https://github.com/hRupanjan/ziro/issues/191)) | D | 13 | F9 (shipped); soft F43 | M |
 > | 14 | F45 Per-Subagent HITL + Middleware + Compiled ([#193](https://github.com/hRupanjan/ziro/issues/193)) | D | 14 | F9, F2, F6 (shipped) | L |
 > | 14 | F47 Async Subagent Steering (+ Agent-Protocol) ([#194](https://github.com/hRupanjan/ziro/issues/194)) | D | 14 | F9 (shipped) | L/XL |
 > | — | F46 Dynamic Subagents via Code Interpreter ([#205](https://github.com/hRupanjan/ziro/issues/205)) | D | backlog | F9; sandbox spike | XL |
