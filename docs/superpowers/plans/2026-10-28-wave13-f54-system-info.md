@@ -340,8 +340,8 @@ A non-`None` note is appended to `changes` as `(ENV_KEY, note)`; `render_changes
 
 **Files:** `AGENTS.md` ("Agent loop" section: one sentence), this plan (ticks).
 
-- [ ] **Step 1:** Follow `docs/superpowers/plans/2026-10-28-wave13-runbook.md` (full suite vs baseline, `uv run mypy .`, em-dash grep over touched files, `uv run ziro schema --check` exits 0: no config model changed in PR 1).
-- [ ] **Step 2:** AGENTS.md, "Agent loop", append: "`<env>` (cwd, platform, shell, date, tz) closes the system prompt, rendered from the frozen `context["env"]` pin (`context/env.py`, `EnvProvider`); a later change arrives once as a `## Environment (changed)` tail note via `env@tail`; compaction re-pins."
+- [x] **Step 1:** Follow `docs/superpowers/plans/2026-10-28-wave13-runbook.md` (full suite vs baseline, `uv run mypy .`, em-dash grep over touched files, `uv run ziro schema --check` exits 0: no config model changed in PR 1).
+- [x] **Step 2:** AGENTS.md, "Agent loop", append: "`<env>` (cwd, platform, shell, date, tz) closes the system prompt, rendered from the frozen `context["env"]` pin (`context/env.py`, `EnvProvider`); a later change arrives once as a `## Environment (changed)` tail note via `env@tail`; compaction re-pins."
 - [ ] **Step 3:** Push `feat/wave13-f54-1-env`, open the PR against `master` per the runbook (title `feat(context): F54 frozen <env> block (1/3)`, body references #192).
 
 ---
