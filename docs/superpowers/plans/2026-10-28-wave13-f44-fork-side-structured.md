@@ -465,15 +465,15 @@ Test scaffolding: `tests/test_subagent_structured.py` imports `_FakeChildGraph`-
 - Consumes: `SUBMIT_RESULT`, `submit_result_tool`, `submission_message`, `failed_submissions` (B1).
 - Produces: when `config["configurable"].get("response_format")` is a mapping: `agent_node` binds `[*tools, submit_result_tool(fmt)]`; `dynamic_tool_node` answers each `submit_result` call with `submission_message(tc, fmt, failed_submissions(state["messages"]) + <error submissions already in out_messages this round>)` and `continue`s (no F06 gate, no hooks). Without a format, behaviour is byte-identical to today (a `submit_result` call gets today's "not active" message).
 
-- [ ] **Step 1: Write the failing tests** (build a real graph: `build_graph(llm, InMemoryStore(), MemorySaver(), profile=SpecProfile(AgentSpec(name="c")))` with a MagicMock llm as in `tests/test_runner_injection.py`)
+- [x] **Step 1: Write the failing tests** (build a real graph: `build_graph(llm, InMemoryStore(), MemorySaver(), profile=SpecProfile(AgentSpec(name="c")))` with a MagicMock llm as in `tests/test_runner_injection.py`)
   - `test_agent_node_binds_submit_result_only_with_format`: invoke once with `configurable={"thread_id":"x","response_format":S}`: the last `llm.bind_tools` call's tool names include `submit_result`; a second graph run without the key: not included.
   - `test_tool_node_answers_submit_result_without_permission_gate`: llm `side_effect=[AIMessage("", tool_calls=[{"id":"c1","name":"submit_result","args":{"n":3}}]), AIMessage("done")]`; final messages contain a `ToolMessage` `name == "submit_result"`, `status == "success"`; `accepted_result(final["messages"]) == {"n": 3}`; no `__interrupt__` in the result.
   - `test_failures_counted_within_one_round` (Review Focus 4): one AI message with three `submit_result` calls `{"n":"a"}`, `{"n":"b"}`, `{"n":"c"}`; the three answers end with `(2 retries left).`, `(1 retry left).`, `No retries left: finish with a plain text answer.`
   - `test_submit_result_without_format_is_not_active`: no `response_format`; the answer content starts with `Tool 'submit_result' is not active.`
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_subagent_structured.py -q -k "node or round or not_active"`
-- [ ] **Step 3: Implement** both seams (read `fmt` once per node call).
-- [ ] **Step 4: Run, verify PASS**; also `uv run pytest tests/test_tools.py tests/test_interrupts.py -q` (tool-node regressions).
-- [ ] **Step 5: Commit** `git commit -m "feat(subagents): bind and answer submit_result in the agent graph"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_subagent_structured.py -q -k "node or round or not_active"`
+- [x] **Step 3: Implement** both seams (read `fmt` once per node call).
+- [x] **Step 4: Run, verify PASS**; also `uv run pytest tests/test_tools.py tests/test_interrupts.py -q` (tool-node regressions).
+- [x] **Step 5: Commit** `git commit -m "feat(subagents): bind and answer submit_result in the agent graph"`
 
 ### Task B3: Models, frontmatter and the orchestrator
 

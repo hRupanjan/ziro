@@ -348,6 +348,13 @@ def make_agent_node(
             elif soft_budget and soft_budget > 0 and _rounds >= soft_budget:
                 _budget_note = _SOFT_BUDGET_NUDGE.format(n=_rounds)
 
+        # F44: a child with a response_format can always deliver, even budget-capped.
+        fmt = cfg.get("response_format")
+        if isinstance(fmt, Mapping):
+            from ziro.subagents.structured import submit_result_tool
+
+            tools = [*tools, submit_result_tool(fmt)]
+
         # Observability: log per-turn tool binding metrics
         try:
             bound_bytes = _schema_bytes(tools)
@@ -1123,12 +1130,24 @@ def make_dynamic_tool_node(
             if isinstance(m, ToolMessage)
         }
 
+        # F44: submit_result has no side effect, so it is answered here without
+        # the F06 gate or hooks (the only tool that skips them).
+        fmt = cfg.get("response_format")
+        fmt = fmt if isinstance(fmt, Mapping) else None
+        if fmt is not None:
+            from ziro.subagents.structured import SUBMIT_RESULT, failed_submissions, submission_message
+
         for tc in last.tool_calls:
             name = tc["name"]
             args = dict(tc.get("args", {}))
             call_id = tc.get("id", "")
 
             if call_id and call_id in answered:
+                continue
+
+            if fmt is not None and name == SUBMIT_RESULT:
+                prior = failed_submissions(state["messages"]) + failed_submissions(out_messages)
+                out_messages.append(submission_message(tc, fmt, prior))
                 continue
 
             if name not in tool_map:
@@ -1454,7 +1473,8 @@ def make_dynamic_tool_node(
         stopped = ""
         try:
             records = _batch_records(
-                [tc for tc in last.tool_calls if not (tc.get("id") and tc["id"] in answered)], out_messages, registry,
+                [tc for tc in last.tool_calls if not (tc.get("id") and tc["id"] in answered)
+                 and not (fmt is not None and tc["name"] == SUBMIT_RESULT)], out_messages, registry,
                 qualified_name_map)
             if records:
                 batch = await _runner.arun(HookEvent.post_tool_batch, hook_context(

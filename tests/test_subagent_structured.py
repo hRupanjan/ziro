@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from langchain_core.messages import AIMessage, ToolMessage
+from unittest.mock import MagicMock
+
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.store.memory import InMemoryStore
 
 from ziro.subagents.structured import (
     accepted_result,
@@ -109,3 +113,68 @@ def test_schema_problem_handles_hostile_shapes() -> None:
     dangling = {"type": "object", "properties": {"x": {"$ref": "#/$defs/missing"}}}
     msg = submission_message(_call({"x": 1}), dangling, 0)  # type: ignore[arg-type]
     assert msg.status == "error" and "unresolvable $ref" in str(msg.content)
+
+
+# --- B2: the agent graph binds and answers submit_result ---------------------
+
+
+def _graph(*replies: AIMessage):
+    from ziro.graph.graph import build_graph
+    from ziro.profiles.spec_profile import SpecProfile
+    from ziro.spec import AgentSpec
+
+    llm = MagicMock()
+    llm.bind_tools.return_value = llm
+    llm.with_retry.return_value = llm
+    llm.invoke.side_effect = list(replies) if replies else (lambda *a, **k: AIMessage("ok"))
+    graph = build_graph(llm, InMemoryStore(), MemorySaver(), profile=SpecProfile(AgentSpec(name="c")))
+    return graph, llm
+
+
+def _cfg(tid: str, fmt: object = None) -> dict[str, object]:
+    configurable: dict[str, object] = {"thread_id": tid}
+    if fmt is not None:
+        configurable["response_format"] = fmt
+    return {"configurable": configurable}
+
+
+def _bound_names(llm: MagicMock) -> set[str]:
+    return {t.name for t in llm.bind_tools.call_args[0][0]}
+
+
+async def test_agent_node_binds_submit_result_only_with_format() -> None:
+    graph, llm = _graph()
+    await graph.ainvoke({"messages": [HumanMessage("hi")]}, _cfg("x", S))
+    assert "submit_result" in _bound_names(llm)
+    graph, llm = _graph()
+    await graph.ainvoke({"messages": [HumanMessage("hi")]}, _cfg("y"))
+    assert "submit_result" not in _bound_names(llm)
+
+
+async def test_tool_node_answers_submit_result_without_permission_gate() -> None:
+    graph, _ = _graph(
+        AIMessage("", tool_calls=[_call({"n": 3})]),  # type: ignore[list-item]
+        AIMessage("done"),
+    )
+    final = await graph.ainvoke({"messages": [HumanMessage("go")]}, _cfg("x", S))
+    answers = [m for m in final["messages"] if isinstance(m, ToolMessage)]
+    assert [(m.name, m.status) for m in answers] == [("submit_result", "success")]
+    assert accepted_result(final["messages"]) == {"n": 3}
+    assert "__interrupt__" not in final
+
+
+async def test_failures_counted_within_one_round() -> None:
+    calls = [_call({"n": v}, f"c{i}") for i, v in enumerate("abc")]
+    graph, _ = _graph(AIMessage("", tool_calls=calls), AIMessage("done"))  # type: ignore[arg-type]
+    final = await graph.ainvoke({"messages": [HumanMessage("go")]}, _cfg("x", S))
+    answers = [str(m.content) for m in final["messages"] if isinstance(m, ToolMessage)]
+    assert answers[0].endswith("(2 retries left).")
+    assert answers[1].endswith("(1 retry left).")
+    assert answers[2].endswith("No retries left: finish with a plain text answer.")
+
+
+async def test_submit_result_without_format_is_not_active() -> None:
+    graph, _ = _graph(AIMessage("", tool_calls=[_call({"n": 3})]), AIMessage("done"))  # type: ignore[list-item]
+    final = await graph.ainvoke({"messages": [HumanMessage("go")]}, _cfg("x"))
+    answer = next(m for m in final["messages"] if isinstance(m, ToolMessage))
+    assert str(answer.content).startswith("Tool 'submit_result' is not active.")
