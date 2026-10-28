@@ -393,17 +393,17 @@ Handler flow (TUI): if `self._busy or self._turn_scheduled`: write `[yellow]Wait
   - `main()`: `parser = _build_parser(); args = parser.parse_args()`; if `args.fork_session and not args.thread`: `parser.error("--fork-session requires --resume <id>")`; if `args.fork_session`: `args.thread = _fork_session_or_exit(args.thread)` right after `_apply_plugin_dirs`, before the `-p` branch, so `-p`, the TUI and the REPL all receive the fork id.
   - `chat_once.main()`: same flag; error `--fork-session requires --thread <id>`; `args.thread = _fork_session_or_exit(args.thread)` after the missing-key check, for the `run` and `submit` paths.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `test_fork_session_without_resume_errors`: `monkeypatch.setattr(sys, "argv", ["ziro", "--fork-session"])`; `pytest.raises(SystemExit)` with code 2; `capsys` stderr contains `--fork-session requires --resume <id>`.
   - `test_resume_fork_session_opens_new_id_and_leaves_source_identical`: `ZIRO_WORKSPACE`/`ZIRO_HOME` in `tmp_path`, no `DATABASE_URL`; seed thread `src` through `get_checkpointer()` with the tiny graph; `rows = sqlite3.connect(<data dir>/checkpoints.db).execute("SELECT checkpoint_id, checkpoint, metadata FROM checkpoints WHERE thread_id='src' ORDER BY checkpoint_id").fetchall()`; `new = _fork_session_or_exit("src")`; `new != "src"`; rows for `src` re-read are equal; `SELECT COUNT(*) ... WHERE thread_id=new` is 1; stderr has `Forked src to {new}.`
   - `test_fork_session_unknown_id_exits_nonzero`: `_fork_session_or_exit("nope")` raises `SystemExit(1)`; stderr `error: No saved conversation for thread nope.`
   - `test_print_fork_session_runs_on_the_fork`: monkeypatch `ziro_cli.main._fork_session_or_exit` to return `"NEW"`, `ziro.runtime.runner.print_once` to capture `thread_id`, `missing_provider_key` to `None`, `last_user` to `"u"`; argv `["ziro","-p","hi","--thread","src","--fork-session"]`; captured `thread_id == "NEW"`.
   - `test_chat_once_fork_session_requires_thread`: argv `["chat_once","--message","hi","--fork-session"]`; exit 2, stderr `--fork-session requires --thread <id>`.
   - `tests/e2e/hermetic/test_g6_fork_side.py::test_print_fork_session_writes_only_to_the_fork` (mark like `test_flows_basic.py`): `model.add(say("ONE"))`, `run(*chat_args(thread="t1"), "-p", "first")`; `model.add(say("TWO"))`, `r = run(*chat_args(thread="t1"), "-p", "second", "--fork-session", "--json")`; `json.loads(r.stdout)["thread_id"] != "t1"`; the second request's `messages` texts contain `first` and `ONE`; `model.add(say("THREE"))`, `run(*chat_args(thread="t1"), "-p", "third")`; the third request's message texts do not contain `second` or `TWO`; `assert_consumed()`.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_fork_commands.py -q -k "fork_session or chat_once"` and `uv run pytest tests/e2e/hermetic/test_g6_fork_side.py -q`
-- [ ] **Step 3: Implement** as specified.
-- [ ] **Step 4: Run, verify PASS** (both commands).
-- [ ] **Step 5: Commit** `git commit -m "feat(fork): --resume <id> --fork-session for ziro and chat_once"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_fork_commands.py -q -k "fork_session or chat_once"` and `uv run pytest tests/e2e/hermetic/test_g6_fork_side.py -q`
+- [x] **Step 3: Implement** as specified.
+- [x] **Step 4: Run, verify PASS** (both commands).
+- [x] **Step 5: Commit** `git commit -m "feat(fork): --resume <id> --fork-session for ziro and chat_once"`
 
 ### Task A8: Gates + PR A
 

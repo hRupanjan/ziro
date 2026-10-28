@@ -230,3 +230,100 @@ async def test_fork_picker_renders_brackets_literally():
         await pilot.pause()
         opt = app.screen.query_one("#fork-list", OptionList).get_option_at_index(0)
         assert str(opt.prompt) == "1. [bold]x[/b]"
+
+
+# ---- Task A7: --fork-session ------------------------------------------------
+
+
+def test_fork_session_without_resume_errors(monkeypatch, capsys):
+    import sys
+
+    from ziro_cli.main import main
+
+    monkeypatch.setattr(sys, "argv", ["ziro", "--fork-session"])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2
+    assert "--fork-session requires --resume <id>" in capsys.readouterr().err
+
+
+async def _seed_sqlite_thread(tid: str) -> None:
+    from tests.test_session_fork import _tiny_graph, _turn
+    from ziro.memory.checkpointer import get_checkpointer
+
+    async with get_checkpointer() as saver:
+        await _turn(_tiny_graph(saver), tid, "q1", 1)
+
+
+def _rows(db, tid: str) -> list[tuple[object, ...]]:
+    import sqlite3
+
+    con = sqlite3.connect(db)
+    try:
+        return con.execute("SELECT checkpoint_id, checkpoint, metadata FROM checkpoints "
+                           "WHERE thread_id=? ORDER BY checkpoint_id", (tid,)).fetchall()
+    finally:
+        con.close()
+
+
+def test_resume_fork_session_opens_new_id_and_leaves_source_identical(monkeypatch, capsys):
+    import asyncio
+
+    from ziro.core.paths import resolve_workspace_data_dir
+    from ziro_cli.main import _fork_session_or_exit
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    asyncio.run(_seed_sqlite_thread("src"))
+    db = resolve_workspace_data_dir() / "checkpoints.db"
+    before = _rows(db, "src")
+    assert before
+    new = _fork_session_or_exit("src")
+    assert new != "src"
+    assert _rows(db, "src") == before
+    assert len(_rows(db, new)) == 1
+    assert f"Forked src to {new}." in capsys.readouterr().err
+
+
+def test_fork_session_unknown_id_exits_nonzero(monkeypatch, capsys):
+    from ziro_cli.main import _fork_session_or_exit
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    with pytest.raises(SystemExit) as exc:
+        _fork_session_or_exit("nope")
+    assert exc.value.code == 1
+    assert "error: No saved conversation for thread nope." in capsys.readouterr().err
+
+
+def test_print_fork_session_runs_on_the_fork(monkeypatch, capsys):
+    import sys
+
+    import ziro.core.config as config
+    import ziro.runtime.runner as runner_mod
+    import ziro.state.users as users
+    import ziro_cli.main as cli_main
+
+    seen: dict[str, object] = {}
+
+    async def _print_once(**kw: object) -> dict[str, object]:
+        seen.update(kw)
+        return {"reply": "ok"}
+
+    monkeypatch.setattr(cli_main, "_fork_session_or_exit", lambda tid: "NEW")
+    monkeypatch.setattr(runner_mod, "print_once", _print_once)
+    monkeypatch.setattr(config, "missing_provider_key", lambda agent: None)
+    monkeypatch.setattr(users, "last_user", lambda: "u")
+    monkeypatch.setattr(sys, "argv", ["ziro", "-p", "hi", "--thread", "src", "--fork-session"])
+    cli_main.main()
+    assert seen["thread_id"] == "NEW"
+
+
+def test_chat_once_fork_session_requires_thread(monkeypatch, capsys):
+    import sys
+
+    from ziro_cli.cli.chat_once import main
+
+    monkeypatch.setattr(sys, "argv", ["chat_once", "--message", "hi", "--fork-session"])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2
+    assert "--fork-session requires --thread <id>" in capsys.readouterr().err
