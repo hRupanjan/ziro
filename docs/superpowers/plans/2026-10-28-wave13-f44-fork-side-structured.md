@@ -367,16 +367,16 @@ If `at_message_id` is given but `points` is empty, raise the "Nothing to fork ye
 
 Handler flow (TUI): if `self._busy or self._turn_scheduled`: write `[yellow]Wait for the current turn to finish, then run /fork.[/yellow]`, return. Parse with `_parse_fork_arg`. `points = fork_points(await self._submit(self.runner.get_state_messages()))`. `pick`: if no points write the "Nothing to fork yet" text, else `push_screen(ForkPickerModal(points), callback)`; callback (not `None`) calls `_go(mid)`. `latest`/`n`: `mid = resolve_fork_target(points, n)` (on `ForkRefused` write it yellow, escaped). `_go(mid)`: `src = self.runner.thread_id`; `self._switch(self._fork_and_resync(mid, name), f"Forked from {src}. Return to the original with /thread {src}.", clear=True, replay_history=True)` where `_fork_and_resync` awaits `runner.fork(...)` then `runner._resync_plugin_mcp()` (graph-loop coroutine: no widget calls inside; `_switch_worker` refreshes the sidebar and footer). A `ForkRefused` from the engine surfaces through `_switch_worker`'s `ValueError` branch.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `test_tui_fork_refused_while_busy`: `snap_app_factory(runner)` with a fake runner exposing `fork` (records calls); in `run_test`, set `app._busy = True`, `await app._handle_command("/fork")`; transcript contains `Wait for the current turn to finish, then run /fork.`; `fork` not called.
   - `test_tui_fork_pick_opens_picker_and_forks_selected`: fake runner messages `[H q1, AI a1(id="a1"), H q2, AI a2(id="a2")]`; `/fork pick` pushes `ForkPickerModal`; press `up`, `enter`; await workers; `fork` called with `at_message_id="a1"`; transcript contains `Forked from t1. Return to the original with /thread t1.`
   - `test_tui_fork_n_out_of_range`: `/fork 9` writes `No agent reply 9: pick 1-2.`
   - `test_fork_picker_renders_brackets_literally` (Review Focus 5): point preview `"[bold]x[/b]"`; the option prompt text equals `1. [bold]x[/b]` and mounting raises nothing.
   - `tests/test_tui_snapshots.py::test_fork_picker_modal`: `run_before` pushes `ForkPickerModal([ForkPoint(1,"a1","Paris is the capital."), ForkPoint(2,"a2","It has 2.1M people.")])`, waits for the screen, one extra pause; `snap_compare(snap_app_factory(), terminal_size=(100, 30), run_before=run_before)`.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_fork_commands.py -q -k tui` and `uv run pytest tests/test_tui_snapshots.py::test_fork_picker_modal -q`
-- [ ] **Step 3: Implement** the modal and the branch.
-- [ ] **Step 4: Generate the baseline on Linux, then verify**: `uv run pytest tests/test_tui_snapshots.py::test_fork_picker_modal --snapshot-update -q`; inspect the new SVG under `tests/__snapshots__/test_tui_snapshots/`; rerun without `--snapshot-update`; run `uv run pytest tests/test_fork_commands.py tests/test_tui_snapshots.py -q`. Expected: PASS, no other baseline changed.
-- [ ] **Step 5: Commit** `git commit -m "feat(fork): TUI /fork with a reply picker"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_fork_commands.py -q -k tui` and `uv run pytest tests/test_tui_snapshots.py::test_fork_picker_modal -q`
+- [x] **Step 3: Implement** the modal and the branch.
+- [x] **Step 4: Generate the baseline on Linux, then verify**: `uv run pytest tests/test_tui_snapshots.py::test_fork_picker_modal --snapshot-update -q`; inspect the new SVG under `tests/__snapshots__/test_tui_snapshots/`; rerun without `--snapshot-update`; run `uv run pytest tests/test_fork_commands.py tests/test_tui_snapshots.py -q`. Expected: PASS, no other baseline changed.
+- [x] **Step 5: Commit** `git commit -m "feat(fork): TUI /fork with a reply picker"`
 
 ### Task A7: `--fork-session` on `ziro` and `chat_once`
 

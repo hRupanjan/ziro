@@ -2106,6 +2106,9 @@ class ZiroTUI(App):
             else:
                 self.run_worker(self._compact_now(arg), exclusive=True)
             return True
+        if name == "fork":
+            await self._fork_command(arg, log)
+            return True
         if name in ("thread", "threads", "resume"):
             from ziro.state.threads_index import threads_for
 
@@ -2978,6 +2981,45 @@ class ZiroTUI(App):
                 await self._drain_deferred_actions()
             if self._build_ready and (self._pending_input or self._pending_wakes or self._pending_reinvokes):
                 self.call_after_refresh(self._drain_pending)  # lines typed meanwhile were queued: they run now, in order
+
+    async def _fork_command(self, arg: str, log: "TranscriptLog") -> None:
+        """/fork [pick|<n>] [name] (F44): fork from settled state only, so refuse mid-turn
+        (``fork`` is safe-while-busy precisely so it is refused here, not queued)."""
+        from ziro.state.fork import RUNNING, ForkRefused, fork_points, resolve_fork_target
+        from ziro_cli.commands.builtins import _parse_fork_arg
+        from ziro_cli.tui.screens.info_modals import ForkPickerModal
+
+        assert self.runner is not None
+        if self._busy or self._turn_scheduled:
+            log.write(f"[yellow]{RUNNING}[/yellow]")
+            return
+        kind, n, name = _parse_fork_arg(arg)
+        points = fork_points(await self._submit(self.runner.get_state_messages()))
+
+        def _go(mid: str) -> None:
+            assert self.runner is not None
+            if self._busy or self._turn_scheduled:  # a turn (e.g. a monitor wake) began while picking
+                log.write(f"[yellow]{RUNNING}[/yellow]")
+                return
+            src = self.runner.thread_id
+            self._switch(self._fork_and_resync(mid, name),
+                         markup_escape(f"Forked from {src}. Return to the original with /thread {src}."),
+                         clear=True, replay_history=True)
+
+        try:
+            if kind == "pick":
+                resolve_fork_target(points, None)  # refuses an empty thread
+                self.push_screen(ForkPickerModal(points), lambda mid: _go(mid) if mid else None)
+                return
+            _go(resolve_fork_target(points, n))
+        except ForkRefused as exc:
+            log.write(f"[yellow]{markup_escape(str(exc))}[/yellow]")
+
+    async def _fork_and_resync(self, mid: str, name: str | None) -> None:
+        """Graph-loop coroutine for ``_switch``: no widget calls (``_switch_worker`` refreshes)."""
+        assert self.runner is not None
+        await self.runner.fork(at_message_id=mid, name=name)
+        await self.runner._resync_plugin_mcp()
 
     def _switch(
         self, coro: "Coroutine[Any, Any, None]", notice: str, *,

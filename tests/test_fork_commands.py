@@ -136,3 +136,97 @@ async def test_chat_session_fork_rescues_resync():
     new = await s.fork()
     assert s.pending_coro is None
     assert s.thread_id == new != src
+
+
+# ---- Task A6: TUI /fork and the fork picker ---------------------------------
+
+
+def _tui_runner(messages: list[BaseMessage] | None = None):
+    from tests.test_tui_snapshots import _SnapRunner
+
+    @dataclass
+    class _ForkRunner(_SnapRunner):
+        msgs: list[BaseMessage] = field(default_factory=list)
+        calls: list[dict[str, object]] = field(default_factory=list)
+
+        async def get_state_messages(self) -> list:
+            return self.msgs
+
+        async def fork(self, *, at_message_id: str | None = None, name: str | None = None) -> str:
+            self.calls.append({"at_message_id": at_message_id, "name": name})
+            self.thread_id = "t2"
+            return "t2"
+
+        async def _resync_plugin_mcp(self) -> None:
+            return None
+
+    return _ForkRunner(msgs=list(messages or [
+        HumanMessage("q1", id="h1"), AIMessage("a1", id="a1"),
+        HumanMessage("q2", id="h2"), AIMessage("a2", id="a2"),
+    ]))
+
+
+async def test_tui_fork_refused_while_busy():
+    from tests.test_tui import _transcript_text
+    from tests.test_tui_snapshots import snap_app_factory
+
+    runner = _tui_runner()
+    app = snap_app_factory(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._busy = True
+        assert await app._handle_command("/fork") is True
+        await pilot.pause()
+        assert "Wait for the current turn to finish, then run /fork." in _transcript_text(app)
+    assert runner.calls == []
+
+
+async def test_tui_fork_pick_opens_picker_and_forks_selected():
+    from tests.test_tui import _transcript_text
+    from tests.test_tui_snapshots import snap_app_factory
+    from ziro_cli.tui.screens.info_modals import ForkPickerModal
+
+    runner = _tui_runner()
+    app = snap_app_factory(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/fork pick")
+        await pilot.pause()
+        assert isinstance(app.screen, ForkPickerModal)
+        await pilot.press("up")
+        await pilot.press("enter")
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert runner.calls == [{"at_message_id": "a1", "name": None}]
+        assert "Forked from t1. Return to the original with /thread t1." in _transcript_text(app)
+
+
+async def test_tui_fork_n_out_of_range():
+    from tests.test_tui import _transcript_text
+    from tests.test_tui_snapshots import snap_app_factory
+
+    runner = _tui_runner()
+    app = snap_app_factory(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/fork 9")
+        await pilot.pause()
+        assert "No agent reply 9: pick 1-2." in _transcript_text(app)
+    assert runner.calls == []
+
+
+async def test_fork_picker_renders_brackets_literally():
+    from textual.widgets import OptionList
+
+    from tests.test_tui_snapshots import snap_app_factory
+    from ziro.state.fork import ForkPoint
+    from ziro_cli.tui.screens.info_modals import ForkPickerModal
+
+    app = snap_app_factory(_tui_runner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app.push_screen(ForkPickerModal([ForkPoint(1, "a1", "[bold]x[/b]")]))
+        await pilot.pause()
+        opt = app.screen.query_one("#fork-list", OptionList).get_option_at_index(0)
+        assert str(opt.prompt) == "1. [bold]x[/b]"
