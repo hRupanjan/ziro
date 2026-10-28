@@ -239,16 +239,16 @@
 - Consumes: `BOOL_CAP_FIELDS`, `INT_CAP_FIELDS` (Task 2), `model_capabilities` (Task 3), `available_providers`, `MODEL_TIERS`, `list_models`.
 - Produces: `def check_models(f: ConfigFile, ctx: Context) -> list[Issue]`; effects `MODELS_YAML = "File ignored; tiers and capability overrides come from env and defaults."`, `TOOLS_OFF_TIER = "Routes to this tier are refused."`.
 
-- [ ] **Step 1: Write the failing tests** (use the file's `_project`/`_mine`/`_by_path` helpers; the tmp project is untrusted):
+- [x] **Step 1: Write the failing tests** (use the file's `_project`/`_mine`/`_by_path` helpers; the tmp project is untrusted):
   - `test_models_yaml_malformed_is_error`: `models.yaml` = `tiers: [x` -> one issue, `severity == "error"`, `effect == E.MODELS_YAML`.
   - `test_models_yaml_entries`: project file `long_context_tokens: big\nwat: 1\ncache: {enabled: true}\ntiers:\n  openrouter: {thinking: a/b}\n  nosuch: {planning: c/d}\ncapabilities:\n  openrouter: {m: {vision: true, colour: red}}\n` -> by path: `long_context_tokens` error `E.IGNORED`; `wat` warning `"unknown key"`; no issue for `cache`; `tiers.openrouter.thinking` warning containing `"unknown tier"`; `tiers.nosuch` warning containing `"unconfigured provider"`; `capabilities.openrouter.m.colour` error `E.IGNORED`; `capabilities.openrouter.m.vision` warning `E.UNTRUSTED` (untrusted may only set false).
   - `test_models_yaml_tier_without_tools_warns`: seed `_CATALOG` with `"m"` (no `tools`); trusted project `tiers: {openrouter: {execution: m}}` -> warning at `tiers.openrouter.execution`, `effect == E.TOOLS_OFF_TIER`.
   - `test_models_yaml_untrusted_unlisted_tier_warns`: seed `_CATALOG` empty; untrusted `tiers: {openrouter: {planning: evil/x}}` -> warning at `tiers.openrouter.planning`, `effect == E.UNTRUSTED`.
   - Existing `test_bundled_and_repo_config_clean` must stay green (no `models.yaml` anywhere bundled).
-- [ ] **Step 2: Run** `uv run pytest tests/test_config_doctor.py -q -p no:cacheprovider -k models_yaml`. Expected: FAIL.
-- [ ] **Step 3: Implement** `check_models` with `load_file(f, E.MODELS_YAML, E.MODELS_YAML)` and `_issue(f, parsed, loc, ...)` for line numbers; rules mirror the loader (decisions 5, 7, 9, 10) so the doctor reports exactly what the loader drops.
-- [ ] **Step 4: Run** `uv run pytest tests/test_config_doctor.py tests/test_config_doctor_cli.py tests/test_config_doctor_core.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(doctor): check models.yaml`.
+- [x] **Step 2: Run** `uv run pytest tests/test_config_doctor.py -q -p no:cacheprovider -k models_yaml`. Expected: FAIL.
+- [x] **Step 3: Implement** `check_models` with `load_file(f, E.MODELS_YAML, E.MODELS_YAML)` and `_issue(f, parsed, loc, ...)` for line numbers; rules mirror the loader (decisions 5, 7, 9, 10) so the doctor reports exactly what the loader drops.
+- [x] **Step 4: Run** `uv run pytest tests/test_config_doctor.py tests/test_config_doctor_cli.py tests/test_config_doctor_core.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(doctor): check models.yaml`.
 
 ### Task 9: `/model info` lists tiers
 

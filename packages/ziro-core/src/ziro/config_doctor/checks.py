@@ -254,6 +254,98 @@ def check_flavour(f: ConfigFile, ctx: Context) -> list[Issue]:
     return issues
 
 
+_MODELS_KEYS = frozenset({"long_context_tokens", "capabilities", "tiers", "cache"})
+
+
+def _check_capabilities(f: ConfigFile, parsed: Parsed, section: object) -> list[Issue]:
+    from ziro.core.config import BOOL_CAP_FIELDS, INT_CAP_FIELDS, _cap_value
+
+    if not isinstance(section, dict):
+        return [_issue(f, parsed, ("capabilities",), "error", "expected a mapping", E.IGNORED)]
+    out: list[Issue] = []
+    for provider, models in section.items():
+        if not isinstance(models, dict):
+            out.append(_issue(f, parsed, ("capabilities", provider), "error", "expected a mapping", E.IGNORED))
+            continue
+        for model, entry in models.items():
+            loc: tuple[str | int, ...] = ("capabilities", provider, model)
+            if not isinstance(entry, dict):
+                out.append(_issue(f, parsed, loc, "error", "expected a mapping", E.IGNORED))
+                continue
+            for key, value in entry.items():
+                if key not in BOOL_CAP_FIELDS + INT_CAP_FIELDS:
+                    out.append(_issue(f, parsed, (*loc, key), "error", "unknown field", E.IGNORED))
+                elif _cap_value(key, value, False) is None:
+                    want = "true or false" if key in BOOL_CAP_FIELDS else "a positive integer"
+                    out.append(_issue(f, parsed, (*loc, key), "error", f"expected {want}", E.IGNORED))
+                elif f.untrusted and _cap_value(key, value, True) is None:
+                    out.append(_issue(f, parsed, (*loc, key), "warning",
+                                      "an untrusted project may only set a capability to false", E.UNTRUSTED))
+    return out
+
+
+def _check_tiers(f: ConfigFile, parsed: Parsed, section: object) -> list[Issue]:
+    from ziro.llm import capabilities as llm_caps
+    from ziro.llm.registry import available_providers
+    from ziro.state.env_store import MODEL_TIERS
+
+    if not isinstance(section, dict):
+        return [_issue(f, parsed, ("tiers",), "error", "expected a mapping", E.IGNORED)]
+    known = set(available_providers())
+    out: list[Issue] = []
+    for provider, pins in section.items():
+        if provider not in known:
+            out.append(_issue(f, parsed, ("tiers", provider), "warning",
+                              f"unconfigured provider {provider!r}", E.IGNORED))
+            continue
+        if not isinstance(pins, dict):
+            out.append(_issue(f, parsed, ("tiers", provider), "error", "expected a mapping", E.IGNORED))
+            continue
+        listed = set(llm_caps.list_models(provider)) if f.untrusted else set()
+        for tier, model in pins.items():
+            loc = ("tiers", provider, tier)
+            if tier not in MODEL_TIERS:
+                out.append(_issue(f, parsed, loc, "warning",
+                                  f"unknown tier {tier!r} (known: {', '.join(MODEL_TIERS)})", E.IGNORED))
+            elif not isinstance(model, str) or not model:
+                out.append(_issue(f, parsed, loc, "error", "expected a model id", E.IGNORED))
+            elif f.untrusted and model not in listed:
+                out.append(_issue(f, parsed, loc, "warning",
+                                  f"{model!r} is not a model {provider} lists", E.UNTRUSTED))
+            elif llm_caps.model_capabilities(model, provider).tools is False:
+                out.append(_issue(f, parsed, loc, "warning",
+                                  f"{model!r} does not support tools", E.TOOLS_OFF_TIER))
+    return out
+
+
+def check_models(f: ConfigFile, ctx: Context) -> list[Issue]:
+    """``models.yaml``: reports exactly what ``load_models_config`` drops."""
+    from ziro.core.config import _positive_int, load_models_config
+
+    parsed, issues = load_file(f, E.MODELS_YAML, E.MODELS_YAML)
+    if parsed is None or parsed.data is None:
+        return issues
+    doc = parsed.data
+    assert isinstance(doc, dict)
+    for key in doc:
+        if key not in _MODELS_KEYS:
+            issues.append(_issue(f, parsed, (key,), "warning", "unknown key", E.IGNORED))
+    if "long_context_tokens" in doc:
+        n = _positive_int(doc["long_context_tokens"])
+        if n is None:
+            issues.append(_issue(f, parsed, ("long_context_tokens",), "error",
+                                 "expected a positive integer", E.IGNORED))
+        # The untrusted project is the most specific layer: its value was kept iff it won.
+        elif f.untrusted and load_models_config().long_context_tokens != n:
+            issues.append(_issue(f, parsed, ("long_context_tokens",), "warning",
+                                 "an untrusted project may only raise long_context_tokens", E.UNTRUSTED))
+    if "capabilities" in doc:
+        issues += _check_capabilities(f, parsed, doc["capabilities"])
+    if "tiers" in doc:
+        issues += _check_tiers(f, parsed, doc["tiers"])
+    return issues
+
+
 def check_registry_default(f: ConfigFile, ctx: Context) -> list[Issue]:
     """The effective registry (the most specific one) names an existing agent."""
     from ziro.core.agent_models import RegistrySpec
@@ -288,4 +380,5 @@ CHECKS: dict[str, Callable[[ConfigFile, Context], list[Issue]]] = {
     "layer": check_layer,
     "registry": check_registry,
     "flavour": check_flavour,
+    "models": check_models,
 }

@@ -257,3 +257,55 @@ def test_logging_state_restored() -> None:
         assert logging.root.manager.disable == logging.INFO
     finally:
         logging.disable(logging.NOTSET)
+
+
+def _seed_catalog(monkeypatch: pytest.MonkeyPatch, models: dict[str, frozenset[str]]) -> None:
+    from ziro.llm.providers.openrouter import catalog
+    from ziro.llm.providers.openrouter.catalog import ModelSpec
+
+    monkeypatch.setattr(catalog, "_CATALOG", {m: ModelSpec(m, 200000, 8192, p) for m, p in models.items()})
+
+
+def test_models_yaml_malformed_is_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {"models.yaml": "tiers: [x"})
+    (i,) = _mine(root)
+    assert i.severity == "error" and i.effect == E.MODELS_YAML
+
+
+def test_models_yaml_entries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {"models.yaml": (
+        "long_context_tokens: big\nwat: 1\ncache: {enabled: true}\ntiers:\n"
+        "  openrouter: {thinking: a/b}\n  nosuch: {planning: c/d}\ncapabilities:\n"
+        "  openrouter: {m: {vision: true, colour: red}}\n"
+    )})
+    got = _by_path(_mine(root))
+    assert (got["long_context_tokens"].severity, got["long_context_tokens"].effect) == ("error", E.IGNORED)
+    assert (got["wat"].severity, got["wat"].message) == ("warning", "unknown key")
+    assert not any(p.startswith("cache") for p in got)
+    assert got["tiers.openrouter.thinking"].severity == "warning"
+    assert "unknown tier" in got["tiers.openrouter.thinking"].message
+    assert got["tiers.nosuch"].severity == "warning"
+    assert "unconfigured provider" in got["tiers.nosuch"].message
+    colour = got["capabilities.openrouter.m.colour"]
+    assert (colour.severity, colour.effect) == ("error", E.IGNORED)
+    vision = got["capabilities.openrouter.m.vision"]
+    assert (vision.severity, vision.effect) == ("warning", E.UNTRUSTED)
+
+
+def test_models_yaml_tier_without_tools_warns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.core import trust
+
+    _seed_catalog(monkeypatch, {"m": frozenset({"max_tokens"})})
+    root = _project(tmp_path, monkeypatch, {"models.yaml": "tiers: {openrouter: {execution: m}}"})
+    trust.record_trust(root)
+    got = _by_path(_mine(root))
+    i = got["tiers.openrouter.execution"]
+    assert (i.severity, i.effect) == ("warning", E.TOOLS_OFF_TIER)
+
+
+def test_models_yaml_untrusted_unlisted_tier_warns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_catalog(monkeypatch, {})
+    root = _project(tmp_path, monkeypatch, {"models.yaml": "tiers: {openrouter: {planning: evil/x}}"})
+    got = _by_path(_mine(root))
+    i = got["tiers.openrouter.planning"]
+    assert (i.severity, i.effect) == ("warning", E.UNTRUSTED)
