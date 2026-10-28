@@ -469,16 +469,16 @@ def fork_root(thread_id: str) -> str:
         cur = parent
 ```
 
-- [ ] **Step 1: Write the failing tests** (isolate the index with `monkeypatch.setattr(ti, "index_path", lambda: tmp_path / "threads.json")` and write JSON into it):
+- [x] **Step 1: Write the failing tests** (isolate the index with `monkeypatch.setattr(ti, "index_path", lambda: tmp_path / "threads.json")` and write JSON into it):
   - `test_fork_root_without_forked_from_is_thread_id`: empty index and an entry with no `forked_from`: `fork_root("T") == "T"`.
   - `test_fork_of_fork_resolves_to_root`: `{"C": {"forked_from": {"thread": "B", "message_id": "m2"}}, "B": {"forked_from": {"thread": "A", "message_id": "m1"}}, "A": {}}`: `fork_root("C") == "A"`.
   - `test_fork_root_cycle_guard`: `A -> B -> A`: `fork_root("A") == "B"` and returns.
   - `test_cache_routing_key`: `cache_routing_key({"configurable": {"thread_id": "C"}}, "fb") == "A"` with the chain above; `cache_routing_key(None, "fb") == "fb"`; subagent run thread `"run1::m0"` maps to itself.
   - `test_routing_hints_opt_out_from_models_yaml`: write `cache:\n  routing_hints: false\n` to a `models.yaml` in a temp layer the way F43's own loader test does; `routing_hints_enabled() is False`; with no file, `True`. (Decision 21 if the loader is absent.)
-- [ ] **Step 2: Run** `uv run pytest tests/test_cache_routing.py -q`. Expected: FAIL (`ImportError: fork_root`).
-- [ ] **Step 3: Implement.** `cache_routing_key` imports `fork_root` lazily and falls back to the raw thread id on any exception. F43's `ModelsConfig.cache` is a raw mapping already known to its loader, so nothing is registered: `routing_hints_enabled()` is `bool(load_models_config().cache.get("routing_hints", True))`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_cache_routing.py tests/test_threads_index_plugins.py -q`. Expected: PASS.
-- [ ] **Step 5: Commit** `git add tests/test_cache_routing.py && git commit -am "feat(llm): F54 cache routing key with fork-root lookup"`
+- [x] **Step 2: Run** `uv run pytest tests/test_cache_routing.py -q`. Expected: FAIL (`ImportError: fork_root`).
+- [x] **Step 3: Implement.** `cache_routing_key` imports `fork_root` lazily and falls back to the raw thread id on any exception. F43's `ModelsConfig.cache` is a raw mapping already known to its loader, so nothing is registered: `routing_hints_enabled()` is `bool(load_models_config().cache.get("routing_hints", True))`.
+- [x] **Step 4: Run** `uv run pytest tests/test_cache_routing.py tests/test_threads_index_plugins.py -q`. Expected: PASS.
+- [x] **Step 5: Commit** `git add tests/test_cache_routing.py && git commit -am "feat(llm): F54 cache routing key with fork-root lookup"`
 
 ### Task 10: OpenAI `prompt_cache_key`
 

@@ -77,6 +77,30 @@ def session_headers(
     }
 
 
+def cache_routing_key(config: RunnableConfig | None, fallback_id: str) -> str:
+    """F54: the provider cache routing key for a call, the root of the thread's
+    ``forked_from`` chain so a fork shares its origin's prefix cache. Calls with
+    no thread id get ``fallback_id``; an unreadable index falls back to the id."""
+    configurable = (config or {}).get("configurable") or {}
+    thread_id = str(configurable.get("thread_id") or "")
+    if not thread_id:
+        return fallback_id
+    try:
+        from ziro.state.threads_index import fork_root
+
+        return fork_root(thread_id)
+    except Exception:
+        return thread_id
+
+
+def routing_hints_enabled() -> bool:
+    """F54: ``models.yaml`` ``cache: {routing_hints: false}`` turns the cache
+    routing hints off; on by default."""
+    from ziro.core.config import load_models_config
+
+    return bool(load_models_config().cache.get("routing_hints", True))
+
+
 class LLMAdapter(ABC):
     """Provider-agnostic chat-model interface."""
 
