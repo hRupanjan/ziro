@@ -175,3 +175,128 @@ def test_menu_renders_unknown_when_catalog_empty(monkeypatch):
     monkeypatch.setattr(catalog, "_CATALOG", {})
     menu = render_route_menu(enumerate_routes(SpawnPolicy()))
     assert "openrouter:planning -> o/plan · ? · reasoning ? vision ?" in menu
+
+
+# ---------------------------------------------------------------------------
+# Spawn tools take route and effort (Task 15)
+# ---------------------------------------------------------------------------
+
+def _tools(monkeypatch, policy=None):
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.subagents import orchestrator
+    from ziro.subagents import tool as subtool
+    from ziro.subagents.models import SubagentRunResult
+    from ziro.subagents.orchestrator import SpawnContext
+    from ziro.tools.registry import ToolRegistry
+
+    calls: list[dict] = []
+
+    async def _fake_run(agent_id, task, **k):
+        calls.append(k)
+        return SubagentRunResult(run_id=f"P::sub::{agent_id}::1", agent_id=agent_id,
+                                 status="completed", summary="ok")
+
+    monkeypatch.setattr(orchestrator, "run_subagent", _fake_run)
+    ctx = SpawnContext(llm=object(), store=InMemoryStore(), checkpointer=None, registry=ToolRegistry())
+    tools = subtool.make_subagent_tools(ctx, policy or SpawnPolicy())
+    return {t.name: t for t in tools}, calls
+
+
+def _cfg():
+    return {"configurable": {"thread_id": "parent-1", "user_id": "u1", "agent_id": "default",
+                             "subagent_depth": 0, "provider": "openrouter"}}
+
+
+async def _spawn(tools, **args):
+    cmd = await tools["spawn_subagent"].ainvoke({
+        "name": "spawn_subagent", "type": "tool_call", "id": "call-1",
+        "args": {"agent_id": "scout", "task": "t", "state": {"subagent_runs": []},
+                 "config": _cfg(), **args},
+    })
+    return cmd.update["messages"][0].content
+
+
+async def test_spawn_with_route_passes_validated_route(monkeypatch):
+    tools, calls = _tools(monkeypatch)
+    await _spawn(tools, route="anthropic:planning", effort="high")
+    assert len(calls) == 1
+    assert calls[0]["route"].name == "anthropic:planning"
+    assert calls[0]["effort"] == "high"
+
+
+async def test_spawn_bad_route_refuses_without_running(monkeypatch):
+    tools, calls = _tools(monkeypatch)
+    text = await _spawn(tools, route="anthropic:planning:x")
+    assert calls == []
+    assert text.startswith("[route refused: parse]")
+    assert "Legal routes for scout:" in text
+
+
+async def test_spawn_without_route_unchanged(monkeypatch):
+    tools, calls = _tools(monkeypatch)
+    await _spawn(tools)
+    assert len(calls) == 1
+    assert "route" not in calls[0] and "effort" not in calls[0]
+
+
+async def test_spawn_requires_checks_default_route(monkeypatch):
+    from types import SimpleNamespace
+
+    from ziro.subagents import orchestrator
+
+    tools, calls = _tools(monkeypatch)
+    monkeypatch.setattr(orchestrator, "_child_profile", lambda aid, subs: SimpleNamespace(
+        requires=("vision",), model=None, reasoning_effort=None, force_background=False))
+    monkeypatch.setattr(orchestrator, "resolve_subagent_run_config", lambda *a, **k: (["o/blind"], None))
+    text = await _spawn(tools)
+    assert calls == []
+    assert text.startswith("[route refused: requires]")
+
+
+async def test_dispatch_refuses_whole_batch_on_one_bad_route(monkeypatch):
+    tools, calls = _tools(monkeypatch, SpawnPolicy(enable_parallel=True))
+    cmd = await tools["dispatch_subagents"].ainvoke({
+        "name": "dispatch_subagents", "type": "tool_call", "id": "call-1",
+        "args": {
+            "tasks": [{"agent_id": "scout", "task": "a", "route": "anthropic:planning"},
+                      {"agent_id": "scout", "task": "b", "route": "nope:planning"}],
+            "state": {"subagent_runs": []}, "config": _cfg(),
+        },
+    })
+    assert calls == []
+    assert "[route refused: credential]" in cmd.update["messages"][0].content
+
+
+async def test_menu_and_requires_in_description(monkeypatch):
+    from ziro.core.agent_profiles import AgentProfile
+    from ziro.subagents import orchestrator
+
+    tools, _ = _tools(monkeypatch)
+    desc = tools["spawn_subagent"].description
+    assert 'Routes (route="instance:tier"):' in desc
+    assert "anthropic:planning -> claude-opus-4-8" in desc
+
+    monkeypatch.setattr(orchestrator, "_spawnable_profiles", lambda subs: [
+        AgentProfile(agent_id="seer", name="Seer", description="sees", config_dir=None, requires=("vision",))])
+    desc = _tools(monkeypatch)[0]["spawn_subagent"].description
+    assert "seer: sees" in desc
+    assert "[requires: vision]" in desc
+
+    off = _tools(monkeypatch, SpawnPolicy(routing={"enabled": False}))[0]["spawn_subagent"].description
+    assert "Routes (" not in off
+
+
+def test_render_suffix_only_when_chosen_by_parent():
+    from ziro.subagents.models import SubagentRunResult
+    from ziro.subagents.tool import _render
+
+    assert _render(SubagentRunResult(run_id="r", agent_id="a", status="completed", summary="s")) == (
+        "[subagent a → r]\ns"
+    )
+    routed = SubagentRunResult(run_id="r", agent_id="a", status="completed", summary="s",
+                               route="anthropic:planning", model="claude-opus-4-8", effort="high",
+                               chosen_by="parent")
+    assert _render(routed).splitlines()[0] == (
+        "[subagent a → r] (route anthropic:planning, model claude-opus-4-8, effort high)"
+    )

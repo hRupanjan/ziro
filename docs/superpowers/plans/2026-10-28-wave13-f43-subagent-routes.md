@@ -381,7 +381,7 @@
   - `dispatch_subagents` docstring: `tasks=[{agent_id, task, route?, effort?}]`.
   - Private helper `_check_route(agent_id: str, raw: str | None, effort: str | None, config: RunnableConfig, spawn_ctx: SpawnContext | None, policy: SpawnPolicy) -> Route | str | None`: `None` = nothing to validate (decision 16), `str` = refusal text, `Route` = validated (only when `raw` is set is it passed on as `route=`).
 
-- [ ] **Step 1: Write the failing tests** (reuse Task 13's seeding fixture; build tools as `tests/test_subagents.py::test_spawn_subagent_tool_returns_toolmessage` does, with `orchestrator.run_subagent` patched to a fake that records its kwargs):
+- [x] **Step 1: Write the failing tests** (reuse Task 13's seeding fixture; build tools as `tests/test_subagents.py::test_spawn_subagent_tool_returns_toolmessage` does, with `orchestrator.run_subagent` patched to a fake that records its kwargs):
   - `test_spawn_with_route_passes_validated_route`: `args={"agent_id": "scout", "task": "t", "route": "anthropic:planning", "effort": "high", ...}` -> fake received `route.name == "anthropic:planning"` and `effort == "high"`.
   - `test_spawn_bad_route_refuses_without_running`: `route="anthropic:planning:x"` -> fake never called; the ToolMessage starts with `"[route refused: parse]"` and contains `"Legal routes for scout:"`.
   - `test_spawn_without_route_unchanged`: no `route`/`effort` -> fake called with no `route`/`effort` kwargs.
@@ -389,10 +389,10 @@
   - `test_dispatch_refuses_whole_batch_on_one_bad_route`: `enable_parallel=True`; tasks `[{"agent_id": "scout", "task": "a", "route": "anthropic:planning"}, {"agent_id": "scout", "task": "b", "route": "nope:planning"}]` -> fake never called; message contains `"[route refused: credential]"`.
   - `test_menu_and_requires_in_description`: `spawn.description` contains `'Routes (route="instance:tier"):'` and `"anthropic:planning -> claude-opus-4-8"`; with `orchestrator._spawnable_profiles` patched to `lambda subs: [AgentProfile(agent_id="seer", name="Seer", description="sees", config_dir=None, requires=("vision",))]` the description contains `"seer: sees"` and `"[requires: vision]"`; with `SpawnPolicy(routing={"enabled": False})` the description has no `"Routes ("`.
   - `test_render_suffix_only_when_chosen_by_parent`: `_render(SubagentRunResult(run_id="r", agent_id="a", status="completed", summary="s"))` is `"[subagent a → r]\ns"`; with `route="anthropic:planning", model="claude-opus-4-8", effort="high", chosen_by="parent"` the first line is `"[subagent a → r] (route anthropic:planning, model claude-opus-4-8, effort high)"`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_subagent_routes.py -q -p no:cacheprovider`. Expected: new tests FAIL.
-- [ ] **Step 3: Implement.** Parent provider = `configurable.get("provider") or get_default_provider()`. Requires come from `getattr(_child_profile(agent_id, getattr(spawn_ctx, "subagents", None)), "requires", ())` inside `try/except Exception` (falls back to `()`, as the `forced` lookup does). `dispatch_subagents` validates every task first, after the plugin gate and before both the headless and interactive paths, and replaces `t["route"]` with the `Route` object in a copied task list. Menu per decision 19. Write the docs edits.
-- [ ] **Step 4: Run** `uv run pytest tests/test_subagent_routes.py tests/test_subagents.py tests/test_subagent_sources.py tests/test_background_subagents.py tests/test_tui_background_subagents.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(subagents): route and effort on spawn tools`.
+- [x] **Step 2: Run** `uv run pytest tests/test_subagent_routes.py -q -p no:cacheprovider`. Expected: new tests FAIL.
+- [x] **Step 3: Implement.** Parent provider = `configurable.get("provider") or get_default_provider()`. Requires come from `getattr(_child_profile(agent_id, getattr(spawn_ctx, "subagents", None)), "requires", ())` inside `try/except Exception` (falls back to `()`, as the `forced` lookup does). `dispatch_subagents` validates every task first, after the plugin gate and before both the headless and interactive paths, and replaces `t["route"]` with the `Route` object in a copied task list. Menu per decision 19. Write the docs edits.
+- [x] **Step 4: Run** `uv run pytest tests/test_subagent_routes.py tests/test_subagents.py tests/test_subagent_sources.py tests/test_background_subagents.py tests/test_tui_background_subagents.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(subagents): route and effort on spawn tools`.
 
 ### Task 16: doctor checks for `requires:` and literal model ids
 
