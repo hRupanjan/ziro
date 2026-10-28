@@ -512,16 +512,16 @@ def fork_root(thread_id: str) -> str:
 - Consumes: `split_session_headers`, `session_headers` (existing, `ziro/llm/adapter.py`), `cache_routing_key`, `routing_hints_enabled` (Task 9).
 - Produces: `OpenrouterAdapter.__init__(self, chat_model: ChatOpenAI, retry_cfg: RetryConfig | None = None, header_templates: dict[str, str] | None = None, session_id_header: bool = False)`; `_call_kwargs(config) -> dict` returning `{"extra_headers": {...}}` or `{}`.
 
-- [ ] **Step 1: Write the failing tests** (build with `Connection(api_key="k", base_url="http://or/v1", headers={...})`, `GenParams()`, swap the httpx transport as `tests/test_session_headers.py` does):
+- [x] **Step 1: Write the failing tests** (build with `Connection(api_key="k", base_url="http://or/v1", headers={...})`, `GenParams()`, swap the httpx transport as `tests/test_session_headers.py` does):
   - `test_openrouter_sends_x_session_id`: thread `"T-1"`: header `x-session-id == "T-1"`; `HTTP-Referer` style static headers still sent.
   - `test_openrouter_fork_keys_on_root`: chain `C -> B -> A`, thread `"C"`: `x-session-id == "A"`.
   - `test_openrouter_user_header_wins`: connection headers `{"X-Session-Id": "mine"}`: received `x-session-id == "mine"`.
   - `test_openrouter_routing_hints_off_sends_no_session`: flag patched `False`: no `x-session-id`.
   - `test_openrouter_thread_template_filled`: connection headers `{"x-trace": "{thread_id}"}`, thread `"T-2"`: `x-trace == "T-2"` (ported templates).
-- [ ] **Step 2: Run** `uv run pytest tests/test_cache_routing.py -q -k openrouter`. Expected: FAIL.
-- [ ] **Step 3: Implement** Decision 20: `build()` splits `connection.headers` with `split_session_headers`, passes static ones as `default_headers`, keeps templates, and sets `session_id_header = routing_hints_enabled() and not any(k.lower() == "x-session-id" for k in connection.headers)`. Calls pass `**self._call_kwargs(config)`; `invoke`/`ainvoke` keep `dedupe_stream_metadata`. `bind_tools` copies both new attributes and `_fallback_session` (a `uuid.uuid4().hex` set in `__init__`).
-- [ ] **Step 4: Run** `uv run pytest tests/test_cache_routing.py tests/test_openrouter_capabilities.py tests/test_llm_adapter.py tests/test_llm_factory.py -q`. Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -am "feat(llm): F54 x-session-id and header templates on OpenRouter"`
+- [x] **Step 2: Run** `uv run pytest tests/test_cache_routing.py -q -k openrouter`. Expected: FAIL.
+- [x] **Step 3: Implement** Decision 20: `build()` splits `connection.headers` with `split_session_headers`, passes static ones as `default_headers`, keeps templates, and sets `session_id_header = routing_hints_enabled() and not any(k.lower() == "x-session-id" for k in connection.headers)`. Calls pass `**self._call_kwargs(config)`; `invoke`/`ainvoke` keep `dedupe_stream_metadata`. `bind_tools` copies both new attributes and `_fallback_session` (a `uuid.uuid4().hex` set in `__init__`).
+- [x] **Step 4: Run** `uv run pytest tests/test_cache_routing.py tests/test_openrouter_capabilities.py tests/test_llm_adapter.py tests/test_llm_factory.py -q`. Expected: PASS.
+- [x] **Step 5: Commit** `git commit -am "feat(llm): F54 x-session-id and header templates on OpenRouter"`
 
 ### Task 12: PR 3 gates + PR
 

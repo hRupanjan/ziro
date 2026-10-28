@@ -164,3 +164,55 @@ def test_rejected_prompt_cache_key_stream_retries_before_first_chunk(index):
     chunks = list(adapter.stream("hi", _cfg("T-1")))  # type: ignore[arg-type]
     assert chunks
     assert "prompt_cache_key" not in seen[-1]["body"]
+
+
+def _openrouter(transport, headers: dict[str, str] | None = None):
+    import httpx
+
+    from ziro.llm.models import Connection, GenParams
+    from ziro.llm.providers.openrouter.adapter import OpenrouterAdapter
+
+    conn = Connection(api_key="k", base_url="http://or/v1", headers=headers or {})
+    adapter = OpenrouterAdapter.build(model="m", connection=conn, params=GenParams())
+    adapter.chat_model.client._client._client = httpx.Client(transport=transport)
+    return adapter
+
+
+def test_openrouter_sends_x_session_id(index):
+    seen, transport = _capture()
+    _openrouter(transport, {"HTTP-Referer": "https://ziro"}).bind_tools([]).invoke(
+        "hi", _cfg("T-1"))  # type: ignore[arg-type]
+    assert seen[0]["headers"]["x-session-id"] == "T-1"
+    assert seen[0]["headers"]["http-referer"] == "https://ziro"
+
+
+def test_openrouter_fork_keys_on_root(index):
+    index(_CHAIN)
+    seen, transport = _capture()
+    _openrouter(transport).invoke("hi", _cfg("C"))  # type: ignore[arg-type]
+    assert seen[0]["headers"]["x-session-id"] == "A"
+
+
+def test_openrouter_user_header_wins(index):
+    seen, transport = _capture()
+    _openrouter(transport, {"X-Session-Id": "mine"}).invoke("hi", _cfg("T-1"))  # type: ignore[arg-type]
+    assert seen[0]["headers"]["x-session-id"] == "mine"
+
+
+def test_openrouter_routing_hints_off_sends_no_session(index, monkeypatch):
+    monkeypatch.setattr("ziro.llm.adapter.routing_hints_enabled", lambda: False)
+    seen, transport = _capture()
+    _openrouter(transport).invoke("hi", _cfg("T-1"))  # type: ignore[arg-type]
+    assert "x-session-id" not in seen[0]["headers"]
+
+
+def test_openrouter_thread_template_filled(index):
+    seen, transport = _capture()
+    _openrouter(transport, {"x-trace": "{thread_id}"}).invoke("hi", _cfg("T-2"))  # type: ignore[arg-type]
+    assert seen[0]["headers"]["x-trace"] == "T-2"
+
+
+def test_openrouter_stream_sends_x_session_id(index):
+    seen, transport = _capture()
+    list(_openrouter(transport).stream("hi", _cfg("T-3")))  # type: ignore[arg-type]
+    assert seen[0]["headers"]["x-session-id"] == "T-3"
