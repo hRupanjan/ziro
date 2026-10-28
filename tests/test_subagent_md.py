@@ -206,3 +206,18 @@ def test_subagent_profile_reads_requires(tmp_path):
         "---\nname: X\ndescription: d\nrequires: [long_context, nope]\n---\nBody.\n",
     )
     assert _load_subagent_md(md).requires == ("long_context",)
+
+
+def test_agent_md_response_format_frontmatter(tmp_path):
+    from ziro.core.agent_profiles import _load_subagent_md
+
+    md = _write(
+        tmp_path, "x.agent.md",
+        "---\nresponse_format:\n  type: object\n  properties:\n    n: {type: integer}\n---\nBody.\n",
+    )
+    assert _load_subagent_md(md).response_format == {
+        "type": "object", "properties": {"n": {"type": "integer"}},
+    }
+    assert _load_subagent_md(_write(tmp_path, "y.agent.md", "---\nname: Y\n---\nBody.\n")).response_format is None
+    bad = _write(tmp_path, "z.agent.md", "---\nresponse_format: [1, 2]\n---\nBody.\n")
+    assert _load_subagent_md(bad).response_format is None

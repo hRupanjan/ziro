@@ -491,7 +491,7 @@ Test scaffolding: `tests/test_subagent_structured.py` imports `_FakeChildGraph`-
   - `run_subagent(..., response_format: dict[str, object] | None = None)`; `start_background_subagent(..., response_format: dict[str, object] | None = None)` passes it through both `_body` branches; `run_subagents` reads `t.get("response_format")` per task.
   - In `run_subagent`, after `child_profile` (line 522): `fmt = response_format if response_format is not None else getattr(child_profile, "response_format", None)`; `if fmt is not None and (err := schema_problem(fmt))`: return `SubagentRunResult(run_id="-", agent_id=agent_id, status="denied", summary=f"response_format refused: {err}")`. With `fmt`: `first_message += "\n\n" + SUBMIT_INSTRUCTION`; `child_config["configurable"]["response_format"] = fmt`; after `_extract_handoff`: `structured = accepted_result(messages)`; if `structured is None`: `summary = f"{summary}\n{FALLBACK_SUFFIX}"`; pass `structured=structured`. Without `fmt` nothing changes.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `test_file_schema_yields_structured`: fake profile with `response_format = S`; child returns `[H, AI(tc submit_result {"n":3}), ToolMessage(name="submit_result", status="success", tool_call_id=...), AI("done")]`; `result.structured == {"n": 3}`; `result.to_ref()["structured"] == {"n": 3}`; child config `configurable["response_format"] == S`; first message ends with `SUBMIT_INSTRUCTION`.
   - `test_spawn_argument_overrides_file`: profile has `S`, call passes `S2 = {"type":"object","properties":{"ok":{"type":"boolean"}}}`; child config carries `S2`.
   - `test_invalid_submissions_fall_back_to_summary`: three error `ToolMessage`s then `AI("plain answer")`; `structured is None`; `summary == "plain answer\n(no valid structured result)"`; `status == "completed"`.
@@ -500,10 +500,10 @@ Test scaffolding: `tests/test_subagent_structured.py` imports `_FakeChildGraph`-
   - `test_no_format_is_todays_behaviour`: no format anywhere: first message has no `submit_result`; `"response_format" not in child config`; `structured is None`; summary has no fallback suffix.
   - `test_run_subagents_passes_per_task_format`: headless fan-out with tasks `[{"agent_id":"a","task":"t","response_format":S}, {"agent_id":"b","task":"t"}]`; only the first child's config carries `S`.
   - `tests/test_subagent_md.py::test_agent_md_response_format_frontmatter`: write `x.agent.md` with frontmatter `response_format: {type: object, properties: {n: {type: integer}}}`; `_load_subagent_md(path).response_format == {"type":"object","properties":{"n":{"type":"integer"}}}`; a file without the key gives `None`; a non-mapping value gives `None`.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_subagent_structured.py tests/test_subagent_md.py -q`
-- [ ] **Step 3: Implement** as specified (keep any parameters F43 added to these functions).
-- [ ] **Step 4: Run, verify PASS**; also `uv run pytest tests/test_subagents.py tests/test_background_subagents.py tests/test_plugin_skill_fork.py -q`.
-- [ ] **Step 5: Commit** `git commit -m "feat(subagents): structured results through run_subagent"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_subagent_structured.py tests/test_subagent_md.py -q`
+- [x] **Step 3: Implement** as specified (keep any parameters F43 added to these functions).
+- [x] **Step 4: Run, verify PASS**; also `uv run pytest tests/test_subagents.py tests/test_background_subagents.py tests/test_plugin_skill_fork.py -q`.
+- [x] **Step 5: Commit** `git commit -m "feat(subagents): structured results through run_subagent"`
 
 ### Task B4: Spawn tools and the JSON `ToolMessage`
 
