@@ -152,6 +152,11 @@ capabilities:
 Layers merge per `provider.tier`; a project can pin one tier and inherit the
 rest. Bundled defaults ship no tier pins.
 
+Other top-level keys in the same file are owned by other specs and read by
+the same loader: `cache: {enabled, ttl, routing_hints}` (#208 and F54). The
+loader ignores unknown top-level keys with a doctor warning, so those specs
+can land in any order.
+
 ### 4.3 Resolution in `resolve_tier_model(tier, provider)`
 
 1. env `<STEM>_<TIER>_MODEL`, `STEM = _env_stem(provider)`;

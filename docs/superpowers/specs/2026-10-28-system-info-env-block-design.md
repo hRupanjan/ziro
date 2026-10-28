@@ -161,16 +161,18 @@ system_info(sections: list[str] | None = None) -> str   # JSON
 | Adapter | Hint | Mechanism |
 |---|---|---|
 | OpenAI (`llm/providers/openai/adapter.py`) | `prompt_cache_key=<key>` | per-call kwarg (supported by `ChatOpenAI`) |
-| OpenRouter (`llm/providers/openrouter/adapter.py`) | `x-session-id: <key>` | the existing per-request header templates (`split_session_headers` / `session_headers`) |
+| OpenRouter (`llm/providers/openrouter/adapter.py`) | `x-session-id: <key>` | port the OpenAI adapter's per-request header templates (`split_session_headers` / `session_headers` in `llm/adapter.py`); the OpenRouter adapter has none today |
 
-- **Key:** the thread id; a forked thread uses its `forked_from` origin, so
-  it routes with the original; a subagent uses its own run thread, so
+- **Key:** the thread id; a forked thread uses the root of its `forked_from`
+  chain (a fork of a fork resolves to the first thread), so it routes with the
+  original; a subagent uses its own run thread, so
   concurrent children do not crowd one key past the overflow threshold.
 - Calls outside a turn (titles, compaction summaries) use the adapter's
   existing stable fallback id.
 - A user-configured `x-session-id` header on a custom provider wins.
-- **Opt-out:** `models.yaml` `cache_hints: false` (F43 phase 1 loader; until
-  that lands, on by default with no opt-out).
+- **Opt-out:** `models.yaml` `cache: {routing_hints: false}` (F43 phase 1
+  loader; the `cache` key is shared with #208). Until that lands, on by
+  default with no opt-out.
 
 ## 6. Error handling
 
@@ -237,6 +239,6 @@ larger adapter change and gets its own issue.
 - OpenAI request carries `prompt_cache_key` equal to the thread id; a fork's
   equals its origin; a subagent's equals its run thread.
 - OpenRouter request carries `x-session-id`; a user-configured header wins.
-- `cache_hints: false` sends neither.
+- `cache.routing_hints: false` sends neither; a fork of a fork keys on the root.
 
 Every part: `uv run pytest` and `uv run mypy .` clean.

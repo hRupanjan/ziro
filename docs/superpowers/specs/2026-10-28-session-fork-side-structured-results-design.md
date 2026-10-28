@@ -46,7 +46,7 @@ so whichever lands first adds it.
 
 | Part | Main files |
 |---|---|
-| A | new `state/fork.py`, `state/threads_index.py`, `ziro_cli/commands/builtins.py`, `ziro_cli/main.py`, `ziro_cli/cli/chat_once.py`, TUI picker modal, `io/media_store.py` |
+| A | new `state/fork.py`, `state/threads_index.py`, `memory/checkpointer.py` (`delete_thread` clears media), `ziro_cli/commands/builtins.py`, `ziro_cli/main.py`, `ziro_cli/cli/chat_once.py`, TUI picker modal |
 | B | `subagents/models.py`, `subagents/orchestrator.py`, `subagents/tool.py`, new `subagents/structured.py`, `config_doctor/` |
 | C | new `runtime/side.py`, `ziro_cli/commands/builtins.py`, TUI overlay |
 
@@ -92,7 +92,8 @@ def fork_points(messages: list) -> list[ForkPoint]   # eligible replies, numbere
    turn; taking the latest one that still ends on the reply captures their
    effects and nothing from the next turn.
 3. Copy that checkpoint's full state (messages, todos, `subagent_runs` refs,
-   compaction summary, thread grants) to a new thread id from
+   compaction summary, thread grants, context pins including F54's frozen
+   `env` pin, so the fork's system prompt and cache prefix match the original) to a new thread id from
    `uuid.uuid4().hex` (the `/thread new` format) with `checkpointer.aput`. No
    reducer re-runs; nothing is rebuilt.
 4. Copy the `threads_index` entry (user, flavour, provider/model, mode,
@@ -105,9 +106,10 @@ exported for SDK users.
 ### 3.4 Shared and not-copied state
 
 - **Media blobs** are keyed by the original thread's directory
-  (`io/media_store.py`), so copied messages still resolve. `/thread delete` of
-  a thread that some index entry names in `forked_from` keeps its media
-  directory (index and checkpoint are still deleted).
+  (`io/media_store.py`), so copied messages still resolve. `delete_thread` in
+  `memory/checkpointer.py` (which `/thread delete` uses) skips
+  `media_store.clear_thread` when some index entry names the thread in
+  `forked_from` (index and checkpoint are still deleted).
 - **Subagent transcripts** stay under the original thread in the store; the
   copied `subagent_runs` refs resolve there, read-only.
 - **Not copied:** queued chat messages, running or background subagents,
@@ -221,7 +223,8 @@ async def side_question(thread_id: str, question: str, *,
 1. Read the latest checkpoint with `aget_tuple` (read-only).
 2. Drop trailing `AIMessage`s with unanswered `tool_calls` and their partial
    `ToolMessage`s, so the request is valid.
-3. Prompt: the agent's static system prompt, the messages, the prior side
+3. Prompt: the thread's system prompt as the agent node renders it (including
+   the frozen F54 `<env>` block, so the prefix matches and caches), the messages, the prior side
    Q&A pairs, then the question with a short preamble ("side question; answer
    from the conversation; no tools").
 4. Call the model unbound from tools; return text.
