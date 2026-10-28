@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from types import SimpleNamespace
 
 import pytest
 
@@ -31,7 +32,7 @@ def test_fork_entry_copies_metadata_and_sets_forked_from(ws):
     assert (dst["user"], dst["agent"], dst["flavour"]) == ("u1", "default", "dev")
     assert (dst["provider"], dst["model"], dst["mode"], dst["plugins"]) == ("openai", "gpt-x", "plan", {"p1": True})
     assert dst["title"] == "hello world (fork)" and dst["title_source"] == "fork"
-    assert dst["forked_from"] == {"thread": "src", "message_id": "m1", "root": "src"}
+    assert dst["forked_from"] == {"thread": "src", "message_id": "m1", "root": "src", "ancestors": ["src"]}
     assert idx["src"] == before
 
 
@@ -45,7 +46,8 @@ def test_fork_of_fork_keeps_root(ws):
     _seed_src()
     ti.fork_entry("src", "a", title=None, message_id="m1")
     ti.fork_entry("a", "b", title=None, message_id="m2")
-    assert ti.load_index()["b"]["forked_from"] == {"thread": "a", "message_id": "m2", "root": "src"}
+    assert ti.load_index()["b"]["forked_from"] == {
+        "thread": "a", "message_id": "m2", "root": "src", "ancestors": ["src", "a"]}
 
 
 def test_fork_entry_without_source_entry(ws):
@@ -69,6 +71,9 @@ async def test_auto_title_does_not_overwrite_fork_title(ws, monkeypatch):
     ti.fork_entry("src", "dst", title=None, message_id="m1")
     calls: list[object] = []
     monkeypatch.setattr(thread_titles, "get_summary_llm", lambda *a, **k: calls.append(a))
-    await thread_titles.maybe_title_thread("dst", object(), "q", "a", provider=None, model=None)  # type: ignore[arg-type]
-    assert calls == []
+    profile = SimpleNamespace(load_compaction_config=lambda: None, model="m", provider="p")
+    await thread_titles.maybe_title_thread("src", profile, "q", "a", provider=None, model=None)  # type: ignore[arg-type]
+    assert len(calls) == 1  # control: a fallback-titled thread does reach the titling model
+    await thread_titles.maybe_title_thread("dst", profile, "q", "a", provider=None, model=None)  # type: ignore[arg-type]
+    assert len(calls) == 1
     assert ti.load_index()["dst"]["title"] == "hello world (fork)"

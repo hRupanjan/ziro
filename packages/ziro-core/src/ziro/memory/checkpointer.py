@@ -47,10 +47,12 @@ async def delete_thread(thread_id: str, *, checkpointer=None) -> bool:
     except Exception:  # noqa: BLE001 — best-effort purge, never fatal
         pass
 
-    from ziro.io.media_store import clear_thread
-    from ziro.state.threads_index import is_fork_source
+    from ziro.io.media_store import clear_thread, thread_dir
+    from ziro.state.threads_index import fork_sources
 
-    if not is_fork_source(thread_id):  # a fork's copied messages still point at this media (F44)
+    # a fork's copied messages still point at its ancestors' media (F44); compared by media
+    # dir, since ids that sanitize alike ("a b", "a_b") share one
+    if thread_dir(thread_id) not in {thread_dir(t) for t in fork_sources()}:
         clear_thread(thread_id)  # @ref / read_file media for this thread
 
     from ziro.llm.capabilities import reset_rejections

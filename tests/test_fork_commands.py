@@ -63,6 +63,7 @@ def test_parse_fork_arg():
     assert _parse_fork_arg("3") == ("n", 3, None)
     assert _parse_fork_arg("3 my exp") == ("n", 3, "my exp")
     assert _parse_fork_arg("my exp") == ("latest", None, "my exp")
+    assert _parse_fork_arg("²") == ("latest", None, "²")  # isdigit but not int()-able: a name, not a crash
 
 
 def test_fork_registered_interactive_only_and_safe_while_busy():

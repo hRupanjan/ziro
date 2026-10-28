@@ -407,7 +407,7 @@ def _parse_fork_arg(arg: str) -> tuple[Literal["latest", "pick", "n"], int | Non
     head, _, rest = arg.strip().partition(" ")
     if head == "pick":
         return ("pick", None, None)
-    if head.isdigit():
+    if head.isdecimal():  # isdigit() also takes "²", which int() rejects
         return ("n", int(head), rest.strip() or None)
     return ("latest", None, arg.strip() or None)
 

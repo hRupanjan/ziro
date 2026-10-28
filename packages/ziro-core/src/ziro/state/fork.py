@@ -87,22 +87,34 @@ async def fork_thread(
     else:
         raise ForkRefused(NOT_ELIGIBLE.format(k=len(points)))
     chosen: CheckpointTuple | None = None
+    pending = False
     async for tup in checkpointer.alist(thread_config(thread_id)):  # newest first
         # the next turn's first checkpoint still ends on the reply but holds its user message in __start__
         if (tup.metadata or {}).get("source") == "input":
             continue
-        msgs = tup.checkpoint["channel_values"].get("messages") or []
-        if msgs and msgs[-1].id == target:
-            chosen = tup
-            break
+        cv = tup.checkpoint["channel_values"]
+        msgs = cv.get("messages") or []
+        if not msgs or msgs[-1].id != target:
+            continue
+        # LangGraph keeps pending tasks as trigger channels (branch:to:<node>, ...): the turn is still
+        # running or stopped mid-way, e.g. before output_guard could withhold this reply
+        if any(k.startswith("__") or ":" in k for k in cv):
+            pending = True
+            continue
+        chosen = tup
+        break
     if chosen is None:
-        raise ForkRefused(NO_CHECKPOINT)
+        raise ForkRefused(RUNNING if pending else NO_CHECKPOINT)
     new_id = uuid.uuid4().hex
     cp = copy.deepcopy(chosen.checkpoint)
     meta = {**(chosen.metadata or {}), "source": "fork", "forked_from": {"thread": thread_id, "message_id": target}}
     # every channel version, so split-blob savers (Postgres) write every channel
     await checkpointer.aput(thread_config(new_id), cp, cast("CheckpointMetadata", meta), dict(cp["channel_versions"]))
-    fork_entry(thread_id, new_id, title=name, message_id=target)
+    try:
+        fork_entry(thread_id, new_id, title=name, message_id=target)
+    except Exception:
+        await checkpointer.adelete_thread(new_id)  # leave no unlisted copy of the conversation behind
+        raise
     return new_id
 
 

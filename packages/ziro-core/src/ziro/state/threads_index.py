@@ -145,12 +145,15 @@ def fork_entry(source: str, target: str, *, title: str | None, message_id: str) 
         entry = {"user": "", "agent": "", "title": "", "flavour": None}
     origin = entry.get("forked_from")
     root = origin.get("root") if isinstance(origin, dict) else None
+    chain = origin.get("ancestors") if isinstance(origin, dict) else None
     entry["title"] = title or f"{entry.get('title') or source} (fork)"
     entry["title_source"] = "fork"
     entry["created_at"] = entry["last_at"] = monotonic_now()
     entry["forked_from"] = {
         "thread": source, "message_id": message_id,
         "root": root if isinstance(root, str) and root else fork_root(source),
+        # every thread up the chain: their media is the fork's too, even once a middle fork is deleted
+        "ancestors": [*(t for t in chain if isinstance(t, str)), source] if isinstance(chain, list) else [source],
     }
     idx[target] = entry
     atomic_write_json(index_path(), idx)
@@ -164,13 +167,22 @@ def forked_from(thread_id: str) -> str | None:
     return parent if isinstance(parent, str) and parent else None
 
 
-def is_fork_source(thread_id: str) -> bool:
-    """Whether any indexed fork names ``thread_id`` as its parent or root (its media is shared)."""
+def fork_sources() -> set[str]:
+    """Every thread an indexed fork descends from (parent, root or any ancestor): its media is shared."""
+    out: set[str] = set()
     for entry in load_index().values():
         origin = entry.get("forked_from") if isinstance(entry, dict) else None
-        if isinstance(origin, dict) and thread_id in (origin.get("thread"), origin.get("root")):
-            return True
-    return False
+        if not isinstance(origin, dict):
+            continue
+        chain = origin.get("ancestors")
+        named = [origin.get("thread"), origin.get("root"), *(chain if isinstance(chain, list) else [])]
+        out.update(t for t in named if isinstance(t, str))
+    return out
+
+
+def is_fork_source(thread_id: str) -> bool:
+    """Whether any indexed fork descends from ``thread_id`` (its media is shared)."""
+    return thread_id in fork_sources()
 
 
 def thread_llm(thread_id: str) -> tuple[str | None, str | None]:

@@ -245,3 +245,36 @@ async def test_image_in_copied_message_loads_after_original_deleted(tmp_path, mo
     content = (await _fork_msgs(saver, new))[0].content
     copied = next(b["media_key"] for b in content if isinstance(b, dict) and "media_key" in b)
     assert media_store.get(copied) == b"PNG"
+
+
+async def test_fork_refuses_a_reply_whose_turn_has_not_settled():
+    """A reply checkpointed before output_guard/memory_post ran (a turn still running elsewhere, or
+    stopped mid-way) is not a settled state: output_guard may yet withhold it. Nothing is written."""
+    saver = MemorySaver()
+    graph = _tiny_graph(saver)
+    await _turn(graph, "t", "q1", 1)
+    await graph.aupdate_state({"configurable": {"thread_id": "t"}},
+                              {"messages": [HumanMessage("q2", id="h-2"), AIMessage("raw", id="ai-2")]},
+                              as_node="respond")  # post (the post-turn node) is still pending
+    count = await _all_checkpoints(saver)
+    with pytest.raises(ForkRefused, match=r"^Wait for the current turn to finish, then run /fork\.$"):
+        await fork_thread("t", checkpointer=saver)
+    assert await _all_checkpoints(saver) == count and load_index() == {}
+    new = await fork_thread("t", at_message_id="ai-1", checkpointer=saver)  # the settled earlier reply still forks
+    assert [m.id for m in await _fork_msgs(saver, new)] == ["h-1", "ai-1"]
+
+
+async def test_fork_drops_the_copy_when_the_index_write_fails(monkeypatch):
+    import ziro.state.fork as fork_mod
+
+    saver = MemorySaver()
+    await _turn(_tiny_graph(saver), "t", "q1", 1)
+    count = await _all_checkpoints(saver)
+
+    def _boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(fork_mod, "fork_entry", _boom)
+    with pytest.raises(OSError, match="disk full"):
+        await fork_thread("t", checkpointer=saver)
+    assert await _all_checkpoints(saver) == count
