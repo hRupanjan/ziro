@@ -260,11 +260,11 @@
 - Consumes: `resolve_tier_model_source`, `MODEL_TIERS`.
 - Produces: `model_info_lines` appends `Tiers ({provider}):` then `  {tier}: {model} ({source})` per tier in `MODEL_TIERS` order.
 
-- [ ] **Step 1: Write the failing test** `test_model_info_lists_tier_sources`: `OPENROUTER_PLANNING_MODEL=env/plan`, user `models.yaml` `tiers: {openrouter: {execution: cfg/exec}}`, `OPENROUTER_MODEL=std/model`, delenv the other tier vars -> `model_info_lines("m", "openrouter")` contains `"  planning: env/plan (env)"`, `"  execution: cfg/exec (config:user)"`, `"  fast_execution: std/model (default)"`.
-- [ ] **Step 2: Run** it. Expected: FAIL.
-- [ ] **Step 3: Implement** the appended lines.
-- [ ] **Step 4: Run** `uv run pytest tests/test_commands.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(cli): /model info lists tier models and sources`.
+- [x] **Step 1: Write the failing test** `test_model_info_lists_tier_sources`: `OPENROUTER_PLANNING_MODEL=env/plan`, user `models.yaml` `tiers: {openrouter: {execution: cfg/exec}}`, `OPENROUTER_MODEL=std/model`, delenv the other tier vars -> `model_info_lines("m", "openrouter")` contains `"  planning: env/plan (env)"`, `"  execution: cfg/exec (config:user)"`, `"  fast_execution: std/model (default)"`.
+- [x] **Step 2: Run** it. Expected: FAIL.
+- [x] **Step 3: Implement** the appended lines.
+- [x] **Step 4: Run** `uv run pytest tests/test_commands.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(cli): /model info lists tier models and sources`.
 
 ### Task 10: PR 2 gates + PR
 
