@@ -47,10 +47,15 @@ def credentialed_instances() -> list[str]:
     labels sorted. Only the current home's env and providers file are read. A
     label containing ``:`` cannot be routed and is left out."""
     from ziro.core.config import provider_api_key
+    from ziro.core.paths import resolve_user_root
+    from ziro.llm import custom as custom_mod
     from ziro.llm.registry import available_providers
 
     names = available_providers()
     builtins = [p for p in PROVIDER_ENV if p in names and provider_api_key(p)]
+    # custom.py reads ~/.ziro even under another ZIRO_HOME: those labels belong to another home.
+    if custom_mod.CUSTOM_PROVIDERS_FILE.parent.resolve() != resolve_user_root().resolve():
+        return builtins
     custom = sorted(p for p in names if p not in PROVIDER_ENV and ":" not in p)
     return builtins + custom
 

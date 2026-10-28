@@ -43,10 +43,13 @@ def _seed(monkeypatch):
 
 
 def _register_acme(monkeypatch):
-    from ziro.llm import registry
+    from ziro.core.paths import resolve_user_root
+    from ziro.llm import custom, registry
     from ziro.llm.custom import CustomCapabilities, CustomConnection
     from ziro.llm.models import ProviderSpec
 
+    # acme lives in this home's providers file (conftest points it elsewhere).
+    monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", resolve_user_root() / "custom_providers.json")
     monkeypatch.setitem(
         registry._PROVIDERS,
         "acme",
@@ -123,6 +126,18 @@ def test_unknown_tools_passes_unknown_requires_fails(monkeypatch):
     assert isinstance(_check("acme:planning"), Route)
     out = _check("acme:planning", requires=("reasoning",))
     assert isinstance(out, Refusal) and out.check == "requires"
+
+
+def test_custom_label_from_another_home_is_unroutable(monkeypatch, tmp_path):
+    """custom.py reads ~/.ziro regardless of ZIRO_HOME: under another home its
+    labels are another home's accounts, so no route reaches them."""
+    from ziro.llm import custom
+
+    _register_acme(monkeypatch)
+    monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", tmp_path / "other-home" / "custom_providers.json")
+    assert "acme" not in [r.instance for r in enumerate_routes(SpawnPolicy())]
+    out = _check("acme:planning")
+    assert isinstance(out, Refusal) and out.check == "credential"
 
 
 def test_routing_disabled_still_accepts_effort():
