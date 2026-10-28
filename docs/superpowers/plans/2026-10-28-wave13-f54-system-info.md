@@ -527,6 +527,6 @@ def fork_root(thread_id: str) -> str:
 
 **Files:** `AGENTS.md` ("LLM adapter & provider registry", the custom-providers bullet), this plan (ticks).
 
-- [ ] **Step 1:** Follow `docs/superpowers/plans/2026-10-28-wave13-runbook.md` gates (`ziro schema --check` must pass; run `--write` only if Task 9 added a schema-published field).
-- [ ] **Step 2:** AGENTS.md: after the `{thread_id}` sentence add "F54: OpenAI requests carry `prompt_cache_key` and OpenRouter requests `x-session-id`, both the root of the thread's `forked_from` chain (`adapter.cache_routing_key`); `models.yaml` `cache.routing_hints: false` turns both off; a gateway that rejects `prompt_cache_key` loses it after one 400."
+- [x] **Step 1:** Follow `docs/superpowers/plans/2026-10-28-wave13-runbook.md` gates (`ziro schema --check` must pass; run `--write` only if Task 9 added a schema-published field).
+- [x] **Step 2:** AGENTS.md: after the `{thread_id}` sentence add "F54: OpenAI requests carry `prompt_cache_key` and OpenRouter requests `x-session-id`, both the root of the thread's `forked_from` chain (`adapter.cache_routing_key`); `models.yaml` `cache.routing_hints: false` turns both off; a gateway that rejects `prompt_cache_key` loses it after one 400."
 - [ ] **Step 3:** Push `feat/wave13-f54-3-cache-hints`, open the PR with base `feat/wave13-f54-2-system-info` per the runbook (title `feat(llm): F54 cache routing hints (3/3)`); state in the body whether the F43 opt-out was wired or skipped (Decision 21).
