@@ -574,11 +574,11 @@ Test scaffolding: `tests/test_subagent_structured.py` imports `_FakeChildGraph`-
   - `def model_input(messages: Sequence[BaseMessage], *, model: str | None, provider: str | None, thread_id: str | None) -> ModelInput`: the empty-AI / step-limit / hook-block filter, `_strip_malformed_thinking`, `_pair_tool_calls`, `merge_context_messages` (that list is `raw`), then `prepare_for_model`.
   - `agent_node` calls both and is otherwise unchanged.
 
-- [ ] **Step 1: Write the failing test** `test_agent_node_uses_render_system_prompt`: run one turn through `TurnRunner` with injected `SpecProfile(AgentSpec(name="echo", system_prompt="You are Echo."))`, MagicMock llm, `MemorySaver` (pattern `tests/test_runner_injection.py`); take the `SystemMessage` the llm got; recompute `render_system_prompt(runner.profile, runner._registry, runner.config["configurable"], <latest checkpoint values>)` and assert equal; recompute `model_input(<checkpoint messages before the reply>, model=runner.active_model, provider=runner.active_provider, thread_id=runner.thread_id).messages` and assert it equals the non-system part of the llm input.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_side_question.py::test_agent_node_uses_render_system_prompt -q` (ImportError).
-- [ ] **Step 3: Implement** the extraction (move, do not rewrite).
-- [ ] **Step 4: Run, verify PASS** plus the agent-node regressions: `uv run pytest tests/test_runner.py tests/test_runner_injection.py tests/test_tools.py tests/test_tui_snapshots.py -q` and F54's env-block tests.
-- [ ] **Step 5: Commit** `git commit -m "refactor(graph): extract render_system_prompt and model_input from agent_node"`
+- [x] **Step 1: Write the failing test** `test_agent_node_uses_render_system_prompt`: run one turn through `TurnRunner` with injected `SpecProfile(AgentSpec(name="echo", system_prompt="You are Echo."))`, MagicMock llm, `MemorySaver` (pattern `tests/test_runner_injection.py`); take the `SystemMessage` the llm got; recompute `render_system_prompt(runner.profile, runner._registry, runner.config["configurable"], <latest checkpoint values>)` and assert equal; recompute `model_input(<checkpoint messages before the reply>, model=runner.active_model, provider=runner.active_provider, thread_id=runner.thread_id).messages` and assert it equals the non-system part of the llm input.
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_side_question.py::test_agent_node_uses_render_system_prompt -q` (ImportError).
+- [x] **Step 3: Implement** the extraction (move, do not rewrite).
+- [x] **Step 4: Run, verify PASS** plus the agent-node regressions: `uv run pytest tests/test_runner.py tests/test_runner_injection.py tests/test_tools.py tests/test_tui_snapshots.py -q` and F54's env-block tests.
+- [x] **Step 5: Commit** `git commit -m "refactor(graph): extract render_system_prompt and model_input from agent_node"`
 
 ### Task C2: `runtime/side.py`
 
