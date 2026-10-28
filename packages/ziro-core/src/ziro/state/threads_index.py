@@ -5,6 +5,7 @@ of truth for content. Written at turn completion; backfilled once from an
 existing checkpoint DB so pre-F28 installs see their old threads."""
 from __future__ import annotations
 
+import copy
 import os
 import re
 import sqlite3
@@ -127,6 +128,49 @@ def set_thread_llm(thread_id: str, provider: str | None, model: str | None) -> N
     entry["provider"] = provider
     entry["model"] = model
     atomic_write_json(index_path(), idx)
+
+
+def fork_entry(source: str, target: str, *, title: str | None, message_id: str) -> None:
+    """Index a session fork (F44): ``target`` copies ``source``'s entry (user, flavour,
+    provider/model, mode, plugin overrides) and records ``forked_from``. ``root`` is
+    stored, not walked later, so media cleanup still sees it once a middle fork is
+    deleted. ``title_source="fork"`` keeps auto-titling off the fork title."""
+    if "::" in target:
+        return
+    idx = load_index()
+    src = idx.get(source)
+    if isinstance(src, dict):
+        entry = copy.deepcopy(src)
+    else:
+        entry = {"user": "", "agent": "", "title": "", "flavour": None}
+    origin = entry.get("forked_from")
+    root = origin.get("root") if isinstance(origin, dict) else None
+    entry["title"] = title or f"{entry.get('title') or source} (fork)"
+    entry["title_source"] = "fork"
+    entry["created_at"] = entry["last_at"] = monotonic_now()
+    entry["forked_from"] = {
+        "thread": source, "message_id": message_id,
+        "root": root if isinstance(root, str) and root else fork_root(source),
+    }
+    idx[target] = entry
+    atomic_write_json(index_path(), idx)
+
+
+def forked_from(thread_id: str) -> str | None:
+    """The thread ``thread_id`` was forked from, or ``None``."""
+    entry = load_index().get(thread_id)
+    origin = entry.get("forked_from") if isinstance(entry, dict) else None
+    parent = origin.get("thread") if isinstance(origin, dict) else None
+    return parent if isinstance(parent, str) and parent else None
+
+
+def is_fork_source(thread_id: str) -> bool:
+    """Whether any indexed fork names ``thread_id`` as its parent or root (its media is shared)."""
+    for entry in load_index().values():
+        origin = entry.get("forked_from") if isinstance(entry, dict) else None
+        if isinstance(origin, dict) and thread_id in (origin.get("thread"), origin.get("root")):
+            return True
+    return False
 
 
 def thread_llm(thread_id: str) -> tuple[str | None, str | None]:

@@ -228,17 +228,17 @@ git commit -m "feat(fork): fork points and settled snapshot helpers"
   - `def forked_from(thread_id: str) -> str | None` (the `thread` value, or `None`).
   - `def is_fork_source(thread_id: str) -> bool` (any entry whose `forked_from.thread` or `forked_from.root` equals `thread_id`).
 
-- [ ] **Step 1: Write the failing tests** (`ws` fixture as in `tests/test_thread_delete.py`)
+- [x] **Step 1: Write the failing tests** (`ws` fixture as in `tests/test_thread_delete.py`)
   - `test_fork_entry_copies_metadata_and_sets_forked_from`: seed `src` via `record_turn("src","u1","default","hello world", flavour="dev")`, `set_thread_llm("src","openai","gpt-x")`, `set_thread_mode("src","plan")`, `set_thread_plugin("src","p1",True)`; `fork_entry("src","dst",title=None,message_id="m1")`; assert `dst` entry has `user=="u1"`, `agent=="default"`, `flavour=="dev"`, `provider=="openai"`, `model=="gpt-x"`, `mode=="plan"`, `plugins=={"p1": True}`, `title=="hello world (fork)"`, `title_source=="fork"`, `forked_from=={"thread":"src","message_id":"m1","root":"src"}`; the `src` entry is unchanged (compare dict before/after).
   - `test_fork_entry_uses_name`: `title="exp"` gives `title == "exp"`.
   - `test_fork_of_fork_keeps_root`: fork `src->a`, then `a->b`; `b.forked_from == {"thread":"a","message_id":"m2","root":"src"}`.
   - `test_fork_entry_without_source_entry`: no `src` entry; `dst` has `user == ""`, `flavour is None`, `forked_from.thread == "src"`.
   - `test_is_fork_source_and_forked_from`: after `src->a->b`: `is_fork_source("src")`, `is_fork_source("a")`, `not is_fork_source("b")`, `forked_from("b") == "a"`, `forked_from("src") is None`.
   - `test_auto_title_does_not_overwrite_fork_title`: after `fork_entry("src","dst",title=None,...)`, monkeypatch the titling model call inside `ziro/core/thread_titles.py` to raise `AssertionError`; `await maybe_title_thread("dst", profile, "q", "a", provider=None, model=None)` returns without reaching it (guard at `thread_titles.py:41` skips non-`fallback` sources) and the title is still `hello world (fork)`.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_threads_index_fork.py -q`
-- [ ] **Step 3: Implement** the three functions next to `set_thread_llm` (same `"::"` namespaced-id early return in `fork_entry`).
-- [ ] **Step 4: Run, verify PASS** (same command).
-- [ ] **Step 5: Commit** `git commit -m "feat(fork): copy thread index entries with forked_from"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_threads_index_fork.py -q`
+- [x] **Step 3: Implement** the three functions next to `set_thread_llm` (same `"::"` namespaced-id early return in `fork_entry`).
+- [x] **Step 4: Run, verify PASS** (same command).
+- [x] **Step 5: Commit** `git commit -m "feat(fork): copy thread index entries with forked_from"`
 
 ### Task A3: `fork_thread`
 
