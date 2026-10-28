@@ -356,16 +356,16 @@
   - `start_background_subagent(..., route: "Route | None" = None, effort: str | None = None)`: forwards to `run_subagent` only the non-`None` ones (decision: test fakes have no such kwargs).
   - `SubagentRunResult.route: str | None = None`, `.effort: str | None = None`, `.model: str | None = None`, `.chosen_by: Literal["parent", "default"] = "default"`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `tests/test_subagent_model_policy.py::test_resolve_route_tier_and_effort_win`: profile with `model="${EXECUTION_MODEL}"`, `reasoning_effort="low"`; `OPENROUTER_PLANNING_MODEL=big/plan` -> `resolve_subagent_run_config("scout", "openrouter", profile, SpawnPolicy(), tier="planning", effort="high") == (["big/plan"], "high")`; without kwargs the result equals today's.
   - `test_literal_model_id_warns_once`: capture loguru (`logger.add(lambda m: seen.append(str(m)), level="WARNING")`); profile `model="openai/gpt-6"`; call twice -> returns `(["openai/gpt-6"], None)` both times and exactly one captured line contains `"models.yaml"`.
   - `tests/test_subagent_failover.py::test_route_runs_on_route_provider` (reuse `_wire`, do not patch `resolve_subagent_run_config`; `ANTHROPIC_PLANNING_MODEL=claude-opus-4-8`): parent cfg `provider="openrouter"`, `route=Route("anthropic", "planning", "claude-opus-4-8", <any caps>)` -> `_wire == [("anthropic", "claude-opus-4-8")]`, `res.chosen_by == "parent"`, `res.route == "anthropic:planning"`, `res.model == "claude-opus-4-8"`.
   - `test_two_routes_run_concurrently_on_two_providers`: `run_subagents([{"agent_id": "scout", "task": "a", "route": r_anthropic}, {"agent_id": "scout", "task": "b", "route": r_team}], ...)` with `r_team = Route("openrouter-team", "execution", "openai/gpt-6", caps)` (set `OPENROUTER_TEAM_EXECUTION_MODEL=openai/gpt-6`, since the tier re-resolves through `resolve_tier_model`) and a `_Graph` that records an `asyncio.Event` handshake (each waits for the other's start, 1 s timeout) -> both complete, `set(_wire) == {("anthropic", "claude-opus-4-8"), ("openrouter-team", "openai/gpt-6")}`. A third case with `openrouter` and `openrouter-team` routes asserts both provider labels reach `get_child_graph` distinctly.
   - `test_no_route_result_unchanged`: today's `test_failover_to_second_model` setup -> `res.chosen_by == "default"` and `res.route is None`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_subagent_model_policy.py tests/test_subagent_failover.py -q -p no:cacheprovider`. Expected: new tests FAIL.
-- [ ] **Step 3: Implement** per the Interfaces block and decisions 1, 21, 22. `get_child_graph` is unchanged (its cache key already holds provider, model, effort).
-- [ ] **Step 4: Run** `uv run pytest tests/test_subagent*.py tests/test_background_subagents.py tests/test_hooks_subagent_stop.py tests/test_hooks_lifecycle_sites.py tests/test_plugin_agent_spawn.py tests/test_spawn_ceiling.py -q -p no:cacheprovider`. Expected: PASS with no edits to existing tests.
-- [ ] **Step 5: Commit** `feat(subagents): run a child on its route's provider and tier`.
+- [x] **Step 2: Run** `uv run pytest tests/test_subagent_model_policy.py tests/test_subagent_failover.py -q -p no:cacheprovider`. Expected: new tests FAIL.
+- [x] **Step 3: Implement** per the Interfaces block and decisions 1, 21, 22. `get_child_graph` is unchanged (its cache key already holds provider, model, effort).
+- [x] **Step 4: Run** `uv run pytest tests/test_subagent*.py tests/test_background_subagents.py tests/test_hooks_subagent_stop.py tests/test_hooks_lifecycle_sites.py tests/test_plugin_agent_spawn.py tests/test_spawn_ceiling.py -q -p no:cacheprovider`. Expected: PASS with no edits to existing tests.
+- [x] **Step 5: Commit** `feat(subagents): run a child on its route's provider and tier`.
 
 ### Task 15: spawn tools take `route` and `effort`
 

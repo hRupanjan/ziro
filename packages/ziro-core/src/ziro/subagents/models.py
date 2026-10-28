@@ -126,6 +126,12 @@ class SubagentRunResult(BaseModel):
     # Tools the spawn ceiling stripped from this child (sorted); empty when the
     # parent's verdict allowed the whole declared surface.
     withheld: list[str] = []
+    # Where the child ran (F43 routes). ``chosen_by`` is "parent" only when the
+    # parent passed a route or an effort; the header suffix renders only then.
+    route: str | None = None
+    effort: str | None = None
+    model: str | None = None
+    chosen_by: Literal["parent", "default"] = "default"
 
     def to_ref(self) -> SubagentRunRef:
         return SubagentRunRef(
