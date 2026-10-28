@@ -613,7 +613,7 @@ while out:
 return out
 ```
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `test_drop_dangling_cases`: `[H, AI(c1), T(c1), AI(c2,c3), T(c2)] -> [H, AI(c1), T(c1)]`; `[H, AI("a")]` unchanged; `[H, AI(c1), T(c1)]` unchanged; `[T(cx)] -> []`.
   - `test_side_request_shape`: system first; prior pair rendered as `HumanMessage(SIDE_PREAMBLE + "\nq1")`, `AIMessage("a1")`; last message `SIDE_PREAMBLE + "\nwhat now?"`.
   - `test_side_answer_reflects_conversation_and_checkpoint_unchanged`: real `TurnRunner` (C1 pattern); one turn `"my cat is Miso"` -> `"noted"`; snapshot `before = [(t.checkpoint, t.metadata) async for t in saver.alist(thread_config(tid))]`; `llm.invoke` now returns `AIMessage("Miso")`; call `side_question(tid, "what is my cat?", prior=[], checkpointer=saver, llm=runner.spawn_ctx.llm, profile=runner.profile, registry=runner._registry, config=runner.config, model=runner.active_model, provider=runner.active_provider)` returns `"Miso"`; the request contains a `HumanMessage` with `my cat is Miso`; `after == before`; `load_index()` unchanged.
@@ -623,10 +623,10 @@ return out
   - `test_side_drops_trailing_dangling_tool_call`: seed a checkpoint ending with `AIMessage("", tool_calls=[{"id":"d1",...}])` via `graph.aupdate_state(..., as_node="agent")`; the side request has no message with `tool_calls` id `d1`.
   - `test_second_side_question_sees_first`: `prior=[("q1","a1")]`; request includes `AIMessage("a1")` before the final question.
   - `test_side_on_empty_thread_raises`: new thread id: `ValueError` with `Nothing to ask about yet: this thread has no messages.`
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_side_question.py -q`
-- [ ] **Step 3: Implement**.
-- [ ] **Step 4: Run, verify PASS**.
-- [ ] **Step 5: Commit** `git commit -m "feat(side): tool-less side question over the settled checkpoint"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_side_question.py -q`
+- [x] **Step 3: Implement**.
+- [x] **Step 4: Run, verify PASS**.
+- [x] **Step 5: Commit** `git commit -m "feat(side): tool-less side question over the settled checkpoint"`
 
 ### Task C3: Runner, REPL session and the `/side` command
 

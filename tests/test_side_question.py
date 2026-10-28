@@ -75,3 +75,145 @@ async def test_agent_node_uses_render_system_prompt():
             msgs[:-1], model=runner.active_model, provider=runner.active_provider, thread_id=runner.thread_id
         )
         assert built.messages == sent[1:]
+
+
+# ---- C2: runtime/side.py ---------------------------------------------------------
+
+
+def _tc(cid: str) -> dict:
+    return {"id": cid, "name": "read_file", "args": {}, "type": "tool_call"}
+
+
+def test_drop_dangling_cases():
+    from langchain_core.messages import HumanMessage, ToolMessage
+
+    from ziro.runtime.side import drop_dangling
+
+    h = HumanMessage("hi")
+    ai1 = AIMessage("", tool_calls=[_tc("c1")])
+    t1 = ToolMessage("r1", tool_call_id="c1")
+    ai2 = AIMessage("", tool_calls=[_tc("c2"), _tc("c3")])
+    t2 = ToolMessage("r2", tool_call_id="c2")
+    assert drop_dangling([h, ai1, t1, ai2, t2]) == [h, ai1, t1]
+    done = [h, AIMessage("a")]
+    assert drop_dangling(done) == done
+    assert drop_dangling([h, ai1, t1]) == [h, ai1, t1]
+    assert drop_dangling([ToolMessage("x", tool_call_id="cx")]) == []
+
+
+def test_side_request_shape():
+    from langchain_core.messages import HumanMessage
+
+    from ziro.runtime.side import SIDE_PREAMBLE, side_request
+
+    req = side_request("SYS", [HumanMessage("hello"), AIMessage("hey")], [("q1", "a1")], "what now?",
+                       model=None, provider=None, thread_id=None)
+    assert isinstance(req[0], SystemMessage) and req[0].content == "SYS"
+    assert req[-3].content == SIDE_PREAMBLE + "\nq1" and isinstance(req[-3], HumanMessage)
+    assert isinstance(req[-2], AIMessage) and req[-2].content == "a1"
+    assert isinstance(req[-1], HumanMessage) and req[-1].content == SIDE_PREAMBLE + "\nwhat now?"
+
+
+async def _side(runner, saver, llm, question: str, prior=()):
+    from ziro.runtime.side import side_question
+
+    return await side_question(
+        runner.thread_id, question, prior=list(prior), checkpointer=saver, llm=llm,
+        profile=runner.profile, registry=runner._registry, config=runner.config,
+        model=runner.active_model, provider=runner.active_provider,
+    )
+
+
+async def _snapshot(saver, tid):
+    from ziro.state.snapshot import thread_config
+
+    return [(t.checkpoint, t.metadata) async for t in saver.alist(thread_config(tid))]
+
+
+def _texts(msgs) -> list[str]:
+    from ziro.graph.state import extract_text
+
+    return [extract_text(m.content) for m in msgs]
+
+
+async def test_side_answer_reflects_conversation_and_checkpoint_unchanged():
+    from ziro.state.threads_index import load_index
+
+    llm, saver = _fake_llm("noted"), MemorySaver()
+    runner = _runner(llm, saver)
+    async with runner.session():
+        await _turn(runner, "my cat is Miso")
+        before, index_before = await _snapshot(saver, runner.thread_id), load_index()
+        llm.invoke.return_value = AIMessage("Miso")
+        answer = await _side(runner, saver, runner.spawn_ctx.llm, "what is my cat?")
+        assert answer == "Miso"
+        req = llm.invoke.call_args[0][0]
+        assert any("my cat is Miso" in t for t in _texts(req))
+        assert await _snapshot(saver, runner.thread_id) == before
+        assert load_index() == index_before
+
+
+async def test_side_binds_no_tools():
+    llm, saver = _fake_llm(), MemorySaver()
+    runner = _runner(llm, saver)
+    async with runner.session():
+        await _turn(runner, "hello")
+        binds = llm.bind_tools.call_count
+        await _side(runner, saver, runner.spawn_ctx.llm, "q?")
+        assert llm.bind_tools.call_count == binds
+        assert "tools" not in llm.invoke.call_args.kwargs
+
+
+async def test_side_tags_side_for_langfuse():
+    llm, saver = _fake_llm(), MemorySaver()
+    runner = _runner(llm, saver)
+    async with runner.session():
+        await _turn(runner, "hello")
+        await _side(runner, saver, runner.spawn_ctx.llm, "q?")
+        cfg = llm.invoke.call_args[0][1]
+        assert "side" in cfg["tags"]
+        assert cfg["run_name"] == "ziro-side"
+
+
+async def test_side_system_prompt_matches_agent_node():
+    llm, saver = _fake_llm(), MemorySaver()
+    runner = _runner(llm, saver)
+    async with runner.session():
+        await _turn(runner, "hello")
+        turn_req = llm.invoke.call_args[0][0]
+        await _side(runner, saver, runner.spawn_ctx.llm, "q?")
+        side_req = llm.invoke.call_args[0][0]
+        assert side_req[0].content == turn_req[0].content
+        assert side_req[1:len(turn_req)] == turn_req[1:]
+
+
+async def test_side_drops_trailing_dangling_tool_call():
+    llm, saver = _fake_llm(), MemorySaver()
+    runner = _runner(llm, saver)
+    async with runner.session():
+        await _turn(runner, "hello")
+        await runner.graph.aupdate_state(
+            runner.config, {"messages": [AIMessage("", tool_calls=[_tc("d1")])]}, as_node="agent"
+        )
+        await _side(runner, saver, runner.spawn_ctx.llm, "q?")
+        req = llm.invoke.call_args[0][0]
+        assert not any(c.get("id") == "d1" for m in req for c in (getattr(m, "tool_calls", None) or []))
+        assert not any(getattr(m, "tool_call_id", None) == "d1" for m in req)
+
+
+async def test_second_side_question_sees_first():
+    llm, saver = _fake_llm(), MemorySaver()
+    runner = _runner(llm, saver)
+    async with runner.session():
+        await _turn(runner, "hello")
+        await _side(runner, saver, runner.spawn_ctx.llm, "q2", prior=[("q1", "a1")])
+        req = llm.invoke.call_args[0][0]
+        assert isinstance(req[-2], AIMessage) and req[-2].content == "a1"
+
+
+async def test_side_on_empty_thread_raises():
+    llm, saver = _fake_llm(), MemorySaver()
+    runner = _runner(llm, saver)
+    async with runner.session():
+        with pytest.raises(ValueError, match="Nothing to ask about yet: this thread has no messages."):
+            await _side(runner, saver, runner.spawn_ctx.llm, "q?")
