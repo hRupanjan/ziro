@@ -554,7 +554,7 @@ Test scaffolding: `tests/test_subagent_structured.py` imports `_FakeChildGraph`-
 
 ### Task B6: Gates + PR B
 
-- [ ] **Step 1:** Add one line to the `AGENTS.md` "Subagents (F09)" bullets: `response_format` (frontmatter or spawn/dispatch arg, JSON Schema object, at most 32 KB, no remote `$ref`) adds a `submit_result` tool answered in `dynamic_tool_node` (no F06 gate), 2 retries, `ziro/subagents/structured.py`; the result rides `SubagentRunResult.structured` and the `ToolMessage` is its JSON.
+- [x] **Step 1:** Add one line to the `AGENTS.md` "Subagents (F09)" bullets: `response_format` (frontmatter or spawn/dispatch arg, JSON Schema object, at most 32 KB, no remote `$ref`) adds a `submit_result` tool answered in `dynamic_tool_node` (no F06 gate), 2 retries, `ziro/subagents/structured.py`; the result rides `SubagentRunResult.structured` and the `ToolMessage` is its JSON.
 - [ ] **Step 2:** Follow `docs/superpowers/plans/2026-10-28-wave13-runbook.md` for gates and the PR (branch `feat/wave13-f44-b-structured`, base `feat/wave13-f44-a-fork`; title `feat: F44 structured subagent results (response_format)`).
 
 ---
