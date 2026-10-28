@@ -1140,6 +1140,19 @@ class TurnRunner:
             fire_resume_switch(
                 runner, self._config, thread_id, _model_switch_data(prev[1], model, model, "resume", []))
 
+    async def fork(self, *, at_message_id: str | None = None, name: str | None = None) -> str:
+        """/fork (F44): copy this thread at an agent reply to a new thread and switch to it.
+        The fork's index entry carries the source's (provider, model) pair, so
+        ``switch_thread`` restores it. Raises ``ForkRefused``."""
+        from ziro.state.fork import fork_thread
+
+        if self._checkpointer is None:
+            raise RuntimeError("TurnRunner.fork needs the checkpointer (call setup() first)")
+        new = await fork_thread(self.thread_id, at_message_id=at_message_id, name=name,
+                                checkpointer=self._checkpointer)
+        self.switch_thread(new)
+        return new
+
     def _sync_lsp(self, registry: "ToolRegistry", specs: "list[LspServerSpec] | None" = None) -> None:
         """Reconcile the plugin LSP servers and the ``lsp:*`` tools in ``registry`` to this thread's
         active plugin set and the CURRENT agent's file policy. A session with no usable LSP plugin

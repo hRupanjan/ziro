@@ -340,7 +340,7 @@ If `at_message_id` is given but `points` is empty, raise the "Nothing to fork ye
   - `def _parse_fork_arg(arg: str) -> tuple[Literal["latest", "pick", "n"], int | None, str | None]`.
   - `Command("fork", "Branch this conversation into a new thread (the original is kept).", _fork, usage="/fork [pick|<n>] [name]", interactive_only=True, category="session")`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `test_parse_fork_arg`: `"" -> ("latest", None, None)`, `"pick" -> ("pick", None, None)`, `"3" -> ("n", 3, None)`, `"3 my exp" -> ("n", 3, "my exp")`, `"my exp" -> ("latest", None, "my exp")`.
   - `test_fork_registered_interactive_only_and_safe_while_busy`: registry `get("fork").interactive_only is True`, `category == "session"`; `is_safe_while_busy("/fork pick")`.
   - `test_runner_fork_switches_thread_and_keeps_pair`: real `TurnRunner` with injected `SpecProfile`, MagicMock llm (pattern: `tests/test_runner_injection.py`), `MemorySaver`; one turn; `set_thread_llm(src, "openai", "gpt-x")` before forking; `new = await runner.fork()`; `runner.thread_id == new != src`; `thread_llm(new) == ("openai", "gpt-x")`; `(runner.active_provider, runner.active_model) == ("openai", "gpt-x")`.
@@ -349,10 +349,10 @@ If `at_message_id` is given but `points` is empty, raise the "Nothing to fork ye
   - `test_repl_fork_out_of_range_is_refused`: `/fork 5` prints `No agent reply 5: pick 1-1.`; `fork` not called.
   - `test_repl_fork_refusal_from_engine_is_printed`: fake `fork` raises `ForkRefused("No saved checkpoint ends on that reply (its history was cleared).")`; console shows it; `thread_id` unchanged.
   - `test_chat_session_fork_rescues_resync`: use `tests/test_onboarding_commands.py::_session()` style session with a `MemorySaver` checkpointer seeded by the tiny graph (import `_tiny_graph` from `tests.test_session_fork`); after `await session.fork()`, `session.pending_coro is None` and `session.thread_id` is the new id.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_fork_commands.py -q`
-- [ ] **Step 3: Implement**. `_fork` (REPL): `pick` prints rows `  {p.n}. {p.preview}` with `markup=False`, then the hint; `n`/`latest` set `session.pending_coro = _fork_coro(session, n, name, console)`. `_fork_coro`: `points = fork_points(await session.get_state_messages())`; `mid = resolve_fork_target(points, n)`; `src = session.thread_id`; `new = await session.fork(at_message_id=mid, name=name)`; print `fork_notice(src, new)` dim, then `await _print_resume_history(session, console)`. Catch `ForkRefused` and print it yellow with `markup=False`.
-- [ ] **Step 4: Run, verify PASS**; also `uv run pytest tests/test_commands.py tests/test_tui.py -q` (existing safe-while-busy pins).
-- [ ] **Step 5: Commit** `git commit -m "feat(fork): /fork command in the REPL and fork on runner and session"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_fork_commands.py -q`
+- [x] **Step 3: Implement**. `_fork` (REPL): `pick` prints rows `  {p.n}. {p.preview}` with `markup=False`, then the hint; `n`/`latest` set `session.pending_coro = _fork_coro(session, n, name, console)`. `_fork_coro`: `points = fork_points(await session.get_state_messages())`; `mid = resolve_fork_target(points, n)`; `src = session.thread_id`; `new = await session.fork(at_message_id=mid, name=name)`; print `fork_notice(src, new)` dim, then `await _print_resume_history(session, console)`. Catch `ForkRefused` and print it yellow with `markup=False`.
+- [x] **Step 4: Run, verify PASS**; also `uv run pytest tests/test_commands.py tests/test_tui.py -q` (existing safe-while-busy pins).
+- [x] **Step 5: Commit** `git commit -m "feat(fork): /fork command in the REPL and fork on runner and session"`
 
 ### Task A6: TUI `/fork` and the fork picker
 
