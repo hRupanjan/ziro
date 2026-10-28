@@ -354,8 +354,8 @@ Graph is provider-agnostic. Top level = cross-provider infra only; each provider
   reusing the native adapter named by `style`. Tolerant — bad entry/collision skipped, never fatal.
   A header value may hold `{thread_id}` (`{session_id}`): the OpenAI/Anthropic/OpenRouter adapters fill
   it per request from the call's thread id (`adapter.split_session_headers`/`session_headers`).
-  F54: OpenAI requests carry `prompt_cache_key` and OpenRouter requests `x-session-id`, both the root
-  of the thread's `forked_from` chain (`adapter.cache_routing_key`); `models.yaml`
+  F54: OpenAI requests carry `prompt_cache_key` and OpenRouter requests `x-session-id`, both a sha256 of
+  the root of the thread's `forked_from` chain, never the raw id (`adapter.cache_routing_key`); `models.yaml`
   `cache.routing_hints: false` turns both off; a gateway that rejects `prompt_cache_key` loses it
   after one 400. opencode.ai
   endpoints get `x-opencode-session` by default (else 400 MissingSessionID).

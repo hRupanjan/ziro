@@ -14,6 +14,13 @@ from ziro.llm.adapter import cache_routing_key, routing_hints_enabled
 from ziro.state import threads_index as ti
 from ziro.state.threads_index import fork_root
 
+
+def _k(raw: str) -> str:
+    """The hashed key a raw root thread id is sent as."""
+    import hashlib
+
+    return hashlib.sha256(f"ziro-cache-routing:v1:{raw}".encode()).hexdigest()[:32]
+
 _CHAIN = {
     "C": {"forked_from": {"thread": "B", "message_id": "m2"}},
     "B": {"forked_from": {"thread": "A", "message_id": "m1"}},
@@ -50,9 +57,16 @@ def test_fork_root_cycle_guard(index):
 
 def test_cache_routing_key(index):
     index(_CHAIN)
-    assert cache_routing_key({"configurable": {"thread_id": "C"}}, "fb") == "A"
-    assert cache_routing_key(None, "fb") == "fb"
-    assert cache_routing_key({"configurable": {"thread_id": "run1::m0"}}, "fb") == "run1::m0"
+    assert cache_routing_key({"configurable": {"thread_id": "C"}}, "fb") == _k("A")
+    assert cache_routing_key(None, "fb") == _k("fb")
+    assert cache_routing_key({"configurable": {"thread_id": "run1::m0"}}, "fb") == _k("run1::m0")
+
+
+def test_cache_routing_key_hides_raw_thread_id(index):
+    raw = "job::alice@example.com::1a2b3c4d"
+    key = cache_routing_key({"configurable": {"thread_id": raw}}, "fb")
+    assert len(key) == 32 and key.isalnum() and key.isascii()
+    assert "alice" not in key and key != raw
 
 
 def test_routing_hints_opt_out_from_models_yaml():
@@ -60,6 +74,8 @@ def test_routing_hints_opt_out_from_models_yaml():
     home = Path(os.environ["ZIRO_HOME"])
     home.mkdir(parents=True, exist_ok=True)
     (home / "models.yaml").write_text("cache:\n  routing_hints: false\n")
+    assert routing_hints_enabled() is False
+    (home / "models.yaml").write_text('cache:\n  routing_hints: "false"\n')
     assert routing_hints_enabled() is False
 
 
@@ -108,20 +124,20 @@ def _cfg(thread: str) -> dict:
 def test_openai_sends_prompt_cache_key_thread_id(index):
     seen, transport = _capture()
     _openai(transport).bind_tools([]).invoke("hi", _cfg("T-9"))  # type: ignore[arg-type]
-    assert seen[0]["body"]["prompt_cache_key"] == "T-9"
+    assert seen[0]["body"]["prompt_cache_key"] == _k("T-9")
 
 
 def test_openai_fork_keys_on_origin(index):
     index(_CHAIN)
     seen, transport = _capture()
     _openai(transport).invoke("hi", _cfg("C"))  # type: ignore[arg-type]
-    assert seen[0]["body"]["prompt_cache_key"] == "A"
+    assert seen[0]["body"]["prompt_cache_key"] == _k("A")
 
 
 def test_openai_subagent_keys_on_run_thread(index):
     seen, transport = _capture()
     _openai(transport).invoke("hi", _cfg("run1::m0"))  # type: ignore[arg-type]
-    assert seen[0]["body"]["prompt_cache_key"] == "run1::m0"
+    assert seen[0]["body"]["prompt_cache_key"] == _k("run1::m0")
 
 
 def test_openai_no_thread_uses_stable_fallback(index):
@@ -182,7 +198,7 @@ def test_openrouter_sends_x_session_id(index):
     seen, transport = _capture()
     _openrouter(transport, {"HTTP-Referer": "https://ziro"}).bind_tools([]).invoke(
         "hi", _cfg("T-1"))  # type: ignore[arg-type]
-    assert seen[0]["headers"]["x-session-id"] == "T-1"
+    assert seen[0]["headers"]["x-session-id"] == _k("T-1")
     assert seen[0]["headers"]["http-referer"] == "https://ziro"
 
 
@@ -190,7 +206,7 @@ def test_openrouter_fork_keys_on_root(index):
     index(_CHAIN)
     seen, transport = _capture()
     _openrouter(transport).invoke("hi", _cfg("C"))  # type: ignore[arg-type]
-    assert seen[0]["headers"]["x-session-id"] == "A"
+    assert seen[0]["headers"]["x-session-id"] == _k("A")
 
 
 def test_openrouter_user_header_wins(index):
@@ -215,4 +231,11 @@ def test_openrouter_thread_template_filled(index):
 def test_openrouter_stream_sends_x_session_id(index):
     seen, transport = _capture()
     list(_openrouter(transport).stream("hi", _cfg("T-3")))  # type: ignore[arg-type]
-    assert seen[0]["headers"]["x-session-id"] == "T-3"
+    assert seen[0]["headers"]["x-session-id"] == _k("T-3")
+
+
+def test_openrouter_non_ascii_thread_id_still_sends(index):
+    seen, transport = _capture()
+    out = _openrouter(transport).invoke("hi", _cfg("café-1"))  # type: ignore[arg-type]
+    assert out.content == "ok"
+    assert seen[0]["headers"]["x-session-id"] == _k("café-1")
