@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from typing import Literal
 
 from ziro.core.paths import resolve_user_data_dir
 
@@ -85,6 +86,8 @@ class AnthropicCapabilities:
     """Implements ``ziro.llm.models.CapabilitySource`` — live model list + a
     documented fallback for the two capabilities the API doesn't expose."""
 
+    answers_from: Literal["catalog", "fallback"] = "fallback"
+
     def list_models(self) -> list[str]:
         return list_model_ids()
 
@@ -97,8 +100,8 @@ class AnthropicCapabilities:
         return row[1] if row else None
 
     def supports_parameter(self, model: str, parameter: str) -> bool | None:
-        # Anthropic always needs max_tokens and supports thinking (reasoning).
-        if parameter in ("max_tokens", "reasoning"):
+        # Anthropic always needs max_tokens and supports thinking (reasoning) and tools.
+        if parameter in ("max_tokens", "reasoning", "tools"):
             return True
         return None
 

@@ -21,6 +21,7 @@ import json
 import os
 import time
 from dataclasses import dataclass
+from typing import Literal
 
 from loguru import logger
 
@@ -258,6 +259,8 @@ class OpenRouterCapabilities:
     ``/models`` catalog client above. The methods call the module-level functions
     directly (same module), so a monkeypatch on any of them — or on ``_CATALOG`` —
     is observed here transparently."""
+
+    answers_from: Literal["catalog", "fallback"] = "catalog"
 
     def list_models(self) -> list[str]:
         return list_model_ids()

@@ -102,14 +102,14 @@
 **Interfaces:**
 - Produces: class attribute `answers_from: Literal["catalog", "fallback"]` on the four sources (decision 2); `CustomCapabilities.declared_modalities(self) -> frozenset[str] | None`.
 
-- [ ] **Step 1: Write the failing tests** in `tests/test_llm_capabilities.py`:
+- [x] **Step 1: Write the failing tests** in `tests/test_llm_capabilities.py`:
   - `test_answers_from_per_source`: `OpenRouterCapabilities.answers_from == "catalog"`; `AnthropicCapabilities.answers_from == OpenAICapabilities.answers_from == CustomCapabilities.answers_from == "fallback"`.
   - `test_native_sources_support_tools`: `AnthropicCapabilities().supports_parameter("claude-sonnet-5", "tools") is True`; `OpenAICapabilities().supports_parameter("gpt-4o", "tools") is True`.
   - `test_custom_declared_modalities`: `CustomCapabilities(label="acme", style="openai", base_url="", headers={}, models=["x"]).declared_modalities() is None`; with `input_modalities=["text", "image"]` it is `frozenset({"text", "image"})`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_llm_capabilities.py -q -p no:cacheprovider`. Expected: the three new tests FAIL (AttributeError / `False`).
-- [ ] **Step 3: Implement.** Class attrs per decision 2; add `"tools"` to OpenAI's set; Anthropic returns `True` for `("max_tokens", "reasoning", "tools")`; `CustomCapabilities.__init__` stores `self._declared = frozenset(input_modalities) if input_modalities else None`. Add one sentence to the `CapabilitySource` docstring: sources may set `answers_from` (default `"fallback"`), read with `getattr`.
-- [ ] **Step 4: Run** the same command plus `tests/test_llm_models.py tests/test_openai_catalog.py tests/test_custom_providers.py`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(llm): label capability sources and report tools support`.
+- [x] **Step 2: Run** `uv run pytest tests/test_llm_capabilities.py -q -p no:cacheprovider`. Expected: the three new tests FAIL (AttributeError / `False`).
+- [x] **Step 3: Implement.** Class attrs per decision 2; add `"tools"` to OpenAI's set; Anthropic returns `True` for `("max_tokens", "reasoning", "tools")`; `CustomCapabilities.__init__` stores `self._declared = frozenset(input_modalities) if input_modalities else None`. Add one sentence to the `CapabilitySource` docstring: sources may set `answers_from` (default `"fallback"`), read with `getattr`.
+- [x] **Step 4: Run** the same command plus `tests/test_llm_models.py tests/test_openai_catalog.py tests/test_custom_providers.py`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(llm): label capability sources and report tools support`.
 
 ### Task 2: `models.yaml` loader (phase 1 keys)
 

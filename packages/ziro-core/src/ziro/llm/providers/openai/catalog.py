@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from typing import Literal
 
 from ziro.core.paths import resolve_user_data_dir
 
@@ -98,7 +99,7 @@ def get_max_completion_tokens(model: str) -> int:
 def supports_parameter(model: str, parameter: str) -> bool:
     # OpenAI chat models accept these; o-series reasoning is handled by the
     # adapter's kwargs gating (reasoning_effort).
-    return parameter in {"max_completion_tokens", "temperature", "reasoning"}
+    return parameter in {"max_completion_tokens", "temperature", "reasoning", "tools"}
 
 
 def input_modalities(model: str) -> frozenset[str]:
@@ -112,6 +113,8 @@ def input_modalities(model: str) -> frozenset[str]:
 
 class OpenAICapabilities:
     """Implements ``ziro.llm.models.CapabilitySource``."""
+
+    answers_from: Literal["catalog", "fallback"] = "fallback"
 
     def list_models(self) -> list[str]:
         return list_model_ids()
