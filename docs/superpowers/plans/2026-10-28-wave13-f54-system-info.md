@@ -212,7 +212,7 @@ def test_resolve_shell_host_label(monkeypatch):
   - `node.ENV_KEY = "env"`, `node.ENV_TAIL_KEY = "env@tail"`
   - Pin contract read by Task 3: `state["context"]["env"]["text"]` is the frozen env text.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 `tests/test_context_providers.py` (append):
 
@@ -287,9 +287,9 @@ async def test_midturn_reset_does_not_render_env():
     assert "Working directory" not in out["messages"][0].content and "## a\naa" in out["messages"][0].content
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_context_providers.py tests/test_context_node.py -q`. Expected: the new tests FAIL (`ImportError: EnvProvider`; env text appearing in the full render).
+- [x] **Step 2: Run** `uv run pytest tests/test_context_providers.py tests/test_context_node.py -q`. Expected: the new tests FAIL (`ImportError: EnvProvider`; env text appearing in the full render).
 
-- [ ] **Step 3: Implement.** `EnvProvider.snapshot` runs `env_lines` via `asyncio.to_thread`, workspace = `configurable.get("workspace") or str(resolve_workspace_root())`, shell config = `turn.profile.load_shell_config()` inside `try/except Exception` -> `None`. No subagent-depth skip. Add `EnvProvider()` first in `builtin_providers`. In `node.py`: `_ordered_pins` skips `ENV_KEY` and `ENV_TAIL_KEY`; in the result loop, when `key == ENV_KEY` and the result is a valid `ContextSnapshot`, call a helper and `continue` (a `None` result for env keeps the pin, no `(key, None)` removal):
+- [x] **Step 3: Implement.** `EnvProvider.snapshot` runs `env_lines` via `asyncio.to_thread`, workspace = `configurable.get("workspace") or str(resolve_workspace_root())`, shell config = `turn.profile.load_shell_config()` inside `try/except Exception` -> `None`. No subagent-depth skip. Add `EnvProvider()` first in `builtin_providers`. In `node.py`: `_ordered_pins` skips `ENV_KEY` and `ENV_TAIL_KEY`; in the result loop, when `key == ENV_KEY` and the result is a valid `ContextSnapshot`, call a helper and `continue` (a `None` result for env keeps the pin, no `(key, None)` removal):
 
 ```python
 def _update_env(pins: dict[str, ContextPin], snap: ContextSnapshot, reset: bool) -> str | None:
@@ -307,9 +307,9 @@ def _update_env(pins: dict[str, ContextPin], snap: ContextSnapshot, reset: bool)
 
 A non-`None` note is appended to `changes` as `(ENV_KEY, note)`; `render_changes` adds the `## Environment (changed)` header. Owner-change clearing is already above the loop (Decision 8).
 
-- [ ] **Step 4: Run** `uv run pytest tests/test_context_node.py tests/test_context_providers.py tests/test_context_types.py tests/test_context_merge.py tests/test_hooks_turn_start_d78.py tests/test_monitor_wake.py -q`. Expected: PASS.
+- [x] **Step 4: Run** `uv run pytest tests/test_context_node.py tests/test_context_providers.py tests/test_context_types.py tests/test_context_merge.py tests/test_hooks_turn_start_d78.py tests/test_monitor_wake.py -q`. Expected: PASS.
 
-- [ ] **Step 5: Commit** `git commit -am "feat(context): F54 EnvProvider and frozen env pin"`
+- [x] **Step 5: Commit** `git commit -am "feat(context): F54 EnvProvider and frozen env pin"`
 
 ### Task 3: `agent_node` appends `<env>` from the pin
 

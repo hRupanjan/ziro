@@ -9,8 +9,10 @@ from typing import Mapping
 
 from loguru import logger
 
+from ziro.context.env import env_lines
 from ziro.context.skills import SkillsContextProvider
 from ziro.context.types import ContextProvider, ContextSnapshot, TurnBlocked, TurnContext
+from ziro.core.paths import resolve_workspace_root
 from ziro.hooks import HookEvent, HookRunner
 from ziro.hooks.cc import cap_hook_text
 from ziro.hooks.models import hook_context
@@ -19,11 +21,32 @@ from ziro.memory.scopes import resolve_scopes
 from ziro.modes.models import ModesConfig
 from ziro.permissions.mode import resolve_spec
 from ziro.plugins.text import escape_headings, prompt_block
+from ziro.sources import ProfileLike
 from ziro.tasks.render import render_todos
 
 
 def _version(text: str) -> str:
     return hashlib.sha1(text.encode()).hexdigest()
+
+
+def _env_text(profile: ProfileLike, workspace: str) -> str:
+    try:
+        shell_cfg = profile.load_shell_config()
+    except Exception:  # no shell config on this profile: the line says unavailable
+        shell_cfg = None
+    return env_lines(workspace, shell_cfg)
+
+
+class EnvProvider:
+    """Live ``<env>`` facts; the context node freezes the first one per thread (F54)."""
+
+    key = "env"
+    order = 5
+
+    async def snapshot(self, turn: TurnContext) -> ContextSnapshot:
+        workspace = turn.config.get("configurable", {}).get("workspace") or str(resolve_workspace_root())
+        text = await asyncio.to_thread(_env_text, turn.profile, workspace)
+        return ContextSnapshot(self.key, _version(text), text)
 
 
 class AgentsMdProvider:
@@ -260,7 +283,7 @@ class MonitorsContextProvider:
 
 
 def builtin_providers(memory: MemoryProvider, modes_config: ModesConfig | None) -> list[ContextProvider]:
-    return [AgentsMdProvider(), ModeProvider(modes_config), SkillsContextProvider(), MemoryContextProvider(memory), TodosProvider(), MonitorsContextProvider()]
+    return [EnvProvider(), AgentsMdProvider(), ModeProvider(modes_config), SkillsContextProvider(), MemoryContextProvider(memory), TodosProvider(), MonitorsContextProvider()]
 
 
 def merge_providers(builtins: Sequence[ContextProvider], host: Sequence[ContextProvider]) -> list[ContextProvider]:
