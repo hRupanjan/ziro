@@ -326,7 +326,7 @@
   - `def render_route_menu(routes: Sequence[Route], cap: int = MENU_CAP) -> str` (decision 19).
   - `def refusal_text(agent_id: str, refusal: Refusal, legal: Sequence[Route]) -> str` (decision 18).
 
-- [ ] **Step 1: Write the failing tests** (autouse fixture: seed openrouter `_CATALOG` with `"o/plan"`, `"o/exec"`, `"o/fast"` all params `{"tools", "reasoning", "image_url"}` ctx `200000`, plus `"o/blind"` params `{"tools"}` ctx `None`, plus `"o/notools"` params `{"reasoning"}`; env `OPENROUTER_{PLANNING,EXECUTION,FAST_EXECUTION}_MODEL` = `o/plan`, `o/exec`, `o/fast`; `ANTHROPIC_PLANNING_MODEL=claude-opus-4-8`; `monkeypatch.delenv("OPENAI_API_KEY", raising=False)`):
+- [x] **Step 1: Write the failing tests** (autouse fixture: seed openrouter `_CATALOG` with `"o/plan"`, `"o/exec"`, `"o/fast"` all params `{"tools", "reasoning", "image_url"}` ctx `200000`, plus `"o/blind"` params `{"tools"}` ctx `None`, plus `"o/notools"` params `{"reasoning"}`; env `OPENROUTER_{PLANNING,EXECUTION,FAST_EXECUTION}_MODEL` = `o/plan`, `o/exec`, `o/fast`; `ANTHROPIC_PLANNING_MODEL=claude-opus-4-8`; `monkeypatch.delenv("OPENAI_API_KEY", raising=False)`):
   - `test_enumerate_routes_credentialed_times_tiers`: names are `["openrouter:planning", "openrouter:execution", "openrouter:fast_execution", "anthropic:planning", "anthropic:execution", "anthropic:fast_execution"]`; after `OPENROUTER_EXECUTION_MODEL=o/notools` `openrouter:execution` is gone; with `routing.enabled=False` it is `[]`; with `allowed_providers=["anthropic"], allowed_tiers=["planning"]` it is `["anthropic:planning"]`.
   - `test_parse_normalises_and_refuses`: `validate_route(" anthropic:Planning ", None, requires=(), policy=SpawnPolicy(), parent_provider="openrouter")` is a `Route` with `name == "anthropic:planning"` and `model == "claude-opus-4-8"`; bare `"planning"` -> `name == "openrouter:planning"`; `"anthropic:planning:x"`, `"anthropic/claude-opus"`, `"openrouter:o/plan"`, `""` -> `Refusal.check == "parse"`.
   - `test_each_check_refuses` (one assertion per check): `"openai:planning"` -> `"credential"`; `routing.enabled=False` -> `"policy"`; `allowed_tiers=["fast_execution"]` with `"openrouter:planning"` -> `"policy"`; `OPENROUTER_PLANNING_MODEL=o/blind`, `requires=("vision",)` -> `"requires"`; `OPENROUTER_PLANNING_MODEL=o/notools` -> `"tools"`; effort `"extreme"` -> `"effort"`; `OPENROUTER_PLANNING_MODEL=o/blind` with effort `"high"` -> `"effort"` but effort `"off"` -> `Route`.
@@ -336,10 +336,10 @@
   - `test_credential_removed_mid_session_fails_closed`: `anthropic:planning` validates; then `monkeypatch.delenv("ANTHROPIC_API_KEY")` -> `"credential"`.
   - `test_menu_cap_and_grouping`: build 27 `Route`s by hand (instances `i1`..`i9`, 3 tiers each, caps with ctx `200000`, reasoning `True`, vision `None`) -> `render_route_menu(...)` first line `Routes (route="instance:tier"):`, contains `"  i1:planning -> m · 200k · reasoning ✓ vision ?"`, exactly 24 lines matching ` -> `, last line `"  i9: +3 more"`.
   - `test_menu_renders_unknown_when_catalog_empty`: `_CATALOG = {}` -> `render_route_menu(enumerate_routes(SpawnPolicy()))` contains `"openrouter:planning -> o/plan · ? · reasoning ? vision ?"`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_subagent_routes.py -q -p no:cacheprovider`. Expected: FAIL (ImportError).
-- [ ] **Step 3: Implement** the module (imports of config/registry inside functions). Check order per decision 15; the instance is checked against `credentialed_instances()` before `resolve_tier_model` builds an env name.
-- [ ] **Step 4: Run** the file. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(subagents): route enumeration, validation and menu`.
+- [x] **Step 2: Run** `uv run pytest tests/test_subagent_routes.py -q -p no:cacheprovider`. Expected: FAIL (ImportError).
+- [x] **Step 3: Implement** the module (imports of config/registry inside functions). Check order per decision 15; the instance is checked against `credentialed_instances()` before `resolve_tier_model` builds an env name.
+- [x] **Step 4: Run** the file. Expected: PASS.
+- [x] **Step 5: Commit** `feat(subagents): route enumeration, validation and menu`.
 
 ### Task 14: route and effort through the orchestrator
 
