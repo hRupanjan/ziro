@@ -41,8 +41,10 @@ def tier_env_var(provider: str, tier: str) -> str:
     """The env var a model tier reads, e.g. tier_env_var("openrouter", "planning")
     -> "OPENROUTER_PLANNING_MODEL". Pattern-derived so a new provider (already
     requires a PROVIDER_ENV entry) or a new MODEL_TIERS entry needs no other
-    code change."""
-    return f"{provider.upper()}_{tier.upper()}_MODEL"
+    code change. The provider goes through ``_env_stem`` so a custom label
+    like "openrouter-team" yields the settable "OPENROUTER_TEAM_PLANNING_MODEL";
+    built-in names are unchanged."""
+    return f"{_env_stem(provider)}_{tier.upper()}_MODEL"
 
 
 def _env_stem(label: str) -> str:

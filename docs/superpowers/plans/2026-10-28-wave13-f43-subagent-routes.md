@@ -197,11 +197,11 @@
 **Interfaces:**
 - Produces: `tier_env_var(provider: str, tier: str) -> str` returns `f"{_env_stem(provider)}_{tier.upper()}_MODEL"`.
 
-- [ ] **Step 1: Write the failing test** `test_tier_env_var_sanitizes_custom_label`: `tier_env_var("openrouter-team", "planning") == "OPENROUTER_TEAM_PLANNING_MODEL"`; `tier_env_var("openrouter", "fast_execution") == "OPENROUTER_FAST_EXECUTION_MODEL"`; `tier_env_var("anthropic", "planning") == "ANTHROPIC_PLANNING_MODEL"`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_env_store_providers.py::test_tier_env_var_sanitizes_custom_label -q -p no:cacheprovider`. Expected: FAIL (`OPENROUTER-TEAM_PLANNING_MODEL`).
-- [ ] **Step 3: Implement** the one-line change; update the docstring.
-- [ ] **Step 4: Run** `uv run pytest tests/test_env_store_providers.py tests/test_model_tiers.py tests/test_onboarding_env_store.py -q -p no:cacheprovider`. Expected: PASS (built-in names and `USER_ENV_KEYS` unchanged).
-- [ ] **Step 5: Commit** `fix(env): tier env var names for custom provider labels`.
+- [x] **Step 1: Write the failing test** `test_tier_env_var_sanitizes_custom_label`: `tier_env_var("openrouter-team", "planning") == "OPENROUTER_TEAM_PLANNING_MODEL"`; `tier_env_var("openrouter", "fast_execution") == "OPENROUTER_FAST_EXECUTION_MODEL"`; `tier_env_var("anthropic", "planning") == "ANTHROPIC_PLANNING_MODEL"`.
+- [x] **Step 2: Run** `uv run pytest tests/test_env_store_providers.py::test_tier_env_var_sanitizes_custom_label -q -p no:cacheprovider`. Expected: FAIL (`OPENROUTER-TEAM_PLANNING_MODEL`).
+- [x] **Step 3: Implement** the one-line change; update the docstring.
+- [x] **Step 4: Run** `uv run pytest tests/test_env_store_providers.py tests/test_model_tiers.py tests/test_onboarding_env_store.py -q -p no:cacheprovider`. Expected: PASS (built-in names and `USER_ENV_KEYS` unchanged).
+- [x] **Step 5: Commit** `fix(env): tier env var names for custom provider labels`.
 
 ### Task 7: `tiers:` in the loader and `resolve_tier_model` precedence
 

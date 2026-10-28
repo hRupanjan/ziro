@@ -53,6 +53,14 @@ def test_tier_env_var_is_derived():
     assert tier_env_var("anthropic", "fast_execution") == "ANTHROPIC_FAST_EXECUTION_MODEL"
 
 
+def test_tier_env_var_sanitizes_custom_label():
+    from ziro.state.env_store import tier_env_var
+
+    assert tier_env_var("openrouter-team", "planning") == "OPENROUTER_TEAM_PLANNING_MODEL"
+    assert tier_env_var("openrouter", "fast_execution") == "OPENROUTER_FAST_EXECUTION_MODEL"
+    assert tier_env_var("anthropic", "planning") == "ANTHROPIC_PLANNING_MODEL"
+
+
 def test_model_tiers_constant():
     from ziro.state.env_store import MODEL_TIERS
 
