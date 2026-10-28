@@ -333,3 +333,16 @@ def test_fork_picker_modal(snap_compare):
         await pilot.pause()
         await pilot.pause()
     assert snap_compare(snap_app_factory(), terminal_size=(100, 30), run_before=run_before)
+
+
+def test_side_overlay(snap_compare):
+    from ziro_cli.tui.screens.info_modals import SideAnswerModal
+
+    async def run_before(pilot):
+        await pilot.pause()
+        await pilot.app.push_screen(SideAnswerModal(
+            [("Which file?", "app.py")], "What did we decide?", "Use the sqlite saver.",
+        ))
+        await pilot.pause()
+        await pilot.pause()
+    assert snap_compare(snap_app_factory(), terminal_size=(100, 30), run_before=run_before)

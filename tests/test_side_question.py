@@ -301,3 +301,144 @@ async def test_runner_side_question_wires_live_llm():
         llm.invoke.return_value = AIMessage("side answer")
         assert await runner.side_question("q", []) == "side answer"
         assert llm.invoke.call_args[0][0][-1].content.startswith(SIDE_PREAMBLE)
+
+
+# ---- C4: TUI /side overlay ---------------------------------------------------------
+
+
+def _side_tui_runner(answer: str = "A", fail: Exception | None = None, gate=None):
+    from dataclasses import dataclass, field
+
+    from tests.test_tui_snapshots import _SnapRunner
+
+    @dataclass
+    class _SideRunner(_SnapRunner):
+        calls: list[tuple[str, list[tuple[str, str]]]] = field(default_factory=list)
+
+        async def side_question(self, question, prior):
+            self.calls.append((question, list(prior)))
+            if gate is not None:
+                await gate.wait()
+            if fail is not None:
+                raise fail
+            return answer
+
+    return _SideRunner()
+
+
+def _answer_text(modal) -> str:
+    from textual.widgets import Static
+
+    return str(modal.query_one("#side-answer", Static).render())
+
+
+async def test_tui_side_opens_overlay_while_busy():
+    from tests.test_tui_snapshots import snap_app_factory
+    from ziro_cli.tui.screens.info_modals import SideAnswerModal
+
+    app = snap_app_factory(_side_tui_runner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._busy = True
+        assert await app._handle_command("/side what?") is True
+        await pilot.pause()
+        assert isinstance(app.screen, SideAnswerModal)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert _answer_text(app.screen) == "A"
+        assert app._side_history["t1"] == [("what?", "A")]
+        assert app._busy is True
+
+
+@pytest.mark.parametrize("key", ["space", "enter", "escape"])
+async def test_side_overlay_closes_on_space_enter_esc(key):
+    from tests.test_tui_snapshots import snap_app_factory
+    from ziro_cli.tui.screens.info_modals import SideAnswerModal
+
+    app = snap_app_factory(_side_tui_runner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/side what?")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert isinstance(app.screen, SideAnswerModal)
+        await pilot.press(key)
+        await pilot.pause()
+        assert not isinstance(app.screen, SideAnswerModal)
+
+
+async def test_side_answer_after_dismiss_is_kept():
+    import asyncio
+
+    from tests.test_tui_snapshots import snap_app_factory
+    from ziro_cli.tui.screens.info_modals import SideAnswerModal
+
+    gate = asyncio.Event()
+    app = snap_app_factory(_side_tui_runner(gate=gate))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/side q")
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, SideAnswerModal)
+        gate.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert app._side_history["t1"] == [("q", "A")]
+
+
+async def test_tui_side_does_not_cancel_running_turn():
+    import asyncio
+
+    from tests.test_tui_snapshots import snap_app_factory
+
+    app = snap_app_factory(_side_tui_runner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        turn_done = asyncio.Event()
+        turn = app.run_worker(turn_done.wait(), exclusive=True)
+        await app._handle_command("/side q")
+        for _ in range(20):
+            await pilot.pause()
+            if app._side_history.get("t1"):
+                break
+        assert app._side_history["t1"] == [("q", "A")]
+        assert not turn.is_cancelled and not turn.is_finished
+        turn_done.set()
+        await app.workers.wait_for_complete()
+
+
+async def test_tui_side_reshow_and_empty():
+    from tests.test_tui import _transcript_text
+    from tests.test_tui_snapshots import snap_app_factory
+    from ziro_cli.tui.screens.info_modals import SideAnswerModal
+
+    app = snap_app_factory(_side_tui_runner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/side")
+        await pilot.pause()
+        assert "No side question yet: /side <question>" in _transcript_text(app)
+        await app._handle_command("/side q1")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        await app._handle_command("/side")
+        await pilot.pause()
+        assert isinstance(app.screen, SideAnswerModal)
+        assert _answer_text(app.screen) == "A"
+
+
+async def test_tui_side_error_in_overlay():
+    from tests.test_tui_snapshots import snap_app_factory
+
+    app = snap_app_factory(_side_tui_runner(fail=RuntimeError("down")))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/side q")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert _answer_text(app.screen) == "Side question failed: down"
+        assert app._side_history["t1"] == []

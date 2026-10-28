@@ -670,7 +670,7 @@ return out
   - `_handle_command` `side` branch: `tid = self.runner.thread_id`; `history = self._side_history.setdefault(tid, [])`; no arg: show `SideAnswerModal(history[:-1][-5:], *history[-1])` or write `No side question yet: /side <question>`; with a question: `modal = SideAnswerModal(history[-5:], arg, None)`, `push_screen(modal)`, `self.run_worker(self._side_worker(tid, arg, modal), group="side", exclusive=False)`. Never touches `_busy`, never queues.
   - `async def _side_worker(self, thread_id: str, question: str, modal: SideAnswerModal) -> None`: `prior = list(self._side_history[thread_id])`; `answer = await self._submit(self.runner.side_question(question, prior))`; append `(question, answer)` to `self._side_history[thread_id]` (captured id, even if the thread switched or the modal closed); `modal.set_answer(answer)`. On exception: `modal.set_error(f"Side question failed: {printable_ascii(str(exc))}")`.
 
-- [ ] **Step 1: Write the failing tests** (fake runner on `_SnapRunner` from `tests/test_tui_snapshots.py` with async `side_question` recording `(question, prior)`)
+- [x] **Step 1: Write the failing tests** (fake runner on `_SnapRunner` from `tests/test_tui_snapshots.py` with async `side_question` recording `(question, prior)`)
   - `test_tui_side_opens_overlay_while_busy`: `app._busy = True`; `await app._handle_command("/side what?")`; `isinstance(app.screen, SideAnswerModal)`; after workers settle, the answer `Static` shows the fake answer and `app._side_history["t1"] == [("what?", "A")]`; `app._busy` still True.
   - `test_side_overlay_closes_on_space_enter_esc`: parametrize `space`, `enter`, `escape`: after the press, `app.screen` is no longer a `SideAnswerModal`.
   - `test_side_answer_after_dismiss_is_kept` (Review Focus 2): fake `side_question` awaits an `asyncio.Event`; dismiss the modal; set the event; no exception; history has the pair.
@@ -678,10 +678,10 @@ return out
   - `test_tui_side_reshow_and_empty`: `/side` with no history writes `No side question yet: /side <question>`; after one Q&A, `/side` shows a modal whose current answer is the last one.
   - `test_tui_side_error_in_overlay`: fake raises `RuntimeError("down")`; the answer `Static` reads `Side question failed: down`; history empty.
   - `tests/test_tui_snapshots.py::test_side_overlay`: `run_before` pushes `SideAnswerModal([("Which file?", "app.py")], "What did we decide?", "Use the sqlite saver.")`; `snap_compare(snap_app_factory(), terminal_size=(100, 30), run_before=run_before)`.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_side_question.py -q -k tui` and `uv run pytest tests/test_tui_snapshots.py::test_side_overlay -q`
-- [ ] **Step 3: Implement**.
-- [ ] **Step 4: Generate the baseline on Linux and verify**: `uv run pytest tests/test_tui_snapshots.py::test_side_overlay --snapshot-update -q`, inspect the SVG, rerun without the flag, then `uv run pytest tests/test_side_question.py tests/test_tui_snapshots.py tests/test_tui_silence.py -q`. Expected: PASS, no other baseline changed.
-- [ ] **Step 5: Commit** `git commit -m "feat(side): TUI side-question overlay"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_side_question.py -q -k tui` and `uv run pytest tests/test_tui_snapshots.py::test_side_overlay -q`
+- [x] **Step 3: Implement**.
+- [x] **Step 4: Generate the baseline on Linux and verify**: `uv run pytest tests/test_tui_snapshots.py::test_side_overlay --snapshot-update -q`, inspect the SVG, rerun without the flag, then `uv run pytest tests/test_side_question.py tests/test_tui_snapshots.py tests/test_tui_silence.py -q`. Expected: PASS, no other baseline changed.
+- [x] **Step 5: Commit** `git commit -m "feat(side): TUI side-question overlay"`
 
 ### Task C5: Hermetic e2e for `/side`
 
