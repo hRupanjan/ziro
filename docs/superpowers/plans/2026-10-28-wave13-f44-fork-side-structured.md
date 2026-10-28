@@ -521,16 +521,16 @@ Test scaffolding: `tests/test_subagent_structured.py` imports `_FakeChildGraph`-
   - `dispatch_subagents` docstring: `tasks=[{agent_id, task, response_format?}]`; the interactive loop passes `t.get("response_format")`.
   - Every `_render` call inside `make_subagent_tools` passes `policy.transcript_max_chars`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `test_spawn_tool_returns_json_toolmessage`: monkeypatch `orchestrator.run_subagent` to return a completed result with `structured={"n": 3}` (pattern: `tests/test_subagents.py::test_spawn_subagent_tool_returns_toolmessage`); headless config; the `ToolMessage` content is exactly `{"n": 3}` and `subagent_runs[0]["structured"] == {"n": 3}`.
   - `test_spawn_tool_passes_response_format`: invoke with `response_format=S`; the patched `run_subagent` received `response_format == S`.
   - `test_structured_toolmessage_capped`: `_policy(transcript_max_chars=10)`, `structured={"text": "x"*50}`; content `== json.dumps(...)[:10] + "\n…(truncated at 10 chars)"`.
   - `test_background_read_subagent_returns_structured`: interactive config, `background=True`; then `read_subagent(handle, wait_s=5)` returns `{"n": 3}`.
   - `test_render_without_structured_unchanged`: `_render` of a plain completed result equals `"[subagent a → r]\nsummary"`.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_subagent_structured.py -q -k "tool or render or read"`
-- [ ] **Step 3: Implement**.
-- [ ] **Step 4: Run, verify PASS** plus `uv run pytest tests/test_subagents.py tests/test_background_subagents.py tests/test_tui_background_subagents.py -q`.
-- [ ] **Step 5: Commit** `git commit -m "feat(subagents): response_format on spawn and dispatch, JSON results"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_subagent_structured.py -q -k "tool or render or read"`
+- [x] **Step 3: Implement**.
+- [x] **Step 4: Run, verify PASS** plus `uv run pytest tests/test_subagents.py tests/test_background_subagents.py tests/test_tui_background_subagents.py -q`.
+- [x] **Step 5: Commit** `git commit -m "feat(subagents): response_format on spawn and dispatch, JSON results"`
 
 ### Task B5: Doctor reports bad file schemas
 

@@ -344,3 +344,79 @@ async def test_run_subagents_passes_per_task_format(monkeypatch, child_format) -
     by_agent = {cfg["configurable"]["agent_id"]: cfg["configurable"] for _, cfg in child.calls}
     assert by_agent["a"]["response_format"] == S
     assert "response_format" not in by_agent["b"]
+
+
+# --- B4: spawn tools, JSON ToolMessage, background read ----------------------
+
+
+def _structured_run(seen: dict[str, object], structured: dict[str, object] | None = None):
+    from ziro.subagents.models import SubagentRunResult
+
+    async def fake_run(agent_id, task, **kw):
+        seen.update(kw)
+        return SubagentRunResult(run_id="r1", agent_id=agent_id, status="completed",
+                                 summary="summary", structured=structured)
+
+    return fake_run
+
+
+async def _spawn(policy, args: dict[str, object], **cfg: object):
+    from ziro.subagents.tool import make_subagent_tools
+
+    tools = {t.name: t for t in make_subagent_tools(_spawn_ctx(), policy)}
+    cmd = await tools["spawn_subagent"].ainvoke({
+        "type": "tool_call", "name": "spawn_subagent", "id": "call-1",
+        "args": {"agent_id": "a", "task": "t", "state": {"subagent_runs": []}, **args},
+    }, config=_config(**cfg))
+    return tools, cmd
+
+
+async def test_spawn_tool_returns_json_toolmessage(monkeypatch) -> None:
+    from ziro.subagents import orchestrator
+
+    monkeypatch.setattr(orchestrator, "run_subagent", _structured_run({}, {"n": 3}))
+    _, cmd = await _spawn(_policy(), {})
+    assert cmd.update["messages"][0].content == '{"n": 3}'
+    assert cmd.update["subagent_runs"][0]["structured"] == {"n": 3}
+
+
+async def test_spawn_tool_passes_response_format(monkeypatch) -> None:
+    from ziro.subagents import orchestrator
+
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(orchestrator, "run_subagent", _structured_run(seen))
+    await _spawn(_policy(), {"response_format": S})
+    assert seen["response_format"] == S
+
+
+async def test_structured_toolmessage_capped(monkeypatch) -> None:
+    import json
+
+    from ziro.subagents import orchestrator
+
+    data: dict[str, object] = {"text": "x" * 50}
+    monkeypatch.setattr(orchestrator, "run_subagent", _structured_run({}, data))
+    _, cmd = await _spawn(_policy(transcript_max_chars=10), {})
+    assert cmd.update["messages"][0].content == json.dumps(data)[:10] + "\n…(truncated at 10 chars)"
+
+
+async def test_background_read_subagent_returns_structured(monkeypatch) -> None:
+    from ziro.subagents import orchestrator
+
+    monkeypatch.setattr(orchestrator, "run_subagent", _structured_run({}, {"n": 3}))
+    tid = "bg-structured"
+    tools, cmd = await _spawn(_policy(background="auto"), {"background": True}, thread_id=tid, interactive=True)
+    handle = "sub_1"
+    assert repr(handle) in cmd.update["messages"][0].content
+    out = await tools["read_subagent"].ainvoke(
+        {"handle": handle, "wait_s": 5}, config=_config(tid, interactive=True))
+    orchestrator.close_subagent_bg(tid)
+    assert out == '{"n": 3}'
+
+
+def test_render_without_structured_unchanged() -> None:
+    from ziro.subagents.models import SubagentRunResult
+    from ziro.subagents.tool import _render
+
+    plain = SubagentRunResult(run_id="r", agent_id="a", status="completed", summary="summary")
+    assert _render(plain) == "[subagent a → r]\nsummary"
