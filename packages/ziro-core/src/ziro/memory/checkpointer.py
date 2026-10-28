@@ -48,8 +48,10 @@ async def delete_thread(thread_id: str, *, checkpointer=None) -> bool:
         pass
 
     from ziro.io.media_store import clear_thread
+    from ziro.state.threads_index import is_fork_source
 
-    clear_thread(thread_id)  # @ref / read_file media for this thread
+    if not is_fork_source(thread_id):  # a fork's copied messages still point at this media (F44)
+        clear_thread(thread_id)  # @ref / read_file media for this thread
 
     from ziro.llm.capabilities import reset_rejections
 

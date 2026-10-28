@@ -413,12 +413,23 @@ def _persist_transcript(store, parent_thread: str, run_id: str, agent_id: str, m
 
 def load_transcript(store, config: "RunnableConfig", run_id: str, max_chars: int) -> str:
     """Pull a past child run's full transcript by run_id (capped). Keyed by the
-    parent thread, so a child can only read transcripts under its own parent."""
-    parent_thread = config["configurable"]["thread_id"]
-    try:
-        item = store.get(("subagent_runs", parent_thread), run_id)
-    except Exception:
-        item = None
+    parent thread, so a child can only read transcripts under its own parent or,
+    for a session fork, the threads it was forked from (at most 8 hops)."""
+    from ziro.state.threads_index import forked_from
+
+    tid: str | None = config["configurable"]["thread_id"]
+    item = None
+    # a session fork's copied refs live under the thread it was forked from (F44), read-only
+    for _ in range(9):
+        if tid is None:
+            break
+        try:
+            item = store.get(("subagent_runs", tid), run_id)
+        except Exception:
+            item = None
+        if item is not None:
+            break
+        tid = forked_from(tid)
     if item is None:
         return f"No transcript found for run_id '{run_id}'."
     text = str((item.value or {}).get("transcript", ""))

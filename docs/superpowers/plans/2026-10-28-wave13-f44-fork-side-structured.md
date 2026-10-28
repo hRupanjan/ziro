@@ -313,16 +313,16 @@ If `at_message_id` is given but `points` is empty, raise the "Nothing to fork ye
 - Consumes: `is_fork_source`, `forked_from` (A2).
 - Produces: `delete_thread` unchanged signature; skips `clear_thread(thread_id)` when `is_fork_source(thread_id)` (checkpoint and index entry still deleted). `load_transcript` unchanged signature; looks up `("subagent_runs", tid)` for `tid` in `[parent_thread, forked_from(parent_thread), ...]`, at most 8 hops, first hit wins.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `tests/test_thread_delete.py::test_delete_keeps_media_of_a_fork_source`: `key = media_store.put(b"PNG", ".png", "src")`; `fork_entry("src","f1",title=None,message_id="m")`; `await delete_thread("src", checkpointer=_StubCheckpointer())` returns per index; `media_store.get(key) == b"PNG"`; `"src" not in load_index()`; stub recorded `deleted == ["src"]`.
   - `tests/test_thread_delete.py::test_delete_unforked_thread_still_clears_media`: no fork; after delete, `media_store.get(key) is None`.
   - `tests/test_thread_delete.py::test_media_kept_for_fork_of_deleted_fork` (Review Focus 3): `src->a->b`; delete `a`, then delete `src`; `media_store.get(key_in_src) == b"PNG"`.
   - `tests/test_session_fork.py::test_copied_subagent_ref_resolves_transcript`: `store = InMemoryStore()`; `store.put(("subagent_runs","src"), "src::sub::scout::1", {"transcript": "child said hi"})`; `fork_entry("src","f1",...)`; `load_transcript(store, {"configurable": {"thread_id": "f1"}}, "src::sub::scout::1", 1000) == "child said hi"`.
   - `tests/test_session_fork.py::test_image_in_copied_message_loads_after_original_deleted`: tiny graph turn whose human content carries a media key from `media_store.put(..., "t")`; fork; `delete_thread("t", checkpointer=saver)`; the key read from the fork's messages still returns the bytes.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_thread_delete.py tests/test_session_fork.py -q`
-- [ ] **Step 3: Implement** the two guards (import `is_fork_source`/`forked_from` inside the functions, as the file already does for other imports).
-- [ ] **Step 4: Run, verify PASS**.
-- [ ] **Step 5: Commit** `git commit -m "feat(fork): keep shared media and transcripts reachable from forks"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_thread_delete.py tests/test_session_fork.py -q`
+- [x] **Step 3: Implement** the two guards (import `is_fork_source`/`forked_from` inside the functions, as the file already does for other imports).
+- [x] **Step 4: Run, verify PASS**.
+- [x] **Step 5: Commit** `git commit -m "feat(fork): keep shared media and transcripts reachable from forks"`
 
 ### Task A5: Runner, REPL session and the `/fork` command
 

@@ -212,3 +212,36 @@ async def test_fork_copies_index_entry():
     new = await fork_thread("t", at_message_id="ai-1", name="exp", checkpointer=saver)
     entry = load_index()[new]
     assert entry["title"] == "exp" and entry["forked_from"]["message_id"] == "ai-1"
+
+
+# ---- Task A4: shared media and subagent transcripts --------------------------
+
+
+def test_copied_subagent_ref_resolves_transcript():
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.state.threads_index import fork_entry
+    from ziro.subagents.orchestrator import load_transcript
+
+    store = InMemoryStore()
+    store.put(("subagent_runs", "src"), "src::sub::scout::1", {"transcript": "child said hi"})
+    fork_entry("src", "f1", title=None, message_id="m")
+    assert load_transcript(store, {"configurable": {"thread_id": "f1"}}, "src::sub::scout::1", 1000) == "child said hi"
+
+
+async def test_image_in_copied_message_loads_after_original_deleted(tmp_path, monkeypatch):
+    from ziro.io import media_store
+    from ziro.memory.checkpointer import delete_thread
+
+    monkeypatch.setattr(media_store, "DATA_DIR", tmp_path / "data")
+    key = media_store.put(b"PNG", ".png", "t")
+    saver = MemorySaver()
+    graph = _tiny_graph(saver)
+    await graph.ainvoke({"messages": [HumanMessage([{"type": "text", "text": "look"},
+                                                    {"type": "image", "media_key": key}], id="h-1")]},
+                        {"configurable": {"thread_id": "t"}})
+    new = await fork_thread("t", checkpointer=saver)
+    await delete_thread("t", checkpointer=saver)
+    content = (await _fork_msgs(saver, new))[0].content
+    copied = next(b["media_key"] for b in content if isinstance(b, dict) and "media_key" in b)
+    assert media_store.get(copied) == b"PNG"
