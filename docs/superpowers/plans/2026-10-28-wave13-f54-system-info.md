@@ -394,7 +394,7 @@ Output keys (exact):
 | `identity` | `{"hostname", "username"}` only with `include_identity`; else `"disabled"` when requested explicitly, absent otherwise |
 | `unknown_sections` | list of unrecognised names, present only when non-empty |
 
-- [ ] **Step 1: Write the failing tests** (helper `_call(cfg=SystemInfoConfig(), shell=ShellConfig(), config=None, **args) -> dict` does `json.loads(make_system_info_tools(cfg, shell)[0].invoke(args, config))`):
+- [x] **Step 1: Write the failing tests** (helper `_call(cfg=SystemInfoConfig(), shell=ShellConfig(), config=None, **args) -> dict` does `json.loads(make_system_info_tools(cfg, shell)[0].invoke(args, config))`):
   - `test_all_sections_by_default`: keys `== {"datetime","os","arch","python","shell","workspace","sandbox","resources","locale"}`; each dict section has exactly the keys in the table (shell may be `"unavailable"` on a bash-less runner: accept either); `sandbox == "none"`. Runs on Linux, macOS and Windows CI.
   - `test_datetime_values_frozen`: freeze `env._now` to `datetime(2026,10,28,9,0,tzinfo=+05:30)` and `TZ=Asia/Kolkata`; `datetime == {"local": "2026-10-28T09:00:00+05:30", "utc": "2026-10-28T03:30:00+00:00", "timezone": "Asia/Kolkata", "utc_offset": "+05:30", "epoch": 1793158200}`.
   - `test_sections_filter_and_unknown`: `sections=["os","bogus"]` gives keys `{"os","unknown_sections"}` and `unknown_sections == ["bogus"]`.
@@ -404,10 +404,10 @@ Output keys (exact):
   - `test_psutil_failure_reports_error`: patch `psutil.virtual_memory` to raise `OSError("x")`; `resources == {"error": "OSError: x"}`.
   - `test_env_var_never_leaks`: `monkeypatch.setenv("ZIRO_F54_SENTINEL", "sentinel-7f3a")`; `"sentinel-7f3a" not in raw` for the full call with `include_identity=True`.
   - `test_workspace_from_config`: `config={"configurable": {"workspace": "/w"}}` gives `workspace == {"root": "/w", "scratch": "tmp://"}`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_system_info.py -q`. Expected: new tests FAIL (`ModuleNotFoundError`).
-- [ ] **Step 3: Implement.** One private builder per section, each in its own `try/except Exception` so a failing section never sinks the call (resources -> error dict; shell -> `"unavailable"` when `resolve_shell` returns it; others -> `"unavailable"`). `psutil` imported inside the resources builder. `getpass.getuser()` failures -> `"unknown"`. `json.dumps(result)`. The tool text cap (`graph/nodes.py::_cap_tool_text`) applies automatically. Docstring (model-facing, no em-dashes): "Report host facts on demand: date and time, OS, CPU architecture, Python, shell, workspace, sandbox, CPU and memory, locale. Pass `sections` to pick some; omit it for all. Read-only; never returns environment variables."
-- [ ] **Step 4: Run** `uv run pytest tests/test_system_info.py -q`. Expected: PASS.
-- [ ] **Step 5: Commit** `git add packages/ziro-core/src/ziro/tools/system_info.py tests/test_system_info.py && git commit -m "feat(tools): F54 system_info tool"`
+- [x] **Step 2: Run** `uv run pytest tests/test_system_info.py -q`. Expected: new tests FAIL (`ModuleNotFoundError`).
+- [x] **Step 3: Implement.** One private builder per section, each in its own `try/except Exception` so a failing section never sinks the call (resources -> error dict; shell -> `"unavailable"` when `resolve_shell` returns it; others -> `"unavailable"`). `psutil` imported inside the resources builder. `getpass.getuser()` failures -> `"unknown"`. `json.dumps(result)`. The tool text cap (`graph/nodes.py::_cap_tool_text`) applies automatically. Docstring (model-facing, no em-dashes): "Report host facts on demand: date and time, OS, CPU architecture, Python, shell, workspace, sandbox, CPU and memory, locale. Pass `sections` to pick some; omit it for all. Read-only; never returns environment variables."
+- [x] **Step 4: Run** `uv run pytest tests/test_system_info.py -q`. Expected: PASS.
+- [x] **Step 5: Commit** `git add packages/ziro-core/src/ziro/tools/system_info.py tests/test_system_info.py && git commit -m "feat(tools): F54 system_info tool"`
 
 ### Task 7: Register, trust and expose the tool
 
