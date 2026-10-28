@@ -1,0 +1,399 @@
+# Architecture
+
+How ziro fits together at runtime, from the TUI down to the engine. For the
+on-disk layout see [folder-architecture.md](folder-architecture.md); for the
+per-subsystem map and gotchas see [AGENTS.md](../AGENTS.md).
+
+Two Python packages, one-way dependency:
+
+- **`ziro-core`** (`packages/ziro-core/src/ziro/`, import package `ziro`): the engine.
+- **`ziro_cli`** (`packages/ziro-cli/src/ziro_cli/`, publishes as `ziro`): the front-end.
+
+`ziro-core` never imports `ziro_cli`, so a new front-end can depend on the engine alone.
+
+## 1. The big picture
+
+```mermaid
+flowchart TB
+    subgraph CLI["ziro_cli (front-end package)"]
+        main["main.py<br/>entry, arg parsing"]
+        onboard["onboarding/<br/>wizard + pickers<br/>(no torch, no config)"]
+        tui["tui/<br/>Textual app"]
+        repl["REPL loop<br/>(plain console)"]
+        cmds["commands/<br/>slash-command registry"]
+        session["commands/session.py<br/>ChatSession"]
+        clicmds["cli/<br/>chat_once, plugin, init,<br/>upgrade, check..."]
+    end
+
+    subgraph CORE["ziro (engine package, ziro-core)"]
+        runner["runtime/runner.py<br/><b>TurnRunner</b><br/>(turn core for TUI, -p, chat_once)"]
+        graphmod["graph/<br/>LangGraph state machine"]
+        llm["llm/<br/>adapter + provider registry"]
+        tools["tools/<br/>ToolRegistry + MCP"]
+        policy["permissions / hooks / guardrails / modes"]
+        mem["memory / compaction / context"]
+        state["state/ + store + checkpointer"]
+        sdk["agent.py / spec.py<br/>create_agent() code-first API"]
+    end
+
+    main --> onboard --> tui
+    main --> repl
+    main -- "-p (print_once)" --> runner
+    main --> clicmds
+    tui --> cmds
+    repl --> cmds
+    tui -- "run_turn(on_event, approve)" --> runner
+    repl --> session
+    session -- "graph.ainvoke" --> graphmod
+    clicmds -- "chat_once (no sink)" --> runner
+    sdk --> graphmod
+    runner --> graphmod
+    graphmod --> llm & tools & policy & mem
+    runner --> state
+    session --> state
+```
+
+The TUI, `-p` and `chat_once` go through `TurnRunner`. They differ only in two
+callbacks:
+
+- **`on_event`**: the TUI passes a stream sink and gets incremental updates
+  (`graph.astream`). With no sink the runner waits for the full result (`ainvoke`).
+- **`approve`**: how a human-in-the-loop (HITL) prompt is shown. The TUI opens a
+  modal; `-p` and `chat_once` deny automatically.
+
+The plain REPL is older and still drives the graph itself through `ChatSession`
+(section 7). `TurnRunner` copies the `ChatSession` attribute names, so both
+front-ends share the same slash-command handlers.
+
+## 2. The TUI side
+
+### 2a. Threads and startup
+
+The TUI paints a usable shell before the heavy, torch-dependent engine is even
+imported (F26, F28).
+
+```mermaid
+sequenceDiagram
+    participant M as main.py (main thread)
+    participant UI as ZiroTUI (UI event loop)
+    participant F as Onboarding flow
+    participant G as ziro-graph thread (graph_loop)
+    participant R as TurnRunner
+
+    M->>M: silence console logging, make stdout encoding-safe
+    M->>M: start import-prewarm thread (if pickers will show)
+    M->>UI: ZiroTUI(graph_loop, flow_state, on_flow_complete).run()
+    UI->>F: show wizard and pickers on the same screen
+    F-->>UI: resolved user, flavour, agent, thread
+    UI->>G: on_flow_complete starts the daemon thread
+    G->>G: join prewarm, import TurnRunner (heavy)
+    G->>R: TurnRunner(...) + async with runner.session()
+    R-->>G: graph built, store and checkpointer open
+    G->>UI: call_from_thread(attach_runner, runner)
+    Note over UI: input typed before this point was queued,<br/>now commands register and turns can run
+    G->>G: idle on graph_loop until stop
+```
+
+### 2b. One turn crossing the two event loops
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant UI as UI loop (Textual)
+    participant G as graph_loop thread
+    participant R as TurnRunner
+    participant LG as LangGraph
+
+    U->>UI: submit prompt
+    UI->>G: run_coroutine_threadsafe(runner.run_turn(...))
+    G->>R: run_turn(on_event=_on_event_cross, approve=_approve_cross)
+    R->>LG: graph.astream(...)
+    loop each chunk
+        LG-->>R: token or state chunk
+        R-->>G: on_event(ev)
+        G-)UI: loop.call_soon_threadsafe(_on_event, ev), non-blocking
+        UI->>UI: TurnStream to LiveTurn deltas, tool_start and tool_end
+    end
+    opt HITL interrupt (permission, clarify, handoff)
+        LG-->>R: interrupt
+        R->>G: approve(req)
+        G->>UI: run_coroutine_threadsafe(_approve(req))
+        UI->>U: ApprovalModal or QuestionModal
+        U-->>UI: answer
+        UI-->>R: InterruptResponse
+        R->>LG: Command(resume=...)
+    end
+    LG-->>R: final state
+    R-->>UI: TurnResult
+    UI->>UI: _finalize_turn commits spans to TranscriptLog
+```
+
+Stream events use `call_soon_threadsafe`, which does not wait, instead of
+`call_from_thread`, which does. A blocking call can deadlock against Textual's
+bounded writer queue and freeze the TUI. For the same reason the graph thread
+must never write to stdout or stderr.
+
+### 2c. TUI internal structure
+
+```mermaid
+flowchart LR
+    ev["runner events<br/>(token/state)"]
+    ts["ziro/io/turn_stream.py<br/>TurnStream (pure, shared)"]
+    subgraph TUI["ziro_cli/tui"]
+        app["app.py ZiroTUI<br/>(controller)"]
+        msgs["messages.py<br/>SessionSwitched, BusyChanged,<br/>StateChanged, UsageChanged,<br/>ThemeChanged, PluginsChanged, LspChanged"]
+        store["store.py UIStore<br/>(single source of truth)"]
+        w["widgets.py<br/>LiveTurn, TranscriptLog,<br/>ContextMeter, mode badge, side pane"]
+        modals["modals.py<br/>ApprovalModal, QuestionModal"]
+        panels["mcp_panel / plugin_panel /<br/>skills_panel"]
+        screens["screens/<br/>pickers, wizard, info, voice"]
+        theme["theme.py + themes/"]
+    end
+    cmds["ziro_cli/commands<br/>/mode /agent /compact /mcp /stop ..."]
+
+    ev --> app --> ts --> app
+    app -- "posts only these" --> msgs --> store
+    store -- "read-only _bind_store" --> w & panels
+    app --> modals & screens
+    app --> cmds
+    theme --> w
+```
+
+Only the messages in `messages.py` can change `UIStore`. Widgets bind to it
+read-only, so state flows in one way and out one way.
+
+## 3. The core side
+
+### 3a. Inside `TurnRunner`
+
+```mermaid
+flowchart TB
+    runner["TurnRunner"]
+    prof["core/agent_profiles.py<br/>AgentProfile (+ flavour, subagents)"]
+    cfg["core/config.py<br/>policy YAML loaders, .env"]
+    llmreg["llm/registry.py<br/>build_adapter(provider, model)<br/>openrouter | anthropic | openai | custom"]
+    treg["tools/registry.py ToolRegistry<br/>(+ MCP via McpManager, LSP tools,<br/>plugin tools, deferred discovery)"]
+    bg["build_graph()"]
+    store["Store + Checkpointer<br/>dev: SQLite + FAISS<br/>prod (DATABASE_URL): Postgres + PGVector"]
+    sess["session(): MCP connect, plugin monitors,<br/>scratch GC, LSP sync"]
+    ops["switch_agent / switch_model /<br/>switch_provider / switch_thread / set_mode"]
+
+    runner --> prof --> cfg
+    runner --> llmreg
+    runner --> treg
+    runner --> bg
+    runner --> store
+    runner --> sess
+    runner --> ops
+    bg -. uses .-> llmreg & treg & prof
+```
+
+Provider and model always resolve together as one pair, never independently.
+
+### 3b. The agent loop (`ziro/graph/graph.py`)
+
+```mermaid
+flowchart TD
+    S([START]) --> IG{"input_guard<br/>(if enabled)"}
+    S -. "over budget at entry" .-> C
+    IG -- blocked --> E([END: refusal])
+    IG -- ok --> X["expand_refs<br/>@path pre-read as a synthetic tool round"]
+    X --> C{"compaction<br/>(if enabled)"}
+    C --> CTX{"context<br/>AGENTS.md, skills, turn context"}
+    CTX -- blocked --> E2([END])
+    CTX --> A["agent<br/>persona + memories + summary<br/>to LLM with tools"]
+    A -- tool calls --> T["tools (DynamicToolNode)<br/>pre_tool hook, permissions gate,<br/>git overlay, run, post_tool"]
+    T -- "request over trigger" --> C
+    T --> A
+    A -- empty reply --> RP[reprompt] --> A
+    A -- still empty --> RF[reply_fallback]
+    A -- done --> OG{"output_guard<br/>(if enabled)"}
+    RF --> OG
+    OG --> MP["memory_post<br/>(background memory extraction)"]
+    MP --> E3([END])
+```
+
+Conditional nodes are toggled by policy YAML: `guardrails_policy.yaml`,
+`compaction_policy.yaml`, `memory_policy.yaml`. Without an output guard,
+`reply_fallback` goes straight to END.
+
+### 3c. Cross-cutting subsystems around a tool call
+
+```mermaid
+flowchart LR
+    call["LLM tool call"] --> hooks["hooks/ (hooks.yaml)<br/>pre_tool event"]
+    hooks --> perm["permissions/<br/>allow | deny | ask"]
+    perm -- ask --> intr["graph/interrupts.py<br/>raise_interrupt, front-end approve()"]
+    perm --> mode["modes/ overlay<br/>(plan / auto / ...)"]
+    mode --> git["permissions/git.py<br/>destructive git always asks"]
+    git --> exec{tool kind}
+    exec --> fs["fs / fs_write<br/>(+ tmp:// scratch)"]
+    exec --> sh["shell (off by default)<br/>run_shell / read_shell / kill_shell"]
+    exec --> sub["subagents/orchestrator.py<br/>spawn_subagent: fresh build_graph<br/>on parent::sub::id::n"]
+    exec --> mcp["MCP servers"]
+    exec --> web["webfetch / websearch"]
+    exec --> lsp["lsp/ diagnostics after edit"]
+    sub -. "child checks its OWN permission policy" .-> perm
+```
+
+A subagent runs its own `build_graph` with its own persona, empty history and a
+restricted toolset, and returns one compact `ToolMessage` to the parent. It
+checks its own permission policy, so a HITL-gated parent must not allow a child
+that can run shell commands or write files.
+
+### 3d. Code-first entry (no CLI)
+
+```mermaid
+flowchart LR
+    yaml["profiles.load(id or path)"] --> spec["spec.py<br/>frozen AgentSpec tree"]
+    code["create_agent(LLMAdapter, tools,<br/>GuardrailBackend, BaseStore...)"] --> spec
+    spec --> sp["SpecProfile<br/>(acts like an AgentProfile)"] --> bg2["build_graph()"]
+```
+
+SDK agents are hermetic: no project config layers, no flavours, and plugins and
+project memory are off by default.
+
+## 4. Plugins (`ziro/plugins/`)
+
+Ziro reads Claude Code plugins. A plugin is a folder with a manifest plus any of:
+skills, subagents, slash commands, MCP servers, hooks, LSP servers, monitors,
+output styles, themes and a `bin/` directory. Anything that can run third-party
+code stays inert until the user trusts the plugin.
+
+### 4a. Lifecycle
+
+```mermaid
+flowchart LR
+    subgraph Sources
+        mkt["marketplace.py<br/>marketplaces.json"]
+        git["fetchers.py<br/>github / url / git / local"]
+        cc["Claude Code installs<br/>.claude/skills, enabledPlugins"]
+        inline["inline.py<br/>--plugin-dir, ZIRO_PLUGIN_DIRS<br/>(session only)"]
+    end
+    mkt --> stage
+    git --> stage
+    stage["installer.stage()"] --> consent["consent.py<br/>ConsentManifest<br/>install | safe_only | cancel"]
+    consent --> commit["installer.commit()<br/>ledger: plugins/installed.json<br/>+ node_deps.py (npm/bun)"]
+    commit --> disc
+    cc --> disc
+    inline --> disc
+    disc["discovery.py<br/>manifest.py + import_claude_code.py<br/>→ Plugin + components"] --> reg["PluginRegistry"]
+    reg --> active{"active in this thread?<br/>thread override → plugins_state.json<br/>→ CC enabledPlugins → defaultEnabled"}
+    active --> gate{"plugin_config.yaml<br/>allow / deny per agent"}
+    gate --> trust{"core/trust.py<br/>trusted at current content hash?"}
+    trust -- "no: safe parts only" --> safe["skills, commands,<br/>http/sse MCP"]
+    trust -- yes --> all["+ stdio MCP, hooks, LSP,<br/>monitors, bin/, shell blocks,<br/>agent tool grants"]
+```
+
+Installation and trust are global; activation is per thread. Trust is keyed on
+`plugin_id + content hash`, so editing any file in the plugin tree revokes it.
+`ZIRO_STRICT_SECURITY` and unattended queue jobs force everything dangerous off.
+
+### 4b. Where components surface
+
+```mermaid
+flowchart TB
+    plugin["active plugin"] --> skills["skills<br/>SkillLibrary (native shadows plugin)"]
+    plugin --> agents["subagents<br/>plugin:sub:name, spawn-only<br/>tool_map.py / model_map.py"]
+    plugin --> cmds["commands + skills under #<br/>invocables.py, shell_blocks.py"]
+    plugin --> mcp["MCP servers<br/>merge_plugin_mcp_servers → McpManager"]
+    plugin --> hooks["hooks<br/>hooks/cc.py CC event map<br/>folded in graph.py"]
+    plugin --> lsp["LSP servers<br/>lsp/ LspManager"]
+    plugin --> mon["monitors<br/>monitors.py, spawned via<br/>shell.spawn_with_config"]
+    plugin --> extras["output styles, themes (cc_theme.py),<br/>bin/ on run_shell PATH"]
+    skills & agents & mcp & hooks & lsp --> agentgraph["running agent graph"]
+    cmds & mon & extras --> fe["front-end<br/>(TUI panel, /plugins, ziro plugin CLI)"]
+```
+
+Plugin components are namespaced `<plugin-seg>:<name>`. The management surfaces
+are `/plugins` (TUI and REPL), the TUI `PluginPanel`, and `ziro plugin` on the
+command line (`ziro_cli/cli/plugin.py`).
+
+## 5. Voice (`ziro/voice/`, `voice_policy.yaml`)
+
+Push-to-talk speech in and speech out around a normal turn. Off by default;
+a missing or disabled policy makes the whole surface invisible.
+
+```mermaid
+flowchart LR
+    key["TUI: Ctrl+R<br/>REPL: --voice / /voice"] --> rec["pipeline.py<br/>Recorder / capture_audio<br/>(sounddevice)"]
+    rec --> stt{"STTBackend"}
+    stt --> fw["FasterWhisperSTT<br/>(voice-local extra)"]
+    stt --> cstt["CloudSTT (httpx)"]
+    fw & cstt --> text["transcript"] --> turn["normal turn<br/>(same as typed input)"]
+    turn --> reply["reply text<br/>(after output_guard)"] --> tts{"TTSBackend"}
+    tts --> piper["PiperTTS<br/>(voice-local extra)"]
+    tts --> ctts["CloudTTS (httpx)"]
+    piper & ctts --> play["play_audio"]
+```
+
+`VoiceSession.build(cfg)` pairs one STT and one TTS backend picked by config.
+Every audio and model import is function-local, so a text-only install never
+needs PortAudio or the model weights. Recording and playback run off the event
+loop (`asyncio.to_thread`).
+
+## 6. Chat queue (`ziro/queue/`, `queue_policy.yaml`)
+
+Two levels with different lifetimes.
+
+```mermaid
+flowchart TB
+    subgraph A["Level a: InflightBuffer (in memory, per session)"]
+        typed["input typed during a turn"] --> fifo["asyncio.Queue FIFO<br/>inflight_max_depth"]
+        fifo -- "one line per turn boundary,<br/>never jumps an open approval" --> next["next turn"]
+    end
+    subgraph B["Level b: WorkerPool (durable, opt-in)"]
+        sub["ziro-once --submit<br/>Agent.submit() (SDK)"] --> pool["WorkerPool<br/>bounded worker threads"]
+        pool --> regy["JobRegistry<br/>store namespace (jobs, user_id)"]
+        pool --> bg["build_graph() headless turn<br/>(same as chat_once)"]
+        status["ziro-once --status"] --> regy
+        restart["process restart"] -. "pool.start() recovers orphans" .-> regy
+        host["host_jobs.py<br/>SDK agents: in-process handle,<br/>fails explicitly after restart"] --> pool
+    end
+```
+
+The REPL uses `InflightBuffer` directly. The TUI keeps its own equivalent lists
+(`_pending_input`, `_pending_wakes` and siblings) and drains them at the turn
+boundary. Background jobs are headless: plugin subagents spawn with no tools,
+and plugin hooks, stdio MCP servers and LSP servers stay off.
+
+## 7. The plain REPL (`ziro_cli/main.py::chat`)
+
+Used when stdout is not a terminal, with `--no-tui` or `--voice`, or when
+Textual cannot be imported.
+
+```mermaid
+sequenceDiagram
+    participant P as producer task
+    participant B as InflightBuffer
+    participant L as chat loop
+    participant C as CommandRegistry
+    participant S as ChatSession
+    participant G as LangGraph
+
+    Note over L,S: onboarding/prompts.run_flow_console resolves user, agent, thread first
+    loop until exit
+        P->>P: repl_input.aread_chat_line() or VoiceSession.listen()
+        P->>B: put(line)
+        L->>B: get() at turn boundary
+        alt starts with /
+            L->>C: dispatch(line, session, console)
+            C-->>L: handled, or a queued prompt macro or message
+        end
+        L->>L: build_turn (@refs, --attach) to HumanMessage
+        loop until no __interrupt__
+            L->>G: session.graph.ainvoke(input, session.config)
+            G-->>L: result
+            opt HITL interrupt
+                L->>L: render_interactive(req) on the console
+                L->>G: Command(resume=...)
+            end
+        end
+        L->>L: collect_turn_reply, print, record_turn, maybe_title_thread
+    end
+```
+
+`ChatSession` (`commands/session.py`) owns the user, profile, thread, store,
+checkpointer and compiled graph for the run, and rebuilds the graph on
+`/agent`, `/model` and similar switches. The REPL calls `ainvoke`, not
+`astream`, so replies arrive whole rather than token by token.
