@@ -407,7 +407,7 @@ Handler flow (TUI): if `self._busy or self._turn_scheduled`: write `[yellow]Wait
 
 ### Task A8: Gates + PR A
 
-- [ ] **Step 1:** Add one line to `AGENTS.md` "Onboarding + session pickers" in-chat bullet: `/fork [pick|<n>] [name]` branches the thread via `ziro/state/fork.py::fork_thread` (settled checkpoint copy; `forked_from` in `threads.json`; media and transcripts stay with the source); `--resume <id> --fork-session` does the same at launch.
+- [x] **Step 1:** Add one line to `AGENTS.md` "Onboarding + session pickers" in-chat bullet: `/fork [pick|<n>] [name]` branches the thread via `ziro/state/fork.py::fork_thread` (settled checkpoint copy; `forked_from` in `threads.json`; media and transcripts stay with the source); `--resume <id> --fork-session` does the same at launch.
 - [ ] **Step 2:** Follow `docs/superpowers/plans/2026-10-28-wave13-runbook.md` for gates (full `uv run pytest`, `uv run mypy .`, hermetic e2e, Linux snapshot check), branch `feat/wave13-f44-a-fork`, push, and the PR (title `feat: F44 session fork (/fork, --fork-session)`, body links spec Part A and issue #191).
 
 ---
