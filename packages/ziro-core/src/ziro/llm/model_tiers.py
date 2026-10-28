@@ -15,12 +15,27 @@ TIER_TOKENS: dict[str, str] = {
 }
 
 
-def resolve_tier_model(tier: str, provider: str) -> str:
-    """``<PROVIDER>_<TIER>_MODEL`` env; unset -> collapses to ``<PROVIDER>_MODEL``
-    (``config.get_default_model``), never raises."""
-    from ziro.core.config import get_default_model
+def resolve_tier_model_source(tier: str, provider: str) -> tuple[str, str]:
+    """``(model, source)``: ``<STEM>_<TIER>_MODEL`` env (source ``"env"``), else
+    the most specific ``models.yaml`` ``tiers`` pin (``"config:<layer>"``), else
+    ``<PROVIDER>_MODEL`` via ``config.get_default_model`` (``"default"``).
+    Never raises."""
+    from ziro.core.config import get_default_model, load_models_config
 
-    return os.getenv(tier_env_var(provider, tier)) or get_default_model(provider)
+    env = os.getenv(tier_env_var(provider, tier))
+    if env:
+        return env, "env"
+    cfg = load_models_config()
+    pinned = cfg.tiers.get(provider, {}).get(tier)
+    if pinned:
+        return pinned, f"config:{cfg.tier_layers[(provider, tier)]}"
+    return get_default_model(provider), "default"
+
+
+def resolve_tier_model(tier: str, provider: str) -> str:
+    """The model ``resolve_tier_model_source`` picks: env > ``models.yaml`` >
+    ``<PROVIDER>_MODEL`` default, never raises."""
+    return resolve_tier_model_source(tier, provider)[0]
 
 
 def resolve_model_token(value: str | None, provider: str) -> str | None:
