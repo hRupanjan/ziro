@@ -143,7 +143,7 @@ Test scaffolding used across PR A (put in `tests/test_session_fork.py`, reuse by
   - `def resolve_fork_target(points: Sequence[ForkPoint], n: int | None) -> str` (message id; `None` = latest).
   - `def fork_notice(source: str, new: str) -> str`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_fork_points_number_turn_closing_replies():
@@ -181,12 +181,12 @@ async def test_latest_values_none_for_unknown_thread():
     assert await latest_values(MemorySaver(), "nope") is None
 ```
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run: `uv run pytest tests/test_session_fork.py -q`
 Expected: FAIL (`ModuleNotFoundError: ziro.state.fork`).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Eligibility rule for `fork_points` (the one non-obvious bit):
 
@@ -204,12 +204,12 @@ def _closes_turn(messages, i) -> bool:
 
 Note: a `CONTEXT_TAG` message is injected after the user message of a turn, never right after a reply, so it does not affect the rule.
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `uv run pytest tests/test_session_fork.py -q`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add packages/ziro-core/src/ziro/state/snapshot.py packages/ziro-core/src/ziro/state/fork.py tests/test_session_fork.py
