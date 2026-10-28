@@ -644,17 +644,17 @@ return out
   - `Command("side", "Ask a side question about this conversation (no tools, not saved).", _side, usage="/side [question]", interactive_only=True, category="session")`.
   - REPL `_side`: no arg: last pair of `session.side_history[thread_id]` printed as `[side] {answer}`, or `No side question yet: /side <question>`; with a question: `pending_coro = _side_coro(...)` which awaits `session.side_question(q, history)`, appends `(q, answer)`, prints `"[side] " + answer` with `markup=False`; an exception prints `[side] Side question failed: {exc}` with `markup=False`, history untouched.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `test_side_registered_interactive_only_and_safe_while_busy`.
   - `test_chat_once_refuses_side`: `asyncio.run(chat_once.run("u", "/side hi", None))` returns `{"error": "/side is interactive-only (not supported in single-shot)", ...}`.
   - `test_repl_side_prints_prefixed_and_reshows_last` (fake session with async `side_question` returning `"A1"`, `thread_id="t1"`, `side_history={}`): `/side q1` then await `pending_coro`: console text `[side] A1`; `side_history == {"t1": [("q1","A1")]}`; `/side` prints `[side] A1` again; on a fresh session `/side` prints `No side question yet: /side <question>`.
   - `test_repl_side_prints_brackets_literally` (Review Focus 5): answer `"[bold]x[/b]"` prints literally with no `MarkupError`.
   - `test_repl_side_failure_keeps_history`: fake raises `RuntimeError("boom")`; console `[side] Side question failed: boom`; history empty.
   - `test_runner_side_question_wires_live_llm`: real runner after one turn; `await runner.side_question("q", [])` returns the mock's text and `llm.invoke` was called with a list whose last item content starts with `SIDE_PREAMBLE`.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_side_question.py -q -k "registered or chat_once or repl or runner_side"`
-- [ ] **Step 3: Implement**.
-- [ ] **Step 4: Run, verify PASS** plus `uv run pytest tests/test_commands.py tests/test_tui.py -q`.
-- [ ] **Step 5: Commit** `git commit -m "feat(side): /side in the REPL and side_question on runner and session"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_side_question.py -q -k "registered or chat_once or repl or runner_side"`
+- [x] **Step 3: Implement**.
+- [x] **Step 4: Run, verify PASS** plus `uv run pytest tests/test_commands.py tests/test_tui.py -q`.
+- [x] **Step 5: Commit** `git commit -m "feat(side): /side in the REPL and side_question on runner and session"`
 
 ### Task C4: TUI `/side` overlay
 

@@ -217,3 +217,87 @@ async def test_side_on_empty_thread_raises():
     async with runner.session():
         with pytest.raises(ValueError, match="Nothing to ask about yet: this thread has no messages."):
             await _side(runner, saver, runner.spawn_ctx.llm, "q?")
+
+
+# ---- C3: runner, REPL session and the /side command -----------------------------
+
+
+def _registry():
+    from ziro_cli.commands.builtins import register_builtins
+    from ziro_cli.commands.registry import CommandRegistry
+
+    r = CommandRegistry()
+    register_builtins(r)
+    return r
+
+
+class _FakeSideSession:
+    def __init__(self, answer: str = "A1", fail: Exception | None = None):
+        self.thread_id = "t1"
+        self.pending_coro = None
+        self.side_history: dict[str, list[tuple[str, str]]] = {}
+        self.answer, self.fail = answer, fail
+
+    async def side_question(self, question, prior):
+        if self.fail:
+            raise self.fail
+        return self.answer
+
+
+async def _dispatch(line: str, session) -> str:
+    from rich.console import Console
+
+    console = Console(record=True, width=200)
+    _registry().dispatch(line, session, console)
+    coro, session.pending_coro = session.pending_coro, None
+    if coro is not None:
+        await coro
+    return console.export_text()
+
+
+def test_side_registered_interactive_only_and_safe_while_busy():
+    from ziro_cli.commands.builtins import is_safe_while_busy
+
+    cmd = _registry().get("side")
+    assert cmd is not None and cmd.interactive_only and cmd.category == "session"
+    assert is_safe_while_busy("/side what now?")
+
+
+def test_chat_once_refuses_side():
+    import asyncio
+
+    from ziro_cli.cli import chat_once
+
+    result = asyncio.run(chat_once.run("u", "/side hi", None))
+    assert result["error"] == "/side is interactive-only (not supported in single-shot)"
+
+
+async def test_repl_side_prints_prefixed_and_reshows_last():
+    s = _FakeSideSession()
+    assert "[side] A1" in await _dispatch("/side q1", s)
+    assert s.side_history == {"t1": [("q1", "A1")]}
+    assert "[side] A1" in await _dispatch("/side", s)
+    assert "No side question yet: /side <question>" in await _dispatch("/side", _FakeSideSession())
+
+
+async def test_repl_side_prints_brackets_literally():
+    s = _FakeSideSession(answer="[bold]x[/b]")
+    assert "[side] [bold]x[/b]" in await _dispatch("/side q", s)
+
+
+async def test_repl_side_failure_keeps_history():
+    s = _FakeSideSession(fail=RuntimeError("boom"))
+    assert "[side] Side question failed: boom" in await _dispatch("/side q", s)
+    assert s.side_history.get("t1", []) == []
+
+
+async def test_runner_side_question_wires_live_llm():
+    from ziro.runtime.side import SIDE_PREAMBLE
+
+    llm, saver = _fake_llm(), MemorySaver()
+    runner = _runner(llm, saver)
+    async with runner.session():
+        await _turn(runner, "hello")
+        llm.invoke.return_value = AIMessage("side answer")
+        assert await runner.side_question("q", []) == "side answer"
+        assert llm.invoke.call_args[0][0][-1].content.startswith(SIDE_PREAMBLE)
