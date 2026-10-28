@@ -440,7 +440,7 @@ Test scaffolding: `tests/test_subagent_structured.py` imports `_FakeChildGraph`-
 
 `failed_submissions`: count `ToolMessage`s with `name == SUBMIT_RESULT` and `status == "error"`. `accepted_result`: map `tool_call id -> args` for every `AIMessage` tool call named `submit_result`; return the args of the last `ToolMessage` with that name, `status == "success"` and a mapped id; else `None`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `test_schema_problem_accepts_object_schema`: `schema_problem(S) is None`; `schema_problem({"type":"object","$defs":{"a":{"type":"string"}},"properties":{"x":{"$ref":"#/$defs/a"}}}) is None`.
   - `test_schema_problem_refuses_non_object_root`: `{"type":"array"}` gives `response_format root must be type: object`; `"x"` gives `response_format must be a JSON Schema object`.
   - `test_schema_problem_refuses_oversize`: `{"type":"object","description":"x"*33000}` gives `response_format is larger than 32 KB`.
@@ -450,10 +450,10 @@ Test scaffolding: `tests/test_subagent_structured.py` imports `_FakeChildGraph`-
   - `test_submission_retry_countdown`: args `{"n":"x"}`: prior 0 content ends `(2 retries left).`; prior 1 ends `(1 retry left).`; prior 2 ends `No retries left: finish with a plain text answer.`
   - `test_submission_refused_after_retries_spent_even_if_valid`: args `{"n":3}`, prior 3: `status == "error"`, content `No retries left: finish with a plain text answer.`
   - `test_accepted_result_last_success_wins` (Review Focus 4): two accepted submissions `{"n":1}` then `{"n":2}` give `{"n": 2}`; an error-only history gives `None`; `failed_submissions` counts 2 for two error results.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_subagent_structured.py -q`
-- [ ] **Step 3: Implement**; `uv lock`; confirm `uv run python -c "import jsonschema"` in a fresh `uv sync --no-dev` is not needed (the lock shows `jsonschema` under `ziro-core`).
-- [ ] **Step 4: Run, verify PASS** and `uv run mypy .`.
-- [ ] **Step 5: Commit** `git commit -m "feat(subagents): response_format schema checks and submit_result helpers"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_subagent_structured.py -q`
+- [x] **Step 3: Implement**; `uv lock`; confirm `uv run python -c "import jsonschema"` in a fresh `uv sync --no-dev` is not needed (the lock shows `jsonschema` under `ziro-core`).
+- [x] **Step 4: Run, verify PASS** and `uv run mypy .`.
+- [x] **Step 5: Commit** `git commit -m "feat(subagents): response_format schema checks and submit_result helpers"`
 
 ### Task B2: Bind and answer `submit_result` in the graph
 
