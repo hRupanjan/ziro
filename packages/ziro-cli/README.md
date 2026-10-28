@@ -188,7 +188,7 @@ Typed into a running session and dispatched before the LLM.
 | `/agent [id]` | Switch agent (rebuilds the session, fresh thread) |
 | `/thread [n\|id\|new]` (`/threads`, `/resume`) | List, resume, or start threads |
 | `/new` (Ctrl+N) | Start a fresh thread |
-| `/model [id]` | Switch the model, rebuilding the LLM |
+| `/model [id\|info]` | Switch the model, rebuilding the LLM; `info` shows its capabilities |
 | `/settings` | Edit API key, model, theme, Langfuse, and database |
 | `/think <high\|medium\|low\|off>` | Set reasoning effort live |
 | `/memory` | Show and manage project memory |
