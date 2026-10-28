@@ -107,7 +107,7 @@
   - `env_change_note(old: str, new: str) -> str` (`""` when no labelled line differs)
   - `render.escape_env(text: str) -> str`; `SECTION_TITLES["env"] == "Environment"`
 
-- [ ] **Step 1: Write the failing tests** in `tests/test_context_env.py`:
+- [x] **Step 1: Write the failing tests** in `tests/test_context_env.py`:
 
 ```python
 from datetime import datetime, timedelta, timezone
@@ -189,13 +189,13 @@ def test_resolve_shell_host_label(monkeypatch):
     assert env.resolve_shell(ShellConfig(interpreter="host"))[0] == ("cmd" if os.name == "nt" else "sh")
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_context_env.py -q`. Expected: FAIL, `ModuleNotFoundError: ziro.context.env`.
+- [x] **Step 2: Run** `uv run pytest tests/test_context_env.py -q`. Expected: FAIL, `ModuleNotFoundError: ziro.context.env`.
 
-- [ ] **Step 3: Implement** `ziro/context/env.py` with the Interfaces signatures and Decisions 1 to 6 and 9. `resolve_shell` imports `ziro.tools.shell` as a module inside the function and calls `shell._resolve_bash(cfg)` (so the monkeypatch hits); wraps the whole body in `try/except Exception`. Bash path = argv[0] of `_resolve_bash`. Host path = `cfg.shell_executable`, else `os.environ.get("COMSPEC", "cmd.exe")` on Windows, else `shutil.which("sh") or "/bin/sh"`. `tz_name` uses `os.path.realpath(_LOCALTIME)` and splits on `"zoneinfo" + os.sep`, guarded by `_LOCALTIME.exists()` and `try/except OSError`. `env_change_note` parses each text into `{label: value}` by splitting lines on the first `": "`, iterates the new text's labels in order, emits `f"The {noun} has changed. {label} is now {value}."` for differing values, using `_NOUNS = {"Working directory": "working directory", "Platform": "platform", "Shell": "shell", "Today's date": "date", "Timezone": "timezone"}`. In `render.py` add `escape_env` and `"env": "Environment"` to `SECTION_TITLES`.
+- [x] **Step 3: Implement** `ziro/context/env.py` with the Interfaces signatures and Decisions 1 to 6 and 9. `resolve_shell` imports `ziro.tools.shell` as a module inside the function and calls `shell._resolve_bash(cfg)` (so the monkeypatch hits); wraps the whole body in `try/except Exception`. Bash path = argv[0] of `_resolve_bash`. Host path = `cfg.shell_executable`, else `os.environ.get("COMSPEC", "cmd.exe")` on Windows, else `shutil.which("sh") or "/bin/sh"`. `tz_name` uses `os.path.realpath(_LOCALTIME)` and splits on `"zoneinfo" + os.sep`, guarded by `_LOCALTIME.exists()` and `try/except OSError`. `env_change_note` parses each text into `{label: value}` by splitting lines on the first `": "`, iterates the new text's labels in order, emits `f"The {noun} has changed. {label} is now {value}."` for differing values, using `_NOUNS = {"Working directory": "working directory", "Platform": "platform", "Shell": "shell", "Today's date": "date", "Timezone": "timezone"}`. In `render.py` add `escape_env` and `"env": "Environment"` to `SECTION_TITLES`.
 
-- [ ] **Step 4: Run** `uv run pytest tests/test_context_env.py tests/test_context_render.py -q`. Expected: PASS.
+- [x] **Step 4: Run** `uv run pytest tests/test_context_env.py tests/test_context_render.py -q`. Expected: PASS.
 
-- [ ] **Step 5: Commit** `git add packages/ziro-core/src/ziro/context/env.py packages/ziro-core/src/ziro/context/render.py tests/test_context_env.py && git commit -m "feat(context): F54 host helpers and <env> text"`
+- [x] **Step 5: Commit** `git add packages/ziro-core/src/ziro/context/env.py packages/ziro-core/src/ziro/context/render.py tests/test_context_env.py && git commit -m "feat(context): F54 host helpers and <env> text"`
 
 ### Task 2: `EnvProvider` and pinning in the context node
 
