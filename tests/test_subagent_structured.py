@@ -87,9 +87,9 @@ def test_submission_refused_after_retries_spent_even_if_valid() -> None:
 def test_accepted_result_last_success_wins() -> None:
     ok = [
         AIMessage("", tool_calls=[_call({"n": 1}, "a")]),  # type: ignore[list-item]
-        ToolMessage("ok", name="submit_result", tool_call_id="a", status="success"),
+        ToolMessage("ok", name="submit_result", tool_call_id="a", status="success", artifact={"n": 1}),
         AIMessage("", tool_calls=[_call({"n": 2}, "b")]),  # type: ignore[list-item]
-        ToolMessage("ok", name="submit_result", tool_call_id="b", status="success"),
+        ToolMessage("ok", name="submit_result", tool_call_id="b", status="success", artifact={"n": 2}),
     ]
     assert accepted_result(ok) == {"n": 2}
     errs = [
@@ -116,6 +116,56 @@ def test_schema_problem_handles_hostile_shapes() -> None:
     dangling = {"type": "object", "properties": {"x": {"$ref": "#/$defs/missing"}}}
     msg = submission_message(_call({"x": 1}), dangling, 0)  # type: ignore[arg-type]
     assert msg.status == "error" and "unresolvable $ref" in str(msg.content)
+
+
+def _doubled_refs(n: int) -> dict[str, object]:
+    """~3 KB raw, 2**n nodes once its refs are expanded."""
+    defs: dict[str, object] = {"a0": {"type": "integer"}}
+    for i in range(1, n + 1):
+        defs[f"a{i}"] = {"allOf": [{"$ref": f"#/$defs/a{i - 1}"}, {"$ref": f"#/$defs/a{i - 1}"}]}
+    return {"type": "object", "$defs": defs, "properties": {"x": {"$ref": f"#/$defs/a{n}"}}}
+
+
+_REGEX = "response_format uses a regex (pattern or patternProperties), which is not supported"
+
+
+@pytest.mark.parametrize(("schema", "problem"), [
+    ({"type": "object", "properties": {"t": {"type": "string", "pattern": "^(\\w+\\s?)+$"}}}, _REGEX),
+    ({"type": "object", "patternProperties": {"^a": {}}}, _REGEX),
+    (_doubled_refs(40), "response_format is larger than 32 KB once its $refs are expanded"),
+    ({"type": "object", "properties": {"x": {"$ref": "#/$defs/n"}}, "$defs": {"n": {"properties": {"c": {
+        "allOf": [{"$ref": "#/$defs/n"}, {"$ref": "#/$defs/n"}]}}}}},
+     "response_format uses a recursive $ref: #/$defs/n"),
+    ({"type": "object", "properties": {"a": {"$id": "https://e.com/x"}}},
+     "response_format uses $id, which is not supported"),
+    ({"type": "object", "properties": {"a": {"$schema": "http://json-schema.org/draft-04/schema#"}}},
+     "response_format uses $schema, which is not supported"),
+    ({"type": "object", "$defs": {"$x": {}, "%24x": {}}, "properties": {"x": {"$ref": "#/$defs/%24x"}}},
+     "response_format $ref must be a plain local pointer like #/$defs/name: #/$defs/%24x"),
+    ({"type": "object", "properties": {"x": {"$ref": "#/$defs/missing"}}},
+     "response_format has a $ref that does not resolve: #/$defs/missing"),
+])
+def test_schema_problem_refuses_costly_or_rebased_schemas(schema, problem) -> None:
+    assert schema_problem(schema) == problem
+
+
+def test_schema_problem_allows_reuse_and_root_dialect() -> None:
+    reuse = {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object",
+             "$defs": {"a": {"type": "string"}},
+             "properties": {"x": {"$ref": "#/$defs/a"}, "y": {"$ref": "#/$defs/a"},
+                            "pattern": {"type": "string"}, "id": {"type": "string"}}}
+    assert schema_problem(reuse) is None
+
+
+def test_validation_never_fetches(monkeypatch) -> None:
+    import urllib.request
+
+    fetched: list[object] = []
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: fetched.append(a))
+    remote = {"type": "object", "properties": {"x": {"$ref": "https://example.com/s.json"}}}
+    msg = submission_message(_call({"x": 1}), remote, 0)  # type: ignore[arg-type]
+    assert msg.status == "error" and "unresolvable $ref" in str(msg.content)
+    assert fetched == []
 
 
 # --- B2: the agent graph binds and answers submit_result ---------------------
@@ -174,6 +224,56 @@ async def test_failures_counted_within_one_round() -> None:
     assert answers[0].endswith("(2 retries left).")
     assert answers[1].endswith("(1 retry left).")
     assert answers[2].endswith("No retries left: finish with a plain text answer.")
+
+
+async def test_repeated_call_id_cannot_smuggle_unchecked_args() -> None:
+    calls = [_call({"n": 3}, "c1"), _call({"n": "unchecked"}, "c1")]
+    graph, _ = _graph(AIMessage("", tool_calls=calls), AIMessage("done"))  # type: ignore[arg-type]
+    final = await graph.ainvoke({"messages": [HumanMessage("go")]}, _cfg("x", S))
+    assert accepted_result(final["messages"]) == {"n": 3}
+
+
+def _agent_node(hard: int | None = None):
+    from ziro.core.agent_profiles import get_agent_profile
+    from ziro.graph.nodes import make_agent_node
+    from ziro.tools.registry import ToolRegistry
+
+    llm = MagicMock()
+    llm.bind_tools.return_value = llm
+    llm.with_retry.return_value = llm
+    llm.invoke.return_value = AIMessage("done")
+    node = make_agent_node(llm, ToolRegistry(), [], [], InMemoryStore(),
+                           profile=get_agent_profile("default"), hard_budget=hard)
+    return node, llm
+
+
+def _rounds(*statuses: str) -> dict[str, object]:
+    msgs: list[object] = [HumanMessage("go")]
+    for i, status in enumerate(statuses):
+        msgs += [AIMessage("", tool_calls=[_call({"n": i}, f"s{i}")]),  # type: ignore[list-item]
+                 ToolMessage("r", name="submit_result", tool_call_id=f"s{i}", status=status,
+                             artifact={"n": i} if status == "success" else None)]
+    return {"messages": msgs, "active_tools": []}
+
+
+def test_submit_result_unbound_once_retries_spent(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    node, llm = _agent_node()
+    cfg = {"configurable": {"user_id": "u", "response_format": S}}
+    node(_rounds("error", "error"), cfg)
+    assert "submit_result" in _bound_names(llm)
+    node(_rounds("error", "error", "error"), cfg)
+    assert "submit_result" not in _bound_names(llm)
+
+
+def test_hard_budget_keeps_submit_result_only_until_accepted(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    node, llm = _agent_node(hard=1)
+    cfg = {"configurable": {"user_id": "u", "response_format": S}}
+    node(_rounds("error"), cfg)
+    assert _bound_names(llm) == {"submit_result"}
+    node(_rounds("success"), cfg)
+    assert _bound_names(llm) == set()
 
 
 async def test_submit_result_without_format_is_not_active() -> None:
@@ -257,7 +357,8 @@ async def _run(**kw):
 
 def _submitted(args: dict[str, object], status: str = "success", cid: str = "s1") -> list[object]:
     return [AIMessage("", tool_calls=[_call(args, cid)]),  # type: ignore[list-item]
-            ToolMessage("r", name="submit_result", tool_call_id=cid, status=status)]
+            ToolMessage("r", name="submit_result", tool_call_id=cid, status=status,
+                        artifact=args if status == "success" else None)]
 
 
 async def test_file_schema_yields_structured(monkeypatch, child_format) -> None:

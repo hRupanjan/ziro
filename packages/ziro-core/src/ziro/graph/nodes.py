@@ -335,6 +335,7 @@ def make_agent_node(
         # empty-reply reprompt/fallback). Soft: keep tools, append an advisory
         # note. Both None → skipped entirely (byte-identical to pre-budget).
         _budget_note = ""
+        _capped = False
         if soft_budget or hard_budget:
             _rounds = tool_round_count(state["messages"])
             if hard_budget and hard_budget > 0 and _rounds >= hard_budget:
@@ -344,16 +345,27 @@ def make_agent_node(
                         hard_budget, soft_budget,
                     )
                 tools = []
+                _capped = True
                 _budget_note = _HARD_BUDGET_NUDGE.format(n=_rounds)
             elif soft_budget and soft_budget > 0 and _rounds >= soft_budget:
                 _budget_note = _SOFT_BUDGET_NUDGE.format(n=_rounds)
 
-        # F44: a child with a response_format can always deliver, even budget-capped.
+        # F44: a child with a response_format can deliver even budget-capped, but the
+        # tool goes once its retries are spent, and a capped child keeps it only until
+        # one result is accepted, so the hard budget still guarantees termination.
         fmt = cfg.get("response_format")
         if isinstance(fmt, Mapping):
-            from ziro.subagents.structured import submit_result_tool
+            from ziro.subagents.structured import (
+                MAX_SUBMIT_RETRIES,
+                accepted_result,
+                failed_submissions,
+                submit_result_tool,
+            )
 
-            tools = [*tools, submit_result_tool(fmt)]
+            if failed_submissions(msgs) <= MAX_SUBMIT_RETRIES and not (
+                _capped and accepted_result(msgs) is not None
+            ):
+                tools = [*tools, submit_result_tool(fmt)]
 
         # Observability: log per-turn tool binding metrics
         try:
