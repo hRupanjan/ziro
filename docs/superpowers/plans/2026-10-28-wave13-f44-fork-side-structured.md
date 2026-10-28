@@ -691,9 +691,9 @@ return out
 **Interfaces:**
 - Consumes: the TUI `/side` path (C4), harness `Sandbox.tui`, `Match`, `say` (`tests/e2e/hermetic/scripted_model.py`).
 
-- [ ] **Step 1: Write the test** `test_tui_side_question_sends_no_tools_and_saves_nothing` (`@requires_tui_test`): `model.add(say("NOTED-1", when=Match(last_user="my cat is Miso")))`; `tui.submit("my cat is Miso")`; `tui.wait_text("NOTED-1")`; `model.add(say("SIDE-MISO", when=Match(last_user="what is my cat")))`; `tui.submit("/side what is my cat?")`; `tui.wait_text("SIDE-MISO")`; `req = model.chat_requests[-1]`; `req.tool_names == []`; some message text in `req.messages` contains `my cat is Miso`; press Escape; `model.add(say("NEXT", when=Match(last_user="next")))`; `tui.submit("next")`; `tui.wait_text("NEXT")`; the last request's messages contain no `what is my cat` and no `SIDE-MISO`; `tui.quit() == 0`; `assert_consumed()`.
-- [ ] **Step 2: Run, verify it passes** (C4 already implemented): `uv run pytest tests/e2e/hermetic/test_g6_fork_side.py -q`. If it fails, fix the product code, not the test.
-- [ ] **Step 3: Commit** `git commit -m "test(side): hermetic e2e for /side"`
+- [x] **Step 1: Write the test** `test_tui_side_question_sends_no_tools_and_saves_nothing` (`@requires_tui_test`): `model.add(say("NOTED-1", when=Match(last_user="my cat is Miso")))`; `tui.submit("my cat is Miso")`; `tui.wait_text("NOTED-1")`; `model.add(say("SIDE-MISO", when=Match(last_user="what is my cat")))`; `tui.submit("/side what is my cat?")`; `tui.wait_text("SIDE-MISO")`; `req = model.chat_requests[-1]`; `req.tool_names == []`; some message text in `req.messages` contains `my cat is Miso`; press Escape; `model.add(say("NEXT", when=Match(last_user="next")))`; `tui.submit("next")`; `tui.wait_text("NEXT")`; the last request's messages contain no `what is my cat` and no `SIDE-MISO`; `tui.quit() == 0`; `assert_consumed()`.
+- [x] **Step 2: Run, verify it passes** (C4 already implemented): `uv run pytest tests/e2e/hermetic/test_g6_fork_side.py -q`. If it fails, fix the product code, not the test.
+- [x] **Step 3: Commit** `git commit -m "test(side): hermetic e2e for /side"`
 
 ### Task C6: Gates + PR C
 
