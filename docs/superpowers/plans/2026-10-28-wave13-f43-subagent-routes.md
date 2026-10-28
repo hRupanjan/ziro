@@ -125,16 +125,16 @@
   - `def models_yaml_layers() -> list[tuple[Path, str, bool]]`: `(path, layer_name, untrusted)` for each `<layer>/models.yaml` that exists, most specific first (decision 8).
   - `def load_models_config() -> ModelsConfig`
 
-- [ ] **Step 1: Write the failing tests** (helper `_user(text)` writes `Path(os.environ["ZIRO_HOME"]) / "models.yaml"`; helper `_project(tmp_path, monkeypatch, text, trusted)` writes `root/.ziro/models.yaml`, sets `ZIRO_PROJECT`, and calls `trust.record_trust(root)` when `trusted`):
+- [x] **Step 1: Write the failing tests** (helper `_user(text)` writes `Path(os.environ["ZIRO_HOME"]) / "models.yaml"`; helper `_project(tmp_path, monkeypatch, text, trusted)` writes `root/.ziro/models.yaml`, sets `ZIRO_PROJECT`, and calls `trust.record_trust(root)` when `trusted`):
   - `test_no_files_gives_defaults`: `load_models_config() == ModelsConfig()` and `.long_context_tokens == 200000`.
   - `test_capabilities_merge_most_specific_wins`: user `capabilities: {openrouter: {a/m: {vision: true, tools: false}}}`, trusted project `capabilities: {openrouter: {a/m: {vision: false}}}` -> `capabilities["openrouter"]["a/m"] == {"vision": False, "tools": False}`.
   - `test_untrusted_project_may_only_set_false`: untrusted project `capabilities: {openrouter: {a/m: {vision: true, reasoning: false, context_length: 999}}}` -> `{"reasoning": False}`.
   - `test_untrusted_long_context_tokens_can_only_narrow`: user `long_context_tokens: 300000`; untrusted project `100000` -> `300000`; untrusted project `400000` -> `400000`; trusted project `100000` -> `100000`.
   - `test_loader_skips_bad_entries_keeps_good`: user `long_context_tokens: big` and `capabilities: {openrouter: [1], anthropic: {c: {vision: maybe, tools: true, colour: red}}}` -> `long_context_tokens == 200000`, `capabilities == {"anthropic": {"c": {"tools": True}}}`; a second case with user file text `tiers: [x` (YAML error) plus trusted project `long_context_tokens: 250000` -> `250000`, no exception.
-- [ ] **Step 2: Run** `uv run pytest tests/test_models_config.py -q -p no:cacheprovider`. Expected: FAIL (ImportError).
-- [ ] **Step 3: Implement** per decisions 5, 7, 8, 9. Walk `models_yaml_layers()` from least to most specific so later writes win per `(provider, model, field)`. `yaml.safe_load`; on `(OSError, ValueError, yaml.YAMLError)` or non-dict, `logger.warning` and skip the layer. Import `_untrusted_project_ziro`, `_is_within` from `ziro.core.agent_profiles` inside the function.
-- [ ] **Step 4: Run** the test file. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(config): load capability overrides from layered models.yaml`.
+- [x] **Step 2: Run** `uv run pytest tests/test_models_config.py -q -p no:cacheprovider`. Expected: FAIL (ImportError).
+- [x] **Step 3: Implement** per decisions 5, 7, 8, 9. Walk `models_yaml_layers()` from least to most specific so later writes win per `(provider, model, field)`. `yaml.safe_load`; on `(OSError, ValueError, yaml.YAMLError)` or non-dict, `logger.warning` and skip the layer. Import `_untrusted_project_ziro`, `_is_within` from `ziro.core.agent_profiles` inside the function.
+- [x] **Step 4: Run** the test file. Expected: PASS.
+- [x] **Step 5: Commit** `feat(config): load capability overrides from layered models.yaml`.
 
 ### Task 3: `ModelCapabilities` and `model_capabilities()`
 
