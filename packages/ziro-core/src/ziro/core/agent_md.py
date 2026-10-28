@@ -30,12 +30,16 @@ metadata.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from ziro.skills.frontmatter import split_frontmatter
 
 AGENT_MD_SUFFIX = ".agent.md"
+
+# Capability names a subagent may demand of its route (``requires:`` frontmatter).
+REQUIREMENTS: tuple[str, ...] = ("vision", "reasoning", "long_context")
 
 
 @dataclass(frozen=True)
@@ -70,3 +74,25 @@ def parse_agent_md(path: Path) -> tuple[dict[str, object], str]:
 def parse_agent_md_text(text: str) -> tuple[dict[str, object], str]:
     """Split text into frontmatter and body: the D86 splitter (``ziro.skills.frontmatter``)."""
     return split_frontmatter(text)
+
+
+def parse_requires(frontmatter: Mapping[str, object]) -> tuple[tuple[str, ...], list[str]]:
+    """``requires:`` -> ``(known values in file order, deduped; unknown values)``.
+
+    Unknown values are reported, never enforced (the doctor flags them). A
+    non-list value is unknown as a whole.
+    """
+    value = frontmatter.get("requires")
+    if value is None:
+        return (), []
+    if not isinstance(value, list):
+        return (), [repr(value)]
+    known: list[str] = []
+    unknown: list[str] = []
+    for item in value:
+        if isinstance(item, str) and item in REQUIREMENTS:
+            if item not in known:
+                known.append(item)
+        else:
+            unknown.append(item if isinstance(item, str) else repr(item))
+    return tuple(known), unknown

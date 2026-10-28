@@ -180,6 +180,9 @@ class AgentProfile:
     max_turns: int | None = None
     preload_skills: tuple[str, ...] = ()
     force_background: bool = False
+    # Capabilities every route for this subagent must have (``requires:`` in a
+    # built-in ``.agent.md``; see ``ziro/subagents/routes.py``). Plugin agents keep ().
+    requires: tuple[str, ...] = ()
     color: str | None = None
     agent_shell: bool = False
     auto_compact_window: int | None = None
@@ -803,6 +806,11 @@ def subagent_profile(
             agent_md_path=agent_md_path,
             definition=definition,
         )
+    from ziro.core.agent_md import parse_requires
+
+    requires, unknown = parse_requires(frontmatter)
+    if unknown:
+        _config_log.warning("subagent %s: ignoring unknown requires: %s", agent_id, ", ".join(unknown))
     return AgentProfile(
         agent_id=agent_id,
         name=_fm_str(frontmatter, "name") or agent_id,
@@ -816,6 +824,7 @@ def subagent_profile(
         skills=_fm_list(frontmatter, "skills"),
         omit_agents_md=_fm_bool(frontmatter, "omit_agents_md") or _fm_bool(frontmatter, "omitClaudeMd"),
         definition=definition,
+        requires=requires,
     )
 
 

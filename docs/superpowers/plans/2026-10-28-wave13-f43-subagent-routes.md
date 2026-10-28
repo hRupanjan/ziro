@@ -299,13 +299,13 @@
 **Interfaces:**
 - Produces: `REQUIREMENTS: tuple[str, ...] = ("vision", "reasoning", "long_context")`; `def parse_requires(frontmatter: Mapping[str, object]) -> tuple[tuple[str, ...], list[str]]` (`(known in file order deduped, unknown)`; a non-list value gives `((), [repr(value)])`); `AgentProfile.requires: tuple[str, ...] = ()`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_parse_requires`: `parse_requires({"requires": ["vision", "telepathy", "vision", "reasoning"]}) == (("vision", "reasoning"), ["telepathy"])`; `parse_requires({}) == ((), [])`.
   - `test_subagent_profile_reads_requires`: a tmp `x.agent.md` with `requires: [long_context, nope]` loaded via `_load_subagent_md` -> `profile.requires == ("long_context",)`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_subagent_md.py -q -p no:cacheprovider`. Expected: FAIL.
-- [ ] **Step 3: Implement**; `subagent_profile` sets `requires=parse_requires(frontmatter)[0]` and logs `logger.warning` naming unknown values.
-- [ ] **Step 4: Run** the file. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(subagents): requires frontmatter on agent.md`.
+- [x] **Step 2: Run** `uv run pytest tests/test_subagent_md.py -q -p no:cacheprovider`. Expected: FAIL.
+- [x] **Step 3: Implement**; `subagent_profile` sets `requires=parse_requires(frontmatter)[0]` and logs `logger.warning` naming unknown values.
+- [x] **Step 4: Run** the file. Expected: PASS.
+- [x] **Step 5: Commit** `feat(subagents): requires frontmatter on agent.md`.
 
 ### Task 13: `subagents/routes.py`
 
