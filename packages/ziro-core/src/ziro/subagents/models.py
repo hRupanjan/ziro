@@ -31,6 +31,15 @@ class SubagentModelDefault(BaseModel):
     reasoning_effort: str | None = None
 
 
+class RoutingPolicy(BaseModel):
+    """Provider-neutral limits on the ``route`` a parent passes to a spawn tool
+    (``instance:tier``, see ``ziro/subagents/routes.py``)."""
+
+    enabled: bool = True                 # false: any route is refused; effort still accepted
+    allowed_providers: list[str] = []    # [] = every credentialed instance
+    allowed_tiers: list[str] = []        # [] = every tier
+
+
 class SpawnPolicy(BaseModel):
     """Per-parent subagent rails (``ziro/agents/<id>/subagent_policy.yaml``).
 
@@ -70,6 +79,9 @@ class SpawnPolicy(BaseModel):
     # subagent's own .agent.md field > model_defaults[agent_id][provider] >
     # model_defaults["default"][provider] > tier fallback (${EXECUTION_MODEL}).
     model_defaults: dict[str, dict[str, SubagentModelDefault]] = {}
+    # Which routes a parent may pick for a child. Routing changes the child's
+    # provider and model only, never its tools or permissions.
+    routing: RoutingPolicy = RoutingPolicy()
 
     @field_validator("allowed_children", "denylist")
     @classmethod

@@ -104,3 +104,15 @@ def test_resolve_falls_through_to_default_when_agent_entry_missing_provider(monk
     models, effort = resolve_subagent_run_config("scout", "openrouter", profile, policy)
     assert models == ["default/openrouter-model"]
     assert effort == "low"
+
+
+def test_spawn_policy_routing_defaults_and_parse():
+    from ziro.subagents.models import RoutingPolicy, SpawnPolicy
+
+    assert SpawnPolicy().routing == RoutingPolicy(
+        enabled=True, allowed_providers=[], allowed_tiers=[]
+    )
+    policy = SpawnPolicy.model_validate(
+        {"routing": {"enabled": False, "allowed_tiers": ["fast_execution"]}}
+    )
+    assert policy.routing.allowed_tiers == ["fast_execution"]

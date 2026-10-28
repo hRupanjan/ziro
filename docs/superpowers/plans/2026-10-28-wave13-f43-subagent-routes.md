@@ -284,11 +284,11 @@
 **Interfaces:**
 - Produces: `class RoutingPolicy(BaseModel): enabled: bool = True; allowed_providers: list[str] = []; allowed_tiers: list[str] = []`; `SpawnPolicy.routing: RoutingPolicy = RoutingPolicy()`.
 
-- [ ] **Step 1: Write the failing test** `test_spawn_policy_routing_defaults_and_parse`: `SpawnPolicy().routing == RoutingPolicy(enabled=True, allowed_providers=[], allowed_tiers=[])`; `SpawnPolicy.model_validate({"routing": {"enabled": False, "allowed_tiers": ["fast_execution"]}}).routing.allowed_tiers == ["fast_execution"]`.
-- [ ] **Step 2: Run** it. Expected: FAIL.
-- [ ] **Step 3: Implement**; field comment documents spec 5.4 semantics. Run `uv run ziro schema --write`.
-- [ ] **Step 4: Run** the test file, `uv run ziro schema --check`, `uv run pytest tests/test_config_doctor.py::test_bundled_and_repo_config_clean -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** (include regenerated schemas) `feat(subagents): routing block in subagent policy`.
+- [x] **Step 1: Write the failing test** `test_spawn_policy_routing_defaults_and_parse`: `SpawnPolicy().routing == RoutingPolicy(enabled=True, allowed_providers=[], allowed_tiers=[])`; `SpawnPolicy.model_validate({"routing": {"enabled": False, "allowed_tiers": ["fast_execution"]}}).routing.allowed_tiers == ["fast_execution"]`.
+- [x] **Step 2: Run** it. Expected: FAIL.
+- [x] **Step 3: Implement**; field comment documents spec 5.4 semantics. Run `uv run ziro schema --write`.
+- [x] **Step 4: Run** the test file, `uv run ziro schema --check`, `uv run pytest tests/test_config_doctor.py::test_bundled_and_repo_config_clean -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** (include regenerated schemas) `feat(subagents): routing block in subagent policy`.
 
 ### Task 12: `requires:` frontmatter
 
