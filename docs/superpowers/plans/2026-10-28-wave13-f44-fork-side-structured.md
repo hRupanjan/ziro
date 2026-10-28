@@ -253,7 +253,7 @@ git commit -m "feat(fork): fork points and settled snapshot helpers"
   - `async def fork_thread(thread_id: str, *, at_message_id: str | None = None, name: str | None = None, checkpointer: BaseCheckpointSaver) -> str` returns the new thread id; raises `ForkRefused` with the Decision 8 texts; writes nothing on refusal.
   - `async def fork_session(thread_id: str) -> str`: opens `ziro.memory.checkpointer.get_checkpointer()` (import inside the function) and calls `fork_thread` at the latest reply.
 
-- [ ] **Step 1: Write the failing tests** (tiny graph from the PR A preamble)
+- [x] **Step 1: Write the failing tests** (tiny graph from the PR A preamble)
   - `test_fork_at_latest_copies_messages_and_original_unchanged`: one turn; record `before = [(t.checkpoint["id"], [m.id for m in t.checkpoint["channel_values"]["messages"]]) async for t in saver.alist(thread_config("t"))]`; `new = await fork_thread("t", checkpointer=saver)`; `re.fullmatch(r"[0-9a-f]{32}", new)`; fork messages ids `== ["h-1","ai-1"]`; run a second turn on `new`; recompute `before` for `"t"` and assert equal.
   - `test_fork_at_n_drops_later_messages_and_keeps_state_at_that_point`: two turns; `fork_thread("t", at_message_id="ai-1", ...)`; fork values: message ids `["h-1","ai-1"]`, `tool_permissions == ["grant-1"]`, `running_summary == "sum-1"`.
   - `test_fork_takes_latest_checkpoint_ending_on_reply`: one turn; fork; fork values `running_summary == "sum-1"` (written by `post`, a later checkpoint than `respond`'s).
@@ -264,8 +264,8 @@ git commit -m "feat(fork): fork points and settled snapshot helpers"
   - `test_fork_refuses_when_no_checkpoint_ends_on_reply`: two turns; prune `saver.storage["t"][""]` to only the newest checkpoint; fork at `ai-1` raises `No saved checkpoint ends on that reply (its history was cleared).`
   - `test_fork_copies_index_entry`: after `record_turn("t", ...)`, fork with `name="exp"`: index entry for new id has `title == "exp"` and `forked_from.message_id == "ai-1"`.
   - `test_sdk_exports_fork_thread` in `tests/test_sdk_surface.py`: add `"fork_thread"` to the pinned set; `import ziro; ziro.fork_thread is ziro.state.fork.fork_thread`.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_session_fork.py tests/test_sdk_surface.py -q`
-- [ ] **Step 3: Implement `fork_thread`**
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_session_fork.py tests/test_sdk_surface.py -q`
+- [x] **Step 3: Implement `fork_thread`**
 
 ```python
 values = await latest_values(checkpointer, thread_id)
@@ -299,8 +299,8 @@ return new_id
 
 If `at_message_id` is given but `points` is empty, raise the "Nothing to fork yet" refusal. `ziro/__init__.py`: `if name == "fork_thread": from ziro.state.fork import fork_thread; return fork_thread` and a `TYPE_CHECKING` import.
 
-- [ ] **Step 4: Run, verify PASS** (same command).
-- [ ] **Step 5: Commit** `git commit -m "feat(fork): fork_thread copies a settled checkpoint to a new thread"`
+- [x] **Step 4: Run, verify PASS** (same command).
+- [x] **Step 5: Commit** `git commit -m "feat(fork): fork_thread copies a settled checkpoint to a new thread"`
 
 ### Task A4: Shared media and subagent transcripts survive
 

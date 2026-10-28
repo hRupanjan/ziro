@@ -5,13 +5,18 @@ checkpoint of the source whose messages end on that reply; nothing is re-run
 and the source is never modified."""
 from __future__ import annotations
 
+import copy
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import cast
 
 from langchain_core.messages import AIMessage, BaseMessage
+from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointMetadata, CheckpointTuple
 
 from ziro.graph.state import MONITOR_WAKE, is_synthetic_human
-from ziro.state.threads_index import title_from_content
+from ziro.state.snapshot import latest_values, thread_config
+from ziro.state.threads_index import fork_entry, title_from_content
 
 NOTHING_TO_FORK = "Nothing to fork yet: this thread has no agent reply."
 OUT_OF_RANGE = "No agent reply {n}: pick 1-{k}."
@@ -63,3 +68,47 @@ def resolve_fork_target(points: Sequence[ForkPoint], n: int | None) -> str:
 
 def fork_notice(source: str, new: str) -> str:
     return f"Forked {source} to {new}. Return to the original with /thread {source}."
+
+
+async def fork_thread(
+    thread_id: str, *, at_message_id: str | None = None, name: str | None = None,
+    checkpointer: BaseCheckpointSaver,
+) -> str:
+    """Copy ``thread_id``'s settled state at an agent reply (default: the latest)
+    to a new thread and return its id. Raises ``ForkRefused``; writes nothing then."""
+    values = await latest_values(checkpointer, thread_id)
+    if values is None:
+        raise ForkRefused(UNKNOWN_THREAD.format(thread_id=thread_id))
+    points = fork_points(cast("list[BaseMessage]", values.get("messages") or []))
+    if at_message_id is None or not points:
+        target = resolve_fork_target(points, None)
+    elif at_message_id in {p.message_id for p in points}:
+        target = at_message_id
+    else:
+        raise ForkRefused(NOT_ELIGIBLE.format(k=len(points)))
+    chosen: CheckpointTuple | None = None
+    async for tup in checkpointer.alist(thread_config(thread_id)):  # newest first
+        # the next turn's first checkpoint still ends on the reply but holds its user message in __start__
+        if (tup.metadata or {}).get("source") == "input":
+            continue
+        msgs = tup.checkpoint["channel_values"].get("messages") or []
+        if msgs and msgs[-1].id == target:
+            chosen = tup
+            break
+    if chosen is None:
+        raise ForkRefused(NO_CHECKPOINT)
+    new_id = uuid.uuid4().hex
+    cp = copy.deepcopy(chosen.checkpoint)
+    meta = {**(chosen.metadata or {}), "source": "fork", "forked_from": {"thread": thread_id, "message_id": target}}
+    # every channel version, so split-blob savers (Postgres) write every channel
+    await checkpointer.aput(thread_config(new_id), cp, cast("CheckpointMetadata", meta), dict(cp["channel_versions"]))
+    fork_entry(thread_id, new_id, title=name, message_id=target)
+    return new_id
+
+
+async def fork_session(thread_id: str) -> str:
+    """Fork ``thread_id`` at its latest reply on the configured checkpointer (``--fork-session``)."""
+    from ziro.memory.checkpointer import get_checkpointer
+
+    async with get_checkpointer() as checkpointer:
+        return await fork_thread(thread_id, checkpointer=checkpointer)

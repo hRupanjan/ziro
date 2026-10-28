@@ -25,6 +25,7 @@ __all__ = [
     "ToolConfig",
     "Guardrails",
     "PluginConfig",
+    "fork_thread",
 ]
 
 try:
@@ -37,6 +38,7 @@ if TYPE_CHECKING:  # for type-checkers / IDEs only — no runtime import cost
     from ziro.agent import Agent, Ziro, create_agent
     from ziro.capabilities.handle import CapabilitiesHandle
     from ziro.spec import AgentSpec, Guardrails, PluginConfig, ToolConfig
+    from ziro.state.fork import fork_thread
     from ziro.types import StreamEvent, TurnResult
 
 
@@ -57,6 +59,10 @@ def __getattr__(name: str):
         from ziro import types
 
         return getattr(types, name)
+    if name == "fork_thread":
+        from ziro.state.fork import fork_thread
+
+        return fork_thread
     raise AttributeError(f"module 'ziro' has no attribute {name!r}")
 
 

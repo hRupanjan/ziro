@@ -1,14 +1,17 @@
 """F44 Part A: session fork (fork points, fork_thread, shared state)."""
 from __future__ import annotations
 
+import re
+
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from ziro.graph.state import MONITOR_WAKE, STOP_CONTINUE_TAG, AgentState
-from ziro.state.fork import ForkPoint, ForkRefused, fork_notice, fork_points, resolve_fork_target
-from ziro.state.snapshot import latest_values
+from ziro.state.fork import ForkPoint, ForkRefused, fork_notice, fork_points, fork_thread, resolve_fork_target
+from ziro.state.snapshot import latest_messages, latest_values, thread_config
+from ziro.state.threads_index import load_index, record_turn
 
 
 @pytest.fixture(autouse=True)
@@ -84,3 +87,128 @@ def test_fork_notice_text():
 
 async def test_latest_values_none_for_unknown_thread():
     assert await latest_values(MemorySaver(), "nope") is None
+
+
+# ---- Task A3: fork_thread ----------------------------------------------------
+
+
+async def _history(saver, tid: str) -> list[tuple[str, list[str]]]:
+    return [(t.checkpoint["id"], [m.id for m in t.checkpoint["channel_values"].get("messages", [])])
+            async for t in saver.alist(thread_config(tid))]
+
+
+async def _fork_msgs(saver, tid: str) -> list[BaseMessage]:
+    return await latest_messages(saver, tid) or []
+
+
+async def test_fork_at_latest_copies_messages_and_original_unchanged():
+    saver = MemorySaver()
+    graph = _tiny_graph(saver)
+    await _turn(graph, "t", "q1", 1)
+    before = await _history(saver, "t")
+    new = await fork_thread("t", checkpointer=saver)
+    assert re.fullmatch(r"[0-9a-f]{32}", new)
+    assert [m.id for m in await _fork_msgs(saver, new)] == ["h-1", "ai-1"]
+    await _turn(graph, new, "q2", 2)
+    assert await _history(saver, "t") == before
+
+
+async def test_fork_at_n_drops_later_messages_and_keeps_state_at_that_point():
+    saver = MemorySaver()
+    graph = _tiny_graph(saver)
+    await _turn(graph, "t", "q1", 1)
+    await _turn(graph, "t", "q2", 2)
+    new = await fork_thread("t", at_message_id="ai-1", checkpointer=saver)
+    values = await latest_values(saver, new) or {}
+    assert [m.id for m in values["messages"]] == ["h-1", "ai-1"]
+    assert values["tool_permissions"] == ["grant-1"] and values["running_summary"] == "sum-1"
+
+
+async def test_fork_takes_latest_checkpoint_ending_on_reply():
+    saver = MemorySaver()
+    await _turn(_tiny_graph(saver), "t", "q1", 1)
+    new = await fork_thread("t", checkpointer=saver)
+    assert (await latest_values(saver, new) or {})["running_summary"] == "sum-1"
+
+
+async def test_fork_skips_next_turn_input_checkpoint():
+    saver = MemorySaver()
+    graph = _tiny_graph(saver)
+    await _turn(graph, "t", "q1", 1)
+    await _turn(graph, "t", "q2", 2)
+    new = await fork_thread("t", at_message_id="ai-1", checkpointer=saver)
+    assert "__start__" not in (await latest_values(saver, new) or {})
+    await _turn(graph, new, "q3", 3)
+    assert [m.content for m in await _fork_msgs(saver, new)] == ["q1", "re:q1", "q3", "re:q3"]
+
+
+async def test_fork_metadata_marks_fork():
+    saver = MemorySaver()
+    await _turn(_tiny_graph(saver), "t", "q1", 1)
+    new = await fork_thread("t", checkpointer=saver)
+    tup = await saver.aget_tuple(thread_config(new))
+    assert tup is not None
+    assert tup.metadata["source"] == "fork"
+    assert tup.metadata["forked_from"] == {"thread": "t", "message_id": "ai-1"}
+
+
+async def _all_checkpoints(saver) -> int:
+    return len([t async for t in saver.alist(None)])
+
+
+async def test_fork_refuses_user_message_and_mid_turn_targets():
+    saver = MemorySaver()
+    graph = _tiny_graph(saver)
+    await _turn(graph, "t", "q1", 1)
+    msg = r"^That message is not an agent reply that ends a turn\. Fork from replies 1-1 \(/fork pick lists them\)\.$"
+    count = await _all_checkpoints(saver)
+    with pytest.raises(ForkRefused, match=msg):
+        await fork_thread("t", at_message_id="h-1", checkpointer=saver)
+    assert await _all_checkpoints(saver) == count
+    await graph.aupdate_state(
+        {"configurable": {"thread_id": "t"}},
+        {"messages": [AIMessage("", id="tc", tool_calls=[{"id": "c1", "name": "t", "args": {}}]),
+                      ToolMessage("r", tool_call_id="c1", id="tr"), AIMessage("done", id="ai-x")]},
+        as_node="respond",
+    )
+    count = await _all_checkpoints(saver)
+    with pytest.raises(ForkRefused, match=msg):
+        await fork_thread("t", at_message_id="tc", checkpointer=saver)
+    assert await _all_checkpoints(saver) == count
+    assert load_index() == {}
+
+
+async def test_fork_refuses_empty_and_unknown_threads():
+    saver = MemorySaver()
+    with pytest.raises(ForkRefused, match=r"^No saved conversation for thread nope\.$"):
+        await fork_thread("nope", checkpointer=saver)
+    g = StateGraph(AgentState)
+    g.add_node("noop", lambda s: {})
+    g.add_edge(START, "noop")
+    g.add_edge("noop", END)
+    await g.compile(checkpointer=saver).ainvoke({"messages": [HumanMessage("q", id="h")]},
+                                                {"configurable": {"thread_id": "h"}})
+    with pytest.raises(ForkRefused, match=r"^Nothing to fork yet: this thread has no agent reply\.$"):
+        await fork_thread("h", checkpointer=saver)
+
+
+async def test_fork_refuses_when_no_checkpoint_ends_on_reply():
+    saver = MemorySaver()
+    graph = _tiny_graph(saver)
+    await _turn(graph, "t", "q1", 1)
+    await _turn(graph, "t", "q2", 2)
+    newest = max(saver.storage["t"][""])
+    saver.storage["t"][""] = {newest: saver.storage["t"][""][newest]}
+    with pytest.raises(ForkRefused, match=r"^No saved checkpoint ends on that reply \(its history was cleared\)\.$"):
+        await fork_thread("t", at_message_id="ai-1", checkpointer=saver)
+
+
+async def test_fork_copies_index_entry():
+    saver = MemorySaver()
+    graph = _tiny_graph(saver)
+    await _turn(graph, "t", "q1", 1)
+    record_turn("t", "u1", "default", "q1")
+    await _turn(graph, "t", "q2", 2)
+    new = await fork_thread("t", at_message_id="ai-1", name="exp", checkpointer=saver)
+    entry = load_index()[new]
+    assert entry["title"] == "exp" and entry["forked_from"]["message_id"] == "ai-1"
