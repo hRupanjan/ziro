@@ -229,6 +229,21 @@ def test_copied_subagent_ref_resolves_transcript():
     assert load_transcript(store, {"configurable": {"thread_id": "f1"}}, "src::sub::scout::1", 1000) == "child said hi"
 
 
+def test_transcript_resolves_past_a_deleted_middle_fork():
+    """src -> a -> b, then a is deleted: b still reads src's transcript through its stored ancestors (#223)."""
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.state.threads_index import delete_entry, fork_entry
+    from ziro.subagents.orchestrator import load_transcript
+
+    store = InMemoryStore()
+    store.put(("subagent_runs", "src"), "src::sub::scout::1", {"transcript": "child said hi"})
+    fork_entry("src", "a", title=None, message_id="m1")
+    fork_entry("a", "b", title=None, message_id="m2")
+    delete_entry("a")
+    assert load_transcript(store, {"configurable": {"thread_id": "b"}}, "src::sub::scout::1", 1000) == "child said hi"
+
+
 async def test_image_in_copied_message_loads_after_original_deleted(tmp_path, monkeypatch):
     from ziro.io import media_store
     from ziro.memory.checkpointer import delete_thread
