@@ -33,9 +33,10 @@ def _legacy_dir(thread_id: str) -> str:
 
 
 def thread_dir(thread_id: str) -> str:
-    # the hash of the raw id keeps ids that sanitize alike ("a b", "a_b") apart (#219)
+    # the hash of the raw id keeps ids that sanitize alike ("a b", "a_b") apart (#219), so the
+    # readable prefix can be cut short enough for Windows' 260-char paths (nested subagent ids)
     digest = hashlib.sha256(thread_id.encode("utf-8", "surrogatepass")).hexdigest()[:16]
-    return f"{_legacy_dir(thread_id)}-{digest}"
+    return f"{_legacy_dir(thread_id)[:48]}-{digest}"
 
 
 def put(data: bytes, ext: str, thread_id: str) -> str:
@@ -72,5 +73,6 @@ def clear_thread(thread_id: str, others: Iterable[str] = ()) -> None:
     root = media_root()
     shutil.rmtree(root / thread_dir(thread_id), ignore_errors=True)
     legacy = _legacy_dir(thread_id)
-    if legacy not in {_legacy_dir(t) for t in others}:
+    # lower(): on macOS/Windows "A_b" and "a_b" were one dir
+    if legacy.lower() not in {_legacy_dir(t).lower() for t in others}:
         shutil.rmtree(root / legacy, ignore_errors=True)

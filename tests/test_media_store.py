@@ -50,6 +50,12 @@ def test_thread_ids_with_colons_are_sanitized():
     assert key.split("/")[0].startswith("job__alice__ab12-")
 
 
+def test_long_thread_ids_get_short_distinct_dirs():
+    a, b = "u_a_12345678" + "::sub::researcher::1" * 20, "u_a_12345678" + "::sub::researcher::1" * 21
+    assert len(media_store.thread_dir(a)) <= 65 and media_store.thread_dir(a) != media_store.thread_dir(b)
+    assert media_store.get(media_store.put(b"x", ".png", a)) == b"x"
+
+
 def test_get_rejects_traversal_and_missing():
     assert media_store.get("../../etc/passwd") is None
     assert media_store.get("t1/" + "0" * 64 + ".png") is None
