@@ -84,3 +84,19 @@ def test_a_loaded_core_tool_is_bound_once() -> None:
     core = _tool("run_shell", "local")
     reg.register(core, "shell")
     assert _bound(reg, [core], ["shell:run_shell"]) == ["run_shell"]
+
+
+def test_a_renamed_mcp_tool_never_takes_the_submit_result_name() -> None:
+    # Server `submit` + tool `result` clashing with another `result` would be offered as
+    # `submit_result`, a name #221 reserves for the structured result tool.
+    reg = ToolRegistry()
+    ingest_mcp_tools(reg, {"submit": [_tool("result", "mcp")], "other": [_tool("result", "other")]})
+    llm = MagicMock()
+    llm.bind_tools.return_value = llm
+    llm.invoke.side_effect = lambda *a, **k: AIMessage("ok")
+    node = make_agent_node(llm, reg, [], [], InMemoryStore())
+    node({"messages": [HumanMessage("hi")], "active_tools": ["submit:result", "other:result"]},
+         {"configurable": {"thread_id": "t", "response_format": {"type": "object"}}})
+    bound = llm.bind_tools.call_args[0][0]
+    named = [t for t in bound if t.name == "submit_result"]
+    assert len(named) == 1 and "from mcp" not in named[0].description, [t.name for t in bound]

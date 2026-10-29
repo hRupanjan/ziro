@@ -495,11 +495,14 @@ def make_agent_node(
         if isinstance(fmt, Mapping):
             from ziro.subagents.structured import (
                 MAX_SUBMIT_RETRIES,
+                SUBMIT_RESULT,
                 accepted_result,
                 failed_submissions,
                 submit_result_tool,
             )
 
+            # The tool node answers this name itself, so a loaded tool renamed to it (#223) is never offered.
+            tools = [t for t in tools if t.name != SUBMIT_RESULT]
             if failed_submissions(msgs) <= MAX_SUBMIT_RETRIES and not (
                 _capped and accepted_result(msgs) is not None
             ):
