@@ -377,10 +377,11 @@ Graph is provider-agnostic. Top level = cross-provider infra only; each provider
   The file is per home (`custom_providers_file()`, under `ZIRO_HOME`); never read another home's.
   A header value may hold `{thread_id}` (`{session_id}`): the OpenAI/Anthropic/OpenRouter adapters fill
   it per request from the call's thread id (`adapter.split_session_headers`/`session_headers`).
-  F54: OpenAI requests carry `prompt_cache_key` and OpenRouter requests `x-session-id`, both a sha256 of
-  the root of the thread's `forked_from` chain, never the raw id (`adapter.cache_routing_key`); `models.yaml`
-  `cache.routing_hints: false` turns both off; a gateway that rejects `prompt_cache_key` loses it
-  after one 400. opencode.ai
+  F54: OpenAI requests carry `prompt_cache_key` and OpenRouter requests `x-session-id`, both an HMAC-SHA256 of
+  the root of the thread's `forked_from` chain keyed by a random per-home salt (`<ZIRO_HOME>/cache_salt`, 0600),
+  never the raw id (`adapter.cache_routing_key`); `models.yaml`
+  `cache.routing_hints: false` turns both off; a gateway that rejects `prompt_cache_key` as an unknown
+  parameter (400/422) loses it after one rejection. opencode.ai
   endpoints get `x-opencode-session` by default (else 400 MissingSessionID).
 - **`ziro/core/config.py`** stays a thin wrapper: `get_llm()`/`get_agent_llm()`/`get_summary_llm()`/
   `get_reflection_llm()` resolve env precedence + `profile.provider`, then delegate to `build_adapter`.

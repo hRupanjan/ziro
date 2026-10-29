@@ -16,10 +16,13 @@ from ziro.state.threads_index import fork_root
 
 
 def _k(raw: str) -> str:
-    """The hashed key a raw root thread id is sent as."""
+    """The hashed key a raw root thread id is sent as (salted per home, #223)."""
     import hashlib
+    import hmac
 
-    return hashlib.sha256(f"ziro-cache-routing:v1:{raw}".encode()).hexdigest()[:32]
+    from ziro.llm.adapter import _install_salt
+
+    return hmac.new(_install_salt(), f"ziro-cache-routing:v1:{raw}".encode(), hashlib.sha256).hexdigest()[:32]
 
 _CHAIN = {
     "C": {"forked_from": {"thread": "B", "message_id": "m2"}},

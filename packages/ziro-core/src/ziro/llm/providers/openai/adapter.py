@@ -5,6 +5,7 @@ construction / re-applied on bind_tools) verbatim; only ``build()`` differs
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import AsyncIterator, Iterator
 
@@ -25,9 +26,21 @@ from ziro.llm.adapter import (
 from ziro.llm.models import Connection, GenParams
 
 
+# "Unrecognized request argument", "Unknown parameter", "Extra inputs are not permitted", ...
+_UNKNOWN_PARAM = re.compile(
+    r"\b(unknown|unrecogni[sz]ed|unsupported|unexpected)\b[\w ]{0,20}?\b(param(eter)?|argument|field|key|propert(y|ies)|input)s?\b"
+    r"|\bextra (inputs?|fields?|param(eter)?s?|arguments?) (are |is )?not (permitted|allowed)",
+    re.IGNORECASE,
+)
+
+
 def _rejects_cache_key(exc: BaseException) -> bool:
-    """A gateway's 400/422 naming ``prompt_cache_key`` (F54 Decision 19)."""
-    return getattr(exc, "status_code", None) in (400, 422) and "prompt_cache_key" in str(exc)
+    """A gateway's 400/422 refusing ``prompt_cache_key`` as an unknown parameter (F54 Decision 19).
+
+    Any other 400 that merely names it (an echoed request body, a bad value) keeps the key."""
+    text = str(exc)
+    return (getattr(exc, "status_code", None) in (400, 422) and "prompt_cache_key" in text
+            and _UNKNOWN_PARAM.search(text) is not None)
 
 
 class OpenAIAdapter(LLMAdapter):

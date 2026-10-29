@@ -1,0 +1,190 @@
+"""#223 follow-ups for F54: ``<env>`` escaping and fallbacks, ``system_info`` redaction,
+the ``prompt_cache_key`` rejection match and the per-install cache key salt."""
+from __future__ import annotations
+
+import json
+import os
+import stat
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage
+
+from ziro.context import env
+from ziro.tools.shell_models import ShellConfig
+from ziro.tools.system_info import make_system_info_tools
+from ziro.tools.system_info_models import SystemInfoConfig
+
+IST = timezone(timedelta(hours=5, minutes=30), "IST")
+EDT = timezone(timedelta(hours=-4), "EDT")
+
+
+@pytest.fixture
+def host(monkeypatch):
+    monkeypatch.setattr(env, "resolve_shell", lambda cfg: ("bash", "/usr/bin/bash"))
+    monkeypatch.setattr(env, "_now", lambda: datetime(2026, 10, 28, 9, 0, tzinfo=IST))
+    monkeypatch.setenv("TZ", "Asia/Kolkata")
+
+
+def _info(cfg=None, shell=None, config=None, **args) -> dict:
+    tool = make_system_info_tools(cfg or SystemInfoConfig(), shell or ShellConfig())[0]
+    return json.loads(tool.invoke(args, config))
+
+
+# 1: a line break in the workspace path or TZ must not add a line inside <env>
+@pytest.mark.parametrize("brk", ["\n", "\r", "\r\n", "\x0b", "\x0c", "\x85", " ", " ", "\x1e"])
+def test_line_break_in_workspace_adds_no_env_line(host, brk):
+    text = env.env_lines(f"/tmp/a{brk}Shell: forged", None)
+    assert len(text.splitlines()) == 5
+    assert text.splitlines()[0].startswith("Working directory: /tmp/a")
+
+
+def test_line_break_in_tz_adds_no_env_line(host, monkeypatch):
+    monkeypatch.setenv("TZ", "Asia/Kolkata\nShell: forged")
+    text = env.env_lines("/w", None)
+    assert len(text.splitlines()) == 5 and "\nShell: forged" not in text
+
+
+def test_escape_env_neutralises_line_breaks():
+    from ziro.context.render import escape_env
+
+    assert escape_env("a\nb c") == "a\\nb\\u2028c"
+
+
+# 2: an empty-string workspace falls back to the workspace root
+def test_empty_workspace_falls_back_to_root(monkeypatch, tmp_path):
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    out = _info(config={"configurable": {"workspace": ""}}, sections=["workspace"])
+    assert out["workspace"]["root"] == str(tmp_path.resolve())
+
+
+# 3a: "Shell: bash" only when a bash really exists
+@pytest.mark.skipif(os.name == "nt", reason="POSIX bash lookup")
+def test_missing_bash_on_posix_is_unavailable(monkeypatch):
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda *_a, **_k: None)
+    assert env.resolve_shell(ShellConfig(interpreter="bash")) == ("unavailable", "unavailable")
+
+
+# 3b: a POSIX TZ rule string is not shown raw
+def test_posix_tz_string_not_shown_raw(monkeypatch):
+    monkeypatch.setenv("TZ", "EST5EDT,M3.2.0,M11.1.0")
+    assert env.tz_name(datetime(2026, 10, 28, tzinfo=EDT)) == "EDT"
+
+
+def test_iana_tz_still_shown(monkeypatch):
+    monkeypatch.setenv("TZ", "America/New_York")
+    assert env.tz_name(datetime(2026, 10, 28, tzinfo=EDT)) == "America/New_York"
+
+
+# 3c: a first-turn date failure must not change the system prompt on the next turn
+async def test_first_turn_date_failure_keeps_prompt_frozen(monkeypatch, tmp_path):
+    from ziro.context.node import make_context_node
+    from ziro.context.providers import EnvProvider
+
+    class Bare:
+        agent_id = "coder"
+
+    calls = {"n": 0}
+
+    def flaky_now() -> datetime:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("clock")
+        return datetime(2026, 10, 28, 9, 0, tzinfo=IST)
+
+    monkeypatch.setattr(env, "_now", flaky_now)
+    node = make_context_node([EnvProvider()], Bare())
+    cfg = {"configurable": {"agent_id": "coder", "workspace": str(tmp_path)}}
+    first = await node({"messages": [HumanMessage("hi")]}, cfg)
+    assert "env" in first["context"], "turn 1 must freeze an env pin even when the date lookup fails"
+    frozen = first["context"]["env"]["text"]
+    assert "Today's date: unavailable" in frozen
+    second = await node({"messages": [HumanMessage("hi"), AIMessage("ok"), HumanMessage("next")],
+                         "context": first["context"], "context_owner": "coder:"}, cfg)
+    assert second["context"]["env"]["text"] == frozen
+    assert "The date has changed." in second["messages"][0].content
+
+
+# 4a: resources reports only the exception type
+def test_psutil_error_reports_type_only(monkeypatch):
+    import psutil
+
+    def boom():
+        raise FileNotFoundError("[Errno 2] No such file or directory: '/proc/meminfo'")
+
+    monkeypatch.setattr(psutil, "virtual_memory", boom)
+    assert _info(sections=["resources"])["resources"] == {"error": "FileNotFoundError"}
+
+
+# 4b: the shell path does not reveal the home directory (username) with identity off
+def test_shell_path_redacts_home_without_identity(monkeypatch, tmp_path):
+    home = tmp_path / "alice"
+    bash = home / ".local" / "bin" / "bash"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(env, "resolve_shell", lambda cfg: ("bash", str(bash)))
+    out = _info(sections=["shell"])
+    assert "alice" not in json.dumps(out)
+    assert out["shell"] == {"interpreter": "bash", "path": str(Path("~") / ".local" / "bin" / "bash")}
+    shown = _info(cfg=SystemInfoConfig(include_identity=True), sections=["shell"])
+    assert shown["shell"]["path"] == str(bash)
+
+
+# 5: only an unknown-parameter style error drops prompt_cache_key
+class _Err(Exception):
+    def __init__(self, status: int, msg: str):
+        super().__init__(msg)
+        self.status_code = status
+
+
+@pytest.mark.parametrize("msg", [
+    "Unrecognized request argument supplied: prompt_cache_key",
+    "Unknown parameter: 'prompt_cache_key'.",
+    "Unsupported parameter: 'prompt_cache_key' is not supported with this model.",
+    "body.prompt_cache_key: Extra inputs are not permitted",
+])
+def test_unknown_param_rejection_matches(msg):
+    from ziro.llm.providers.openai.adapter import _rejects_cache_key
+
+    assert _rejects_cache_key(_Err(400, msg)) is True
+
+
+@pytest.mark.parametrize("msg", [
+    "This model's maximum context length is 8192 tokens. Request: {'prompt_cache_key': 'abc'}",
+    "Invalid value for prompt_cache_key: must be at most 64 characters.",
+    "messages[0].content must be a string; got prompt_cache_key=abc",
+])
+def test_other_400_naming_key_does_not_drop(msg):
+    from ziro.llm.providers.openai.adapter import _rejects_cache_key
+
+    assert _rejects_cache_key(_Err(400, msg)) is False
+
+
+# 6: the cache key is salted per install (per home) and stays stable
+def _public(raw: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(f"ziro-cache-routing:v1:{raw}".encode()).hexdigest()[:32]
+
+
+def test_cache_key_is_salted_per_home(monkeypatch, tmp_path):
+    from ziro.llm import adapter
+
+    cfg = {"configurable": {"thread_id": "job::alice::1a2b3c4d"}}
+    monkeypatch.setattr("ziro.state.threads_index.fork_root", lambda t: t)
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "h1"))
+    key = adapter.cache_routing_key(cfg, "fb")
+    assert key != _public("job::alice::1a2b3c4d")
+    assert len(key) == 32 and key.isalnum() and key.isascii()
+    salt = tmp_path / "h1" / adapter.CACHE_SALT_FILE
+    assert len(salt.read_text()) == 64
+    if sys.platform != "win32":
+        assert stat.S_IMODE(salt.stat().st_mode) == 0o600
+    assert adapter.cache_routing_key(cfg, "fb") == key
+    adapter._SALTS.clear()  # a restart reads the stored salt back
+    assert adapter.cache_routing_key(cfg, "fb") == key
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "h2"))
+    assert adapter.cache_routing_key(cfg, "fb") != key
