@@ -351,7 +351,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
             )]})
         return Command(update={
             "messages": [ToolMessage(_render(result, policy.transcript_max_chars), tool_call_id=tool_call_id)],
-            "subagent_runs": [result.to_ref()],  # _append_runs dedupes by run_id
+            "subagent_runs": [result.to_ref(policy.transcript_max_chars)],  # _append_runs dedupes by run_id
         })
 
     @tool
@@ -407,7 +407,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
             )
             return Command(update={
                 "messages": [ToolMessage(_render_many(results, policy.transcript_max_chars), tool_call_id=tool_call_id)],
-                "subagent_runs": [r.to_ref() for r in results],
+                "subagent_runs": [r.to_ref(policy.transcript_max_chars) for r in results],
             })
 
         # Interactive: every child detaches. max_parallel still bounds how many
