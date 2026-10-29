@@ -229,7 +229,7 @@ a coupled pair):
 
 ### Add a custom LLM provider (any OpenAI-/Anthropic-compatible endpoint, no code)
 Easiest: `ziro setup` → **"add a custom provider"**. By hand, create
-`~/.ziro/custom_providers.json`:
+`~/.ziro/custom_providers.json` (`$ZIRO_HOME/custom_providers.json` when `ZIRO_HOME` is set):
 ```json
 {
   "mylab": {

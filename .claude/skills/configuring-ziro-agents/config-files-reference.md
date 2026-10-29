@@ -694,6 +694,7 @@ DATABASE_URL=postgres://…             # set → production PostgreSQL + pgvect
 ```
 
 ### ~/.ziro/custom_providers.json
+Lives in the current home: `$ZIRO_HOME/custom_providers.json` when `ZIRO_HOME` is set.
 Adds providers with no code change. Each label reuses a native adapter (`style`)
 pointed at your endpoint:
 ```json
