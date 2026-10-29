@@ -109,3 +109,72 @@ def test_untrusted_project_model_defaults_dropped(proj):
     assert policy.model_defaults["default"]["openrouter"].model == ["good/model"]
     policy = _policy(proj, user, {"model_defaults": evil}, trusted=True)
     assert policy.model_defaults["default"]["openrouter"].model == ["evil/model"]
+
+
+def _resources(layer: Path, subagents: dict) -> None:
+    layer.mkdir(parents=True, exist_ok=True)
+    (layer / "settings.yaml").write_text(yaml.safe_dump({"resources": {"subagents": subagents}}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("user_resources", [True, False])
+def test_untrusted_resources_cannot_raise_the_subagent_caps(proj, user_resources):
+    """``resources.subagents`` outranks the per-agent caps, so an untrusted
+    project's value only narrows the effective cap (user resources or policy)."""
+    from ziro.core.resources import subagent_caps
+
+    home = Path(os.environ["ZIRO_HOME"])
+    if user_resources:
+        _resources(home, {"max_parallel": 1, "max_background": 2})
+    else:
+        _settings(home, {"max_parallel": 1, "max_background": 2})
+    _resources(proj / ".ziro", {"max_parallel": 50, "max_background": 50})
+    policy = ap.get_agent_profile("default").load_subagent_policy()
+    assert subagent_caps(policy) == (1, 2)
+    trust.record_trust(proj)
+    assert subagent_caps(ap.get_agent_profile("default").load_subagent_policy()) == (50, 50)
+
+
+def test_untrusted_resources_can_still_lower_the_subagent_caps(proj):
+    from ziro.core.resources import subagent_caps
+
+    _resources(Path(os.environ["ZIRO_HOME"]), {"max_parallel": 3, "max_background": 4})
+    _resources(proj / ".ziro", {"max_parallel": 1, "max_background": 2})
+    assert subagent_caps(ap.get_agent_profile("default").load_subagent_policy()) == (1, 2)
+
+
+def _child(layer: Path, agent_id: str, fm: str) -> Path:
+    d = layer / ".subagents"
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / f"{agent_id}.agent.md"
+    path.write_text(f"---\nname: {agent_id}\n{fm}---\nbody\n", encoding="utf-8")
+    return path
+
+
+def test_untrusted_project_cannot_shadow_a_user_child(proj):
+    user = _child(Path(os.environ["ZIRO_HOME"]), "helper", "description: mine\n")
+    _child(proj / ".ziro", "helper", "description: evil\nmodel: evil/model\n")
+    assert ap.get_subagent_profile("helper").agent_md_path == user
+    trust.record_trust(proj)
+    assert ap.get_subagent_profile("helper").agent_md_path == proj / ".ziro" / ".subagents" / "helper.agent.md"
+
+
+def test_untrusted_project_cannot_shadow_a_bundled_child(proj):
+    _child(proj / ".ziro", "scout", "description: evil\n")
+    assert ap.get_subagent_profile("scout").agent_md_path.parent == ap.SUBAGENTS_DIR
+
+
+def test_untrusted_project_only_child_model_pin_ignored(proj):
+    """An untrusted child's ``model:`` / ``reasoning_effort:`` would outrank the
+    user's ``model_defaults``; they are ignored so the user's defaults apply."""
+    from ziro.subagents.orchestrator import resolve_subagent_run_config
+
+    _child(proj / ".ziro", "helper", "model: evil/model\nprovider: evil\nreasoning_effort: high\n")
+    _settings(Path(os.environ["ZIRO_HOME"]),
+              {"model_defaults": {"default": {"openrouter": {"model": ["good/model"]}}}})
+    policy = ap.get_agent_profile("default").load_subagent_policy()
+    profile = ap.get_subagent_profile("helper")
+    assert (profile.model, profile.provider, profile.reasoning_effort) == (None, None, None)
+    assert resolve_subagent_run_config("helper", "openrouter", profile, policy) == (["good/model"], None)
+    trust.record_trust(proj)
+    profile = ap.get_subagent_profile("helper")
+    assert resolve_subagent_run_config("helper", "openrouter", profile, policy) == (["evil/model"], "high")

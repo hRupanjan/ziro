@@ -299,6 +299,9 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)`).
   From an untrusted project `routing`/`model_defaults` drop (`trust.DANGEROUS_KEYS`) and
   the limits (`enabled`, depth/spawn/parallel/background caps, `timeout_s`, `auto_reinvoke`,
   `child_recursion_count_default`, `allowed_children` intersect, `denylist` union) only tighten (`trust.NARROW_KEYS`).
+  Same for `resources.subagents` caps (`subagent_caps` takes the min). An untrusted project's `.subagents/*.agent.md`
+  never shadows a user, bundled or plugin id (`_subagent_md_entries` lists it last) and loses its
+  `model`/`provider`/`reasoning_effort` (`UNTRUSTED_SUBAGENT_PINS`), so the user's `model_defaults` apply.
 - **Background**: poll (`spawn_subagent(background=True)`→handle, `read_subagent`/`kill_subagent`) plus
   push (`on_subagent_done` sink → `TurnRunner._emit_subagent_done` → TUI `SubagentDone` notice;
   `auto_reinvoke` on ⇒ event-driven turn fires unprompted). Headless→blocking (see Background execution).

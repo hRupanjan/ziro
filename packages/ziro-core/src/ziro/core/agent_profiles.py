@@ -810,6 +810,10 @@ def _fm_dict(fm: Mapping[str, object], key: str) -> dict[str, object] | None:
     return {str(k): v for k, v in value.items()} if isinstance(value, Mapping) else None
 
 
+# ``.agent.md`` frontmatter an untrusted project's subagent may not set.
+UNTRUSTED_SUBAGENT_PINS = ("model", "provider", "reasoning_effort")
+
+
 def subagent_profile(
     agent_id: str,
     frontmatter: Mapping[str, object],
@@ -833,6 +837,12 @@ def subagent_profile(
     requires, unknown = parse_requires(frontmatter)
     if unknown:
         _config_log.warning("subagent %s: ignoring unknown requires: %s", agent_id, ", ".join(unknown))
+    if agent_md_path is not None and _is_within(agent_md_path, _untrusted_project_ziro()):
+        # The pins outrank the user's ``model_defaults``, so they wait for trust (#222).
+        pinned = [k for k in UNTRUSTED_SUBAGENT_PINS if frontmatter.get(k) is not None]
+        if pinned:
+            _config_log.warning("subagent %s in an untrusted project: ignoring %s", agent_id, ", ".join(pinned))
+        frontmatter = {k: v for k, v in frontmatter.items() if k not in UNTRUSTED_SUBAGENT_PINS}
     return AgentProfile(
         agent_id=agent_id,
         name=_fm_str(frontmatter, "name") or agent_id,
@@ -875,14 +885,20 @@ def all_subagent_profiles() -> list[AgentProfile]:
 
 
 def _subagent_md_entries(*, plugins: bool = True) -> list[tuple[str, Path, "Origin", str | None]]:
-    """List native subagent files followed by enabled plugin agent files."""
+    """List native subagent files followed by enabled plugin agent files. An
+    untrusted project's files come last, so they never shadow another id (#222)."""
     from ziro.core.agent_md import find_agent_mds, subagent_id_from_path
     from ziro.sources.base import Origin
 
     entries: list[tuple[str, Path, Origin, str | None]] = []
     seen: set[str] = set()
+    untrusted = _untrusted_project_ziro()
+    deferred: list[Path] = []
     for layer in resolve_config_layers():
         root = _subagents_root(layer)
+        if _is_within(layer, untrusted):
+            deferred = find_agent_mds(root)
+            continue
         for md_path in find_agent_mds(root):
             sid = subagent_id_from_path(md_path)
             if sid not in seen:
@@ -900,6 +916,13 @@ def _subagent_md_entries(*, plugins: bool = True) -> list[tuple[str, Path, "Orig
                     entries.append((sid, path, "plugin", sid.split(":", 1)[0] if ":" in sid else None))
         except Exception:  # noqa: BLE001 — plugin surfacing must never break enumeration
             pass
+    for md_path in deferred:
+        sid = subagent_id_from_path(md_path)
+        if sid in seen:
+            _config_log.warning("subagent %s in an untrusted project ignored: it would replace another subagent", sid)
+        else:
+            seen.add(sid)
+            entries.append((sid, md_path, "workspace", None))
     return entries
 
 

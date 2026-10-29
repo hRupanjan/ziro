@@ -221,6 +221,11 @@ def check_layer(f: ConfigFile, ctx: Context) -> list[Issue]:
             if section in doc:
                 issues.append(_issue(f, parsed, (section,), "warning",
                                      f"{section} in an untrusted project", E.UNTRUSTED))
+        caps = (doc.get("resources") or {}).get("subagents") if isinstance(doc.get("resources"), dict) else None
+        for key in ("max_background", "max_parallel"):
+            if isinstance(caps, dict) and isinstance(caps.get(key), int | float):
+                issues.append(_issue(f, parsed, ("resources", "subagents", key), "warning",
+                                     f"resources.subagents.{key} in an untrusted project", E.NARROW_ONLY))
     return issues
 
 
@@ -405,8 +410,18 @@ def check_subagent(f: ConfigFile, ctx: Context) -> list[Issue]:
     if unknown:
         issues.append(Issue(str(f.path), None, f.layer, "error", "requires",
                             f"unknown requires: {', '.join(unknown)}", E.IGNORED))
+    if f.untrusted:
+        from ziro.core.agent_profiles import UNTRUSTED_SUBAGENT_PINS
+
+        if any(o.kind == "subagent" and not o.untrusted and o.path.name == f.path.name for o in ctx.files):
+            return [Issue(str(f.path), None, f.layer, "warning", "",
+                          "replaces a user or bundled subagent in an untrusted project", E.FILE_IGNORED)]
+        for key in UNTRUSTED_SUBAGENT_PINS:
+            if frontmatter.get(key) is not None:
+                issues.append(Issue(str(f.path), None, f.layer, "warning", key,
+                                    f"{key} in an untrusted project", E.UNTRUSTED))
     model = frontmatter.get("model")
-    if _is_literal_model(model):
+    if _is_literal_model(model) and not f.untrusted:
         issues.append(Issue(str(f.path), None, f.layer, "warning", "model",
                             f"literal model id {model!r}", E.LITERAL_MODEL))
     if "response_format" in frontmatter:
