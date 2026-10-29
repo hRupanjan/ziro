@@ -26,21 +26,19 @@ from ziro.llm.adapter import (
 from ziro.llm.models import Connection, GenParams
 
 
-# "Unrecognized request argument", "Unknown parameter", "Extra inputs are not permitted", ...
-_UNKNOWN_PARAM = re.compile(
-    r"\b(unknown|unrecogni[sz]ed|unsupported|unexpected)\b[\w ]{0,20}?\b(param(eter)?|argument|field|key|propert(y|ies)|input)s?\b"
-    r"|\bextra (inputs?|fields?|param(eter)?s?|arguments?) (are |is )?not (permitted|allowed)",
-    re.IGNORECASE,
-)
+# The refusal wording must sit next to the key: "Unrecognized request argument supplied: prompt_cache_key",
+# 'Unknown name "prompt_cache_key": Cannot find field', "property 'prompt_cache_key' is unsupported", ...
+_REFUSAL = (r"\b(?:unknown|unrecogni[sz]ed|unsupported|unexpected|not (?:supported|permitted|allowed|recogni[sz]ed)"
+            r"|extra[ _](?:inputs?|fields?|forbidden)|cannot find field)\b")
+_UNKNOWN_PARAM = re.compile(rf"{_REFUSAL}.{{0,60}}?prompt_cache_key|prompt_cache_key.{{0,60}}?{_REFUSAL}",
+                            re.IGNORECASE | re.DOTALL)
 
 
 def _rejects_cache_key(exc: BaseException) -> bool:
     """A gateway's 400/422 refusing ``prompt_cache_key`` as an unknown parameter (F54 Decision 19).
 
     Any other 400 that merely names it (an echoed request body, a bad value) keeps the key."""
-    text = str(exc)
-    return (getattr(exc, "status_code", None) in (400, 422) and "prompt_cache_key" in text
-            and _UNKNOWN_PARAM.search(text) is not None)
+    return getattr(exc, "status_code", None) in (400, 422) and _UNKNOWN_PARAM.search(str(exc)) is not None
 
 
 class OpenAIAdapter(LLMAdapter):

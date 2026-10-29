@@ -120,7 +120,7 @@ def _install_salt() -> bytes:
         try:
             with file_lock(path):
                 text = read_text_retry(path).strip() if path.exists() else ""
-                if len(text) < 32:
+                if not re.fullmatch(r"[0-9a-f]{64}", text):  # missing or corrupt: a new salt, one cache miss
                     text = secrets.token_hex(32)
                     atomic_write_text(path, text, secret=True)
             salt = bytes.fromhex(text)

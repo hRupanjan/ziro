@@ -145,6 +145,12 @@ class _Err(Exception):
     "Unknown parameter: 'prompt_cache_key'.",
     "Unsupported parameter: 'prompt_cache_key' is not supported with this model.",
     "body.prompt_cache_key: Extra inputs are not permitted",
+    # review: real gateway wordings the first matcher missed (each one a 400 on every request)
+    'Invalid JSON payload received. Unknown name "prompt_cache_key": Cannot find field.',
+    "property 'prompt_cache_key' is unsupported",
+    "Additional properties are not allowed ('prompt_cache_key' was unexpected)",
+    "Parameter 'prompt_cache_key' is not supported for this model",
+    "{'type': 'extra_forbidden', 'loc': ('body', 'prompt_cache_key'), 'msg': 'Extra inputs are not permitted'}",
 ])
 def test_unknown_param_rejection_matches(msg):
     from ziro.llm.providers.openai.adapter import _rejects_cache_key
@@ -156,6 +162,8 @@ def test_unknown_param_rejection_matches(msg):
     "This model's maximum context length is 8192 tokens. Request: {'prompt_cache_key': 'abc'}",
     "Invalid value for prompt_cache_key: must be at most 64 characters.",
     "messages[0].content must be a string; got prompt_cache_key=abc",
+    "Unsupported value: 'temperature' does not support 0 with this model. Only the default (1) value is supported. "
+    "Request body: {'model': 'o3', 'messages': [{'role': 'user', 'content': 'hello there'}], 'prompt_cache_key': 'abc'}",
 ])
 def test_other_400_naming_key_does_not_drop(msg):
     from ziro.llm.providers.openai.adapter import _rejects_cache_key
@@ -188,3 +196,18 @@ def test_cache_key_is_salted_per_home(monkeypatch, tmp_path):
     assert adapter.cache_routing_key(cfg, "fb") == key
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "h2"))
     assert adapter.cache_routing_key(cfg, "fb") != key
+
+
+@pytest.mark.parametrize("junk", ["z" * 64, "ab" * 20 + "x", "0" * 63])
+def test_corrupt_salt_file_is_replaced(monkeypatch, tmp_path, junk):
+    from ziro.llm import adapter
+
+    cfg = {"configurable": {"thread_id": "t"}}
+    monkeypatch.setattr("ziro.state.threads_index.fork_root", lambda t: t)
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    (tmp_path / adapter.CACHE_SALT_FILE).write_text(junk)
+    key = adapter.cache_routing_key(cfg, "fb")
+    stored = (tmp_path / adapter.CACHE_SALT_FILE).read_text()
+    assert len(stored) == 64 and bytes.fromhex(stored)
+    adapter._SALTS.clear()  # a restart keeps the repaired salt, so the key survives it
+    assert adapter.cache_routing_key(cfg, "fb") == key
