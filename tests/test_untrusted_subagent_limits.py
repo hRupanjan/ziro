@@ -47,6 +47,20 @@ def test_untrusted_project_cannot_raise_a_numeric_limit(proj, key):
     assert getattr(_policy(proj, {key: 2}, {key: 9}, trusted=True), key) == 9
 
 
+@pytest.mark.parametrize("key,user,evil,tight", [
+    ("child_recursion_count_default", 25, 10000, 5),
+    ("max_background", 4, 99, 1),
+    ("max_parallel", 2, 3, 1),  # stays under max_background (4)
+    ("timeout_s", 300, 99999, 10),
+    ("auto_reinvoke", False, True, False),
+    ("enable_parallel", False, True, False),
+])
+def test_untrusted_project_cannot_loosen_other_limits(proj, key, user, evil, tight):
+    assert getattr(_policy(proj, {key: user}, {key: evil}, trusted=False), key) == user
+    assert getattr(_policy(proj, {key: evil}, {key: tight}, trusted=False), key) == tight
+    assert getattr(_policy(proj, {key: user}, {key: evil}, trusted=True), key) == evil
+
+
 def test_untrusted_numeric_limit_narrows_against_the_default(proj):
     """No lower layer sets ``max_depth``: the model default (1) is the ceiling."""
     _settings(Path(os.environ["ZIRO_HOME"]), {})

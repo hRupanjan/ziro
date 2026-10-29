@@ -104,8 +104,10 @@ The `permissions`, `mcp`, `hooks`, and `plugins` sections can widen authority or
 launch a subprocess, so they are ignored from an **untrusted** project layer (they
 fall through to the user / bundled layers). In `subagents`, an untrusted project's
 `routing` and `model_defaults` are ignored, and `enabled`, `max_depth`,
-`max_spawns_per_thread`, `allowed_children` and `denylist` can only tighten the
-lower layers (lower limits, a subset of the allowed children, more denied ones).
+`max_spawns_per_thread`, `enable_parallel`, `max_parallel`, `max_background`,
+`timeout_s`, `auto_reinvoke`, `child_recursion_count_default`,
+`allowed_children` and `denylist` can only tighten the lower layers (lower
+limits, a switch turned off, a subset of the allowed children, more denied ones).
 The first interactive run in a new project prompts to trust it. See
 [Permissions](/guides/permissions).
 

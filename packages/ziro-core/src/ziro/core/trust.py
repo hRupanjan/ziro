@@ -54,8 +54,13 @@ DANGEROUS_SECTIONS: frozenset[str] = frozenset(
 DANGEROUS_KEYS: dict[str, frozenset[str]] = {"subagents": frozenset({"routing", "model_defaults"})}
 
 # Keys an untrusted project layer may only tighten (see ``narrow_untrusted``).
+# A boolean narrows towards off (``False < True``).
 NARROW_KEYS: dict[str, frozenset[str]] = {
-    "subagents": frozenset({"enabled", "max_depth", "max_spawns_per_thread", "allowed_children", "denylist"})
+    "subagents": frozenset({
+        "enabled", "max_depth", "max_spawns_per_thread", "allowed_children", "denylist",
+        "enable_parallel", "max_parallel", "max_background", "timeout_s", "auto_reinvoke",
+        "child_recursion_count_default",
+    })
 }
 
 

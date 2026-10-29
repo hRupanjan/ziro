@@ -168,13 +168,13 @@ def test_untrusted_subagent_keys_warn(tmp_path: Path, monkeypatch: pytest.Monkey
     from ziro.core import trust
 
     body = ("routing: {enabled: true}\nmodel_defaults: {}\nmax_depth: 3\nmax_spawns_per_thread: 99\n"
-            "allowed_children: [tester]\ndenylist: []\nenabled: true\ntimeout_s: 10\n")
+            "allowed_children: [tester]\ndenylist: []\nenabled: true\ntimeout_s: 10\ntranscript_max_chars: 10\n")
     if prefix:
         body = "subagents:\n" + "".join(f"  {line}\n" for line in body.splitlines())
     root = _project(tmp_path, monkeypatch, {rel: body})
     got = {p.removeprefix(prefix): i.effect for p, i in _by_path(_mine(root)).items() if i.severity == "warning"}
-    narrow = dict.fromkeys(["max_depth", "max_spawns_per_thread", "allowed_children", "denylist", "enabled"],
-                           E.NARROW_ONLY)
+    narrow = dict.fromkeys(["max_depth", "max_spawns_per_thread", "allowed_children", "denylist", "enabled",
+                            "timeout_s"], E.NARROW_ONLY)
     assert got == {"routing": E.UNTRUSTED, "model_defaults": E.UNTRUSTED, **narrow}
     trust.record_trust(root)
     assert not [i for i in _mine(root) if i.severity == "warning"]
