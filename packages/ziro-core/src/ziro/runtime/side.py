@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 SIDE_PREAMBLE = "[Side question. Answer from the conversation so far. No tools are available.]"
 NOTHING_YET = "Nothing to ask about yet: this thread has no messages."
+THREAD_MOVED = "The conversation switched before the side question ran, so it was not asked. Ask it again."
 
 
 def drop_dangling(messages: Sequence[BaseMessage]) -> list[BaseMessage]:

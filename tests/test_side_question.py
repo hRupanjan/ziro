@@ -314,8 +314,22 @@ async def test_runner_side_question_wires_live_llm():
         llm.invoke.return_value = AIMessage("side answer")
         assert await runner.side_question("q", []) == "side answer"
         assert llm.invoke.call_args[0][0][-1].content.startswith(SIDE_PREAMBLE)
-        with pytest.raises(ValueError, match="no messages"):  # a pinned thread is the one read
-            await runner.side_question("q", [], thread_id="other")
+        assert await runner.side_question("q", [], thread_id=runner.thread_id) == "side answer"
+
+
+async def test_runner_side_question_refuses_a_thread_it_moved_off():
+    """A switch restores the new thread's provider, model and mode: reading the pinned thread's
+    messages with them sent one thread's conversation to another thread's provider (#223)."""
+    llm, saver = _fake_llm(), MemorySaver()
+    runner = _runner(llm, saver)
+    async with runner.session():
+        await _turn(runner, "hello")
+        t1 = runner.thread_id
+        runner.new_thread()
+        llm.invoke.reset_mock()
+        with pytest.raises(ValueError, match=r"^The conversation switched before the side question ran"):
+            await runner.side_question("q", [], thread_id=t1)
+        llm.invoke.assert_not_called()
 
 
 # ---- C4: TUI /side overlay ---------------------------------------------------------

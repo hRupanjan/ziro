@@ -1156,20 +1156,20 @@ class TurnRunner:
     async def side_question(
         self, question: str, prior: "Sequence[tuple[str, str]]", thread_id: str | None = None,
     ) -> str:
-        """/side (F44): a tool-less answer over ``thread_id``'s (default: this thread's) latest
-        checkpoint; nothing is saved. A caller pins ``thread_id`` where ``prior`` was read, so a
-        switch queued ahead of the call cannot pair one thread's messages with another's side
-        history. Raises ``ValueError`` on a thread with no messages."""
-        from ziro.runtime.side import side_question
+        """/side (F44): a tool-less answer over this thread's latest checkpoint; nothing is
+        saved. A caller passes the ``thread_id`` it read ``prior`` on: a switch queued ahead of
+        the call refuses it, since the provider, model and mode are the new thread's. Raises
+        ``ValueError`` on a thread with no messages or one the runner moved off."""
+        from ziro.runtime.side import THREAD_MOVED, side_question
 
         if self._checkpointer is None or self.spawn_ctx is None or self._registry is None:
             raise RuntimeError("TurnRunner.side_question needs a built session (call setup() first)")
-        tid = thread_id or self.thread_id
-        config = RunnableConfig({**self._config, "configurable": {**self._config["configurable"], "thread_id": tid}})
+        if thread_id is not None and thread_id != self.thread_id:
+            raise ValueError(THREAD_MOVED)
         return await side_question(
-            tid, question, prior=prior, checkpointer=self._checkpointer,
+            self.thread_id, question, prior=prior, checkpointer=self._checkpointer,
             llm=cast("BaseChatModel", self.spawn_ctx.llm), profile=self.profile, registry=self._registry,
-            config=config, model=self.active_model, provider=self.active_provider)
+            config=self._config, model=self.active_model, provider=self.active_provider)
 
     def _sync_lsp(self, registry: "ToolRegistry", specs: "list[LspServerSpec] | None" = None) -> None:
         """Reconcile the plugin LSP servers and the ``lsp:*`` tools in ``registry`` to this thread's
