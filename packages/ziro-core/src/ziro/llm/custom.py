@@ -37,10 +37,10 @@ if TYPE_CHECKING:
     from ziro.llm.adapter import LLMAdapter
 
 
-
 def custom_providers_file() -> Path:
     """This home's custom-providers file; another home's labels are its accounts."""
     return resolve_user_root() / "custom_providers.json"
+
 
 # Never let a user-defined label shadow a shipped provider.
 _BUILTIN_LABELS = {"openrouter", "anthropic", "openai"}
