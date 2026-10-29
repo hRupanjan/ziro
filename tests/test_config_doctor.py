@@ -182,13 +182,14 @@ def test_untrusted_subagent_keys_warn(tmp_path: Path, monkeypatch: pytest.Monkey
 
 def test_untrusted_subagent_files_and_resources_warn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#222: a child replacing a bundled one is ignored, a project-only child's
-    model pins are ignored, and ``resources.subagents`` caps only tighten."""
+    model pins are ignored, and ``resources`` limits only tighten (#223)."""
     from ziro.core import trust
 
     root = _project(tmp_path, monkeypatch, {
         ".subagents/scout.agent.md": "---\nname: scout\n---\nbody\n",
         ".subagents/helper.agent.md": "---\nname: helper\nmodel: ${EXECUTION_MODEL}\nreasoning_effort: high\n---\nb\n",
-        "settings.yaml": "resources:\n  subagents:\n    max_parallel: 9\n    max_background: 9\n",
+        "settings.yaml": "resources:\n  subagents:\n    max_parallel: 9\n    max_background: 9\n"
+                         "  jobs:\n    workers: 64\n  scratch:\n    ttl_days: 0\n",
     })
     got = {(Path(i.file).name, i.path): i.effect for i in _mine(root) if i.severity == "warning"}
     assert got == {
@@ -197,6 +198,8 @@ def test_untrusted_subagent_files_and_resources_warn(tmp_path: Path, monkeypatch
         ("helper.agent.md", "reasoning_effort"): E.UNTRUSTED,
         ("settings.yaml", "resources.subagents.max_parallel"): E.NARROW_ONLY,
         ("settings.yaml", "resources.subagents.max_background"): E.NARROW_ONLY,
+        ("settings.yaml", "resources.jobs.workers"): E.NARROW_ONLY,  # #223: every resources key
+        ("settings.yaml", "resources.scratch.ttl_days"): E.UNTRUSTED,
     }
     trust.record_trust(root)
     assert not [i for i in _mine(root) if i.severity == "warning"]

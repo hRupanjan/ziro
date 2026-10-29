@@ -84,7 +84,7 @@ It reports two kinds of issue.
 - An untrusted project has `permissions`, `mcp`, `hooks` or `plugins` config
   (ignored until you trust it).
 - An untrusted project sets `subagents.routing` or `subagents.model_defaults`
-  (ignored), or a subagent limit that can only tighten the lower layers.
+  (ignored), or a subagent or `resources` limit that can only tighten the lower layers.
 - An untrusted project's subagent file replaces a user or bundled subagent
   (ignored) or sets `model`, `provider` or `reasoning_effort` (ignored).
 - A legacy split file is not read because the same folder's `settings.yaml`

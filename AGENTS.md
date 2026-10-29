@@ -284,7 +284,7 @@ lives for the rest of the turn and `read_shell` can still poll it there.
 Parent spawns a child via `spawn_subagent`: a fresh `build_graph` on a namespaced thread
 (`{parent}::sub::{id}::{n}`) with its own persona, empty history, **restricted** toolset, folding back
 one compact `ToolMessage`. Reuses `AgentProfile`+`build_graph` (`ziro/subagents/orchestrator.py`,
-process-lifetime graph cache keyed `(agent_id, permission_fingerprint)`).
+process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the project trust hash, so a revoke recompiles).
 
 - **Single-file defs** `ziro/agents/.subagents/<id>.agent.md` (frontmatter + Markdown body = system_prompt;
   parsed by `ziro/core/agent_md.py`). Frontmatter: `name`/`description`/`enabled`/`model`/`soul`, tool
@@ -299,7 +299,9 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)`).
   From an untrusted project `routing`/`model_defaults` drop (`trust.DANGEROUS_KEYS`) and
   the limits (`enabled`, depth/spawn/parallel/background caps, `timeout_s`, `auto_reinvoke`,
   `child_recursion_count_default`, `allowed_children` intersect, `denylist` union) only tighten (`trust.NARROW_KEYS`).
-  Same for `resources.subagents` caps (`subagent_caps` takes the min). An untrusted project's `.subagents/*.agent.md`
+  Same for every `resources.*` key (`resources._resource` takes the min, a bool towards off; a non-finite number
+  counts as unset, so `.inf`/`.nan` never crash or loosen), except `scratch.ttl_days`/`clear_on_resume`, ignored
+  (`UNTRUSTED_IGNORED_RESOURCES`: the launch sweep deletes every project's scratch). An untrusted project's `.subagents/*.agent.md`
   never shadows a user, bundled or plugin id (`_subagent_md_entries` lists it last) and loses its
   `model`/`provider`/`reasoning_effort` (`UNTRUSTED_SUBAGENT_PINS`), so the user's `model_defaults` apply.
   `_is_within` counts a path inside the untrusted `.ziro` as inside even when it is a symlink to elsewhere.
