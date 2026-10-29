@@ -1,5 +1,5 @@
 """Dynamic custom-provider loading + registration (Task 4): user-defined
-providers from ``~/.ziro/custom_providers.json`` become real ``ProviderSpec``
+providers from ``$ZIRO_HOME/custom_providers.json`` become real ``ProviderSpec``
 entries reusing the native OpenAI/Anthropic adapters."""
 
 from __future__ import annotations
@@ -10,10 +10,10 @@ from pathlib import Path
 import ziro.llm.custom as custom
 
 # Force ziro.llm.registry's module-level `register_custom_providers(_PROVIDERS)`
-# to run HERE, at collection time, before any test's monkeypatch touches
-# custom.CUSTOM_PROVIDERS_FILE. Otherwise, if this test module is the first to
+# to run HERE, at collection time, before any test's monkeypatch points
+# ZIRO_HOME at a fake providers file. Otherwise, if this test module is the first to
 # import ziro.llm.registry (e.g. run in isolation or under -k), the import
-# would happen mid-test with CUSTOM_PROVIDERS_FILE already patched to a fake
+# would happen mid-test with ZIRO_HOME already pointing at a fake
 # "acme" provider, permanently baking "acme" into the real, process-global
 # ziro.llm.registry._PROVIDERS dict (monkeypatch only restores the attribute
 # *reference* at teardown, not in-place mutations of the original dict object).
@@ -38,7 +38,7 @@ def test_load_and_register(tmp_path, monkeypatch):
             },
         },
     )
-    monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", f)
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
     loaded = custom.load_custom_providers()
     assert loaded["acme"]["style"] == "openai"
 
@@ -62,7 +62,7 @@ class _Resp:
 
 def _register_one(tmp_path, monkeypatch, cfg: dict) -> object:
     f = _write(tmp_path, {"acme": cfg})
-    monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", f)
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
     # Isolate the per-label model cache from the real ~/.ziro data dir.
     monkeypatch.setattr(custom, "resolve_user_data_dir", lambda: tmp_path)
     providers: dict = {}
@@ -159,7 +159,7 @@ def test_custom_connection_reads_env(tmp_path, monkeypatch):
             }
         },
     )
-    monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", tmp_path / "custom_providers.json")
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
     monkeypatch.setenv("ACME_API_KEY", "sk-acme")
     providers: dict = {}
     custom.register_custom_providers(providers)
@@ -171,7 +171,7 @@ def test_custom_connection_reads_env(tmp_path, monkeypatch):
 def test_malformed_file_is_empty(tmp_path, monkeypatch):
     f = tmp_path / "custom_providers.json"
     f.write_text("{ not json", encoding="utf-8")
-    monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", f)
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
     assert custom.load_custom_providers() == {}
 
 
@@ -180,7 +180,7 @@ def test_collision_with_builtin_skipped(tmp_path, monkeypatch):
         tmp_path,
         {"openrouter": {"style": "openai", "base_url": "x", "headers": {}, "models": ["m"]}},
     )
-    monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", tmp_path / "custom_providers.json")
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
     providers = {"openrouter": object()}  # pretend built-in present
     custom.register_custom_providers(providers)
     assert providers["openrouter"].__class__ is object  # not overwritten
@@ -194,7 +194,7 @@ def test_registry_picks_up_custom_provider(tmp_path, monkeypatch):
         tmp_path,
         {"acme": {"style": "openai", "base_url": "https://api.acme/v1", "headers": {}, "models": ["acme-lg"]}},
     )
-    monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", tmp_path / "custom_providers.json")
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
 
     # Reference to the REAL dict object (imported at module load, above, before
     # any monkeypatch ran) — guaranteed clean of "acme". Defensive pop in
@@ -213,3 +213,45 @@ def test_registry_picks_up_custom_provider(tmp_path, monkeypatch):
         assert registry.get_provider("acme").name == "acme"
     finally:
         real_providers.pop("acme", None)
+
+
+_PROBE = """
+import json
+from ziro.llm import registry
+try:
+    base_url = registry.get_provider("acme").connection.resolve().base_url
+except ValueError:
+    base_url = None
+print(json.dumps({"listed": "acme" in registry.available_providers(), "base_url": base_url}))
+"""
+
+
+def _probe_fresh_process(user_home: Path, ziro_home: Path | None) -> dict:
+    """Import the registry in a new process, as the main agent does at startup."""
+    import os
+    import subprocess
+    import sys
+
+    env = {k: v for k, v in os.environ.items() if k != "ZIRO_HOME"}
+    env.update(HOME=str(user_home), USERPROFILE=str(user_home))
+    if ziro_home is not None:
+        env["ZIRO_HOME"] = str(ziro_home)
+    out = subprocess.run(
+        [sys.executable, "-c", _PROBE], env=env, capture_output=True, text=True, check=True
+    )
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def test_custom_provider_stays_in_its_own_home(tmp_path):
+    """A label defined in the default home (A) is not listed, resolved or used
+    by a process running under another ZIRO_HOME (B), while the default home
+    keeps reading its own file."""
+    user = tmp_path / "user"
+    (user / ".ziro").mkdir(parents=True)
+    _write(user / ".ziro", {"acme": {"style": "openai", "base_url": "https://a.example/v1",
+                                    "headers": {}, "models": ["m"]}})
+    home_b = tmp_path / "home-b"
+    home_b.mkdir()
+
+    assert _probe_fresh_process(user, home_b) == {"listed": False, "base_url": None}
+    assert _probe_fresh_process(user, None) == {"listed": True, "base_url": "https://a.example/v1"}

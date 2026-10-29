@@ -1,4 +1,5 @@
-"""Dynamic custom LLM providers, user-defined in ``~/.ziro/custom_providers.json``.
+"""Dynamic custom LLM providers, user-defined in ``custom_providers.json`` under
+the current home (``ZIRO_HOME``, default ``~/.ziro``).
 
 A custom provider reuses a native adapter (``style: "openai"`` or
 ``style: "anthropic"``) pointed at the user's own ``base_url``/``headers`` — an
@@ -24,7 +25,7 @@ from urllib.parse import urlparse
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from ziro.core.paths import resolve_user_data_dir
+from ziro.core.paths import resolve_user_data_dir, resolve_user_root
 from ziro.llm.models import Connection, ProviderSpec
 from ziro.state.env_store import persist_env, provider_env
 
@@ -35,7 +36,11 @@ if TYPE_CHECKING:
     # path (see _loader_for below); only the returned thunk imports it.
     from ziro.llm.adapter import LLMAdapter
 
-CUSTOM_PROVIDERS_FILE = Path.home() / ".ziro" / "custom_providers.json"
+
+
+def custom_providers_file() -> Path:
+    """This home's custom-providers file; another home's labels are its accounts."""
+    return resolve_user_root() / "custom_providers.json"
 
 # Never let a user-defined label shadow a shipped provider.
 _BUILTIN_LABELS = {"openrouter", "anthropic", "openai"}
@@ -45,7 +50,7 @@ def load_custom_providers() -> dict[str, dict]:
     """Read + parse the custom-providers file. Missing file, unreadable file,
     or non-dict JSON all degrade to ``{}`` — never raise."""
     try:
-        data = json.loads(CUSTOM_PROVIDERS_FILE.read_text(encoding="utf-8"))
+        data = json.loads(custom_providers_file().read_text(encoding="utf-8"))
     except Exception:
         return {}
     return data if isinstance(data, dict) else {}
@@ -63,8 +68,9 @@ def save_custom_provider(
     the wizard, Task 5)."""
     data = load_custom_providers()
     data[label] = {"style": style, "base_url": base_url, "headers": headers, "models": models}
-    CUSTOM_PROVIDERS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    CUSTOM_PROVIDERS_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    path = custom_providers_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
 def commit_custom_provider(
