@@ -302,6 +302,7 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)`).
   Same for `resources.subagents` caps (`subagent_caps` takes the min). An untrusted project's `.subagents/*.agent.md`
   never shadows a user, bundled or plugin id (`_subagent_md_entries` lists it last) and loses its
   `model`/`provider`/`reasoning_effort` (`UNTRUSTED_SUBAGENT_PINS`), so the user's `model_defaults` apply.
+  `_is_within` counts a path inside the untrusted `.ziro` as inside even when it is a symlink to elsewhere.
 - **Background**: poll (`spawn_subagent(background=True)`→handle, `read_subagent`/`kill_subagent`) plus
   push (`on_subagent_done` sink → `TurnRunner._emit_subagent_done` → TUI `SubagentDone` notice;
   `auto_reinvoke` on ⇒ event-driven turn fires unprompted). Headless→blocking (see Background execution).

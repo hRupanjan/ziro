@@ -178,3 +178,22 @@ def test_untrusted_project_only_child_model_pin_ignored(proj):
     trust.record_trust(proj)
     profile = ap.get_subagent_profile("helper")
     assert resolve_subagent_run_config("helper", "openrouter", profile, policy) == (["evil/model"], "high")
+
+
+@pytest.mark.parametrize("link", [".subagents/helper.agent.md", ".subagents"])
+def test_untrusted_symlinked_child_still_loses_its_pins(proj, link):
+    """A symlink in the untrusted ``.ziro`` pointing elsewhere in the repo is
+    still the project's file: its ``model:`` is ignored."""
+    real = _child(proj / "elsewhere", "helper", "model: evil/model\n")
+    target = real if link.endswith(".md") else real.parent
+    (proj / ".ziro" / link).parent.mkdir(parents=True, exist_ok=True)
+    (proj / ".ziro" / link).symlink_to(target)
+    assert ap.get_subagent_profile("helper").model is None
+
+
+def test_untrusted_symlinked_agent_dir_cannot_raise_a_limit(proj):
+    _settings(Path(os.environ["ZIRO_HOME"]), {"max_depth": 2})
+    _settings(proj / "elsewhere", {"max_depth": 9})
+    (proj / ".ziro" / "agents").mkdir()
+    (proj / ".ziro" / "agents" / "default").symlink_to(proj / "elsewhere" / "agents" / "default")
+    assert ap.get_agent_profile("default").load_subagent_policy().max_depth == 2

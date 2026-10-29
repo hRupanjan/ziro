@@ -22,6 +22,7 @@ only ``default`` (the agent used when none is named).
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -115,14 +116,13 @@ def _subagents_root(layer: Path) -> Path:
 
 
 def _is_within(child: Path, parent: Path | None) -> bool:
-    """True if ``child`` is ``parent`` or lives under it (both resolved)."""
+    """True if ``child`` is ``parent`` or lives under it, by its own path or once
+    resolved. A symlink inside ``parent`` still counts as inside, so an untrusted
+    project cannot point a file or dir elsewhere to escape the trust gate (#222)."""
     if parent is None:
         return False
-    try:
-        child.resolve().relative_to(parent.resolve())
-        return True
-    except ValueError:
-        return False
+    lexical = Path(os.path.abspath(child)).is_relative_to(os.path.abspath(parent))
+    return lexical or child.resolve().is_relative_to(parent.resolve())
 
 
 def _untrusted_project_ziro() -> Path | None:
