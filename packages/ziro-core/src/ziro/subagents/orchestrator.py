@@ -582,8 +582,11 @@ async def run_subagent(
     from ziro.core.config import get_default_provider
 
     run_id = f"{parent_thread}::sub::{agent_id}::{spawns_used + 1}"
+    # A routed parent's checked pair binds a child that picks no route: policy allowed that pair,
+    # not the instance's other tiers (#223).
+    route = route or cfg.get("route")
     # A parent-chosen route (already validated by the spawn tool) moves the child
-    # to that instance; the model always re-resolves from the tier on it.
+    # to that instance and runs the model the check saw.
     active_provider = route.instance if route is not None else (cfg.get("provider") or get_default_provider())
     child_profile = _child_profile(agent_id, spawn_ctx.subagents)
     # F44: one schema check covers spawn, dispatch and skill forks; a bad schema
@@ -743,6 +746,7 @@ async def run_subagent(
                 **({"lsp_manager": lsp_manager} if lsp_manager is not None else {}),
                 "subagent_depth": depth + 1,
                 "provider": active_provider,          # its own children resolve on this provider, not the root's
+                **({"route": route} if route is not None else {}),   # and on this checked pair, unless they route
                 "omit_agents_md": getattr(child_profile, "omit_agents_md", False),
                 "scoped_skills": child_skills,
                 "memory_write_kinds": child_mem_write_kinds,

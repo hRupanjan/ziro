@@ -142,6 +142,45 @@ async def test_routed_child_passes_its_provider_to_its_own_children(wire, monkey
     assert configs[0]["configurable"]["provider"] == "anthropic"
 
 
+async def test_grandchild_of_a_routed_child_stays_on_the_checked_pair(wire, monkeypatch):
+    """Review: policy allows only ``anthropic:fast_execution``. A grandchild the
+    routed child spawns with no route must not reach another anthropic tier."""
+    from ziro.subagents.models import RoutingPolicy
+
+    built, configs, _ = wire
+    monkeypatch.setenv("ANTHROPIC_EXECUTION_MODEL", "claude-big")
+    policy = SpawnPolicy(max_depth=2, routing=RoutingPolicy(
+        allowed_providers=["anthropic"], allowed_tiers=["fast_execution"]))
+    route = Route("anthropic", "fast_execution", "claude-small", _caps())
+    await run_subagent("scout", "t", state={}, config=_cfg(), spawn_ctx=_ctx(), policy=policy, route=route)
+    child_cfg = {"configurable": {**configs[0]["configurable"], "thread_id": "t::sub::scout::1::m0"}}
+    res = await run_subagent("scout", "t", state={}, config=child_cfg, spawn_ctx=_ctx(), policy=policy)
+    assert res.status == "completed"
+    assert built == [("anthropic", "claude-small"), ("anthropic", "claude-small")]
+
+
+def test_grandchild_spawn_checks_the_inherited_route_model(monkeypatch):
+    """Tool side of the above: with no route of its own, the grandchild runs its
+    parent's checked model, so ``requires:`` is checked on that model."""
+    from types import SimpleNamespace
+
+    from ziro.subagents import orchestrator
+    from ziro.subagents import tool as subtool
+
+    monkeypatch.setattr(catalog, "_CATALOG", {
+        "o/blind": ModelSpec("o/blind", None, None, frozenset({"tools"})),
+        "o/plan": ModelSpec("o/plan", 200000, 8192, _FULL),
+    })
+    monkeypatch.setattr(orchestrator, "_child_profile", lambda aid, subs: SimpleNamespace(
+        requires=("vision",), model=None, reasoning_effort=None, force_background=False))
+    monkeypatch.setattr(orchestrator, "resolve_subagent_run_config", lambda *a, **k: (["o/plan"], None))
+    blind = Route("openrouter", "fast_execution", "o/blind", ModelCapabilities(
+        vision=None, reasoning=None, tools=True, long_context=None, context_length=None, max_output=None, sources={}))
+    cfg = {"configurable": {"provider": "openrouter", "route": blind}}
+    out = subtool._check_route("seer", None, None, cfg, None, SpawnPolicy())
+    assert isinstance(out, str) and "o/blind" in out
+
+
 async def test_unrouted_child_passes_the_parent_provider_down(wire):
     _, configs, _ = wire
     await run_subagent("scout", "t", state={}, config=_cfg(), spawn_ctx=_ctx(), policy=SpawnPolicy())

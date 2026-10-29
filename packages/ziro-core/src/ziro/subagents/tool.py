@@ -188,8 +188,12 @@ def _check_route(
     if raw is None and effort is None and not requires:
         return None
     parent = (config.get("configurable") or {}).get("provider") or get_default_provider()
+    inherited = (config.get("configurable") or {}).get("route")
     default_model = None
-    if raw is None and profile is not None:
+    if raw is None and isinstance(inherited, Route):
+        # A routed parent's child with no route runs the parent's checked model (run_subagent).
+        default_model = inherited.model
+    elif raw is None and profile is not None:
         candidates, _ = orchestrator.resolve_subagent_run_config(agent_id, parent, profile, policy)
         # run_subagent drops candidates missing ``requires``: check the first one it keeps.
         default_model = next(
