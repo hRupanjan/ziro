@@ -14,7 +14,10 @@ catalog: `enable` / `deny` globs over catalog ids, plus an optional inline
 `servers` map for private servers. No `enable` means the agent connects nothing.
 Loaded servers register their tools under the server name as a namespace and
 enter the same progressive discovery surface as native tools, so the model finds
-them with `search_tools` and activates them with `load_tools`. A server that
+them with `search_tools` and activates them with `load_tools`. A loaded tool is
+offered under its own name, unless another offered tool already has that name
+(two servers that both expose `search`, or a built-in): then it is offered as
+`<server>_<tool>` (`github_search`), so each name calls one tool. A server that
 fails to connect is non-fatal: the rest of the session continues.
 
 ```yaml

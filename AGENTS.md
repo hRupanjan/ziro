@@ -669,6 +669,9 @@ re-registers tools through existing seams — **no graph-topology or `AgentState
   scans the register calls) or one under it (a plugin server is `<plugin>:<server>`, so a plugin named `fs_write` is refused: `fs_write:*`
   rules would match its tools) or one already holding local tools, and an MCP tool may not take a built-in bare name
   (`submit_result`, the meta tools): `tools/bootstrap` skips it with a warning, `ziro doctor` flags the name.
+  `graph/nodes.bound_tools` is the ONE name -> (qualified name, tool) map both the agent node (binding, D87
+  exclusion) and the tool node (dispatch, F06 gate) use: built-ins keep their bare name, a loaded tool whose bare
+  name another bound tool has is bound as `namespace_tool`; never re-derive a tool's name with `resolve_qualified_name`.
 - **Track E (F11–F15)** — Command system `ziro_cli/commands/` (`registry`/`session ChatSession`/`builtins`;
   `/stop` aborts the in-flight turn, both stop paths call `reset_langfuse` to clear leaked spans). Chat
   queue `ziro/queue/` (`InflightBuffer` per-session FIFO + `WorkerPool` F13 bg jobs, `queue_policy.yaml`).

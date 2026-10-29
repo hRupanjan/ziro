@@ -24,6 +24,8 @@ from ziro.tools.registry import ToolRegistry
 from loguru import logger
 
 if TYPE_CHECKING:
+    from langchain_core.tools import BaseTool
+
     from ziro.lsp.manager import LspManager
     from ziro.permissions.models import PermissionDecision
     from ziro.sources import ProfileLike
@@ -53,6 +55,34 @@ def _schema_bytes(tools: list) -> int:
         except Exception:
             pass
     return total
+
+
+def core_qualified_names(registry: ToolRegistry, core_tools: list["BaseTool"]) -> dict[str, str]:
+    """Bare name -> qualified name of each core tool, matched by identity: a same-named MCP tool
+    must not make a core tool's name ambiguous, which would gate it as the bare name (#221)."""
+    return {c.name: d.qualified_name for c in core_tools for d in registry.all_descriptors()
+            if d.name == c.name and any(t is c for t in registry.get([d.qualified_name]))}
+
+
+def bound_tools(registry: ToolRegistry, core_tools: list["BaseTool"], meta_tools: list["BaseTool"],
+                core_qnames: dict[str, str], active_names: list[str]) -> dict[str, tuple[str | None, "BaseTool"]]:
+    """Name each tool is bound under -> (its qualified name, None when unknown; the tool). The agent node
+    binds these and the tool node runs and gates them, so both agree on every name (#223).
+
+    Built-ins keep their bare name. A loaded tool whose bare name another tool here has is bound as
+    ``namespace_tool`` instead, the alias models already use, so neither one silently wins."""
+    out: dict[str, tuple[str | None, BaseTool]] = {
+        t.name: (core_qnames.get(t.name), t) for t in core_tools + meta_tools}
+    builtins = [t for _, t in out.values()]
+    loaded = [(q, t) for q in dict.fromkeys(active_names) for t in registry.get([q])
+              if not any(t is b for b in builtins)]  # a loaded core tool is already bound
+    taken = set(out)
+    bare = [t.name for _, t in loaded]
+    for q, t in loaded:
+        clash = t.name in taken or bare.count(t.name) > 1
+        out.setdefault(q.replace(":", "_") if clash else t.name, (q, t))
+    return out
+
 
 # Generic fallback identity. Agents override it via `intro:` in agent_config.yaml;
 # BASE_SYSTEM itself stays agent-neutral — it describes only the shared workflow.
@@ -407,6 +437,7 @@ def make_agent_node(
         runner = HookRunner(HookRegistry({}))
 
     _llm_box = [llm]
+    _core_qnames = core_qualified_names(registry, core_tools)
 
     # Compute once at build; registry is stable after graph construction.
     try:
@@ -425,15 +456,16 @@ def make_agent_node(
 
         msgs = state["messages"]
 
-        active = registry.get(state.get("active_tools", []))
-        already_bound = {t.name for t in core_tools + meta_tools}
-        active = [t for t in active if t.name not in already_bound]
-        tools = core_tools + meta_tools + active
+        active_names = state.get("active_tools", [])
+        active = registry.get(active_names)
+        offered = bound_tools(registry, core_tools, meta_tools, _core_qnames, active_names)
 
-        # D87: a `#` run's disallowed-tools only ever remove tools from this turn.
+        # D87: a `#` run's disallowed-tools only ever remove tools from this turn, matched on the
+        # qualified name the tool node gates on, never a bare name another tool shares.
         excluded = set(registry.expand(list(cfg["turn_exclude_tools"]))) if cfg.get("turn_exclude_tools") else set()
-        if excluded:
-            tools = [t for t in tools if (registry.resolve_qualified_name(t.name) or t.name) not in excluded]
+        tools = [t if name == t.name else t.model_copy(update={"name": name})
+                 for name, (q, t) in offered.items()
+                 if (q or registry.resolve_qualified_name(name) or name) not in excluded]
 
         # Per-turn tool-round budget (tool_policy.yaml). Hard first: at/above the
         # hard budget, offer NO tools so the reply cannot contain tool_calls →
@@ -1105,19 +1137,18 @@ def make_dynamic_tool_node(
     _modes_config = modes_config
     # #221: a built-in keeps its bare name. A same-named MCP tool, loaded or not, must
     # neither take its calls nor make the name ambiguous, which gated it as the bare name.
-    _builtin_names = {t.name for t in core_tools + meta_tools}
-    _core_qnames = {c.name: d.qualified_name for c in core_tools for d in registry.all_descriptors()
-                    if d.name == c.name and any(t is c for t in registry.get([d.qualified_name]))}
+    _core_qnames = core_qualified_names(registry, core_tools)
 
     async def dynamic_tool_node(state: AgentState, config: RunnableConfig):
         active_names = state.get("active_tools", [])
-        active = registry.get(active_names)
-        tool_map = {t.name: t for t in active + core_tools + meta_tools}
-        invoke_name_map = {t.name: t.name for t in active + core_tools + meta_tools}
+        # #223: the names the agent node bound, each to the tool it showed the model.
+        offered = bound_tools(registry, core_tools, meta_tools, _core_qnames, active_names)
+        tool_map = {name: t for name, (_, t) in offered.items()}
+        invoke_name_map = {name: t.name for name, (_, t) in offered.items()}
         # F06: every alias (raw / underscore / qualified) → the canonical
         # "namespace:tool" the policy keys on. Filled in the same loop below so the
         # gate enforces on the RESOLVED name (the anti-bypass requirement).
-        qualified_name_map: dict[str, str] = dict(_core_qnames)
+        qualified_name_map: dict[str, str] = {name: q for name, (q, _) in offered.items() if q}
         # PR 8: the session's LSP manager, if any; without one the seam below costs one `is None` test.
         lsp_manager = cast("LspManager | None", (config.get("configurable") or {}).get("lsp_manager"))
         lsp_budget = _LspRound() if lsp_manager is not None else None  # one LSP budget for the whole round
@@ -1132,18 +1163,14 @@ def make_dynamic_tool_node(
             if not tools_for_name:
                 continue
             tool_obj = tools_for_name[0]
-            tool_map[qname] = tool_obj
-            invoke_name_map[qname] = tool_obj.name
-            qualified_name_map[qname] = qname
-            if tool_obj.name not in _builtin_names:
-                qualified_name_map[tool_obj.name] = qname
-            # Models sometimes normalize "namespace:tool" → "namespace_tool" when
-            # colons aren't valid in the provider's tool-name regex. Register both.
-            underscore_alias = qname.replace(":", "_")
-            qualified_name_map[underscore_alias] = qname
-            if underscore_alias not in tool_map:
-                tool_map[underscore_alias] = tool_obj
-                invoke_name_map[underscore_alias] = tool_obj.name
+            # Models sometimes normalize "namespace:tool" -> "namespace_tool" when
+            # colons aren't valid in the provider's tool-name regex. Register both;
+            # a name already taken keeps its tool, so the gate and the call agree.
+            for alias in (qname, qname.replace(":", "_")):
+                if alias not in tool_map:
+                    tool_map[alias] = tool_obj
+                    invoke_name_map[alias] = tool_obj.name
+                    qualified_name_map[alias] = qname
 
         last = state["messages"][-1]
         if not (hasattr(last, "tool_calls") and last.tool_calls):
