@@ -60,6 +60,7 @@ async def _dispatch(line: str, session: _FakeSession) -> str:
 def test_parse_fork_arg():
     assert _parse_fork_arg("") == ("latest", None, None)
     assert _parse_fork_arg("pick") == ("pick", None, None)
+    assert _parse_fork_arg("pick my exp") == ("pick", None, "my exp")  # the name was dropped (#223)
     assert _parse_fork_arg("3") == ("n", 3, None)
     assert _parse_fork_arg("3 my exp") == ("n", 3, "my exp")
     assert _parse_fork_arg("my exp") == ("latest", None, "my exp")
@@ -110,6 +111,11 @@ async def test_repl_fork_pick_lists_numbered_replies():
     out = await _dispatch("/fork pick", s)
     assert "1. a" in out and "Run /fork <n> [name] to fork at one." in out
     assert s.calls == []
+
+
+async def test_repl_fork_pick_with_a_name_carries_it_into_the_hint():
+    out = await _dispatch("/fork pick my exp", _FakeSession())
+    assert "Run /fork <n> my exp to fork at one." in out
 
 
 async def test_repl_fork_out_of_range_is_refused():
@@ -201,6 +207,24 @@ async def test_tui_fork_pick_opens_picker_and_forks_selected():
         await pilot.pause()
         assert runner.calls == [{"at_message_id": "a1", "name": None}]
         assert "Forked from t1. Return to the original with /thread t1." in _transcript_text(app)
+
+
+async def test_tui_fork_pick_with_a_name_names_the_fork():
+    from tests.test_tui_snapshots import snap_app_factory
+    from ziro_cli.tui.screens.info_modals import ForkPickerModal
+
+    runner = _tui_runner()
+    app = snap_app_factory(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/fork pick my exp")
+        await pilot.pause()
+        assert isinstance(app.screen, ForkPickerModal)
+        await pilot.press("enter")
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert runner.calls == [{"at_message_id": "a2", "name": "my exp"}]
 
 
 async def test_tui_fork_n_out_of_range():

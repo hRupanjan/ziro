@@ -299,7 +299,9 @@ async def test_fork_refuses_a_reply_whose_turn_has_not_settled():
                               {"messages": [HumanMessage("q2", id="h-2"), AIMessage("raw", id="ai-2")]},
                               as_node="respond")  # post (the post-turn node) is still pending
     count = await _all_checkpoints(saver)
-    with pytest.raises(ForkRefused, match=r"^Wait for the current turn to finish, then run /fork\.$"):
+    # no turn is running here (it stopped before post), so the refusal must not say "wait" (#223)
+    with pytest.raises(ForkRefused, match=r"^That reply's turn did not settle \(it is still running or stopped "
+                                          r"before its final checks\)\. Fork from an earlier reply\.$"):
         await fork_thread("t", checkpointer=saver)
     assert await _all_checkpoints(saver) == count and load_index() == {}
     new = await fork_thread("t", at_message_id="ai-1", checkpointer=saver)  # the settled earlier reply still forks
@@ -320,3 +322,15 @@ async def test_fork_drops_the_copy_when_the_index_write_fails(monkeypatch):
     with pytest.raises(OSError, match="disk full"):
         await fork_thread("t", checkpointer=saver)
     assert await _all_checkpoints(saver) == count
+
+
+async def test_fork_refuses_a_subagent_thread():
+    """``--fork-session a::sub::...`` made a top-level copy of a child's private run (#223)."""
+    saver = MemorySaver()
+    child = "src::sub::scout::1::m0"
+    await _turn(_tiny_graph(saver), child, "q1", 1)
+    count = await _all_checkpoints(saver)
+    with pytest.raises(ForkRefused, match=r"^Thread src::sub::scout::1::m0 is a subagent run: only a "
+                                          r"top-level conversation can be forked\.$"):
+        await fork_thread(child, checkpointer=saver)
+    assert await _all_checkpoints(saver) == count and load_index() == {}
