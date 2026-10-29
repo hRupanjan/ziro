@@ -472,11 +472,13 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
     @tool
     async def get_subagent_transcript(
         run_id: str,
+        state: Annotated[dict, InjectedState],
         config: Annotated[RunnableConfig, InjectedToolArg],
     ) -> str:
         """Pull a past child run's full transcript by run_id (capped). Use ONLY when the
         compact result is insufficient — keeps the default path lean."""
-        return load_transcript(spawn_ctx.store, config, run_id, policy.transcript_max_chars)
+        known = {str(r.get("run_id")) for r in state.get("subagent_runs") or [] if isinstance(r, dict)}
+        return load_transcript(spawn_ctx.store, config, run_id, policy.transcript_max_chars, known)
 
     @tool
     async def read_subagent(
