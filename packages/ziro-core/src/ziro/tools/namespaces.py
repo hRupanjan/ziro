@@ -8,3 +8,9 @@ BUILTIN_NAMESPACES: frozenset[str] = frozenset(
     {"rag", "memory", "tasks", "fs", "fs_write", "handoff", "webfetch", "websearch",
      "clarify", "mode", "shell", "subagent", "lsp", "system"}
 )
+
+
+def is_builtin_namespace(namespace: str) -> bool:
+    """A built-in namespace or one under it: a plugin's MCP server is ``<plugin>:<server>``, and
+    a plugin named ``fs_write`` would have a ``fs_write:*`` rule match its tools."""
+    return namespace.split(":", 1)[0] in BUILTIN_NAMESPACES

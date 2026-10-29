@@ -28,7 +28,7 @@ from ziro.core.config import (
     load_webfetch_config,
     load_websearch_config,
 )
-from ziro.tools.namespaces import BUILTIN_NAMESPACES
+from ziro.tools.namespaces import is_builtin_namespace
 from ziro.tools.registry import ToolRegistry
 
 
@@ -207,12 +207,6 @@ def register_subagent_tools(registry: ToolRegistry, spawn_ctx, profile=None) -> 
         registry.register(t, "subagent")
 
 
-# Built-in tool namespaces an MCP server may not take over: they are trusted-local
-# (permissions/validate.py, plugins/tool_map.py), so an MCP server under one would dodge
-# the untrusted-content checks, shadow built-in tools and delete them on disconnect.
-RESERVED_NAMESPACES = BUILTIN_NAMESPACES
-
-
 @functools.cache
 def _reserved_tool_names() -> frozenset[str]:
     """Built-in tools bound by bare name outside the registry (F44 structured result, the
@@ -224,15 +218,20 @@ def _reserved_tool_names() -> frozenset[str]:
 
 
 def _reserved_namespace(registry: ToolRegistry, server_name: str) -> bool:
-    # A namespace already holding local tools (``create_agent`` tools) is reserved too.
-    if server_name not in RESERVED_NAMESPACES and not any(
-        d.namespace == server_name and d.source == "local" for d in registry.all_descriptors()
+    # Built-in namespaces are trusted-local (permissions/validate.py, plugins/tool_map.py), so an
+    # MCP server under one would dodge the untrusted-content checks, shadow built-in tools and
+    # delete them on disconnect.
+    # A namespace already holding local tools (``create_agent`` tools) is reserved too, and so is
+    # a plugin server under one (``fs:x``), whose tools an ``fs:*`` rule would match.
+    head = server_name.split(":", 1)[0]
+    if not is_builtin_namespace(server_name) and not any(
+        d.namespace in (server_name, head) and d.source == "local" for d in registry.all_descriptors()
     ):
         return False
     from loguru import logger
 
     logger.warning("MCP server '{}' skipped: the '{}' tool namespace is reserved for built-in tools; "
-                   "rename the server", server_name, server_name)
+                   "rename the server", server_name, head)
     return True
 
 
