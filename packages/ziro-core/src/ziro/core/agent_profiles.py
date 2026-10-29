@@ -294,7 +294,8 @@ class AgentProfile:
         project-layer split file (written by e.g. the capability manager) still
         overrides a bundled ``settings.yaml`` section. A *dangerous* section
         (permissions / mcp / hooks / plugins) is dropped from an untrusted project
-        layer, and so is a dangerous key of a safe section (``DANGEROUS_KEYS``).
+        layer, and so is a dangerous key of a safe section (``DANGEROUS_KEYS``);
+        a narrow-only key (``NARROW_KEYS``) from it is clamped to the lower layers.
         Returns ``None`` when no layer defines it, so the caller
         default-constructs exactly as a missing file does today.
 
@@ -302,7 +303,7 @@ class AgentProfile:
         that one layer is skipped with a ``ziro.config`` warning and the lower
         layers still apply."""
         from ziro.core.resources import _deep_merge
-        from ziro.core.trust import DANGEROUS_KEYS, DANGEROUS_SECTIONS
+        from ziro.core.trust import DANGEROUS_KEYS, DANGEROUS_SECTIONS, narrow_untrusted
 
         legacy = _LEGACY_FILE.get(name)
         drop_keys = DANGEROUS_KEYS.get(name, frozenset())
@@ -332,6 +333,7 @@ class AgentProfile:
             if contribution is not None:
                 if in_untrusted:
                     contribution = {k: v for k, v in contribution.items() if k not in drop_keys}
+                    contribution = narrow_untrusted(name, merged or {}, contribution)
                 merged = _deep_merge(merged or {}, contribution)
         return merged
 

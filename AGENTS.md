@@ -296,6 +296,8 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)`).
 - **Per-parent policy** `subagent_policy.yaml`: `enabled`, `allowed_children`/`denylist`, `max_depth`
   (default 1), `max_spawns_per_thread`, `enable_parallel`/`max_parallel`, `background`/`timeout_s`/
   `max_background`, `notify_on_completion`/`auto_reinvoke`, `model_defaults[agent][provider]`.
+  From an untrusted project `routing`/`model_defaults` drop (`trust.DANGEROUS_KEYS`) and
+  `enabled`/`max_depth`/`max_spawns_per_thread`/`allowed_children`/`denylist` only tighten (`trust.NARROW_KEYS`).
 - **Background**: poll (`spawn_subagent(background=True)`→handle, `read_subagent`/`kill_subagent`) plus
   push (`on_subagent_done` sink → `TurnRunner._emit_subagent_done` → TUI `SubagentDone` notice;
   `auto_reinvoke` on ⇒ event-driven turn fires unprompted). Headless→blocking (see Background execution).

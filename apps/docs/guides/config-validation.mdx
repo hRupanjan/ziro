@@ -83,6 +83,8 @@ It reports two kinds of issue.
 - A flavour lists an agent that does not exist.
 - An untrusted project has `permissions`, `mcp`, `hooks` or `plugins` config
   (ignored until you trust it).
+- An untrusted project sets `subagents.routing` or `subagents.model_defaults`
+  (ignored), or a subagent limit that can only tighten the lower layers.
 - A legacy split file is not read because the same folder's `settings.yaml`
   already has that section.
 

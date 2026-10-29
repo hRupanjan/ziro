@@ -49,8 +49,54 @@ DANGEROUS_SECTIONS: frozenset[str] = frozenset(
 )
 
 # Keys inside an otherwise safe section that an untrusted project layer may not
-# set: ``subagents.routing`` would reopen routes the user's own policy closed.
-DANGEROUS_KEYS: dict[str, frozenset[str]] = {"subagents": frozenset({"routing"})}
+# set: ``subagents.routing`` would reopen routes the user's own policy closed,
+# ``subagents.model_defaults`` would pick the models every child runs on.
+DANGEROUS_KEYS: dict[str, frozenset[str]] = {"subagents": frozenset({"routing", "model_defaults"})}
+
+# Keys an untrusted project layer may only tighten (see ``narrow_untrusted``).
+NARROW_KEYS: dict[str, frozenset[str]] = {
+    "subagents": frozenset({"enabled", "max_depth", "max_spawns_per_thread", "allowed_children", "denylist"})
+}
+
+
+def _tighter(lower: object, value: object) -> object:
+    """The smaller limit; a value that is not a number cannot narrow (fail closed)."""
+    if isinstance(lower, int | float) and isinstance(value, int | float):
+        return min(lower, value)
+    return lower
+
+
+def narrow_untrusted(section: str, lower: dict, contribution: dict) -> dict:
+    """``contribution`` from an untrusted project layer with each ``NARROW_KEYS``
+    key clamped against ``lower`` (the lower layers merged; a key they leave unset
+    takes the model default). Lists replace on merge, so each is combined here."""
+    keys = NARROW_KEYS.get(section, frozenset()) & contribution.keys()
+    if not keys:
+        return contribution
+    from ziro.subagents.models import SpawnPolicy
+
+    fields = SpawnPolicy.model_fields
+    out = dict(contribution)
+    no_child = False
+    for key in keys:
+        low = lower.get(key, fields[key].default)
+        value = out[key]
+        if key in ("denylist", "allowed_children"):
+            low = low if isinstance(low, list) else []
+        if key == "denylist":
+            out[key] = low + [x for x in value if x not in low] if isinstance(value, list) else low
+        elif key == "allowed_children":
+            if not isinstance(value, list) or not value:
+                out[key] = low  # ``[]`` means any child, so it would widen
+            elif low:
+                kept = [x for x in value if x in low]
+                no_child = not kept  # ``[]`` would read back as "any child"
+                out[key] = kept or low
+        else:
+            out[key] = _tighter(low, value)
+    if no_child:
+        out["enabled"] = False
+    return out
 
 _TRUST_VERSION = 1
 

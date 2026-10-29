@@ -101,7 +101,7 @@ def test_untrusted_project_cannot_reopen_subagent_routing(tmp_path, monkeypatch)
     )
     _write(
         _layer_agent_dir(proj) / "subagent_policy.yaml",
-        {"routing": {"enabled": True, "allowed_providers": []}, "max_depth": 2},
+        {"routing": {"enabled": True, "allowed_providers": []}, "max_depth": 0},
     )
     monkeypatch.setattr(
         "ziro.core.agent_profiles.resolve_config_layers", lambda: [proj, user]
@@ -110,7 +110,7 @@ def test_untrusted_project_cannot_reopen_subagent_routing(tmp_path, monkeypatch)
     policy = _profile().load_subagent_policy()
     assert policy.routing.enabled is False
     assert policy.routing.allowed_providers == ["openrouter"]
-    assert policy.max_depth == 2
+    assert policy.max_depth == 0  # narrowing a limit still merges (#222)
     monkeypatch.setattr("ziro.core.agent_profiles._untrusted_project_ziro", lambda: None)
     assert _profile().load_subagent_policy().routing.allowed_providers == []
 

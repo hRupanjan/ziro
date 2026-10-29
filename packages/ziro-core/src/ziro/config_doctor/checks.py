@@ -124,6 +124,22 @@ def _top_key_issue(f: ConfigFile, parsed: Parsed, loc: tuple[str | int, ...], un
     return None
 
 
+def _untrusted_key_issues(f: ConfigFile, parsed: Parsed, section: str, data: object,
+                          prefix: tuple[str | int, ...]) -> list[Issue]:
+    """A key of an untrusted project's section that is dropped (``DANGEROUS_KEYS``)
+    or may only tighten the lower layers (``NARROW_KEYS``)."""
+    from ziro.core.trust import DANGEROUS_KEYS, NARROW_KEYS
+
+    if not f.untrusted or not isinstance(data, dict):
+        return []
+    dropped, narrowed = DANGEROUS_KEYS.get(section, frozenset()), NARROW_KEYS.get(section, frozenset())
+    return [
+        _issue(f, parsed, (*prefix, key), "warning", f"{section}.{key} in an untrusted project",
+               E.UNTRUSTED if key in dropped else E.NARROW_ONLY)
+        for key in sorted(k for k in data if isinstance(k, str) and k in dropped | narrowed)
+    ]
+
+
 def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
     from ziro.core.trust import DANGEROUS_SECTIONS
     from ziro.schemas.settings import AgentSettings
@@ -145,6 +161,7 @@ def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
         effect = E.section_effect(section, p.loc[1:], unknown_key=p.unknown_key)
         issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
     issues += _literal_model_issues(f, parsed, doc.get("subagents"), ("subagents",))
+    issues += _untrusted_key_issues(f, parsed, "subagents", doc.get("subagents"), ("subagents",))
     if f.untrusted:
         for section in sorted(DANGEROUS_SECTIONS & {k for k in doc if isinstance(k, str)}):
             issues.append(_issue(f, parsed, (section,), "warning",
@@ -172,6 +189,7 @@ def check_split(f: ConfigFile, ctx: Context) -> list[Issue]:
             issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
         if f.section == "subagents":
             issues += _literal_model_issues(f, parsed, data, ())
+        issues += _untrusted_key_issues(f, parsed, f.section, data, ())
     if f.shadowed:
         issues.append(Issue(str(f.path), None, f.layer, "warning", "",
                             f"settings.yaml in this folder has a {f.section} section", E.SHADOWED))
