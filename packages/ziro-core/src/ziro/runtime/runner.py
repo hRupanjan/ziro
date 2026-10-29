@@ -1153,17 +1153,23 @@ class TurnRunner:
         self.switch_thread(new)
         return new
 
-    async def side_question(self, question: str, prior: "Sequence[tuple[str, str]]") -> str:
-        """/side (F44): a tool-less answer over this thread's latest checkpoint; nothing is
-        saved. Raises ``ValueError`` on a thread with no messages."""
+    async def side_question(
+        self, question: str, prior: "Sequence[tuple[str, str]]", thread_id: str | None = None,
+    ) -> str:
+        """/side (F44): a tool-less answer over ``thread_id``'s (default: this thread's) latest
+        checkpoint; nothing is saved. A caller pins ``thread_id`` where ``prior`` was read, so a
+        switch queued ahead of the call cannot pair one thread's messages with another's side
+        history. Raises ``ValueError`` on a thread with no messages."""
         from ziro.runtime.side import side_question
 
         if self._checkpointer is None or self.spawn_ctx is None or self._registry is None:
             raise RuntimeError("TurnRunner.side_question needs a built session (call setup() first)")
+        tid = thread_id or self.thread_id
+        config = RunnableConfig({**self._config, "configurable": {**self._config["configurable"], "thread_id": tid}})
         return await side_question(
-            self.thread_id, question, prior=prior, checkpointer=self._checkpointer,
+            tid, question, prior=prior, checkpointer=self._checkpointer,
             llm=cast("BaseChatModel", self.spawn_ctx.llm), profile=self.profile, registry=self._registry,
-            config=self._config, model=self.active_model, provider=self.active_provider)
+            config=config, model=self.active_model, provider=self.active_provider)
 
     def _sync_lsp(self, registry: "ToolRegistry", specs: "list[LspServerSpec] | None" = None) -> None:
         """Reconcile the plugin LSP servers and the ``lsp:*`` tools in ``registry`` to this thread's

@@ -314,6 +314,8 @@ async def test_runner_side_question_wires_live_llm():
         llm.invoke.return_value = AIMessage("side answer")
         assert await runner.side_question("q", []) == "side answer"
         assert llm.invoke.call_args[0][0][-1].content.startswith(SIDE_PREAMBLE)
+        with pytest.raises(ValueError, match="no messages"):  # a pinned thread is the one read
+            await runner.side_question("q", [], thread_id="other")
 
 
 # ---- C4: TUI /side overlay ---------------------------------------------------------
@@ -328,7 +330,7 @@ def _side_tui_runner(answer: str = "A", fail: Exception | None = None, gate=None
     class _SideRunner(_SnapRunner):
         calls: list[tuple[str, list[tuple[str, str]]]] = field(default_factory=list)
 
-        async def side_question(self, question, prior):
+        async def side_question(self, question, prior, thread_id=None):
             self.calls.append((question, list(prior)))
             if gate is not None:
                 await gate.wait()
@@ -420,6 +422,40 @@ async def test_tui_side_does_not_cancel_running_turn():
         assert not turn.is_cancelled and not turn.is_finished
         turn_done.set()
         await app.workers.wait_for_complete()
+
+
+async def test_tui_side_pins_the_thread_it_was_asked_on():
+    """A thread switch queued just before /side ran first on the graph loop, so the side call read the
+    NEW thread's messages with the OLD thread's side history (#223)."""
+    import asyncio
+    from dataclasses import dataclass, field
+
+    from tests.test_tui_snapshots import _SnapRunner, snap_app_factory
+
+    gate = asyncio.Event()
+
+    @dataclass
+    class _Runner(_SnapRunner):
+        read_from: list[str] = field(default_factory=list)
+
+        async def side_question(self, question, prior, thread_id=None):
+            await gate.wait()  # the queued switch lands before the side call reads its thread
+            self.read_from.append(thread_id or self.thread_id)
+            return "A"
+
+    runner = _Runner()
+    app = snap_app_factory(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._side_history["t1"] = [("q0", "a0")]
+        await app._handle_command("/side q")
+        await pilot.pause()
+        runner.thread_id = "t2"
+        gate.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+    assert runner.read_from == ["t1"]
+    assert app._side_history["t1"] == [("q0", "a0"), ("q", "A")]
 
 
 async def test_tui_side_reshow_and_empty():
