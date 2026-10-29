@@ -209,7 +209,9 @@ A tier resolves in this order:
 
 For a custom provider label the env var stem is the label uppercased with
 every run of other characters turned into `_`: `openrouter-team` reads
-`OPENROUTER_TEAM_PLANNING_MODEL`. `/model info` shows each tier's model and
+`OPENROUTER_TEAM_PLANNING_MODEL`. The older name that kept the label as is
+(`OPENROUTER-TEAM_PLANNING_MODEL`) is not read; ziro logs a warning naming the
+one to use. `/model info` shows each tier's model and
 where it came from (`env`, `config:<layer>` or `default`).
 
 A project you have not trusted may pin a tier only to a model the provider

@@ -15,6 +15,22 @@ TIER_TOKENS: dict[str, str] = {
 }
 
 
+# Legacy tier env var names already warned about (once per process).
+_LEGACY_WARNED: set[str] = set()
+
+
+def _warn_legacy_name(provider: str, tier: str, name: str) -> None:
+    """A custom label's tier var once kept the label verbatim
+    (``OPENROUTER-TEAM_PLANNING_MODEL``); it is not read, so say which name is."""
+    legacy = f"{provider.upper()}_{tier.upper()}_MODEL"
+    if legacy == name or legacy in _LEGACY_WARNED or not os.getenv(legacy):
+        return
+    _LEGACY_WARNED.add(legacy)
+    from loguru import logger
+
+    logger.warning("{} is not read; rename it to {}", legacy, name)
+
+
 def resolve_tier_model_source(tier: str, provider: str) -> tuple[str, str]:
     """``(model, source)``: ``<STEM>_<TIER>_MODEL`` env (source ``"env"``), else
     the most specific ``models.yaml`` ``tiers`` pin (``"config:<layer>"``), else
@@ -22,9 +38,11 @@ def resolve_tier_model_source(tier: str, provider: str) -> tuple[str, str]:
     Never raises."""
     from ziro.core.config import get_default_model, load_models_config
 
-    env = os.getenv(tier_env_var(provider, tier))
+    name = tier_env_var(provider, tier)
+    env = os.getenv(name)
     if env:
         return env, "env"
+    _warn_legacy_name(provider, tier, name)
     cfg = load_models_config()
     pinned = cfg.tiers.get(provider, {}).get(tier)
     if pinned:

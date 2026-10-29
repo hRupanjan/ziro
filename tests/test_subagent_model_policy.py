@@ -118,15 +118,14 @@ def test_spawn_policy_routing_defaults_and_parse():
     assert policy.routing.allowed_tiers == ["fast_execution"]
 
 
-def test_resolve_route_tier_and_effort_win(monkeypatch):
+def test_resolve_route_model_and_effort_win(monkeypatch):
     from ziro.llm.model_tiers import resolve_tier_model
     from ziro.subagents.models import SpawnPolicy
     from ziro.subagents.orchestrator import resolve_subagent_run_config
 
-    monkeypatch.setenv("OPENROUTER_PLANNING_MODEL", "big/plan")
     profile = _profile(model="${EXECUTION_MODEL}", reasoning_effort="low")
     assert resolve_subagent_run_config(
-        "scout", "openrouter", profile, SpawnPolicy(), tier="planning", effort="high"
+        "scout", "openrouter", profile, SpawnPolicy(), model="big/plan", effort="high"
     ) == (["big/plan"], "high")
     assert resolve_subagent_run_config("scout", "openrouter", profile, SpawnPolicy()) == (
         [resolve_tier_model("execution", "openrouter")],

@@ -36,6 +36,7 @@ from ziro.subagents.routes import (
     Route,
     enumerate_routes,
     legal_routes,
+    missing_requires,
     refusal_text,
     render_route_menu,
     validate_route,
@@ -190,7 +191,11 @@ def _check_route(
     default_model = None
     if raw is None and profile is not None:
         candidates, _ = orchestrator.resolve_subagent_run_config(agent_id, parent, profile, policy)
-        default_model = candidates[0] if candidates else None
+        # run_subagent drops candidates missing ``requires``: check the first one it keeps.
+        default_model = next(
+            (m for m in candidates if not missing_requires(m, parent, requires)),
+            candidates[0] if candidates else None,
+        )
     out = validate_route(
         raw, effort, requires=requires, policy=policy,
         parent_provider=parent, default_model=default_model,
