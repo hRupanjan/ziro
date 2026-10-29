@@ -48,8 +48,9 @@ async def delete_thread(thread_id: str, *, checkpointer=None) -> bool:
         pass
 
     from ziro.io.media_store import clear_thread
-    from ziro.state.threads_index import fork_sources, load_index
+    from ziro.state.threads_index import delete_entry, fork_ancestors, fork_sources, load_index
 
+    lineage = fork_ancestors(thread_id)  # read before the entry goes
     # a fork's copied messages still point at its ancestors' media (F44)
     sources = fork_sources()
     if thread_id not in sources:
@@ -60,6 +61,24 @@ async def delete_thread(thread_id: str, *, checkpointer=None) -> bool:
 
     reset_rejections(thread_id)
 
-    from ziro.state.threads_index import delete_entry
+    existed = delete_entry(thread_id)
+    # a deleted ancestor's media waited for its last fork; free it once nothing points at it
+    sources, known = fork_sources(), set(load_index())
+    for anc in lineage:
+        if anc not in known and anc not in sources and not await _still_saved(anc, checkpointer):
+            clear_thread(anc, (sources | known) - {anc})
+    return existed
 
-    return delete_entry(thread_id)
+
+async def _still_saved(thread_id: str, checkpointer=None) -> bool:
+    """Whether ``thread_id`` still has a checkpoint (an unindexed but live thread). True
+    on any error: a leaked media dir is better than a deleted one still in use."""
+    from ziro.state.snapshot import thread_config
+
+    try:
+        if checkpointer is not None:
+            return await checkpointer.aget_tuple(thread_config(thread_id)) is not None
+        async with get_checkpointer() as cp:
+            return await cp.aget_tuple(thread_config(thread_id)) is not None
+    except Exception:  # noqa: BLE001
+        return True

@@ -26,6 +26,9 @@ class _StubCheckpointer:
             raise RuntimeError("boom")
         self.deleted.append(thread_id)
 
+    async def aget_tuple(self, config) -> None:
+        return None  # nothing is saved here
+
 
 async def test_delete_thread_purges_and_removes_entry(ws):
     from ziro.memory.checkpointer import delete_thread
@@ -148,6 +151,70 @@ async def test_media_kept_through_a_chain_whose_middle_fork_was_deleted(ws, medi
     await delete_thread("b", checkpointer=_StubCheckpointer())
     await delete_thread("a", checkpointer=_StubCheckpointer())
     assert media.get(key) == b"PNG"
+
+
+async def test_deleted_sources_media_goes_with_its_last_fork(ws, media):
+    """src -> a -> b; src and a are deleted first (b still needs their media). Deleting b, the last
+    fork, frees it: nothing references it any more (#223)."""
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.state.threads_index import fork_entry
+
+    src_key, a_key = media.put(b"S", ".png", "src"), media.put(b"A", ".png", "a")
+    fork_entry("src", "a", title=None, message_id="m1")
+    fork_entry("a", "b", title=None, message_id="m2")
+    await delete_thread("src", checkpointer=_StubCheckpointer())
+    await delete_thread("a", checkpointer=_StubCheckpointer())
+    assert media.get(src_key) == b"S" and media.get(a_key) == b"A"
+    await delete_thread("b", checkpointer=_StubCheckpointer())
+    assert media.get(src_key) is None and media.get(a_key) is None
+
+
+async def test_deleted_sources_media_kept_while_another_fork_needs_it(ws, media):
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.state.threads_index import fork_entry, record_turn
+
+    key = media.put(b"S", ".png", "src")
+    record_turn("src", "u1", "default", "hi")
+    fork_entry("src", "f1", title=None, message_id="m1")
+    fork_entry("src", "f2", title=None, message_id="m1")
+    await delete_thread("src", checkpointer=_StubCheckpointer())
+    await delete_thread("f1", checkpointer=_StubCheckpointer())
+    assert media.get(key) == b"S"  # f2 still points at it
+    await delete_thread("f2", checkpointer=_StubCheckpointer())
+    assert media.get(key) is None
+
+
+async def test_live_source_keeps_its_media_when_its_fork_is_deleted(ws, media):
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.state.threads_index import fork_entry, record_turn
+
+    key = media.put(b"S", ".png", "src")
+    record_turn("src", "u1", "default", "hi")
+    fork_entry("src", "f1", title=None, message_id="m1")
+    await delete_thread("f1", checkpointer=_StubCheckpointer())
+    assert media.get(key) == b"S"
+
+
+async def test_unindexed_live_source_keeps_its_media_when_its_last_fork_is_deleted(ws, media):
+    """A source with no index entry (an SDK thread) is not deleted just because threads.json lacks it."""
+    from langchain_core.messages import HumanMessage
+    from langgraph.checkpoint.memory import MemorySaver
+    from langgraph.graph import END, START, StateGraph
+
+    from ziro.graph.state import AgentState
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.state.threads_index import fork_entry
+
+    saver = MemorySaver()
+    g = StateGraph(AgentState)
+    g.add_node("n", lambda s: {})
+    g.add_edge(START, "n")
+    g.add_edge("n", END)
+    await g.compile(checkpointer=saver).ainvoke({"messages": [HumanMessage("hi")]}, {"configurable": {"thread_id": "src"}})
+    key = media.put(b"S", ".png", "src")
+    fork_entry("src", "f1", title=None, message_id="m1")
+    await delete_thread("f1", checkpointer=saver)
+    assert media.get(key) == b"S"
 
 
 async def test_media_kept_when_a_deleted_id_shares_a_fork_source_media_dir(ws, media):
