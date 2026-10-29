@@ -299,7 +299,7 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
   From an untrusted project `routing`/`model_defaults` drop (`trust.DANGEROUS_KEYS`) and
   the limits (`enabled`, depth/spawn/parallel/background caps, `timeout_s`, `auto_reinvoke`,
   `child_recursion_count_default`, `allowed_children` intersect, `denylist` union) only tighten (`trust.NARROW_KEYS`).
-  Same for every `resources.*` key (`resources._resource` takes the min, a bool towards off; a non-finite number
+  Same for every `resources.*` key (`resources._resource` takes the min with a floor of 1, since `Queue(maxsize=0)` is unbounded, a bool towards off; a non-finite number
   counts as unset, so `.inf`/`.nan` never crash or loosen), except `scratch.ttl_days`/`clear_on_resume`, ignored
   (`UNTRUSTED_IGNORED_RESOURCES`: the launch sweep deletes every project's scratch). An untrusted project's `.subagents/*.agent.md`
   never shadows a user, bundled or plugin id (`_subagent_md_entries` lists it last) and loses its

@@ -108,7 +108,8 @@ fall through to the user / bundled layers). In `subagents`, an untrusted project
 `timeout_s`, `auto_reinvoke`, `child_recursion_count_default`,
 `allowed_children` and `denylist` can only tighten the lower layers (lower
 limits, a switch turned off, a subset of the allowed children, more denied ones).
-Every number in its `resources` section can likewise only lower the limit and
+Every number in its `resources` section can likewise only lower the limit (never
+below 1) and
 `resources.background_shells.persist_default` can only turn off, while
 `resources.scratch.ttl_days` and `clear_on_resume` are ignored (they decide when
 scratch files are deleted). A subagent in the project's `.subagents/` cannot replace a user or

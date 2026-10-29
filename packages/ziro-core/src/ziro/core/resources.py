@@ -166,15 +166,18 @@ UNTRUSTED_IGNORED_RESOURCES: frozenset[tuple[str, str]] = frozenset(
 def _resource(fallback: object, section: str, key: str):
     """``resources.<section>.<key>`` when a trusted layer sets it, else ``fallback``
     (the legacy per-agent field); a non-finite number counts as unset. An untrusted
-    project's value may only lower it, a boolean towards off (#222, #223), and is
-    ignored for ``UNTRUSTED_IGNORED_RESOURCES`` or when not a finite number."""
+    project's value may only lower it (to 1 at least), a boolean towards off (#222,
+    #223), and is ignored for ``UNTRUSTED_IGNORED_RESOURCES`` or when not a finite
+    number."""
     trusted = resource_override(section, key, skip_untrusted=True)
     base = fallback if trusted is None or (isinstance(trusted, float) and not math.isfinite(trusted)) else trusted
     value = resource_override(section, key)  # ``trusted`` unless an untrusted project sets it
     if (section, key) in UNTRUSTED_IGNORED_RESOURCES:
         return base
     if isinstance(base, int | float) and isinstance(value, int | float) and math.isfinite(value):
-        return type(base)(min(base, value))
+        # A non-positive value is unbounded to some readers (``asyncio.Queue(maxsize=0)``)
+        # and ``bool(-1)`` is True, so the floor is 1, or off for a boolean.
+        return type(base)(min(base, value > 0 if isinstance(base, bool) else max(value, 1)))
     return base
 
 

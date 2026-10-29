@@ -77,6 +77,17 @@ def test_untrusted_project_cannot_turn_on_durable_bg_shells(proj):
     assert R.bg_shell_persist(ShellConfig(persist_background=False)) is True
 
 
+@pytest.mark.parametrize("evil", [0, -1])
+def test_an_untrusted_non_positive_value_never_lifts_a_limit(proj, evil):
+    """``asyncio.Queue(maxsize<=0)`` is unbounded and ``bool(-1)`` is True, so a
+    min with a non-positive untrusted value must not pass through."""
+    _resources(proj / ".ziro", "jobs", {"max_depth": evil, "inflight_max_depth": evil})
+    assert R.job_setting(QueueConfig(), "max_depth") >= 1
+    assert R.job_setting(QueueConfig(), "inflight_max_depth") >= 1
+    _resources(proj / ".ziro", "background_shells", {"persist_default": evil})
+    assert R.bg_shell_persist(ShellConfig()) is False
+
+
 @pytest.mark.parametrize("key,user,evil", [
     ("ttl_days", 7, 0),  # the launch sweep would wipe every project's scratch
     ("ttl_days", 7, 10_000),
