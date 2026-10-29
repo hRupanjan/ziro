@@ -159,3 +159,47 @@ async def test_media_kept_when_a_deleted_id_shares_a_fork_source_media_dir(ws, m
     fork_entry("a_b", "f1", title=None, message_id="m")
     await delete_thread("a b", checkpointer=_StubCheckpointer())
     assert media.get(key) == b"PNG"
+
+
+async def test_delete_keeps_media_of_an_unforked_thread_whose_id_sanitizes_alike(ws, media):
+    """#219: "a b" and "a_b" must not share a media dir; deleting "a b" keeps "a_b"'s media."""
+    from ziro.memory.checkpointer import delete_thread
+
+    key = media.put(b"PNG", ".png", "a_b")
+    gone = media.put(b"GIF", ".gif", "a b")
+    await delete_thread("a b", checkpointer=_StubCheckpointer())
+    assert media.get(key) == b"PNG"
+    assert media.get(gone) is None
+
+
+def _legacy_put(media, folder: str, data: bytes) -> str:
+    """A blob written under the pre-#219 dir naming (the key old checkpoints still hold)."""
+    import hashlib
+
+    key = f"{folder}/{hashlib.sha256(data).hexdigest()}.png"
+    (media.media_root() / folder).mkdir(parents=True, exist_ok=True)
+    (media.media_root() / key).write_bytes(data)
+    return key
+
+
+async def test_delete_clears_a_legacy_media_dir_no_other_thread_maps_to(ws, media):
+    from ziro.memory.checkpointer import delete_thread
+    from ziro_cli.onboarding import threads_index as ti
+
+    ti.record_turn("other", "u1", "default", "hi")
+    key = _legacy_put(media, "a_b", b"PNG")
+    assert media.get(key) == b"PNG"  # old keys still read back
+    await delete_thread("a b", checkpointer=_StubCheckpointer())
+    assert media.get(key) is None
+
+
+async def test_delete_keeps_a_legacy_media_dir_another_thread_maps_to(ws, media):
+    from ziro.memory.checkpointer import delete_thread
+    from ziro_cli.onboarding import threads_index as ti
+
+    ti.record_turn("a_b", "u1", "default", "hi")
+    key = _legacy_put(media, "a_b", b"PNG")
+    await delete_thread("a b", checkpointer=_StubCheckpointer())
+    assert media.get(key) == b"PNG"
+    await delete_thread("a_b", checkpointer=_StubCheckpointer())
+    assert media.get(key) is None
