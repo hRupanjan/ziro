@@ -44,8 +44,9 @@ class Refusal:
 
 def credentialed_instances() -> list[str]:
     """Built-ins whose key is set now (``PROVIDER_ENV`` order), then custom
-    labels sorted. Only the current home's env and providers file are read. A
-    label containing ``:`` cannot be routed and is left out."""
+    labels whose key is set now, sorted. Only the current home's env and
+    providers file are read. A label containing ``:`` cannot be routed and is
+    left out."""
     from ziro.core.config import provider_api_key
     from ziro.llm.custom import load_custom_providers
     from ziro.llm.registry import available_providers
@@ -54,7 +55,10 @@ def credentialed_instances() -> list[str]:
     builtins = [p for p in PROVIDER_ENV if p in names and provider_api_key(p)]
     # The registry is filled at import; a label not in this home's file belongs to another home.
     on_file = load_custom_providers()
-    custom = sorted(p for p in names if p not in PROVIDER_ENV and p in on_file and ":" not in p)
+    custom = sorted(
+        p for p in names
+        if p not in PROVIDER_ENV and p in on_file and ":" not in p and provider_api_key(p)
+    )
     return builtins + custom
 
 

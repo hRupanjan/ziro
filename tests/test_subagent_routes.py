@@ -47,8 +47,9 @@ def _register_acme(monkeypatch):
     from ziro.llm.custom import CustomCapabilities, CustomConnection
     from ziro.llm.models import ProviderSpec
 
-    # acme lives in this home's providers file.
+    # acme lives in this home's providers file, with its key set.
     custom.save_custom_provider("acme", style="openai", base_url="", headers={}, models=["x"])
+    monkeypatch.setenv("ACME_API_KEY", "sk-acme")
     monkeypatch.setitem(
         registry._PROVIDERS,
         "acme",
@@ -136,6 +137,19 @@ def test_custom_label_from_another_home_is_unroutable(monkeypatch, tmp_path):
     assert "acme" not in [r.instance for r in enumerate_routes(SpawnPolicy())]
     out = _check("acme:planning")
     assert isinstance(out, Refusal) and out.check == "credential"
+
+
+def test_custom_label_without_its_key_is_unroutable(monkeypatch):
+    """A custom label in this home's file still needs its key set, the same
+    rule a built-in follows; otherwise a route reaches a provider with no
+    credential."""
+    _register_acme(monkeypatch)
+    monkeypatch.delenv("ACME_API_KEY", raising=False)
+    assert "acme" not in [r.instance for r in enumerate_routes(SpawnPolicy())]
+    out = _check("acme:planning")
+    assert isinstance(out, Refusal) and out.check == "credential"
+    monkeypatch.setenv("ACME_API_KEY", "sk-acme")
+    assert "acme" in [r.instance for r in enumerate_routes(SpawnPolicy())]
 
 
 def test_routing_disabled_still_accepts_effort():
