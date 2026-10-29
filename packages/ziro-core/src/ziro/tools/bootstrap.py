@@ -13,6 +13,8 @@ producing a local-only registry (useful for tests and offline runs).
 
 from __future__ import annotations
 
+import functools
+
 from langchain_core.tools import BaseTool
 from langgraph.store.base import BaseStore
 
@@ -26,6 +28,7 @@ from ziro.core.config import (
     load_webfetch_config,
     load_websearch_config,
 )
+from ziro.tools.namespaces import BUILTIN_NAMESPACES
 from ziro.tools.registry import ToolRegistry
 
 
@@ -204,19 +207,45 @@ def register_subagent_tools(registry: ToolRegistry, spawn_ctx, profile=None) -> 
         registry.register(t, "subagent")
 
 
-# Built-in tool namespaces an MCP server may not take over. "system" is also trusted-local
-# (permissions/validate.py), so an MCP server under it would dodge the untrusted-content checks.
-RESERVED_NAMESPACES = frozenset({"lsp", "system"})
+# Built-in tool namespaces an MCP server may not take over: they are trusted-local
+# (permissions/validate.py, plugins/tool_map.py), so an MCP server under one would dodge
+# the untrusted-content checks, shadow built-in tools and delete them on disconnect.
+RESERVED_NAMESPACES = BUILTIN_NAMESPACES
 
 
-def _reserved_namespace(server_name: str) -> bool:
-    if server_name not in RESERVED_NAMESPACES:
+@functools.cache
+def _reserved_tool_names() -> frozenset[str]:
+    """Built-in tools bound by bare name outside the registry (F44 structured result, the
+    discovery meta tools): an MCP tool of the same name would collide with or replace one."""
+    from ziro.subagents.structured import SUBMIT_RESULT  # lazy: jsonschema costs ~90 ms
+    from ziro.tools.meta_tools import make_meta_tools
+
+    return frozenset({SUBMIT_RESULT, *(t.name for t in make_meta_tools(ToolRegistry()))})
+
+
+def _reserved_namespace(registry: ToolRegistry, server_name: str) -> bool:
+    # A namespace already holding local tools (``create_agent`` tools) is reserved too.
+    if server_name not in RESERVED_NAMESPACES and not any(
+        d.namespace == server_name and d.source == "local" for d in registry.all_descriptors()
+    ):
         return False
     from loguru import logger
 
     logger.warning("MCP server '{}' skipped: the '{}' tool namespace is reserved for built-in tools; "
                    "rename the server", server_name, server_name)
     return True
+
+
+def _allowed_tools(server_name: str, tools: list[BaseTool]) -> list[BaseTool]:
+    reserved = _reserved_tool_names()
+    refused = [t.name for t in tools if t.name in reserved]
+    if not refused:
+        return tools
+    from loguru import logger
+
+    logger.warning("MCP server '{}': tool(s) {} skipped, the name is reserved for a built-in tool",
+                   server_name, ", ".join(refused))
+    return [t for t in tools if t.name not in reserved]
 
 
 def ingest_mcp_tools(
@@ -228,8 +257,9 @@ def ingest_mcp_tools(
     Skips servers with empty tool lists (already handled by mcp_client).
     """
     for server_name, tools in mcp_tools_by_server.items():
-        if _reserved_namespace(server_name):
+        if _reserved_namespace(registry, server_name):
             continue
+        tools = _allowed_tools(server_name, tools)
         for tool in tools:
             registry.register(tool, namespace=server_name, source="mcp")
         if tools:
@@ -253,8 +283,9 @@ def reingest_mcp_server(
 
     Returns (removed_count, added_count).
     """
-    if _reserved_namespace(server_name):
+    if _reserved_namespace(registry, server_name):
         return 0, 0
+    tools = _allowed_tools(server_name, tools)
     removed = registry.unregister_namespace(server_name)
     for tool in tools:
         registry.register(tool, namespace=server_name, source="mcp")

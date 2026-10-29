@@ -42,36 +42,36 @@ def _config(*names: str) -> dict:
 
 def test_reingest_replaces_idempotently():
     reg = ToolRegistry()
-    removed, added = reingest_mcp_server(reg, "fs", [_tool("read"), _tool("write")])
+    removed, added = reingest_mcp_server(reg, "files", [_tool("read"), _tool("write")])
     assert (removed, added) == (0, 2)
     # Re-run with the same set → still exactly 2 descriptors (no duplicates).
-    removed2, added2 = reingest_mcp_server(reg, "fs", [_tool("read"), _tool("write")])
+    removed2, added2 = reingest_mcp_server(reg, "files", [_tool("read"), _tool("write")])
     assert added2 == 2
     assert removed2 == 2  # the prior two were removed first
-    fs = [d for d in reg.all_descriptors() if d.namespace == "fs"]
+    fs = [d for d in reg.all_descriptors() if d.namespace == "files"]
     assert len(fs) == 2
 
 
 def test_reingest_empty_removes_all():
     reg = ToolRegistry()
-    reingest_mcp_server(reg, "fs", [_tool("read")])
-    removed, added = reingest_mcp_server(reg, "fs", [])
+    reingest_mcp_server(reg, "files", [_tool("read")])
+    removed, added = reingest_mcp_server(reg, "files", [])
     assert (removed, added) == (1, 0)
-    assert [d for d in reg.all_descriptors() if d.namespace == "fs"] == []
+    assert [d for d in reg.all_descriptors() if d.namespace == "files"] == []
 
 
 def test_reingest_keeps_mcp_source():
     reg = ToolRegistry()
-    reingest_mcp_server(reg, "fs", [_tool("read")])
-    assert reg.source_of("fs:read") == "mcp"
+    reingest_mcp_server(reg, "files", [_tool("read")])
+    assert reg.source_of("files:read") == "mcp"
 
 
 def test_unregister_namespace_only_touches_its_namespace():
     reg = ToolRegistry()
     reg.register(_tool("local_a"), "local")
-    reingest_mcp_server(reg, "fs", [_tool("read")])
-    removed = reg.unregister_namespace("fs")
-    assert removed == ["fs:read"]
+    reingest_mcp_server(reg, "files", [_tool("read")])
+    removed = reg.unregister_namespace("files")
+    assert removed == ["files:read"]
     assert reg.resolve_qualified_name("local:local_a") == "local:local_a"
 
 
@@ -173,14 +173,14 @@ def _patched(tools_by_server: dict[str, list]):
 
 def test_connect_ingests_and_marks_connected():
     reg = _registry()
-    mgr = McpManager(reg, _config("fs"))
-    p1, p2, p3 = _patched({"fs": [_tool("read"), _tool("write")]})
+    mgr = McpManager(reg, _config("files"))
+    p1, p2, p3 = _patched({"files": [_tool("read"), _tool("write")]})
     with p1, p2, p3:
-        st = asyncio.run(mgr.connect("fs"))
+        st = asyncio.run(mgr.connect("files"))
     assert st.state == "connected"
     assert st.tool_count == 2
-    assert set(st.tools) == {"fs:read", "fs:write"}
-    assert {"fs:read", "fs:write"} <= {d.qualified_name for d in reg.all_descriptors()}
+    assert set(st.tools) == {"files:read", "files:write"}
+    assert {"files:read", "files:write"} <= {d.qualified_name for d in reg.all_descriptors()}
 
 
 def test_connect_zero_tools_is_connected_not_error():
@@ -230,12 +230,12 @@ def test_persist_failure_with_empty_fallback_is_error():
 
 def test_disconnect_removes_tools():
     reg = _registry()
-    mgr = McpManager(reg, _config("fs"))
-    p1, p2, p3 = _patched({"fs": [_tool("read")]})
+    mgr = McpManager(reg, _config("files"))
+    p1, p2, p3 = _patched({"files": [_tool("read")]})
     with p1, p2, p3:
-        asyncio.run(mgr.connect("fs"))
+        asyncio.run(mgr.connect("files"))
         assert reg.all_descriptors()
-        st = asyncio.run(mgr.disconnect("fs"))
+        st = asyncio.run(mgr.disconnect("files"))
     assert st.state == "disconnected"
     assert st.tool_count == 0
     assert reg.all_descriptors() == []
@@ -243,10 +243,10 @@ def test_disconnect_removes_tools():
 
 def test_connect_populates_tool_specs_from_registry():
     reg = _registry()
-    mgr = McpManager(reg, _config("fs"))
-    p1, p2, p3 = _patched({"fs": [_tool("read"), _tool("write")]})
+    mgr = McpManager(reg, _config("files"))
+    p1, p2, p3 = _patched({"files": [_tool("read"), _tool("write")]})
     with p1, p2, p3:
-        st = asyncio.run(mgr.connect("fs"))
+        st = asyncio.run(mgr.connect("files"))
     by_name = {s.name: s for s in st.tool_specs}
     assert set(by_name) == {"read", "write"}
     # args signature + description come straight off the registry descriptor
@@ -256,35 +256,35 @@ def test_connect_populates_tool_specs_from_registry():
 
 def test_disconnect_clears_tool_specs():
     reg = _registry()
-    mgr = McpManager(reg, _config("fs"))
-    p1, p2, p3 = _patched({"fs": [_tool("read")]})
+    mgr = McpManager(reg, _config("files"))
+    p1, p2, p3 = _patched({"files": [_tool("read")]})
     with p1, p2, p3:
-        asyncio.run(mgr.connect("fs"))
-        st = asyncio.run(mgr.disconnect("fs"))
+        asyncio.run(mgr.connect("files"))
+        st = asyncio.run(mgr.disconnect("files"))
     assert st.tool_specs == []
 
 
 def test_reconnect_roundtrips():
     reg = _registry()
-    mgr = McpManager(reg, _config("fs"))
-    p1, p2, p3 = _patched({"fs": [_tool("read")]})
+    mgr = McpManager(reg, _config("files"))
+    p1, p2, p3 = _patched({"files": [_tool("read")]})
     with p1, p2, p3:
-        asyncio.run(mgr.connect("fs"))
-        st = asyncio.run(mgr.reconnect("fs"))
+        asyncio.run(mgr.connect("files"))
+        st = asyncio.run(mgr.reconnect("files"))
     assert st.state == "connected"
-    assert st.tools == ["fs:read"]
+    assert st.tools == ["files:read"]
 
 
 def test_reconnect_n_times_no_duplicates():
     reg = _registry()
-    mgr = McpManager(reg, _config("fs"))
-    p1, p2, p3 = _patched({"fs": [_tool("read"), _tool("write")]})
+    mgr = McpManager(reg, _config("files"))
+    p1, p2, p3 = _patched({"files": [_tool("read"), _tool("write")]})
     with p1, p2, p3:
-        asyncio.run(mgr.connect("fs"))
+        asyncio.run(mgr.connect("files"))
         for _ in range(5):
-            asyncio.run(mgr.reconnect("fs"))
+            asyncio.run(mgr.reconnect("files"))
     # Exactly two descriptors after N reconnects (idempotent).
-    fs_descs = [d for d in reg.all_descriptors() if d.namespace == "fs"]
+    fs_descs = [d for d in reg.all_descriptors() if d.namespace == "files"]
     assert len(fs_descs) == 2
 
 
@@ -293,7 +293,7 @@ def test_reconnect_n_times_no_duplicates():
 # ---------------------------------------------------------------------------
 
 def test_unknown_server_is_error_not_raise():
-    mgr = McpManager(_registry(), _config("fs"))
+    mgr = McpManager(_registry(), _config("files"))
     st = asyncio.run(mgr.connect("nope"))
     assert st.state == "error"
     assert st.last_error == "unknown server"
@@ -355,16 +355,16 @@ def test_status_carries_no_token_material():
 
 def test_aclose_does_not_raise():
     reg = _registry()
-    mgr = McpManager(reg, _config("fs"))
-    p1, p2, p3 = _patched({"fs": [_tool("read")]})
+    mgr = McpManager(reg, _config("files"))
+    p1, p2, p3 = _patched({"files": [_tool("read")]})
     with p1, p2, p3:
-        asyncio.run(mgr.connect("fs"))
+        asyncio.run(mgr.connect("files"))
     asyncio.run(mgr.aclose())  # no raise
 
 
 def test_close_session_awaits_client_aclose():
     reg = _registry()
-    mgr = McpManager(reg, _config("fs"))
+    mgr = McpManager(reg, _config("files"))
     closed = {"n": 0}
 
     class _Client:
@@ -380,8 +380,8 @@ def test_close_session_awaits_client_aclose():
     with patch("ziro.tools.mcp_manager._build_connection", side_effect=fake_build), \
         patch("ziro.tools.mcp_manager._fetch_one", side_effect=fake_fetch), \
         patch("ziro.tools.mcp_manager.McpManager._build_client", return_value=_Client()):
-        asyncio.run(mgr.connect("fs"))
-        asyncio.run(mgr.disconnect("fs"))
+        asyncio.run(mgr.connect("files"))
+        asyncio.run(mgr.disconnect("files"))
     assert closed["n"] == 1
 
 
@@ -394,7 +394,7 @@ def test_persistent_session_holds_open_and_tears_down_clean():
     import contextlib
 
     reg = _registry()
-    mgr = McpManager(reg, _config("fs"))
+    mgr = McpManager(reg, _config("files"))
     events = {"entered": 0, "exited": 0}
 
     class _Session:
@@ -416,11 +416,11 @@ def test_persistent_session_holds_open_and_tears_down_clean():
         return [_tool("read")]
 
     async def scenario():
-        await mgr.connect("fs")
+        await mgr.connect("files")
         # owner task is alive and parked on its shutdown event while connected
-        assert "fs" in mgr._owner and not mgr._owner["fs"].done()
+        assert "files" in mgr._owner and not mgr._owner["files"].done()
         # invoke from THIS task — a different task than the owner holding the session
-        tool = {t.name: t for t in reg.get(["fs:read"])}["read"]
+        tool = {t.name: t for t in reg.get(["files:read"])}["read"]
         out = await tool.ainvoke(
             {"type": "tool_call", "name": "read", "id": "1", "args": {"query": "q"}}
         )
@@ -433,7 +433,7 @@ def test_persistent_session_holds_open_and_tears_down_clean():
         patch("langchain_mcp_adapters.tools.load_mcp_tools", side_effect=fake_load):
         out = asyncio.run(scenario())
 
-    assert mgr.status()["fs"].tool_count == 1          # session-bound tool ingested
+    assert mgr.status()["files"].tool_count == 1          # session-bound tool ingested
     assert out.content == "r:read"                      # cross-task call succeeded
     assert events == {"entered": 1, "exited": 1}        # opened + closed exactly once
     assert len(mgr._owner) == 0 and len(mgr._shutdown) == 0  # no leaked owner task
@@ -443,7 +443,7 @@ def test_stale_call_reconnects_and_retries_once():
     import contextlib
 
     reg = _registry()
-    mgr = McpManager(reg, _config("fs"))
+    mgr = McpManager(reg, _config("files"))
     state = {"alive": False, "loads": 0}
 
     class _Session:
@@ -477,8 +477,8 @@ def test_stale_call_reconnects_and_retries_once():
         return [_make_tool()]
 
     async def scenario():
-        await mgr.connect("fs")  # load #1, connection "dead"
-        tool = {t.name: t for t in reg.get(["fs:read"])}["read"]
+        await mgr.connect("files")  # load #1, connection "dead"
+        tool = {t.name: t for t in reg.get(["files:read"])}["read"]
         out = await tool.ainvoke(
             {"type": "tool_call", "name": "read", "id": "1", "args": {"query": "q"}}
         )
@@ -492,7 +492,7 @@ def test_stale_call_reconnects_and_retries_once():
 
     assert out.content == "ok"            # retry on the freshly-reconnected tool succeeded
     assert state["loads"] == 2           # exactly one reconnect (initial connect + one heal)
-    assert mgr._generation["fs"] == 2    # generation bumped once
+    assert mgr._generation["files"] == 2    # generation bumped once
 
 
 def test_non_transport_failure_after_reconnect_surfaces():
@@ -501,7 +501,7 @@ def test_non_transport_failure_after_reconnect_surfaces():
     import contextlib
 
     reg = _registry()
-    mgr = McpManager(reg, _config("fs"))
+    mgr = McpManager(reg, _config("files"))
     loads = {"n": 0}
 
     class _Client:
@@ -528,8 +528,8 @@ def test_non_transport_failure_after_reconnect_surfaces():
         ]
 
     async def scenario():
-        await mgr.connect("fs")
-        tool = {t.name: t for t in reg.get(["fs:read"])}["read"]
+        await mgr.connect("files")
+        tool = {t.name: t for t in reg.get(["files:read"])}["read"]
         with pytest.raises(ConnectionError):
             await tool.ainvoke({"type": "tool_call", "name": "read", "id": "1", "args": {}})
         await mgr.aclose()
@@ -548,14 +548,14 @@ def test_non_transport_failure_after_reconnect_surfaces():
 
 def test_reconnect_preserves_source_and_qname():
     reg = _registry()
-    mgr = McpManager(reg, _config("fs"))
-    p1, p2, p3 = _patched({"fs": [_tool("read")]})
+    mgr = McpManager(reg, _config("files"))
+    p1, p2, p3 = _patched({"files": [_tool("read")]})
     with p1, p2, p3:
-        asyncio.run(mgr.connect("fs"))
-        asyncio.run(mgr.reconnect("fs"))
-    assert reg.source_of("fs:read") == "mcp"
-    desc = next(d for d in reg.all_descriptors() if d.qualified_name == "fs:read")
-    assert desc.namespace == "fs"
+        asyncio.run(mgr.connect("files"))
+        asyncio.run(mgr.reconnect("files"))
+    assert reg.source_of("files:read") == "mcp"
+    desc = next(d for d in reg.all_descriptors() if d.qualified_name == "files:read")
+    assert desc.namespace == "files"
 
 
 # ---------------------------------------------------------------------------

@@ -2,6 +2,8 @@
 
 from collections.abc import Iterable, Mapping
 
+from ziro.tools.namespaces import BUILTIN_NAMESPACES
+
 
 CC_TOOL_MAP: dict[str, tuple[str, ...]] = {
     "Read": ("fs:read_file",),
@@ -35,10 +37,7 @@ CC_TOOL_MAP: dict[str, tuple[str, ...]] = {
 ALWAYS_DROPPED: frozenset[str] = frozenset(
     {"AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "ScheduleWakeup", "Workflow"}
 )
-LOCAL_NAMESPACES: frozenset[str] = frozenset(
-    {"rag", "memory", "tasks", "fs", "fs_write", "handoff", "webfetch", "websearch",
-     "clarify", "mode", "shell", "subagent", "lsp", "system"}
-)
+LOCAL_NAMESPACES: frozenset[str] = BUILTIN_NAMESPACES
 INHERIT_CORE: tuple[str, ...] = tuple(
     sorted({tool.split(":", 1)[0] + ":*" for tools in CC_TOOL_MAP.values() for tool in tools})
 )

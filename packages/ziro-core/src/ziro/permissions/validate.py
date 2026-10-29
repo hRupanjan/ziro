@@ -23,24 +23,13 @@ from __future__ import annotations
 import os
 
 from ziro.permissions.policy import evaluate
+from ziro.tools.namespaces import BUILTIN_NAMESPACES
 
 # Tool namespaces that fold untrusted third-party text into the context window.
-_UNTRUSTED_NS = {"webfetch", "rag"}
-# Local namespaces that are trusted-by-construction; anything else registered is
-# treated as an MCP server (untrusted third-party per the threat model).
-_TRUSTED_LOCAL_NS = {
-    "rag",
-    "memory",
-    "tasks",
-    "fs",
-    "fs_write",
-    "handoff",
-    "clarify",
-    "shell",
-    "webfetch",
-    "subagent",
-    "system",
-}
+_UNTRUSTED_NS = {"webfetch", "websearch", "rag"}
+# Built-in namespaces are trusted-by-construction (an MCP server may not take one, see
+# tools/bootstrap.py); anything else registered is an MCP server (untrusted per the threat model).
+_TRUSTED_LOCAL_NS = BUILTIN_NAMESPACES
 
 
 class InsecureAgentConfig(ValueError):
