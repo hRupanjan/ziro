@@ -20,3 +20,13 @@ def test_user_themes_follow_ziro_home(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setenv("ZIRO_HOME", str(home))
     assert "homed" in theme_mod.discover_palettes()
 
+
+def test_import_time_paths_never_point_at_the_real_home() -> None:
+    """Modules that snapshot the home at import (the custom provider registry,
+    ``paths.USER_ROOT``) are imported during collection, before any per-test
+    fixture runs, so the session must already point ``ZIRO_HOME`` away from the
+    developer's real ``~/.ziro``."""
+    from ziro.core import paths
+
+    real = (Path.home() / ".ziro").resolve()
+    assert paths.USER_ROOT.resolve() != real

@@ -15,7 +15,9 @@ import inspect
 import itertools
 import os
 import re
+import shutil
 import sys
+import tempfile
 
 import pytest
 
@@ -49,6 +51,12 @@ class _MemoryKeyring(KeyringBackend):
             raise PasswordDeleteError(username)
 
 
+# Collection imports modules that read the home at import (the custom provider
+# registry, ``paths.USER_ROOT``) before any fixture runs, so the whole session
+# starts on an empty home and never reads the developer's real ``~/.ziro``.
+_SESSION_HOME = tempfile.mkdtemp(prefix="ziro-session-home-")
+os.environ["ZIRO_HOME"] = _SESSION_HOME
+
 _CLAUDE_HOME_SEQ = itertools.count()
 
 
@@ -77,6 +85,10 @@ def pytest_configure(config):
         return
     if hasattr(plugin, "print"):
         plugin.print = print
+
+
+def pytest_unconfigure(config):
+    shutil.rmtree(_SESSION_HOME, ignore_errors=True)
 
 
 def pytest_collection_finish(session):
@@ -326,13 +338,12 @@ def _reset_active_palette():
 
 @pytest.fixture(autouse=True)
 def _isolate_custom_providers():
-    """A developer's real ``custom_providers.json`` may be loaded into
-    ``registry._PROVIDERS`` at import time, so tests that assert the exact
-    provider set (``available_providers``, the wizard snapshot) would otherwise
-    fail on any machine that has a custom provider configured. The file itself
-    follows ``ZIRO_HOME`` (isolated per test above); this strips any
-    already-registered custom labels from the process-global registry for the
-    duration of the test, restoring them after. A test that needs a custom
+    """Custom labels registered into the process-global ``registry._PROVIDERS``
+    (by an earlier test, or at import from the session home) would break tests
+    that assert the exact provider set (``available_providers``, the wizard
+    snapshot). The file itself follows ``ZIRO_HOME`` (isolated per test above);
+    this strips any already-registered custom labels for the duration of the
+    test, restoring them after. A test that needs a custom
     provider writes one into its own ``ZIRO_HOME`` and registers into its own
     dict."""
     import ziro.llm.custom as custom
