@@ -40,7 +40,8 @@ def drop_dangling(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
         if not calls:
             return out[:i]  # orphan trailing tool results go too
         answered = {getattr(m, "tool_call_id", None) for m in out[i:]}
-        if all(c.get("id") in answered for c in calls):
+        # an id-less call cannot be matched by id: any result after it answers it
+        if all(c.get("id") in answered if c.get("id") else i < len(out) for c in calls):
             return out
         out = out[: i - 1]  # drop the dangling AI and its partial results, re-check
     return out

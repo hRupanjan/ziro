@@ -101,6 +101,19 @@ def test_drop_dangling_cases():
     assert drop_dangling([ToolMessage("x", tool_call_id="cx")]) == []
 
 
+def test_drop_dangling_keeps_an_answered_tool_call_with_no_id():
+    """A missing call id alone is not "unanswered": the AI message and its results stay (#223)."""
+    from langchain_core.messages import HumanMessage, ToolMessage
+
+    from ziro.runtime.side import drop_dangling
+
+    h = HumanMessage("hi")
+    ai = AIMessage("", tool_calls=[{"id": None, "name": "read_file", "args": {}, "type": "tool_call"}])
+    t = ToolMessage("r", tool_call_id="")
+    assert drop_dangling([h, ai, t]) == [h, ai, t]
+    assert drop_dangling([h, ai]) == [h]  # no result at all is still a turn in progress
+
+
 def test_side_request_shape():
     from langchain_core.messages import HumanMessage
 
