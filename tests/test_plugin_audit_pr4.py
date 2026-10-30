@@ -7,6 +7,7 @@ import io
 import json
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -63,7 +64,7 @@ class _Console:
 
     def input(self, prompt: str = "", *, password: bool = False, **kw) -> str:
         self.reading.set()
-        self.release.wait(5)
+        self.release.wait(30)
         if self.raise_on_read is not None:
             raise self.raise_on_read
         return "line"
@@ -83,6 +84,15 @@ def _ask_in_thread(repl, question, *, secret=False):
     return t, got
 
 
+def _release_once_asked(repl, console) -> None:
+    """End the in-flight read once the prompt registered: a read that ends first belongs to the
+    chat, and the prompt then waits for a line that never comes."""
+    deadline = time.monotonic() + 30
+    while not repl.has_request() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    console.release.set()
+
+
 def test_a_title_with_markup_does_not_break_the_prompt_or_leave_echo_off(monkeypatch):
     from ziro_cli.repl_input import ReplInput
 
@@ -93,11 +103,11 @@ def test_a_title_with_markup_does_not_break_the_prompt_or_leave_echo_off(monkeyp
     repl = ReplInput(console)  # type: ignore[arg-type]
     reader = threading.Thread(target=repl.read_line, daemon=True)
     reader.start()
-    assert console.reading.wait(2)  # the chat read is in flight
+    assert console.reading.wait(30)  # the chat read is in flight
     asker, got = _ask_in_thread(repl, "Token [/x] [green]ok[/green] (TOKEN): ", secret=True)
-    console.release.set()
-    asker.join(3)
-    reader.join(3)
+    _release_once_asked(repl, console)
+    asker.join(30)
+    reader.join(30)
     assert got == ["line"]  # MarkupError used to escape here before the echo was restored
     assert calls == ["off", "restore"]
     assert repl._request is None
@@ -119,12 +129,12 @@ def test_a_failing_print_still_restores_echo_and_clears_the_request(monkeypatch)
     repl = ReplInput(console)  # type: ignore[arg-type]
     reader = threading.Thread(target=repl.read_line, daemon=True)
     reader.start()
-    assert console.reading.wait(2)
+    assert console.reading.wait(30)
     with pytest.raises(RuntimeError):
         repl.ask("Token: ", secret=True)
     assert calls == ["off", "restore"] and repl._request is None
     console.release.set()
-    reader.join(3)
+    reader.join(30)
 
 
 def test_eof_on_the_in_flight_chat_read_fails_the_waiting_prompt():
@@ -143,11 +153,11 @@ def test_eof_on_the_in_flight_chat_read_fails_the_waiting_prompt():
 
     reader = threading.Thread(target=_read, daemon=True)
     reader.start()
-    assert console.reading.wait(2)
+    assert console.reading.wait(30)
     asker, got = _ask_in_thread(repl, "Name (NAME): ")
-    console.release.set()  # Ctrl-D
-    asker.join(3)
-    reader.join(3)
+    _release_once_asked(repl, console)  # Ctrl-D
+    asker.join(30)
+    reader.join(30)
     assert not asker.is_alive(), "the waiting prompt hangs forever on EOF"
     assert len(got) == 1 and isinstance(got[0], EOFError)
     assert errors and isinstance(errors[0], EOFError)

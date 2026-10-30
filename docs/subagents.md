@@ -216,7 +216,7 @@ async def run_subagent(name, task, *, parent_config, registry, store,
     subgraph = build_subagent_graph(llm_for(definition), view, store, checkpointer,
                                     definition)                # cached per name
 
-    run_id = f"{parent_thread}:{name}:{uuid4().hex[:8]}"
+    run_id = f"{parent_thread}::sub::{name}::{n}-{uuid4().hex[:12]}"  # n: the parent's spawn count
     child_config = {"configurable": {
         "thread_id": run_id,                                   # isolated checkpoint thread
         "user_id": parent_config["configurable"]["user_id"],   # SHARED memory scope
