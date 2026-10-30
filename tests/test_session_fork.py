@@ -239,6 +239,87 @@ async def test_fork_of_a_fork_refuses_an_inherited_reply_once_its_source_is_dele
     assert await fork_thread(f1, at_message_id="ai-2", checkpointer=saver)
 
 
+async def test_fork_of_a_fork_at_an_inherited_reply_keeps_only_that_replys_runs_and_media(tmp_path, monkeypatch):
+    """The new fork sees the runs and media at that reply, never the source's or the middle fork's later
+    ones, and deleting the middle fork then the source frees nothing it still points at (#223, #233)."""
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.io import media_store
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.subagents.orchestrator import load_transcript
+
+    monkeypatch.setattr(media_store, "DATA_DIR", tmp_path / "data")
+    key = media_store.put(b"PNG", ".png", "t")
+    store = InMemoryStore()
+
+    def respond(state):
+        n = sum(1 for m in state["messages"] if m.type == "human")
+        run = state["messages"][-1].additional_kwargs["run"]
+        return {"messages": [AIMessage("ok", id=f"ai-{n}")], "subagent_runs": [{"run_id": run, "agent_id": "scout"}]}
+
+    g = StateGraph(AgentState)
+    g.add_node("respond", respond)
+    g.add_edge(START, "respond")
+    g.add_edge("respond", END)
+    graph = g.compile(checkpointer=MemorySaver())
+    saver = graph.checkpointer
+
+    async def turn(tid: str, n: int, run: str, content: object = "q") -> None:
+        store.put(("subagent_runs", tid), run, {"transcript": run})
+        msg = HumanMessage(content, id=f"h-{n}", additional_kwargs={"run": run})
+        await graph.ainvoke({"messages": [msg]}, {"configurable": {"thread_id": tid}})
+
+    await turn("t", 1, "t::sub::scout::1", [{"type": "text", "text": "look"}, {"type": "image", "media_key": key}])
+    await turn("t", 2, "t::sub::scout::2")
+    f1 = await fork_thread("t", checkpointer=saver)
+    await turn(f1, 3, f"{f1}::sub::scout::1")
+    new = await fork_thread(f1, at_message_id="ai-1", checkpointer=saver)
+    ledger = [r["run_id"] for r in (await latest_values(saver, new) or {})["subagent_runs"]]
+    assert ledger == ["t::sub::scout::1"]
+    cfg = {"configurable": {"thread_id": new}}
+    for run in ("t::sub::scout::2", f"{f1}::sub::scout::1"):
+        assert load_transcript(store, cfg, run, 1000, ledger) == f"No transcript found for run_id '{run}'."
+
+    await delete_thread(f1, checkpointer=saver, store=store)
+    await delete_thread("t", checkpointer=saver, store=store)
+    assert load_transcript(store, cfg, "t::sub::scout::1", 1000, ledger) == "t::sub::scout::1"
+    assert media_store.get(key) == b"PNG"
+    await delete_thread(new, checkpointer=saver, store=store)
+    assert media_store.get(key) is None  # the last reader is gone: freed, not leaked
+
+
+async def test_fork_of_a_fork_reports_an_inherited_reply_whose_turn_did_not_settle():
+    """A reply the source stopped on before its final checks is refused as unsettled, as on the source."""
+    saver = MemorySaver()
+    calls = 0
+
+    def respond(state):
+        return {"messages": [AIMessage("ok", id=f"ai-{sum(1 for m in state['messages'] if m.type == 'human')}")]}
+
+    def post(state):
+        nonlocal calls
+        calls += 1
+        if calls == 1:  # turn 1 stops after its reply, before its final checks
+            raise RuntimeError("stopped")
+        return {}
+
+    g = StateGraph(AgentState)
+    g.add_node("respond", respond)
+    g.add_node("post", post)
+    g.add_edge(START, "respond")
+    g.add_edge("respond", "post")
+    g.add_edge("post", END)
+    graph = g.compile(checkpointer=saver)
+    with pytest.raises(RuntimeError):
+        await _turn(graph, "t", "q1", 1)
+    await _turn(graph, "t", "q2", 2)
+    f1 = await fork_thread("t", checkpointer=saver)
+    with pytest.raises(ForkRefused, match="did not settle"):
+        await fork_thread("t", at_message_id="ai-1", checkpointer=saver)
+    with pytest.raises(ForkRefused, match="did not settle"):
+        await fork_thread(f1, at_message_id="ai-1", checkpointer=saver)
+
+
 async def test_fork_copies_index_entry():
     saver = MemorySaver()
     graph = _tiny_graph(saver)

@@ -121,7 +121,8 @@ async def fork_thread(
         # a fork holds only the checkpoint it was copied from: its earlier replies are its ancestors'
         ancestors = fork_ancestors(thread_id)
         for anc in ancestors:
-            if (chosen := (await _settled_checkpoint(checkpointer, anc, target))[0]) is not None:
+            chosen, pending = await _settled_checkpoint(checkpointer, anc, target)
+            if chosen is not None or pending:
                 break
         else:
             if any([await checkpointer.aget_tuple(thread_config(a)) is None for a in ancestors]):
