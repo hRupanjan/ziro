@@ -107,6 +107,13 @@ class SpawnPolicy(BaseModel):
         return self
 
 
+def cap_text(text: str, max_chars: int | None) -> str:
+    """``text`` cut at ``max_chars`` (the policy's ``transcript_max_chars``) with a marker; ``None`` keeps it."""
+    if max_chars is None or len(text) <= max_chars:
+        return text
+    return text[:max_chars] + f"\n…(truncated at {max_chars} chars)"
+
+
 class SubagentRunRef(TypedDict, total=False):
     """Lightweight parent-side record. Full transcript lives in the store."""
 
@@ -147,6 +154,6 @@ class SubagentRunResult(BaseModel):
             run_id=self.run_id,
             agent_id=self.agent_id,
             status=self.status,
-            summary=self.summary,
+            summary=cap_text(self.summary, max_chars),
             structured=structured,
         )

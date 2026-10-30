@@ -351,7 +351,7 @@ async def test_delete_thread_closes_the_deleted_threads_session(monkeypatch):
     thread is permanently gone, so nothing will ever reclaim it."""
     from tests.test_runner_coupling import _runner
 
-    async def _fake_del(tid, checkpointer=None):
+    async def _fake_del(tid, checkpointer=None, store=None):
         return True
 
     monkeypatch.setattr("ziro.memory.checkpointer.delete_thread", _fake_del)
@@ -372,7 +372,7 @@ async def test_delete_thread_current_thread_closes_bash_session_twice_benignly(m
     ``PersistentBashSession.close`` is independently idempotent."""
     from tests.test_runner_coupling import _runner
 
-    async def _fake_del(tid, checkpointer=None):
+    async def _fake_del(tid, checkpointer=None, store=None):
         return True
 
     monkeypatch.setattr("ziro.memory.checkpointer.delete_thread", _fake_del)
@@ -391,7 +391,7 @@ async def test_chat_session_delete_thread_closes_the_deleted_threads_session(mon
     for the ChatSession driver."""
     from tests.test_commands import make_session
 
-    async def _fake_del(tid, checkpointer=None):
+    async def _fake_del(tid, checkpointer=None, store=None):
         return True
 
     monkeypatch.setattr("ziro.memory.checkpointer.delete_thread", _fake_del)

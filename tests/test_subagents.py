@@ -14,6 +14,7 @@ deterministically (the plan's "fake registry + fake LLM" strategy).
 from __future__ import annotations
 
 import asyncio
+import re
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -331,13 +332,41 @@ async def test_run_subagent_thread_is_namespaced(monkeypatch):
         "researcher", "task", state={"subagent_runs": []},
         config=_config(thread_id="parent-XYZ"), spawn_ctx=_spawn_ctx(), policy=_policy(),
     )
-    assert result.run_id == "parent-XYZ::sub::researcher::1"
+    assert re.fullmatch(r"parent-XYZ::sub::researcher::1-[0-9a-f]{12}", result.run_id)
     # the child was invoked on a per-attempt namespaced thread, depth+1, child agent_id
     _, child_cfg = fake.calls[0]
-    assert child_cfg["configurable"]["thread_id"] == "parent-XYZ::sub::researcher::1::m0"
+    assert child_cfg["configurable"]["thread_id"] == f"{result.run_id}::m0"
     assert child_cfg["configurable"]["subagent_depth"] == 1
     assert child_cfg["configurable"]["agent_id"] == "researcher"
     assert "workspace" not in child_cfg["configurable"]
+
+
+async def test_two_runs_from_one_ledger_get_distinct_run_ids(monkeypatch):
+    """A background spawn never writes the ledger, so two runs could share a run id: the later one
+    overwrote the earlier transcript and reused its child checkpoint thread (#223)."""
+    from ziro.subagents import orchestrator
+
+    store = InMemoryStore()
+    replies = iter(["first answer", "second answer"])
+    graphs: list = []
+
+    def _graph(*a, **k):
+        graphs.append(_FakeChildGraph(reply=next(replies)))
+        return graphs[-1]
+
+    monkeypatch.setattr(orchestrator, "get_child_graph", _graph)
+    runs = [
+        await orchestrator.run_subagent(
+            "researcher", "q", state={"subagent_runs": []},
+            config=_config(thread_id="P"), spawn_ctx=_spawn_ctx(store=store), policy=_policy(),
+        )
+        for _ in range(2)
+    ]
+    assert runs[0].run_id != runs[1].run_id
+    threads = [g.calls[0][1]["configurable"]["thread_id"] for g in graphs]
+    assert threads[0] != threads[1]
+    assert "first answer" in str(store.get(("subagent_runs", "P"), runs[0].run_id).value)
+    assert "second answer" in str(store.get(("subagent_runs", "P"), runs[1].run_id).value)
 
 
 async def test_run_subagent_inherits_parent_workspace(monkeypatch, tmp_path):

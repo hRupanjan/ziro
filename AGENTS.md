@@ -282,7 +282,7 @@ lives for the rest of the turn and `read_shell` can still poll it there.
 ## Subagents (F09) — context isolation by delegation
 
 Parent spawns a child via `spawn_subagent`: a fresh `build_graph` on a namespaced thread
-(`{parent}::sub::{id}::{n}`) with its own persona, empty history, **restricted** toolset, folding back
+(`{parent}::sub::{id}::{n}-<12 hex>`) with its own persona, empty history, **restricted** toolset, folding back
 one compact `ToolMessage`. Reuses `AgentProfile`+`build_graph` (`ziro/subagents/orchestrator.py`,
 process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the project trust hash, so a revoke recompiles).
 
@@ -321,7 +321,8 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
   child runs the checked `Route.model` (never the tier re-read at job start: a queued child may start after it
   moved), so provider and model stay one pair. `requires:` in `.agent.md` frontmatter
   (`vision`/`reasoning`/`long_context`) is checked on the default route too, and `run_subagent` drops every
-  failover candidate missing it; unknown capability never satisfies it. A child's config carries its
+  failover candidate missing it (and, when `requires:` or `effort` was checked, every one known to lack tools
+  or, for an effort other than `off`, reasoning); unknown capability never satisfies it. A child's config carries its
   `provider`, so a grandchild resolves on a routed child's provider, not the root's; a routed child's
   config also carries its checked `route`, and a grandchild that passes no route of its own runs that pair
   (policy allowed it, not the instance's other tiers).
@@ -334,7 +335,8 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
   backtracking regex would freeze it). Accepted args ride the success `ToolMessage.artifact`, never re-paired by
   call id (providers repeat ids); the tool unbinds after the retries, and under the hard budget after one accept.
 - **State**: `AgentState.subagent_runs` (append+dedupe ledger; full transcripts in store under
-  `("subagent_runs", parent_thread)`). Wiring: `register_subagent_tools(...)` (ns `subagent`). Docs:
+  `("subagent_runs", parent_thread)`, tagged `data_dir`: the store is per user, so a thread delete drops only
+  its own workspace's runs and never an untagged one). Wiring: `register_subagent_tools(...)` (ns `subagent`). Docs:
   `docs/superpowers/{specs,plans}/2026-07-24-background-subagents*.md`.
 
 ## Autonomous-agent security posture (lethal-trifecta containment)

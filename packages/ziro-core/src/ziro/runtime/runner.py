@@ -1366,7 +1366,7 @@ class TurnRunner:
         from ziro.subagents.orchestrator import close_subagent_bg
         from ziro.tools.shell import close_bash_session
 
-        ok = await _del(thread_id, checkpointer=self._checkpointer)
+        ok = await _del(thread_id, checkpointer=self._checkpointer, store=self._store)
         # The thread is gone for good, so nothing will ever reclaim its bash
         # session or detached subagents. new_thread() below only covers the
         # CURRENT-thread case.

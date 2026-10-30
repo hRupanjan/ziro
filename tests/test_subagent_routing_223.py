@@ -43,6 +43,7 @@ def wire(monkeypatch):
         "o/other": ModelSpec("o/other", 200000, 8192, _FULL),
         "v/fail": ModelSpec("v/fail", 200000, 8192, _FULL),
         "o/blind": ModelSpec("o/blind", None, None, frozenset({"tools"})),
+        "o/notools": ModelSpec("o/notools", 200000, 8192, frozenset({"reasoning", "image_url"})),
     })
     built: list[tuple[str, str]] = []
     configs: list[dict] = []
@@ -107,6 +108,38 @@ async def test_no_candidate_meets_requires_is_refused_before_any_build(wire, mon
     assert built == []
     assert res.status == "denied"
     assert "vision" in res.summary
+
+
+@pytest.mark.parametrize("fallback", ["o/blind", "o/notools"])
+async def test_failover_with_effort_never_lands_on_a_model_the_check_would_refuse(wire, monkeypatch, fallback):
+    """With no route the tool checks effort and tools on the first candidate only. When it fails,
+    the child must not fail over onto a model without reasoning or without tools (#223)."""
+    built, _, _ = wire
+    monkeypatch.setattr("ziro.subagents.orchestrator.resolve_subagent_run_config",
+                        lambda *a, **k: (["v/fail", fallback], "high"))
+    res = await run_subagent("scout", "t", state={}, config=_cfg(), spawn_ctx=_ctx(), policy=SpawnPolicy(),
+                             effort="high")
+    assert ("openrouter", fallback) not in built
+    assert res.status != "completed"
+
+
+async def test_effort_off_may_fail_over_onto_a_model_without_reasoning(wire, monkeypatch):
+    built, _, _ = wire
+    monkeypatch.setattr("ziro.subagents.orchestrator.resolve_subagent_run_config",
+                        lambda *a, **k: (["v/fail", "o/blind"], "off"))
+    res = await run_subagent("scout", "t", state={}, config=_cfg(), spawn_ctx=_ctx(), policy=SpawnPolicy(),
+                             effort="off")
+    assert res.status == "completed" and res.model == "o/blind"
+
+
+async def test_no_candidate_passes_the_effort_check_is_refused_before_any_build(wire, monkeypatch):
+    built, _, _ = wire
+    monkeypatch.setattr("ziro.subagents.orchestrator.resolve_subagent_run_config",
+                        lambda *a, **k: (["o/blind"], "high"))
+    res = await run_subagent("scout", "t", state={}, config=_cfg(), spawn_ctx=_ctx(), policy=SpawnPolicy(),
+                             effort="high")
+    assert built == []
+    assert res.status == "denied"
 
 
 async def test_spawn_checks_requires_against_the_model_that_will_run(monkeypatch):

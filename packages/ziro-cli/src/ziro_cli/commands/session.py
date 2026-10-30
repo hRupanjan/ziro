@@ -849,7 +849,7 @@ class ChatSession:
         from ziro.subagents.orchestrator import close_subagent_bg
         from ziro.tools.shell import close_bash_session
 
-        ok = await _del(thread_id, checkpointer=self.checkpointer)
+        ok = await _del(thread_id, checkpointer=self.checkpointer, store=self.store)
         # The thread is gone for good; clear_thread() below only covers the
         # CURRENT-thread case.
         close_bash_session(thread_id)

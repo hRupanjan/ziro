@@ -168,7 +168,7 @@ async def _run_skill_fork(
     if exclude:
         configurable["turn_exclude_tools"] = list(dict.fromkeys([*(configurable.get("turn_exclude_tools") or []), *exclude]))
     run_config: RunnableConfig = {**config, "configurable": configurable}
-    # run_subagent derives the spawn cap and the run id from len(subagent_runs); forks never write the
+    # run_subagent derives the spawn cap from len(subagent_runs); forks never write the
     # ledger back, so pad it to the thread's monotonic spawn count (the count spawn_subagent advances)
     runs = list(state.get("subagent_runs") or [])  # type: ignore[call-overload]
     pad = max(0, count_thread_spawns(thread_id) - len(runs))
