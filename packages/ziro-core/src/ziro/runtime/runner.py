@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Literal, Optional, cast
@@ -1152,6 +1152,18 @@ class TurnRunner:
                                 checkpointer=self._checkpointer)
         self.switch_thread(new)
         return new
+
+    async def side_question(self, question: str, prior: "Sequence[tuple[str, str]]") -> str:
+        """/side (F44): a tool-less answer over this thread's latest checkpoint; nothing is
+        saved. Raises ``ValueError`` on a thread with no messages."""
+        from ziro.runtime.side import side_question
+
+        if self._checkpointer is None or self.spawn_ctx is None or self._registry is None:
+            raise RuntimeError("TurnRunner.side_question needs a built session (call setup() first)")
+        return await side_question(
+            self.thread_id, question, prior=prior, checkpointer=self._checkpointer,
+            llm=cast("BaseChatModel", self.spawn_ctx.llm), profile=self.profile, registry=self._registry,
+            config=self._config, model=self.active_model, provider=self.active_provider)
 
     def _sync_lsp(self, registry: "ToolRegistry", specs: "list[LspServerSpec] | None" = None) -> None:
         """Reconcile the plugin LSP servers and the ``lsp:*`` tools in ``registry`` to this thread's

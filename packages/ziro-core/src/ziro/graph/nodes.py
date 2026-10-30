@@ -6,11 +6,11 @@ import json
 import random
 import time
 import weakref
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, cast
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphBubbleUp
 from langgraph.store.base import BaseStore
@@ -270,6 +270,112 @@ def _is_bad_request(exc: Exception) -> bool:
     return code in (400, 422)
 
 
+def render_system_prompt(
+    profile: "ProfileLike",
+    registry: ToolRegistry,
+    configurable: Mapping[str, object],
+    state: Mapping[str, object],
+    *,
+    budget_note: str = "",
+) -> str:
+    """The agent node's system prompt for this turn. Shared with ``/side`` (F44) so its
+    request prefix is byte-identical to the turn's and hits the provider's prompt cache."""
+    cfg = configurable
+    namespaces = sorted({d.namespace for d in registry.all_descriptors()})
+    namespace_str = ", ".join(namespaces) if namespaces else "none registered"
+
+    agent_cfg = profile.load_agent_config()
+    from ziro.core.flavour_runtime import active_flavour
+
+    soul = compose_soul(
+        agent_cfg.soul_prompt, active_flavour(), bool(cfg.get("flavour"))
+    )
+    soul = _soul_with_plugin(soul, cfg)
+    intro = (agent_cfg.intro or DEFAULT_INTRO).strip()
+
+    prompt = skill_discovery_wording(
+        BASE_SYSTEM.format(
+            intro=intro,
+            namespaces=namespace_str,
+            soul_prompt=soul.strip(),
+        ),
+        getattr(profile, "skill_discovery", "legacy"),
+    )
+    custom = agent_cfg.system_prompt
+    if custom:
+        prompt = prompt + "\n\n## Additional Instructions\n" + custom
+
+    # D54: the selected (or plugin-forced) output style. output_style_section
+    # returns "" for subagents, with no plugin styles, and on any error.
+    from ziro.plugins.output_styles import output_style_section
+
+    prompt = prompt + output_style_section(cfg)
+
+    # Skill scope (subagent-only): when the orchestrator set a `scoped_skills`
+    # allowlist for this child, name them so the model knows its surface. No-op
+    # for the top-level loop, which never sets the scope.
+    scoped_skills = cast("list[str]", cfg.get("scoped_skills") or [])
+    if scoped_skills:
+        prompt = prompt + (
+            "\n\n## Skills available to you\n"
+            "Your skill access is scoped. search_skills returns only these, and "
+            "load_skill_ref works only for these:\n- "
+            + "\n- ".join(scoped_skills)
+        )
+
+    if budget_note:
+        prompt = prompt + budget_note
+    # F54: from the frozen per-thread pin, never the live clock, so the prompt prefix stays cacheable
+    env_pin = cast("Mapping[str, Mapping[str, str]]", state.get("context") or {}).get("env")
+    if env_pin:
+        prompt = prompt + "\n\n<env>\n" + env_pin["text"] + "\n</env>"
+    return prompt
+
+
+class ModelInput(NamedTuple):
+    raw: list[BaseMessage]
+    messages: list[BaseMessage]
+    sent_kinds: set[str]
+    stubbed: list[tuple[int, str]]
+
+
+def model_input(
+    messages: Sequence[BaseMessage], *, model: str | None, provider: str | None, thread_id: str | None
+) -> ModelInput:
+    """The history the agent node sends after its system prompt (``raw`` is before media
+    shaping). Shared with ``/side`` (F44) so the side request reuses the cached prefix."""
+    # Strip malformed empty AI messages (persisted from prior API errors) so they
+    # don't corrupt the conversation history sent to the provider.
+    # Step-limit notices (runner._recursion_limited_result) stay in the thread
+    # for the user and evals but never reach the model: a model that saw two
+    # of them in its own voice ended the next turn by writing a third, stopping
+    # work it had steps left for.
+    clean_messages = [
+        m
+        for m in messages
+        if not (
+            getattr(m, "type", None) == "ai"
+            and not getattr(m, "content", None)
+            and not getattr(m, "tool_calls", None)
+        )
+        and not is_step_limit_notice(m)
+        and not m.additional_kwargs.get(HOOK_BLOCK_TAG)
+    ]
+    # Native Anthropic STRICTLY requires every tool_use block to be answered by a
+    # tool_result immediately after. An orphaned tool_call — an interrupted or
+    # abandoned tool (e.g. a subagent HITL that propagated up and was never
+    # resumed, or /stop mid-tool) — otherwise 400s EVERY later turn on the thread
+    # ("tool_use ids were found without tool_result blocks"). OpenRouter/OpenAI
+    # silently tolerate the orphan; native Anthropic does not. Pair any unanswered
+    # id with a synthetic error result so the request is always valid — and, since
+    # this runs each turn, it also repairs an already-poisoned thread.
+    clean_messages = _strip_malformed_thinking(clean_messages)
+    clean_messages = _pair_tool_calls(clean_messages)
+    raw_messages = merge_context_messages(clean_messages)
+    sent, sent_kinds, stubbed = prepare_for_model(raw_messages, model, provider, thread=thread_id)
+    return ModelInput(raw_messages, sent, sent_kinds, stubbed)
+
+
 def make_agent_node(
     llm,
     registry: ToolRegistry,
@@ -389,88 +495,12 @@ def make_agent_node(
         # re-applies that same retry policy to the tool-bound runnable.
         llm_with_tools = _llm_box[0].bind_tools(tools)
 
-        namespaces = sorted({d.namespace for d in registry.all_descriptors()})
-        namespace_str = ", ".join(namespaces) if namespaces else "none registered"
-
-        agent_cfg = profile.load_agent_config()
-        from ziro.core.flavour_runtime import active_flavour
-
-        soul = compose_soul(
-            agent_cfg.soul_prompt, active_flavour(), bool(cfg.get("flavour"))
-        )
-        soul = _soul_with_plugin(soul, cfg)
-        intro = (agent_cfg.intro or DEFAULT_INTRO).strip()
-
-        prompt = skill_discovery_wording(
-            BASE_SYSTEM.format(
-                intro=intro,
-                namespaces=namespace_str,
-                soul_prompt=soul.strip(),
-            ),
-            getattr(profile, "skill_discovery", "legacy"),
-        )
-        custom = agent_cfg.system_prompt
-        if custom:
-            prompt = prompt + "\n\n## Additional Instructions\n" + custom
-
-        # D54: the selected (or plugin-forced) output style. output_style_section
-        # returns "" for subagents, with no plugin styles, and on any error.
-        from ziro.plugins.output_styles import output_style_section
-
-        prompt = prompt + output_style_section(cfg)
-
-        # Skill scope (subagent-only): when the orchestrator set a `scoped_skills`
-        # allowlist for this child, name them so the model knows its surface. No-op
-        # for the top-level loop, which never sets the scope.
-        scoped_skills = cfg.get("scoped_skills") or []
-        if scoped_skills:
-            prompt = prompt + (
-                "\n\n## Skills available to you\n"
-                "Your skill access is scoped. search_skills returns only these, and "
-                "load_skill_ref works only for these:\n- "
-                + "\n- ".join(scoped_skills)
-            )
-
-        if _budget_note:
-            prompt = prompt + _budget_note
-        # F54: from the frozen per-thread pin, never the live clock, so the prompt prefix stays cacheable
-        env_pin = (state.get("context") or {}).get("env")
-        if env_pin:
-            prompt = prompt + "\n\n<env>\n" + env_pin["text"] + "\n</env>"
-
+        prompt = render_system_prompt(profile, registry, cfg, state, budget_note=_budget_note)
         system = SystemMessage(content=prompt)
 
-        # Strip malformed empty AI messages (persisted from prior API errors) so they
-        # don't corrupt the conversation history sent to the provider.
-        # Step-limit notices (runner._recursion_limited_result) stay in the thread
-        # for the user and evals but never reach the model: a model that saw two
-        # of them in its own voice ended the next turn by writing a third, stopping
-        # work it had steps left for.
-        clean_messages = [
-            m
-            for m in state["messages"]
-            if not (
-                getattr(m, "type", None) == "ai"
-                and not getattr(m, "content", None)
-                and not getattr(m, "tool_calls", None)
-            )
-            and not is_step_limit_notice(m)
-            and not m.additional_kwargs.get(HOOK_BLOCK_TAG)
-        ]
-        # Native Anthropic STRICTLY requires every tool_use block to be answered by a
-        # tool_result immediately after. An orphaned tool_call — an interrupted or
-        # abandoned tool (e.g. a subagent HITL that propagated up and was never
-        # resumed, or /stop mid-tool) — otherwise 400s EVERY later turn on the thread
-        # ("tool_use ids were found without tool_result blocks"). OpenRouter/OpenAI
-        # silently tolerate the orphan; native Anthropic does not. Pair any unanswered
-        # id with a synthetic error result so the request is always valid — and, since
-        # this runs each turn, it also repairs an already-poisoned thread.
-        clean_messages = _strip_malformed_thinking(clean_messages)
-        clean_messages = _pair_tool_calls(clean_messages)
-        raw_messages = merge_context_messages(clean_messages)
         thread_id = (config.get("configurable") or {}).get("thread_id")
-        clean_messages, sent_kinds, stubbed = prepare_for_model(
-            raw_messages, model, provider, thread=thread_id
+        raw_messages, clean_messages, sent_kinds, stubbed = model_input(
+            state["messages"], model=model, provider=provider, thread_id=thread_id
         )
         media_notices: list[str] = []
         seen = set(state.get("turn_notices") or [])
@@ -570,7 +600,7 @@ def make_agent_node(
             # Safety-filtered responses (empty content, finish_reason=stop) need a
             # compassionate fallback rather than a generic error, since this coaching
             # context often triggers model safety filters on mental health language.
-            fallback_messages = agent_cfg.fallback_messages or [
+            fallback_messages = profile.load_agent_config().fallback_messages or [
                 "I encountered an error processing your request. Please try again."
             ]
             if isinstance(fallback_messages, list):

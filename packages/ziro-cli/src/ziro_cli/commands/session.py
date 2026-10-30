@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Liter
 from langchain_core.runnables import RunnableConfig
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from langchain_core.callbacks import BaseCallbackHandler
     from langchain_core.language_models import BaseChatModel
@@ -164,6 +164,8 @@ class ChatSession:
     # a brand-new thread (clear_thread / rebuild_for_user).
     modes_config: "ModesConfig | None" = None
     mode: str = "normal"
+    # /side (F44): this session's side Q&As per thread, in memory only (never saved).
+    side_history: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
 
     # loop-coordination fields: a handler may queue an awaitable for the loop to
     # await (rebuilds are async), or a turn for the loop to invoke (e.g. a handler-built
@@ -712,6 +714,17 @@ class ChatSession:
         if resync is not None:
             await resync
         return new
+
+    async def side_question(self, question: str, prior: "Sequence[tuple[str, str]]") -> str:
+        """/side (F44): a tool-less answer over this thread's latest checkpoint; nothing is
+        saved. Raises ``ValueError`` on a thread with no messages."""
+        from ziro.runtime.side import side_question
+
+        assert self.llm is not None and self.tool_registry is not None  # built at startup
+        return await side_question(
+            self.thread_id, question, prior=prior, checkpointer=self.checkpointer, llm=self.llm,
+            profile=self.profile, registry=self.tool_registry, config=self.config,
+            model=self.active_model, provider=self.active_provider)
 
     def _resync_plugin_lsp(self) -> None:
         """PR 8: reconcile plugin LSP servers + lsp:* tools for this thread and agent. Headless is

@@ -127,7 +127,7 @@ def is_stop_command(line: str) -> bool:
 SAFE_WHILE_BUSY_COMMANDS = frozenset({
     "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
     "user", "voice", "agent", "model", "capability", "cap", "new", "sidebar",
-    "mode", "tasks", "lsp", "fork",
+    "mode", "tasks", "lsp", "fork", "side",
 })
 
 
@@ -440,6 +440,32 @@ async def _fork_coro(
         return
     console.print(fork_notice(src, new), style="dim", markup=False)
     await _print_resume_history(session, console)
+
+
+def _side(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/side (F44): a tool-less side question over this conversation; nothing is saved."""
+    history = session.side_history.setdefault(session.thread_id, [])
+    question = arg.strip()
+    if not question:
+        if history:
+            console.print("[side] " + history[-1][1], markup=False)
+        else:
+            console.print("No side question yet: /side <question>", style="dim", markup=False)
+        return CommandResult()
+    session.pending_coro = _side_coro(session, question, history, console)
+    return CommandResult()
+
+
+async def _side_coro(
+    session: ChatSession, question: str, history: list[tuple[str, str]], console: Console,
+) -> None:
+    try:
+        answer = await session.side_question(question, list(history))
+    except Exception as exc:  # noqa: BLE001, a failed side question must never end the REPL
+        console.print(f"[side] Side question failed: {exc}", style="yellow", markup=False)
+        return
+    history.append((question, answer))
+    console.print("[side] " + answer, markup=False)
 
 
 async def _print_resume_history(session: ChatSession, console: Console) -> None:
@@ -2285,6 +2311,10 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("fork", "Branch this conversation into a new thread (the original is kept).", _fork,
                 usage="/fork [pick|<n>] [name]", interactive_only=True, category="session")
+    )
+    registry.register(
+        Command("side", "Ask a side question about this conversation (no tools, not saved).", _side,
+                usage="/side [question]", interactive_only=True, category="session")
     )
     registry.register(
         Command("new", "Start a fresh thread (same agent/model).", _new,
