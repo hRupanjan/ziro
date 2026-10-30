@@ -83,3 +83,36 @@ def test_gc_sweep_still_removes_old_dirs_inside_the_root(tmp_path, temp):
     os.utime(d, (old, old))
     assert sc.gc_sweep(ttl_days=7) == 1
     assert not d.exists()
+
+
+def _old_dir_in(root: Path) -> Path:
+    d = root / "work" / "old"
+    d.mkdir(parents=True)
+    old = time.time() - 30 * 86400
+    os.utime(d, (old, old))
+    return d
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX ownership")
+def test_gc_sweep_ignores_a_ziro_root_another_user_linked(tmp_path, temp, monkeypatch):
+    # a shared /tmp lets another user plant <temp>/ziro first, as a link to the victim's home
+    victim = _old_dir_in(tmp_path / "home")
+    try:
+        (temp / "ziro").symlink_to(tmp_path / "home", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    owner = os.lstat(temp / "ziro").st_uid
+    monkeypatch.setattr(os, "getuid", lambda: owner + 1)
+    assert sc.gc_sweep(ttl_days=7) == 0
+    assert victim.is_dir()
+
+
+def test_gc_sweep_still_sweeps_a_ziro_root_you_linked_yourself(tmp_path, temp):
+    old = _old_dir_in(tmp_path / "big-disk")
+    try:
+        (temp / "ziro").symlink_to(tmp_path / "big-disk", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    assert sc.gc_sweep(ttl_days=7) == 1
+    assert not old.exists()
+

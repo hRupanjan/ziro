@@ -7,6 +7,7 @@ leak. GC sweeps whole ``<temp>/ziro/**`` thread dirs older than a TTL.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import time
 from pathlib import Path
@@ -24,7 +25,11 @@ def _under_scratch_root(path: Path) -> bool:
     try:
         if path.is_symlink():
             return False
-        root = scratch_root().resolve()
+        link = scratch_root()
+        # on a shared /tmp another user can plant <temp>/ziro first, as a link into your home
+        if link.is_symlink() and hasattr(os, "getuid") and link.lstat().st_uid != os.getuid():
+            return False
+        root = link.resolve()
         return root != path.resolve() and path.resolve().is_relative_to(root)
     except OSError:
         return False
