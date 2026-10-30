@@ -207,10 +207,10 @@ def test_thread_noarg_lists(iso):
 async def test_chat_session_delete_thread_calls_orchestrator_with_checkpointer(iso, monkeypatch):
     import ziro.memory.checkpointer as cp_mod
 
-    calls: list[tuple[str, object]] = []
+    calls: list[tuple[str, object, object]] = []
 
-    async def fake_delete(thread_id, *, checkpointer=None):
-        calls.append((thread_id, checkpointer))
+    async def fake_delete(thread_id, *, checkpointer=None, store=None):
+        calls.append((thread_id, checkpointer, store))
         return True
 
     monkeypatch.setattr(cp_mod, "delete_thread", fake_delete)
@@ -218,17 +218,20 @@ async def test_chat_session_delete_thread_calls_orchestrator_with_checkpointer(i
     sentinel = object()
     s.checkpointer = sentinel  # type: ignore[assignment]
 
+    store = object()
+    s.store = store  # type: ignore[assignment]
+
     ok = await s.delete_thread("some_other_thread")
 
     assert ok is True
-    assert calls == [("some_other_thread", sentinel)]
+    assert calls == [("some_other_thread", sentinel, store)]
     assert s.thread_id == "old_default_aaaa0001"  # unchanged — not the current thread
 
 
 async def test_chat_session_delete_thread_current_thread_starts_fresh(iso, monkeypatch):
     import ziro.memory.checkpointer as cp_mod
 
-    async def fake_delete(thread_id, *, checkpointer=None):
+    async def fake_delete(thread_id, *, checkpointer=None, store=None):
         return True
 
     monkeypatch.setattr(cp_mod, "delete_thread", fake_delete)

@@ -174,7 +174,7 @@ def test_untrusted_subagent_keys_warn(tmp_path: Path, monkeypatch: pytest.Monkey
     root = _project(tmp_path, monkeypatch, {rel: body})
     got = {p.removeprefix(prefix): i.effect for p, i in _by_path(_mine(root)).items() if i.severity == "warning"}
     narrow = dict.fromkeys(["max_depth", "max_spawns_per_thread", "allowed_children", "denylist", "enabled",
-                            "timeout_s"], E.NARROW_ONLY)
+                            "timeout_s"], E.narrow_only(None))
     assert got == {"routing": E.UNTRUSTED, "model_defaults": E.UNTRUSTED, **narrow}
     trust.record_trust(root)
     assert not [i for i in _mine(root) if i.severity == "warning"]
@@ -196,9 +196,9 @@ def test_untrusted_subagent_files_and_resources_warn(tmp_path: Path, monkeypatch
         ("scout.agent.md", ""): E.FILE_IGNORED,
         ("helper.agent.md", "model"): E.UNTRUSTED,
         ("helper.agent.md", "reasoning_effort"): E.UNTRUSTED,
-        ("settings.yaml", "resources.subagents.max_parallel"): E.NARROW_ONLY,
-        ("settings.yaml", "resources.subagents.max_background"): E.NARROW_ONLY,
-        ("settings.yaml", "resources.jobs.workers"): E.NARROW_ONLY,  # #223: every resources key
+        ("settings.yaml", "resources.subagents.max_parallel"): E.narrow_only(None),
+        ("settings.yaml", "resources.subagents.max_background"): E.narrow_only(None),
+        ("settings.yaml", "resources.jobs.workers"): E.narrow_only(None),  # #223: every resources key
         ("settings.yaml", "resources.scratch.ttl_days"): E.UNTRUSTED,
     }
     trust.record_trust(root)
@@ -355,8 +355,13 @@ def test_models_yaml_tier_without_tools_warns(tmp_path: Path, monkeypatch: pytes
     assert (i.severity, i.effect) == ("warning", E.TOOLS_OFF_TIER)
 
 
-def test_models_yaml_untrusted_unlisted_tier_warns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _seed_catalog(monkeypatch, {})
+def test_models_yaml_untrusted_tier_warns_without_fetching(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.llm import capabilities as llm_caps
+
+    def no_fetch(provider: str | None = None) -> list[str]:
+        raise AssertionError("fetched a model list")
+
+    monkeypatch.setattr(llm_caps, "list_models", no_fetch)
     root = _project(tmp_path, monkeypatch, {"models.yaml": "tiers: {openrouter: {planning: evil/x}}"})
     got = _by_path(_mine(root))
     i = got["tiers.openrouter.planning"]
@@ -416,3 +421,29 @@ def test_doctor_accepts_valid_response_format_and_counts_file(tmp_path: Path, mo
     report = run_doctor()
     assert [i for i in report.issues if i.file.endswith("x.agent.md")] == []
     assert report.files_checked == before + 1
+
+
+def test_narrow_only_names_the_layer_it_tightens(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#223: a narrow-only key tightens whichever lower layer sets it, which may
+    be the bundled agent rather than the user."""
+    import os
+
+    root = _project(tmp_path, monkeypatch, {"agents/default/settings.yaml": "subagents:\n  max_depth: 3\n"})
+    effect = _by_path(_mine(root))["subagents.max_depth"].effect
+    assert effect == "Can only tighten the bundled value until this project is trusted."
+    user = Path(os.environ["ZIRO_HOME"]) / "agents" / "default"
+    user.mkdir(parents=True, exist_ok=True)
+    (user / "settings.yaml").write_text("subagents:\n  max_depth: 2\n", encoding="utf-8")
+    effect = _by_path(_mine(root))["subagents.max_depth"].effect
+    assert effect == "Can only tighten the user's value until this project is trusted."
+    root = _project(tmp_path / "two", monkeypatch, {"settings.yaml": "resources:\n  jobs:\n    workers: 64\n"})
+    effect = _by_path(_mine(root))["resources.jobs.workers"].effect
+    assert effect == "Can only tighten the default value until this project is trusted."
+
+
+def test_configured_server_with_a_colon_is_told_to_rename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#223: a server in a config file is the user's own, never a plugin's, so the fix is a rename."""
+    root = _project(tmp_path, monkeypatch, {"agents/a/settings.yaml":
+        "mcp:\n  servers:\n    'fs:x':\n      command: npx\n"})
+    (i,) = [i for i in _mine(root) if i.severity == "error"]
+    assert "rename the server" in i.message and "plugin" not in i.message

@@ -270,3 +270,116 @@ async def test_delete_keeps_a_legacy_media_dir_another_thread_maps_to(ws, media)
     assert media.get(key) == b"PNG"
     await delete_thread("a_b", checkpointer=_StubCheckpointer())
     assert media.get(key) is None
+
+
+def _runs(store, owner):
+    return [i.key for i in store.search(("subagent_runs", owner), limit=100)]
+
+
+async def test_delete_drops_the_threads_subagent_transcripts(ws):
+    """Subagent transcripts outlived their thread in the store (#223)."""
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.subagents.orchestrator import _persist_transcript
+
+    store = InMemoryStore()
+    _persist_transcript(store, "t1", "t1::sub::scout::1-a", "scout", [])
+    _persist_transcript(store, "t1::sub::scout::1-a::m0", "nested", "scout", [])
+    _persist_transcript(store, "t10", "t10::sub::scout::1-b", "scout", [])
+    await delete_thread("t1", checkpointer=_StubCheckpointer(), store=store)
+    assert _runs(store, "t1") == [] and _runs(store, "t1::sub::scout::1-a::m0") == []
+    assert _runs(store, "t10") == ["t10::sub::scout::1-b"]
+
+
+async def test_a_fork_keeps_its_sources_transcripts_until_it_goes(ws):
+    """A fork reads its source's transcripts for the run ids in its ledger: they stay while it lives."""
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.state.threads_index import fork_entry
+    from ziro.subagents.orchestrator import _persist_transcript
+
+    store = InMemoryStore()
+    _persist_transcript(store, "src", "src::sub::scout::1-a", "scout", [])
+    fork_entry("src", "f1", title=None, message_id="m")
+    await delete_thread("src", checkpointer=_StubCheckpointer(), store=store)
+    assert _runs(store, "src") == ["src::sub::scout::1-a"]
+    await delete_thread("f1", checkpointer=_StubCheckpointer(), store=store)
+    assert _runs(store, "src") == []
+
+
+async def test_delete_keeps_another_workspaces_transcripts_of_the_same_thread_id(ws, monkeypatch):
+    """The store is per user but threads are per workspace: ``--thread main`` in two projects is two
+    threads sharing one ``("subagent_runs", "main")`` namespace. Deleting one dropped the other's runs."""
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.subagents.orchestrator import _persist_transcript
+
+    store = InMemoryStore()
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(ws / "other"))
+    _persist_transcript(store, "main", "main::sub::scout::1-b", "scout", [])
+    _persist_transcript(store, "main::sub::scout::1-b::m0", "nested-b", "scout", [])
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(ws))
+    _persist_transcript(store, "main", "main::sub::scout::1-a", "scout", [])
+    await delete_thread("main", checkpointer=_StubCheckpointer(), store=store)
+    assert _runs(store, "main") == ["main::sub::scout::1-b"]
+    assert _runs(store, "main::sub::scout::1-b::m0") == ["nested-b"]
+
+
+async def test_delete_keeps_an_untagged_legacy_transcript(ws):
+    """A transcript written before runs were tagged with their workspace may be another project's."""
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.memory.checkpointer import delete_thread
+
+    store = InMemoryStore()
+    store.put(("subagent_runs", "main"), "main::sub::scout::1", {"transcript": "x"})
+    await delete_thread("main", checkpointer=_StubCheckpointer(), store=store)
+    assert _runs(store, "main") == ["main::sub::scout::1"]
+
+
+def _legacy(media, name: str) -> str:
+    """A pre-#219 media dir (no hash suffix) holding one blob; returns its key."""
+    key = f"{name}/{'0' * 64}.png"
+    (media.media_root() / name).mkdir(parents=True)
+    (media.media_root() / key).write_bytes(b"OLD")
+    return key
+
+
+async def test_delete_clears_its_subagents_pre_219_media(ws, media):
+    """Children ran on "src::sub::coder::1" and wrote "src__sub__coder__1"; nothing else maps there."""
+    from ziro.memory.checkpointer import delete_thread
+
+    child = _legacy(media, "src__sub__coder__1")
+    nested = _legacy(media, "src__sub__coder__1__sub__web__2")
+    other = _legacy(media, "srcx__sub__coder__1")  # another parent's child
+    await delete_thread("src", checkpointer=_StubCheckpointer())
+    assert media.get(child) is None and media.get(nested) is None
+    assert media.get(other) == b"OLD"
+
+
+async def test_subagent_pre_219_media_kept_when_another_known_thread_maps_to_it(ws, media):
+    """"src b" and "src_b" share the old name, as does a thread literally named like a child: keep."""
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.state.threads_index import record_turn
+
+    record_turn("src_b", "u1", "default", "hi")
+    record_turn("src b__sub__coder__1", "u1", "default", "hi")
+    shared = _legacy(media, "src_b__sub__web__3")
+    named = _legacy(media, "src_b__sub__coder__1")
+    await delete_thread("src b", checkpointer=_StubCheckpointer())
+    assert media.get(shared) == b"OLD" and media.get(named) == b"OLD"
+
+
+async def test_subagent_pre_219_media_kept_while_a_fork_needs_the_parent(ws, media):
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.state.threads_index import fork_entry
+
+    child = _legacy(media, "src__sub__coder__1")
+    fork_entry("src", "f1", title=None, message_id="m")
+    await delete_thread("src", checkpointer=_StubCheckpointer())
+    assert media.get(child) == b"OLD"
+    await delete_thread("f1", checkpointer=_StubCheckpointer())  # the last fork frees it
+    assert media.get(child) is None

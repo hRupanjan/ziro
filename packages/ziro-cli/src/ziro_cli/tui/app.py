@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import dataclasses
 import threading
 import time
@@ -513,11 +514,17 @@ class ZiroTUI(App):
                 self._advance_flow()
 
             async def _launch_delete(tid: str) -> bool:
-                # No live engine yet (brief-open purge): open a checkpointer just
-                # for this delete, then drop the index entry.
+                # No live engine yet (brief-open purge): open a checkpointer and
+                # the store just for this delete, then drop the index entry.
                 from ziro.memory.checkpointer import delete_thread
+                from ziro.memory.store import get_store
 
-                return await delete_thread(tid)
+                with contextlib.ExitStack() as stack:
+                    try:
+                        store = stack.enter_context(get_store())
+                    except Exception:  # noqa: BLE001 - no store: still delete, transcripts stay
+                        store = None
+                    return await delete_thread(tid, store=store)
 
             self.push_screen(
                 ThreadPickerScreen(
@@ -1823,6 +1830,17 @@ class ZiroTUI(App):
         text = _run_memory(lambda: memory_view(runner, arg), loop=self._graph_loop)  # type: ignore[arg-type]
         self.call_from_thread(self.query_one(TranscriptLog).write, text)
 
+    def _model_info_worker(self, model: str, provider: str | None, thread: str | None) -> None:
+        """Thread worker for ``/model info``: build the lines off the UI thread."""
+        from ziro.plugins.text import printable_ascii
+        from ziro_cli.commands import model_info
+
+        try:
+            text = "\n".join(model_info.model_info_lines(model, provider, thread))
+        except Exception as exc:  # noqa: BLE001 - a failed worker would end the app
+            text = f"[bold red]model info failed:[/bold red] {markup_escape(printable_ascii(str(exc)))}"
+        self.call_from_thread(self.query_one(TranscriptLog).write, text)
+
     def _apply_suggestion(self, insert: str) -> None:
         """Replace only the @token before the cursor (keeps text before and after)."""
         prompt = self.query_one(ChatInput)
@@ -2279,12 +2297,15 @@ class ZiroTUI(App):
             return True
         if name == "model":
             if arg.strip() == "info":
-                from ziro_cli.commands.model_info import model_info_lines
-
-                for line in model_info_lines(
-                    self.runner.active_model, self.runner.active_provider, self.runner.thread_id
-                ):
-                    log.write(line)
+                if not self.runner.active_model:
+                    log.write("[dim]No active model.[/dim]")
+                    return True
+                # Thread worker: the capability lookup may fetch a catalog (up to 5 s).
+                self.run_worker(
+                    partial(self._model_info_worker, self.runner.active_model,
+                            self.runner.active_provider, self.runner.thread_id),
+                    thread=True, group="model-info",
+                )
                 return True
             if not arg:
                 from ziro_cli.tui.screens.info_modals import ModelPickerModal
@@ -3023,7 +3044,7 @@ class ZiroTUI(App):
     async def _fork_command(self, arg: str, log: "TranscriptLog") -> None:
         """/fork [pick|<n>] [name] (F44): fork from settled state only, so refuse mid-turn
         (``fork`` is safe-while-busy precisely so it is refused here, not queued)."""
-        from ziro.state.fork import RUNNING, ForkRefused, fork_points, resolve_fork_target
+        from ziro.state.fork import RUNNING, ForkRefused, resolve_fork_target
         from ziro_cli.commands.builtins import _parse_fork_arg
         from ziro_cli.tui.screens.info_modals import ForkPickerModal
 
@@ -3032,7 +3053,7 @@ class ZiroTUI(App):
             log.write(f"[yellow]{RUNNING}[/yellow]")
             return
         kind, n, name = _parse_fork_arg(arg)
-        points = fork_points(await self._submit(self.runner.get_state_messages()))
+        points = await self._submit(self.runner.fork_points())
 
         def _go(mid: str) -> None:
             assert self.runner is not None
@@ -3046,7 +3067,7 @@ class ZiroTUI(App):
 
         try:
             if kind == "pick":
-                resolve_fork_target(points, None)  # refuses an empty thread
+                resolve_fork_target(points, None)  # refuses an empty thread, or one with nothing left to fork
                 self.push_screen(ForkPickerModal(points), lambda mid: _go(mid) if mid else None)
                 return
             _go(resolve_fork_target(points, n))

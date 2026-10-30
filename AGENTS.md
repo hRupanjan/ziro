@@ -282,7 +282,7 @@ lives for the rest of the turn and `read_shell` can still poll it there.
 ## Subagents (F09) — context isolation by delegation
 
 Parent spawns a child via `spawn_subagent`: a fresh `build_graph` on a namespaced thread
-(`{parent}::sub::{id}::{n}`) with its own persona, empty history, **restricted** toolset, folding back
+(`{parent}::sub::{id}::{n}-<12 hex>`) with its own persona, empty history, **restricted** toolset, folding back
 one compact `ToolMessage`. Reuses `AgentProfile`+`build_graph` (`ziro/subagents/orchestrator.py`,
 process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the project trust hash, so a revoke recompiles).
 
@@ -314,14 +314,16 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
   `model_defaults` → `${EXECUTION_MODEL}` tier), walked with **failover** on error. **Model tiers**
   `planning`/`execution`/`fast_execution` (`ziro/llm/model_tiers.py` + `ziro/state/env_store.py`,
   resolved env `<STEM>_<TIER>_MODEL` > layered `models.yaml` `tiers:` pin > `<PROVIDER>_MODEL`;
-  `resolve_tier_model_source` reports which; an untrusted project pin must be a listed model);
+  `resolve_tier_model_source` reports which; an untrusted project's pins are ignored, since vetting them would fetch a model list;
+  `load_models_config` re-parses only when a layer's bytes change);
   `${TIER_MODEL}` usable in any `model:` field. **Routes** (F43): `spawn_subagent(route="instance:tier",
   effort=...)` moves a child to a credentialed instance's tier model; `ziro/subagents/routes.py` validates it in
   `tool.py` before anything starts (parse, credential, policy `routing:`, `requires:`, tools, effort) and the
   child runs the checked `Route.model` (never the tier re-read at job start: a queued child may start after it
   moved), so provider and model stay one pair. `requires:` in `.agent.md` frontmatter
   (`vision`/`reasoning`/`long_context`) is checked on the default route too, and `run_subagent` drops every
-  failover candidate missing it; unknown capability never satisfies it. A child's config carries its
+  failover candidate missing it (and, when `requires:` or `effort` was checked, every one known to lack tools
+  or, for an effort other than `off`, reasoning); unknown capability never satisfies it. A child's config carries its
   `provider`, so a grandchild resolves on a routed child's provider, not the root's; a routed child's
   config also carries its checked `route`, and a grandchild that passes no route of its own runs that pair
   (policy allowed it, not the instance's other tiers).
@@ -334,7 +336,8 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
   backtracking regex would freeze it). Accepted args ride the success `ToolMessage.artifact`, never re-paired by
   call id (providers repeat ids); the tool unbinds after the retries, and under the hard budget after one accept.
 - **State**: `AgentState.subagent_runs` (append+dedupe ledger; full transcripts in store under
-  `("subagent_runs", parent_thread)`). Wiring: `register_subagent_tools(...)` (ns `subagent`). Docs:
+  `("subagent_runs", parent_thread)`, tagged `data_dir`: the store is per user, so a thread delete drops only
+  its own workspace's runs and never an untagged one). Wiring: `register_subagent_tools(...)` (ns `subagent`). Docs:
   `docs/superpowers/{specs,plans}/2026-07-24-background-subagents*.md`.
 
 ## Autonomous-agent security posture (lethal-trifecta containment)
@@ -537,7 +540,8 @@ gated by `allow_write`. Modules `ziro/fs/{models,tools}.py`.
 `read_file` on media (image/audio/video/PDF) returns the media as an artifact that the tool node re-attaches
 after the tool results; bytes live in the per-thread media store `<data>/media/<sanitised id, first 48 chars>-<hash>/`
 (`media_store.thread_dir`; pre-#219 dirs without the hash are still read, and deleted only when no other
-known thread id sanitises to them), deleted with the thread. On Office/binary files it returns a stub naming the skill to use. `grep` does not follow symlinks into
+known thread id sanitises to them or to a child prefix of theirs; a deleted thread's old-style subagent dirs
+`<id>__sub__<agent>__<n>` go with it, job threads are never deleted so theirs stay), deleted with the thread. On Office/binary files it returns a stub naming the skill to use. `grep` does not follow symlinks into
 denied, gitignored, or out-of-root files. Git invoked by Ziro runs with `-c core.fsmonitor=false` (and
 `--no-ext-diff --no-textconv` for diffs) so repo-local git config cannot execute commands.
 

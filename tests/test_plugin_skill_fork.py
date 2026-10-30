@@ -358,3 +358,18 @@ async def test_fork_result_render_applies_the_policy_cap(tmp_path, monkeypatch):
                                parent_profile=_Parent(SpawnPolicy(transcript_max_chars=10)), state={})
     text = fork.render_fork_result("x", out)
     assert json.dumps(data)[:10] + "\n…(truncated at 10 chars)" in text and "x" * 20 not in text
+
+
+async def test_fork_result_render_caps_a_plain_summary(tmp_path, monkeypatch):
+    """A plain fork summary was rendered whole, past the policy cap (#223)."""
+    from ziro.subagents import fork, orchestrator
+    from ziro.subagents.models import SubagentRunResult
+
+    async def run(agent_id, task, **kw):
+        return SubagentRunResult(run_id="r1", agent_id=agent_id, status="completed", summary="y" * 500)
+
+    monkeypatch.setattr(orchestrator, "run_subagent", run)
+    out = await run_skill_fork(_inv(tmp_path, background=False), "T", spawn_ctx=_ctx(), config=_cfg(thread_id="cap2"),
+                               parent_profile=_Parent(SpawnPolicy(transcript_max_chars=10)), state={})
+    text = fork.render_fork_result("x", out)
+    assert "y" * 10 + "\n…(truncated at 10 chars)" in text and "y" * 20 not in text

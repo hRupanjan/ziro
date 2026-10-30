@@ -5,14 +5,16 @@ of truth for content. Written at turn completion; backfilled once from an
 existing checkpoint DB so pre-F28 installs see their old threads."""
 from __future__ import annotations
 
+import contextlib
 import copy
 import os
 import re
 import sqlite3
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
-from ziro.state.fileio import atomic_write_json, load_json, monotonic_now
+from ziro.state.fileio import atomic_write_json, file_lock, load_json, monotonic_now
 
 _TITLE_MAX = 60
 # {user}_{agent}_{8 hex} — user/agent may themselves contain '_', so backfill
@@ -28,6 +30,17 @@ def index_path() -> Path:
 
 def load_index() -> dict[str, dict]:
     return load_json(index_path())
+
+
+@contextlib.contextmanager
+def _edit() -> Iterator[dict[str, dict]]:
+    """Read, change and atomically write the index under a cross-process lock: a fork and a delete in
+    two processes must not drop each other's entry (#223)."""
+    path = index_path()
+    with file_lock(path):
+        idx = load_json(path)
+        yield idx
+        atomic_write_json(path, idx)
 
 
 def fork_root(thread_id: str) -> str:
@@ -97,18 +110,17 @@ def record_turn(
     key at all (see ``_migrate_legacy_index``)."""
     if "::" in thread_id:
         return
-    idx = load_index()
-    entry = idx.setdefault(thread_id, {
-        "user": user_id, "agent": agent_id, "title": "", "created_at": monotonic_now(),
-        "title_source": "fallback",
-    })
-    if not entry.get("title"):
-        entry["title"] = title_from_content(content)
-        entry["title_source"] = "fallback"
-    entry["user"], entry["agent"] = user_id, agent_id
-    entry["flavour"] = flavour
-    entry["last_at"] = monotonic_now()
-    atomic_write_json(index_path(), idx)
+    with _edit() as idx:
+        entry = idx.setdefault(thread_id, {
+            "user": user_id, "agent": agent_id, "title": "", "created_at": monotonic_now(),
+            "title_source": "fallback",
+        })
+        if not entry.get("title"):
+            entry["title"] = title_from_content(content)
+            entry["title_source"] = "fallback"
+        entry["user"], entry["agent"] = user_id, agent_id
+        entry["flavour"] = flavour
+        entry["last_at"] = monotonic_now()
 
 
 def set_thread_llm(thread_id: str, provider: str | None, model: str | None) -> None:
@@ -120,43 +132,45 @@ def set_thread_llm(thread_id: str, provider: str | None, model: str | None) -> N
     indexed. Best-effort atomic write; never raises."""
     if "::" in thread_id:
         return
-    idx = load_index()
-    entry = idx.setdefault(thread_id, {
-        "user": "", "agent": "", "title": "", "created_at": monotonic_now(),
-        "last_at": monotonic_now(), "title_source": "fallback", "flavour": None,
-    })
-    entry["provider"] = provider
-    entry["model"] = model
-    atomic_write_json(index_path(), idx)
+    with _edit() as idx:
+        entry = idx.setdefault(thread_id, {
+            "user": "", "agent": "", "title": "", "created_at": monotonic_now(),
+            "last_at": monotonic_now(), "title_source": "fallback", "flavour": None,
+        })
+        entry["provider"] = provider
+        entry["model"] = model
 
 
-def fork_entry(source: str, target: str, *, title: str | None, message_id: str) -> None:
+def fork_entry(
+    source: str, target: str, *, title: str | None, message_id: str, lineage: list[list[str]] | None = None,
+) -> None:
     """Index a session fork (F44): ``target`` copies ``source``'s entry (user, flavour,
     provider/model, mode, plugin overrides) and records ``forked_from``. ``root`` is
     stored, not walked later, so media cleanup still sees it once a middle fork is
-    deleted. ``title_source="fork"`` keeps auto-titling off the fork title."""
+    deleted. ``title_source="fork"`` keeps auto-titling off the fork title. ``lineage``
+    (see ``fork_lineage``) is stored when given."""
     if "::" in target:
         return
-    idx = load_index()
-    src = idx.get(source)
-    if isinstance(src, dict):
-        entry = copy.deepcopy(src)
-    else:
-        entry = {"user": "", "agent": "", "title": "", "flavour": None}
-    origin = entry.get("forked_from")
-    root = origin.get("root") if isinstance(origin, dict) else None
-    chain = origin.get("ancestors") if isinstance(origin, dict) else None
-    entry["title"] = title or f"{entry.get('title') or source} (fork)"
-    entry["title_source"] = "fork"
-    entry["created_at"] = entry["last_at"] = monotonic_now()
-    entry["forked_from"] = {
-        "thread": source, "message_id": message_id,
-        "root": root if isinstance(root, str) and root else fork_root(source),
-        # every thread up the chain: their media is the fork's too, even once a middle fork is deleted
-        "ancestors": [*(t for t in chain if isinstance(t, str)), source] if isinstance(chain, list) else [source],
-    }
-    idx[target] = entry
-    atomic_write_json(index_path(), idx)
+    with _edit() as idx:
+        src = idx.get(source)
+        if isinstance(src, dict):
+            entry = copy.deepcopy(src)
+        else:
+            entry = {"user": "", "agent": "", "title": "", "flavour": None}
+        origin = entry.get("forked_from")
+        root = origin.get("root") if isinstance(origin, dict) else None
+        chain = origin.get("ancestors") if isinstance(origin, dict) else None
+        entry["title"] = title or f"{entry.get('title') or source} (fork)"
+        entry["title_source"] = "fork"
+        entry["created_at"] = entry["last_at"] = monotonic_now()
+        entry["forked_from"] = {
+            "thread": source, "message_id": message_id,
+            "root": root if isinstance(root, str) and root else fork_root(source),
+            # every thread up the chain: their media is the fork's too, even once a middle fork is deleted
+            "ancestors": [*(t for t in chain if isinstance(t, str)), source] if isinstance(chain, list) else [source],
+            **({"lineage": lineage} if lineage is not None else {}),
+        }
+        idx[target] = entry
 
 
 def forked_from(thread_id: str) -> str | None:
@@ -178,6 +192,22 @@ def fork_ancestors(thread_id: str) -> list[str]:
     # an entry written before ``ancestors`` was stored names only its parent and root
     named = chain if isinstance(chain, list) else [origin.get("root"), origin.get("thread")]
     return list(dict.fromkeys(t for t in reversed(named) if isinstance(t, str) and t))
+
+
+def fork_lineage(thread_id: str) -> list[tuple[str, str]] | None:
+    """Which thread saved each of a fork's inherited replies (#223): ``(thread, reply)`` pairs, nearest
+    first; each thread saved the replies from the next pair's reply up to its own, and the fork saved
+    the first pair's reply onwards. ``[]`` when not a fork, ``None`` for a fork indexed before this."""
+    entry = load_index().get(thread_id)
+    origin = entry.get("forked_from") if isinstance(entry, dict) else None
+    if not isinstance(origin, dict):
+        return []
+    chain = origin.get("lineage")
+    if not isinstance(chain, list) or not all(
+        isinstance(p, list) and len(p) == 2 and all(isinstance(x, str) for x in p) for p in chain
+    ):
+        return None
+    return [(t, m) for t, m in chain]
 
 
 def fork_sources() -> set[str]:
@@ -214,13 +244,12 @@ def set_thread_mode(thread_id: str, mode: str) -> None:
     Best-effort atomic write; never raises."""
     if "::" in thread_id:
         return
-    idx = load_index()
-    entry = idx.setdefault(thread_id, {
-        "user": "", "agent": "", "title": "", "created_at": monotonic_now(),
-        "last_at": monotonic_now(), "title_source": "fallback", "flavour": None,
-    })
-    entry["mode"] = mode
-    atomic_write_json(index_path(), idx)
+    with _edit() as idx:
+        entry = idx.setdefault(thread_id, {
+            "user": "", "agent": "", "title": "", "created_at": monotonic_now(),
+            "last_at": monotonic_now(), "title_source": "fallback", "flavour": None,
+        })
+        entry["mode"] = mode
 
 
 def thread_mode(thread_id: str) -> str:
@@ -237,17 +266,16 @@ def set_thread_plugin(thread_id: str, plugin_id: str, active: bool) -> None:
     Namespaced ids are never indexed. Best-effort atomic write; never raises."""
     if "::" in thread_id:
         return
-    idx = load_index()
-    entry = idx.setdefault(thread_id, {
-        "user": "", "agent": "", "title": "", "created_at": monotonic_now(),
-        "last_at": monotonic_now(), "title_source": "fallback", "flavour": None,
-    })
-    plugins = entry.setdefault("plugins", {})
-    if not isinstance(plugins, dict):
-        plugins = {}
-        entry["plugins"] = plugins
-    plugins[plugin_id] = bool(active)
-    atomic_write_json(index_path(), idx)
+    with _edit() as idx:
+        entry = idx.setdefault(thread_id, {
+            "user": "", "agent": "", "title": "", "created_at": monotonic_now(),
+            "last_at": monotonic_now(), "title_source": "fallback", "flavour": None,
+        })
+        plugins = entry.setdefault("plugins", {})
+        if not isinstance(plugins, dict):
+            plugins = {}
+            entry["plugins"] = plugins
+        plugins[plugin_id] = bool(active)
 
 
 def thread_plugin_overrides(thread_id: str) -> dict[str, bool]:
@@ -268,24 +296,22 @@ def set_title(thread_id: str, title: str, *, source: str = "llm") -> bool:
     clean = " ".join(title.split()).strip("'\"").strip()[:_TITLE_MAX]
     if not clean:
         return False
-    idx = load_index()
-    entry = idx.get(thread_id)
-    if not isinstance(entry, dict) or entry.get("title_source") == "llm":
-        return False
-    entry["title"] = clean
-    entry["title_source"] = source
-    atomic_write_json(index_path(), idx)
-    return True
+    with _edit() as idx:
+        entry = idx.get(thread_id)
+        if not isinstance(entry, dict) or entry.get("title_source") == "llm":
+            return False
+        entry["title"] = clean
+        entry["title_source"] = source
+        return True
 
 
 def delete_entry(thread_id: str) -> bool:
     """Drop ``thread_id`` from the index (atomic write). Returns whether it
     existed. Config-free, no new imports — never raises."""
-    idx = load_index()
-    existed = thread_id in idx
-    idx.pop(thread_id, None)
-    atomic_write_json(index_path(), idx)
-    return existed
+    with _edit() as idx:
+        existed = thread_id in idx
+        idx.pop(thread_id, None)
+        return existed
 
 
 def _parse_thread_id(thread_id: str, agent_ids: list[str]) -> tuple[str, str] | None:
@@ -386,6 +412,8 @@ def backfill_if_missing() -> None:
             idx[tid] = {"user": user, "agent": agent, "title": "",
                         "created_at": stamp, "last_at": stamp,
                         "title_source": "fallback", "flavour": None}
-        atomic_write_json(index_path(), idx)
+        with file_lock(index_path()):
+            if not index_path().is_file():  # another process indexed a turn meanwhile: keep it
+                atomic_write_json(index_path(), idx)
     except Exception:  # noqa: BLE001
         return

@@ -14,3 +14,12 @@ def is_builtin_namespace(namespace: str) -> bool:
     """A built-in namespace or one under it: a plugin's MCP server is ``<plugin>:<server>``, and
     a plugin named ``fs_write`` would have a ``fs_write:*`` rule match its tools."""
     return namespace.split(":", 1)[0] in BUILTIN_NAMESPACES
+
+
+def reserved_namespace_fix(server_name: str) -> str:
+    """What to do about an MCP server refused for a reserved namespace. A plugin's server is
+    ``<plugin>:<server>`` and takes the plugin's name, which the user cannot rename."""
+    head, plugin, _ = server_name.partition(":")
+    if plugin:
+        return f"it comes from plugin '{head}', whose name is reserved; disable the plugin or ask its author to rename it"
+    return "rename the server"

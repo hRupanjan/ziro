@@ -232,26 +232,41 @@ def _cap_value(key: str, value: object, untrusted: bool) -> bool | int | None:
     return None
 
 
+# The last merge, keyed by the layers' bytes (not mtime: a same-size rewrite
+# can land in the same mtime tick) and the configured providers.
+_MODELS_CACHE: tuple[object, ModelsConfig] | None = None
+
+
 def load_models_config() -> ModelsConfig:
     """Merge ``models.yaml`` across the config layers, most specific winning per
     key. Never raises on content: a file that fails to parse or is not a mapping
-    skips that layer, a wrongly typed entry is dropped. Uncached (small files)."""
+    skips that layer, a wrongly typed entry is dropped. Re-parsed only when a
+    layer's bytes, its trust, or the configured providers change."""
+    global _MODELS_CACHE
     from loguru import logger
 
-    from ziro.llm import capabilities as llm_caps
     from ziro.llm.registry import available_providers
     from ziro.state.env_store import MODEL_TIERS
 
+    layers: list[tuple[Path, str, bool, bytes]] = []
+    for path, name, untrusted in reversed(models_yaml_layers()):
+        try:
+            layers.append((path, name, untrusted, path.read_bytes()))
+        except OSError as exc:
+            logger.warning("ignoring {}: {}", path, exc)
+    known = frozenset(available_providers())
+    key = (known, tuple(layers))
+    if _MODELS_CACHE is not None and _MODELS_CACHE[0] == key:
+        return _MODELS_CACHE[1]
     long_ctx = DEFAULT_LONG_CONTEXT_TOKENS
     caps: dict[str, dict[str, dict[str, bool | int]]] = {}
     cache: dict[str, object] = {}
     tiers: dict[str, dict[str, str]] = {}
     tier_layers: dict[tuple[str, str], str] = {}
-    known = set(available_providers())
-    for path, name, untrusted in reversed(models_yaml_layers()):
+    for path, name, untrusted, raw in layers:
         try:
-            doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        except (OSError, ValueError, yaml.YAMLError) as exc:
+            doc = yaml.safe_load(raw.decode("utf-8")) or {}
+        except (ValueError, yaml.YAMLError) as exc:
             logger.warning("ignoring {}: {}", path, exc)
             continue
         if not isinstance(doc, dict):
@@ -274,25 +289,24 @@ def load_models_config() -> ModelsConfig:
         if isinstance(section, dict) and not untrusted:
             cache.update({str(k): v for k, v in section.items()})
         section = doc.get("tiers")
-        for provider, pins in section.items() if isinstance(section, dict) else ():
+        # An untrusted pin widens the model choice, and vetting it would fetch a model list.
+        for provider, pins in section.items() if isinstance(section, dict) and not untrusted else ():
             if provider not in known or not isinstance(pins, dict):
                 continue
-            # An untrusted pin must name a model the provider lists (empty list drops all).
-            listed = set(llm_caps.list_models(provider)) if untrusted else set()
             for tier, model in pins.items():
                 if tier not in MODEL_TIERS or not isinstance(model, str) or not model:
                     continue
-                if untrusted and model not in listed:
-                    continue
                 tiers.setdefault(provider, {})[tier] = model
                 tier_layers[(provider, tier)] = name
-    return ModelsConfig(
+    cfg = ModelsConfig(
         long_context_tokens=long_ctx,
         capabilities=caps,
         cache=cache,
         tiers=tiers,
         tier_layers=tier_layers,
     )
+    _MODELS_CACHE = (key, cfg)
+    return cfg
 
 
 def load_agent_config(

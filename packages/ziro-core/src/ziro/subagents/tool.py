@@ -30,7 +30,7 @@ from langgraph.prebuilt import InjectedState
 from langgraph.types import Command
 
 from ziro.core.background import resolve_background
-from ziro.subagents.models import SpawnPolicy, SubagentRunResult
+from ziro.subagents.models import SpawnPolicy, SubagentRunResult, cap_text
 from ziro.subagents.routes import (
     Refusal,
     Route,
@@ -121,17 +121,16 @@ def _enumerate_children(
 def _render(result: SubagentRunResult, max_chars: int = 20000) -> str:
     if result.structured is not None:
         # the content must stay pure JSON: no header, route suffix or withheld line
-        text = json.dumps(result.structured, ensure_ascii=False)
-        return text[:max_chars] + f"\n…(truncated at {max_chars} chars)" if len(text) > max_chars else text
+        return cap_text(json.dumps(result.structured, ensure_ascii=False), max_chars)
     tag = ""
     if result.chosen_by == "parent":
         parts = [f"route {result.route}" if result.route else "", f"model {result.model}" if result.model else "",
                  f"effort {result.effort}" if result.effort else ""]
         tag = f" ({', '.join(x for x in parts if x)})"
     if result.status == "completed":
-        text = f"[subagent {result.agent_id} → {result.run_id}]{tag}\n{result.summary}"
+        text = f"[subagent {result.agent_id} → {result.run_id}]{tag}\n{cap_text(result.summary, max_chars)}"
     else:
-        text = f"[subagent {result.agent_id} {result.status}]{tag} {result.summary}" + (
+        text = f"[subagent {result.agent_id} {result.status}]{tag} {cap_text(result.summary, max_chars)}" + (
             f" ({result.error})" if result.error else ""
         )
     if result.withheld:

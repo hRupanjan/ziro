@@ -9,7 +9,15 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from ziro.graph.state import MONITOR_WAKE, STOP_CONTINUE_TAG, AgentState
-from ziro.state.fork import ForkPoint, ForkRefused, fork_notice, fork_points, fork_thread, resolve_fork_target
+from ziro.state.fork import (
+    ForkPoint,
+    ForkRefused,
+    fork_notice,
+    fork_points,
+    fork_thread,
+    mark_unavailable,
+    resolve_fork_target,
+)
 from ziro.state.snapshot import latest_messages, latest_values, thread_config
 from ziro.state.threads_index import load_index, record_turn
 
@@ -21,14 +29,15 @@ def _sandbox_state_files(tmp_path, monkeypatch):
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
 
 
-def _tiny_graph(saver):
-    """respond -> post: ``post`` writes a later checkpoint that still ends on the reply."""
+def _tiny_graph(saver, *, ids_from_humans: bool = False):
+    """respond -> post: ``post`` writes a later checkpoint that still ends on the reply.
+    ``ids_from_humans``: reply ``ai-<n>`` answers ``h-<n>``, so a fork's new replies never reuse an id."""
 
     def _n(state) -> int:
         return sum(1 for m in state["messages"] if m.type == "human")
 
     def respond(state):
-        n = _n(state)
+        n = state["messages"][-1].id.removeprefix("h-") if ids_from_humans else _n(state)
         return {"messages": [AIMessage(f"re:{state['messages'][-1].content}", id=f"ai-{n}")]}
 
     def post(state):
@@ -201,6 +210,240 @@ async def test_fork_refuses_when_no_checkpoint_ends_on_reply():
     saver.storage["t"][""] = {newest: saver.storage["t"][""][newest]}
     with pytest.raises(ForkRefused, match=r"^No saved checkpoint ends on that reply \(its history was cleared\)\.$"):
         await fork_thread("t", at_message_id="ai-1", checkpointer=saver)
+
+
+async def test_fork_of_a_fork_at_an_inherited_reply_uses_the_source_checkpoint():
+    """A fork holds one copied checkpoint, so its earlier replies resolve through its ancestors (#223)."""
+    saver = MemorySaver()
+    graph = _tiny_graph(saver)
+    await _turn(graph, "t", "q1", 1)
+    await _turn(graph, "t", "q2", 2)
+    f1 = await fork_thread("t", checkpointer=saver)
+    f2 = await fork_thread(f1, checkpointer=saver)
+    for tid in (f1, f2):
+        new = await fork_thread(tid, at_message_id="ai-1", checkpointer=saver)
+        values = await latest_values(saver, new) or {}
+        assert [m.id for m in values["messages"]] == ["h-1", "ai-1"]
+        assert values["tool_permissions"] == ["grant-1"] and values["running_summary"] == "sum-1"
+        tup = await saver.aget_tuple(thread_config(new))
+        assert tup is not None and tup.metadata["forked_from"] == {"thread": tid, "message_id": "ai-1"}
+    assert load_index()[new]["forked_from"]["ancestors"] == ["t", f1, f2]
+
+
+async def test_fork_of_a_fork_refuses_an_inherited_reply_once_its_source_is_deleted():
+    from ziro.memory.checkpointer import delete_thread
+
+    saver = MemorySaver()
+    graph = _tiny_graph(saver)
+    await _turn(graph, "t", "q1", 1)
+    await _turn(graph, "t", "q2", 2)
+    f1 = await fork_thread("t", checkpointer=saver)
+    await delete_thread("t", checkpointer=saver)
+    count = await _all_checkpoints(saver)
+    msg = (r"^That reply is from before this thread was forked, and the thread it was copied from is no longer "
+           r"saved\. Fork from a later reply\.$")
+    with pytest.raises(ForkRefused, match=msg):
+        await fork_thread(f1, at_message_id="ai-1", checkpointer=saver)
+    assert await _all_checkpoints(saver) == count
+    assert await fork_thread(f1, at_message_id="ai-2", checkpointer=saver)
+
+
+async def test_mark_unavailable_flags_inherited_replies_of_a_deleted_original():
+    """Only the replies ``fork_thread`` refuses as SOURCE_GONE are unavailable; a fork's own are not (#223)."""
+    from ziro.memory.checkpointer import delete_thread
+
+    saver = MemorySaver()
+    graph = _tiny_graph(saver)
+    await _turn(graph, "t", "q1", 1)
+    await _turn(graph, "t", "q2", 2)
+    f1 = await fork_thread("t", checkpointer=saver)
+    await _turn(graph, f1, "q3", 3)
+    msgs = await _fork_msgs(saver, f1)
+    points = fork_points(msgs)
+    marked = await mark_unavailable(points, f1, checkpointer=saver, messages=msgs)
+    assert [p.available for p in marked] == [True, True, True]  # the original is still saved
+    await delete_thread("t", checkpointer=saver)
+    marked = await mark_unavailable(points, f1, checkpointer=saver, messages=msgs)
+    assert [(p.message_id, p.available) for p in marked] == [("ai-1", False), ("ai-2", True), ("ai-3", True)]
+    assert await mark_unavailable(points, "t", checkpointer=saver, messages=msgs) == points  # not a fork
+
+
+async def _availability(saver, tid: str, msgs: list[BaseMessage] | None = None) -> list[tuple[str, bool]]:
+    msgs = msgs if msgs is not None else await _fork_msgs(saver, tid)
+    marked = await mark_unavailable(fork_points(msgs), tid, checkpointer=saver, messages=msgs)
+    return [(p.message_id, p.available) for p in marked]
+
+
+async def _refused_as_gone(saver, tid: str) -> list[tuple[str, bool]]:
+    """What ``fork_thread`` itself says for each fork point: refused as SOURCE_GONE or not."""
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.state.fork import SOURCE_GONE
+
+    out = []
+    for p in fork_points(await _fork_msgs(saver, tid)):
+        try:
+            await delete_thread(await fork_thread(tid, at_message_id=p.message_id, checkpointer=saver),
+                                checkpointer=saver)
+            out.append((p.message_id, True))
+        except ForkRefused as e:
+            out.append((p.message_id, str(e) != SOURCE_GONE))
+    return out
+
+
+async def test_mark_unavailable_reads_the_fork_lineage_from_the_index_not_the_checkpoints(monkeypatch):
+    """A fork made now records which ancestor saved each inherited reply, so the picker reads no
+    checkpoints: it matches what ``fork_thread`` refuses, through a middle fork and a fork made at an
+    inherited reply (#223)."""
+    from ziro.memory.checkpointer import delete_thread
+
+    saver = MemorySaver()
+    graph = _tiny_graph(saver, ids_from_humans=True)
+    for n in (1, 2, 3):
+        await _turn(graph, "t", f"q{n}", n)
+    f1 = await fork_thread("t", at_message_id="ai-2", checkpointer=saver)
+    await _turn(graph, f1, "q4", 4)
+    f2 = await fork_thread(f1, checkpointer=saver)  # at ai-4, f1's own reply
+    await _turn(graph, f2, "q5", 5)
+    f3 = await fork_thread(f1, at_message_id="ai-1", checkpointer=saver)  # inherited: copied from t
+    await _turn(graph, f3, "q6", 6)
+    idx = load_index()
+    assert idx[f1]["forked_from"]["lineage"] == [["t", "ai-2"]]
+    assert idx[f2]["forked_from"]["lineage"] == [[f1, "ai-4"], ["t", "ai-2"]]
+    assert idx[f3]["forked_from"]["lineage"] == [["t", "ai-1"]]
+
+    await delete_thread("t", checkpointer=saver)
+    expected = {f2: [("ai-1", False), ("ai-2", True), ("ai-4", True), ("ai-5", True)],
+                f3: [("ai-1", True), ("ai-6", True)]}
+    assert {tid: await _refused_as_gone(saver, tid) for tid in expected} == expected
+    await delete_thread(f1, checkpointer=saver)
+    expected[f2] = [("ai-1", False), ("ai-2", False), ("ai-4", True), ("ai-5", True)]
+    assert await _refused_as_gone(saver, f2) == expected[f2]
+
+    def _no_scan(*a, **k):
+        raise AssertionError("the picker listed checkpoints")
+
+    monkeypatch.setattr(saver, "alist", _no_scan)
+    assert {tid: await _availability(saver, tid) for tid in expected} == expected
+    # compaction dropped the oldest turns: a boundary no longer listed precedes every reply still listed
+    msgs = await _fork_msgs(saver, f2)
+    assert await _availability(saver, f2, msgs[2:]) == [("ai-2", False), ("ai-4", True), ("ai-5", True)]
+    assert await _availability(saver, f2, msgs[4:]) == [("ai-4", True), ("ai-5", True)]
+
+
+async def test_mark_unavailable_scans_checkpoints_for_a_fork_indexed_without_its_lineage():
+    """A fork made before the lineage was recorded still gets the exact answer, from its checkpoints (#223)."""
+    import json
+
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.state.threads_index import index_path
+
+    saver = MemorySaver()
+    graph = _tiny_graph(saver, ids_from_humans=True)
+    for n in (1, 2, 3):
+        await _turn(graph, "t", f"q{n}", n)
+    f1 = await fork_thread("t", at_message_id="ai-2", checkpointer=saver)
+    await _turn(graph, f1, "q4", 4)
+    f2 = await fork_thread(f1, checkpointer=saver)
+    idx = load_index()
+    for tid in (f1, f2):
+        del idx[tid]["forked_from"]["lineage"]
+    index_path().write_text(json.dumps(idx))
+    f3 = await fork_thread(f2, checkpointer=saver)  # from a fork without lineage: none recorded either
+    assert "lineage" not in load_index()[f3]["forked_from"]
+    await delete_thread("t", checkpointer=saver)
+    assert await _availability(saver, f2) == [("ai-1", False), ("ai-2", True), ("ai-4", True)]
+    assert await _availability(saver, f3) == [("ai-1", False), ("ai-2", True), ("ai-4", True)]
+
+
+def test_resolve_fork_target_refuses_unavailable_points():
+    pts = [ForkPoint(1, "a", "x", available=False), ForkPoint(2, "b", "y"), ForkPoint(3, "c", "z", available=False)]
+    assert resolve_fork_target(pts, None) == "b"  # the latest one that can be forked
+    with pytest.raises(ForkRefused, match=r"^That reply is from before this thread was forked"):
+        resolve_fork_target(pts, 1)
+    gone = [ForkPoint(1, "a", "x", available=False)]
+    with pytest.raises(ForkRefused, match=r"^No reply here can be forked: .*the original chat was deleted\.$"):
+        resolve_fork_target(gone, None)
+
+
+async def test_fork_of_a_fork_at_an_inherited_reply_keeps_only_that_replys_runs_and_media(tmp_path, monkeypatch):
+    """The new fork sees the runs and media at that reply, never the source's or the middle fork's later
+    ones, and deleting the middle fork then the source frees nothing it still points at (#223, #233)."""
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.io import media_store
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.subagents.orchestrator import load_transcript
+
+    monkeypatch.setattr(media_store, "DATA_DIR", tmp_path / "data")
+    key = media_store.put(b"PNG", ".png", "t")
+    store = InMemoryStore()
+
+    def respond(state):
+        n = sum(1 for m in state["messages"] if m.type == "human")
+        run = state["messages"][-1].additional_kwargs["run"]
+        return {"messages": [AIMessage("ok", id=f"ai-{n}")], "subagent_runs": [{"run_id": run, "agent_id": "scout"}]}
+
+    g = StateGraph(AgentState)
+    g.add_node("respond", respond)
+    g.add_edge(START, "respond")
+    g.add_edge("respond", END)
+    graph = g.compile(checkpointer=MemorySaver())
+    saver = graph.checkpointer
+
+    async def turn(tid: str, n: int, run: str, content: str | list[str | dict] = "q") -> None:
+        store.put(("subagent_runs", tid), run, {"transcript": run})
+        msg = HumanMessage(content, id=f"h-{n}", additional_kwargs={"run": run})
+        await graph.ainvoke({"messages": [msg]}, {"configurable": {"thread_id": tid}})
+
+    await turn("t", 1, "t::sub::scout::1", [{"type": "text", "text": "look"}, {"type": "image", "media_key": key}])
+    await turn("t", 2, "t::sub::scout::2")
+    f1 = await fork_thread("t", checkpointer=saver)
+    await turn(f1, 3, f"{f1}::sub::scout::1")
+    new = await fork_thread(f1, at_message_id="ai-1", checkpointer=saver)
+    ledger = [r["run_id"] for r in (await latest_values(saver, new) or {})["subagent_runs"]]
+    assert ledger == ["t::sub::scout::1"]
+    cfg = {"configurable": {"thread_id": new}}
+    for run in ("t::sub::scout::2", f"{f1}::sub::scout::1"):
+        assert load_transcript(store, cfg, run, 1000, ledger) == f"No transcript found for run_id '{run}'."
+
+    await delete_thread(f1, checkpointer=saver, store=store)
+    await delete_thread("t", checkpointer=saver, store=store)
+    assert load_transcript(store, cfg, "t::sub::scout::1", 1000, ledger) == "t::sub::scout::1"
+    assert media_store.get(key) == b"PNG"
+    await delete_thread(new, checkpointer=saver, store=store)
+    assert media_store.get(key) is None  # the last reader is gone: freed, not leaked
+
+
+async def test_fork_of_a_fork_reports_an_inherited_reply_whose_turn_did_not_settle():
+    """A reply the source stopped on before its final checks is refused as unsettled, as on the source."""
+    saver = MemorySaver()
+    calls = 0
+
+    def respond(state):
+        return {"messages": [AIMessage("ok", id=f"ai-{sum(1 for m in state['messages'] if m.type == 'human')}")]}
+
+    def post(state):
+        nonlocal calls
+        calls += 1
+        if calls == 1:  # turn 1 stops after its reply, before its final checks
+            raise RuntimeError("stopped")
+        return {}
+
+    g = StateGraph(AgentState)
+    g.add_node("respond", respond)
+    g.add_node("post", post)
+    g.add_edge(START, "respond")
+    g.add_edge("respond", "post")
+    g.add_edge("post", END)
+    graph = g.compile(checkpointer=saver)
+    with pytest.raises(RuntimeError):
+        await _turn(graph, "t", "q1", 1)
+    await _turn(graph, "t", "q2", 2)
+    f1 = await fork_thread("t", checkpointer=saver)
+    with pytest.raises(ForkRefused, match="did not settle"):
+        await fork_thread("t", at_message_id="ai-1", checkpointer=saver)
+    with pytest.raises(ForkRefused, match="did not settle"):
+        await fork_thread(f1, at_message_id="ai-1", checkpointer=saver)
 
 
 async def test_fork_copies_index_entry():

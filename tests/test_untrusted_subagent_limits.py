@@ -220,3 +220,20 @@ def test_untrusted_junctioned_agent_dir_cannot_raise_a_limit(proj):
     (proj / ".ziro" / "agents").mkdir()
     _junction(proj / ".ziro" / "agents" / "default", proj / "elsewhere" / "agents" / "default")
     assert ap.get_agent_profile("default").load_subagent_policy().max_depth == 2
+
+
+def test_ignored_pin_warning_logs_once_per_agent_and_key(proj, caplog):
+    """#223: profiles are rebuilt on every lookup, so the ignored-pin warning
+    must not repeat each time."""
+    import logging
+
+    md = proj / ".ziro" / ".subagents" / "pinned-223.agent.md"
+    md.parent.mkdir(parents=True)
+    md.write_text("---\nname: p\n---\nb\n", encoding="utf-8")
+    caplog.set_level(logging.WARNING)
+    for _ in range(3):
+        ap.subagent_profile("pinned-223", {"model": "a/b", "reasoning_effort": "high"}, agent_md_path=md)
+    ap.subagent_profile("pinned-223", {"model": "a/b", "provider": "openai"}, agent_md_path=md)
+    hits = [r.getMessage() for r in caplog.records if "untrusted project: ignoring" in r.getMessage()]
+    assert hits == ["subagent pinned-223 in an untrusted project: ignoring model, reasoning_effort",
+                    "subagent pinned-223 in an untrusted project: ignoring provider"]

@@ -28,7 +28,7 @@ from ziro.core.config import (
     load_webfetch_config,
     load_websearch_config,
 )
-from ziro.tools.namespaces import is_builtin_namespace
+from ziro.tools.namespaces import is_builtin_namespace, reserved_namespace_fix
 from ziro.tools.registry import ToolRegistry
 
 
@@ -230,8 +230,8 @@ def _reserved_namespace(registry: ToolRegistry, server_name: str) -> bool:
         return False
     from loguru import logger
 
-    logger.warning("MCP server '{}' skipped: the '{}' tool namespace is reserved for built-in tools; "
-                   "rename the server", server_name, head)
+    logger.warning("MCP server '{}' skipped: the '{}' tool namespace is reserved for built-in tools; {}",
+                   server_name, head, reserved_namespace_fix(server_name))
     return True
 
 

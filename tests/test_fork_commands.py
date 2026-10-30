@@ -10,7 +10,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.checkpoint.memory import MemorySaver
 from rich.console import Console
 
-from ziro.state.fork import ForkRefused
+from ziro.state.fork import ForkPoint, ForkRefused, fork_points
 from ziro_cli.commands.builtins import _parse_fork_arg, is_safe_while_busy, register_builtins
 from ziro_cli.commands.registry import CommandRegistry
 
@@ -35,9 +35,13 @@ class _FakeSession:
     messages: list[BaseMessage] = field(default_factory=lambda: [HumanMessage("q", id="h"), AIMessage("a", id="a1")])
     calls: list[dict[str, object]] = field(default_factory=list)
     refuse: str | None = None
+    gone: set[str] = field(default_factory=set)  # replies whose original chat was deleted
 
     async def get_state_messages(self) -> list[BaseMessage]:
         return self.messages
+
+    async def fork_points(self) -> list[ForkPoint]:
+        return _mark(fork_points(self.messages), self.gone)
 
     async def fork(self, *, at_message_id: str | None = None, name: str | None = None) -> str:
         self.calls.append({"at_message_id": at_message_id, "name": name})
@@ -46,6 +50,17 @@ class _FakeSession:
         self.thread_id = uuid.uuid4().hex
         self.messages = []
         return self.thread_id
+
+
+def _mark(points: list[ForkPoint], gone: set[str]) -> list[ForkPoint]:
+    from dataclasses import replace
+
+    return [replace(p, available=p.message_id not in gone) for p in points]
+
+
+_TWO_TURNS: list[BaseMessage] = [HumanMessage("q1", id="h1"), AIMessage("a1", id="a1"),
+                                 HumanMessage("q2", id="h2"), AIMessage("a2", id="a2")]
+NOTE = "Some fork points are unavailable because the original chat was deleted."
 
 
 async def _dispatch(line: str, session: _FakeSession) -> str:
@@ -73,7 +88,7 @@ def test_fork_registered_interactive_only_and_safe_while_busy():
     assert is_safe_while_busy("/fork pick")
 
 
-async def test_runner_fork_switches_thread_and_keeps_pair():
+async def test_runner_fork_switches_thread_and_keeps_pair(monkeypatch):
     from ziro.graph.interrupts import render_non_interactive
     from ziro.profiles.spec_profile import SpecProfile
     from ziro.runtime.runner import TurnRunner
@@ -85,6 +100,8 @@ async def test_runner_fork_switches_thread_and_keeps_pair():
     llm.bind_tools.return_value = llm
     llm.with_retry.return_value = llm
     llm.invoke.return_value = AIMessage(content="pong")
+    # the fork's openai pair rebuilds the graph, whose summary model would be a real client needing a key
+    monkeypatch.setattr("ziro.llm.registry.build_adapter", lambda *a, **k: llm)
     runner = TurnRunner("alice", agent=None, thread_id=None, interactive=False,
                         profile=SpecProfile(AgentSpec(name="fk")), llm=llm,
                         store=InMemoryStore(), checkpointer=MemorySaver())
@@ -118,6 +135,35 @@ async def test_repl_fork_pick_with_a_name_carries_it_into_the_hint():
     assert "Run /fork <n> my exp to fork at one." in out
 
 
+async def test_repl_fork_pick_dims_unavailable_points_and_notes_why():
+    s = _FakeSession(messages=list(_TWO_TURNS), gone={"a1"})
+    console = Console(record=True, width=200, force_terminal=True, color_system="truecolor")
+    _registry().dispatch("/fork pick", s, console)  # type: ignore[arg-type]
+    await s.pending_coro  # type: ignore[misc]
+    out = console.export_text(clear=False)
+    assert "1. a1 (unavailable)" in out and "2. a2\n" in out and NOTE in out
+    first, second = console.export_text(styles=True).splitlines()[:2]
+    assert first.startswith("\x1b[2m") and not second.startswith("\x1b[2m")  # only the unavailable row is dim
+
+
+async def test_repl_fork_pick_without_unavailable_points_has_no_note():
+    assert NOTE not in await _dispatch("/fork pick", _FakeSession(messages=list(_TWO_TURNS)))
+
+
+async def test_repl_fork_n_refuses_an_unavailable_point():
+    s = _FakeSession(messages=list(_TWO_TURNS), gone={"a1"})
+    out = await _dispatch("/fork 1", s)
+    assert "the thread it was copied from is no longer saved" in out and s.calls == []
+    await _dispatch("/fork", s)
+    assert s.calls == [{"at_message_id": "a2", "name": None}]
+
+
+async def test_repl_fork_pick_when_no_point_is_available_says_so():
+    s = _FakeSession(messages=list(_TWO_TURNS), gone={"a1", "a2"})
+    out = await _dispatch("/fork pick", s)
+    assert "No reply here can be forked" in out and "1. a1" not in out
+
+
 async def test_repl_fork_out_of_range_is_refused():
     s = _FakeSession()
     out = await _dispatch("/fork 5", s)
@@ -148,7 +194,7 @@ async def test_chat_session_fork_rescues_resync():
 # ---- Task A6: TUI /fork and the fork picker ---------------------------------
 
 
-def _tui_runner(messages: list[BaseMessage] | None = None):
+def _tui_runner(messages: list[BaseMessage] | None = None, gone: frozenset[str] = frozenset()):
     from tests.test_tui_snapshots import _SnapRunner
 
     @dataclass
@@ -159,6 +205,9 @@ def _tui_runner(messages: list[BaseMessage] | None = None):
         async def get_state_messages(self) -> list:
             return self.msgs
 
+        async def fork_points(self) -> list[ForkPoint]:
+            return _mark(fork_points(self.msgs), set(gone))
+
         async def fork(self, *, at_message_id: str | None = None, name: str | None = None) -> str:
             self.calls.append({"at_message_id": at_message_id, "name": name})
             self.thread_id = "t2"
@@ -167,10 +216,7 @@ def _tui_runner(messages: list[BaseMessage] | None = None):
         async def _resync_plugin_mcp(self) -> None:
             return None
 
-    return _ForkRunner(msgs=list(messages or [
-        HumanMessage("q1", id="h1"), AIMessage("a1", id="a1"),
-        HumanMessage("q2", id="h2"), AIMessage("a2", id="a2"),
-    ]))
+    return _ForkRunner(msgs=list(messages or _TWO_TURNS))
 
 
 async def test_tui_fork_refused_while_busy():
@@ -239,6 +285,65 @@ async def test_tui_fork_n_out_of_range():
         await pilot.pause()
         assert "No agent reply 9: pick 1-2." in _transcript_text(app)
     assert runner.calls == []
+
+
+async def test_tui_fork_picker_skips_and_refuses_unavailable_points():
+    from textual.widgets import OptionList
+
+    from tests.test_tui_snapshots import snap_app_factory
+    from ziro_cli.tui.screens.info_modals import ForkPickerModal
+
+    three = [*_TWO_TURNS, HumanMessage("q3", id="h3"), AIMessage("a3", id="a3")]
+    runner = _tui_runner(three, gone=frozenset({"a1", "a3"}))
+    app = snap_app_factory(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/fork pick")
+        await pilot.pause()
+        modal = app.screen
+        assert isinstance(modal, ForkPickerModal)
+        ol = modal.query_one("#fork-list", OptionList)
+        assert ol.highlighted == 1  # the latest available, not the latest
+        assert [ol.get_option_at_index(i).disabled for i in range(3)] == [True, False, True]
+        assert str(modal.query_one("#fork-note").render()) == NOTE
+        for key in ("up", "down"):
+            await pilot.press(key)
+            assert ol.highlighted == 1  # disabled rows are skipped both ways
+        ol.highlighted = 0  # even forced onto a disabled row, Enter does nothing
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.screen is modal and runner.calls == []
+        await pilot.click(OptionList, offset=(2, 1))  # the first row, disabled
+        await pilot.pause()
+        assert app.screen is modal and runner.calls == []
+
+
+async def test_tui_fork_picker_has_no_note_when_all_points_are_available():
+    from textual.css.query import NoMatches
+
+    from tests.test_tui_snapshots import snap_app_factory
+
+    app = snap_app_factory(_tui_runner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/fork pick")
+        await pilot.pause()
+        with pytest.raises(NoMatches):
+            app.screen.query_one("#fork-note")
+
+
+async def test_tui_fork_pick_with_no_available_point_refuses_without_a_picker():
+    from tests.test_tui import _transcript_text
+    from tests.test_tui_snapshots import snap_app_factory
+    from ziro_cli.tui.screens.info_modals import ForkPickerModal
+
+    app = snap_app_factory(_tui_runner(gone=frozenset({"a1", "a2"})))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/fork pick")
+        await pilot.pause()
+        assert not isinstance(app.screen, ForkPickerModal)
+        assert "No reply here can be forked" in _transcript_text(app)
 
 
 async def test_fork_picker_renders_brackets_literally():
