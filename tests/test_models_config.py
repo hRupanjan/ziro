@@ -120,3 +120,24 @@ def test_untrusted_tier_pins_never_fetch_a_model_list(tmp_path, monkeypatch):
     monkeypatch.delenv("OPENROUTER_PLANNING_MODEL", raising=False)
     _project(tmp_path, monkeypatch, "tiers: {openrouter: {planning: p/plan}}", False)
     assert resolve_tier_model_source("planning", "openrouter")[1] == "default"
+
+
+def test_cache_follows_trust_and_home(tmp_path, monkeypatch):
+    """#223: the cached merge never outlives a trust change or a ``ZIRO_HOME`` switch."""
+    from ziro.llm.model_tiers import resolve_tier_model_source
+
+    monkeypatch.delenv("OPENROUTER_PLANNING_MODEL", raising=False)
+    _project(tmp_path, monkeypatch, "tiers: {openrouter: {planning: p/plan}}", True)
+    root = tmp_path / "proj"
+    assert resolve_tier_model_source("planning", "openrouter") == ("p/plan", "config:project")
+    trust.revoke_trust(root)
+    assert resolve_tier_model_source("planning", "openrouter")[1] == "default"
+    trust.record_trust(root)
+    assert resolve_tier_model_source("planning", "openrouter") == ("p/plan", "config:project")
+    monkeypatch.delenv("ZIRO_PROJECT")
+    _user("tiers: {openrouter: {planning: u/one}}")
+    assert resolve_tier_model_source("planning", "openrouter") == ("u/one", "config:user")
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "other-home"))
+    _user("tiers: {openrouter: {planning: u/two}}")
+    assert resolve_tier_model_source("planning", "openrouter") == ("u/two", "config:user")
+    assert load_models_config().tier_layers == {("openrouter", "planning"): "user"}
