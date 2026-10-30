@@ -1153,13 +1153,19 @@ class TurnRunner:
         self.switch_thread(new)
         return new
 
-    async def side_question(self, question: str, prior: "Sequence[tuple[str, str]]") -> str:
+    async def side_question(
+        self, question: str, prior: "Sequence[tuple[str, str]]", thread_id: str | None = None,
+    ) -> str:
         """/side (F44): a tool-less answer over this thread's latest checkpoint; nothing is
-        saved. Raises ``ValueError`` on a thread with no messages."""
-        from ziro.runtime.side import side_question
+        saved. A caller passes the ``thread_id`` it read ``prior`` on: a switch queued ahead of
+        the call refuses it, since the provider, model and mode are the new thread's. Raises
+        ``ValueError`` on a thread with no messages or one the runner moved off."""
+        from ziro.runtime.side import THREAD_MOVED, side_question
 
         if self._checkpointer is None or self.spawn_ctx is None or self._registry is None:
             raise RuntimeError("TurnRunner.side_question needs a built session (call setup() first)")
+        if thread_id is not None and thread_id != self.thread_id:
+            raise ValueError(THREAD_MOVED)
         return await side_question(
             self.thread_id, question, prior=prior, checkpointer=self._checkpointer,
             llm=cast("BaseChatModel", self.spawn_ctx.llm), profile=self.profile, registry=self._registry,

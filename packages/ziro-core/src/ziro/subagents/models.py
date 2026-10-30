@@ -9,6 +9,8 @@ the richer orchestrator return that is rendered back into the parent as one
 
 from __future__ import annotations
 
+import json
+
 from typing import Literal
 
 from loguru import logger
@@ -136,11 +138,15 @@ class SubagentRunResult(BaseModel):
     # F44: the accepted submit_result arguments when a response_format was in effect.
     structured: dict[str, object] | None = None
 
-    def to_ref(self) -> SubagentRunRef:
+    def to_ref(self, max_chars: int | None = None) -> SubagentRunRef:
+        structured = self.structured
+        # over the cap the ToolMessage holds it truncated; a dict cannot be cut, so the ref drops it
+        if structured is not None and max_chars is not None and len(json.dumps(structured, ensure_ascii=False)) > max_chars:
+            structured = None
         return SubagentRunRef(
             run_id=self.run_id,
             agent_id=self.agent_id,
             status=self.status,
             summary=self.summary,
-            structured=self.structured,
+            structured=structured,
         )

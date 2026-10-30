@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 SIDE_PREAMBLE = "[Side question. Answer from the conversation so far. No tools are available.]"
 NOTHING_YET = "Nothing to ask about yet: this thread has no messages."
+THREAD_MOVED = "The conversation switched before the side question ran, so it was not asked. Ask it again."
 
 
 def drop_dangling(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
@@ -40,7 +41,8 @@ def drop_dangling(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
         if not calls:
             return out[:i]  # orphan trailing tool results go too
         answered = {getattr(m, "tool_call_id", None) for m in out[i:]}
-        if all(c.get("id") in answered for c in calls):
+        # an id-less call cannot be matched by id: any result after it answers it
+        if all(c.get("id") in answered if c.get("id") else i < len(out) for c in calls):
             return out
         out = out[: i - 1]  # drop the dangling AI and its partial results, re-check
     return out

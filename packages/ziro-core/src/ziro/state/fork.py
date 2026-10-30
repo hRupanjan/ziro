@@ -24,6 +24,9 @@ NOT_ELIGIBLE = "That message is not an agent reply that ends a turn. Fork from r
 NO_CHECKPOINT = "No saved checkpoint ends on that reply (its history was cleared)."
 UNKNOWN_THREAD = "No saved conversation for thread {thread_id}."
 RUNNING = "Wait for the current turn to finish, then run /fork."
+UNSETTLED = ("That reply's turn did not settle (it is still running or stopped before its final checks). "
+             "Fork from an earlier reply.")
+SUBAGENT_THREAD = "Thread {thread_id} is a subagent run: only a top-level conversation can be forked."
 
 
 @dataclass(frozen=True)
@@ -76,6 +79,8 @@ async def fork_thread(
 ) -> str:
     """Copy ``thread_id``'s settled state at an agent reply (default: the latest)
     to a new thread and return its id. Raises ``ForkRefused``; writes nothing then."""
+    if "::sub::" in thread_id:  # a child's private run, never indexed as a conversation
+        raise ForkRefused(SUBAGENT_THREAD.format(thread_id=thread_id))
     values = await latest_values(checkpointer, thread_id)
     if values is None:
         raise ForkRefused(UNKNOWN_THREAD.format(thread_id=thread_id))
@@ -104,7 +109,7 @@ async def fork_thread(
         chosen = tup
         break
     if chosen is None:
-        raise ForkRefused(RUNNING if pending else NO_CHECKPOINT)
+        raise ForkRefused(UNSETTLED if pending else NO_CHECKPOINT)
     new_id = uuid.uuid4().hex
     cp = copy.deepcopy(chosen.checkpoint)
     meta = {**(chosen.metadata or {}), "source": "fork", "forked_from": {"thread": thread_id, "message_id": target}}

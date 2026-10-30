@@ -101,6 +101,19 @@ def test_drop_dangling_cases():
     assert drop_dangling([ToolMessage("x", tool_call_id="cx")]) == []
 
 
+def test_drop_dangling_keeps_an_answered_tool_call_with_no_id():
+    """A missing call id alone is not "unanswered": the AI message and its results stay (#223)."""
+    from langchain_core.messages import HumanMessage, ToolMessage
+
+    from ziro.runtime.side import drop_dangling
+
+    h = HumanMessage("hi")
+    ai = AIMessage("", tool_calls=[{"id": None, "name": "read_file", "args": {}, "type": "tool_call"}])
+    t = ToolMessage("r", tool_call_id="")
+    assert drop_dangling([h, ai, t]) == [h, ai, t]
+    assert drop_dangling([h, ai]) == [h]  # no result at all is still a turn in progress
+
+
 def test_side_request_shape():
     from langchain_core.messages import HumanMessage
 
@@ -301,6 +314,22 @@ async def test_runner_side_question_wires_live_llm():
         llm.invoke.return_value = AIMessage("side answer")
         assert await runner.side_question("q", []) == "side answer"
         assert llm.invoke.call_args[0][0][-1].content.startswith(SIDE_PREAMBLE)
+        assert await runner.side_question("q", [], thread_id=runner.thread_id) == "side answer"
+
+
+async def test_runner_side_question_refuses_a_thread_it_moved_off():
+    """A switch restores the new thread's provider, model and mode: reading the pinned thread's
+    messages with them sent one thread's conversation to another thread's provider (#223)."""
+    llm, saver = _fake_llm(), MemorySaver()
+    runner = _runner(llm, saver)
+    async with runner.session():
+        await _turn(runner, "hello")
+        t1 = runner.thread_id
+        runner.new_thread()
+        llm.invoke.reset_mock()
+        with pytest.raises(ValueError, match=r"^The conversation switched before the side question ran"):
+            await runner.side_question("q", [], thread_id=t1)
+        llm.invoke.assert_not_called()
 
 
 # ---- C4: TUI /side overlay ---------------------------------------------------------
@@ -315,7 +344,7 @@ def _side_tui_runner(answer: str = "A", fail: Exception | None = None, gate=None
     class _SideRunner(_SnapRunner):
         calls: list[tuple[str, list[tuple[str, str]]]] = field(default_factory=list)
 
-        async def side_question(self, question, prior):
+        async def side_question(self, question, prior, thread_id=None):
             self.calls.append((question, list(prior)))
             if gate is not None:
                 await gate.wait()
@@ -407,6 +436,40 @@ async def test_tui_side_does_not_cancel_running_turn():
         assert not turn.is_cancelled and not turn.is_finished
         turn_done.set()
         await app.workers.wait_for_complete()
+
+
+async def test_tui_side_pins_the_thread_it_was_asked_on():
+    """A thread switch queued just before /side ran first on the graph loop, so the side call read the
+    NEW thread's messages with the OLD thread's side history (#223)."""
+    import asyncio
+    from dataclasses import dataclass, field
+
+    from tests.test_tui_snapshots import _SnapRunner, snap_app_factory
+
+    gate = asyncio.Event()
+
+    @dataclass
+    class _Runner(_SnapRunner):
+        read_from: list[str] = field(default_factory=list)
+
+        async def side_question(self, question, prior, thread_id=None):
+            await gate.wait()  # the queued switch lands before the side call reads its thread
+            self.read_from.append(thread_id or self.thread_id)
+            return "A"
+
+    runner = _Runner()
+    app = snap_app_factory(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._side_history["t1"] = [("q0", "a0")]
+        await app._handle_command("/side q")
+        await pilot.pause()
+        runner.thread_id = "t2"
+        gate.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+    assert runner.read_from == ["t1"]
+    assert app._side_history["t1"] == [("q0", "a0"), ("q", "A")]
 
 
 async def test_tui_side_reshow_and_empty():

@@ -339,3 +339,22 @@ async def test_untrusted_interactive_fork_gets_no_tools(rights, tmp_path):
     await run_skill_fork(_inv(tmp_path), "T", spawn_ctx=_ceiling_ctx(PermissionPolicy(allow=["*"])),
                          config=_cfg(plugins_headless=False), parent_profile=_Parent(SpawnPolicy()), state={})
     assert rights["allowed"][-1] == set()
+
+
+async def test_fork_result_render_applies_the_policy_cap(tmp_path, monkeypatch):
+    """render_fork_result rendered the structured result at the default 20000, not the policy cap (#223)."""
+    import json
+
+    from ziro.subagents import fork, orchestrator
+    from ziro.subagents.models import SubagentRunResult
+
+    data = {"text": "x" * 500}
+
+    async def run(agent_id, task, **kw):
+        return SubagentRunResult(run_id="r1", agent_id=agent_id, status="completed", summary="s", structured=data)
+
+    monkeypatch.setattr(orchestrator, "run_subagent", run)
+    out = await run_skill_fork(_inv(tmp_path, background=False), "T", spawn_ctx=_ctx(), config=_cfg(thread_id="cap"),
+                               parent_profile=_Parent(SpawnPolicy(transcript_max_chars=10)), state={})
+    text = fork.render_fork_result("x", out)
+    assert json.dumps(data)[:10] + "\n…(truncated at 10 chars)" in text and "x" * 20 not in text

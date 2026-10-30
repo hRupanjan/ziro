@@ -3012,7 +3012,7 @@ class ZiroTUI(App):
         assert self.runner is not None
         prior = list(self._side_history[thread_id])
         try:
-            answer = await self._submit(self.runner.side_question(question, prior))
+            answer = await self._submit(self.runner.side_question(question, prior, thread_id=thread_id))
         except Exception as exc:  # noqa: BLE001, a failed side question is shown, never raised
             modal.set_error(f"Side question failed: {printable_ascii(str(exc))}")
             return

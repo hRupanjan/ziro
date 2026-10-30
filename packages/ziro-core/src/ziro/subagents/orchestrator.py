@@ -31,7 +31,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections import OrderedDict
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 import dataclasses
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Literal, TypedDict, cast
@@ -424,25 +424,26 @@ def _persist_transcript(store, parent_thread: str, run_id: str, agent_id: str, m
         logger.warning("subagent transcript persist failed for {}: {}", run_id, exc)
 
 
-def load_transcript(store, config: "RunnableConfig", run_id: str, max_chars: int) -> str:
+def load_transcript(
+    store, config: "RunnableConfig", run_id: str, max_chars: int, known: Collection[str] = (),
+) -> str:
     """Pull a past child run's full transcript by run_id (capped). Keyed by the
     parent thread, so a child can only read transcripts under its own parent or,
-    for a session fork, the threads it was forked from (at most 8 hops)."""
-    from ziro.state.threads_index import forked_from
+    for a session fork, the threads it was forked from, and only the runs in
+    ``known`` (its ``subagent_runs`` ledger, copied at the fork point)."""
+    from ziro.state.threads_index import fork_ancestors
 
-    tid: str | None = config["configurable"]["thread_id"]
+    tid: str = config["configurable"]["thread_id"]
     item = None
-    # a session fork's copied refs live under the thread it was forked from (F44), read-only
-    for _ in range(9):
-        if tid is None:
-            break
+    # a session fork's copied refs live under the threads it was forked from (F44), read-only;
+    # run ids are sequential, so a later run of the source must not be guessable from the fork
+    for owner in [tid, *(fork_ancestors(tid) if run_id in known else [])]:
         try:
-            item = store.get(("subagent_runs", tid), run_id)
+            item = store.get(("subagent_runs", owner), run_id)
         except Exception:
             item = None
         if item is not None:
             break
-        tid = forked_from(tid)
     if item is None:
         return f"No transcript found for run_id '{run_id}'."
     text = str((item.value or {}).get("transcript", ""))

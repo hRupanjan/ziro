@@ -406,7 +406,7 @@ def _parse_fork_arg(arg: str) -> tuple[Literal["latest", "pick", "n"], int | Non
     """``/fork [pick|<n>] [name]``: ``pick``, a leading all-digit token (reply n), else a name."""
     head, _, rest = arg.strip().partition(" ")
     if head == "pick":
-        return ("pick", None, None)
+        return ("pick", None, rest.strip() or None)
     if head.isdecimal():  # isdigit() also takes "²", which int() rejects
         return ("n", int(head), rest.strip() or None)
     return ("latest", None, arg.strip() or None)
@@ -430,7 +430,7 @@ async def _fork_coro(
             resolve_fork_target(points, None)  # refuses an empty thread
             for p in points:
                 console.print(f"  {p.n}. {p.preview}", markup=False)
-            console.print("Run /fork <n> [name] to fork at one.", style="dim", markup=False)
+            console.print(f"Run /fork <n> {name or '[name]'} to fork at one.", style="dim", markup=False)
             return
         mid = resolve_fork_target(points, n)
         src = session.thread_id

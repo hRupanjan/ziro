@@ -167,6 +167,19 @@ def forked_from(thread_id: str) -> str | None:
     return parent if isinstance(parent, str) and parent else None
 
 
+def fork_ancestors(thread_id: str) -> list[str]:
+    """Every thread ``thread_id`` was forked from, nearest first, read from its own stored
+    ``ancestors`` so a deleted middle fork does not cut the chain. ``[]`` when not a fork."""
+    entry = load_index().get(thread_id)
+    origin = entry.get("forked_from") if isinstance(entry, dict) else None
+    if not isinstance(origin, dict):
+        return []
+    chain = origin.get("ancestors")
+    # an entry written before ``ancestors`` was stored names only its parent and root
+    named = chain if isinstance(chain, list) else [origin.get("root"), origin.get("thread")]
+    return list(dict.fromkeys(t for t in reversed(named) if isinstance(t, str) and t))
+
+
 def fork_sources() -> set[str]:
     """Every thread an indexed fork descends from (parent, root or any ancestor): its media is shared."""
     out: set[str] = set()
