@@ -9,7 +9,7 @@ import yaml
 
 from ziro.core.settings_io import SECTION_MAP
 
-Kind = Literal["layer", "agent", "split", "registry", "flavour"]
+Kind = Literal["layer", "agent", "split", "registry", "flavour", "models"]
 
 
 @dataclass(frozen=True)
@@ -56,6 +56,7 @@ def discover() -> tuple[list[ConfigFile], set[str]]:
                 files.append(ConfigFile(kind, path, name, section, risky, shadowed, agent))
 
         add("layer", layer / "settings.yaml")
+        add("models", layer / "models.yaml")
         for fname, section in sorted(SECTION_MAP.items()):
             add("split", layer / fname, section)
         aroot = _agents_root(layer)

@@ -302,7 +302,9 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)`).
   resolved by `orchestrator.resolve_subagent_run_config` (subagent `.agent.md` pin → parent
   `model_defaults` → `${EXECUTION_MODEL}` tier), walked with **failover** on error. **Model tiers**
   `planning`/`execution`/`fast_execution` (`ziro/llm/model_tiers.py` + `ziro/state/env_store.py`,
-  `<PROVIDER>_<TIER>_MODEL`, collapse to `<PROVIDER>_MODEL`); `${TIER_MODEL}` usable in any `model:` field.
+  resolved env `<STEM>_<TIER>_MODEL` > layered `models.yaml` `tiers:` pin > `<PROVIDER>_MODEL`;
+  `resolve_tier_model_source` reports which; an untrusted project pin must be a listed model);
+  `${TIER_MODEL}` usable in any `model:` field.
 - **State**: `AgentState.subagent_runs` (append+dedupe ledger; full transcripts in store under
   `("subagent_runs", parent_thread)`). Wiring: `register_subagent_tools(...)` (ns `subagent`). Docs:
   `docs/superpowers/{specs,plans}/2026-07-24-background-subagents*.md`.

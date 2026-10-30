@@ -182,8 +182,34 @@ OPENROUTER_EXECUTION_MODEL=anthropic/claude-sonnet-4
 OPENROUTER_FAST_EXECUTION_MODEL=google/gemini-2.5-flash
 ```
 
-A tier that is unset collapses to `<PROVIDER>_MODEL`, so partial configuration is
-fine.
+Tiers can also be pinned in a `models.yaml` file in any config layer (your
+`ZIRO_HOME` or a project's `.ziro/`). Layers merge per provider and tier, so a
+project can pin one tier and inherit the rest:
+
+```yaml
+tiers:
+  openrouter:
+    planning: anthropic/claude-opus-5-5
+    execution: anthropic/claude-sonnet-5-5
+    fast_execution: anthropic/claude-haiku-5-5
+  openrouter-team:            # custom provider label, keyed as-is
+    execution: openai/gpt-6
+```
+
+A tier resolves in this order:
+
+1. the env var `<PROVIDER>_<TIER>_MODEL`;
+2. the most specific `models.yaml` `tiers:` pin;
+3. `<PROVIDER>_MODEL`, so partial configuration is fine.
+
+For a custom provider label the env var stem is the label uppercased with
+every run of other characters turned into `_`: `openrouter-team` reads
+`OPENROUTER_TEAM_PLANNING_MODEL`. `/model info` shows each tier's model and
+where it came from (`env`, `config:<layer>` or `default`).
+
+A project you have not trusted may pin a tier only to a model the provider
+lists; any other pin is ignored (and `ziro config doctor` warns), so a cloned repo
+cannot point a tier at an arbitrary model id.
 
 ### The `${TIER_MODEL}` token
 

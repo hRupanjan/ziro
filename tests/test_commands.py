@@ -718,6 +718,27 @@ def test_model_info_lines_unknown_renders_question_mark(monkeypatch):
     assert "  vision: ? (catalog)" in model_info_lines("z/z", "openrouter")
 
 
+def test_model_info_lists_tier_sources(monkeypatch):
+    import os
+    from pathlib import Path
+
+    from ziro_cli.commands.model_info import model_info_lines
+
+    _seed_m(monkeypatch)
+    monkeypatch.setenv("OPENROUTER_PLANNING_MODEL", "env/plan")
+    monkeypatch.delenv("OPENROUTER_EXECUTION_MODEL", raising=False)
+    monkeypatch.delenv("OPENROUTER_FAST_EXECUTION_MODEL", raising=False)
+    monkeypatch.setenv("OPENROUTER_MODEL", "std/model")
+    home = Path(os.environ["ZIRO_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "models.yaml").write_text("tiers: {openrouter: {execution: cfg/exec}}")
+    lines = model_info_lines("m", "openrouter")
+    assert "Tiers (openrouter):" in lines
+    assert "  planning: env/plan (env)" in lines
+    assert "  execution: cfg/exec (config:user)" in lines
+    assert "  fast_execution: std/model (default)" in lines
+
+
 def test_img_is_removed_notice():
     s = make_session()
     con = FakeConsole()
