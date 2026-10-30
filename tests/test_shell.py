@@ -280,6 +280,11 @@ def _registry_with_shell(enabled: bool):
 
             return ClarifyConfig(enabled=False)
 
+        def load_system_info_config(self):
+            from ziro.tools.system_info_models import SystemInfoConfig
+
+            return SystemInfoConfig(enabled=False)
+
         def load_modes_config(self):
             from ziro.modes.models import ModesConfig
 

@@ -359,14 +359,14 @@ A non-`None` note is appended to `changes` as `(ENV_KEY, note)`; `render_changes
 **Interfaces:**
 - Produces: `class SystemInfoConfig(BaseModel): enabled: bool = True; include_identity: bool = False`; `load_system_info_config(path: str | Path | None = None, *, data: dict | None = None) -> SystemInfoConfig`; `AgentProfile.load_system_info_config() -> SystemInfoConfig`; `SpecProfile.load_system_info_config() -> SystemInfoConfig`.
 
-- [ ] **Step 1: Write the failing tests** in `tests/test_system_info.py`:
+- [x] **Step 1: Write the failing tests** in `tests/test_system_info.py`:
   - `test_config_defaults`: `load_system_info_config(tmp_path / "missing.yaml") == SystemInfoConfig(enabled=True, include_identity=False)` (a missing file yields defaults, as `load_clarify_config` does).
   - `test_config_from_data`: `load_system_info_config(data={"enabled": False, "include_identity": True})` has both fields set.
   - `test_spec_profile_default`: `SpecProfile(AgentSpec()).load_system_info_config().enabled is True`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_system_info.py tests/test_schema_sections.py -q`. Expected: FAIL (`ImportError`, then `KeyError: 'system_info'`).
-- [ ] **Step 3: Implement** by copying the `clarify` pattern at each listed site.
-- [ ] **Step 4: Run** `uv run ziro schema --write`, then `uv run pytest tests/test_system_info.py tests/test_schema_sections.py -q` and `uv run ziro schema --check`. Expected: PASS, "Config schemas are up to date."
-- [ ] **Step 5: Commit** `git add packages/ziro-core/src/ziro/tools/system_info_models.py tests/test_system_info.py apps/web/public/schemas && git commit -am "feat(config): F54 system_info_policy section"`
+- [x] **Step 2: Run** `uv run pytest tests/test_system_info.py tests/test_schema_sections.py -q`. Expected: FAIL (`ImportError`, then `KeyError: 'system_info'`).
+- [x] **Step 3: Implement** by copying the `clarify` pattern at each listed site.
+- [x] **Step 4: Run** `uv run ziro schema --write`, then `uv run pytest tests/test_system_info.py tests/test_schema_sections.py -q` and `uv run ziro schema --check`. Expected: PASS, "Config schemas are up to date."
+- [x] **Step 5: Commit** `git add packages/ziro-core/src/ziro/tools/system_info_models.py tests/test_system_info.py apps/web/public/schemas && git commit -am "feat(config): F54 system_info_policy section"`
 
 ### Task 6: The `system_info` tool
 
@@ -394,7 +394,7 @@ Output keys (exact):
 | `identity` | `{"hostname", "username"}` only with `include_identity`; else `"disabled"` when requested explicitly, absent otherwise |
 | `unknown_sections` | list of unrecognised names, present only when non-empty |
 
-- [ ] **Step 1: Write the failing tests** (helper `_call(cfg=SystemInfoConfig(), shell=ShellConfig(), config=None, **args) -> dict` does `json.loads(make_system_info_tools(cfg, shell)[0].invoke(args, config))`):
+- [x] **Step 1: Write the failing tests** (helper `_call(cfg=SystemInfoConfig(), shell=ShellConfig(), config=None, **args) -> dict` does `json.loads(make_system_info_tools(cfg, shell)[0].invoke(args, config))`):
   - `test_all_sections_by_default`: keys `== {"datetime","os","arch","python","shell","workspace","sandbox","resources","locale"}`; each dict section has exactly the keys in the table (shell may be `"unavailable"` on a bash-less runner: accept either); `sandbox == "none"`. Runs on Linux, macOS and Windows CI.
   - `test_datetime_values_frozen`: freeze `env._now` to `datetime(2026,10,28,9,0,tzinfo=+05:30)` and `TZ=Asia/Kolkata`; `datetime == {"local": "2026-10-28T09:00:00+05:30", "utc": "2026-10-28T03:30:00+00:00", "timezone": "Asia/Kolkata", "utc_offset": "+05:30", "epoch": 1793158200}`.
   - `test_sections_filter_and_unknown`: `sections=["os","bogus"]` gives keys `{"os","unknown_sections"}` and `unknown_sections == ["bogus"]`.
@@ -404,10 +404,10 @@ Output keys (exact):
   - `test_psutil_failure_reports_error`: patch `psutil.virtual_memory` to raise `OSError("x")`; `resources == {"error": "OSError: x"}`.
   - `test_env_var_never_leaks`: `monkeypatch.setenv("ZIRO_F54_SENTINEL", "sentinel-7f3a")`; `"sentinel-7f3a" not in raw` for the full call with `include_identity=True`.
   - `test_workspace_from_config`: `config={"configurable": {"workspace": "/w"}}` gives `workspace == {"root": "/w", "scratch": "tmp://"}`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_system_info.py -q`. Expected: new tests FAIL (`ModuleNotFoundError`).
-- [ ] **Step 3: Implement.** One private builder per section, each in its own `try/except Exception` so a failing section never sinks the call (resources -> error dict; shell -> `"unavailable"` when `resolve_shell` returns it; others -> `"unavailable"`). `psutil` imported inside the resources builder. `getpass.getuser()` failures -> `"unknown"`. `json.dumps(result)`. The tool text cap (`graph/nodes.py::_cap_tool_text`) applies automatically. Docstring (model-facing, no em-dashes): "Report host facts on demand: date and time, OS, CPU architecture, Python, shell, workspace, sandbox, CPU and memory, locale. Pass `sections` to pick some; omit it for all. Read-only; never returns environment variables."
-- [ ] **Step 4: Run** `uv run pytest tests/test_system_info.py -q`. Expected: PASS.
-- [ ] **Step 5: Commit** `git add packages/ziro-core/src/ziro/tools/system_info.py tests/test_system_info.py && git commit -m "feat(tools): F54 system_info tool"`
+- [x] **Step 2: Run** `uv run pytest tests/test_system_info.py -q`. Expected: new tests FAIL (`ModuleNotFoundError`).
+- [x] **Step 3: Implement.** One private builder per section, each in its own `try/except Exception` so a failing section never sinks the call (resources -> error dict; shell -> `"unavailable"` when `resolve_shell` returns it; others -> `"unavailable"`). `psutil` imported inside the resources builder. `getpass.getuser()` failures -> `"unknown"`. `json.dumps(result)`. The tool text cap (`graph/nodes.py::_cap_tool_text`) applies automatically. Docstring (model-facing, no em-dashes): "Report host facts on demand: date and time, OS, CPU architecture, Python, shell, workspace, sandbox, CPU and memory, locale. Pass `sections` to pick some; omit it for all. Read-only; never returns environment variables."
+- [x] **Step 4: Run** `uv run pytest tests/test_system_info.py -q`. Expected: PASS.
+- [x] **Step 5: Commit** `git add packages/ziro-core/src/ziro/tools/system_info.py tests/test_system_info.py && git commit -m "feat(tools): F54 system_info tool"`
 
 ### Task 7: Register, trust and expose the tool
 
@@ -419,23 +419,23 @@ Output keys (exact):
 - Consumes: `make_system_info_tools(cfg, shell_cfg)` (Task 6), `profile.load_system_info_config()` (Task 5), `scfg` (the shell config `build_local_registry` already loads).
 - Produces: registry entry `system:system_info`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_bootstrap_registers_system_info`: `"system:system_info" in [d.qualified_name for d in build_local_registry(InMemoryStore()).all_descriptors()]`.
   - `test_bootstrap_skips_when_disabled`: `monkeypatch.setattr(bootstrap, "load_system_info_config", lambda: SystemInfoConfig(enabled=False))`; name absent (mirror `tests/test_clarify.py::test_bootstrap_skips_clarify_tool_when_disabled`).
   - `test_system_info_is_core_for_all_shipped_agents`: for the seven ids, `"system:system_info" in get_agent_profile(i).load_tool_policy().core_tools`.
   - `test_system_namespace_is_trusted_local`: `validate._has_untrusted_content({"system"}) is False`; `tool_map.LOCAL_NAMESPACES` contains `"system"`.
   - `test_system_info_allowed_without_prompt`: `evaluate(get_agent_profile("default").load_permissions(), "system:system_info", "local", set(), set()).action == "allow"` (use `ziro.permissions.policy.evaluate` as `tools/shell.py` does).
-- [ ] **Step 2: Run** `uv run pytest tests/test_system_info.py -q`. Expected: the five new tests FAIL.
-- [ ] **Step 3: Implement** the registration (`registry.register(t, "system")` when `cfg.enabled`), the two namespace sets and the seven YAML lines.
-- [ ] **Step 4: Run** `uv run pytest tests/test_system_info.py tests/test_clarify.py tests/test_security_validate.py tests/test_plugin_agent_profile.py tests/test_bundled_modelines.py -q`. Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -am "feat(tools): F54 register system_info as a trusted core tool"`
+- [x] **Step 2: Run** `uv run pytest tests/test_system_info.py -q`. Expected: the five new tests FAIL.
+- [x] **Step 3: Implement** the registration (`registry.register(t, "system")` when `cfg.enabled`), the two namespace sets and the seven YAML lines.
+- [x] **Step 4: Run** `uv run pytest tests/test_system_info.py tests/test_clarify.py tests/test_security_validate.py tests/test_plugin_agent_profile.py tests/test_bundled_modelines.py -q`. Expected: PASS.
+- [x] **Step 5: Commit** `git commit -am "feat(tools): F54 register system_info as a trusted core tool"`
 
 ### Task 8: PR 2 gates + PR
 
 **Files:** `AGENTS.md` ("Tools available to the LLM" table), this plan (ticks).
 
-- [ ] **Step 1:** Follow `docs/superpowers/plans/2026-10-28-wave13-runbook.md` gates; `uv run ziro schema --check` must exit 0 (schemas were regenerated in Task 5).
-- [ ] **Step 2:** AGENTS.md table row after `ask_user_question`: `| system_info(sections?) | Core (system) | Read-only host facts (time, OS, shell, workspace, resources, locale); identity only with system_info_policy include_identity |`.
+- [x] **Step 1:** Follow `docs/superpowers/plans/2026-10-28-wave13-runbook.md` gates; `uv run ziro schema --check` must exit 0 (schemas were regenerated in Task 5).
+- [x] **Step 2:** AGENTS.md table row after `ask_user_question`: `| system_info(sections?) | Core (system) | Read-only host facts (time, OS, shell, workspace, resources, locale); identity only with system_info_policy include_identity |`.
 - [ ] **Step 3:** Push `feat/wave13-f54-2-system-info`, open the PR with base `feat/wave13-f54-1-env` per the runbook (title `feat(tools): F54 system_info tool (2/3)`).
 
 ---

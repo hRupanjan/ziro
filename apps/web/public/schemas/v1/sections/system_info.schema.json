@@ -1,0 +1,7 @@
+{
+  "$id": "https://ziro-agent.com/schemas/v1/sections/system_info.schema.json",
+  "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/system_info",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Legacy split file for the 'system_info' section of settings.yaml.",
+  "title": "Ziro system_info_policy.yaml"
+}

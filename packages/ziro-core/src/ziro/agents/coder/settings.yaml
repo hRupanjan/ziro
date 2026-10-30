@@ -64,6 +64,7 @@ tools:
   - tasks:write_todos
   - tasks:update_todo
   - clarify:ask_user_question
+  - system:system_info
   - handoff:request_handoff
   - fs:read_file
   - fs:grep

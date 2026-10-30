@@ -26,6 +26,7 @@ _MODELS: dict[str, str] = {
     "webfetch": "ziro.webfetch.models:WebFetchConfig",
     "websearch": "ziro.websearch.models:WebSearchConfig",
     "clarify": "ziro.clarify.models:ClarifyConfig",
+    "system_info": "ziro.tools.system_info_models:SystemInfoConfig",
     "agents_md": "ziro.agents_md:AgentsMdConfig",
     "fs": "ziro.fs.models:FsConfig",
     "plugins": "ziro.spec:PluginsSection",

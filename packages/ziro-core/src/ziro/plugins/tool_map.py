@@ -37,7 +37,7 @@ ALWAYS_DROPPED: frozenset[str] = frozenset(
 )
 LOCAL_NAMESPACES: frozenset[str] = frozenset(
     {"rag", "memory", "tasks", "fs", "fs_write", "handoff", "webfetch", "websearch",
-     "clarify", "mode", "shell", "subagent", "lsp"}
+     "clarify", "mode", "shell", "subagent", "lsp", "system"}
 )
 INHERIT_CORE: tuple[str, ...] = tuple(
     sorted({tool.split(":", 1)[0] + ":*" for tools in CC_TOOL_MAP.values() for tool in tools})

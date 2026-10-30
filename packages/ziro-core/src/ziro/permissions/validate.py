@@ -39,6 +39,7 @@ _TRUSTED_LOCAL_NS = {
     "shell",
     "webfetch",
     "subagent",
+    "system",
 }
 
 

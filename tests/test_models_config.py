@@ -6,8 +6,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from ziro.core import trust
-from ziro.core.config import ModelsConfig, load_models_config
+from ziro.core import config, trust
+from ziro.core.config import load_models_config
 
 
 def _user(text: str) -> None:
@@ -27,7 +27,8 @@ def _project(tmp_path: Path, monkeypatch, text: str, trusted: bool) -> None:
 
 def test_no_files_gives_defaults():
     cfg = load_models_config()
-    assert cfg == ModelsConfig()
+    # via the module: test_retry / test_nodes reload ziro.core.config, which rebinds the class
+    assert cfg == config.ModelsConfig()
     assert cfg.long_context_tokens == 200000
 
 

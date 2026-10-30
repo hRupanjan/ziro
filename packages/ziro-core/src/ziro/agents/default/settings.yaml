@@ -141,6 +141,7 @@ tools:
   - webfetch:web_fetch
   - websearch:web_search
   - clarify:ask_user_question
+  - system:system_info
   - subagent:spawn_subagent
   - subagent:dispatch_subagents
   - fs:read_file

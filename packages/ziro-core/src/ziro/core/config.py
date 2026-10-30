@@ -522,6 +522,19 @@ def load_clarify_config(path: str | Path | None = None, *, data: dict | None = N
     return ClarifyConfig() if data is None else ClarifyConfig(**data)
 
 
+def load_system_info_config(path: str | Path | None = None, *, data: dict | None = None):
+    """Load ``system_info_policy.yaml`` -> ``SystemInfoConfig`` (system_info tool).
+
+    Mirrors ``load_clarify_config()``: a missing file yields library defaults
+    (tool on, identity off). Resolved per-agent (with project-root fallback) by
+    ``AgentProfile.load_system_info_config``.
+    """
+    from ziro.tools.system_info_models import SystemInfoConfig
+
+    data = _load_yaml_or_data(path, "system_info_policy.yaml", data)
+    return SystemInfoConfig() if data is None else SystemInfoConfig(**data)
+
+
 def load_fs_config(path: str | Path | None = None, *, data: dict | None = None):
     """Load ``fs_policy.yaml`` → ``FsConfig`` (read_file / grep / glob_files).
 

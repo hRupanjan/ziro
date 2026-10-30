@@ -3042,6 +3042,23 @@
       "title": "SubagentModelDefault",
       "type": "object"
     },
+    "SystemInfoConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "include_identity": {
+          "default": false,
+          "title": "Include Identity",
+          "type": "boolean"
+        }
+      },
+      "title": "SystemInfoConfig",
+      "type": "object"
+    },
     "ToolPolicy": {
       "additionalProperties": false,
       "properties": {
@@ -3739,6 +3756,17 @@
       "anyOf": [
         {
           "$ref": "#/$defs/SpawnPolicy"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "system_info": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SystemInfoConfig"
         },
         {
           "type": "null"
