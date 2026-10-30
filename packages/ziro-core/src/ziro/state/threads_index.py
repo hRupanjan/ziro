@@ -141,11 +141,14 @@ def set_thread_llm(thread_id: str, provider: str | None, model: str | None) -> N
         entry["model"] = model
 
 
-def fork_entry(source: str, target: str, *, title: str | None, message_id: str) -> None:
+def fork_entry(
+    source: str, target: str, *, title: str | None, message_id: str, lineage: list[list[str]] | None = None,
+) -> None:
     """Index a session fork (F44): ``target`` copies ``source``'s entry (user, flavour,
     provider/model, mode, plugin overrides) and records ``forked_from``. ``root`` is
     stored, not walked later, so media cleanup still sees it once a middle fork is
-    deleted. ``title_source="fork"`` keeps auto-titling off the fork title."""
+    deleted. ``title_source="fork"`` keeps auto-titling off the fork title. ``lineage``
+    (see ``fork_lineage``) is stored when given."""
     if "::" in target:
         return
     with _edit() as idx:
@@ -165,6 +168,7 @@ def fork_entry(source: str, target: str, *, title: str | None, message_id: str) 
             "root": root if isinstance(root, str) and root else fork_root(source),
             # every thread up the chain: their media is the fork's too, even once a middle fork is deleted
             "ancestors": [*(t for t in chain if isinstance(t, str)), source] if isinstance(chain, list) else [source],
+            **({"lineage": lineage} if lineage is not None else {}),
         }
         idx[target] = entry
 
@@ -188,6 +192,22 @@ def fork_ancestors(thread_id: str) -> list[str]:
     # an entry written before ``ancestors`` was stored names only its parent and root
     named = chain if isinstance(chain, list) else [origin.get("root"), origin.get("thread")]
     return list(dict.fromkeys(t for t in reversed(named) if isinstance(t, str) and t))
+
+
+def fork_lineage(thread_id: str) -> list[tuple[str, str]] | None:
+    """Which thread saved each of a fork's inherited replies (#223): ``(thread, reply)`` pairs, nearest
+    first; each thread saved the replies from the next pair's reply up to its own, and the fork saved
+    the first pair's reply onwards. ``[]`` when not a fork, ``None`` for a fork indexed before this."""
+    entry = load_index().get(thread_id)
+    origin = entry.get("forked_from") if isinstance(entry, dict) else None
+    if not isinstance(origin, dict):
+        return []
+    chain = origin.get("lineage")
+    if not isinstance(chain, list) or not all(
+        isinstance(p, list) and len(p) == 2 and all(isinstance(x, str) for x in p) for p in chain
+    ):
+        return None
+    return [(t, m) for t, m in chain]
 
 
 def fork_sources() -> set[str]:

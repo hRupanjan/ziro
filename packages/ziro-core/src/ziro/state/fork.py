@@ -17,7 +17,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointMetadata, C
 
 from ziro.graph.state import MONITOR_WAKE, is_synthetic_human
 from ziro.state.snapshot import latest_values, thread_config
-from ziro.state.threads_index import fork_ancestors, fork_entry, title_from_content
+from ziro.state.threads_index import fork_ancestors, fork_entry, fork_lineage, title_from_content
 
 NOTHING_TO_FORK = "Nothing to fork yet: this thread has no agent reply."
 OUT_OF_RANGE = "No agent reply {n}: pick 1-{k}."
@@ -83,13 +83,26 @@ def resolve_fork_target(points: Sequence[ForkPoint], n: int | None) -> str:
 
 async def mark_unavailable(
     points: Sequence[ForkPoint], thread_id: str, *, checkpointer: BaseCheckpointSaver,
+    messages: Sequence[BaseMessage],
 ) -> list[ForkPoint]:
-    """``points`` with ``available=False`` on each reply ``fork_thread`` refuses as SOURCE_GONE:
-    no checkpoint of this thread or of a still-saved ancestor ends on it, and an ancestor is deleted."""
+    """``points`` (of ``messages``) with ``available=False`` on each reply ``fork_thread`` refuses as
+    SOURCE_GONE: no checkpoint of this thread or of a still-saved ancestor ends on it, and an ancestor
+    is deleted. Read from the fork's indexed lineage; a fork indexed without one scans checkpoints."""
     ancestors = fork_ancestors(thread_id)
     live = [a for a in ancestors if await checkpointer.aget_tuple(thread_config(a)) is not None]
     if len(live) == len(ancestors):  # not a fork, or every chat it came from is still saved
         return list(points)
+    chain = fork_lineage(thread_id)
+    if chain:
+        pos = {m.id: i for i, m in enumerate(messages)}
+        # compaction drops the oldest messages first, so a reply no longer listed precedes every listed one
+        bounds = [pos.get(m, -1) for _, m in chain] + [-1]
+
+        def held(i: int) -> bool:  # by this fork, or by a still-saved thread that saved it
+            return i >= bounds[0] or any(t in live and bounds[j + 1] <= i <= bounds[j]
+                                         for j, (t, _) in enumerate(chain))
+
+        return [p if held(pos[p.message_id]) else dataclasses.replace(p, available=False) for p in points]
     reachable: set[str | None] = set()
     for tid in (thread_id, *live):  # one pass over each thread's checkpoints, not one per point
         async for tup in checkpointer.alist(thread_config(tid)):
@@ -97,6 +110,17 @@ async def mark_unavailable(
             if msgs and (tup.metadata or {}).get("source") != "input":
                 reachable.add(msgs[-1].id)
     return [p if p.message_id in reachable else dataclasses.replace(p, available=False) for p in points]
+
+
+def _lineage(source: str, messages: Sequence[BaseMessage], target: str) -> list[list[str]] | None:
+    """A fork of ``source`` at ``target``'s lineage (``fork_lineage``): ``target``'s holder, then the
+    source's holders of the replies before it. ``None`` when the source's own lineage is unknown."""
+    chain = fork_lineage(source)
+    if chain is None:
+        return None
+    pos = {m.id: i for i, m in enumerate(messages)}
+    later = sum(1 for _, m in chain if pos.get(m, -1) > pos[target])  # holders of replies after target
+    return [[chain[later - 1][0] if later else source, target], *(list(p) for p in chain[later:])]
 
 
 def fork_notice(source: str, new: str) -> str:
@@ -137,7 +161,8 @@ async def fork_thread(
     values = await latest_values(checkpointer, thread_id)
     if values is None:
         raise ForkRefused(UNKNOWN_THREAD.format(thread_id=thread_id))
-    points = fork_points(cast("list[BaseMessage]", values.get("messages") or []))
+    messages = cast("list[BaseMessage]", values.get("messages") or [])
+    points = fork_points(messages)
     if at_message_id is None or not points:
         target = resolve_fork_target(points, None)
     elif at_message_id in {p.message_id for p in points}:
@@ -163,7 +188,7 @@ async def fork_thread(
     # every channel version, so split-blob savers (Postgres) write every channel
     await checkpointer.aput(thread_config(new_id), cp, cast("CheckpointMetadata", meta), dict(cp["channel_versions"]))
     try:
-        fork_entry(thread_id, new_id, title=name, message_id=target)
+        fork_entry(thread_id, new_id, title=name, message_id=target, lineage=_lineage(thread_id, messages, target))
     except Exception:
         await checkpointer.adelete_thread(new_id)  # leave no unlisted copy of the conversation behind
         raise

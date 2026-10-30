@@ -720,8 +720,8 @@ class ChatSession:
         """/fork (F44): this thread's fork points, each marked whether it can still be forked."""
         from ziro.state.fork import fork_points, mark_unavailable
 
-        return await mark_unavailable(fork_points(await self.get_state_messages()), self.thread_id,
-                                      checkpointer=self.checkpointer)
+        msgs = await self.get_state_messages()
+        return await mark_unavailable(fork_points(msgs), self.thread_id, checkpointer=self.checkpointer, messages=msgs)
 
     async def side_question(self, question: str, prior: "Sequence[tuple[str, str]]") -> str:
         """/side (F44): a tool-less answer over this thread's latest checkpoint; nothing is

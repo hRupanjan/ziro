@@ -1158,10 +1158,11 @@ class TurnRunner:
         """/fork pick (F44): this thread's fork points, each marked whether it can still be forked."""
         from ziro.state.fork import fork_points, mark_unavailable
 
-        points = fork_points(await self.get_state_messages())
+        msgs = await self.get_state_messages()
+        points = fork_points(msgs)
         if self._checkpointer is None:
             return points
-        return await mark_unavailable(points, self.thread_id, checkpointer=self._checkpointer)
+        return await mark_unavailable(points, self.thread_id, checkpointer=self._checkpointer, messages=msgs)
 
     async def side_question(
         self, question: str, prior: "Sequence[tuple[str, str]]", thread_id: str | None = None,
