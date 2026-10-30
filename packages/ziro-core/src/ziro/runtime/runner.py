@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from ziro.hooks.runner import HookRunner
     from ziro.modes.models import ModesConfig
     from ziro.sources import ProfileLike
+    from ziro.state.fork import ForkPoint
     from ziro.subagents.orchestrator import SpawnContext
     from ziro.lsp.manager import LspManager
     from ziro.lsp.config import LspServerSpec
@@ -1152,6 +1153,16 @@ class TurnRunner:
                                 checkpointer=self._checkpointer)
         self.switch_thread(new)
         return new
+
+    async def fork_points(self) -> "list[ForkPoint]":
+        """/fork pick (F44): this thread's fork points, each marked whether it can still be forked."""
+        from ziro.state.fork import fork_points, mark_unavailable
+
+        msgs = await self.get_state_messages()
+        points = fork_points(msgs)
+        if self._checkpointer is None:
+            return points
+        return await mark_unavailable(points, self.thread_id, checkpointer=self._checkpointer, messages=msgs)
 
     async def side_question(
         self, question: str, prior: "Sequence[tuple[str, str]]", thread_id: str | None = None,

@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from ziro.io.attachments import AttachmentConfig
     from ziro.modes.models import ModesConfig
     from ziro.spec import PluginConfig
+    from ziro.state.fork import ForkPoint
     from ziro.subagents.orchestrator import SpawnContext
     from ziro.tools.mcp_manager import McpManager
     from ziro.tools.registry import ToolRegistry
@@ -714,6 +715,13 @@ class ChatSession:
         if resync is not None:
             await resync
         return new
+
+    async def fork_points(self) -> "list[ForkPoint]":
+        """/fork (F44): this thread's fork points, each marked whether it can still be forked."""
+        from ziro.state.fork import fork_points, mark_unavailable
+
+        msgs = await self.get_state_messages()
+        return await mark_unavailable(fork_points(msgs), self.thread_id, checkpointer=self.checkpointer, messages=msgs)
 
     async def side_question(self, question: str, prior: "Sequence[tuple[str, str]]") -> str:
         """/side (F44): a tool-less answer over this thread's latest checkpoint; nothing is
