@@ -125,3 +125,22 @@ def test_put_tolerates_lost_replace_race(monkeypatch):
     monkeypatch.setattr(Path, "replace", real)
     assert media_store.get(key) == b"abc"
     assert not list((media_store.media_root() / media_store.thread_dir("t")).glob("*.tmp"))
+
+
+def test_clear_thread_keeps_a_subagents_legacy_dir_another_id_claims(monkeypatch):
+    """Only an old-style child name ("<parent>__sub__<agent>__<n>") nobody else maps to goes;
+    the claim folds case (and, on Windows, trailing dots) like the parent's own dir."""
+    sha = "0" * 64
+    for name in ("p__sub__a__1", "p__sub__a__1__sub__b__2", "p__sub__a-0123456789abcdef"):
+        (media_store.media_root() / name).mkdir(parents=True)
+        (media_store.media_root() / name / f"{sha}.png").write_bytes(b"x")
+    media_store.clear_thread("p", others=["P__sub__a__1"])  # indexed, folds onto the child and its children
+    assert media_store.get(f"p__sub__a__1/{sha}.png") == b"x"
+    assert media_store.get(f"p__sub__a__1__sub__b__2/{sha}.png") == b"x"
+    media_store.clear_thread("p", others=["P"])  # a parent that folds alike claims every child
+    assert media_store.get(f"p__sub__a__1/{sha}.png") == b"x"
+    media_store.clear_thread("p")
+    assert media_store.get(f"p__sub__a__1/{sha}.png") is None
+    assert media_store.get(f"p__sub__a__1__sub__b__2/{sha}.png") is None
+    # not an old-style child name (new-style dirs end in the id hash): unknown owner, kept
+    assert (media_store.media_root() / "p__sub__a-0123456789abcdef").is_dir()

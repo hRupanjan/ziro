@@ -73,7 +73,7 @@ def test_fork_registered_interactive_only_and_safe_while_busy():
     assert is_safe_while_busy("/fork pick")
 
 
-async def test_runner_fork_switches_thread_and_keeps_pair():
+async def test_runner_fork_switches_thread_and_keeps_pair(monkeypatch):
     from ziro.graph.interrupts import render_non_interactive
     from ziro.profiles.spec_profile import SpecProfile
     from ziro.runtime.runner import TurnRunner
@@ -85,6 +85,8 @@ async def test_runner_fork_switches_thread_and_keeps_pair():
     llm.bind_tools.return_value = llm
     llm.with_retry.return_value = llm
     llm.invoke.return_value = AIMessage(content="pong")
+    # the fork's openai pair rebuilds the graph, whose summary model would be a real client needing a key
+    monkeypatch.setattr("ziro.llm.registry.build_adapter", lambda *a, **k: llm)
     runner = TurnRunner("alice", agent=None, thread_id=None, interactive=False,
                         profile=SpecProfile(AgentSpec(name="fk")), llm=llm,
                         store=InMemoryStore(), checkpointer=MemorySaver())

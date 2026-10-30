@@ -540,7 +540,8 @@ gated by `allow_write`. Modules `ziro/fs/{models,tools}.py`.
 `read_file` on media (image/audio/video/PDF) returns the media as an artifact that the tool node re-attaches
 after the tool results; bytes live in the per-thread media store `<data>/media/<sanitised id, first 48 chars>-<hash>/`
 (`media_store.thread_dir`; pre-#219 dirs without the hash are still read, and deleted only when no other
-known thread id sanitises to them), deleted with the thread. On Office/binary files it returns a stub naming the skill to use. `grep` does not follow symlinks into
+known thread id sanitises to them or to a child prefix of theirs; a deleted thread's old-style subagent dirs
+`<id>__sub__<agent>__<n>` go with it, job threads are never deleted so theirs stay), deleted with the thread. On Office/binary files it returns a stub naming the skill to use. `grep` does not follow symlinks into
 denied, gitignored, or out-of-root files. Git invoked by Ziro runs with `-c core.fsmonitor=false` (and
 `--no-ext-diff --no-textconv` for diffs) so repo-local git config cannot execute commands.
 

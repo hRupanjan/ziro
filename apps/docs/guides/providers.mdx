@@ -136,7 +136,9 @@ copy an existing file into that home to keep its labels (and the matching
 </ParamField>
 
 <ParamField path="headers" type="object">
-  Extra headers sent on every request.
+  Extra headers sent on every request. A value holding `{thread_id}` (or
+  `{session_id}`) is filled per request with the raw thread id, not a hash, so it
+  can carry local names such as `job::<user>::...` or a subagent's agent id.
 </ParamField>
 
 <ParamField path="models" type="string[]">
@@ -158,6 +160,10 @@ as `ZIRO_LLM_PROVIDER`, and in the provider picker. Ziro fetches the endpoint's
 live model list (`/models` for openai-style, `/v1/models` for anthropic-style),
 caches it for 24 hours, and falls back to your `models` list if unreachable.
 Other capabilities stay permissive: your endpoint decides.
+
+A local endpoint that needs no key (Ollama, vLLM) still needs a placeholder such
+as `OLLAMA_API_KEY=unused`: a [subagent route](#subagent-routes) reaches a custom
+label only while its `<LABEL>_API_KEY` is set.
 
 The whole mechanism is tolerant by design. A missing or malformed file, a bad
 entry, or a label that collides with a built-in name is skipped with a warning.
@@ -214,9 +220,9 @@ every run of other characters turned into `_`: `openrouter-team` reads
 one to use. `/model info` shows each tier's model and
 where it came from (`env`, `config:<layer>` or `default`).
 
-A project you have not trusted may pin a tier only to a model the provider
-lists; any other pin is ignored (and `ziro config doctor` warns), so a cloned repo
-cannot point a tier at an arbitrary model id.
+A project you have not trusted cannot pin tiers: its `tiers:` section is ignored
+(and `ziro config doctor` warns), so a cloned repo cannot point a tier at any
+model.
 
 ### The `${TIER_MODEL}` token
 
@@ -270,8 +276,9 @@ spawn_subagent(agent_id="scout", task="...", route="anthropic:planning", effort=
 dispatch_subagents(tasks=[{"agent_id": "scout", "task": "...", "route": "fast_execution"}])
 ```
 
-- **instance** is a provider label configured in the current home: a built-in
-  whose API key is set, or a custom provider. A bare tier (`route="planning"`)
+- **instance** is a provider label configured in the current home whose API key
+  is set: a built-in, or a custom provider (see the placeholder key above for
+  keyless endpoints). A bare tier (`route="planning"`)
   means that tier on the parent's own provider.
 - **tier** is one of `planning`, `execution`, `fast_execution`. The model is
   always the tier's model on that instance (see [Model tiers](#model-tiers)), so
@@ -315,6 +322,24 @@ runs, but logs a deprecation warning and shows in `ziro doctor`. Use a tier
 token and pin the tier in `models.yaml` instead. Per-provider `model_defaults`
 keys stay readable and are deprecated.
 </Note>
+
+## Prompt cache routing
+
+OpenAI requests carry `prompt_cache_key` and OpenRouter requests `x-session-id`,
+so the provider routes a thread's calls to the same cache. The value is a salted
+hash of the thread (a fork shares its origin's), never the raw id. Turn both off
+in `models.yaml`:
+
+```yaml
+cache:
+  routing_hints: false
+```
+
+The most specific layer wins, so a trusted project's `routing_hints: true` turns
+the hints back on over your user-level `false`. An untrusted project's `cache:`
+section is ignored. `{thread_id}` header templates (see [Custom
+providers](#custom-providers)) are separate: they send the raw id and this switch
+does not turn them off.
 
 ## Switching in chat
 

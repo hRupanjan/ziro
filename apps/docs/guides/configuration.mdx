@@ -114,7 +114,9 @@ below 1) and
 `resources.scratch.ttl_days` and `clear_on_resume` are ignored (they decide when
 scratch files are deleted). A subagent in the project's `.subagents/` cannot replace a user or
 bundled subagent of the same name, and its `model`, `provider` and
-`reasoning_effort` are ignored until the project is trusted.
+`reasoning_effort` are ignored until the project is trusted. In its
+`models.yaml`, the `tiers:` and `cache:` sections are ignored, capability
+overrides can only turn a capability off, and `long_context_tokens` can only rise.
 The first interactive run in a new project prompts to trust it. See
 [Permissions](/guides/permissions).
 

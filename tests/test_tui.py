@@ -1387,7 +1387,7 @@ async def test_skills_modal_close_button_dismisses(monkeypatch):
         assert not isinstance(app.screen, SkillsModal)  # dismissed → back to chat
 
 
-async def test_ctrl_c_quits_from_a_pushed_screen():
+async def test_ctrl_c_quits_from_a_pushed_screen(monkeypatch):
     """Bug fix: Ctrl+C used to die whenever ANY screen was pushed on top (the
     mandatory API-key wizard included) — a non-priority app binding is excluded
     from a pushed screen's binding chain. priority=True (mirroring the ctrl+s
@@ -1396,6 +1396,8 @@ async def test_ctrl_c_quits_from_a_pushed_screen():
     Ctrl+C only warns); both presses must reach the app from the pushed screen."""
     from ziro_cli.tui.screens.wizard import WizardScreen
 
+    # two taps a loaded machine stalls apart are still "in quick succession"; the slow-tap test pins the window
+    monkeypatch.setattr("ziro_cli.tui.app._QUIT_DOUBLE_TAP_SECONDS", 60.0)
     app = ZiroTUI(_FakeRunner())
     exited = {"n": 0}
     app.exit = lambda *a, **k: exited.__setitem__("n", exited["n"] + 1)  # type: ignore[method-assign]
@@ -1437,10 +1439,12 @@ async def test_ctrl_c_with_selection_copies_instead_of_quitting():
         assert copied == ["hello world"]        # the screen copy binding fired
 
 
-async def test_ctrl_c_without_selection_still_quits_from_base_screen():
+async def test_ctrl_c_without_selection_still_quits_from_base_screen(monkeypatch):
     """The selection gate must not cost the normal quit: no selection anywhere
     → a double-tap ctrl+c exits (the pushed-screen case is pinned by
     test_ctrl_c_quits_from_a_pushed_screen above)."""
+    # two taps a loaded machine stalls apart are still "in quick succession"; the slow-tap test pins the window
+    monkeypatch.setattr("ziro_cli.tui.app._QUIT_DOUBLE_TAP_SECONDS", 60.0)
     app = ZiroTUI(_FakeRunner())
     exited = {"n": 0}
     app.exit = lambda *a, **k: exited.__setitem__("n", exited["n"] + 1)  # type: ignore[method-assign]
