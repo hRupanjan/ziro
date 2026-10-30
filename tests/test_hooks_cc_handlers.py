@@ -525,14 +525,17 @@ def test_async_hooks_are_bounded_and_stopped_at_teardown(plug, tmp_path):
     script = tmp_path / "sleepy.py"
     # one file per process: two processes appending to one file overwrite each other on Windows
     script.write_text(
-        f"import os, time\nopen(os.path.join(r'{marker}', str(os.getpid())), 'w').write('x')\ntime.sleep(60)\n",
+        f"import os, time\nopen(os.path.join(r'{marker}', str(os.getpid())), 'w').write('x')\ntime.sleep(600)\n",
         encoding="utf-8")
+    # under load 8 interpreters can take long to start: wait generously, and give the handlers the longest
+    # timeout so none is killed by its own (30 s for UserPromptSubmit), freeing a slot, before the check
     spec = _spec(plug, HookEvent.pre_turn, "UserPromptSubmit",
-                 {"type": "command", "command": sys.executable, "args": [str(script)], "async": True})
+                 {"type": "command", "command": sys.executable, "args": [str(script)], "async": True,
+                  "timeout": 600})
     try:
         for _ in range(cc.MAX_ASYNC_HOOKS + 3):
             assert _fire(spec).verb == "allow"  # returns at once, the handler runs in the background
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + 120
         while len(list(marker.iterdir())) < cc.MAX_ASYNC_HOOKS and time.monotonic() < deadline:
             time.sleep(0.05)
         time.sleep(0.5)
@@ -540,7 +543,7 @@ def test_async_hooks_are_bounded_and_stopped_at_teardown(plug, tmp_path):
         assert not cc._ASYNC_SLOTS.acquire(blocking=False)  # every slot is held by a running handler
     finally:
         cc.stop_async_hooks()
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + 120
     while time.monotonic() < deadline:  # the stop flag kills the processes, which frees the slots
         got = 0
         while cc._ASYNC_SLOTS.acquire(blocking=False):
