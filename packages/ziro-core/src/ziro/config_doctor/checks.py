@@ -43,6 +43,28 @@ class Context:
                     types.setdefault(str(name), cfg["type"])
         return types
 
+    def inherited_layer(self, f: ConfigFile, loc: Sequence[str]) -> str | None:
+        """The nearest layer below ``f`` that sets ``loc`` (section first) for the
+        same agent, or the host settings for a layer file; ``None`` when only the
+        built-in default does."""
+        later = self.files[self.files.index(f) + 1:] if f in self.files else []
+        for other in later:
+            if f.kind == "layer":
+                if other.kind != "layer":
+                    continue
+                node = _read_whole(other)
+            elif other.kind == "agent" and other.agent == f.agent:
+                node = _read_whole(other)
+            elif other.kind == "split" and other.section == loc[0] and other.agent in (f.agent, None):
+                node = {loc[0]: _read_whole(other)}
+            else:
+                continue
+            for key in loc:
+                node = node.get(key) if isinstance(node, dict) else None
+            if node is not None:
+                return other.layer
+        return None
+
 
 def _read_whole(f: ConfigFile) -> object:
     try:
@@ -124,7 +146,7 @@ def _top_key_issue(f: ConfigFile, parsed: Parsed, loc: tuple[str | int, ...], un
     return None
 
 
-def _untrusted_key_issues(f: ConfigFile, parsed: Parsed, section: str, data: object,
+def _untrusted_key_issues(f: ConfigFile, ctx: Context, parsed: Parsed, section: str, data: object,
                           prefix: tuple[str | int, ...]) -> list[Issue]:
     """A key of an untrusted project's section that is dropped (``DANGEROUS_KEYS``)
     or may only tighten the lower layers (``NARROW_KEYS``)."""
@@ -135,7 +157,7 @@ def _untrusted_key_issues(f: ConfigFile, parsed: Parsed, section: str, data: obj
     dropped, narrowed = DANGEROUS_KEYS.get(section, frozenset()), NARROW_KEYS.get(section, frozenset())
     return [
         _issue(f, parsed, (*prefix, key), "warning", f"{section}.{key} in an untrusted project",
-               E.UNTRUSTED if key in dropped else E.NARROW_ONLY)
+               E.UNTRUSTED if key in dropped else E.narrow_only(ctx.inherited_layer(f, (section, key))))
         for key in sorted(k for k in data if isinstance(k, str) and k in dropped | narrowed)
     ]
 
@@ -161,7 +183,7 @@ def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
         effect = E.section_effect(section, p.loc[1:], unknown_key=p.unknown_key)
         issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
     issues += _literal_model_issues(f, parsed, doc.get("subagents"), ("subagents",))
-    issues += _untrusted_key_issues(f, parsed, "subagents", doc.get("subagents"), ("subagents",))
+    issues += _untrusted_key_issues(f, ctx, parsed, "subagents", doc.get("subagents"), ("subagents",))
     if f.untrusted:
         for section in sorted(DANGEROUS_SECTIONS & {k for k in doc if isinstance(k, str)}):
             issues.append(_issue(f, parsed, (section,), "warning",
@@ -189,7 +211,7 @@ def check_split(f: ConfigFile, ctx: Context) -> list[Issue]:
             issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
         if f.section == "subagents":
             issues += _literal_model_issues(f, parsed, data, ())
-        issues += _untrusted_key_issues(f, parsed, f.section, data, ())
+        issues += _untrusted_key_issues(f, ctx, parsed, f.section, data, ())
     if f.shadowed:
         issues.append(Issue(str(f.path), None, f.layer, "warning", "",
                             f"settings.yaml in this folder has a {f.section} section", E.SHADOWED))
@@ -227,7 +249,8 @@ def check_layer(f: ConfigFile, ctx: Context) -> list[Issue]:
         for section, values in (res.items() if isinstance(res, dict) else ()):
             for key in (values if isinstance(values, dict) else ()):
                 if isinstance(values[key], int | float):
-                    effect = E.UNTRUSTED if (section, key) in UNTRUSTED_IGNORED_RESOURCES else E.NARROW_ONLY
+                    effect = (E.UNTRUSTED if (section, key) in UNTRUSTED_IGNORED_RESOURCES
+                              else E.narrow_only(ctx.inherited_layer(f, ("resources", section, key))))
                     issues.append(_issue(f, parsed, ("resources", section, key), "warning",
                                          f"resources.{section}.{key} in an untrusted project", effect))
     return issues
