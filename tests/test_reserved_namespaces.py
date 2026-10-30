@@ -114,19 +114,72 @@ async def test_child_with_format_binds_one_submit_result() -> None:
     assert names.count("submit_result") == 1
 
 
+# Register calls that never take a built-in namespace: a consumer's own ``create_agent`` tools.
+_NOT_BUILT_IN = {"registry.register(tool_obj, namespace)"}
+
+
+def _register_namespaces(src: str) -> tuple[set[str], list[str]]:
+    """``(namespaces, unresolved call sites)`` of the register calls in one module's ``src``. A
+    namespace is a string literal or a module-level string constant; anything else is
+    unresolved, so the guard fails rather than skip it. MCP registrations are not built-ins."""
+    import ast
+
+    tree = ast.parse(src)
+    consts = {t.id: n.value.value for n in tree.body if isinstance(n, ast.Assign)
+              and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)
+              for t in n.targets if isinstance(t, ast.Name)}
+    found: set[str] = set()
+    unresolved: list[str] = []
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.Call):
+            continue
+        f = n.func
+        kw = {k.arg: k.value for k in n.keywords}
+        if isinstance(f, ast.Attribute) and f.attr == "register":
+            if isinstance(f.value, ast.Name) and f.value.id == "atexit":
+                continue
+            arg = n.args[1] if len(n.args) > 1 else kw.get("namespace")
+        elif isinstance(f, ast.Name) and f.id == "register_optional_tool":
+            arg = n.args[2] if len(n.args) > 2 else kw.get("namespace")
+        else:
+            continue
+        source = kw.get("source")
+        if arg is None or (isinstance(source, ast.Constant) and source.value == "mcp"):
+            continue
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            found.add(arg.value)
+        elif isinstance(arg, ast.Name) and arg.id in consts:
+            found.add(consts[arg.id])
+        elif ast.unparse(n) not in _NOT_BUILT_IN:
+            unresolved.append(f"line {n.lineno}: {ast.unparse(n)}")
+    return found, unresolved
+
+
+def test_scanner_sees_a_namespace_passed_as_a_variable() -> None:
+    """#223: the drift guard must not miss a namespace held in a constant, and must not
+    pass silently over one it cannot work out."""
+    src = 'NS = "secret"\ndef f(reg, t, ns):\n    reg.register(t, NS)\n    reg.register(t, ns)\n'
+    found, unresolved = _register_namespaces(src)
+    assert found == {"secret"}
+    assert unresolved == ["line 4: reg.register(t, ns)"]
+
+
 def test_builtin_namespaces_cover_every_register_call() -> None:
     """The shared list cannot drift from the namespaces the source registers under."""
-    import re
     from pathlib import Path
 
     import ziro
-    from ziro.lsp.wiring import NAMESPACE
     from ziro.tools.namespaces import BUILTIN_NAMESPACES
 
-    src = "\n".join(p.read_text(encoding="utf-8") for p in Path(ziro.__file__).parent.rglob("*.py"))
-    found = set(re.findall(r'(?:\.register\(\w+, (?:namespace=)?|register_optional_tool\([^)]*, )"(\w+)"', src))
-    assert {"fs", "shell", "system", "subagent"} <= found  # the pattern still matches
-    assert found | {NAMESPACE} <= BUILTIN_NAMESPACES
+    found: set[str] = set()
+    unresolved: list[str] = []
+    for p in Path(ziro.__file__).parent.rglob("*.py"):
+        names, missed = _register_namespaces(p.read_text(encoding="utf-8"))
+        found |= names
+        unresolved += [f"{p.name} {m}" for m in missed]
+    assert not unresolved, "make the namespace a literal or a module constant"
+    assert {"fs", "shell", "system", "subagent", "lsp"} <= found  # the scan still sees them
+    assert found <= BUILTIN_NAMESPACES
 
 
 def test_meta_tool_names_are_reserved() -> None:
