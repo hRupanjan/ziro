@@ -6,6 +6,7 @@ and the source is never modified."""
 from __future__ import annotations
 
 import copy
+import dataclasses
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -28,6 +29,9 @@ UNKNOWN_THREAD = "No saved conversation for thread {thread_id}."
 RUNNING = "Wait for the current turn to finish, then run /fork."
 UNSETTLED = ("That reply's turn did not settle (it is still running or stopped before its final checks). "
              "Fork from an earlier reply.")
+ORIGIN_DELETED_NOTE = "Some fork points are unavailable because the original chat was deleted."
+NONE_AVAILABLE = ("No reply here can be forked: each one is from before this thread was forked, "
+                  "and the original chat was deleted.")
 SUBAGENT_THREAD = "Thread {thread_id} is a subagent run: only a top-level conversation can be forked."
 
 
@@ -36,6 +40,7 @@ class ForkPoint:
     n: int
     message_id: str
     preview: str
+    available: bool = True  # False: from before the fork, and the chat it was copied from is deleted
 
 
 class ForkRefused(ValueError):
@@ -65,10 +70,33 @@ def resolve_fork_target(points: Sequence[ForkPoint], n: int | None) -> str:
     if not points:
         raise ForkRefused(NOTHING_TO_FORK)
     if n is None:
-        return points[-1].message_id
+        for p in reversed(points):
+            if p.available:
+                return p.message_id
+        raise ForkRefused(NONE_AVAILABLE)
     if not 1 <= n <= len(points):
         raise ForkRefused(OUT_OF_RANGE.format(n=n, k=len(points)))
+    if not points[n - 1].available:
+        raise ForkRefused(SOURCE_GONE)
     return points[n - 1].message_id
+
+
+async def mark_unavailable(
+    points: Sequence[ForkPoint], thread_id: str, *, checkpointer: BaseCheckpointSaver,
+) -> list[ForkPoint]:
+    """``points`` with ``available=False`` on each reply ``fork_thread`` refuses as SOURCE_GONE:
+    no checkpoint of this thread or of a still-saved ancestor ends on it, and an ancestor is deleted."""
+    ancestors = fork_ancestors(thread_id)
+    live = [a for a in ancestors if await checkpointer.aget_tuple(thread_config(a)) is not None]
+    if len(live) == len(ancestors):  # not a fork, or every chat it came from is still saved
+        return list(points)
+    reachable: set[str | None] = set()
+    for tid in (thread_id, *live):  # one pass over each thread's checkpoints, not one per point
+        async for tup in checkpointer.alist(thread_config(tid)):
+            msgs = tup.checkpoint["channel_values"].get("messages") or []
+            if msgs and (tup.metadata or {}).get("source") != "input":
+                reachable.add(msgs[-1].id)
+    return [p if p.message_id in reachable else dataclasses.replace(p, available=False) for p in points]
 
 
 def fork_notice(source: str, new: str) -> str:

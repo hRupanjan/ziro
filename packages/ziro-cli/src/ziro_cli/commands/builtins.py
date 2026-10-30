@@ -422,14 +422,19 @@ def _fork(session: ChatSession, arg: str, console: Console) -> CommandResult:
 async def _fork_coro(
     session: ChatSession, kind: str, n: int | None, name: str | None, console: Console,
 ) -> None:
-    from ziro.state.fork import ForkRefused, fork_notice, fork_points, resolve_fork_target
+    from ziro.state.fork import ORIGIN_DELETED_NOTE, ForkRefused, fork_notice, resolve_fork_target
 
     try:
-        points = fork_points(await session.get_state_messages())
+        points = await session.fork_points()
         if kind == "pick":
-            resolve_fork_target(points, None)  # refuses an empty thread
+            resolve_fork_target(points, None)  # refuses an empty thread, or one with nothing left to fork
             for p in points:
-                console.print(f"  {p.n}. {p.preview}", markup=False)
+                if p.available:
+                    console.print(f"  {p.n}. {p.preview}", markup=False)
+                else:
+                    console.print(f"  {p.n}. {p.preview} (unavailable)", style="dim", markup=False)
+            if not all(p.available for p in points):
+                console.print(ORIGIN_DELETED_NOTE, style="dim", markup=False)
             console.print(f"Run /fork <n> {name or '[name]'} to fork at one.", style="dim", markup=False)
             return
         mid = resolve_fork_target(points, n)

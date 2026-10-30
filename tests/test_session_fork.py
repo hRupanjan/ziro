@@ -9,7 +9,15 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from ziro.graph.state import MONITOR_WAKE, STOP_CONTINUE_TAG, AgentState
-from ziro.state.fork import ForkPoint, ForkRefused, fork_notice, fork_points, fork_thread, resolve_fork_target
+from ziro.state.fork import (
+    ForkPoint,
+    ForkRefused,
+    fork_notice,
+    fork_points,
+    fork_thread,
+    mark_unavailable,
+    resolve_fork_target,
+)
 from ziro.state.snapshot import latest_messages, latest_values, thread_config
 from ziro.state.threads_index import load_index, record_turn
 
@@ -237,6 +245,35 @@ async def test_fork_of_a_fork_refuses_an_inherited_reply_once_its_source_is_dele
         await fork_thread(f1, at_message_id="ai-1", checkpointer=saver)
     assert await _all_checkpoints(saver) == count
     assert await fork_thread(f1, at_message_id="ai-2", checkpointer=saver)
+
+
+async def test_mark_unavailable_flags_inherited_replies_of_a_deleted_original():
+    """Only the replies ``fork_thread`` refuses as SOURCE_GONE are unavailable; a fork's own are not (#223)."""
+    from ziro.memory.checkpointer import delete_thread
+
+    saver = MemorySaver()
+    graph = _tiny_graph(saver)
+    await _turn(graph, "t", "q1", 1)
+    await _turn(graph, "t", "q2", 2)
+    f1 = await fork_thread("t", checkpointer=saver)
+    await _turn(graph, f1, "q3", 3)
+    points = fork_points(await _fork_msgs(saver, f1))
+    marked = await mark_unavailable(points, f1, checkpointer=saver)
+    assert [p.available for p in marked] == [True, True, True]  # the original is still saved
+    await delete_thread("t", checkpointer=saver)
+    marked = await mark_unavailable(points, f1, checkpointer=saver)
+    assert [(p.message_id, p.available) for p in marked] == [("ai-1", False), ("ai-2", True), ("ai-3", True)]
+    assert await mark_unavailable(points, "t", checkpointer=saver) == points  # not a fork: nothing to mark
+
+
+def test_resolve_fork_target_refuses_unavailable_points():
+    pts = [ForkPoint(1, "a", "x", available=False), ForkPoint(2, "b", "y"), ForkPoint(3, "c", "z", available=False)]
+    assert resolve_fork_target(pts, None) == "b"  # the latest one that can be forked
+    with pytest.raises(ForkRefused, match=r"^That reply is from before this thread was forked"):
+        resolve_fork_target(pts, 1)
+    gone = [ForkPoint(1, "a", "x", available=False)]
+    with pytest.raises(ForkRefused, match=r"^No reply here can be forked: .*the original chat was deleted\.$"):
+        resolve_fork_target(gone, None)
 
 
 async def test_fork_of_a_fork_at_an_inherited_reply_keeps_only_that_replys_runs_and_media(tmp_path, monkeypatch):

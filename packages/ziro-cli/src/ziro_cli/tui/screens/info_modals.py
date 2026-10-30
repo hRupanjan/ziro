@@ -277,9 +277,10 @@ class ModelPickerModal(ModalScreen[str | None]):
 
 
 class ForkPickerModal(ModalScreen[str | None]):
-    """/fork pick (F44): the thread's turn-closing agent replies, latest highlighted.
-    Enter dismisses the picked reply's message id; Esc dismisses ``None``. The caller
-    runs the fork (it touches the runner); this modal never does."""
+    """/fork pick (F44): the thread's turn-closing agent replies, latest available highlighted.
+    A reply whose original chat was deleted is listed disabled (dim, skipped, not selectable)
+    with a footer note. Enter dismisses the picked reply's message id; Esc dismisses ``None``.
+    The caller runs the fork (it touches the runner); this modal never does."""
 
     BINDINGS = [("escape", "dismiss", "Cancel")]
 
@@ -299,15 +300,21 @@ class ForkPickerModal(ModalScreen[str | None]):
             yield Static("Fork from an agent reply", id="fork-title", classes="modal-title")
             # markup=False: previews are model text and may carry literal [brackets]
             yield OptionList(
-                *(Option(f"{p.n}. {p.preview}", id=p.message_id) for p in self._points),
+                *(Option(f"{p.n}. {p.preview}" + ("" if p.available else " (unavailable)"),
+                         id=p.message_id, disabled=not p.available) for p in self._points),
                 id="fork-list", markup=False,
             )
             yield Static("↑↓ pick · Enter fork · Esc cancel", classes="modal-hint")
+            if not all(p.available for p in self._points):
+                from ziro.state.fork import ORIGIN_DELETED_NOTE
+
+                yield Static(ORIGIN_DELETED_NOTE, id="fork-note", classes="modal-hint")
 
     def on_mount(self) -> None:
         ol = self.query_one("#fork-list", OptionList)
-        if self._points:
-            ol.highlighted = len(self._points) - 1
+        available = [i for i, p in enumerate(self._points) if p.available]
+        if available:
+            ol.highlighted = available[-1]
         ol.focus()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
