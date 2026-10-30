@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import uuid
+from collections.abc import Iterable
 from pathlib import Path
 
 from ziro.core.paths import DATA_DIR
@@ -22,12 +23,20 @@ def media_root() -> Path:
     return DATA_DIR / "media"
 
 
-def thread_dir(thread_id: str) -> str:
+def _legacy_dir(thread_id: str) -> str:
+    """The pre-#219 dir name: not injective ("a b" and "a_b" share one). Old keys still point there."""
     sanitized = re.sub(r"[^A-Za-z0-9_.-]", "_", thread_id) or "_"
     if re.match(r"^\.+$", sanitized):
         return "_"
     # _KEY rejects a leading "." or "-", so those threads' blobs would read back missing
     return sanitized if re.match(r"[A-Za-z0-9_]", sanitized) else "_" + sanitized
+
+
+def thread_dir(thread_id: str) -> str:
+    # the hash of the raw id keeps ids that sanitize alike ("a b", "a_b") apart (#219), so the
+    # readable prefix can be cut short enough for Windows' 260-char paths (nested subagent ids)
+    digest = hashlib.sha256(thread_id.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    return f"{_legacy_dir(thread_id)[:48]}-{digest}"
 
 
 def put(data: bytes, ext: str, thread_id: str) -> str:
@@ -56,5 +65,14 @@ def get(key: str) -> bytes | None:
         return None
 
 
-def clear_thread(thread_id: str) -> None:
-    shutil.rmtree(media_root() / thread_dir(thread_id), ignore_errors=True)
+def clear_thread(thread_id: str, others: Iterable[str] = ()) -> None:
+    """Remove ``thread_id``'s media, and its pre-#219 dir unless an id in ``others`` maps there too.
+
+    shortcut: unindexed threads (namespaced subagent/job ids) are not in ``others``; their legacy
+    dir is only at risk if an indexed id sanitizes to the same name. Drop once legacy dirs age out."""
+    root = media_root()
+    shutil.rmtree(root / thread_dir(thread_id), ignore_errors=True)
+    legacy = _legacy_dir(thread_id)
+    # lower(): on macOS/Windows "A_b" and "a_b" were one dir
+    if legacy.lower() not in {_legacy_dir(t).lower() for t in others}:
+        shutil.rmtree(root / legacy, ignore_errors=True)

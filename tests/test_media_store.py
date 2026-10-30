@@ -40,14 +40,20 @@ def test_put_is_content_addressed_and_per_thread():
     k1 = media_store.put(_PNG, ".png", "t1")
     k2 = media_store.put(_PNG, ".PNG", "t1")
     k3 = media_store.put(_PNG, ".png", "t2")
-    assert k1 == k2 and k1.startswith("t1/") and k1.endswith(".png")
-    assert k3.startswith("t2/")
+    assert k1 == k2 and k1.startswith("t1-") and k1.endswith(".png")
+    assert k3.startswith("t2-") and k3.split("/")[0] != k1.split("/")[0]
     assert media_store.get(k1) == _PNG
 
 
 def test_thread_ids_with_colons_are_sanitized():
     key = media_store.put(b"x", ".wav", "job::alice::ab12")
-    assert key.split("/")[0] == "job__alice__ab12"
+    assert key.split("/")[0].startswith("job__alice__ab12-")
+
+
+def test_long_thread_ids_get_short_distinct_dirs():
+    a, b = "u_a_12345678" + "::sub::researcher::1" * 20, "u_a_12345678" + "::sub::researcher::1" * 21
+    assert len(media_store.thread_dir(a)) <= 65 and media_store.thread_dir(a) != media_store.thread_dir(b)
+    assert media_store.get(media_store.put(b"x", ".png", a)) == b"x"
 
 
 def test_get_rejects_traversal_and_missing():
@@ -118,4 +124,4 @@ def test_put_tolerates_lost_replace_race(monkeypatch):
     key = media_store.put(b"abc", ".png", "t")
     monkeypatch.setattr(Path, "replace", real)
     assert media_store.get(key) == b"abc"
-    assert not list((media_store.media_root() / "t").glob("*.tmp"))
+    assert not list((media_store.media_root() / media_store.thread_dir("t")).glob("*.tmp"))
