@@ -469,16 +469,16 @@ def fork_root(thread_id: str) -> str:
         cur = parent
 ```
 
-- [ ] **Step 1: Write the failing tests** (isolate the index with `monkeypatch.setattr(ti, "index_path", lambda: tmp_path / "threads.json")` and write JSON into it):
+- [x] **Step 1: Write the failing tests** (isolate the index with `monkeypatch.setattr(ti, "index_path", lambda: tmp_path / "threads.json")` and write JSON into it):
   - `test_fork_root_without_forked_from_is_thread_id`: empty index and an entry with no `forked_from`: `fork_root("T") == "T"`.
   - `test_fork_of_fork_resolves_to_root`: `{"C": {"forked_from": {"thread": "B", "message_id": "m2"}}, "B": {"forked_from": {"thread": "A", "message_id": "m1"}}, "A": {}}`: `fork_root("C") == "A"`.
   - `test_fork_root_cycle_guard`: `A -> B -> A`: `fork_root("A") == "B"` and returns.
   - `test_cache_routing_key`: `cache_routing_key({"configurable": {"thread_id": "C"}}, "fb") == "A"` with the chain above; `cache_routing_key(None, "fb") == "fb"`; subagent run thread `"run1::m0"` maps to itself.
   - `test_routing_hints_opt_out_from_models_yaml`: write `cache:\n  routing_hints: false\n` to a `models.yaml` in a temp layer the way F43's own loader test does; `routing_hints_enabled() is False`; with no file, `True`. (Decision 21 if the loader is absent.)
-- [ ] **Step 2: Run** `uv run pytest tests/test_cache_routing.py -q`. Expected: FAIL (`ImportError: fork_root`).
-- [ ] **Step 3: Implement.** `cache_routing_key` imports `fork_root` lazily and falls back to the raw thread id on any exception. F43's `ModelsConfig.cache` is a raw mapping already known to its loader, so nothing is registered: `routing_hints_enabled()` is `bool(load_models_config().cache.get("routing_hints", True))`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_cache_routing.py tests/test_threads_index_plugins.py -q`. Expected: PASS.
-- [ ] **Step 5: Commit** `git add tests/test_cache_routing.py && git commit -am "feat(llm): F54 cache routing key with fork-root lookup"`
+- [x] **Step 2: Run** `uv run pytest tests/test_cache_routing.py -q`. Expected: FAIL (`ImportError: fork_root`).
+- [x] **Step 3: Implement.** `cache_routing_key` imports `fork_root` lazily and falls back to the raw thread id on any exception. F43's `ModelsConfig.cache` is a raw mapping already known to its loader, so nothing is registered: `routing_hints_enabled()` is `bool(load_models_config().cache.get("routing_hints", True))`.
+- [x] **Step 4: Run** `uv run pytest tests/test_cache_routing.py tests/test_threads_index_plugins.py -q`. Expected: PASS.
+- [x] **Step 5: Commit** `git add tests/test_cache_routing.py && git commit -am "feat(llm): F54 cache routing key with fork-root lookup"`
 
 ### Task 10: OpenAI `prompt_cache_key`
 
@@ -490,17 +490,17 @@ def fork_root(thread_id: str) -> str:
 - Consumes: `cache_routing_key`, `routing_hints_enabled` (Task 9).
 - Produces: `OpenAIAdapter.__init__(self, chat_model, retry_cfg: RetryConfig | None = None, header_templates: dict[str, str] | None = None, routing_hints: bool = False)`; private `_cache_key_state: dict[str, bool]` (`{"rejected": False}`) copied by reference in `bind_tools`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_openai_sends_prompt_cache_key_thread_id`: build with `Connection(api_key="k", base_url="http://gw/v1")`, invoke with `thread_id="T-9"` after `bind_tools([])`: body `prompt_cache_key == "T-9"`.
   - `test_openai_fork_keys_on_origin`: index chain `C -> B -> A`; thread `"C"`: key `"A"`.
   - `test_openai_subagent_keys_on_run_thread`: thread `"run1::m0"`: key `"run1::m0"`.
   - `test_openai_no_thread_uses_stable_fallback`: two calls without config carry the same non-empty key.
   - `test_openai_routing_hints_off_sends_no_key`: `monkeypatch.setattr("ziro.llm.adapter.routing_hints_enabled", lambda: False)` before `build`: `"prompt_cache_key" not in body`.
   - `test_rejected_prompt_cache_key_dropped_after_first_rejection`: transport answers 400 `{"error": {"message": "Unrecognized request argument supplied: prompt_cache_key"}}` when the body has the key, else 200; call twice: both succeed, three requests seen, the second and third lack the key; a patched `logger.warning` was called exactly once.
-- [ ] **Step 2: Run** `uv run pytest tests/test_cache_routing.py -q -k "openai or rejected"`. Expected: FAIL.
-- [ ] **Step 3: Implement** Decision 19. `build()` does `from ziro.llm.adapter import routing_hints_enabled` inside the function and passes `routing_hints=routing_hints_enabled()`. `_call_kwargs` adds `prompt_cache_key=cache_routing_key(config, self._fallback_session)` when `routing_hints` and not rejected. A `_rejects_cache_key(exc: BaseException) -> bool` helper checks `getattr(exc, "status_code", None) in (400, 422) and "prompt_cache_key" in str(exc)`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_cache_routing.py tests/test_openai_adapter.py tests/test_session_headers.py -q`. Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -am "feat(llm): F54 prompt_cache_key on OpenAI requests"`
+- [x] **Step 2: Run** `uv run pytest tests/test_cache_routing.py -q -k "openai or rejected"`. Expected: FAIL.
+- [x] **Step 3: Implement** Decision 19. `build()` does `from ziro.llm.adapter import routing_hints_enabled` inside the function and passes `routing_hints=routing_hints_enabled()`. `_call_kwargs` adds `prompt_cache_key=cache_routing_key(config, self._fallback_session)` when `routing_hints` and not rejected. A `_rejects_cache_key(exc: BaseException) -> bool` helper checks `getattr(exc, "status_code", None) in (400, 422) and "prompt_cache_key" in str(exc)`.
+- [x] **Step 4: Run** `uv run pytest tests/test_cache_routing.py tests/test_openai_adapter.py tests/test_session_headers.py -q`. Expected: PASS.
+- [x] **Step 5: Commit** `git commit -am "feat(llm): F54 prompt_cache_key on OpenAI requests"`
 
 ### Task 11: OpenRouter header templates and `x-session-id`
 
@@ -512,21 +512,21 @@ def fork_root(thread_id: str) -> str:
 - Consumes: `split_session_headers`, `session_headers` (existing, `ziro/llm/adapter.py`), `cache_routing_key`, `routing_hints_enabled` (Task 9).
 - Produces: `OpenrouterAdapter.__init__(self, chat_model: ChatOpenAI, retry_cfg: RetryConfig | None = None, header_templates: dict[str, str] | None = None, session_id_header: bool = False)`; `_call_kwargs(config) -> dict` returning `{"extra_headers": {...}}` or `{}`.
 
-- [ ] **Step 1: Write the failing tests** (build with `Connection(api_key="k", base_url="http://or/v1", headers={...})`, `GenParams()`, swap the httpx transport as `tests/test_session_headers.py` does):
+- [x] **Step 1: Write the failing tests** (build with `Connection(api_key="k", base_url="http://or/v1", headers={...})`, `GenParams()`, swap the httpx transport as `tests/test_session_headers.py` does):
   - `test_openrouter_sends_x_session_id`: thread `"T-1"`: header `x-session-id == "T-1"`; `HTTP-Referer` style static headers still sent.
   - `test_openrouter_fork_keys_on_root`: chain `C -> B -> A`, thread `"C"`: `x-session-id == "A"`.
   - `test_openrouter_user_header_wins`: connection headers `{"X-Session-Id": "mine"}`: received `x-session-id == "mine"`.
   - `test_openrouter_routing_hints_off_sends_no_session`: flag patched `False`: no `x-session-id`.
   - `test_openrouter_thread_template_filled`: connection headers `{"x-trace": "{thread_id}"}`, thread `"T-2"`: `x-trace == "T-2"` (ported templates).
-- [ ] **Step 2: Run** `uv run pytest tests/test_cache_routing.py -q -k openrouter`. Expected: FAIL.
-- [ ] **Step 3: Implement** Decision 20: `build()` splits `connection.headers` with `split_session_headers`, passes static ones as `default_headers`, keeps templates, and sets `session_id_header = routing_hints_enabled() and not any(k.lower() == "x-session-id" for k in connection.headers)`. Calls pass `**self._call_kwargs(config)`; `invoke`/`ainvoke` keep `dedupe_stream_metadata`. `bind_tools` copies both new attributes and `_fallback_session` (a `uuid.uuid4().hex` set in `__init__`).
-- [ ] **Step 4: Run** `uv run pytest tests/test_cache_routing.py tests/test_openrouter_capabilities.py tests/test_llm_adapter.py tests/test_llm_factory.py -q`. Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -am "feat(llm): F54 x-session-id and header templates on OpenRouter"`
+- [x] **Step 2: Run** `uv run pytest tests/test_cache_routing.py -q -k openrouter`. Expected: FAIL.
+- [x] **Step 3: Implement** Decision 20: `build()` splits `connection.headers` with `split_session_headers`, passes static ones as `default_headers`, keeps templates, and sets `session_id_header = routing_hints_enabled() and not any(k.lower() == "x-session-id" for k in connection.headers)`. Calls pass `**self._call_kwargs(config)`; `invoke`/`ainvoke` keep `dedupe_stream_metadata`. `bind_tools` copies both new attributes and `_fallback_session` (a `uuid.uuid4().hex` set in `__init__`).
+- [x] **Step 4: Run** `uv run pytest tests/test_cache_routing.py tests/test_openrouter_capabilities.py tests/test_llm_adapter.py tests/test_llm_factory.py -q`. Expected: PASS.
+- [x] **Step 5: Commit** `git commit -am "feat(llm): F54 x-session-id and header templates on OpenRouter"`
 
 ### Task 12: PR 3 gates + PR
 
 **Files:** `AGENTS.md` ("LLM adapter & provider registry", the custom-providers bullet), this plan (ticks).
 
-- [ ] **Step 1:** Follow `docs/superpowers/plans/2026-10-28-wave13-runbook.md` gates (`ziro schema --check` must pass; run `--write` only if Task 9 added a schema-published field).
-- [ ] **Step 2:** AGENTS.md: after the `{thread_id}` sentence add "F54: OpenAI requests carry `prompt_cache_key` and OpenRouter requests `x-session-id`, both the root of the thread's `forked_from` chain (`adapter.cache_routing_key`); `models.yaml` `cache.routing_hints: false` turns both off; a gateway that rejects `prompt_cache_key` loses it after one 400."
+- [x] **Step 1:** Follow `docs/superpowers/plans/2026-10-28-wave13-runbook.md` gates (`ziro schema --check` must pass; run `--write` only if Task 9 added a schema-published field).
+- [x] **Step 2:** AGENTS.md: after the `{thread_id}` sentence add "F54: OpenAI requests carry `prompt_cache_key` and OpenRouter requests `x-session-id`, both the root of the thread's `forked_from` chain (`adapter.cache_routing_key`); `models.yaml` `cache.routing_hints: false` turns both off; a gateway that rejects `prompt_cache_key` loses it after one 400."
 - [ ] **Step 3:** Push `feat/wave13-f54-3-cache-hints`, open the PR with base `feat/wave13-f54-2-system-info` per the runbook (title `feat(llm): F54 cache routing hints (3/3)`); state in the body whether the F43 opt-out was wired or skipped (Decision 21).

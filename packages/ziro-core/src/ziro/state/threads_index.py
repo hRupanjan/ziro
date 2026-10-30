@@ -29,6 +29,19 @@ def load_index() -> dict[str, dict]:
     return load_json(index_path())
 
 
+def fork_root(thread_id: str) -> str:
+    """The first thread of a forked_from chain (F44); the id itself before F44 or when unforked."""
+    idx, cur, seen = load_index(), thread_id, {thread_id}
+    while True:
+        entry = idx.get(cur)
+        origin = entry.get("forked_from") if isinstance(entry, dict) else None
+        parent = origin.get("thread") if isinstance(origin, dict) else None
+        if not isinstance(parent, str) or not parent or parent in seen:
+            return cur
+        seen.add(parent)
+        cur = parent
+
+
 def threads_for(user_id: str, flavour: str | None = None) -> list[tuple[str, dict]]:
     """This user's threads, most recent activity first.
 

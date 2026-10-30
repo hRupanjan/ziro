@@ -3,6 +3,7 @@ ChatOpenAI."""
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import AsyncIterator, Iterator
 
 from langchain_core.language_models import LanguageModelInput
@@ -13,7 +14,13 @@ from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
 from ziro.core.retry import RetryConfig, apply_retry
-from ziro.llm.adapter import LLMAdapter, dedupe_stream_metadata
+from ziro.llm.adapter import (
+    LLMAdapter,
+    cache_routing_key,
+    dedupe_stream_metadata,
+    session_headers,
+    split_session_headers,
+)
 from ziro.llm.models import Connection, GenParams
 
 
@@ -25,10 +32,27 @@ class OpenrouterAdapter(LLMAdapter):
     def supported_efforts(cls, model: str) -> frozenset[str]:
         return frozenset({"off", "low", "medium", "high", "xhigh"})
 
-    def __init__(self, chat_model: ChatOpenAI, retry_cfg: RetryConfig | None = None):
+    def __init__(
+        self,
+        chat_model: ChatOpenAI,
+        retry_cfg: RetryConfig | None = None,
+        header_templates: dict[str, str] | None = None,
+        session_id_header: bool = False,
+    ):
         self._chat_model = chat_model
         self._retry_cfg = retry_cfg or RetryConfig()
         self._runnable: Runnable = apply_retry(chat_model, self._retry_cfg)
+        # Per-request headers filled from the call's thread id (see split_session_headers),
+        # plus F54's x-session-id cache routing hint.
+        self._header_templates = dict(header_templates or {})
+        self._session_id_header = session_id_header
+        self._fallback_session = uuid.uuid4().hex
+
+    def _call_kwargs(self, config: RunnableConfig | None) -> dict:
+        headers = session_headers(self._header_templates, config, self._fallback_session)
+        if self._session_id_header:
+            headers["x-session-id"] = cache_routing_key(config, self._fallback_session)
+        return {"extra_headers": headers} if headers else {}
 
     @classmethod
     def build(
@@ -49,6 +73,7 @@ class OpenrouterAdapter(LLMAdapter):
         """
         from langchain_openai import ChatOpenAI as _ChatOpenAI
 
+        from ziro.llm.adapter import routing_hints_enabled
         from ziro.llm.providers.openrouter.catalog import supports_parameter
 
         kwargs: dict = {}
@@ -62,14 +87,20 @@ class OpenrouterAdapter(LLMAdapter):
         if params.temperature is not None:
             kwargs["temperature"] = params.temperature
 
+        headers = connection.headers or {}
+        static, templates = split_session_headers(headers)
         chat_model = _ChatOpenAI(
             model=model,
             api_key=SecretStr(connection.api_key),
             base_url=connection.base_url,
-            default_headers=connection.headers or {},
+            default_headers=static,
             **kwargs,
         )
-        return cls(chat_model, retry_cfg)
+        # A user-configured x-session-id (static or template) wins over the routing hint.
+        session_id_header = routing_hints_enabled() and not any(
+            k.lower() == "x-session-id" for k in headers
+        )
+        return cls(chat_model, retry_cfg, templates, session_id_header)
 
     @property
     def model(self) -> str:
@@ -89,22 +120,26 @@ class OpenrouterAdapter(LLMAdapter):
     def invoke(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None
     ) -> BaseMessage:
-        return dedupe_stream_metadata(self._runnable.invoke(messages, config))
+        return dedupe_stream_metadata(
+            self._runnable.invoke(messages, config, **self._call_kwargs(config))
+        )
 
     async def ainvoke(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None
     ) -> BaseMessage:
-        return dedupe_stream_metadata(await self._runnable.ainvoke(messages, config))
+        return dedupe_stream_metadata(
+            await self._runnable.ainvoke(messages, config, **self._call_kwargs(config))
+        )
 
     def stream(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None
     ) -> Iterator[BaseMessageChunk]:
-        yield from self._runnable.stream(messages, config)
+        yield from self._runnable.stream(messages, config, **self._call_kwargs(config))
 
     async def astream(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None
     ) -> AsyncIterator[BaseMessageChunk]:
-        async for chunk in self._runnable.astream(messages, config):
+        async for chunk in self._runnable.astream(messages, config, **self._call_kwargs(config)):
             yield chunk
 
     def bind_tools(self, tools: list[BaseTool]) -> "OpenrouterAdapter":
@@ -113,6 +148,9 @@ class OpenrouterAdapter(LLMAdapter):
         new._chat_model = self._chat_model
         new._retry_cfg = self._retry_cfg
         new._runnable = apply_retry(bound, self._retry_cfg)
+        new._header_templates = self._header_templates
+        new._session_id_header = self._session_id_header
+        new._fallback_session = self._fallback_session
         if hasattr(self, "_ziro_build"):
             setattr(new, "_ziro_build", getattr(self, "_ziro_build"))
         return new

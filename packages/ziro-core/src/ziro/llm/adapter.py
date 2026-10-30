@@ -10,6 +10,7 @@ both depend on the ``RunnableConfig`` reaching the underlying chat model.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Iterator
@@ -75,6 +76,37 @@ def session_headers(
         key: value.replace("{thread_id}", sid).replace("{session_id}", sid)
         for key, value in templates.items()
     }
+
+
+def cache_routing_key(config: RunnableConfig | None, fallback_id: str) -> str:
+    """F54: the provider cache routing key for a call, the root of the thread's
+    ``forked_from`` chain so a fork shares its origin's prefix cache. Calls with
+    no thread id get ``fallback_id``; an unreadable index falls back to the id.
+
+    Sent hashed: thread ids can carry the local user or agent names
+    (``job::<user>::..``, ``..::sub::<agent>::..``) or any SDK caller string,
+    and a raw non-ASCII id would break the ``x-session-id`` header."""
+    configurable = (config or {}).get("configurable") or {}
+    key = str(configurable.get("thread_id") or "")
+    if not key:
+        key = fallback_id
+    else:
+        try:
+            from ziro.state.threads_index import fork_root
+
+            key = fork_root(key)
+        except Exception:
+            pass
+    return hashlib.sha256(f"ziro-cache-routing:v1:{key}".encode()).hexdigest()[:32]
+
+
+def routing_hints_enabled() -> bool:
+    """F54: ``models.yaml`` ``cache: {routing_hints: false}`` turns the cache
+    routing hints off; on by default."""
+    from ziro.core.config import load_models_config
+
+    # Anything but a real boolean true (e.g. a quoted "false") reads as off.
+    return load_models_config().cache.get("routing_hints", True) is True
 
 
 class LLMAdapter(ABC):
