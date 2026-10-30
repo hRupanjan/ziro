@@ -15,6 +15,7 @@ Design: docs/superpowers/specs/2026-07-31-config-consolidation-design.md
 from __future__ import annotations
 
 import logging
+import math
 
 import yaml
 from pydantic import BaseModel, Field, model_validator
@@ -155,19 +156,39 @@ def resource_override(*path: str, skip_untrusted: bool = False):
     return node
 
 
+# Keys an untrusted project may not set at all: either way they move when the
+# scratch GC deletes data, and the launch sweep covers every project's scratch.
+UNTRUSTED_IGNORED_RESOURCES: frozenset[tuple[str, str]] = frozenset(
+    {("scratch", "ttl_days"), ("scratch", "clear_on_resume")}
+)
+
+
+def _resource(fallback: object, section: str, key: str):
+    """``resources.<section>.<key>`` when a trusted layer sets it, else ``fallback``
+    (the legacy per-agent field); a non-finite number counts as unset. An untrusted
+    project's value may only lower it (to 1 at least), a boolean towards off (#222,
+    #223), and is ignored for ``UNTRUSTED_IGNORED_RESOURCES`` or when not a finite
+    number."""
+    trusted = resource_override(section, key, skip_untrusted=True)
+    base = fallback if trusted is None or (isinstance(trusted, float) and not math.isfinite(trusted)) else trusted
+    value = resource_override(section, key)  # ``trusted`` unless an untrusted project sets it
+    if (section, key) in UNTRUSTED_IGNORED_RESOURCES:
+        return base
+    if isinstance(base, int | float) and isinstance(value, int | float) and math.isfinite(value):
+        # A non-positive value is unbounded to some readers (``asyncio.Queue(maxsize=0)``)
+        # and ``bool(-1)`` is True, so the floor is 1, or off for a boolean.
+        return type(base)(min(base, value > 0 if isinstance(base, bool) else max(value, 1)))
+    return base
+
+
 def subagent_caps(policy) -> tuple[int, int]:
     """Effective ``(max_parallel, max_background)`` for subagent fan-out.
     ``resources.subagents.*`` wins when set; else the per-agent ``SpawnPolicy``
-    field (legacy fallback). An untrusted project's value may only lower the cap
-    the other layers give (#222). Clamps parallel to background so a wide fan-out
+    field (legacy fallback). Clamps parallel to background so a wide fan-out
     can never exceed the background budget."""
-    caps = []
-    for key in ("max_parallel", "max_background"):
-        trusted = resource_override("subagents", key, skip_untrusted=True)
-        cap = getattr(policy, key) if trusted is None else int(trusted)
-        value = resource_override("subagents", key)  # ``trusted`` unless an untrusted project sets it
-        caps.append(min(cap, int(value)) if isinstance(value, int | float) else cap)
-    max_parallel, max_background = caps
+    max_parallel, max_background = (
+        int(_resource(getattr(policy, key), "subagents", key)) for key in ("max_parallel", "max_background")
+    )
     if max_parallel > max_background:
         logger.warning(
             "resources.subagents: max_parallel=%s exceeds max_background=%s; "
@@ -182,8 +203,7 @@ def subagent_caps(policy) -> tuple[int, int]:
 def job_setting(cfg, name: str):
     """Effective queue/job knob: ``resources.jobs.<name>`` when set, else the
     legacy per-agent ``QueueConfig`` field."""
-    override = resource_override("jobs", name)
-    return getattr(cfg, name) if override is None else override
+    return _resource(getattr(cfg, name), "jobs", name)
 
 
 def scratch_setting(cfg, name: str):
@@ -191,23 +211,20 @@ def scratch_setting(cfg, name: str):
     ``max_scratch_bytes``): ``resources.scratch.<name>`` when set, else the legacy
     per-agent ``FsConfig`` field. ``scratch_enabled`` stays per-agent (a persona
     may forgo scratch) and is not routed here."""
-    override = resource_override("scratch", name)
-    return getattr(cfg, name) if override is None else override
+    return _resource(getattr(cfg, name), "scratch", name)
 
 
 def bg_shell_ttl_hours(cfg) -> int:
     """Effective durable-bg-shell GC TTL: ``resources.background_shells.ttl_hours``
     when set, else the legacy per-agent ``ShellConfig.bg_shell_ttl_hours``."""
-    override = resource_override("background_shells", "ttl_hours")
-    return int(cfg.bg_shell_ttl_hours if override is None else override)
+    return int(_resource(cfg.bg_shell_ttl_hours, "background_shells", "ttl_hours"))
 
 
 def bg_shell_persist(cfg) -> bool:
     """Effective durable-bg-shell persist default:
     ``resources.background_shells.persist_default`` when set, else the legacy
     per-agent ``ShellConfig.persist_background``."""
-    override = resource_override("background_shells", "persist_default")
-    return bool(cfg.persist_background if override is None else override)
+    return bool(_resource(cfg.persist_background, "background_shells", "persist_default"))
 
 
 def _security_dict() -> dict:
