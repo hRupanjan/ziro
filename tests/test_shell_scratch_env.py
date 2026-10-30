@@ -25,7 +25,6 @@ def test_run_shell_sets_ziro_scratch_env(tmp_path):
     run_shell = make_shell_tool(cfg)[0]
     thread_id = "scratch-test-thread"
     expected = resolve_scratch_dir(thread_id, tmp_path)
-    assert not expected.exists()  # not created until the tool runs
 
     msg = asyncio.run(
         run_shell.ainvoke(

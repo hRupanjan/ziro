@@ -30,7 +30,7 @@ def _ws(tmp_path: Path) -> Path:
 @pytest.mark.parametrize("tid", _HOSTILE)
 def test_scratch_dir_stays_one_level_under_the_workspace_key(tmp_path, temp, tid):
     ws = _ws(tmp_path)
-    key_dir = (temp / "ziro" / paths.workspace_key(ws)).resolve()
+    key_dir = (paths.scratch_root() / paths.workspace_key(ws)).resolve()
     assert paths.resolve_scratch_dir(tid, ws).resolve().parent == key_dir
 
 
@@ -38,7 +38,7 @@ def test_clearing_a_traversal_thread_deletes_nothing_outside_temp(tmp_path, temp
     ws = _ws(tmp_path)
     victim = tmp_path / "outer" / "victim.txt"
     victim.write_text("keep")
-    paths.resolve_scratch_dir("other", ws).mkdir(parents=True)  # the key dir exists once any thread used scratch
+    paths.resolve_scratch_dir("other", ws)  # the key dir exists once any thread used scratch
     sc.clear_thread_scratch("../../..", ws)
     assert victim.read_text() == "keep"
     assert temp.is_dir()
@@ -66,9 +66,8 @@ def test_gc_sweep_never_deletes_through_a_symlinked_key_dir(tmp_path, temp):
     (outside / "precious").mkdir(parents=True)
     old = time.time() - 30 * 86400
     os.utime(outside / "precious", (old, old))
-    (temp / "ziro").mkdir()
     try:
-        (temp / "ziro" / "proj-deadbeef").symlink_to(outside, target_is_directory=True)
+        (paths.scratch_root() / "proj-deadbeef").symlink_to(outside, target_is_directory=True)
     except OSError:
         pytest.skip("symlinks unavailable")
     sc.gc_sweep(ttl_days=7)
@@ -78,7 +77,6 @@ def test_gc_sweep_never_deletes_through_a_symlinked_key_dir(tmp_path, temp):
 def test_gc_sweep_still_removes_old_dirs_inside_the_root(tmp_path, temp):
     ws = _ws(tmp_path)
     d = paths.resolve_scratch_dir("t1", ws)
-    d.mkdir(parents=True)
     old = time.time() - 30 * 86400
     os.utime(d, (old, old))
     assert sc.gc_sweep(ttl_days=7) == 1
@@ -95,26 +93,15 @@ def _old_dir_in(root: Path) -> Path:
 
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX ownership")
 def test_gc_sweep_ignores_a_ziro_root_another_user_linked(tmp_path, temp, monkeypatch):
-    # a shared /tmp lets another user plant <temp>/ziro first, as a link to the victim's home
+    # a shared /tmp lets another user plant the scratch root first, as a link to the victim's home
     victim = _old_dir_in(tmp_path / "home")
+    monkeypatch.setattr(paths, "_SCRATCH_FALLBACK", {})
     try:
-        (temp / "ziro").symlink_to(tmp_path / "home", target_is_directory=True)
+        (temp / f"ziro-{os.getuid()}").symlink_to(tmp_path / "home", target_is_directory=True)
     except OSError:
         pytest.skip("symlinks unavailable")
-    owner = os.lstat(temp / "ziro").st_uid
-    monkeypatch.setattr(os, "getuid", lambda: owner + 1)
     assert sc.gc_sweep(ttl_days=7) == 0
     assert victim.is_dir()
-
-
-def test_gc_sweep_still_sweeps_a_ziro_root_you_linked_yourself(tmp_path, temp):
-    old = _old_dir_in(tmp_path / "big-disk")
-    try:
-        (temp / "ziro").symlink_to(tmp_path / "big-disk", target_is_directory=True)
-    except OSError:
-        pytest.skip("symlinks unavailable")
-    assert sc.gc_sweep(ttl_days=7) == 1
-    assert not old.exists()
 
 
 _DEVICES = {"con", "prn", "aux", "nul", *(f"{p}{n}" for p in ("com", "lpt") for n in range(10))}

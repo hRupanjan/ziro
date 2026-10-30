@@ -32,6 +32,8 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import stat
+import sys
 import tempfile
 from pathlib import Path
 
@@ -220,15 +222,51 @@ def thread_dirname(thread_id: str) -> str:
     return f"{prefix}-{digest}"
 
 
+_SCRATCH_FALLBACK: dict[str, Path] = {}  # temp dir -> this process's private fallback root
+
+
 def scratch_root() -> Path:
-    return Path(tempfile.gettempdir()) / "ziro"
+    """This user's private scratch root, created on first use (#223).
+
+    POSIX: ``<temp>/ziro-<uid>``, mode 0o700, used only while it is a real dir (not a
+    link) owned by us with no group/other bits. A shared ``/tmp`` lets anyone create that
+    name first; such a dir is left alone (never chmodded or deleted) and this process
+    falls back to a fresh ``mkdtemp`` folder, which the OS temp cleaner ages out.
+    Windows: ``%TEMP%`` is already per-user, so ``<temp>/ziro`` with its inherited ACL."""
+    temp = tempfile.gettempdir()
+    if sys.platform == "win32":
+        root = Path(temp) / "ziro"
+        root.mkdir(exist_ok=True)
+        return root
+    if temp in _SCRATCH_FALLBACK:
+        return _SCRATCH_FALLBACK[temp]
+    uid = os.getuid()
+    root = Path(temp) / f"ziro-{uid}"
+    try:
+        os.mkdir(root, 0o700)
+        os.chmod(root, 0o700)  # the umask may have dropped bits; never adds group/other
+    except FileExistsError:
+        pass
+    st = os.lstat(root)
+    if stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o077:
+        return root
+    from loguru import logger
+
+    fallback = Path(tempfile.mkdtemp(prefix=f"ziro-{uid}-"))
+    logger.warning("scratch root {} is not a private folder you own; using {}", root, fallback)
+    _SCRATCH_FALLBACK[temp] = fallback
+    return fallback
 
 
 def resolve_scratch_dir(thread_id: str, workspace: Path | None = None) -> Path:
-    """Per-thread scratch under platform temp: ``<temp>/ziro/<key>/<thread_dirname>``.
-    Created lazily by callers, not here."""
-    root = workspace or resolve_workspace_root()
-    return scratch_root() / workspace_key(root) / thread_dirname(thread_id)
+    """Per-thread scratch under the private root: ``<root>/<key>/<thread_dirname>``,
+    both levels created here with mode 0o700 (inherited ACL on Windows, see :func:`scratch_root`)."""
+    key_dir = scratch_root() / workspace_key(workspace or resolve_workspace_root())
+    thread_dir = key_dir / thread_dirname(thread_id)
+    mode = 0o777 if sys.platform == "win32" else 0o700  # 3.13+ Windows maps 0o700 to an owner-only ACL
+    key_dir.mkdir(mode=mode, exist_ok=True)
+    thread_dir.mkdir(mode=mode, exist_ok=True)
+    return thread_dir
 
 
 def resolve_config_layers() -> list[Path]:
