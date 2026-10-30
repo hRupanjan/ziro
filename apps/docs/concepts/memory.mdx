@@ -21,8 +21,9 @@ that thread, confined against path escapes, size-capped, and garbage-collected o
 a TTL. On Linux and macOS that directory lives in `<temp>/ziro-<uid>`, readable only by
 you; if someone else created that folder first (or it is a link, or other users can
 open it), Ziro leaves it alone and uses a fresh private folder for that run. On Windows
-it is `%TEMP%\ziro`, which is already per-user. Scratch left in the old shared
-`<temp>/ziro` folder is not cleaned by Ziro; your OS temp cleaner removes it.
+it is `%TEMP%\ziro`, which is already per-user. On Linux and macOS, scratch left in the old shared
+`<temp>/ziro` folder is not moved or cleaned by Ziro: a thread resumed after the
+upgrade starts with an empty scratchpad, and your OS temp cleaner removes the old files.
 
 <Note>
 This page is in progress. It will cover the `memory` section of `settings.yaml`

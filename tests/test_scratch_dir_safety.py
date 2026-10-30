@@ -92,8 +92,9 @@ def _old_dir_in(root: Path) -> Path:
 
 
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX ownership")
-def test_gc_sweep_ignores_a_ziro_root_another_user_linked(tmp_path, temp, monkeypatch):
-    # a shared /tmp lets another user plant the scratch root first, as a link to the victim's home
+def test_gc_sweep_never_follows_a_linked_root_even_your_own(tmp_path, temp, monkeypatch):
+    # another user can plant the root as a link to your home; a link you made yourself was
+    # swept before #223 and is refused too now (move scratch by setting TMPDIR instead)
     victim = _old_dir_in(tmp_path / "home")
     monkeypatch.setattr(paths, "_SCRATCH_FALLBACK", {})
     try:
