@@ -14,7 +14,7 @@ import ziro.llm.custom as custom
 
 def test_commit_custom_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     f = tmp_path / "custom_providers.json"
-    monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", f)
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
     persisted: dict[str, str] = {}
     monkeypatch.setattr(custom, "persist_env",
                          lambda updates: persisted.update(updates), raising=False)
@@ -33,7 +33,7 @@ def test_commit_custom_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
 
 def test_commit_rejects_builtin_label(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", tmp_path / "c.json")
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
     with pytest.raises(ValueError):
         custom.commit_custom_provider(label="openrouter", style="openai",
                                        base_url="x", api_key="k",
@@ -41,7 +41,7 @@ def test_commit_rejects_builtin_label(tmp_path: Path, monkeypatch: pytest.Monkey
 
 
 def test_commit_rejects_bad_headers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", tmp_path / "c.json")
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
     with pytest.raises(ValueError):
         custom.commit_custom_provider(label="acme", style="openai", base_url="x",
                                        api_key="k", extra_headers_json="{bad",
@@ -49,7 +49,7 @@ def test_commit_rejects_bad_headers(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 
 def test_commit_rejects_bad_style(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", tmp_path / "c.json")
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
     with pytest.raises(ValueError):
         custom.commit_custom_provider(label="acme", style="bogus", base_url="x",
                                        api_key="k", extra_headers_json="",
@@ -57,7 +57,7 @@ def test_commit_rejects_bad_style(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
 
 def test_commit_rejects_empty_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", tmp_path / "c.json")
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
     with pytest.raises(ValueError):
         custom.commit_custom_provider(label="acme", style="openai", base_url="x",
                                        api_key="k", extra_headers_json="",
@@ -68,7 +68,7 @@ def test_commit_registers_live(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     """After commit, the label resolves through the real registry in this
     process — no restart needed (the wizard advances straight to the model
     section, which reads the live provider list)."""
-    monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", tmp_path / "c.json")
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
     monkeypatch.setattr(custom, "persist_env", lambda updates: None, raising=False)
 
     custom.commit_custom_provider(

@@ -83,10 +83,10 @@ def test_title_uses_the_sessions_live_pair_over_the_agent_pin(env, built):
 
 
 def test_title_on_a_custom_provider(env, built, tmp_path):
-    f = tmp_path / "custom_providers.json"
+    f = tmp_path / "home" / "custom_providers.json"
+    f.parent.mkdir()
     f.write_text('{"acme": {"style": "openai", "base_url": "http://127.0.0.1:9/acme", '
                  '"headers": {}, "models": ["acme-sm"]}}', encoding="utf-8")
-    env.setattr(custom, "CUSTOM_PROVIDERS_FILE", f)
     env.setenv("ACME_API_KEY", "sk-acme")
     providers: dict = {}
     custom.register_custom_providers(providers)

@@ -360,6 +360,7 @@ Graph is provider-agnostic. Top level = cross-provider infra only; each provider
 - **Custom providers** (`ziro/llm/custom.py`): user labels in `~/.ziro/custom_providers.json`
   (`{style: openai|anthropic, base_url, headers, models}`), each minted as a first-class `ProviderSpec`
   reusing the native adapter named by `style`. Tolerant — bad entry/collision skipped, never fatal.
+  The file is per home (`custom_providers_file()`, under `ZIRO_HOME`); never read another home's.
   A header value may hold `{thread_id}` (`{session_id}`): the OpenAI/Anthropic/OpenRouter adapters fill
   it per request from the call's thread id (`adapter.split_session_headers`/`session_headers`).
   F54: OpenAI requests carry `prompt_cache_key` and OpenRouter requests `x-session-id`, both a sha256 of

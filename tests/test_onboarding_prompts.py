@@ -58,12 +58,9 @@ def test_wizard_console_custom_provider_branch(iso, monkeypatch):
     dropping "key" from its remaining sections."""
     import os
 
-    import ziro.llm.custom as custom
     import ziro.llm.registry as registry
     from ziro_cli.onboarding import prompts
     from ziro_cli.onboarding.flow import FlowState
-
-    monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", iso / "custom_providers.json")
 
     inputs = iter([
         "custom",                 # provider prompt -> open the custom form
@@ -102,12 +99,9 @@ def test_wizard_console_custom_provider_reprompts_on_bad_form(iso, monkeypatch):
     the TUI form staying open with the error shown in its status line."""
     import os
 
-    import ziro.llm.custom as custom
     import ziro.llm.registry as registry
     from ziro_cli.onboarding import prompts
     from ziro_cli.onboarding.flow import FlowState
-
-    monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", iso / "custom_providers.json")
 
     inputs = iter([
         "custom",                 # provider prompt -> open the custom form
