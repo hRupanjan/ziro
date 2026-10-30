@@ -9,7 +9,7 @@ import yaml
 
 from ziro.core.settings_io import SECTION_MAP
 
-Kind = Literal["layer", "agent", "split", "registry", "flavour", "models"]
+Kind = Literal["layer", "agent", "split", "registry", "flavour", "models", "subagent"]
 
 
 @dataclass(frozen=True)
@@ -34,7 +34,8 @@ def _sections_in(path: Path) -> set[str]:
 def discover() -> tuple[list[ConfigFile], set[str]]:
     """``(files, agent ids)``. Agent ids are every agent folder in any layer,
     the same set ``all_agent_profiles`` enumerates."""
-    from ziro.core.agent_profiles import _agents_root, _flavours_root, _untrusted_project_ziro
+    from ziro.core.agent_md import find_agent_mds
+    from ziro.core.agent_profiles import _agents_root, _flavours_root, _subagents_root, _untrusted_project_ziro
     from ziro.core.paths import PACKAGE_ROOT, project_config_dir, resolve_config_layers
 
     untrusted = _untrusted_project_ziro()
@@ -59,6 +60,8 @@ def discover() -> tuple[list[ConfigFile], set[str]]:
         add("models", layer / "models.yaml")
         for fname, section in sorted(SECTION_MAP.items()):
             add("split", layer / fname, section)
+        for md in find_agent_mds(_subagents_root(layer)):
+            add("subagent", md)
         aroot = _agents_root(layer)
         add("registry", aroot / "registry.yaml")
         if aroot.is_dir():

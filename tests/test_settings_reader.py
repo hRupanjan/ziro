@@ -90,6 +90,31 @@ def test_dangerous_section_dropped_from_untrusted_project(tmp_path, monkeypatch)
     assert prof._section("tools") == {"search_k": 3}  # safe section still read
 
 
+def test_untrusted_project_cannot_reopen_subagent_routing(tmp_path, monkeypatch):
+    """F43: an untrusted project's ``subagents.routing`` is dropped (it could
+    clear the user's provider allowlist), the rest of its section still merges;
+    a trusted project's routing applies."""
+    proj, user = tmp_path / "proj", tmp_path / "user"
+    _write(
+        _layer_agent_dir(user) / "settings.yaml",
+        {"subagents": {"routing": {"enabled": False, "allowed_providers": ["openrouter"]}}},
+    )
+    _write(
+        _layer_agent_dir(proj) / "subagent_policy.yaml",
+        {"routing": {"enabled": True, "allowed_providers": []}, "max_depth": 2},
+    )
+    monkeypatch.setattr(
+        "ziro.core.agent_profiles.resolve_config_layers", lambda: [proj, user]
+    )
+    monkeypatch.setattr("ziro.core.agent_profiles._untrusted_project_ziro", lambda: proj)
+    policy = _profile().load_subagent_policy()
+    assert policy.routing.enabled is False
+    assert policy.routing.allowed_providers == ["openrouter"]
+    assert policy.max_depth == 2
+    monkeypatch.setattr("ziro.core.agent_profiles._untrusted_project_ziro", lambda: None)
+    assert _profile().load_subagent_policy().routing.allowed_providers == []
+
+
 # --- ResourcesConfig --------------------------------------------------------
 
 

@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from ziro.tools.registry import ToolRegistry
 
 from langchain_core.messages import ToolMessage
+from loguru import logger
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, InjectedToolCallId, tool
 from langgraph.prebuilt import InjectedState
@@ -29,6 +30,15 @@ from langgraph.types import Command
 
 from ziro.core.background import resolve_background
 from ziro.subagents.models import SpawnPolicy, SubagentRunResult
+from ziro.subagents.routes import (
+    Refusal,
+    Route,
+    enumerate_routes,
+    legal_routes,
+    refusal_text,
+    render_route_menu,
+    validate_route,
+)
 from ziro.subagents.orchestrator import (
     SpawnContext,
     count_background_subagents,
@@ -99,15 +109,23 @@ def _enumerate_children(
             suffix = " [tools: inherited from parent]"
         else:
             suffix = f" [tools: {', '.join(tools)}]" if tools else ""
+        requires = tuple(getattr(p, "requires", ()) or ())
+        if requires:
+            suffix += f" [requires: {', '.join(requires)}]"
         lines.append(f"{p.agent_id}: {p.description or p.name}{suffix}")
     return "; ".join(lines) if lines else "(none configured)"
 
 
 def _render(result: SubagentRunResult) -> str:
+    tag = ""
+    if result.chosen_by == "parent":
+        parts = [f"route {result.route}" if result.route else "", f"model {result.model}" if result.model else "",
+                 f"effort {result.effort}" if result.effort else ""]
+        tag = f" ({', '.join(x for x in parts if x)})"
     if result.status == "completed":
-        text = f"[subagent {result.agent_id} → {result.run_id}]\n{result.summary}"
+        text = f"[subagent {result.agent_id} → {result.run_id}]{tag}\n{result.summary}"
     else:
-        text = f"[subagent {result.agent_id} {result.status}] {result.summary}" + (
+        text = f"[subagent {result.agent_id} {result.status}]{tag} {result.summary}" + (
             f" ({result.error})" if result.error else ""
         )
     if result.withheld:
@@ -140,6 +158,43 @@ def _plugin_gate(agent_id: str, config: RunnableConfig) -> str | None:
     return None
 
 
+def _check_route(
+    agent_id: str,
+    raw: str | None,
+    effort: str | None,
+    config: RunnableConfig,
+    spawn_ctx: SpawnContext | None,
+    policy: SpawnPolicy,
+) -> Route | str | None:
+    """Validate a parent's ``route``/``effort`` before anything starts.
+
+    ``None``: nothing to validate (no route, no effort, child has no
+    ``requires``). ``str``: the refusal ToolMessage text. ``Route``: valid; it
+    is handed on as ``route=`` only when ``raw`` was set."""
+    from ziro.core.config import get_default_provider
+    from ziro.subagents import orchestrator
+
+    try:
+        profile = orchestrator._child_profile(agent_id, getattr(spawn_ctx, "subagents", None))
+    except Exception:  # noqa: BLE001 - an unknown child is denied later by run_subagent
+        profile = None
+    requires = tuple(getattr(profile, "requires", ()) or ())
+    if raw is None and effort is None and not requires:
+        return None
+    parent = (config.get("configurable") or {}).get("provider") or get_default_provider()
+    default_model = None
+    if raw is None and profile is not None:
+        candidates, _ = orchestrator.resolve_subagent_run_config(agent_id, parent, profile, policy)
+        default_model = candidates[0] if candidates else None
+    out = validate_route(
+        raw, effort, requires=requires, policy=policy,
+        parent_provider=parent, default_model=default_model,
+    )
+    if isinstance(out, Refusal):
+        return refusal_text(agent_id, out, legal_routes(enumerate_routes(policy), requires))
+    return out
+
+
 def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
     child_menu = _enumerate_children(
         policy,
@@ -156,6 +211,8 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         state: Annotated[dict, InjectedState],
         config: Annotated[RunnableConfig, InjectedToolArg],
         background: bool = False,
+        route: str | None = None,
+        effort: str | None = None,
     ) -> Command:
         """Delegate a self-contained subtask to a specialized child agent that runs
         in ISOLATED context and returns one concise result. The child CANNOT see
@@ -170,10 +227,18 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
 
         Note: this agent's subagent policy may force foreground or background
         regardless of what you pass here, and a headless run always blocks.
+
+        ``route`` is ``instance:tier`` from the Routes list below (a bare tier
+        means that tier on your own provider). ``effort`` is one of high,
+        medium, low, off, xhigh, max.
         """
         gate = _plugin_gate(agent_id, config)
         if gate is not None:
             return Command(update={"messages": [ToolMessage(gate, tool_call_id=tool_call_id)]})
+        checked = _check_route(agent_id, route, effort, config, spawn_ctx, policy)
+        if isinstance(checked, str):
+            return Command(update={"messages": [ToolMessage(checked, tool_call_id=tool_call_id)]})
+        chosen = checked if route is not None else None
         configurable = config.get("configurable") or {}
         thread_id = configurable.get("thread_id") or "_default"
         from ziro.core.resources import subagent_caps
@@ -209,7 +274,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
             agent_id, task, state=state, config=config,
             spawn_ctx=spawn_ctx, policy=policy,
             on_done=getattr(spawn_ctx, "on_subagent_done", None),
-            detached=detach,
+            detached=detach, route=chosen, effort=effort,
         )
         if detach:
             return Command(update={"messages": [ToolMessage(
@@ -279,7 +344,8 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         state: Annotated[dict, InjectedState],
         config: Annotated[RunnableConfig, InjectedToolArg],
     ) -> Command:
-        """Parallel fan-out: run several children concurrently. tasks=[{agent_id, task}].
+        """Parallel fan-out: run several children concurrently. tasks=[{agent_id, task, route?, effort?}]
+        (route and effort as for spawn_subagent).
         Gated by enable_parallel; max_parallel bounds how many run at once. Returns a
         handle per child, which you wait on with read_subagent(handle, wait_s=60).
         A headless run blocks and returns one result block per child instead. Prefer
@@ -297,6 +363,23 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
                 f"These subagents are inactive plugins in this thread: {names}. "
                 "Enable them with /plugins enable <id> or drop them.",
                 tool_call_id=tool_call_id)]})
+        # Every task validates before any child starts: one bad route refuses the batch.
+        checked_tasks: list[dict] = []
+        for t in tasks:
+            raw, eff = t.get("route"), t.get("effort")
+            checked = _check_route(
+                str(t.get("agent_id", "")), None if raw is None else str(raw),
+                None if eff is None else str(eff), config, spawn_ctx, policy,
+            )
+            if isinstance(checked, str):
+                return Command(update={"messages": [ToolMessage(checked, tool_call_id=tool_call_id)]})
+            task_copy = {k: v for k, v in t.items() if k not in ("route", "effort")}
+            if raw is not None:
+                task_copy["route"] = checked
+            if eff is not None:
+                task_copy["effort"] = str(eff)
+            checked_tasks.append(task_copy)
+        tasks = checked_tasks
 
         configurable = config.get("configurable") or {}
         interactive = bool(configurable.get("interactive"))
@@ -355,7 +438,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
                 str(t["agent_id"]), str(t["task"]), state=local_state, config=config,
                 spawn_ctx=spawn_ctx, policy=policy,
                 on_done=getattr(spawn_ctx, "on_subagent_done", None),
-                detached=True, gate_parallel=True,
+                detached=True, gate_parallel=True, route=t.get("route"), effort=t.get("effort"),
             ))
         listing = "\n".join(
             f"  {h}: {t['agent_id']}" for h, t in zip(handles, tasks)
@@ -422,6 +505,14 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
     # LLM sees which children are dispatchable (docstrings must be literals, so we
     # extend the resolved tool description here rather than at definition time).
     spawn_subagent.description = f"{spawn_subagent.description}\nChildren available: {child_menu}"
+    if policy.routing.enabled:
+        try:
+            routes = enumerate_routes(policy)
+        except Exception as exc:  # noqa: BLE001 - a broken catalog or config must not break graph build
+            logger.warning("subagent route menu unavailable: {}", exc)
+            routes = []
+        if routes:
+            spawn_subagent.description += "\n" + render_route_menu(routes)
 
     # Every tool registers unconditionally. Gating read/kill on a background flag
     # is what made a blocking child unstoppable.

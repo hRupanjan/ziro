@@ -2293,6 +2293,34 @@
       "title": "RetryConfig",
       "type": "object"
     },
+    "RoutingPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed_providers": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Providers",
+          "type": "array"
+        },
+        "allowed_tiers": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Tiers",
+          "type": "array"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        }
+      },
+      "title": "RoutingPolicy",
+      "type": "object"
+    },
     "ShellConfig": {
       "additionalProperties": false,
       "properties": {
@@ -2553,6 +2581,14 @@
           "default": true,
           "title": "Notify On Completion",
           "type": "boolean"
+        },
+        "routing": {
+          "$ref": "#/$defs/RoutingPolicy",
+          "default": {
+            "allowed_providers": [],
+            "allowed_tiers": [],
+            "enabled": true
+          }
         },
         "timeout_s": {
           "default": 300.0,

@@ -284,11 +284,11 @@
 **Interfaces:**
 - Produces: `class RoutingPolicy(BaseModel): enabled: bool = True; allowed_providers: list[str] = []; allowed_tiers: list[str] = []`; `SpawnPolicy.routing: RoutingPolicy = RoutingPolicy()`.
 
-- [ ] **Step 1: Write the failing test** `test_spawn_policy_routing_defaults_and_parse`: `SpawnPolicy().routing == RoutingPolicy(enabled=True, allowed_providers=[], allowed_tiers=[])`; `SpawnPolicy.model_validate({"routing": {"enabled": False, "allowed_tiers": ["fast_execution"]}}).routing.allowed_tiers == ["fast_execution"]`.
-- [ ] **Step 2: Run** it. Expected: FAIL.
-- [ ] **Step 3: Implement**; field comment documents spec 5.4 semantics. Run `uv run ziro schema --write`.
-- [ ] **Step 4: Run** the test file, `uv run ziro schema --check`, `uv run pytest tests/test_config_doctor.py::test_bundled_and_repo_config_clean -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** (include regenerated schemas) `feat(subagents): routing block in subagent policy`.
+- [x] **Step 1: Write the failing test** `test_spawn_policy_routing_defaults_and_parse`: `SpawnPolicy().routing == RoutingPolicy(enabled=True, allowed_providers=[], allowed_tiers=[])`; `SpawnPolicy.model_validate({"routing": {"enabled": False, "allowed_tiers": ["fast_execution"]}}).routing.allowed_tiers == ["fast_execution"]`.
+- [x] **Step 2: Run** it. Expected: FAIL.
+- [x] **Step 3: Implement**; field comment documents spec 5.4 semantics. Run `uv run ziro schema --write`.
+- [x] **Step 4: Run** the test file, `uv run ziro schema --check`, `uv run pytest tests/test_config_doctor.py::test_bundled_and_repo_config_clean -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** (include regenerated schemas) `feat(subagents): routing block in subagent policy`.
 
 ### Task 12: `requires:` frontmatter
 
@@ -299,13 +299,13 @@
 **Interfaces:**
 - Produces: `REQUIREMENTS: tuple[str, ...] = ("vision", "reasoning", "long_context")`; `def parse_requires(frontmatter: Mapping[str, object]) -> tuple[tuple[str, ...], list[str]]` (`(known in file order deduped, unknown)`; a non-list value gives `((), [repr(value)])`); `AgentProfile.requires: tuple[str, ...] = ()`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_parse_requires`: `parse_requires({"requires": ["vision", "telepathy", "vision", "reasoning"]}) == (("vision", "reasoning"), ["telepathy"])`; `parse_requires({}) == ((), [])`.
   - `test_subagent_profile_reads_requires`: a tmp `x.agent.md` with `requires: [long_context, nope]` loaded via `_load_subagent_md` -> `profile.requires == ("long_context",)`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_subagent_md.py -q -p no:cacheprovider`. Expected: FAIL.
-- [ ] **Step 3: Implement**; `subagent_profile` sets `requires=parse_requires(frontmatter)[0]` and logs `logger.warning` naming unknown values.
-- [ ] **Step 4: Run** the file. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(subagents): requires frontmatter on agent.md`.
+- [x] **Step 2: Run** `uv run pytest tests/test_subagent_md.py -q -p no:cacheprovider`. Expected: FAIL.
+- [x] **Step 3: Implement**; `subagent_profile` sets `requires=parse_requires(frontmatter)[0]` and logs `logger.warning` naming unknown values.
+- [x] **Step 4: Run** the file. Expected: PASS.
+- [x] **Step 5: Commit** `feat(subagents): requires frontmatter on agent.md`.
 
 ### Task 13: `subagents/routes.py`
 
@@ -326,7 +326,7 @@
   - `def render_route_menu(routes: Sequence[Route], cap: int = MENU_CAP) -> str` (decision 19).
   - `def refusal_text(agent_id: str, refusal: Refusal, legal: Sequence[Route]) -> str` (decision 18).
 
-- [ ] **Step 1: Write the failing tests** (autouse fixture: seed openrouter `_CATALOG` with `"o/plan"`, `"o/exec"`, `"o/fast"` all params `{"tools", "reasoning", "image_url"}` ctx `200000`, plus `"o/blind"` params `{"tools"}` ctx `None`, plus `"o/notools"` params `{"reasoning"}`; env `OPENROUTER_{PLANNING,EXECUTION,FAST_EXECUTION}_MODEL` = `o/plan`, `o/exec`, `o/fast`; `ANTHROPIC_PLANNING_MODEL=claude-opus-4-8`; `monkeypatch.delenv("OPENAI_API_KEY", raising=False)`):
+- [x] **Step 1: Write the failing tests** (autouse fixture: seed openrouter `_CATALOG` with `"o/plan"`, `"o/exec"`, `"o/fast"` all params `{"tools", "reasoning", "image_url"}` ctx `200000`, plus `"o/blind"` params `{"tools"}` ctx `None`, plus `"o/notools"` params `{"reasoning"}`; env `OPENROUTER_{PLANNING,EXECUTION,FAST_EXECUTION}_MODEL` = `o/plan`, `o/exec`, `o/fast`; `ANTHROPIC_PLANNING_MODEL=claude-opus-4-8`; `monkeypatch.delenv("OPENAI_API_KEY", raising=False)`):
   - `test_enumerate_routes_credentialed_times_tiers`: names are `["openrouter:planning", "openrouter:execution", "openrouter:fast_execution", "anthropic:planning", "anthropic:execution", "anthropic:fast_execution"]`; after `OPENROUTER_EXECUTION_MODEL=o/notools` `openrouter:execution` is gone; with `routing.enabled=False` it is `[]`; with `allowed_providers=["anthropic"], allowed_tiers=["planning"]` it is `["anthropic:planning"]`.
   - `test_parse_normalises_and_refuses`: `validate_route(" anthropic:Planning ", None, requires=(), policy=SpawnPolicy(), parent_provider="openrouter")` is a `Route` with `name == "anthropic:planning"` and `model == "claude-opus-4-8"`; bare `"planning"` -> `name == "openrouter:planning"`; `"anthropic:planning:x"`, `"anthropic/claude-opus"`, `"openrouter:o/plan"`, `""` -> `Refusal.check == "parse"`.
   - `test_each_check_refuses` (one assertion per check): `"openai:planning"` -> `"credential"`; `routing.enabled=False` -> `"policy"`; `allowed_tiers=["fast_execution"]` with `"openrouter:planning"` -> `"policy"`; `OPENROUTER_PLANNING_MODEL=o/blind`, `requires=("vision",)` -> `"requires"`; `OPENROUTER_PLANNING_MODEL=o/notools` -> `"tools"`; effort `"extreme"` -> `"effort"`; `OPENROUTER_PLANNING_MODEL=o/blind` with effort `"high"` -> `"effort"` but effort `"off"` -> `Route`.
@@ -336,10 +336,10 @@
   - `test_credential_removed_mid_session_fails_closed`: `anthropic:planning` validates; then `monkeypatch.delenv("ANTHROPIC_API_KEY")` -> `"credential"`.
   - `test_menu_cap_and_grouping`: build 27 `Route`s by hand (instances `i1`..`i9`, 3 tiers each, caps with ctx `200000`, reasoning `True`, vision `None`) -> `render_route_menu(...)` first line `Routes (route="instance:tier"):`, contains `"  i1:planning -> m · 200k · reasoning ✓ vision ?"`, exactly 24 lines matching ` -> `, last line `"  i9: +3 more"`.
   - `test_menu_renders_unknown_when_catalog_empty`: `_CATALOG = {}` -> `render_route_menu(enumerate_routes(SpawnPolicy()))` contains `"openrouter:planning -> o/plan · ? · reasoning ? vision ?"`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_subagent_routes.py -q -p no:cacheprovider`. Expected: FAIL (ImportError).
-- [ ] **Step 3: Implement** the module (imports of config/registry inside functions). Check order per decision 15; the instance is checked against `credentialed_instances()` before `resolve_tier_model` builds an env name.
-- [ ] **Step 4: Run** the file. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(subagents): route enumeration, validation and menu`.
+- [x] **Step 2: Run** `uv run pytest tests/test_subagent_routes.py -q -p no:cacheprovider`. Expected: FAIL (ImportError).
+- [x] **Step 3: Implement** the module (imports of config/registry inside functions). Check order per decision 15; the instance is checked against `credentialed_instances()` before `resolve_tier_model` builds an env name.
+- [x] **Step 4: Run** the file. Expected: PASS.
+- [x] **Step 5: Commit** `feat(subagents): route enumeration, validation and menu`.
 
 ### Task 14: route and effort through the orchestrator
 
@@ -356,16 +356,16 @@
   - `start_background_subagent(..., route: "Route | None" = None, effort: str | None = None)`: forwards to `run_subagent` only the non-`None` ones (decision: test fakes have no such kwargs).
   - `SubagentRunResult.route: str | None = None`, `.effort: str | None = None`, `.model: str | None = None`, `.chosen_by: Literal["parent", "default"] = "default"`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `tests/test_subagent_model_policy.py::test_resolve_route_tier_and_effort_win`: profile with `model="${EXECUTION_MODEL}"`, `reasoning_effort="low"`; `OPENROUTER_PLANNING_MODEL=big/plan` -> `resolve_subagent_run_config("scout", "openrouter", profile, SpawnPolicy(), tier="planning", effort="high") == (["big/plan"], "high")`; without kwargs the result equals today's.
   - `test_literal_model_id_warns_once`: capture loguru (`logger.add(lambda m: seen.append(str(m)), level="WARNING")`); profile `model="openai/gpt-6"`; call twice -> returns `(["openai/gpt-6"], None)` both times and exactly one captured line contains `"models.yaml"`.
   - `tests/test_subagent_failover.py::test_route_runs_on_route_provider` (reuse `_wire`, do not patch `resolve_subagent_run_config`; `ANTHROPIC_PLANNING_MODEL=claude-opus-4-8`): parent cfg `provider="openrouter"`, `route=Route("anthropic", "planning", "claude-opus-4-8", <any caps>)` -> `_wire == [("anthropic", "claude-opus-4-8")]`, `res.chosen_by == "parent"`, `res.route == "anthropic:planning"`, `res.model == "claude-opus-4-8"`.
   - `test_two_routes_run_concurrently_on_two_providers`: `run_subagents([{"agent_id": "scout", "task": "a", "route": r_anthropic}, {"agent_id": "scout", "task": "b", "route": r_team}], ...)` with `r_team = Route("openrouter-team", "execution", "openai/gpt-6", caps)` (set `OPENROUTER_TEAM_EXECUTION_MODEL=openai/gpt-6`, since the tier re-resolves through `resolve_tier_model`) and a `_Graph` that records an `asyncio.Event` handshake (each waits for the other's start, 1 s timeout) -> both complete, `set(_wire) == {("anthropic", "claude-opus-4-8"), ("openrouter-team", "openai/gpt-6")}`. A third case with `openrouter` and `openrouter-team` routes asserts both provider labels reach `get_child_graph` distinctly.
   - `test_no_route_result_unchanged`: today's `test_failover_to_second_model` setup -> `res.chosen_by == "default"` and `res.route is None`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_subagent_model_policy.py tests/test_subagent_failover.py -q -p no:cacheprovider`. Expected: new tests FAIL.
-- [ ] **Step 3: Implement** per the Interfaces block and decisions 1, 21, 22. `get_child_graph` is unchanged (its cache key already holds provider, model, effort).
-- [ ] **Step 4: Run** `uv run pytest tests/test_subagent*.py tests/test_background_subagents.py tests/test_hooks_subagent_stop.py tests/test_hooks_lifecycle_sites.py tests/test_plugin_agent_spawn.py tests/test_spawn_ceiling.py -q -p no:cacheprovider`. Expected: PASS with no edits to existing tests.
-- [ ] **Step 5: Commit** `feat(subagents): run a child on its route's provider and tier`.
+- [x] **Step 2: Run** `uv run pytest tests/test_subagent_model_policy.py tests/test_subagent_failover.py -q -p no:cacheprovider`. Expected: new tests FAIL.
+- [x] **Step 3: Implement** per the Interfaces block and decisions 1, 21, 22. `get_child_graph` is unchanged (its cache key already holds provider, model, effort).
+- [x] **Step 4: Run** `uv run pytest tests/test_subagent*.py tests/test_background_subagents.py tests/test_hooks_subagent_stop.py tests/test_hooks_lifecycle_sites.py tests/test_plugin_agent_spawn.py tests/test_spawn_ceiling.py -q -p no:cacheprovider`. Expected: PASS with no edits to existing tests.
+- [x] **Step 5: Commit** `feat(subagents): run a child on its route's provider and tier`.
 
 ### Task 15: spawn tools take `route` and `effort`
 
@@ -381,7 +381,7 @@
   - `dispatch_subagents` docstring: `tasks=[{agent_id, task, route?, effort?}]`.
   - Private helper `_check_route(agent_id: str, raw: str | None, effort: str | None, config: RunnableConfig, spawn_ctx: SpawnContext | None, policy: SpawnPolicy) -> Route | str | None`: `None` = nothing to validate (decision 16), `str` = refusal text, `Route` = validated (only when `raw` is set is it passed on as `route=`).
 
-- [ ] **Step 1: Write the failing tests** (reuse Task 13's seeding fixture; build tools as `tests/test_subagents.py::test_spawn_subagent_tool_returns_toolmessage` does, with `orchestrator.run_subagent` patched to a fake that records its kwargs):
+- [x] **Step 1: Write the failing tests** (reuse Task 13's seeding fixture; build tools as `tests/test_subagents.py::test_spawn_subagent_tool_returns_toolmessage` does, with `orchestrator.run_subagent` patched to a fake that records its kwargs):
   - `test_spawn_with_route_passes_validated_route`: `args={"agent_id": "scout", "task": "t", "route": "anthropic:planning", "effort": "high", ...}` -> fake received `route.name == "anthropic:planning"` and `effort == "high"`.
   - `test_spawn_bad_route_refuses_without_running`: `route="anthropic:planning:x"` -> fake never called; the ToolMessage starts with `"[route refused: parse]"` and contains `"Legal routes for scout:"`.
   - `test_spawn_without_route_unchanged`: no `route`/`effort` -> fake called with no `route`/`effort` kwargs.
@@ -389,10 +389,10 @@
   - `test_dispatch_refuses_whole_batch_on_one_bad_route`: `enable_parallel=True`; tasks `[{"agent_id": "scout", "task": "a", "route": "anthropic:planning"}, {"agent_id": "scout", "task": "b", "route": "nope:planning"}]` -> fake never called; message contains `"[route refused: credential]"`.
   - `test_menu_and_requires_in_description`: `spawn.description` contains `'Routes (route="instance:tier"):'` and `"anthropic:planning -> claude-opus-4-8"`; with `orchestrator._spawnable_profiles` patched to `lambda subs: [AgentProfile(agent_id="seer", name="Seer", description="sees", config_dir=None, requires=("vision",))]` the description contains `"seer: sees"` and `"[requires: vision]"`; with `SpawnPolicy(routing={"enabled": False})` the description has no `"Routes ("`.
   - `test_render_suffix_only_when_chosen_by_parent`: `_render(SubagentRunResult(run_id="r", agent_id="a", status="completed", summary="s"))` is `"[subagent a → r]\ns"`; with `route="anthropic:planning", model="claude-opus-4-8", effort="high", chosen_by="parent"` the first line is `"[subagent a → r] (route anthropic:planning, model claude-opus-4-8, effort high)"`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_subagent_routes.py -q -p no:cacheprovider`. Expected: new tests FAIL.
-- [ ] **Step 3: Implement.** Parent provider = `configurable.get("provider") or get_default_provider()`. Requires come from `getattr(_child_profile(agent_id, getattr(spawn_ctx, "subagents", None)), "requires", ())` inside `try/except Exception` (falls back to `()`, as the `forced` lookup does). `dispatch_subagents` validates every task first, after the plugin gate and before both the headless and interactive paths, and replaces `t["route"]` with the `Route` object in a copied task list. Menu per decision 19. Write the docs edits.
-- [ ] **Step 4: Run** `uv run pytest tests/test_subagent_routes.py tests/test_subagents.py tests/test_subagent_sources.py tests/test_background_subagents.py tests/test_tui_background_subagents.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(subagents): route and effort on spawn tools`.
+- [x] **Step 2: Run** `uv run pytest tests/test_subagent_routes.py -q -p no:cacheprovider`. Expected: new tests FAIL.
+- [x] **Step 3: Implement.** Parent provider = `configurable.get("provider") or get_default_provider()`. Requires come from `getattr(_child_profile(agent_id, getattr(spawn_ctx, "subagents", None)), "requires", ())` inside `try/except Exception` (falls back to `()`, as the `forced` lookup does). `dispatch_subagents` validates every task first, after the plugin gate and before both the headless and interactive paths, and replaces `t["route"]` with the `Route` object in a copied task list. Menu per decision 19. Write the docs edits.
+- [x] **Step 4: Run** `uv run pytest tests/test_subagent_routes.py tests/test_subagents.py tests/test_subagent_sources.py tests/test_background_subagents.py tests/test_tui_background_subagents.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(subagents): route and effort on spawn tools`.
 
 ### Task 16: doctor checks for `requires:` and literal model ids
 
@@ -404,14 +404,14 @@
 - Consumes: `parse_requires`, `REQUIREMENTS` (Task 12), `parse_agent_md`, `TIER_TOKENS`.
 - Produces: `def check_subagent(f: ConfigFile, ctx: Context) -> list[Issue]`; effect `LITERAL_MODEL = "Runs on this model; literal ids are deprecated, map a tier in models.yaml."`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_subagent_md_unknown_requires_is_error`: project `.subagents/x.agent.md` with `requires: [vision, telepathy]` -> one issue at path `requires`, `severity == "error"`, message contains `"telepathy"`, `effect == E.IGNORED`.
   - `test_literal_model_id_warns`: project `.subagents/x.agent.md` with `model: openai/gpt-6` -> warning at `model`, `effect == E.LITERAL_MODEL`; project `agents/a/subagent_policy.yaml` with `model_defaults: {default: {openrouter: {model: [openai/gpt-6, "${EXECUTION_MODEL}"]}}}` -> exactly one warning at `model_defaults.default.openrouter.model.0`.
   - `test_bundled_and_repo_config_clean` stays green (bundled subagents use tier tokens, bundled `model_defaults` too).
-- [ ] **Step 2: Run** `uv run pytest tests/test_config_doctor.py -q -p no:cacheprovider`. Expected: new tests FAIL.
-- [ ] **Step 3: Implement**; `check_subagent` reads the file with `parse_agent_md` and reports with `parsed=None` (no line), `layer=f.layer`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_config_doctor*.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(doctor): requires values and literal subagent model ids`.
+- [x] **Step 2: Run** `uv run pytest tests/test_config_doctor.py -q -p no:cacheprovider`. Expected: new tests FAIL.
+- [x] **Step 3: Implement**; `check_subagent` reads the file with `parse_agent_md` and reports with `parsed=None` (no line), `layer=f.layer`.
+- [x] **Step 4: Run** `uv run pytest tests/test_config_doctor*.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(doctor): requires values and literal subagent model ids`.
 
 ### Task 17: PR 3 gates + PR
 

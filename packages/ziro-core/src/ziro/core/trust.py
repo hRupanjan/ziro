@@ -48,6 +48,10 @@ DANGEROUS_SECTIONS: frozenset[str] = frozenset(
     {"permissions", "mcp", "hooks", "plugins"}
 )
 
+# Keys inside an otherwise safe section that an untrusted project layer may not
+# set: ``subagents.routing`` would reopen routes the user's own policy closed.
+DANGEROUS_KEYS: dict[str, frozenset[str]] = {"subagents": frozenset({"routing"})}
+
 _TRUST_VERSION = 1
 
 

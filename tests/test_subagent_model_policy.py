@@ -104,3 +104,51 @@ def test_resolve_falls_through_to_default_when_agent_entry_missing_provider(monk
     models, effort = resolve_subagent_run_config("scout", "openrouter", profile, policy)
     assert models == ["default/openrouter-model"]
     assert effort == "low"
+
+
+def test_spawn_policy_routing_defaults_and_parse():
+    from ziro.subagents.models import RoutingPolicy, SpawnPolicy
+
+    assert SpawnPolicy().routing == RoutingPolicy(
+        enabled=True, allowed_providers=[], allowed_tiers=[]
+    )
+    policy = SpawnPolicy.model_validate(
+        {"routing": {"enabled": False, "allowed_tiers": ["fast_execution"]}}
+    )
+    assert policy.routing.allowed_tiers == ["fast_execution"]
+
+
+def test_resolve_route_tier_and_effort_win(monkeypatch):
+    from ziro.llm.model_tiers import resolve_tier_model
+    from ziro.subagents.models import SpawnPolicy
+    from ziro.subagents.orchestrator import resolve_subagent_run_config
+
+    monkeypatch.setenv("OPENROUTER_PLANNING_MODEL", "big/plan")
+    profile = _profile(model="${EXECUTION_MODEL}", reasoning_effort="low")
+    assert resolve_subagent_run_config(
+        "scout", "openrouter", profile, SpawnPolicy(), tier="planning", effort="high"
+    ) == (["big/plan"], "high")
+    assert resolve_subagent_run_config("scout", "openrouter", profile, SpawnPolicy()) == (
+        [resolve_tier_model("execution", "openrouter")],
+        "low",
+    )
+
+
+def test_literal_model_id_warns_once(monkeypatch):
+    from loguru import logger
+
+    from ziro.subagents import orchestrator
+    from ziro.subagents.models import SpawnPolicy
+
+    monkeypatch.setattr(orchestrator, "_LITERAL_WARNED", set())
+    seen: list[str] = []
+    sink = logger.add(lambda m: seen.append(str(m)), level="WARNING")
+    try:
+        profile = _profile(model="openai/gpt-6")
+        for _ in range(2):
+            assert orchestrator.resolve_subagent_run_config(
+                "scout", "openrouter", profile, SpawnPolicy()
+            ) == (["openai/gpt-6"], None)
+    finally:
+        logger.remove(sink)
+    assert sum("models.yaml" in line for line in seen) == 1

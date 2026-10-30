@@ -180,6 +180,9 @@ class AgentProfile:
     max_turns: int | None = None
     preload_skills: tuple[str, ...] = ()
     force_background: bool = False
+    # Capabilities every route for this subagent must have (``requires:`` in a
+    # built-in ``.agent.md``; see ``ziro/subagents/routes.py``). Plugin agents keep ().
+    requires: tuple[str, ...] = ()
     color: str | None = None
     agent_shell: bool = False
     auto_compact_window: int | None = None
@@ -286,20 +289,23 @@ class AgentProfile:
         project-layer split file (written by e.g. the capability manager) still
         overrides a bundled ``settings.yaml`` section. A *dangerous* section
         (permissions / mcp / hooks / plugins) is dropped from an untrusted project
-        layer. Returns ``None`` when no layer defines it, so the caller
+        layer, and so is a dangerous key of a safe section (``DANGEROUS_KEYS``).
+        Returns ``None`` when no layer defines it, so the caller
         default-constructs exactly as a missing file does today.
 
         A file with a YAML syntax error raises, unless ``skip_unreadable``: then
         that one layer is skipped with a ``ziro.config`` warning and the lower
         layers still apply."""
         from ziro.core.resources import _deep_merge
-        from ziro.core.trust import DANGEROUS_SECTIONS
+        from ziro.core.trust import DANGEROUS_KEYS, DANGEROUS_SECTIONS
 
         legacy = _LEGACY_FILE.get(name)
-        untrusted = _untrusted_project_ziro() if name in DANGEROUS_SECTIONS else None
+        drop_keys = DANGEROUS_KEYS.get(name, frozenset())
+        untrusted = _untrusted_project_ziro() if name in DANGEROUS_SECTIONS or drop_keys else None
         merged: dict | None = None
         for agent_dir, allow_settings in reversed(self._section_sources()):  # bundled → project
-            if untrusted is not None and _is_within(agent_dir, untrusted):
+            in_untrusted = untrusted is not None and _is_within(agent_dir, untrusted)
+            if in_untrusted and name in DANGEROUS_SECTIONS:
                 continue
             contribution: dict | None = None
             try:
@@ -319,6 +325,8 @@ class AgentProfile:
                 _config_log.warning("ignoring %s config in %s: %s", name, agent_dir, exc)
                 continue
             if contribution is not None:
+                if in_untrusted:
+                    contribution = {k: v for k, v in contribution.items() if k not in drop_keys}
                 merged = _deep_merge(merged or {}, contribution)
         return merged
 
@@ -803,6 +811,11 @@ def subagent_profile(
             agent_md_path=agent_md_path,
             definition=definition,
         )
+    from ziro.core.agent_md import parse_requires
+
+    requires, unknown = parse_requires(frontmatter)
+    if unknown:
+        _config_log.warning("subagent %s: ignoring unknown requires: %s", agent_id, ", ".join(unknown))
     return AgentProfile(
         agent_id=agent_id,
         name=_fm_str(frontmatter, "name") or agent_id,
@@ -816,6 +829,7 @@ def subagent_profile(
         skills=_fm_list(frontmatter, "skills"),
         omit_agents_md=_fm_bool(frontmatter, "omit_agents_md") or _fm_bool(frontmatter, "omitClaudeMd"),
         definition=definition,
+        requires=requires,
     )
 
 
