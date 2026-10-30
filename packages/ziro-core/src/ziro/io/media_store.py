@@ -66,13 +66,32 @@ def get(key: str) -> bytes | None:
 
 
 def clear_thread(thread_id: str, others: Iterable[str] = ()) -> None:
-    """Remove ``thread_id``'s media, and its pre-#219 dir unless an id in ``others`` maps there too.
+    """Remove ``thread_id``'s media, and its and its subagents' pre-#219 dirs unless an id in
+    ``others`` maps there too.
 
     shortcut: unindexed threads (namespaced subagent/job ids) are not in ``others``; their legacy
     dir is only at risk if an indexed id sanitizes to the same name. Drop once legacy dirs age out."""
     root = media_root()
     shutil.rmtree(root / thread_dir(thread_id), ignore_errors=True)
+    others = set(others)
+    known = {_fold(_legacy_dir(t)) for t in others}
     legacy = _legacy_dir(thread_id)
-    # lower(): on macOS/Windows "A_b" and "a_b" were one dir
-    if legacy.lower() not in {_legacy_dir(t).lower() for t in others}:
+    if _fold(legacy) not in known:
         shutil.rmtree(root / legacy, ignore_errors=True)
+    # a child ran on "<id>::sub::<agent>::<n>" (never indexed): its old dir is "<id>__sub__<agent>__<n>",
+    # a name no new-style dir has (they end in "-<hash>"); keep it if another id's child could own it
+    prefix = _legacy_dir(f"{thread_id}::sub::")
+    claimed = {_fold(_legacy_dir(f"{t}::sub::")) for t in others}
+    try:
+        names = [p.name for p in root.iterdir() if p.name.startswith(prefix)]
+    except OSError:
+        return
+    for name in names:
+        folded = _fold(name)
+        if re.fullmatch(r".*__\d+", name) and folded not in known and not folded.startswith(tuple(claimed)):
+            shutil.rmtree(root / name, ignore_errors=True)
+
+
+def _fold(name: str) -> str:
+    """Names one dir: macOS/Windows ignore case ("A_b" is "a_b"), Windows drops trailing dots ("a." is "a")."""
+    return name.lower().rstrip(".") if os.name == "nt" else name.lower()
