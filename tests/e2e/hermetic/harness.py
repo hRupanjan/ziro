@@ -465,7 +465,11 @@ class Tui:
         self.args = args
         self.cols, self.rows = cols, rows
         self.session = f"hermetic-{sandbox.token[:12]}"
-        self._env = sandbox.env()
+        # tui-test keeps its socket at $HOME/.tui-test/<session>.sock, and under xdist the sandbox HOME
+        # (.../popen-gwN/<test>/home) pushes that past the 107-byte AF_UNIX limit: the daemon never
+        # listens. tui-test gets a short HOME of its own; the TUI child still gets the sandbox's (start).
+        self._tt_home = tempfile.mkdtemp(prefix="tt-", dir="/tmp")
+        self._env = {**sandbox.env(), "HOME": self._tt_home}
 
     def _tt(self, *args: str, check: bool = True, timeout: float = 60.0) -> subprocess.CompletedProcess[str]:
         cp = subprocess.run(
@@ -486,7 +490,7 @@ class Tui:
 
     def start(self, ready_timeout_s: float = CALL_TIMEOUT_S) -> None:
         self._tt("run", "--cols", str(self.cols), "--rows", str(self.rows), "--cwd", str(self.sb.ws),
-                 "--", *ziro_argv(), *self.args)
+                 "--env", f"HOME={self.sb.home}", "--", *ziro_argv(), *self.args)
         self.wait_text(self.READY, ready_timeout_s)
 
     def screen(self) -> str:
@@ -552,6 +556,7 @@ class Tui:
     def close(self) -> None:
         self._tt("close", check=False, timeout=30)
         self._tt("daemon", "stop", check=False, timeout=30)
+        shutil.rmtree(self._tt_home, ignore_errors=True)
 
 
 _SPINNER = re.compile("[\u2800-\u28ff]")
