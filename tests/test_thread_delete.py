@@ -93,3 +93,69 @@ async def test_purge_thread_never_raises(ws, monkeypatch):
     monkeypatch.setattr(cp_mod, "get_checkpointer", fake_get_checkpointer)
 
     await cp_mod.purge_thread("nope")  # must not raise
+
+
+@pytest.fixture()
+def media(ws, monkeypatch):
+    from ziro.io import media_store
+
+    monkeypatch.setattr(media_store, "DATA_DIR", ws / "data")
+    return media_store
+
+
+async def test_delete_keeps_media_of_a_fork_source(ws, media):
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.state.threads_index import fork_entry, load_index
+
+    key = media.put(b"PNG", ".png", "src")
+    fork_entry("src", "f1", title=None, message_id="m")
+    stub = _StubCheckpointer()
+    await delete_thread("src", checkpointer=stub)
+    assert media.get(key) == b"PNG"
+    assert "src" not in load_index()
+    assert stub.deleted == ["src"]
+
+
+async def test_delete_unforked_thread_still_clears_media(ws, media):
+    from ziro.memory.checkpointer import delete_thread
+
+    key = media.put(b"PNG", ".png", "src")
+    await delete_thread("src", checkpointer=_StubCheckpointer())
+    assert media.get(key) is None
+
+
+async def test_media_kept_for_fork_of_deleted_fork(ws, media):
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.state.threads_index import fork_entry
+
+    key = media.put(b"PNG", ".png", "src")
+    fork_entry("src", "a", title=None, message_id="m1")
+    fork_entry("a", "b", title=None, message_id="m2")
+    await delete_thread("a", checkpointer=_StubCheckpointer())
+    await delete_thread("src", checkpointer=_StubCheckpointer())
+    assert media.get(key) == b"PNG"
+
+
+async def test_media_kept_through_a_chain_whose_middle_fork_was_deleted(ws, media):
+    """src -> a -> b -> c: c's messages carry a's media (copied via b); deleting b then a keeps it."""
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.state.threads_index import fork_entry
+
+    key = media.put(b"PNG", ".png", "a")
+    fork_entry("src", "a", title=None, message_id="m1")
+    fork_entry("a", "b", title=None, message_id="m2")
+    fork_entry("b", "c", title=None, message_id="m3")
+    await delete_thread("b", checkpointer=_StubCheckpointer())
+    await delete_thread("a", checkpointer=_StubCheckpointer())
+    assert media.get(key) == b"PNG"
+
+
+async def test_media_kept_when_a_deleted_id_shares_a_fork_source_media_dir(ws, media):
+    """"a b" and "a_b" sanitize to one media dir; deleting "a b" must not wipe a forked "a_b"'s media."""
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.state.threads_index import fork_entry
+
+    key = media.put(b"PNG", ".png", "a_b")
+    fork_entry("a_b", "f1", title=None, message_id="m")
+    await delete_thread("a b", checkpointer=_StubCheckpointer())
+    assert media.get(key) == b"PNG"

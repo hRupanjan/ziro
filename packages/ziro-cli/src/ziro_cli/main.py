@@ -956,6 +956,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--thread", "--resume", dest="thread", default=None,
                         help="Thread ID to resume a previous session (alias: --resume).")
     parser.add_argument(
+        "--fork-session", action="store_true",
+        help="With --resume <id>: open a copy of that thread, forked at its latest reply. "
+             "The original is kept.",
+    )
+    parser.add_argument(
         "--agent",
         default=None,
         help="Agent ID to run. Omit to pick interactively (multi-agent mode).",
@@ -1039,6 +1044,24 @@ def _is_plugin_target(target: "Path") -> bool:
     except (OSError, zipfile.BadZipFile, ValueError):
         return False
     return False
+
+
+def _fork_session_or_exit(thread_id: str) -> str:
+    """``--fork-session`` (F44): fork ``thread_id`` at its latest reply and return the new id.
+    A refusal prints ``error: <reason>`` and exits 1; success notes the fork on stderr."""
+    import sys
+
+    from ziro.state.env_store import load_env_layers
+    from ziro.state.fork import ForkRefused, fork_notice, fork_session
+
+    load_env_layers()
+    try:
+        new = asyncio.run(fork_session(thread_id))
+    except ForkRefused as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    print(fork_notice(thread_id, new), file=sys.stderr)
+    return new
 
 
 def _apply_plugin_dirs(
@@ -1138,12 +1161,17 @@ def main() -> None:
         flavour_forced = True
         sys.argv = [sys.argv[0], *argv[1:]]
 
-    args = _build_parser().parse_args()
+    parser = _build_parser()
+    args = parser.parse_args()
+    if args.fork_session and not args.thread:
+        parser.error("--fork-session requires --resume <id>")
 
     err = _apply_plugin_dirs(args.plugin_dir)
     if err:
         print(err, file=sys.stderr)
         sys.exit(2)
+    if args.fork_session:  # before every front-end, so -p, the TUI and the REPL all open the fork
+        args.thread = _fork_session_or_exit(args.thread)
 
     # 1) HEADLESS — the -p path (back-compat with chat_once's JSON contract).
     if args.print_msg is not None:

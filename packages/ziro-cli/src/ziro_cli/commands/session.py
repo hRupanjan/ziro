@@ -698,6 +698,21 @@ class ChatSession:
         # thread's active set at the next turn-end boundary.
         self.pending_coro = self._resync_plugin_mcp()
 
+    async def fork(self, *, at_message_id: str | None = None, name: str | None = None) -> str:
+        """/fork (F44): copy this thread at an agent reply to a new thread and switch to it.
+        ``switch_thread`` queues the plugin resync on ``pending_coro``; it is awaited here so
+        the caller's own ``pending_coro`` (the one running this) does not drop it. Raises
+        ``ForkRefused``."""
+        from ziro.state.fork import fork_thread
+
+        new = await fork_thread(self.thread_id, at_message_id=at_message_id, name=name,
+                                checkpointer=self.checkpointer)
+        self.switch_thread(new)
+        resync, self.pending_coro = self.pending_coro, None
+        if resync is not None:
+            await resync
+        return new
+
     def _resync_plugin_lsp(self) -> None:
         """PR 8: reconcile plugin LSP servers + lsp:* tools for this thread and agent. Headless is
         the session's own answer (the REPL is attended, so False, as ``plugins_headless`` in the

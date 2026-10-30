@@ -957,12 +957,13 @@ def test_both_entry_points_use_register_builtins():
     # /sidebar (Task 6) toggles the TUI's right pane (default off). /mode
     # (Task 9, Spec B) shows/switches the agent's execution mode. D91 restores
     # /theme (the UI theme list) as a dedicated command.
+    # F44 adds /fork (session branch).
     assert {c.name for c in r1.all()} == {
         "help", "agent", "thread", "model", "img", "save", "quit",
         "voice", "think", "mcp", "skills", "stop",
         "capability", "user", "settings", "reload-skills",
         "plugins", "reload-plugins", "new", "memory", "scratch", "sidebar",
-        "mode", "tasks", "clear", "compact", "output-style", "theme", "lsp",
+        "mode", "tasks", "clear", "compact", "output-style", "theme", "lsp", "fork",
     }
 
 

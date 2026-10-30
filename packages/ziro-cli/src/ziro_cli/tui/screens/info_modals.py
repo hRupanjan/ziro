@@ -24,6 +24,9 @@ from textual.widgets import Button, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from ziro.state.fork import ForkPoint
     from ziro_cli.commands.registry import Command
 
 
@@ -267,6 +270,44 @@ class ModelPickerModal(ModalScreen[str | None]):
         value = event.value.strip()
         if value:
             self.dismiss(value)
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        self.dismiss(str(event.option.id))
+
+
+class ForkPickerModal(ModalScreen[str | None]):
+    """/fork pick (F44): the thread's turn-closing agent replies, latest highlighted.
+    Enter dismisses the picked reply's message id; Esc dismisses ``None``. The caller
+    runs the fork (it touches the runner); this modal never does."""
+
+    BINDINGS = [("escape", "dismiss", "Cancel")]
+
+    DEFAULT_CSS = """
+    ForkPickerModal { align: center middle; }
+    #fork-box { width: 70; max-width: 96%; height: auto; padding: 1 3;
+                border: round $primary; background: $surface; }
+    #fork-list { max-height: 14; margin: 1 0; }
+    """
+
+    def __init__(self, points: "Sequence[ForkPoint]") -> None:
+        super().__init__()
+        self._points = list(points)
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="fork-box"):
+            yield Static("Fork from an agent reply", id="fork-title", classes="modal-title")
+            # markup=False: previews are model text and may carry literal [brackets]
+            yield OptionList(
+                *(Option(f"{p.n}. {p.preview}", id=p.message_id) for p in self._points),
+                id="fork-list", markup=False,
+            )
+            yield Static("↑↓ pick · Enter fork · Esc cancel", classes="modal-hint")
+
+    def on_mount(self) -> None:
+        ol = self.query_one("#fork-list", OptionList)
+        if self._points:
+            ol.highlighted = len(self._points) - 1
+        ol.focus()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         self.dismiss(str(event.option.id))

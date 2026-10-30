@@ -319,3 +319,17 @@ def test_demo_app_builds_torch_free():
     assert proc.returncode == 0, (
         f"build_demo_app() pulled in torch (rc={proc.returncode}).\n{proc.stderr[:800]}"
     )
+
+
+def test_fork_picker_modal(snap_compare):
+    from ziro.state.fork import ForkPoint
+    from ziro_cli.tui.screens.info_modals import ForkPickerModal
+
+    async def run_before(pilot):
+        await pilot.pause()
+        await pilot.app.push_screen(ForkPickerModal([
+            ForkPoint(1, "a1", "Paris is the capital."), ForkPoint(2, "a2", "It has 2.1M people."),
+        ]))
+        await pilot.pause()
+        await pilot.pause()
+    assert snap_compare(snap_app_factory(), terminal_size=(100, 30), run_before=run_before)
