@@ -627,6 +627,21 @@ async def run_subagent(
                 summary=f"No model for '{agent_id}' on {active_provider} is known to have "
                 f"{', '.join(requires)}.",
             )
+    if requires or effort is not None:
+        from ziro.llm.capabilities import model_capabilities
+
+        def _passes(m: str) -> bool:
+            caps = model_capabilities(m, active_provider)
+            return caps.tools is not False and (effort in (None, "off") or caps.reasoning is not False)
+
+        # The spawn tool checked tools and effort on the first candidate only; failover may reach any (#223).
+        candidates = [m for m in candidates if _passes(m)]
+        if not candidates:
+            return SubagentRunResult(
+                run_id="-", agent_id=agent_id, status="denied",
+                summary=f"No model for '{agent_id}' on {active_provider} supports tools"
+                + (f" and effort {effort}." if effort not in (None, "off") else "."),
+            )
     chosen_by: Literal["parent", "default"] = "parent" if route is not None or effort is not None else "default"
     route_name = route.name if route is not None else None
     logger.info(
