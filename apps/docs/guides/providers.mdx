@@ -110,6 +110,11 @@ Any OpenAI- or Anthropic-compatible endpoint becomes a first-class provider by
 adding a label to `~/.ziro/custom_providers.json`. Each label reuses a native
 adapter, pointed at your `base_url`.
 
+The file lives in the current home: with `ZIRO_HOME` set, Ziro reads
+`$ZIRO_HOME/custom_providers.json` and ignores `~/.ziro/custom_providers.json`, so
+copy an existing file into that home to keep its labels (and the matching
+`<LABEL>_API_KEY` into that home's `.env`).
+
 ```json
 {
   "my-corp": {
