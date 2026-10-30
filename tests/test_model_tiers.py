@@ -106,7 +106,7 @@ def test_custom_label_env_resolves(monkeypatch):
     assert resolve_tier_model("planning", "openrouter-team") == "x/y"
 
 
-def test_untrusted_tier_pin_must_be_listed(tmp_path, monkeypatch):
+def test_untrusted_tier_pins_are_ignored(tmp_path, monkeypatch):
     from ziro.llm.model_tiers import resolve_tier_model_source
     from ziro.llm.providers.openrouter import catalog
     from ziro.llm.providers.openrouter.catalog import ModelSpec
@@ -115,5 +115,6 @@ def test_untrusted_tier_pin_must_be_listed(tmp_path, monkeypatch):
     monkeypatch.delenv("OPENROUTER_PLANNING_MODEL", raising=False)
     monkeypatch.delenv("OPENROUTER_EXECUTION_MODEL", raising=False)
     _project(tmp_path, monkeypatch, "tiers: {openrouter: {planning: evil/model, execution: m}}", False)
+    # Even a listed model: vetting a pin would fetch the list (#223).
     assert resolve_tier_model_source("planning", "openrouter")[1] == "default"
-    assert resolve_tier_model_source("execution", "openrouter") == ("m", "config:project")
+    assert resolve_tier_model_source("execution", "openrouter")[1] == "default"

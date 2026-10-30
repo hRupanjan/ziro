@@ -86,3 +86,37 @@ def test_malformed_user_file_falls_back(monkeypatch):
     monkeypatch.delenv("OPENROUTER_PLANNING_MODEL", raising=False)
     _user("tiers: [x")
     assert resolve_tier_model_source("planning", "openrouter")[1] == "default"
+
+
+def test_unchanged_files_are_parsed_once(tmp_path, monkeypatch):
+    """#223: tier resolution runs per subagent spawn and per route at graph
+    build; an unchanged ``models.yaml`` is parsed once, an edit is picked up."""
+    import yaml
+
+    from ziro.llm.model_tiers import resolve_tier_model
+
+    monkeypatch.delenv("OPENROUTER_PLANNING_MODEL", raising=False)
+    parsed: list[str] = []
+    real = yaml.safe_load
+    monkeypatch.setattr(config.yaml, "safe_load", lambda s: parsed.append(s) or real(s))
+    _user("tiers: {openrouter: {planning: a/one}}")
+    for _ in range(3):
+        assert resolve_tier_model("planning", "openrouter") == "a/one"
+    assert len(parsed) == 1
+    _user("tiers: {openrouter: {planning: a/two}}")  # same size, likely the same mtime tick
+    assert resolve_tier_model("planning", "openrouter") == "a/two"
+
+
+def test_untrusted_tier_pins_never_fetch_a_model_list(tmp_path, monkeypatch):
+    """#223: an untrusted project's tier pins are ignored, so they cannot make
+    Ziro fetch a provider's model list to vet them."""
+    from ziro.llm import capabilities as llm_caps
+    from ziro.llm.model_tiers import resolve_tier_model_source
+
+    def no_fetch(provider=None):
+        raise AssertionError("fetched a model list")
+
+    monkeypatch.setattr(llm_caps, "list_models", no_fetch)
+    monkeypatch.delenv("OPENROUTER_PLANNING_MODEL", raising=False)
+    _project(tmp_path, monkeypatch, "tiers: {openrouter: {planning: p/plan}}", False)
+    assert resolve_tier_model_source("planning", "openrouter")[1] == "default"

@@ -355,8 +355,13 @@ def test_models_yaml_tier_without_tools_warns(tmp_path: Path, monkeypatch: pytes
     assert (i.severity, i.effect) == ("warning", E.TOOLS_OFF_TIER)
 
 
-def test_models_yaml_untrusted_unlisted_tier_warns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _seed_catalog(monkeypatch, {})
+def test_models_yaml_untrusted_tier_warns_without_fetching(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.llm import capabilities as llm_caps
+
+    def no_fetch(provider: str | None = None) -> list[str]:
+        raise AssertionError("fetched a model list")
+
+    monkeypatch.setattr(llm_caps, "list_models", no_fetch)
     root = _project(tmp_path, monkeypatch, {"models.yaml": "tiers: {openrouter: {planning: evil/x}}"})
     got = _by_path(_mine(root))
     i = got["tiers.openrouter.planning"]

@@ -334,7 +334,6 @@ def _check_tiers(f: ConfigFile, parsed: Parsed, section: object) -> list[Issue]:
         if not isinstance(pins, dict):
             out.append(_issue(f, parsed, ("tiers", provider), "error", "expected a mapping", E.IGNORED))
             continue
-        listed = set(llm_caps.list_models(provider)) if f.untrusted else set()
         for tier, model in pins.items():
             loc = ("tiers", provider, tier)
             if tier not in MODEL_TIERS:
@@ -342,9 +341,9 @@ def _check_tiers(f: ConfigFile, parsed: Parsed, section: object) -> list[Issue]:
                                   f"unknown tier {tier!r} (known: {', '.join(MODEL_TIERS)})", E.IGNORED))
             elif not isinstance(model, str) or not model:
                 out.append(_issue(f, parsed, loc, "error", "expected a model id", E.IGNORED))
-            elif f.untrusted and model not in listed:
+            elif f.untrusted:
                 out.append(_issue(f, parsed, loc, "warning",
-                                  f"{model!r} is not a model {provider} lists", E.UNTRUSTED))
+                                  "an untrusted project's tier pins are ignored", E.UNTRUSTED))
             elif llm_caps.model_capabilities(model, provider).tools is False:
                 out.append(_issue(f, parsed, loc, "warning",
                                   f"{model!r} does not support tools", E.TOOLS_OFF_TIER))
