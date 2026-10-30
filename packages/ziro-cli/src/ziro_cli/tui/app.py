@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import dataclasses
 import threading
 import time
@@ -513,11 +514,17 @@ class ZiroTUI(App):
                 self._advance_flow()
 
             async def _launch_delete(tid: str) -> bool:
-                # No live engine yet (brief-open purge): open a checkpointer just
-                # for this delete, then drop the index entry.
+                # No live engine yet (brief-open purge): open a checkpointer and
+                # the store just for this delete, then drop the index entry.
                 from ziro.memory.checkpointer import delete_thread
+                from ziro.memory.store import get_store
 
-                return await delete_thread(tid)
+                with contextlib.ExitStack() as stack:
+                    try:
+                        store = stack.enter_context(get_store())
+                    except Exception:  # noqa: BLE001 - no store: still delete, transcripts stay
+                        store = None
+                    return await delete_thread(tid, store=store)
 
             self.push_screen(
                 ThreadPickerScreen(

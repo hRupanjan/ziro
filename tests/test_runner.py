@@ -361,10 +361,10 @@ async def test_print_once_reads_stdin(monkeypatch):
 async def test_turn_runner_delete_thread_calls_orchestrator_with_checkpointer(monkeypatch):
     import ziro.memory.checkpointer as cp_mod
 
-    calls: list[tuple[str, object]] = []
+    calls: list[tuple[str, object, object]] = []
 
-    async def fake_delete(thread_id, *, checkpointer=None):
-        calls.append((thread_id, checkpointer))
+    async def fake_delete(thread_id, *, checkpointer=None, store=None):
+        calls.append((thread_id, checkpointer, store))
         return True
 
     monkeypatch.setattr(cp_mod, "delete_thread", fake_delete)
@@ -373,17 +373,20 @@ async def test_turn_runner_delete_thread_calls_orchestrator_with_checkpointer(mo
     sentinel = object()
     r._checkpointer = sentinel  # type: ignore[assignment]
 
+    store = object()
+    r._store = store  # type: ignore[assignment]
+
     ok = await r.delete_thread("some_other_thread")
 
     assert ok is True
-    assert calls == [("some_other_thread", sentinel)]
+    assert calls == [("some_other_thread", sentinel, store)]
     assert r.thread_id == "t"  # unchanged — not the current thread
 
 
 async def test_turn_runner_delete_thread_current_thread_mints_fresh(monkeypatch):
     import ziro.memory.checkpointer as cp_mod
 
-    async def fake_delete(thread_id, *, checkpointer=None):
+    async def fake_delete(thread_id, *, checkpointer=None, store=None):
         return True
 
     monkeypatch.setattr(cp_mod, "delete_thread", fake_delete)
@@ -400,7 +403,7 @@ async def test_turn_runner_delete_thread_current_thread_mints_fresh(monkeypatch)
 async def test_turn_runner_delete_thread_missing_entry_returns_false(monkeypatch):
     import ziro.memory.checkpointer as cp_mod
 
-    async def fake_delete(thread_id, *, checkpointer=None):
+    async def fake_delete(thread_id, *, checkpointer=None, store=None):
         return False
 
     monkeypatch.setattr(cp_mod, "delete_thread", fake_delete)

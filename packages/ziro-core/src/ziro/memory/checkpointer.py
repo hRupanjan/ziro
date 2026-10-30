@@ -34,11 +34,12 @@ async def purge_thread(thread_id: str) -> None:
         pass
 
 
-async def delete_thread(thread_id: str, *, checkpointer=None) -> bool:
+async def delete_thread(thread_id: str, *, checkpointer=None, store=None) -> bool:
     """Purge the checkpoint (via ``checkpointer`` if already open, else a
     fresh ``purge_thread``) then drop the ``threads.json`` entry. Returns
     whether the index entry existed. Never raises — deletion is permanent and
-    best-effort on both halves."""
+    best-effort on both halves. ``store`` also drops the thread's subagent
+    transcripts once no fork can read them."""
     try:
         if checkpointer is not None:
             await checkpointer.adelete_thread(thread_id)
@@ -56,6 +57,7 @@ async def delete_thread(thread_id: str, *, checkpointer=None) -> bool:
     if thread_id not in sources:
         # @ref / read_file media for this thread; other known ids guard the shared pre-#219 dirs
         clear_thread(thread_id, (sources | set(load_index())) - {thread_id})
+        _clear_transcripts(store, thread_id)
 
     from ziro.llm.capabilities import reset_rejections
 
@@ -67,7 +69,29 @@ async def delete_thread(thread_id: str, *, checkpointer=None) -> bool:
     for anc in lineage:
         if anc not in known and anc not in sources and not await _still_saved(anc, checkpointer):
             clear_thread(anc, (sources | known) - {anc})
+            _clear_transcripts(store, anc)
     return existed
+
+
+def _clear_transcripts(store, thread_id: str) -> None:
+    """Drop ``thread_id``'s subagent transcripts and its children's nested ones, written in this
+    workspace. Best-effort: a transcript left behind is a leak, never a failed delete."""
+    if store is None:
+        return
+    try:
+        # the store is per user: another project's thread of the same id (``--thread main``) shares the
+        # namespace, and an untagged pre-#223 run may be its; keep both
+        mine = {"data_dir": str(resolve_workspace_data_dir())}
+        owners: list[tuple[str, ...]] = []
+        while page := store.list_namespaces(prefix=("subagent_runs",), max_depth=2, limit=100, offset=len(owners)):
+            owners += page
+        for ns in owners:
+            if len(ns) == 2 and (ns[1] == thread_id or ns[1].startswith(f"{thread_id}::sub::")):
+                while items := store.search(ns, filter=mine, limit=100):
+                    for item in items:
+                        store.delete(ns, item.key)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 async def _still_saved(thread_id: str, checkpointer=None) -> bool:

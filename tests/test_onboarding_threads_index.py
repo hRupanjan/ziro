@@ -337,3 +337,31 @@ def test_delete_entry_missing_returns_false_no_raise(ws):
     ti.record_turn("u1_default_bbbb0002", "u1", "default", "two")
     assert ti.delete_entry("missing") is False
     assert "u1_default_bbbb0002" in ti.load_index()  # untouched
+
+
+def test_a_fork_racing_a_delete_keeps_its_entry(ws, monkeypatch):
+    """Two processes editing threads.json at once: the delete read the index before the fork wrote
+    and wrote after it, dropping the fork's entry, so the media sweep could free files the fork
+    still needs (#223). Threads stand in for the processes: the lock blocks both."""
+    import threading
+
+    from ziro.state import threads_index as ti
+
+    ti.record_turn("u1_default_aaaa0001", "u1", "default", "source")
+    ti.record_turn("u1_default_aaaa0002", "u1", "default", "doomed")
+    real_write = ti.atomic_write_json
+    forker = threading.Thread(target=lambda: ti.fork_entry(
+        "u1_default_aaaa0001", "u1_default_aaaa0003", title=None, message_id="m1"))
+
+    def _write(path, idx):
+        if not forker.is_alive() and forker.ident is None:  # the delete's write: fork in between
+            forker.start()
+            forker.join(timeout=0.5)
+        real_write(path, idx)
+
+    monkeypatch.setattr(ti, "atomic_write_json", _write)
+    ti.delete_entry("u1_default_aaaa0002")
+    forker.join(timeout=5)
+    idx = ti.load_index()
+    assert "u1_default_aaaa0003" in idx
+    assert "u1_default_aaaa0002" not in idx

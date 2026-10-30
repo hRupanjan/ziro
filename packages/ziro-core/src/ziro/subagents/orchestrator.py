@@ -14,7 +14,7 @@ Safety rails (all enforced here, before any compile/LLM where possible):
     profile's tool policy and the parent's *current* rights (inherit, never widen).
   * **Recursion bound** — the child graph runs with ``recursion_limit`` so a stuck
     child surfaces as ``recursion`` instead of hanging.
-  * **Thread namespacing** — child runs on ``f"{parent_thread}::sub::{agent_id}::{n}"``,
+  * **Thread namespacing** — child runs on ``f"{parent_thread}::sub::{agent_id}::{n}-{uuid12}"``,
     with a fresh per-attempt suffix (``::m{i}``) when the orchestrator fails over
     across candidate models (see ``run_subagent``).
 
@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import uuid
 from collections import OrderedDict
 from collections.abc import Collection, Iterable, Mapping
 import dataclasses
@@ -415,10 +416,14 @@ def _persist_transcript(store, parent_thread: str, run_id: str, agent_id: str, m
                 # agent_node substituted a canned reply; say why the model gave none.
                 line += f" [model fallback: {fallback or 'empty response'}]"
             rendered.append(line)
+        from ziro.core.paths import resolve_workspace_data_dir
+
         store.put(
             ("subagent_runs", parent_thread),
             run_id,
-            {"agent_id": agent_id, "run_id": run_id, "transcript": "\n".join(rendered)},
+            # data_dir: the store is per user, threads per workspace; a thread delete drops only its own runs
+            {"agent_id": agent_id, "run_id": run_id, "transcript": "\n".join(rendered),
+             "data_dir": str(resolve_workspace_data_dir())},
         )
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("subagent transcript persist failed for {}: {}", run_id, exc)
@@ -436,7 +441,7 @@ def load_transcript(
     tid: str = config["configurable"]["thread_id"]
     item = None
     # a session fork's copied refs live under the threads it was forked from (F44), read-only;
-    # run ids are sequential, so a later run of the source must not be guessable from the fork
+    # only ledger run ids: the source's later runs stay private even when their id leaks
     for owner in [tid, *(fork_ancestors(tid) if run_id in known else [])]:
         try:
             item = store.get(("subagent_runs", owner), run_id)
@@ -582,7 +587,9 @@ async def run_subagent(
     # --- active-provider inheritance + ordered-model failover ---
     from ziro.core.config import get_default_provider
 
-    run_id = f"{parent_thread}::sub::{agent_id}::{spawns_used + 1}"
+    # The ledger count alone repeats: a background run never writes the ledger, so two runs could share an id,
+    # one overwriting the other's transcript and resuming its child thread. The suffix makes it unique (#223).
+    run_id = f"{parent_thread}::sub::{agent_id}::{spawns_used + 1}-{uuid.uuid4().hex[:12]}"
     # A routed parent's checked pair binds a child that picks no route: policy allowed that pair,
     # not the instance's other tiers (#223).
     route = route or cfg.get("route")
@@ -623,6 +630,21 @@ async def run_subagent(
                 run_id="-", agent_id=agent_id, status="denied",
                 summary=f"No model for '{agent_id}' on {active_provider} is known to have "
                 f"{', '.join(requires)}.",
+            )
+    if requires or effort is not None:
+        from ziro.llm.capabilities import model_capabilities
+
+        def _passes(m: str) -> bool:
+            caps = model_capabilities(m, active_provider)
+            return caps.tools is not False and (effort in (None, "off") or caps.reasoning is not False)
+
+        # The spawn tool checked tools and effort on the first candidate only; failover may reach any (#223).
+        candidates = [m for m in candidates if _passes(m)]
+        if not candidates:
+            return SubagentRunResult(
+                run_id="-", agent_id=agent_id, status="denied",
+                summary=f"No model for '{agent_id}' on {active_provider} supports tools"
+                + (f" and effort {effort}." if effort not in (None, "off") else "."),
             )
     chosen_by: Literal["parent", "default"] = "parent" if route is not None or effort is not None else "default"
     route_name = route.name if route is not None else None
