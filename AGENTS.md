@@ -282,7 +282,7 @@ lives for the rest of the turn and `read_shell` can still poll it there.
 ## Subagents (F09) — context isolation by delegation
 
 Parent spawns a child via `spawn_subagent`: a fresh `build_graph` on a namespaced thread
-(`{parent}::sub::{id}::{n}`) with its own persona, empty history, **restricted** toolset, folding back
+(`{parent}::sub::{id}::{n}-<12 hex>`) with its own persona, empty history, **restricted** toolset, folding back
 one compact `ToolMessage`. Reuses `AgentProfile`+`build_graph` (`ziro/subagents/orchestrator.py`,
 process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the project trust hash, so a revoke recompiles).
 

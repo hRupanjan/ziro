@@ -14,7 +14,7 @@ Safety rails (all enforced here, before any compile/LLM where possible):
     profile's tool policy and the parent's *current* rights (inherit, never widen).
   * **Recursion bound** — the child graph runs with ``recursion_limit`` so a stuck
     child surfaces as ``recursion`` instead of hanging.
-  * **Thread namespacing** — child runs on ``f"{parent_thread}::sub::{agent_id}::{n}"``,
+  * **Thread namespacing** — child runs on ``f"{parent_thread}::sub::{agent_id}::{n}-{uuid12}"``,
     with a fresh per-attempt suffix (``::m{i}``) when the orchestrator fails over
     across candidate models (see ``run_subagent``).
 
@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import uuid
 from collections import OrderedDict
 from collections.abc import Collection, Iterable, Mapping
 import dataclasses
@@ -436,7 +437,7 @@ def load_transcript(
     tid: str = config["configurable"]["thread_id"]
     item = None
     # a session fork's copied refs live under the threads it was forked from (F44), read-only;
-    # run ids are sequential, so a later run of the source must not be guessable from the fork
+    # only ledger run ids: the source's later runs stay private even when their id leaks
     for owner in [tid, *(fork_ancestors(tid) if run_id in known else [])]:
         try:
             item = store.get(("subagent_runs", owner), run_id)
@@ -582,7 +583,9 @@ async def run_subagent(
     # --- active-provider inheritance + ordered-model failover ---
     from ziro.core.config import get_default_provider
 
-    run_id = f"{parent_thread}::sub::{agent_id}::{spawns_used + 1}"
+    # The ledger count alone repeats: a background run never writes the ledger, so two runs could share an id,
+    # one overwriting the other's transcript and resuming its child thread. The suffix makes it unique (#223).
+    run_id = f"{parent_thread}::sub::{agent_id}::{spawns_used + 1}-{uuid.uuid4().hex[:12]}"
     # A routed parent's checked pair binds a child that picks no route: policy allowed that pair,
     # not the instance's other tiers (#223).
     route = route or cfg.get("route")
