@@ -143,7 +143,7 @@ Test scaffolding used across PR A (put in `tests/test_session_fork.py`, reuse by
   - `def resolve_fork_target(points: Sequence[ForkPoint], n: int | None) -> str` (message id; `None` = latest).
   - `def fork_notice(source: str, new: str) -> str`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_fork_points_number_turn_closing_replies():
@@ -181,12 +181,12 @@ async def test_latest_values_none_for_unknown_thread():
     assert await latest_values(MemorySaver(), "nope") is None
 ```
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run: `uv run pytest tests/test_session_fork.py -q`
 Expected: FAIL (`ModuleNotFoundError: ziro.state.fork`).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Eligibility rule for `fork_points` (the one non-obvious bit):
 
@@ -204,12 +204,12 @@ def _closes_turn(messages, i) -> bool:
 
 Note: a `CONTEXT_TAG` message is injected after the user message of a turn, never right after a reply, so it does not affect the rule.
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `uv run pytest tests/test_session_fork.py -q`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add packages/ziro-core/src/ziro/state/snapshot.py packages/ziro-core/src/ziro/state/fork.py tests/test_session_fork.py
@@ -228,17 +228,17 @@ git commit -m "feat(fork): fork points and settled snapshot helpers"
   - `def forked_from(thread_id: str) -> str | None` (the `thread` value, or `None`).
   - `def is_fork_source(thread_id: str) -> bool` (any entry whose `forked_from.thread` or `forked_from.root` equals `thread_id`).
 
-- [ ] **Step 1: Write the failing tests** (`ws` fixture as in `tests/test_thread_delete.py`)
+- [x] **Step 1: Write the failing tests** (`ws` fixture as in `tests/test_thread_delete.py`)
   - `test_fork_entry_copies_metadata_and_sets_forked_from`: seed `src` via `record_turn("src","u1","default","hello world", flavour="dev")`, `set_thread_llm("src","openai","gpt-x")`, `set_thread_mode("src","plan")`, `set_thread_plugin("src","p1",True)`; `fork_entry("src","dst",title=None,message_id="m1")`; assert `dst` entry has `user=="u1"`, `agent=="default"`, `flavour=="dev"`, `provider=="openai"`, `model=="gpt-x"`, `mode=="plan"`, `plugins=={"p1": True}`, `title=="hello world (fork)"`, `title_source=="fork"`, `forked_from=={"thread":"src","message_id":"m1","root":"src"}`; the `src` entry is unchanged (compare dict before/after).
   - `test_fork_entry_uses_name`: `title="exp"` gives `title == "exp"`.
   - `test_fork_of_fork_keeps_root`: fork `src->a`, then `a->b`; `b.forked_from == {"thread":"a","message_id":"m2","root":"src"}`.
   - `test_fork_entry_without_source_entry`: no `src` entry; `dst` has `user == ""`, `flavour is None`, `forked_from.thread == "src"`.
   - `test_is_fork_source_and_forked_from`: after `src->a->b`: `is_fork_source("src")`, `is_fork_source("a")`, `not is_fork_source("b")`, `forked_from("b") == "a"`, `forked_from("src") is None`.
   - `test_auto_title_does_not_overwrite_fork_title`: after `fork_entry("src","dst",title=None,...)`, monkeypatch the titling model call inside `ziro/core/thread_titles.py` to raise `AssertionError`; `await maybe_title_thread("dst", profile, "q", "a", provider=None, model=None)` returns without reaching it (guard at `thread_titles.py:41` skips non-`fallback` sources) and the title is still `hello world (fork)`.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_threads_index_fork.py -q`
-- [ ] **Step 3: Implement** the three functions next to `set_thread_llm` (same `"::"` namespaced-id early return in `fork_entry`).
-- [ ] **Step 4: Run, verify PASS** (same command).
-- [ ] **Step 5: Commit** `git commit -m "feat(fork): copy thread index entries with forked_from"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_threads_index_fork.py -q`
+- [x] **Step 3: Implement** the three functions next to `set_thread_llm` (same `"::"` namespaced-id early return in `fork_entry`).
+- [x] **Step 4: Run, verify PASS** (same command).
+- [x] **Step 5: Commit** `git commit -m "feat(fork): copy thread index entries with forked_from"`
 
 ### Task A3: `fork_thread`
 
@@ -253,7 +253,7 @@ git commit -m "feat(fork): fork points and settled snapshot helpers"
   - `async def fork_thread(thread_id: str, *, at_message_id: str | None = None, name: str | None = None, checkpointer: BaseCheckpointSaver) -> str` returns the new thread id; raises `ForkRefused` with the Decision 8 texts; writes nothing on refusal.
   - `async def fork_session(thread_id: str) -> str`: opens `ziro.memory.checkpointer.get_checkpointer()` (import inside the function) and calls `fork_thread` at the latest reply.
 
-- [ ] **Step 1: Write the failing tests** (tiny graph from the PR A preamble)
+- [x] **Step 1: Write the failing tests** (tiny graph from the PR A preamble)
   - `test_fork_at_latest_copies_messages_and_original_unchanged`: one turn; record `before = [(t.checkpoint["id"], [m.id for m in t.checkpoint["channel_values"]["messages"]]) async for t in saver.alist(thread_config("t"))]`; `new = await fork_thread("t", checkpointer=saver)`; `re.fullmatch(r"[0-9a-f]{32}", new)`; fork messages ids `== ["h-1","ai-1"]`; run a second turn on `new`; recompute `before` for `"t"` and assert equal.
   - `test_fork_at_n_drops_later_messages_and_keeps_state_at_that_point`: two turns; `fork_thread("t", at_message_id="ai-1", ...)`; fork values: message ids `["h-1","ai-1"]`, `tool_permissions == ["grant-1"]`, `running_summary == "sum-1"`.
   - `test_fork_takes_latest_checkpoint_ending_on_reply`: one turn; fork; fork values `running_summary == "sum-1"` (written by `post`, a later checkpoint than `respond`'s).
@@ -264,8 +264,8 @@ git commit -m "feat(fork): fork points and settled snapshot helpers"
   - `test_fork_refuses_when_no_checkpoint_ends_on_reply`: two turns; prune `saver.storage["t"][""]` to only the newest checkpoint; fork at `ai-1` raises `No saved checkpoint ends on that reply (its history was cleared).`
   - `test_fork_copies_index_entry`: after `record_turn("t", ...)`, fork with `name="exp"`: index entry for new id has `title == "exp"` and `forked_from.message_id == "ai-1"`.
   - `test_sdk_exports_fork_thread` in `tests/test_sdk_surface.py`: add `"fork_thread"` to the pinned set; `import ziro; ziro.fork_thread is ziro.state.fork.fork_thread`.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_session_fork.py tests/test_sdk_surface.py -q`
-- [ ] **Step 3: Implement `fork_thread`**
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_session_fork.py tests/test_sdk_surface.py -q`
+- [x] **Step 3: Implement `fork_thread`**
 
 ```python
 values = await latest_values(checkpointer, thread_id)
@@ -299,8 +299,8 @@ return new_id
 
 If `at_message_id` is given but `points` is empty, raise the "Nothing to fork yet" refusal. `ziro/__init__.py`: `if name == "fork_thread": from ziro.state.fork import fork_thread; return fork_thread` and a `TYPE_CHECKING` import.
 
-- [ ] **Step 4: Run, verify PASS** (same command).
-- [ ] **Step 5: Commit** `git commit -m "feat(fork): fork_thread copies a settled checkpoint to a new thread"`
+- [x] **Step 4: Run, verify PASS** (same command).
+- [x] **Step 5: Commit** `git commit -m "feat(fork): fork_thread copies a settled checkpoint to a new thread"`
 
 ### Task A4: Shared media and subagent transcripts survive
 
@@ -313,16 +313,16 @@ If `at_message_id` is given but `points` is empty, raise the "Nothing to fork ye
 - Consumes: `is_fork_source`, `forked_from` (A2).
 - Produces: `delete_thread` unchanged signature; skips `clear_thread(thread_id)` when `is_fork_source(thread_id)` (checkpoint and index entry still deleted). `load_transcript` unchanged signature; looks up `("subagent_runs", tid)` for `tid` in `[parent_thread, forked_from(parent_thread), ...]`, at most 8 hops, first hit wins.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `tests/test_thread_delete.py::test_delete_keeps_media_of_a_fork_source`: `key = media_store.put(b"PNG", ".png", "src")`; `fork_entry("src","f1",title=None,message_id="m")`; `await delete_thread("src", checkpointer=_StubCheckpointer())` returns per index; `media_store.get(key) == b"PNG"`; `"src" not in load_index()`; stub recorded `deleted == ["src"]`.
   - `tests/test_thread_delete.py::test_delete_unforked_thread_still_clears_media`: no fork; after delete, `media_store.get(key) is None`.
   - `tests/test_thread_delete.py::test_media_kept_for_fork_of_deleted_fork` (Review Focus 3): `src->a->b`; delete `a`, then delete `src`; `media_store.get(key_in_src) == b"PNG"`.
   - `tests/test_session_fork.py::test_copied_subagent_ref_resolves_transcript`: `store = InMemoryStore()`; `store.put(("subagent_runs","src"), "src::sub::scout::1", {"transcript": "child said hi"})`; `fork_entry("src","f1",...)`; `load_transcript(store, {"configurable": {"thread_id": "f1"}}, "src::sub::scout::1", 1000) == "child said hi"`.
   - `tests/test_session_fork.py::test_image_in_copied_message_loads_after_original_deleted`: tiny graph turn whose human content carries a media key from `media_store.put(..., "t")`; fork; `delete_thread("t", checkpointer=saver)`; the key read from the fork's messages still returns the bytes.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_thread_delete.py tests/test_session_fork.py -q`
-- [ ] **Step 3: Implement** the two guards (import `is_fork_source`/`forked_from` inside the functions, as the file already does for other imports).
-- [ ] **Step 4: Run, verify PASS**.
-- [ ] **Step 5: Commit** `git commit -m "feat(fork): keep shared media and transcripts reachable from forks"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_thread_delete.py tests/test_session_fork.py -q`
+- [x] **Step 3: Implement** the two guards (import `is_fork_source`/`forked_from` inside the functions, as the file already does for other imports).
+- [x] **Step 4: Run, verify PASS**.
+- [x] **Step 5: Commit** `git commit -m "feat(fork): keep shared media and transcripts reachable from forks"`
 
 ### Task A5: Runner, REPL session and the `/fork` command
 
@@ -340,7 +340,7 @@ If `at_message_id` is given but `points` is empty, raise the "Nothing to fork ye
   - `def _parse_fork_arg(arg: str) -> tuple[Literal["latest", "pick", "n"], int | None, str | None]`.
   - `Command("fork", "Branch this conversation into a new thread (the original is kept).", _fork, usage="/fork [pick|<n>] [name]", interactive_only=True, category="session")`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `test_parse_fork_arg`: `"" -> ("latest", None, None)`, `"pick" -> ("pick", None, None)`, `"3" -> ("n", 3, None)`, `"3 my exp" -> ("n", 3, "my exp")`, `"my exp" -> ("latest", None, "my exp")`.
   - `test_fork_registered_interactive_only_and_safe_while_busy`: registry `get("fork").interactive_only is True`, `category == "session"`; `is_safe_while_busy("/fork pick")`.
   - `test_runner_fork_switches_thread_and_keeps_pair`: real `TurnRunner` with injected `SpecProfile`, MagicMock llm (pattern: `tests/test_runner_injection.py`), `MemorySaver`; one turn; `set_thread_llm(src, "openai", "gpt-x")` before forking; `new = await runner.fork()`; `runner.thread_id == new != src`; `thread_llm(new) == ("openai", "gpt-x")`; `(runner.active_provider, runner.active_model) == ("openai", "gpt-x")`.
@@ -349,10 +349,10 @@ If `at_message_id` is given but `points` is empty, raise the "Nothing to fork ye
   - `test_repl_fork_out_of_range_is_refused`: `/fork 5` prints `No agent reply 5: pick 1-1.`; `fork` not called.
   - `test_repl_fork_refusal_from_engine_is_printed`: fake `fork` raises `ForkRefused("No saved checkpoint ends on that reply (its history was cleared).")`; console shows it; `thread_id` unchanged.
   - `test_chat_session_fork_rescues_resync`: use `tests/test_onboarding_commands.py::_session()` style session with a `MemorySaver` checkpointer seeded by the tiny graph (import `_tiny_graph` from `tests.test_session_fork`); after `await session.fork()`, `session.pending_coro is None` and `session.thread_id` is the new id.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_fork_commands.py -q`
-- [ ] **Step 3: Implement**. `_fork` (REPL): `pick` prints rows `  {p.n}. {p.preview}` with `markup=False`, then the hint; `n`/`latest` set `session.pending_coro = _fork_coro(session, n, name, console)`. `_fork_coro`: `points = fork_points(await session.get_state_messages())`; `mid = resolve_fork_target(points, n)`; `src = session.thread_id`; `new = await session.fork(at_message_id=mid, name=name)`; print `fork_notice(src, new)` dim, then `await _print_resume_history(session, console)`. Catch `ForkRefused` and print it yellow with `markup=False`.
-- [ ] **Step 4: Run, verify PASS**; also `uv run pytest tests/test_commands.py tests/test_tui.py -q` (existing safe-while-busy pins).
-- [ ] **Step 5: Commit** `git commit -m "feat(fork): /fork command in the REPL and fork on runner and session"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_fork_commands.py -q`
+- [x] **Step 3: Implement**. `_fork` (REPL): `pick` prints rows `  {p.n}. {p.preview}` with `markup=False`, then the hint; `n`/`latest` set `session.pending_coro = _fork_coro(session, n, name, console)`. `_fork_coro`: `points = fork_points(await session.get_state_messages())`; `mid = resolve_fork_target(points, n)`; `src = session.thread_id`; `new = await session.fork(at_message_id=mid, name=name)`; print `fork_notice(src, new)` dim, then `await _print_resume_history(session, console)`. Catch `ForkRefused` and print it yellow with `markup=False`.
+- [x] **Step 4: Run, verify PASS**; also `uv run pytest tests/test_commands.py tests/test_tui.py -q` (existing safe-while-busy pins).
+- [x] **Step 5: Commit** `git commit -m "feat(fork): /fork command in the REPL and fork on runner and session"`
 
 ### Task A6: TUI `/fork` and the fork picker
 
@@ -367,16 +367,16 @@ If `at_message_id` is given but `points` is empty, raise the "Nothing to fork ye
 
 Handler flow (TUI): if `self._busy or self._turn_scheduled`: write `[yellow]Wait for the current turn to finish, then run /fork.[/yellow]`, return. Parse with `_parse_fork_arg`. `points = fork_points(await self._submit(self.runner.get_state_messages()))`. `pick`: if no points write the "Nothing to fork yet" text, else `push_screen(ForkPickerModal(points), callback)`; callback (not `None`) calls `_go(mid)`. `latest`/`n`: `mid = resolve_fork_target(points, n)` (on `ForkRefused` write it yellow, escaped). `_go(mid)`: `src = self.runner.thread_id`; `self._switch(self._fork_and_resync(mid, name), f"Forked from {src}. Return to the original with /thread {src}.", clear=True, replay_history=True)` where `_fork_and_resync` awaits `runner.fork(...)` then `runner._resync_plugin_mcp()` (graph-loop coroutine: no widget calls inside; `_switch_worker` refreshes the sidebar and footer). A `ForkRefused` from the engine surfaces through `_switch_worker`'s `ValueError` branch.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `test_tui_fork_refused_while_busy`: `snap_app_factory(runner)` with a fake runner exposing `fork` (records calls); in `run_test`, set `app._busy = True`, `await app._handle_command("/fork")`; transcript contains `Wait for the current turn to finish, then run /fork.`; `fork` not called.
   - `test_tui_fork_pick_opens_picker_and_forks_selected`: fake runner messages `[H q1, AI a1(id="a1"), H q2, AI a2(id="a2")]`; `/fork pick` pushes `ForkPickerModal`; press `up`, `enter`; await workers; `fork` called with `at_message_id="a1"`; transcript contains `Forked from t1. Return to the original with /thread t1.`
   - `test_tui_fork_n_out_of_range`: `/fork 9` writes `No agent reply 9: pick 1-2.`
   - `test_fork_picker_renders_brackets_literally` (Review Focus 5): point preview `"[bold]x[/b]"`; the option prompt text equals `1. [bold]x[/b]` and mounting raises nothing.
   - `tests/test_tui_snapshots.py::test_fork_picker_modal`: `run_before` pushes `ForkPickerModal([ForkPoint(1,"a1","Paris is the capital."), ForkPoint(2,"a2","It has 2.1M people.")])`, waits for the screen, one extra pause; `snap_compare(snap_app_factory(), terminal_size=(100, 30), run_before=run_before)`.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_fork_commands.py -q -k tui` and `uv run pytest tests/test_tui_snapshots.py::test_fork_picker_modal -q`
-- [ ] **Step 3: Implement** the modal and the branch.
-- [ ] **Step 4: Generate the baseline on Linux, then verify**: `uv run pytest tests/test_tui_snapshots.py::test_fork_picker_modal --snapshot-update -q`; inspect the new SVG under `tests/__snapshots__/test_tui_snapshots/`; rerun without `--snapshot-update`; run `uv run pytest tests/test_fork_commands.py tests/test_tui_snapshots.py -q`. Expected: PASS, no other baseline changed.
-- [ ] **Step 5: Commit** `git commit -m "feat(fork): TUI /fork with a reply picker"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_fork_commands.py -q -k tui` and `uv run pytest tests/test_tui_snapshots.py::test_fork_picker_modal -q`
+- [x] **Step 3: Implement** the modal and the branch.
+- [x] **Step 4: Generate the baseline on Linux, then verify**: `uv run pytest tests/test_tui_snapshots.py::test_fork_picker_modal --snapshot-update -q`; inspect the new SVG under `tests/__snapshots__/test_tui_snapshots/`; rerun without `--snapshot-update`; run `uv run pytest tests/test_fork_commands.py tests/test_tui_snapshots.py -q`. Expected: PASS, no other baseline changed.
+- [x] **Step 5: Commit** `git commit -m "feat(fork): TUI /fork with a reply picker"`
 
 ### Task A7: `--fork-session` on `ziro` and `chat_once`
 
@@ -393,21 +393,21 @@ Handler flow (TUI): if `self._busy or self._turn_scheduled`: write `[yellow]Wait
   - `main()`: `parser = _build_parser(); args = parser.parse_args()`; if `args.fork_session and not args.thread`: `parser.error("--fork-session requires --resume <id>")`; if `args.fork_session`: `args.thread = _fork_session_or_exit(args.thread)` right after `_apply_plugin_dirs`, before the `-p` branch, so `-p`, the TUI and the REPL all receive the fork id.
   - `chat_once.main()`: same flag; error `--fork-session requires --thread <id>`; `args.thread = _fork_session_or_exit(args.thread)` after the missing-key check, for the `run` and `submit` paths.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `test_fork_session_without_resume_errors`: `monkeypatch.setattr(sys, "argv", ["ziro", "--fork-session"])`; `pytest.raises(SystemExit)` with code 2; `capsys` stderr contains `--fork-session requires --resume <id>`.
   - `test_resume_fork_session_opens_new_id_and_leaves_source_identical`: `ZIRO_WORKSPACE`/`ZIRO_HOME` in `tmp_path`, no `DATABASE_URL`; seed thread `src` through `get_checkpointer()` with the tiny graph; `rows = sqlite3.connect(<data dir>/checkpoints.db).execute("SELECT checkpoint_id, checkpoint, metadata FROM checkpoints WHERE thread_id='src' ORDER BY checkpoint_id").fetchall()`; `new = _fork_session_or_exit("src")`; `new != "src"`; rows for `src` re-read are equal; `SELECT COUNT(*) ... WHERE thread_id=new` is 1; stderr has `Forked src to {new}.`
   - `test_fork_session_unknown_id_exits_nonzero`: `_fork_session_or_exit("nope")` raises `SystemExit(1)`; stderr `error: No saved conversation for thread nope.`
   - `test_print_fork_session_runs_on_the_fork`: monkeypatch `ziro_cli.main._fork_session_or_exit` to return `"NEW"`, `ziro.runtime.runner.print_once` to capture `thread_id`, `missing_provider_key` to `None`, `last_user` to `"u"`; argv `["ziro","-p","hi","--thread","src","--fork-session"]`; captured `thread_id == "NEW"`.
   - `test_chat_once_fork_session_requires_thread`: argv `["chat_once","--message","hi","--fork-session"]`; exit 2, stderr `--fork-session requires --thread <id>`.
   - `tests/e2e/hermetic/test_g6_fork_side.py::test_print_fork_session_writes_only_to_the_fork` (mark like `test_flows_basic.py`): `model.add(say("ONE"))`, `run(*chat_args(thread="t1"), "-p", "first")`; `model.add(say("TWO"))`, `r = run(*chat_args(thread="t1"), "-p", "second", "--fork-session", "--json")`; `json.loads(r.stdout)["thread_id"] != "t1"`; the second request's `messages` texts contain `first` and `ONE`; `model.add(say("THREE"))`, `run(*chat_args(thread="t1"), "-p", "third")`; the third request's message texts do not contain `second` or `TWO`; `assert_consumed()`.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_fork_commands.py -q -k "fork_session or chat_once"` and `uv run pytest tests/e2e/hermetic/test_g6_fork_side.py -q`
-- [ ] **Step 3: Implement** as specified.
-- [ ] **Step 4: Run, verify PASS** (both commands).
-- [ ] **Step 5: Commit** `git commit -m "feat(fork): --resume <id> --fork-session for ziro and chat_once"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_fork_commands.py -q -k "fork_session or chat_once"` and `uv run pytest tests/e2e/hermetic/test_g6_fork_side.py -q`
+- [x] **Step 3: Implement** as specified.
+- [x] **Step 4: Run, verify PASS** (both commands).
+- [x] **Step 5: Commit** `git commit -m "feat(fork): --resume <id> --fork-session for ziro and chat_once"`
 
 ### Task A8: Gates + PR A
 
-- [ ] **Step 1:** Add one line to `AGENTS.md` "Onboarding + session pickers" in-chat bullet: `/fork [pick|<n>] [name]` branches the thread via `ziro/state/fork.py::fork_thread` (settled checkpoint copy; `forked_from` in `threads.json`; media and transcripts stay with the source); `--resume <id> --fork-session` does the same at launch.
+- [x] **Step 1:** Add one line to `AGENTS.md` "Onboarding + session pickers" in-chat bullet: `/fork [pick|<n>] [name]` branches the thread via `ziro/state/fork.py::fork_thread` (settled checkpoint copy; `forked_from` in `threads.json`; media and transcripts stay with the source); `--resume <id> --fork-session` does the same at launch.
 - [ ] **Step 2:** Follow `docs/superpowers/plans/2026-10-28-wave13-runbook.md` for gates (full `uv run pytest`, `uv run mypy .`, hermetic e2e, Linux snapshot check), branch `feat/wave13-f44-a-fork`, push, and the PR (title `feat: F44 session fork (/fork, --fork-session)`, body links spec Part A and issue #191).
 
 ---

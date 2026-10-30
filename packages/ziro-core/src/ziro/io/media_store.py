@@ -22,7 +22,7 @@ def media_root() -> Path:
     return DATA_DIR / "media"
 
 
-def _dir_name(thread_id: str) -> str:
+def thread_dir(thread_id: str) -> str:
     sanitized = re.sub(r"[^A-Za-z0-9_.-]", "_", thread_id) or "_"
     if re.match(r"^\.+$", sanitized):
         return "_"
@@ -32,7 +32,7 @@ def _dir_name(thread_id: str) -> str:
 
 def put(data: bytes, ext: str, thread_id: str) -> str:
     sha = hashlib.sha256(data).hexdigest()
-    key = f"{_dir_name(thread_id)}/{sha}{ext.lower()}"
+    key = f"{thread_dir(thread_id)}/{sha}{ext.lower()}"
     target = media_root() / key
     if not target.is_file():
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -57,4 +57,4 @@ def get(key: str) -> bytes | None:
 
 
 def clear_thread(thread_id: str) -> None:
-    shutil.rmtree(media_root() / _dir_name(thread_id), ignore_errors=True)
+    shutil.rmtree(media_root() / thread_dir(thread_id), ignore_errors=True)

@@ -22,11 +22,17 @@ def test_all_is_pinned() -> None:
     assert ziro.__all__ == [
         "Ziro", "CapabilitiesHandle", "TurnResult", "StreamEvent",
         "create_agent", "Agent", "AgentSpec", "ToolConfig", "Guardrails",
-        "PluginConfig",
+        "PluginConfig", "fork_thread",
     ]
     for name in ziro.__all__:
         assert getattr(ziro, name) is not None
     assert isinstance(ziro.__version__, str)
+
+
+def test_sdk_exports_fork_thread() -> None:
+    import ziro.state.fork
+
+    assert ziro.fork_thread is ziro.state.fork.fork_thread
 
 
 def test_dir_exposes_only_public() -> None:

@@ -207,7 +207,14 @@ def main() -> None:
         help="Execution mode to run this turn in (agent-defined; Spec B). "
              "Empty = the agent's default / the thread's stored mode.",
     )
+    parser.add_argument(
+        "--fork-session", action="store_true",
+        help="With --thread <id>: run on a copy of that thread, forked at its latest reply. "
+             "The original is kept.",
+    )
     args = parser.parse_args()
+    if args.fork_session and not args.thread:
+        parser.error("--fork-session requires --thread <id>")
 
     from ziro.state.env_store import load_env_layers
     from ziro.state.users import last_user
@@ -228,7 +235,10 @@ def main() -> None:
               "(or 'ziro setup') to set it", file=sys.stderr)
         raise SystemExit(1)
 
-    from ziro_cli.main import _install_lsp_process_hooks, _route_autoupdate_logging
+    from ziro_cli.main import _fork_session_or_exit, _install_lsp_process_hooks, _route_autoupdate_logging
+
+    if args.fork_session and args.status is None:  # run and submit paths
+        args.thread = _fork_session_or_exit(args.thread)
 
     _route_autoupdate_logging()  # a language server's log lines never reach this run's stderr
     _install_lsp_process_hooks()  # main thread: the servers' process groups die with a SIGTERM/SIGHUP

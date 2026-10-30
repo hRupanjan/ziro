@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from rich.console import Console
 from rich.markup import escape
@@ -127,7 +127,7 @@ def is_stop_command(line: str) -> bool:
 SAFE_WHILE_BUSY_COMMANDS = frozenset({
     "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
     "user", "voice", "agent", "model", "capability", "cap", "new", "sidebar",
-    "mode", "tasks", "lsp",
+    "mode", "tasks", "lsp", "fork",
 })
 
 
@@ -400,6 +400,46 @@ async def _resume_thread(
     await _print_resume_history(session, console)
     if resync is not None:
         await resync
+
+
+def _parse_fork_arg(arg: str) -> tuple[Literal["latest", "pick", "n"], int | None, str | None]:
+    """``/fork [pick|<n>] [name]``: ``pick``, a leading all-digit token (reply n), else a name."""
+    head, _, rest = arg.strip().partition(" ")
+    if head == "pick":
+        return ("pick", None, None)
+    if head.isdecimal():  # isdigit() also takes "²", which int() rejects
+        return ("n", int(head), rest.strip() or None)
+    return ("latest", None, arg.strip() or None)
+
+
+def _fork(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/fork (F44): branch this conversation into a new thread at an agent reply."""
+    kind, n, name = _parse_fork_arg(arg)
+    session.pending_coro = _fork_coro(session, kind, n, name, console)
+    return CommandResult()
+
+
+async def _fork_coro(
+    session: ChatSession, kind: str, n: int | None, name: str | None, console: Console,
+) -> None:
+    from ziro.state.fork import ForkRefused, fork_notice, fork_points, resolve_fork_target
+
+    try:
+        points = fork_points(await session.get_state_messages())
+        if kind == "pick":
+            resolve_fork_target(points, None)  # refuses an empty thread
+            for p in points:
+                console.print(f"  {p.n}. {p.preview}", markup=False)
+            console.print("Run /fork <n> [name] to fork at one.", style="dim", markup=False)
+            return
+        mid = resolve_fork_target(points, n)
+        src = session.thread_id
+        new = await session.fork(at_message_id=mid, name=name)
+    except ForkRefused as exc:
+        console.print(str(exc), style="yellow", markup=False)
+        return
+    console.print(fork_notice(src, new), style="dim", markup=False)
+    await _print_resume_history(session, console)
 
 
 async def _print_resume_history(session: ChatSession, console: Console) -> None:
@@ -2241,6 +2281,10 @@ def register_builtins(registry: CommandRegistry) -> None:
         Command("thread", "Browse / resume / start / delete threads.", _thread,
                 usage="/thread [n|id|new|delete <n|id>]", aliases=("threads", "resume"),
                 category="session")
+    )
+    registry.register(
+        Command("fork", "Branch this conversation into a new thread (the original is kept).", _fork,
+                usage="/fork [pick|<n>] [name]", interactive_only=True, category="session")
     )
     registry.register(
         Command("new", "Start a fresh thread (same agent/model).", _new,
