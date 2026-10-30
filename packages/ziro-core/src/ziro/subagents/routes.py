@@ -95,6 +95,12 @@ def _meets(caps: ModelCapabilities, requires: Sequence[str]) -> bool:
     return all(getattr(caps, req, None) is True for req in requires)
 
 
+def missing_requires(model: str, provider: str, requires: Sequence[str]) -> list[str]:
+    """The ``requires`` values ``model`` on ``provider`` is not known to have."""
+    caps = model_capabilities(model, provider)
+    return [req for req in requires if getattr(caps, req, None) is not True]
+
+
 def legal_routes(routes: Sequence[Route], requires: Sequence[str]) -> list[Route]:
     return [r for r in routes if _meets(r.caps, requires)]
 

@@ -810,6 +810,9 @@ def _fm_dict(fm: Mapping[str, object], key: str) -> dict[str, object] | None:
     return {str(k): v for k, v in value.items()} if isinstance(value, Mapping) else None
 
 
+# (agent_id, value) pairs already warned about as an unknown ``requires:`` value.
+_REQUIRES_WARNED: set[tuple[str, str]] = set()
+
 # ``.agent.md`` frontmatter an untrusted project's subagent may not set.
 UNTRUSTED_SUBAGENT_PINS = ("model", "provider", "reasoning_effort")
 
@@ -835,8 +838,11 @@ def subagent_profile(
     from ziro.core.agent_md import parse_requires
 
     requires, unknown = parse_requires(frontmatter)
-    if unknown:
-        _config_log.warning("subagent %s: ignoring unknown requires: %s", agent_id, ", ".join(unknown))
+    # Profiles are rebuilt on every lookup: warn about each unknown value once per process.
+    unwarned = [u for u in unknown if (agent_id, u) not in _REQUIRES_WARNED]
+    if unwarned:
+        _REQUIRES_WARNED.update((agent_id, u) for u in unwarned)
+        _config_log.warning("subagent %s: ignoring unknown requires: %s", agent_id, ", ".join(unwarned))
     if agent_md_path is not None and _is_within(agent_md_path, _untrusted_project_ziro()):
         # The pins outrank the user's ``model_defaults``, so they wait for trust (#222).
         pinned = [k for k in UNTRUSTED_SUBAGENT_PINS if frontmatter.get(k) is not None]

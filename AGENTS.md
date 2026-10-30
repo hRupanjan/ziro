@@ -318,8 +318,13 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
   `${TIER_MODEL}` usable in any `model:` field. **Routes** (F43): `spawn_subagent(route="instance:tier",
   effort=...)` moves a child to a credentialed instance's tier model; `ziro/subagents/routes.py` validates it in
   `tool.py` before anything starts (parse, credential, policy `routing:`, `requires:`, tools, effort) and the
-  model re-resolves from the tier, so provider and model stay one pair. `requires:` in `.agent.md` frontmatter
-  (`vision`/`reasoning`/`long_context`) is checked on the default route too; unknown capability never satisfies it.
+  child runs the checked `Route.model` (never the tier re-read at job start: a queued child may start after it
+  moved), so provider and model stay one pair. `requires:` in `.agent.md` frontmatter
+  (`vision`/`reasoning`/`long_context`) is checked on the default route too, and `run_subagent` drops every
+  failover candidate missing it; unknown capability never satisfies it. A child's config carries its
+  `provider`, so a grandchild resolves on a routed child's provider, not the root's; a routed child's
+  config also carries its checked `route`, and a grandchild that passes no route of its own runs that pair
+  (policy allowed it, not the instance's other tiers).
 - **Structured results** (F44): `response_format` (frontmatter or spawn/dispatch arg, JSON Schema object, at
   most 32 KB, no remote `$ref`) adds a `submit_result` tool answered in `dynamic_tool_node` (no F06 gate),
   2 retries, `ziro/subagents/structured.py`; the result rides `SubagentRunResult.structured` and the

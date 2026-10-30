@@ -486,13 +486,14 @@ def _warn_literal(agent_id: str, models: Iterable[str]) -> None:
 
 def resolve_subagent_run_config(
     agent_id: str, provider: str, profile, policy: SpawnPolicy,
-    *, tier: str | None = None, effort: str | None = None,
+    *, model: str | None = None, effort: str | None = None,
 ) -> tuple[list[str], str | None]:
     """Ordered model candidates (tier tokens resolved) + reasoning effort for
     spawning ``agent_id`` under ``provider``.
 
     Precedence, independently for model and reasoning_effort:
-      0. A parent's validated route ``tier`` (model) / ``effort``, if given.
+      0. A parent's validated route ``model`` / ``effort``, if given: the
+         model the route check saw, never re-resolved from its tier.
       1. The subagent's own ``.agent.md`` frontmatter field, if set (model ->
          wrapped as a 1-item list).
       2. ``policy.model_defaults[agent_id][provider]``.
@@ -508,8 +509,8 @@ def resolve_subagent_run_config(
 
     entry = _entry(agent_id) or _entry("default")
 
-    if tier is not None:
-        candidates = [resolve_tier_model(tier, provider)]
+    if model is not None:
+        candidates = [model]
     elif profile.model:
         _warn_literal(agent_id, [profile.model])
         candidates = [resolve_model_token(profile.model, provider) or profile.model]
@@ -581,8 +582,11 @@ async def run_subagent(
     from ziro.core.config import get_default_provider
 
     run_id = f"{parent_thread}::sub::{agent_id}::{spawns_used + 1}"
+    # A routed parent's checked pair binds a child that picks no route: policy allowed that pair,
+    # not the instance's other tiers (#223).
+    route = route or cfg.get("route")
     # A parent-chosen route (already validated by the spawn tool) moves the child
-    # to that instance; the model always re-resolves from the tier on it.
+    # to that instance and runs the model the check saw.
     active_provider = route.instance if route is not None else (cfg.get("provider") or get_default_provider())
     child_profile = _child_profile(agent_id, spawn_ctx.subagents)
     # F44: one schema check covers spawn, dispatch and skill forks; a bad schema
@@ -600,12 +604,25 @@ async def run_subagent(
         trusted_kw["trusted"] = await asyncio.to_thread(trusted_fn)
     run_kw: dict[str, str] = {}
     if route is not None and route.tier != "default":
-        run_kw["tier"] = route.tier
+        # The checked pair, not the tier re-read now: a queued child can start after the tier moved (#223).
+        run_kw["model"] = route.model
     if effort is not None:
         run_kw["effort"] = effort
     candidates, reasoning_effort = resolve_subagent_run_config(
         agent_id, active_provider, child_profile, policy, **run_kw
     )
+    requires = tuple(getattr(child_profile, "requires", ()) or ())
+    if requires:
+        from ziro.subagents.routes import missing_requires
+
+        # Failover walks every candidate, so each one must meet ``requires:``, not just the first.
+        candidates = [m for m in candidates if not missing_requires(m, active_provider, requires)]
+        if not candidates:
+            return SubagentRunResult(
+                run_id="-", agent_id=agent_id, status="denied",
+                summary=f"No model for '{agent_id}' on {active_provider} is known to have "
+                f"{', '.join(requires)}.",
+            )
     chosen_by: Literal["parent", "default"] = "parent" if route is not None or effort is not None else "default"
     route_name = route.name if route is not None else None
     logger.info(
@@ -728,6 +745,8 @@ async def run_subagent(
                 **({"workspace": cfg["workspace"]} if cfg.get("workspace") else {}),
                 **({"lsp_manager": lsp_manager} if lsp_manager is not None else {}),
                 "subagent_depth": depth + 1,
+                "provider": active_provider,          # its own children resolve on this provider, not the root's
+                **({"route": route} if route is not None else {}),   # and on this checked pair, unless they route
                 "omit_agents_md": getattr(child_profile, "omit_agents_md", False),
                 "scoped_skills": child_skills,
                 "memory_write_kinds": child_mem_write_kinds,
