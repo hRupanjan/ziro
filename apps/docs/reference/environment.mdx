@@ -12,7 +12,7 @@ is stored. Most live in the layered `.env` chain that the setup wizard writes to
 **Provider credentials and defaults:** `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`,
 `OPENROUTER_BASE_URL`, `OPENROUTER_HEADERS`; the matching `ANTHROPIC_*` and
 `OPENAI_*` pairs; and `<LABEL>_API_KEY` for a custom provider label registered in
-`~/.ziro/custom_providers.json`.
+`custom_providers.json` in the current home (`~/.ziro`, or `$ZIRO_HOME` when set).
 
 **Model tiers:** `<PROVIDER>_<TIER>_MODEL` for the `planning`, `execution`, and
 `fast_execution` roles (for example `OPENROUTER_EXECUTION_MODEL`). Each collapses

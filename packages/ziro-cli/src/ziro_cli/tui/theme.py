@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from textual.app import App
 
 from ziro.core.agent_models import _OptionalText
-from ziro.core.paths import PROJECT_ROOT
+from ziro.core.paths import PROJECT_ROOT, resolve_user_root
 
 # Brand literals. NEON and INK/BONE are the shared brand identity (byte-identical
 # to apps/web/app/globals.css); the neutrals below are a three-step contrast ramp
@@ -204,7 +204,11 @@ CARBON = to_textual_theme(BUILTIN_CARBON)
 # ship next to this module (ziro_cli/tui/themes/) — file-relative, independent of
 # APP_DIR's bundled-data-root meaning (which now points at the ziro package).
 BUNDLED_THEMES = Path(__file__).resolve().parent / "themes"
-HOME_THEMES = Path.home() / ".ziro" / "themes"
+
+
+def home_themes_dir() -> Path:
+    """The current home's themes (``ZIRO_HOME``), read at call time."""
+    return resolve_user_root() / "themes"
 
 
 def _scan(root: Path, out: dict[str, Palette]) -> None:
@@ -230,7 +234,7 @@ def discover_palettes() -> dict[str, Palette]:
     out: dict[str, Palette] = {"ziro": BUILTIN_ZIRO, "carbon": BUILTIN_CARBON}
     _scan(BUNDLED_THEMES, out)
     _scan(PROJECT_ROOT / "themes", out)
-    _scan(HOME_THEMES, out)
+    _scan(home_themes_dir(), out)
     from ziro_cli.tui.cc_theme import plugin_palettes
 
     for name, pal in plugin_palettes().items():

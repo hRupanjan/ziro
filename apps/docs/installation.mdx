@@ -223,6 +223,9 @@ package behaves the same as a source checkout.
 | `~/.ziro/plugins/` | Installed plugins at user scope |
 | `./data/` | SQLite databases, the FAISS index, the model catalog cache, UI preferences |
 
+Set `ZIRO_HOME` to use another home: `.env`, `custom_providers.json` and the other
+per-user files then live under `$ZIRO_HOME` instead of `~/.ziro`.
+
 Checkpoints remain the source of truth for conversation content; `threads.json` only
 carries metadata. The workspace key is `<basename>-<sha256 of the real path, first 8
 chars>`, so two same-named repositories in different directories never collide.

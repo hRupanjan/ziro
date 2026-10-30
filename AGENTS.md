@@ -475,7 +475,7 @@ instant shell. `ziro setup` re-opens the wizard.
   compaction trigger line. Hidden when usage unknown. The mode badge reads `ModeSpec.badge_color`.
 - **Themes** `ziro_cli/tui/theme.py` (8-slot `Palette`): ziro (default, brand palette byte-identical to
   `apps/web/app/globals.css`) + `nord`/`gruvbox` in `ziro_cli/tui/themes/`. Three-root discovery (bundled /
-  `./themes/` / `~/.ziro/themes/`); persisted via `ziro/core/ui_prefs.py`.
+  `./themes/` / `<home>/themes/`, home = `resolve_user_root()`); persisted via `ziro/core/ui_prefs.py`.
 - **UI snapshots are Linux-only** — SVG render is platform-specific; committed baselines are Linux
   artifacts, `_snapshots_linux_only` autouse fixture skips off-Linux. Regenerate on Linux/WSL/`.devcontainer`:
   `pytest tests/test_*_snapshots.py --snapshot-update`. WSL on the Windows checkout: set

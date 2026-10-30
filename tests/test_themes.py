@@ -171,7 +171,7 @@ def test_discover_includes_bundled_and_skips_malformed(tmp_path, monkeypatch):
         "muted: '#888'\nerror: '#f00'\n", encoding="utf-8")
     (tmp_path / "themes" / "broken.yaml").write_text("name: broken\n", encoding="utf-8")
     monkeypatch.setattr(theme_mod, "PROJECT_ROOT", tmp_path)
-    monkeypatch.setattr(theme_mod, "HOME_THEMES", tmp_path / "nohome")
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "nohome"))
 
     palettes = theme_mod.discover_palettes()
     assert "carbon" in palettes
@@ -189,7 +189,7 @@ def test_project_theme_overrides_bundled_by_name(tmp_path, monkeypatch):
         "panel: '#222'\nforeground: '#fff'\nprimary: '#abcdef'\nsecondary: '#0ff'\n"
         "muted: '#888'\nerror: '#f00'\n", encoding="utf-8")
     monkeypatch.setattr(theme_mod, "PROJECT_ROOT", tmp_path)
-    monkeypatch.setattr(theme_mod, "HOME_THEMES", tmp_path / "nohome")
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "nohome"))
 
     palettes = theme_mod.discover_palettes()
     assert palettes["carbon"].primary == "#abcdef"
