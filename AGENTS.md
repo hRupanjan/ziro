@@ -335,7 +335,8 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
   backtracking regex would freeze it). Accepted args ride the success `ToolMessage.artifact`, never re-paired by
   call id (providers repeat ids); the tool unbinds after the retries, and under the hard budget after one accept.
 - **State**: `AgentState.subagent_runs` (append+dedupe ledger; full transcripts in store under
-  `("subagent_runs", parent_thread)`). Wiring: `register_subagent_tools(...)` (ns `subagent`). Docs:
+  `("subagent_runs", parent_thread)`, tagged `data_dir`: the store is per user, so a thread delete drops only
+  its own workspace's runs and never an untagged one). Wiring: `register_subagent_tools(...)` (ns `subagent`). Docs:
   `docs/superpowers/{specs,plans}/2026-07-24-background-subagents*.md`.
 
 ## Autonomous-agent security posture (lethal-trifecta containment)

@@ -281,11 +281,12 @@ async def test_delete_drops_the_threads_subagent_transcripts(ws):
     from langgraph.store.memory import InMemoryStore
 
     from ziro.memory.checkpointer import delete_thread
+    from ziro.subagents.orchestrator import _persist_transcript
 
     store = InMemoryStore()
-    store.put(("subagent_runs", "t1"), "t1::sub::scout::1-a", {"transcript": "x"})
-    store.put(("subagent_runs", "t1::sub::scout::1-a::m0"), "nested", {"transcript": "y"})
-    store.put(("subagent_runs", "t10"), "t10::sub::scout::1-b", {"transcript": "keep"})
+    _persist_transcript(store, "t1", "t1::sub::scout::1-a", "scout", [])
+    _persist_transcript(store, "t1::sub::scout::1-a::m0", "nested", "scout", [])
+    _persist_transcript(store, "t10", "t10::sub::scout::1-b", "scout", [])
     await delete_thread("t1", checkpointer=_StubCheckpointer(), store=store)
     assert _runs(store, "t1") == [] and _runs(store, "t1::sub::scout::1-a::m0") == []
     assert _runs(store, "t10") == ["t10::sub::scout::1-b"]
@@ -297,11 +298,43 @@ async def test_a_fork_keeps_its_sources_transcripts_until_it_goes(ws):
 
     from ziro.memory.checkpointer import delete_thread
     from ziro.state.threads_index import fork_entry
+    from ziro.subagents.orchestrator import _persist_transcript
 
     store = InMemoryStore()
-    store.put(("subagent_runs", "src"), "src::sub::scout::1-a", {"transcript": "x"})
+    _persist_transcript(store, "src", "src::sub::scout::1-a", "scout", [])
     fork_entry("src", "f1", title=None, message_id="m")
     await delete_thread("src", checkpointer=_StubCheckpointer(), store=store)
     assert _runs(store, "src") == ["src::sub::scout::1-a"]
     await delete_thread("f1", checkpointer=_StubCheckpointer(), store=store)
     assert _runs(store, "src") == []
+
+
+async def test_delete_keeps_another_workspaces_transcripts_of_the_same_thread_id(ws, monkeypatch):
+    """The store is per user but threads are per workspace: ``--thread main`` in two projects is two
+    threads sharing one ``("subagent_runs", "main")`` namespace. Deleting one dropped the other's runs."""
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.subagents.orchestrator import _persist_transcript
+
+    store = InMemoryStore()
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(ws / "other"))
+    _persist_transcript(store, "main", "main::sub::scout::1-b", "scout", [])
+    _persist_transcript(store, "main::sub::scout::1-b::m0", "nested-b", "scout", [])
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(ws))
+    _persist_transcript(store, "main", "main::sub::scout::1-a", "scout", [])
+    await delete_thread("main", checkpointer=_StubCheckpointer(), store=store)
+    assert _runs(store, "main") == ["main::sub::scout::1-b"]
+    assert _runs(store, "main::sub::scout::1-b::m0") == ["nested-b"]
+
+
+async def test_delete_keeps_an_untagged_legacy_transcript(ws):
+    """A transcript written before runs were tagged with their workspace may be another project's."""
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.memory.checkpointer import delete_thread
+
+    store = InMemoryStore()
+    store.put(("subagent_runs", "main"), "main::sub::scout::1", {"transcript": "x"})
+    await delete_thread("main", checkpointer=_StubCheckpointer(), store=store)
+    assert _runs(store, "main") == ["main::sub::scout::1"]

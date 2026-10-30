@@ -74,17 +74,20 @@ async def delete_thread(thread_id: str, *, checkpointer=None, store=None) -> boo
 
 
 def _clear_transcripts(store, thread_id: str) -> None:
-    """Drop ``thread_id``'s subagent transcripts and its children's nested ones. Best-effort: a
-    transcript left behind is a leak, never a failed delete."""
+    """Drop ``thread_id``'s subagent transcripts and its children's nested ones, written in this
+    workspace. Best-effort: a transcript left behind is a leak, never a failed delete."""
     if store is None:
         return
     try:
+        # the store is per user: another project's thread of the same id (``--thread main``) shares the
+        # namespace, and an untagged pre-#223 run may be its; keep both
+        mine = {"data_dir": str(resolve_workspace_data_dir())}
         owners: list[tuple[str, ...]] = []
         while page := store.list_namespaces(prefix=("subagent_runs",), max_depth=2, limit=100, offset=len(owners)):
             owners += page
         for ns in owners:
             if len(ns) == 2 and (ns[1] == thread_id or ns[1].startswith(f"{thread_id}::sub::")):
-                while items := store.search(ns, limit=100):
+                while items := store.search(ns, filter=mine, limit=100):
                     for item in items:
                         store.delete(ns, item.key)
     except Exception:  # noqa: BLE001

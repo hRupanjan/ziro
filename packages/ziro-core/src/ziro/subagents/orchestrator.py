@@ -416,10 +416,14 @@ def _persist_transcript(store, parent_thread: str, run_id: str, agent_id: str, m
                 # agent_node substituted a canned reply; say why the model gave none.
                 line += f" [model fallback: {fallback or 'empty response'}]"
             rendered.append(line)
+        from ziro.core.paths import resolve_workspace_data_dir
+
         store.put(
             ("subagent_runs", parent_thread),
             run_id,
-            {"agent_id": agent_id, "run_id": run_id, "transcript": "\n".join(rendered)},
+            # data_dir: the store is per user, threads per workspace; a thread delete drops only its own runs
+            {"agent_id": agent_id, "run_id": run_id, "transcript": "\n".join(rendered),
+             "data_dir": str(resolve_workspace_data_dir())},
         )
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("subagent transcript persist failed for {}: {}", run_id, exc)
