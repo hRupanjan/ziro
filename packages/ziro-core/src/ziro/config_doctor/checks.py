@@ -467,8 +467,12 @@ def check_plugin_mcp() -> list[Issue]:
     from ziro.plugins.discovery import _plugin_dir, get_registry, plugin_namespaces
     from ziro.tools.namespaces import is_builtin_namespace, reserved_namespace_fix
 
-    plugins = get_registry().plugins()
-    spaces = plugin_namespaces(plugins)
+    try:
+        plugins = get_registry().plugins()
+        spaces = plugin_namespaces(plugins)
+    except Exception as exc:  # noqa: BLE001 - a broken plugin tree is a finding, not a crash
+        return [Issue("plugins", None, "plugin", "warning", "",
+                      f"could not read the installed plugins: {exc}", E.PLUGINS_UNCHECKED)]
     out: list[Issue] = []
     for p in plugins:
         ns = spaces.get(p.id, "")

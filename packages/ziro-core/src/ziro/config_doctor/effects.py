@@ -8,6 +8,7 @@ FAILS = "This agent's config fails to load."
 PLUGINS_OFF = "Plugins are disabled for this agent."
 MODES_OFF = "Execution modes are disabled for this agent."
 SERVER_UNUSED = "This server is not used."
+PLUGINS_UNCHECKED = "Installed plugins' MCP servers were not checked."
 FILE_IGNORED = "File ignored."
 AGENT_YAML = (
     "meta and persona use lower layers or defaults, plugins are disabled, "

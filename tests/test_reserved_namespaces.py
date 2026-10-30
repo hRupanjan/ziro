@@ -297,3 +297,18 @@ def test_doctor_flags_a_plugin_mcp_server_in_a_reserved_namespace(tmp_path, monk
     issues = [i for i in run_doctor().issues if Path(i.file).is_relative_to(native)]
     assert [(i.severity, i.path) for i in issues] == [("error", "fs:r")]
     assert "rename the server" not in issues[0].message and "plugin 'fs'" in issues[0].message
+
+
+def test_doctor_reports_a_plugin_registry_failure_instead_of_crashing(monkeypatch) -> None:
+    """#223: the plugin MCP check reads every installed plugin from disk; a failure there
+    is one doctor issue, not a traceback from ``ziro config doctor``."""
+    from ziro.config_doctor import run_doctor
+    from ziro.plugins import discovery
+
+    def boom():
+        raise OSError("plugins dir unreadable")
+
+    monkeypatch.setattr(discovery, "get_registry", boom)
+    issues = [i for i in run_doctor().issues if i.layer == "plugin"]
+    assert [(i.severity, i.path) for i in issues] == [("warning", "")]
+    assert "plugins dir unreadable" in issues[0].message
