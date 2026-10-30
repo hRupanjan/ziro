@@ -264,7 +264,7 @@ async def test_fork_of_a_fork_at_an_inherited_reply_keeps_only_that_replys_runs_
     graph = g.compile(checkpointer=MemorySaver())
     saver = graph.checkpointer
 
-    async def turn(tid: str, n: int, run: str, content: object = "q") -> None:
+    async def turn(tid: str, n: int, run: str, content: str | list[str | dict] = "q") -> None:
         store.put(("subagent_runs", tid), run, {"transcript": run})
         msg = HumanMessage(content, id=f"h-{n}", additional_kwargs={"run": run})
         await graph.ainvoke({"messages": [msg]}, {"configurable": {"thread_id": tid}})
