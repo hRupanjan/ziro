@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from ziro.runtime.runner import TurnResult, TurnRunner
     from ziro_cli.commands.registry import Command, CommandRegistry
     from ziro_cli.tui.path_index import PathIndex
+    from ziro_cli.tui.screens.info_modals import SideAnswerModal
     from ziro_cli.onboarding.flow import FlowState
     from ziro.voice.pipeline import Recorder, VoiceSession
 
@@ -213,6 +214,8 @@ class ZiroTUI(App):
         self.runner = runner
         self._initial_theme = initial_theme
         self._busy = False
+        # /side (F44): side Q&As per thread, in memory only (gone on exit).
+        self._side_history: dict[str, list[tuple[str, str]]] = {}
         # Live streaming (per turn): the TurnStream translator, the monotonic start
         # of the current reasoning span (None when none open), and whether any answer
         # text was committed this turn (drives the res.reply reconciliation fallback).
@@ -2109,6 +2112,9 @@ class ZiroTUI(App):
         if name == "fork":
             await self._fork_command(arg, log)
             return True
+        if name == "side":
+            self._side_command(arg, log)
+            return True
         if name in ("thread", "threads", "resume"):
             from ziro.state.threads_index import threads_for
 
@@ -2981,6 +2987,38 @@ class ZiroTUI(App):
                 await self._drain_deferred_actions()
             if self._build_ready and (self._pending_input or self._pending_wakes or self._pending_reinvokes):
                 self.call_after_refresh(self._drain_pending)  # lines typed meanwhile were queued: they run now, in order
+
+    def _side_command(self, arg: str, log: "TranscriptLog") -> None:
+        """/side [question] (F44): answer over the settled checkpoint in an overlay. Runs
+        beside a turn (``side`` is safe-while-busy): never touches ``_busy``, never queues."""
+        from ziro_cli.tui.screens.info_modals import SideAnswerModal
+
+        assert self.runner is not None
+        tid = self.runner.thread_id
+        history = self._side_history.setdefault(tid, [])
+        if not arg:
+            if history:
+                self.push_screen(SideAnswerModal(history[:-1][-5:], *history[-1]))
+            else:
+                log.write("[dim]No side question yet: /side <question>[/dim]")
+            return
+        modal = SideAnswerModal(history[-5:], arg, None)
+        self.push_screen(modal)
+        self.run_worker(self._side_worker(tid, arg, modal), group="side", exclusive=False)
+
+    async def _side_worker(self, thread_id: str, question: str, modal: "SideAnswerModal") -> None:
+        from ziro.plugins.text import printable_ascii
+
+        assert self.runner is not None
+        prior = list(self._side_history[thread_id])
+        try:
+            answer = await self._submit(self.runner.side_question(question, prior))
+        except Exception as exc:  # noqa: BLE001, a failed side question is shown, never raised
+            modal.set_error(f"Side question failed: {printable_ascii(str(exc))}")
+            return
+        # The captured id: kept even if the thread switched or the overlay closed meanwhile.
+        self._side_history[thread_id].append((question, answer))
+        modal.set_answer(answer)
 
     async def _fork_command(self, arg: str, log: "TranscriptLog") -> None:
         """/fork [pick|<n>] [name] (F44): fork from settled state only, so refuse mid-turn

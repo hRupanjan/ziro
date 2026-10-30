@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, OptionList, Static
 from textual.widgets.option_list import Option
@@ -311,6 +312,57 @@ class ForkPickerModal(ModalScreen[str | None]):
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         self.dismiss(str(event.option.id))
+
+
+class SideAnswerModal(ModalScreen[None]):
+    """/side (F44): a side question and its answer above the prompt, with the
+    earlier side Q&As of this thread dimmed above it. Read-only and never saved;
+    the caller fills the answer in when the model call returns."""
+
+    BINDINGS = [Binding("escape", "dismiss"), Binding("enter", "dismiss"), Binding("space", "dismiss")]
+
+    DEFAULT_CSS = """
+    SideAnswerModal { align: center bottom; }
+    #side-box { width: 90; max-width: 96%; height: auto; max-height: 80%; padding: 1 2;
+                margin-bottom: 4; border: round $primary; background: $surface; }
+    #side-list { height: auto; max-height: 20; margin-top: 1; }
+    .side-earlier { color: $text-muted; }
+    #side-question { text-style: bold; margin-top: 1; }
+    """
+
+    def __init__(self, earlier: "Sequence[tuple[str, str]]", question: str, answer: str | None) -> None:
+        super().__init__()
+        self._earlier = list(earlier)
+        self._question = question
+        self._answer = answer
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="side-box"):
+            yield Static("Side question (not saved)", id="side-title", classes="modal-title")
+            with VerticalScroll(id="side-list"):
+                # markup=False: questions and answers are user and model text with literal [brackets]
+                for q, a in self._earlier:
+                    yield Static(f"Q: {q}", classes="side-earlier", markup=False)
+                    yield Static(f"A: {a}", classes="side-earlier", markup=False)
+                yield Static(f"Q: {self._question}", id="side-question", markup=False)
+                yield Static(self._answer if self._answer is not None else "Thinking...",
+                             id="side-answer", markup=False)
+            yield Static("Space, Enter or Esc closes", classes="modal-hint")
+
+    def on_mount(self) -> None:
+        if self._answer is not None:  # arrived between compose and mount
+            self.set_answer(self._answer)
+
+    def set_answer(self, text: str) -> None:
+        # Kept for on_mount: the answer may arrive before the overlay mounts; a no-op once dismissed.
+        self._answer = text
+        try:
+            self.query_one("#side-answer", Static).update(text)
+        except NoMatches:
+            pass
+
+    def set_error(self, text: str) -> None:
+        self.set_answer(text)
 
 
 class ConfirmModal(ModalScreen[bool]):

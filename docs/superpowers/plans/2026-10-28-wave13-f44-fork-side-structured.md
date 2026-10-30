@@ -574,11 +574,11 @@ Test scaffolding: `tests/test_subagent_structured.py` imports `_FakeChildGraph`-
   - `def model_input(messages: Sequence[BaseMessage], *, model: str | None, provider: str | None, thread_id: str | None) -> ModelInput`: the empty-AI / step-limit / hook-block filter, `_strip_malformed_thinking`, `_pair_tool_calls`, `merge_context_messages` (that list is `raw`), then `prepare_for_model`.
   - `agent_node` calls both and is otherwise unchanged.
 
-- [ ] **Step 1: Write the failing test** `test_agent_node_uses_render_system_prompt`: run one turn through `TurnRunner` with injected `SpecProfile(AgentSpec(name="echo", system_prompt="You are Echo."))`, MagicMock llm, `MemorySaver` (pattern `tests/test_runner_injection.py`); take the `SystemMessage` the llm got; recompute `render_system_prompt(runner.profile, runner._registry, runner.config["configurable"], <latest checkpoint values>)` and assert equal; recompute `model_input(<checkpoint messages before the reply>, model=runner.active_model, provider=runner.active_provider, thread_id=runner.thread_id).messages` and assert it equals the non-system part of the llm input.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_side_question.py::test_agent_node_uses_render_system_prompt -q` (ImportError).
-- [ ] **Step 3: Implement** the extraction (move, do not rewrite).
-- [ ] **Step 4: Run, verify PASS** plus the agent-node regressions: `uv run pytest tests/test_runner.py tests/test_runner_injection.py tests/test_tools.py tests/test_tui_snapshots.py -q` and F54's env-block tests.
-- [ ] **Step 5: Commit** `git commit -m "refactor(graph): extract render_system_prompt and model_input from agent_node"`
+- [x] **Step 1: Write the failing test** `test_agent_node_uses_render_system_prompt`: run one turn through `TurnRunner` with injected `SpecProfile(AgentSpec(name="echo", system_prompt="You are Echo."))`, MagicMock llm, `MemorySaver` (pattern `tests/test_runner_injection.py`); take the `SystemMessage` the llm got; recompute `render_system_prompt(runner.profile, runner._registry, runner.config["configurable"], <latest checkpoint values>)` and assert equal; recompute `model_input(<checkpoint messages before the reply>, model=runner.active_model, provider=runner.active_provider, thread_id=runner.thread_id).messages` and assert it equals the non-system part of the llm input.
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_side_question.py::test_agent_node_uses_render_system_prompt -q` (ImportError).
+- [x] **Step 3: Implement** the extraction (move, do not rewrite).
+- [x] **Step 4: Run, verify PASS** plus the agent-node regressions: `uv run pytest tests/test_runner.py tests/test_runner_injection.py tests/test_tools.py tests/test_tui_snapshots.py -q` and F54's env-block tests.
+- [x] **Step 5: Commit** `git commit -m "refactor(graph): extract render_system_prompt and model_input from agent_node"`
 
 ### Task C2: `runtime/side.py`
 
@@ -613,7 +613,7 @@ while out:
 return out
 ```
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `test_drop_dangling_cases`: `[H, AI(c1), T(c1), AI(c2,c3), T(c2)] -> [H, AI(c1), T(c1)]`; `[H, AI("a")]` unchanged; `[H, AI(c1), T(c1)]` unchanged; `[T(cx)] -> []`.
   - `test_side_request_shape`: system first; prior pair rendered as `HumanMessage(SIDE_PREAMBLE + "\nq1")`, `AIMessage("a1")`; last message `SIDE_PREAMBLE + "\nwhat now?"`.
   - `test_side_answer_reflects_conversation_and_checkpoint_unchanged`: real `TurnRunner` (C1 pattern); one turn `"my cat is Miso"` -> `"noted"`; snapshot `before = [(t.checkpoint, t.metadata) async for t in saver.alist(thread_config(tid))]`; `llm.invoke` now returns `AIMessage("Miso")`; call `side_question(tid, "what is my cat?", prior=[], checkpointer=saver, llm=runner.spawn_ctx.llm, profile=runner.profile, registry=runner._registry, config=runner.config, model=runner.active_model, provider=runner.active_provider)` returns `"Miso"`; the request contains a `HumanMessage` with `my cat is Miso`; `after == before`; `load_index()` unchanged.
@@ -623,10 +623,10 @@ return out
   - `test_side_drops_trailing_dangling_tool_call`: seed a checkpoint ending with `AIMessage("", tool_calls=[{"id":"d1",...}])` via `graph.aupdate_state(..., as_node="agent")`; the side request has no message with `tool_calls` id `d1`.
   - `test_second_side_question_sees_first`: `prior=[("q1","a1")]`; request includes `AIMessage("a1")` before the final question.
   - `test_side_on_empty_thread_raises`: new thread id: `ValueError` with `Nothing to ask about yet: this thread has no messages.`
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_side_question.py -q`
-- [ ] **Step 3: Implement**.
-- [ ] **Step 4: Run, verify PASS**.
-- [ ] **Step 5: Commit** `git commit -m "feat(side): tool-less side question over the settled checkpoint"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_side_question.py -q`
+- [x] **Step 3: Implement**.
+- [x] **Step 4: Run, verify PASS**.
+- [x] **Step 5: Commit** `git commit -m "feat(side): tool-less side question over the settled checkpoint"`
 
 ### Task C3: Runner, REPL session and the `/side` command
 
@@ -644,17 +644,17 @@ return out
   - `Command("side", "Ask a side question about this conversation (no tools, not saved).", _side, usage="/side [question]", interactive_only=True, category="session")`.
   - REPL `_side`: no arg: last pair of `session.side_history[thread_id]` printed as `[side] {answer}`, or `No side question yet: /side <question>`; with a question: `pending_coro = _side_coro(...)` which awaits `session.side_question(q, history)`, appends `(q, answer)`, prints `"[side] " + answer` with `markup=False`; an exception prints `[side] Side question failed: {exc}` with `markup=False`, history untouched.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `test_side_registered_interactive_only_and_safe_while_busy`.
   - `test_chat_once_refuses_side`: `asyncio.run(chat_once.run("u", "/side hi", None))` returns `{"error": "/side is interactive-only (not supported in single-shot)", ...}`.
   - `test_repl_side_prints_prefixed_and_reshows_last` (fake session with async `side_question` returning `"A1"`, `thread_id="t1"`, `side_history={}`): `/side q1` then await `pending_coro`: console text `[side] A1`; `side_history == {"t1": [("q1","A1")]}`; `/side` prints `[side] A1` again; on a fresh session `/side` prints `No side question yet: /side <question>`.
   - `test_repl_side_prints_brackets_literally` (Review Focus 5): answer `"[bold]x[/b]"` prints literally with no `MarkupError`.
   - `test_repl_side_failure_keeps_history`: fake raises `RuntimeError("boom")`; console `[side] Side question failed: boom`; history empty.
   - `test_runner_side_question_wires_live_llm`: real runner after one turn; `await runner.side_question("q", [])` returns the mock's text and `llm.invoke` was called with a list whose last item content starts with `SIDE_PREAMBLE`.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_side_question.py -q -k "registered or chat_once or repl or runner_side"`
-- [ ] **Step 3: Implement**.
-- [ ] **Step 4: Run, verify PASS** plus `uv run pytest tests/test_commands.py tests/test_tui.py -q`.
-- [ ] **Step 5: Commit** `git commit -m "feat(side): /side in the REPL and side_question on runner and session"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_side_question.py -q -k "registered or chat_once or repl or runner_side"`
+- [x] **Step 3: Implement**.
+- [x] **Step 4: Run, verify PASS** plus `uv run pytest tests/test_commands.py tests/test_tui.py -q`.
+- [x] **Step 5: Commit** `git commit -m "feat(side): /side in the REPL and side_question on runner and session"`
 
 ### Task C4: TUI `/side` overlay
 
@@ -670,7 +670,7 @@ return out
   - `_handle_command` `side` branch: `tid = self.runner.thread_id`; `history = self._side_history.setdefault(tid, [])`; no arg: show `SideAnswerModal(history[:-1][-5:], *history[-1])` or write `No side question yet: /side <question>`; with a question: `modal = SideAnswerModal(history[-5:], arg, None)`, `push_screen(modal)`, `self.run_worker(self._side_worker(tid, arg, modal), group="side", exclusive=False)`. Never touches `_busy`, never queues.
   - `async def _side_worker(self, thread_id: str, question: str, modal: SideAnswerModal) -> None`: `prior = list(self._side_history[thread_id])`; `answer = await self._submit(self.runner.side_question(question, prior))`; append `(question, answer)` to `self._side_history[thread_id]` (captured id, even if the thread switched or the modal closed); `modal.set_answer(answer)`. On exception: `modal.set_error(f"Side question failed: {printable_ascii(str(exc))}")`.
 
-- [ ] **Step 1: Write the failing tests** (fake runner on `_SnapRunner` from `tests/test_tui_snapshots.py` with async `side_question` recording `(question, prior)`)
+- [x] **Step 1: Write the failing tests** (fake runner on `_SnapRunner` from `tests/test_tui_snapshots.py` with async `side_question` recording `(question, prior)`)
   - `test_tui_side_opens_overlay_while_busy`: `app._busy = True`; `await app._handle_command("/side what?")`; `isinstance(app.screen, SideAnswerModal)`; after workers settle, the answer `Static` shows the fake answer and `app._side_history["t1"] == [("what?", "A")]`; `app._busy` still True.
   - `test_side_overlay_closes_on_space_enter_esc`: parametrize `space`, `enter`, `escape`: after the press, `app.screen` is no longer a `SideAnswerModal`.
   - `test_side_answer_after_dismiss_is_kept` (Review Focus 2): fake `side_question` awaits an `asyncio.Event`; dismiss the modal; set the event; no exception; history has the pair.
@@ -678,10 +678,10 @@ return out
   - `test_tui_side_reshow_and_empty`: `/side` with no history writes `No side question yet: /side <question>`; after one Q&A, `/side` shows a modal whose current answer is the last one.
   - `test_tui_side_error_in_overlay`: fake raises `RuntimeError("down")`; the answer `Static` reads `Side question failed: down`; history empty.
   - `tests/test_tui_snapshots.py::test_side_overlay`: `run_before` pushes `SideAnswerModal([("Which file?", "app.py")], "What did we decide?", "Use the sqlite saver.")`; `snap_compare(snap_app_factory(), terminal_size=(100, 30), run_before=run_before)`.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_side_question.py -q -k tui` and `uv run pytest tests/test_tui_snapshots.py::test_side_overlay -q`
-- [ ] **Step 3: Implement**.
-- [ ] **Step 4: Generate the baseline on Linux and verify**: `uv run pytest tests/test_tui_snapshots.py::test_side_overlay --snapshot-update -q`, inspect the SVG, rerun without the flag, then `uv run pytest tests/test_side_question.py tests/test_tui_snapshots.py tests/test_tui_silence.py -q`. Expected: PASS, no other baseline changed.
-- [ ] **Step 5: Commit** `git commit -m "feat(side): TUI side-question overlay"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_side_question.py -q -k tui` and `uv run pytest tests/test_tui_snapshots.py::test_side_overlay -q`
+- [x] **Step 3: Implement**.
+- [x] **Step 4: Generate the baseline on Linux and verify**: `uv run pytest tests/test_tui_snapshots.py::test_side_overlay --snapshot-update -q`, inspect the SVG, rerun without the flag, then `uv run pytest tests/test_side_question.py tests/test_tui_snapshots.py tests/test_tui_silence.py -q`. Expected: PASS, no other baseline changed.
+- [x] **Step 5: Commit** `git commit -m "feat(side): TUI side-question overlay"`
 
 ### Task C5: Hermetic e2e for `/side`
 
@@ -691,11 +691,11 @@ return out
 **Interfaces:**
 - Consumes: the TUI `/side` path (C4), harness `Sandbox.tui`, `Match`, `say` (`tests/e2e/hermetic/scripted_model.py`).
 
-- [ ] **Step 1: Write the test** `test_tui_side_question_sends_no_tools_and_saves_nothing` (`@requires_tui_test`): `model.add(say("NOTED-1", when=Match(last_user="my cat is Miso")))`; `tui.submit("my cat is Miso")`; `tui.wait_text("NOTED-1")`; `model.add(say("SIDE-MISO", when=Match(last_user="what is my cat")))`; `tui.submit("/side what is my cat?")`; `tui.wait_text("SIDE-MISO")`; `req = model.chat_requests[-1]`; `req.tool_names == []`; some message text in `req.messages` contains `my cat is Miso`; press Escape; `model.add(say("NEXT", when=Match(last_user="next")))`; `tui.submit("next")`; `tui.wait_text("NEXT")`; the last request's messages contain no `what is my cat` and no `SIDE-MISO`; `tui.quit() == 0`; `assert_consumed()`.
-- [ ] **Step 2: Run, verify it passes** (C4 already implemented): `uv run pytest tests/e2e/hermetic/test_g6_fork_side.py -q`. If it fails, fix the product code, not the test.
-- [ ] **Step 3: Commit** `git commit -m "test(side): hermetic e2e for /side"`
+- [x] **Step 1: Write the test** `test_tui_side_question_sends_no_tools_and_saves_nothing` (`@requires_tui_test`): `model.add(say("NOTED-1", when=Match(last_user="my cat is Miso")))`; `tui.submit("my cat is Miso")`; `tui.wait_text("NOTED-1")`; `model.add(say("SIDE-MISO", when=Match(last_user="what is my cat")))`; `tui.submit("/side what is my cat?")`; `tui.wait_text("SIDE-MISO")`; `req = model.chat_requests[-1]`; `req.tool_names == []`; some message text in `req.messages` contains `my cat is Miso`; press Escape; `model.add(say("NEXT", when=Match(last_user="next")))`; `tui.submit("next")`; `tui.wait_text("NEXT")`; the last request's messages contain no `what is my cat` and no `SIDE-MISO`; `tui.quit() == 0`; `assert_consumed()`.
+- [x] **Step 2: Run, verify it passes** (C4 already implemented): `uv run pytest tests/e2e/hermetic/test_g6_fork_side.py -q`. If it fails, fix the product code, not the test.
+- [x] **Step 3: Commit** `git commit -m "test(side): hermetic e2e for /side"`
 
 ### Task C6: Gates + PR C
 
-- [ ] **Step 1:** Add one line to `AGENTS.md` "TUI" section: `/side <q>` asks a tool-less side question (`ziro/runtime/side.py`): reads the latest checkpoint read-only, drops a dangling tool-call tail, reuses `render_system_prompt`/`model_input` from `graph/nodes.py` for prefix caching; TUI runs it via `_submit` with the model call in a worker thread; nothing is saved.
+- [x] **Step 1:** Add one line to `AGENTS.md` "TUI" section: `/side <q>` asks a tool-less side question (`ziro/runtime/side.py`): reads the latest checkpoint read-only, drops a dangling tool-call tail, reuses `render_system_prompt`/`model_input` from `graph/nodes.py` for prefix caching; TUI runs it via `_submit` with the model call in a worker thread; nothing is saved.
 - [ ] **Step 2:** Follow `docs/superpowers/plans/2026-10-28-wave13-runbook.md` for gates and the PR (branch `feat/wave13-f44-c-side`, base `feat/wave13-f44-b-structured`; title `feat: F44 /side side questions`).
