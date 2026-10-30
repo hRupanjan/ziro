@@ -9,6 +9,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
 from ziro.context.render import escape_env
 
@@ -29,7 +30,11 @@ def _now() -> datetime:
 def tz_name(now: datetime) -> str:
     tz = os.environ.get("TZ", "").lstrip(":")
     if tz:
-        return tz
+        try:
+            ZoneInfo(tz)
+            return tz
+        except Exception:  # a POSIX rule string (EST5EDT,M3.2.0,...) or junk: show the abbreviation
+            return now.tzname() or "unknown"
     try:
         if _LOCALTIME.exists():
             target = os.path.realpath(_LOCALTIME)
@@ -57,7 +62,9 @@ def resolve_shell(cfg: ShellConfig | None) -> tuple[str, str]:
         from ziro.tools import shell
 
         if cfg.interpreter == "bash":
-            return "bash", shell._resolve_bash(cfg)[0]
+            path = shell._resolve_bash(cfg)[0]
+            # _resolve_bash falls back to /bin/bash unchecked on POSIX
+            return ("bash", path) if shutil.which(path) else _UNAVAILABLE
         if cfg.shell_executable:
             return Path(cfg.shell_executable).stem, cfg.shell_executable
         if os.name == "nt":
@@ -73,14 +80,23 @@ def _platform_line() -> str:
     return f"{system.lower()} ({system} {version}, {platform.machine()})"
 
 
+def _clock() -> tuple[str, str]:
+    """(date, timezone) fields; a failing clock gives ``unavailable`` so turn 1 still freezes an ``<env>``."""
+    try:
+        now = _now()
+        return f"{now:%Y-%m-%d} ({WEEKDAYS[now.weekday()]})", f"{tz_name(now)} (UTC{utc_offset(now)})"
+    except Exception:
+        return _UNAVAILABLE
+
+
 def env_lines(workspace: str, shell_cfg: ShellConfig | None) -> str:
-    now = _now()
+    date, zone = _clock()
     fields = (
         ("Working directory", workspace),
         ("Platform", _platform_line()),
         ("Shell", resolve_shell(shell_cfg)[0]),
-        ("Today's date", f"{now:%Y-%m-%d} ({WEEKDAYS[now.weekday()]})"),
-        ("Timezone", f"{tz_name(now)} (UTC{utc_offset(now)})"),
+        ("Today's date", date),
+        ("Timezone", zone),
     )
     return "\n".join(f"{label}: {escape_env(value)}" for label, value in fields)
 

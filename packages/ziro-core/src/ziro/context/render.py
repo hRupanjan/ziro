@@ -24,7 +24,12 @@ def escape_context(text: str) -> str:
     return re.sub(r"<(/?ziro-context)", r"&lt;\1", text, flags=re.IGNORECASE)
 
 
+# Every break str.splitlines() honours: a raw one would forge an extra ``<env>`` line.
+_LINE_BREAKS = re.compile("[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+
+
 def escape_env(text: str) -> str:
+    text = _LINE_BREAKS.sub(lambda m: m.group().encode("unicode_escape").decode(), text)
     return re.sub(r"<(/?env\b)", r"&lt;\1", escape_context(text), flags=re.IGNORECASE)
 
 
