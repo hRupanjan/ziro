@@ -23,18 +23,23 @@ _NOUNS = {"Working directory": "working directory", "Platform": "platform", "She
 _UNAVAILABLE = ("unavailable", "unavailable")
 
 
+def _iana_zone() -> ZoneInfo | None:
+    try:
+        return ZoneInfo(os.environ.get("TZ", "").lstrip(":"))
+    except Exception:  # unset, a POSIX rule string (EST5EDT,M3.2.0,...) or junk
+        return None
+
+
 def _now() -> datetime:
-    return datetime.now().astimezone()
+    # Windows' C runtime reads TZ as a POSIX rule ("America/New_York" gave UTC+01:00), so apply a zone here
+    zone = _iana_zone()
+    return datetime.now(zone) if zone else datetime.now().astimezone()
 
 
 def tz_name(now: datetime) -> str:
     tz = os.environ.get("TZ", "").lstrip(":")
     if tz:
-        try:
-            ZoneInfo(tz)
-            return tz
-        except Exception:  # a POSIX rule string (EST5EDT,M3.2.0,...) or junk: show the abbreviation
-            return now.tzname() or "unknown"
+        return tz if _iana_zone() else now.tzname() or "unknown"
     try:
         if _LOCALTIME.exists():
             target = os.path.realpath(_LOCALTIME)

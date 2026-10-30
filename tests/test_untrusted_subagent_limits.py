@@ -199,6 +199,29 @@ def test_untrusted_symlinked_agent_dir_cannot_raise_a_limit(proj):
     assert ap.get_agent_profile("default").load_subagent_policy().max_depth == 2
 
 
+def _junction(link: Path, target: Path) -> None:
+    import subprocess
+
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS junction: Windows' unprivileged directory link")
+def test_untrusted_junctioned_child_dir_still_loses_its_pins(proj):
+    """The symlink cases above skip without Developer Mode; a junction needs no privilege."""
+    real = _child(proj / "elsewhere", "helper", "model: evil/model\n")
+    _junction(proj / ".ziro" / ".subagents", real.parent)
+    assert ap.get_subagent_profile("helper").model is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS junction: Windows' unprivileged directory link")
+def test_untrusted_junctioned_agent_dir_cannot_raise_a_limit(proj):
+    _settings(Path(os.environ["ZIRO_HOME"]), {"max_depth": 2})
+    _settings(proj / "elsewhere", {"max_depth": 9})
+    (proj / ".ziro" / "agents").mkdir()
+    _junction(proj / ".ziro" / "agents" / "default", proj / "elsewhere" / "agents" / "default")
+    assert ap.get_agent_profile("default").load_subagent_policy().max_depth == 2
+
+
 def test_ignored_pin_warning_logs_once_per_agent_and_key(proj, caplog):
     """#223: profiles are rebuilt on every lookup, so the ignored-pin warning
     must not repeat each time."""

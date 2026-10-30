@@ -51,6 +51,7 @@ dependencies = [
     "regex>=2024,<2027",  # hook matcher search timeout (ziro.hooks.cc); a calendar-versioned dist, so cap the year
     "keyring>=25.6,<27",  # OS credential store for sensitive plugin userConfig values (spec D12)
     "jsonschema>=4.23,<5",  # response_format validation (subagents/structured.py)
+    "tzdata>=2024.1; sys_platform == 'win32'",  # zoneinfo has no system tz database on Windows (context/env.py TZ)
 ]
 
 [project.optional-dependencies]
