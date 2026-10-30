@@ -150,7 +150,7 @@ def _reset_workspace() -> None:
 
 
 def _scratch_dirs(tid: str) -> list[Path]:
-    """This thread's tmp:// dirs: its own plus any subagent's (`<tid>--<sub>`)."""
+    """This thread's tmp:// dirs: its own plus any subagent's (`<tid>__<sub>-<hash>`)."""
     from ziro.core.paths import resolve_scratch_dir
 
     base = resolve_scratch_dir(tid, _WS_ROOT)

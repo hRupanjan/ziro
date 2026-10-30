@@ -36,7 +36,7 @@ def test_snapshot_and_resolve_cover_workspace_and_scratch(tmp_path, monkeypatch)
 
     tid = "abc123"
     own = resolve_scratch_dir(tid, ws)
-    sub = own.with_name(f"{tid}--researcher")
+    sub = resolve_scratch_dir(f"{tid}::researcher", ws)
     other = own.with_name("otherthread")
     for d in (own, sub, other):
         d.mkdir(parents=True)

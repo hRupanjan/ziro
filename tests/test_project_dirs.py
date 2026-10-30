@@ -23,7 +23,8 @@ def test_scratch_dir_under_temp_and_thread_scoped(tmp_path: Path):
     ws = tmp_path / "proj"
     ws.mkdir()
     sd = paths.resolve_scratch_dir("thread-abc", ws)
-    assert sd.parts[-1] == "thread-abc"
+    assert sd.parts[-1] == paths.thread_dirname("thread-abc")
+    assert sd.parts[-1].startswith("thread-abc-")
     assert sd.parts[-2] == paths.workspace_key(ws)
     assert str(sd).startswith(str(Path(tempfile.gettempdir()) / "ziro"))
 
@@ -32,8 +33,8 @@ def test_scratch_sanitizes_subagent_thread(tmp_path: Path):
     ws = tmp_path / "proj"
     ws.mkdir()
     sd = paths.resolve_scratch_dir("t1::sub::scout::0", ws)
-    assert "::" not in sd.parts[-1]
-    assert sd.parts[-1] == "t1--sub--scout--0"
+    assert ":" not in sd.parts[-1]
+    assert sd.parts[-1].startswith("t1__sub__scout__0-")
 
 
 def test_plain_dir_has_single_memory_layer(tmp_path: Path):
