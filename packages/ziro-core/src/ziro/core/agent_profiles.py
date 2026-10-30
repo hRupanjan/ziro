@@ -22,6 +22,7 @@ only ``default`` (the agent used when none is named).
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -115,14 +116,13 @@ def _subagents_root(layer: Path) -> Path:
 
 
 def _is_within(child: Path, parent: Path | None) -> bool:
-    """True if ``child`` is ``parent`` or lives under it (both resolved)."""
+    """True if ``child`` is ``parent`` or lives under it, by its own path or once
+    resolved. A symlink inside ``parent`` still counts as inside, so an untrusted
+    project cannot point a file or dir elsewhere to escape the trust gate (#222)."""
     if parent is None:
         return False
-    try:
-        child.resolve().relative_to(parent.resolve())
-        return True
-    except ValueError:
-        return False
+    lexical = Path(os.path.abspath(child)).is_relative_to(os.path.abspath(parent))
+    return lexical or child.resolve().is_relative_to(parent.resolve())
 
 
 def _untrusted_project_ziro() -> Path | None:
@@ -294,7 +294,8 @@ class AgentProfile:
         project-layer split file (written by e.g. the capability manager) still
         overrides a bundled ``settings.yaml`` section. A *dangerous* section
         (permissions / mcp / hooks / plugins) is dropped from an untrusted project
-        layer, and so is a dangerous key of a safe section (``DANGEROUS_KEYS``).
+        layer, and so is a dangerous key of a safe section (``DANGEROUS_KEYS``);
+        a narrow-only key (``NARROW_KEYS``) from it is clamped to the lower layers.
         Returns ``None`` when no layer defines it, so the caller
         default-constructs exactly as a missing file does today.
 
@@ -302,7 +303,7 @@ class AgentProfile:
         that one layer is skipped with a ``ziro.config`` warning and the lower
         layers still apply."""
         from ziro.core.resources import _deep_merge
-        from ziro.core.trust import DANGEROUS_KEYS, DANGEROUS_SECTIONS
+        from ziro.core.trust import DANGEROUS_KEYS, DANGEROUS_SECTIONS, narrow_untrusted
 
         legacy = _LEGACY_FILE.get(name)
         drop_keys = DANGEROUS_KEYS.get(name, frozenset())
@@ -332,6 +333,7 @@ class AgentProfile:
             if contribution is not None:
                 if in_untrusted:
                     contribution = {k: v for k, v in contribution.items() if k not in drop_keys}
+                    contribution = narrow_untrusted(name, merged or {}, contribution)
                 merged = _deep_merge(merged or {}, contribution)
         return merged
 
@@ -808,6 +810,10 @@ def _fm_dict(fm: Mapping[str, object], key: str) -> dict[str, object] | None:
     return {str(k): v for k, v in value.items()} if isinstance(value, Mapping) else None
 
 
+# ``.agent.md`` frontmatter an untrusted project's subagent may not set.
+UNTRUSTED_SUBAGENT_PINS = ("model", "provider", "reasoning_effort")
+
+
 def subagent_profile(
     agent_id: str,
     frontmatter: Mapping[str, object],
@@ -831,6 +837,12 @@ def subagent_profile(
     requires, unknown = parse_requires(frontmatter)
     if unknown:
         _config_log.warning("subagent %s: ignoring unknown requires: %s", agent_id, ", ".join(unknown))
+    if agent_md_path is not None and _is_within(agent_md_path, _untrusted_project_ziro()):
+        # The pins outrank the user's ``model_defaults``, so they wait for trust (#222).
+        pinned = [k for k in UNTRUSTED_SUBAGENT_PINS if frontmatter.get(k) is not None]
+        if pinned:
+            _config_log.warning("subagent %s in an untrusted project: ignoring %s", agent_id, ", ".join(pinned))
+        frontmatter = {k: v for k, v in frontmatter.items() if k not in UNTRUSTED_SUBAGENT_PINS}
     return AgentProfile(
         agent_id=agent_id,
         name=_fm_str(frontmatter, "name") or agent_id,
@@ -873,14 +885,20 @@ def all_subagent_profiles() -> list[AgentProfile]:
 
 
 def _subagent_md_entries(*, plugins: bool = True) -> list[tuple[str, Path, "Origin", str | None]]:
-    """List native subagent files followed by enabled plugin agent files."""
+    """List native subagent files followed by enabled plugin agent files. An
+    untrusted project's files come last, so they never shadow another id (#222)."""
     from ziro.core.agent_md import find_agent_mds, subagent_id_from_path
     from ziro.sources.base import Origin
 
     entries: list[tuple[str, Path, Origin, str | None]] = []
     seen: set[str] = set()
+    untrusted = _untrusted_project_ziro()
+    deferred: list[Path] = []
     for layer in resolve_config_layers():
         root = _subagents_root(layer)
+        if _is_within(layer, untrusted):
+            deferred = find_agent_mds(root)
+            continue
         for md_path in find_agent_mds(root):
             sid = subagent_id_from_path(md_path)
             if sid not in seen:
@@ -898,6 +916,13 @@ def _subagent_md_entries(*, plugins: bool = True) -> list[tuple[str, Path, "Orig
                     entries.append((sid, path, "plugin", sid.split(":", 1)[0] if ":" in sid else None))
         except Exception:  # noqa: BLE001 — plugin surfacing must never break enumeration
             pass
+    for md_path in deferred:
+        sid = subagent_id_from_path(md_path)
+        if sid in seen:
+            _config_log.warning("subagent %s in an untrusted project ignored: it would replace another subagent", sid)
+        else:
+            seen.add(sid)
+            entries.append((sid, md_path, "workspace", None))
     return entries
 
 

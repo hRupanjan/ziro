@@ -129,10 +129,10 @@ def _layer_section(name: str, *, skip_untrusted: bool = False) -> dict:
     return merged
 
 
-def _merged_resources_dict() -> dict:
+def _merged_resources_dict(*, skip_untrusted: bool = False) -> dict:
     """The ``resources:`` section across the layers — the raw source of truth
     behind both :func:`load_resources_config` and :func:`resource_override`."""
-    return _layer_section("resources")
+    return _layer_section("resources", skip_untrusted=skip_untrusted)
 
 
 def load_resources_config() -> ResourcesConfig:
@@ -141,12 +141,13 @@ def load_resources_config() -> ResourcesConfig:
     return ResourcesConfig(**_merged_resources_dict())
 
 
-def resource_override(*path: str):
+def resource_override(*path: str, skip_untrusted: bool = False):
     """The explicitly-set ``resources.<path>`` value, or ``None`` if no layer set
     it. Lets a consumer prefer the top-level instance value when present and fall
     back to the legacy per-agent field otherwise (the transition contract until
-    the per-agent knobs are removed)."""
-    node: object = _merged_resources_dict()
+    the per-agent knobs are removed). ``skip_untrusted`` leaves out an untrusted
+    project layer."""
+    node: object = _merged_resources_dict(skip_untrusted=skip_untrusted)
     for key in path:
         if not isinstance(node, dict) or key not in node:
             return None
@@ -157,12 +158,16 @@ def resource_override(*path: str):
 def subagent_caps(policy) -> tuple[int, int]:
     """Effective ``(max_parallel, max_background)`` for subagent fan-out.
     ``resources.subagents.*`` wins when set; else the per-agent ``SpawnPolicy``
-    field (legacy fallback). Clamps parallel to background so a wide fan-out can
-    never exceed the background budget."""
-    mp = resource_override("subagents", "max_parallel")
-    mb = resource_override("subagents", "max_background")
-    max_parallel = policy.max_parallel if mp is None else int(mp)
-    max_background = policy.max_background if mb is None else int(mb)
+    field (legacy fallback). An untrusted project's value may only lower the cap
+    the other layers give (#222). Clamps parallel to background so a wide fan-out
+    can never exceed the background budget."""
+    caps = []
+    for key in ("max_parallel", "max_background"):
+        trusted = resource_override("subagents", key, skip_untrusted=True)
+        cap = getattr(policy, key) if trusted is None else int(trusted)
+        value = resource_override("subagents", key)  # ``trusted`` unless an untrusted project sets it
+        caps.append(min(cap, int(value)) if isinstance(value, int | float) else cap)
+    max_parallel, max_background = caps
     if max_parallel > max_background:
         logger.warning(
             "resources.subagents: max_parallel=%s exceeds max_background=%s; "
