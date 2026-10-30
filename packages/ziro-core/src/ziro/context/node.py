@@ -8,12 +8,15 @@ from langchain_core.messages import AIMessage, BaseMessage, RemoveMessage
 from langchain_core.runnables import RunnableConfig
 from loguru import logger
 
+from ziro.context.env import env_change_note
 from ziro.context.render import context_message, render_changes, render_full
 from ziro.context.types import ContextPin, ContextProvider, ContextSnapshot, TurnBlocked, TurnContext
 from ziro.graph.state import HOOK_BLOCK_TAG, AgentState, extract_text, is_synthetic_human, is_turn_start
 from ziro.sources import ProfileLike
 
 PROVIDER_TIMEOUT_S = 5.0
+ENV_KEY = "env"  # frozen per thread: rendered into the system prompt, never into <ziro-context>
+ENV_TAIL_KEY = "env@tail"  # last env version announced through a change note
 _BAD_PROVIDER_WARNED: set[str] = set()
 
 
@@ -23,7 +26,21 @@ class ContextNode(Protocol):
 
 def _ordered_pins(pins: dict[str, ContextPin], providers: Sequence[ContextProvider]) -> list[tuple[str, str]]:
     order = {provider.key: provider.order for provider in providers}
-    return [(key, pin["text"]) for key, pin in sorted(pins.items(), key=lambda item: (order.get(item[0], float("inf")), item[0]))]
+    return [(key, pin["text"]) for key, pin in sorted(pins.items(), key=lambda item: (order.get(item[0], float("inf")), item[0]))
+            if key not in (ENV_KEY, ENV_TAIL_KEY)]
+
+
+def _update_env(pins: dict[str, ContextPin], snap: ContextSnapshot, reset: bool) -> str | None:
+    """Freeze the first env snapshot; announce each later version once. Returns the note or None."""
+    if reset or ENV_KEY not in pins:
+        pins[ENV_KEY] = {"version": snap.version, "text": snap.text}
+        pins.pop(ENV_TAIL_KEY, None)
+        return None
+    last = pins.get(ENV_TAIL_KEY) or pins[ENV_KEY]
+    if last["version"] == snap.version:
+        return None
+    pins[ENV_TAIL_KEY] = {"version": snap.version, "text": snap.text}
+    return env_change_note(last["text"], snap.text) or None
 
 
 def make_context_node(providers: Sequence[ContextProvider], profile: ProfileLike) -> ContextNode:
@@ -43,6 +60,9 @@ def make_context_node(providers: Sequence[ContextProvider], profile: ProfileLike
                 return {}
             body = render_full(_ordered_pins(pins, ordered), summary)
             out: dict[str, object] = {"context_reset": False}
+            if ENV_TAIL_KEY in pins:  # mid-turn compaction may have dropped the change note: the prompt carries it now
+                pins[ENV_KEY] = pins.pop(ENV_TAIL_KEY)
+                out["context"] = pins
             if body:
                 out["messages"] = [context_message(body, "full")]
             return out
@@ -71,6 +91,10 @@ def make_context_node(providers: Sequence[ContextProvider], profile: ProfileLike
                 if key not in _BAD_PROVIDER_WARNED:
                     _BAD_PROVIDER_WARNED.add(key)
                     logger.warning("context provider {} returned an invalid snapshot", key)
+                continue
+            if key == ENV_KEY:
+                if result is not None and (note := _update_env(pins, result, reset)):
+                    changes.append((key, note))
                 continue
             if result is None:
                 if pins.pop(key, None) is not None:

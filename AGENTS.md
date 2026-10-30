@@ -136,6 +136,7 @@ input → [input_guard] → [compaction] → agent node → LLM w/ tools → Dyn
 Guards toggle via `guardrails_policy.yaml`, compaction via `compaction_policy.yaml` — conditional nodes.
 A guardrail block routes to END with a refusal, no LLM call. The agent node injects long-term memories +
 persona + running compaction summary into the system prompt each call.
+`<env>` (cwd, platform, shell, date, tz) closes the system prompt, rendered from the frozen `context["env"]` pin (`context/env.py`, `EnvProvider`); a later change arrives once as a `## Environment (changed)` tail note via `env@tail`; compaction re-pins.
 
 ## Multi-agent + flavours
 

@@ -1,0 +1,98 @@
+"""Host facts for the frozen ``<env>`` block (F54). Every reader of the clock goes through ``_now``."""
+
+from __future__ import annotations
+
+import os
+import platform
+import re
+import shutil
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from ziro.context.render import escape_env
+
+if TYPE_CHECKING:
+    from ziro.tools.shell_models import ShellConfig
+
+WEEKDAYS: tuple[str, ...] = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_LOCALTIME: Path = Path("/etc/localtime")
+_NOUNS = {"Working directory": "working directory", "Platform": "platform", "Shell": "shell",
+          "Today's date": "date", "Timezone": "timezone"}
+_UNAVAILABLE = ("unavailable", "unavailable")
+
+
+def _now() -> datetime:
+    return datetime.now().astimezone()
+
+
+def tz_name(now: datetime) -> str:
+    tz = os.environ.get("TZ", "").lstrip(":")
+    if tz:
+        return tz
+    try:
+        if _LOCALTIME.exists():
+            target = os.path.realpath(_LOCALTIME)
+            marker = "zoneinfo" + os.sep
+            if marker in target:
+                return target.split(marker, 1)[1]
+    except OSError:
+        pass
+    return now.tzname() or "unknown"
+
+
+def utc_offset(now: datetime) -> str:
+    offset = now.utcoffset()
+    minutes = int(offset.total_seconds() // 60) if offset else 0
+    sign = "-" if minutes < 0 else "+"
+    hours, mins = divmod(abs(minutes), 60)
+    return f"{sign}{hours:02d}:{mins:02d}"
+
+
+def resolve_shell(cfg: ShellConfig | None) -> tuple[str, str]:
+    """(label, path) of the interpreter ``run_shell`` would use; never raises."""
+    if cfg is None:
+        return _UNAVAILABLE
+    try:
+        from ziro.tools import shell
+
+        if cfg.interpreter == "bash":
+            return "bash", shell._resolve_bash(cfg)[0]
+        if cfg.shell_executable:
+            return Path(cfg.shell_executable).stem, cfg.shell_executable
+        if os.name == "nt":
+            return "cmd", os.environ.get("COMSPEC", "cmd.exe")
+        return "sh", shutil.which("sh") or "/bin/sh"
+    except Exception:
+        return _UNAVAILABLE
+
+
+def _platform_line() -> str:
+    system = platform.system()
+    version = ".".join(re.findall(r"\d+", platform.release())[:2])
+    return f"{system.lower()} ({system} {version}, {platform.machine()})"
+
+
+def env_lines(workspace: str, shell_cfg: ShellConfig | None) -> str:
+    now = _now()
+    fields = (
+        ("Working directory", workspace),
+        ("Platform", _platform_line()),
+        ("Shell", resolve_shell(shell_cfg)[0]),
+        ("Today's date", f"{now:%Y-%m-%d} ({WEEKDAYS[now.weekday()]})"),
+        ("Timezone", f"{tz_name(now)} (UTC{utc_offset(now)})"),
+    )
+    return "\n".join(f"{label}: {escape_env(value)}" for label, value in fields)
+
+
+def _parse(text: str) -> dict[str, str]:
+    return {label: value for label, _, value in (line.partition(": ") for line in text.splitlines())}
+
+
+def env_change_note(old: str, new: str) -> str:
+    before = _parse(old)
+    return "\n".join(
+        f"The {_NOUNS[label]} has changed. {label} is now {value}."
+        for label, value in _parse(new).items()
+        if label in _NOUNS and before.get(label) != value
+    )

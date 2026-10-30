@@ -162,3 +162,72 @@ async def test_node_escapes_forged_provider_tag():
     out = await make_context_node([p], Profile())({"messages": [HumanMessage("hi")]}, {"configurable": {"agent_id": "coder"}})
     assert "&lt;/ziro-context>" in out["messages"][0].content
     assert out["messages"][0].content.count("</ziro-context>") == 1
+
+
+DAY1 = ("Working directory: /w\nPlatform: linux (Linux 7.0, x86_64)\nShell: bash\n"
+        "Today's date: 2026-10-28 (Wednesday)\nTimezone: Asia/Kolkata (UTC+05:30)")
+DAY2 = DAY1.replace("2026-10-28 (Wednesday)", "2026-10-29 (Thursday)")
+DAY3 = DAY1.replace("2026-10-28 (Wednesday)", "2026-10-30 (Friday)")
+CFG = {"configurable": {"agent_id": "coder"}}
+
+
+class EnvP(Provider):
+    key = "env"
+    order = 5
+
+
+async def test_env_pinned_first_turn_not_rendered():
+    out = await make_context_node([EnvP(DAY1), Provider("x")], Profile())({"messages": [HumanMessage("hi")]}, CFG)
+    assert out["context"]["env"] == {"version": DAY1, "text": DAY1} and "env@tail" not in out["context"]
+    body = out["messages"][0].content
+    assert "Working directory" not in body and "Environment" not in body and "## a\nx" in body
+
+
+async def test_env_same_day_no_note_then_date_change_once():
+    e = EnvP(DAY1); node = make_context_node([e], Profile())
+    s = await node({"messages": [HumanMessage("hi")]}, CFG)
+    out = await node({"messages": [HumanMessage("2")], "context": s["context"], "context_owner": "coder:"}, CFG)
+    assert "messages" not in out
+    e.value = DAY2
+    out = await node({"messages": [HumanMessage("3")], "context": out["context"], "context_owner": "coder:"}, CFG)
+    assert out["context"]["env"]["text"] == DAY1 and out["context"]["env@tail"]["text"] == DAY2
+    assert out["messages"][0].content == ("<ziro-context>\n## Environment (changed)\n"
+        "The date has changed. Today's date is now 2026-10-29 (Thursday).\n</ziro-context>")
+    out = await node({"messages": [HumanMessage("4")], "context": out["context"], "context_owner": "coder:"}, CFG)
+    assert "messages" not in out and out["context"]["env"]["text"] == DAY1
+
+
+async def test_env_reset_repins_and_drops_tail():
+    pins = {"env": {"version": DAY1, "text": DAY1}, "env@tail": {"version": DAY2, "text": DAY2}}
+    out = await make_context_node([EnvP(DAY3)], Profile())(
+        {"messages": [HumanMessage("hi")], "context": pins, "context_owner": "coder:", "context_reset": True}, CFG)
+    assert out["context"]["env"]["text"] == DAY3 and "env@tail" not in out["context"]
+    assert all("Environment" not in m.content for m in out.get("messages", []))
+
+
+async def test_old_thread_without_env_pin_pins_silently():
+    out = await make_context_node([EnvP(DAY1), Provider("x")], Profile())(
+        {"messages": [HumanMessage("hi")], "context": {"a": {"version": "x", "text": "x"}}, "context_owner": "coder:"}, CFG)
+    assert out["context"]["env"]["text"] == DAY1 and "messages" not in out
+
+
+async def test_env_provider_failure_keeps_pin():
+    pins = {"env": {"version": DAY1, "text": DAY1}}
+    out = await make_context_node([EnvP(RuntimeError("x"))], Profile())(
+        {"messages": [HumanMessage("hi")], "context": pins, "context_owner": "coder:"}, CFG)
+    assert out["context"]["env"]["text"] == DAY1
+
+
+async def test_midturn_reset_does_not_render_env():
+    pins = {"env": {"version": DAY1, "text": DAY1}, "a": {"version": "1", "text": "aa"}}
+    out = await make_context_node([EnvP(DAY2)], Profile())(
+        {"messages": [HumanMessage("hi"), AIMessage("tool")], "context": pins, "context_reset": True}, CFG)
+    assert "Working directory" not in out["messages"][0].content and "## a\naa" in out["messages"][0].content
+
+
+async def test_midturn_reset_promotes_env_tail():
+    # compaction after a tool round may drop the change note; the frozen pin takes the announced env
+    pins = {"env": {"version": DAY1, "text": DAY1}, "env@tail": {"version": DAY2, "text": DAY2}}
+    out = await make_context_node([EnvP(DAY3)], Profile())(
+        {"messages": [HumanMessage("hi"), AIMessage("tool")], "context": pins, "context_reset": True}, CFG)
+    assert out["context"] == {"env": {"version": DAY2, "text": DAY2}}

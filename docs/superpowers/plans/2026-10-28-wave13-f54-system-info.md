@@ -107,7 +107,7 @@
   - `env_change_note(old: str, new: str) -> str` (`""` when no labelled line differs)
   - `render.escape_env(text: str) -> str`; `SECTION_TITLES["env"] == "Environment"`
 
-- [ ] **Step 1: Write the failing tests** in `tests/test_context_env.py`:
+- [x] **Step 1: Write the failing tests** in `tests/test_context_env.py`:
 
 ```python
 from datetime import datetime, timedelta, timezone
@@ -189,13 +189,13 @@ def test_resolve_shell_host_label(monkeypatch):
     assert env.resolve_shell(ShellConfig(interpreter="host"))[0] == ("cmd" if os.name == "nt" else "sh")
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_context_env.py -q`. Expected: FAIL, `ModuleNotFoundError: ziro.context.env`.
+- [x] **Step 2: Run** `uv run pytest tests/test_context_env.py -q`. Expected: FAIL, `ModuleNotFoundError: ziro.context.env`.
 
-- [ ] **Step 3: Implement** `ziro/context/env.py` with the Interfaces signatures and Decisions 1 to 6 and 9. `resolve_shell` imports `ziro.tools.shell` as a module inside the function and calls `shell._resolve_bash(cfg)` (so the monkeypatch hits); wraps the whole body in `try/except Exception`. Bash path = argv[0] of `_resolve_bash`. Host path = `cfg.shell_executable`, else `os.environ.get("COMSPEC", "cmd.exe")` on Windows, else `shutil.which("sh") or "/bin/sh"`. `tz_name` uses `os.path.realpath(_LOCALTIME)` and splits on `"zoneinfo" + os.sep`, guarded by `_LOCALTIME.exists()` and `try/except OSError`. `env_change_note` parses each text into `{label: value}` by splitting lines on the first `": "`, iterates the new text's labels in order, emits `f"The {noun} has changed. {label} is now {value}."` for differing values, using `_NOUNS = {"Working directory": "working directory", "Platform": "platform", "Shell": "shell", "Today's date": "date", "Timezone": "timezone"}`. In `render.py` add `escape_env` and `"env": "Environment"` to `SECTION_TITLES`.
+- [x] **Step 3: Implement** `ziro/context/env.py` with the Interfaces signatures and Decisions 1 to 6 and 9. `resolve_shell` imports `ziro.tools.shell` as a module inside the function and calls `shell._resolve_bash(cfg)` (so the monkeypatch hits); wraps the whole body in `try/except Exception`. Bash path = argv[0] of `_resolve_bash`. Host path = `cfg.shell_executable`, else `os.environ.get("COMSPEC", "cmd.exe")` on Windows, else `shutil.which("sh") or "/bin/sh"`. `tz_name` uses `os.path.realpath(_LOCALTIME)` and splits on `"zoneinfo" + os.sep`, guarded by `_LOCALTIME.exists()` and `try/except OSError`. `env_change_note` parses each text into `{label: value}` by splitting lines on the first `": "`, iterates the new text's labels in order, emits `f"The {noun} has changed. {label} is now {value}."` for differing values, using `_NOUNS = {"Working directory": "working directory", "Platform": "platform", "Shell": "shell", "Today's date": "date", "Timezone": "timezone"}`. In `render.py` add `escape_env` and `"env": "Environment"` to `SECTION_TITLES`.
 
-- [ ] **Step 4: Run** `uv run pytest tests/test_context_env.py tests/test_context_render.py -q`. Expected: PASS.
+- [x] **Step 4: Run** `uv run pytest tests/test_context_env.py tests/test_context_render.py -q`. Expected: PASS.
 
-- [ ] **Step 5: Commit** `git add packages/ziro-core/src/ziro/context/env.py packages/ziro-core/src/ziro/context/render.py tests/test_context_env.py && git commit -m "feat(context): F54 host helpers and <env> text"`
+- [x] **Step 5: Commit** `git add packages/ziro-core/src/ziro/context/env.py packages/ziro-core/src/ziro/context/render.py tests/test_context_env.py && git commit -m "feat(context): F54 host helpers and <env> text"`
 
 ### Task 2: `EnvProvider` and pinning in the context node
 
@@ -212,7 +212,7 @@ def test_resolve_shell_host_label(monkeypatch):
   - `node.ENV_KEY = "env"`, `node.ENV_TAIL_KEY = "env@tail"`
   - Pin contract read by Task 3: `state["context"]["env"]["text"]` is the frozen env text.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 `tests/test_context_providers.py` (append):
 
@@ -287,9 +287,9 @@ async def test_midturn_reset_does_not_render_env():
     assert "Working directory" not in out["messages"][0].content and "## a\naa" in out["messages"][0].content
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_context_providers.py tests/test_context_node.py -q`. Expected: the new tests FAIL (`ImportError: EnvProvider`; env text appearing in the full render).
+- [x] **Step 2: Run** `uv run pytest tests/test_context_providers.py tests/test_context_node.py -q`. Expected: the new tests FAIL (`ImportError: EnvProvider`; env text appearing in the full render).
 
-- [ ] **Step 3: Implement.** `EnvProvider.snapshot` runs `env_lines` via `asyncio.to_thread`, workspace = `configurable.get("workspace") or str(resolve_workspace_root())`, shell config = `turn.profile.load_shell_config()` inside `try/except Exception` -> `None`. No subagent-depth skip. Add `EnvProvider()` first in `builtin_providers`. In `node.py`: `_ordered_pins` skips `ENV_KEY` and `ENV_TAIL_KEY`; in the result loop, when `key == ENV_KEY` and the result is a valid `ContextSnapshot`, call a helper and `continue` (a `None` result for env keeps the pin, no `(key, None)` removal):
+- [x] **Step 3: Implement.** `EnvProvider.snapshot` runs `env_lines` via `asyncio.to_thread`, workspace = `configurable.get("workspace") or str(resolve_workspace_root())`, shell config = `turn.profile.load_shell_config()` inside `try/except Exception` -> `None`. No subagent-depth skip. Add `EnvProvider()` first in `builtin_providers`. In `node.py`: `_ordered_pins` skips `ENV_KEY` and `ENV_TAIL_KEY`; in the result loop, when `key == ENV_KEY` and the result is a valid `ContextSnapshot`, call a helper and `continue` (a `None` result for env keeps the pin, no `(key, None)` removal):
 
 ```python
 def _update_env(pins: dict[str, ContextPin], snap: ContextSnapshot, reset: bool) -> str | None:
@@ -307,9 +307,9 @@ def _update_env(pins: dict[str, ContextPin], snap: ContextSnapshot, reset: bool)
 
 A non-`None` note is appended to `changes` as `(ENV_KEY, note)`; `render_changes` adds the `## Environment (changed)` header. Owner-change clearing is already above the loop (Decision 8).
 
-- [ ] **Step 4: Run** `uv run pytest tests/test_context_node.py tests/test_context_providers.py tests/test_context_types.py tests/test_context_merge.py tests/test_hooks_turn_start_d78.py tests/test_monitor_wake.py -q`. Expected: PASS.
+- [x] **Step 4: Run** `uv run pytest tests/test_context_node.py tests/test_context_providers.py tests/test_context_types.py tests/test_context_merge.py tests/test_hooks_turn_start_d78.py tests/test_monitor_wake.py -q`. Expected: PASS.
 
-- [ ] **Step 5: Commit** `git commit -am "feat(context): F54 EnvProvider and frozen env pin"`
+- [x] **Step 5: Commit** `git commit -am "feat(context): F54 EnvProvider and frozen env pin"`
 
 ### Task 3: `agent_node` appends `<env>` from the pin
 
@@ -321,27 +321,27 @@ A non-`None` note is appended to `changes` as `(ENV_KEY, note)`; `render_changes
 - Consumes: `state["context"]["env"]["text"]` (Task 2), `ziro.context.env._now` seam (Task 1).
 - Produces: system prompt suffix `"\n\n<env>\n" + text + "\n</env>"`.
 
-- [ ] **Step 1: Write the failing tests** (a `freeze(monkeypatch, when, tz)` helper patches `ziro.context.env._now` and sets `TZ`; `_system(llm)` returns the `SystemMessage` content of `llm.invoke.call_args[0][0]`):
+- [x] **Step 1: Write the failing tests** (a `freeze(monkeypatch, when, tz)` helper patches `ziro.context.env._now` and sets `TZ`; `_system(llm)` returns the `SystemMessage` content of `llm.invoke.call_args[0][0]`):
 
   - `test_system_prompt_ends_with_env_block`: freeze `2026-10-28 09:00 +05:30`, `Asia/Kolkata`; one turn; assert `"\n\n<env>\nWorking directory: " in system` and `system.endswith("Today's date: 2026-10-28 (Wednesday)\nTimezone: Asia/Kolkata (UTC+05:30)\n</env>")`.
   - `test_date_change_keeps_system_prompt_and_adds_one_note`: turn 1 on the 28th; turn 2 same day: `system2 == system1`, no message contains `"Environment (changed)"`; freeze `2026-10-29 00:10`; turn 3: `system3 == system1` and the last request's final message contains `"## Environment (changed)\nThe date has changed. Today's date is now 2026-10-29 (Thursday)."`; turn 4: `system4 == system1` and `sum("Environment (changed)" in str(m.content) for m in request4) == 1`.
   - `test_tz_change_adds_one_tz_note`: turn 1 IST, turn 2 frozen `2026-10-28 12:00 +09:00`, `TZ=Asia/Tokyo`: system unchanged, final message contains `"The timezone has changed. Timezone is now Asia/Tokyo (UTC+09:00)."`.
   - `test_subagent_system_prompt_has_env`: config adds `"subagent_depth": 1`; `"<env>\n" in system`.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_context_graph.py -q`. Expected: new tests FAIL (`"<env>"` missing).
+- [x] **Step 2: Run** `uv run pytest tests/test_context_graph.py -q`. Expected: new tests FAIL (`"<env>"` missing).
 
-- [ ] **Step 3: Implement** in `agent_node`: `env_pin = (state.get("context") or {}).get("env")`; when truthy, `prompt = prompt + "\n\n<env>\n" + env_pin["text"] + "\n</env>"`. Never import `ziro.context.env` here (no live clock in the agent node).
+- [x] **Step 3: Implement** in `agent_node`: `env_pin = (state.get("context") or {}).get("env")`; when truthy, `prompt = prompt + "\n\n<env>\n" + env_pin["text"] + "\n</env>"`. Never import `ziro.context.env` here (no live clock in the agent node).
 
-- [ ] **Step 4: Run** `uv run pytest tests/test_context_graph.py tests/test_nodes.py tests/test_context_node.py -q`. Expected: PASS (existing `test_nodes.py` states carry no env pin, so their prompts are unchanged).
+- [x] **Step 4: Run** `uv run pytest tests/test_context_graph.py tests/test_nodes.py tests/test_context_node.py -q`. Expected: PASS (existing `test_nodes.py` states carry no env pin, so their prompts are unchanged).
 
-- [ ] **Step 5: Commit** `git commit -am "feat(graph): F54 render frozen <env> block at the end of the system prompt"`
+- [x] **Step 5: Commit** `git commit -am "feat(graph): F54 render frozen <env> block at the end of the system prompt"`
 
 ### Task 4: PR 1 gates + PR
 
 **Files:** `AGENTS.md` ("Agent loop" section: one sentence), this plan (ticks).
 
-- [ ] **Step 1:** Follow `docs/superpowers/plans/2026-10-28-wave13-runbook.md` (full suite vs baseline, `uv run mypy .`, em-dash grep over touched files, `uv run ziro schema --check` exits 0: no config model changed in PR 1).
-- [ ] **Step 2:** AGENTS.md, "Agent loop", append: "`<env>` (cwd, platform, shell, date, tz) closes the system prompt, rendered from the frozen `context["env"]` pin (`context/env.py`, `EnvProvider`); a later change arrives once as a `## Environment (changed)` tail note via `env@tail`; compaction re-pins."
+- [x] **Step 1:** Follow `docs/superpowers/plans/2026-10-28-wave13-runbook.md` (full suite vs baseline, `uv run mypy .`, em-dash grep over touched files, `uv run ziro schema --check` exits 0: no config model changed in PR 1).
+- [x] **Step 2:** AGENTS.md, "Agent loop", append: "`<env>` (cwd, platform, shell, date, tz) closes the system prompt, rendered from the frozen `context["env"]` pin (`context/env.py`, `EnvProvider`); a later change arrives once as a `## Environment (changed)` tail note via `env@tail`; compaction re-pins."
 - [ ] **Step 3:** Push `feat/wave13-f54-1-env`, open the PR against `master` per the runbook (title `feat(context): F54 frozen <env> block (1/3)`, body references #192).
 
 ---

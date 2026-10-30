@@ -54,3 +54,72 @@ def test_summarizer_drops_context_messages():
     from ziro.context.render import context_message
     text = _render_transcript([HumanMessage("q"), context_message("## Memory\nSECRET", "full"), AIMessage("a")])
     assert "SECRET" not in text and "User: q" in text
+
+
+def freeze(monkeypatch, when, tz):
+    from ziro.context import env
+    monkeypatch.setattr(env, "_now", lambda: when)
+    monkeypatch.setenv("TZ", tz)
+
+
+def _request(llm):
+    return llm.invoke.call_args[0][0]
+
+
+def _system(llm):
+    return next(m.content for m in _request(llm) if isinstance(m, SystemMessage))
+
+
+def _tz(hours, minutes=0):
+    from datetime import timedelta, timezone
+    return timezone(timedelta(hours=hours, minutes=minutes))
+
+
+async def test_system_prompt_ends_with_env_block(monkeypatch):
+    from datetime import datetime
+    freeze(monkeypatch, datetime(2026, 10, 28, 9, 0, tzinfo=_tz(5, 30)), "Asia/Kolkata")
+    graph, llm = _graph()
+    await graph.ainvoke({"messages": [HumanMessage("hi")]}, {"configurable": {"thread_id": "env1", "user_id": "u1", "agent_id": "custom"}})
+    system = _system(llm)
+    assert "\n\n<env>\nWorking directory: " in system
+    assert system.endswith("Today's date: 2026-10-28 (Wednesday)\nTimezone: Asia/Kolkata (UTC+05:30)\n</env>")
+
+
+async def test_date_change_keeps_system_prompt_and_adds_one_note(monkeypatch):
+    from datetime import datetime
+    freeze(monkeypatch, datetime(2026, 10, 28, 9, 0, tzinfo=_tz(5, 30)), "Asia/Kolkata")
+    graph, llm = _graph()
+    cfg = {"configurable": {"thread_id": "env2", "user_id": "u1", "agent_id": "custom"}}
+    await graph.ainvoke({"messages": [HumanMessage("1")]}, cfg)
+    system1 = _system(llm)
+    await graph.ainvoke({"messages": [HumanMessage("2")]}, cfg)
+    assert _system(llm) == system1
+    assert not any("Environment (changed)" in str(m.content) for m in _request(llm))
+    freeze(monkeypatch, datetime(2026, 10, 29, 0, 10, tzinfo=_tz(5, 30)), "Asia/Kolkata")
+    await graph.ainvoke({"messages": [HumanMessage("3")]}, cfg)
+    assert _system(llm) == system1
+    assert ("## Environment (changed)\nThe date has changed. Today's date is now 2026-10-29 (Thursday)."
+            in _request(llm)[-1].content)
+    await graph.ainvoke({"messages": [HumanMessage("4")]}, cfg)
+    assert _system(llm) == system1
+    assert sum("Environment (changed)" in str(m.content) for m in _request(llm)) == 1
+
+
+async def test_tz_change_adds_one_tz_note(monkeypatch):
+    from datetime import datetime
+    freeze(monkeypatch, datetime(2026, 10, 28, 9, 0, tzinfo=_tz(5, 30)), "Asia/Kolkata")
+    graph, llm = _graph()
+    cfg = {"configurable": {"thread_id": "env3", "user_id": "u1", "agent_id": "custom"}}
+    await graph.ainvoke({"messages": [HumanMessage("1")]}, cfg)
+    system1 = _system(llm)
+    freeze(monkeypatch, datetime(2026, 10, 28, 12, 0, tzinfo=_tz(9)), "Asia/Tokyo")
+    await graph.ainvoke({"messages": [HumanMessage("2")]}, cfg)
+    assert _system(llm) == system1
+    assert "The timezone has changed. Timezone is now Asia/Tokyo (UTC+09:00)." in _request(llm)[-1].content
+
+
+async def test_subagent_system_prompt_has_env():
+    graph, llm = _graph()
+    cfg = {"configurable": {"thread_id": "env4", "user_id": "u1", "agent_id": "custom", "subagent_depth": 1}}
+    await graph.ainvoke({"messages": [HumanMessage("hi")]}, cfg)
+    assert "<env>\n" in _system(llm)

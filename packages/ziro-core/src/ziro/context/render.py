@@ -16,11 +16,16 @@ SECTION_TITLES: dict[str, str] = {
     "todos": "Current task plan",
     "hooks": "Hook context",
     "monitors": "Plugin monitors",
+    "env": "Environment",
 }
 
 
 def escape_context(text: str) -> str:
     return re.sub(r"<(/?ziro-context)", r"&lt;\1", text, flags=re.IGNORECASE)
+
+
+def escape_env(text: str) -> str:
+    return re.sub(r"<(/?env\b)", r"&lt;\1", escape_context(text), flags=re.IGNORECASE)
 
 
 def _title(key: str) -> str:
