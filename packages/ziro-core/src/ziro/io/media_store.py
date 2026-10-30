@@ -15,28 +15,14 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from ziro.core.paths import DATA_DIR
+from ziro.core.paths import sanitize_thread_id as _legacy_dir  # the pre-#219 dir name; old keys still point there
+from ziro.core.paths import thread_dirname as thread_dir
 
 _KEY = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*/[0-9a-f]{64}\.[a-z0-9]+$")
 
 
 def media_root() -> Path:
     return DATA_DIR / "media"
-
-
-def _legacy_dir(thread_id: str) -> str:
-    """The pre-#219 dir name: not injective ("a b" and "a_b" share one). Old keys still point there."""
-    sanitized = re.sub(r"[^A-Za-z0-9_.-]", "_", thread_id) or "_"
-    if re.match(r"^\.+$", sanitized):
-        return "_"
-    # _KEY rejects a leading "." or "-", so those threads' blobs would read back missing
-    return sanitized if re.match(r"[A-Za-z0-9_]", sanitized) else "_" + sanitized
-
-
-def thread_dir(thread_id: str) -> str:
-    # the hash of the raw id keeps ids that sanitize alike ("a b", "a_b") apart (#219), so the
-    # readable prefix can be cut short enough for Windows' 260-char paths (nested subagent ids)
-    digest = hashlib.sha256(thread_id.encode("utf-8", "surrogatepass")).hexdigest()[:16]
-    return f"{_legacy_dir(thread_id)[:48]}-{digest}"
 
 
 def put(data: bytes, ext: str, thread_id: str) -> str:

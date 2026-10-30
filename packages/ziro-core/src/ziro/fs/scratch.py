@@ -7,15 +7,32 @@ leak. GC sweeps whole ``<temp>/ziro/**`` thread dirs older than a TTL.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import time
 from pathlib import Path
 
 from loguru import logger
 
-from ziro.core.paths import resolve_scratch_dir
+from ziro.core.paths import resolve_scratch_dir, scratch_root
 
 SCRATCH_PREFIX = "tmp://"
+
+
+def _under_scratch_root(path: Path) -> bool:
+    """Defense in depth before any rmtree: ``path`` is a real (not linked) dir strictly
+    inside ``<temp>/ziro``, wherever its links point."""
+    try:
+        if path.is_symlink():
+            return False
+        link = scratch_root()
+        # on a shared /tmp another user can plant <temp>/ziro first, as a link into your home
+        if link.is_symlink() and hasattr(os, "getuid") and link.lstat().st_uid != os.getuid():
+            return False
+        root = link.resolve()
+        return root != path.resolve() and path.resolve().is_relative_to(root)
+    except OSError:
+        return False
 
 
 def is_scratch_uri(path: str) -> bool:
@@ -52,7 +69,7 @@ def scratch_size_bytes(thread_id: str, workspace: Path | None = None) -> int:
 def clear_thread_scratch(thread_id: str, workspace: Path | None = None) -> int:
     """Delete this thread's scratch dir; return bytes removed."""
     base = resolve_scratch_dir(thread_id, workspace)
-    if not base.is_dir():
+    if not base.is_dir() or not _under_scratch_root(base):
         return 0
     size = scratch_size_bytes(thread_id, workspace)
     shutil.rmtree(base, ignore_errors=True)
@@ -61,10 +78,9 @@ def clear_thread_scratch(thread_id: str, workspace: Path | None = None) -> int:
 
 def gc_sweep(ttl_days: int) -> int:
     """Delete ``<temp>/ziro/*/*`` thread dirs whose mtime is older than
-    ``ttl_days``. Returns the number of dirs removed. Never raises."""
-    import tempfile
-
-    root = Path(tempfile.gettempdir()) / "ziro"
+    ``ttl_days``. Returns the number of dirs removed. Never raises. Pre-#223 raw-name dirs
+    age out here too; nothing else deletes them, as their name may belong to another thread."""
+    root = scratch_root()
     if not root.is_dir():
         return 0
     cutoff = time.time() - ttl_days * 86400
@@ -77,7 +93,7 @@ def gc_sweep(ttl_days: int) -> int:
                 if not thread_dir.is_dir():
                     continue
                 try:
-                    if thread_dir.stat().st_mtime < cutoff:
+                    if thread_dir.stat().st_mtime < cutoff and _under_scratch_root(thread_dir):
                         shutil.rmtree(thread_dir, ignore_errors=True)
                         removed += 1
                 except OSError:

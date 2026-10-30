@@ -666,7 +666,9 @@ re-registers tools through existing seams — **no graph-topology or `AgentState
   always layer 0, index derived each turn (never stored), bodies load on demand. `memory_policy.yaml`
   `project_memory_enabled` defaults true for YAML agents; SDK forces off unless `AgentSpec.memory` opts in.
 - **Scratchpad** (`ziro/fs/scratch.py`, `/scratch`) — `tmp://` URIs map onto `resolve_scratch_dir` and
-  refuse escapes; `read_file`/`write_file`/`edit_file` accept them, `glob_files` refuses. `run_shell` gets
+  refuse escapes; the thread folder is `paths.thread_dirname` (shared with the media store: a raw id never
+  names a folder, so `--thread ../..` cannot aim a clear outside, `A`/`a`/`a.` never share one, and `con.x` never names a Windows device), and every
+  scratch rmtree first checks the dir is a real dir strictly inside `<temp>/ziro`, never through a `<temp>/ziro` link another user owns (#223); `read_file`/`write_file`/`edit_file` accept them, `glob_files` refuses. `run_shell` gets
   `ZIRO_SCRATCH` and `ZIRO_PROJECT_ROOT` (the gate root; scratch scripts run by path from it, never
   after `cd` into scratch, so their outputs land in the project) and `NODE_PATH` += `npm root -g` (host mode; global npm packages resolve from scratch scripts); `ShellGate.confine` accepts cwd under workspace OR scratch. `fs_policy.yaml`
   (`scratch_enabled`, `ttl_days`, `clear_on_resume`, `max_scratch_bytes`); `gc_sweep` daemon at launch.

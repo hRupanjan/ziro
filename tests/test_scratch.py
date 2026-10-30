@@ -7,6 +7,13 @@ import pytest
 import ziro.fs.scratch as sc
 
 
+@pytest.fixture(autouse=True)
+def _private_temp(tmp_path: Path, monkeypatch):
+    # gc_sweep walks all of <temp>/ziro: never sweep the developer's real scratch
+    (tmp_path / "temp").mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "temp"))
+
+
 def _ws(tmp_path: Path) -> Path:
     ws = tmp_path / "proj"
     ws.mkdir()
@@ -56,7 +63,7 @@ def test_gc_sweep_removes_old(tmp_path: Path, monkeypatch):
     old = time.time() - 10 * 86400
     os.utime(resolved.parent, (old, old))
     removed = sc.gc_sweep(ttl_days=7)
-    assert removed >= 1
+    assert removed == 1
     assert not resolved.parent.exists()
 
 
