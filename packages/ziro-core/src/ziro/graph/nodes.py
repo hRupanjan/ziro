@@ -1103,16 +1103,21 @@ def make_dynamic_tool_node(
     _perm_policy = permission_policy
     _perm_store = store
     _modes_config = modes_config
+    # #221: a built-in keeps its bare name. A same-named MCP tool, loaded or not, must
+    # neither take its calls nor make the name ambiguous, which gated it as the bare name.
+    _builtin_names = {t.name for t in core_tools + meta_tools}
+    _core_qnames = {c.name: d.qualified_name for c in core_tools for d in registry.all_descriptors()
+                    if d.name == c.name and any(t is c for t in registry.get([d.qualified_name]))}
 
     async def dynamic_tool_node(state: AgentState, config: RunnableConfig):
         active_names = state.get("active_tools", [])
         active = registry.get(active_names)
-        tool_map = {t.name: t for t in core_tools + meta_tools + active}
-        invoke_name_map = {t.name: t.name for t in core_tools + meta_tools + active}
+        tool_map = {t.name: t for t in active + core_tools + meta_tools}
+        invoke_name_map = {t.name: t.name for t in active + core_tools + meta_tools}
         # F06: every alias (raw / underscore / qualified) → the canonical
         # "namespace:tool" the policy keys on. Filled in the same loop below so the
         # gate enforces on the RESOLVED name (the anti-bypass requirement).
-        qualified_name_map: dict[str, str] = {}
+        qualified_name_map: dict[str, str] = dict(_core_qnames)
         # PR 8: the session's LSP manager, if any; without one the seam below costs one `is None` test.
         lsp_manager = cast("LspManager | None", (config.get("configurable") or {}).get("lsp_manager"))
         lsp_budget = _LspRound() if lsp_manager is not None else None  # one LSP budget for the whole round
@@ -1130,7 +1135,8 @@ def make_dynamic_tool_node(
             tool_map[qname] = tool_obj
             invoke_name_map[qname] = tool_obj.name
             qualified_name_map[qname] = qname
-            qualified_name_map[tool_obj.name] = qname
+            if tool_obj.name not in _builtin_names:
+                qualified_name_map[tool_obj.name] = qname
             # Models sometimes normalize "namespace:tool" → "namespace_tool" when
             # colons aren't valid in the provider's tool-name regex. Register both.
             underscore_alias = qname.replace(":", "_")

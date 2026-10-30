@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from ziro.tools.bootstrap import reingest_mcp_server
+from ziro.tools.bootstrap import _reserved_namespace, reingest_mcp_server
 from ziro.tools.mcp_client import (
     _apply_allowlist,
     _build_connection,
@@ -221,6 +221,9 @@ class McpManager:
                 server_name,
                 ServerStatus(name=server_name, state="error", last_error="unknown server"),
             )
+        if _reserved_namespace(self._registry, server_name):  # #221: never started, never "connected"
+            return self._mark(server_name, state="error",
+                              last_error="the name is reserved for built-in tools; rename the server")
         self._mark(server_name, state="connecting")
         cfg = {**cfg, "__server_name__": server_name}  # tells the OAuth broker its cache
         timeout_s = _server_timeout(cfg)
@@ -264,13 +267,14 @@ class McpManager:
                 self._wrap_reconnect(_wrap_timeout(t, timeout_s), server_name, gen)
                 for t in tools
             ]
-            reingest_mcp_server(self._registry, server_name, tools)
+            _, added = reingest_mcp_server(self._registry, server_name, tools)
+            specs = self._tool_specs(server_name)  # without the tools refused for a reserved name
             return self._mark(
                 server_name,
                 state="connected",
-                tool_count=len(tools),
-                tools=[f"{server_name}:{t.name}" for t in tools],
-                tool_specs=self._tool_specs(server_name),
+                tool_count=added,
+                tools=[f"{server_name}:{s.name}" for s in specs],
+                tool_specs=specs,
                 last_error=None,
             )
         except Exception as exc:  # auth/config error, timeout, or both-paths-dead: non-fatal

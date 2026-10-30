@@ -655,7 +655,11 @@ re-registers tools through existing seams — **no graph-topology or `AgentState
   `ServerStatus`, re-ingests tools into the shared `ToolRegistry`, failure non-fatal). Transports stdio/
   SSE/streamable_http/websocket + OAuth (`oauth.py`, device-code when headless). `mcp_client.py` has a
   per-call invocation timeout (a slow remote once froze turns). TUI `McpPanel` (Ctrl+O / `/mcp`),
-  REPL `/mcp [server]`.
+  REPL `/mcp [server]`. An MCP server may not take a built-in namespace (`tools/namespaces.BUILTIN_NAMESPACES`,
+  shared with the R2/R4 trust check and `plugins/tool_map`; a new built-in namespace MUST be added there, a test
+  scans the register calls) or one under it (a plugin server is `<plugin>:<server>`, so a plugin named `fs_write` is refused: `fs_write:*`
+  rules would match its tools) or one already holding local tools, and an MCP tool may not take a built-in bare name
+  (`submit_result`, the meta tools): `tools/bootstrap` skips it with a warning, `ziro doctor` flags the name.
 - **Track E (F11–F15)** — Command system `ziro_cli/commands/` (`registry`/`session ChatSession`/`builtins`;
   `/stop` aborts the in-flight turn, both stop paths call `reset_langfuse` to clear leaked spans). Chat
   queue `ziro/queue/` (`InflightBuffer` per-session FIFO + `WorkerPool` F13 bg jobs, `queue_policy.yaml`).

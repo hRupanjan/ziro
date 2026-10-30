@@ -88,6 +88,13 @@ def test_mcp_problems(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert not any(p.startswith("mcp.servers.fine") for p in got)
 
 
+def test_mcp_server_named_after_a_built_in_namespace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {"agents/a/settings.yaml":
+        "mcp:\n  servers:\n    shell:\n      command: npx\n"})
+    (i,) = [i for i in _mine(root) if i.severity == "error"]
+    assert (i.path, i.effect) == ("mcp.servers.shell", E.SERVER_UNUSED) and "reserved" in i.message
+
+
 def test_runtime_accepted_inputs_not_flagged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _project(tmp_path, monkeypatch, {"agents/a/settings.yaml": (
         "tools:\n  denylist: web:web_fetch\n"
