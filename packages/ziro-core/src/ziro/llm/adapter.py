@@ -11,9 +11,12 @@ both depend on the ``RunnableConfig`` reaching the underlying chat model.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import re
+import secrets
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from langchain_core.language_models import LanguageModelInput
@@ -97,7 +100,34 @@ def cache_routing_key(config: RunnableConfig | None, fallback_id: str) -> str:
             key = fork_root(key)
         except Exception:
             pass
-    return hashlib.sha256(f"ziro-cache-routing:v1:{key}".encode()).hexdigest()[:32]
+    return hmac.new(_install_salt(), f"ziro-cache-routing:v1:{key}".encode(), hashlib.sha256).hexdigest()[:32]
+
+
+CACHE_SALT_FILE = "cache_salt"
+_SALTS: dict[Path, bytes] = {}
+
+
+def _install_salt() -> bytes:
+    """The random per-home salt of the cache routing key (``<home>/cache_salt``, 0600, made on first
+    use): a public namespace alone lets a low-entropy id (``job::<user>::<hex8>``) be brute-forced
+    offline. A home that cannot hold it gets a per-process salt: keys stop surviving restarts."""
+    from ziro.core.paths import resolve_user_root
+    from ziro.state.fileio import atomic_write_text, file_lock, read_text_retry
+
+    root = resolve_user_root()
+    if (salt := _SALTS.get(root)) is None:
+        path = root / CACHE_SALT_FILE
+        try:
+            with file_lock(path):
+                text = read_text_retry(path).strip() if path.exists() else ""
+                if not re.fullmatch(r"[0-9a-f]{64}", text):  # missing or corrupt: a new salt, one cache miss
+                    text = secrets.token_hex(32)
+                    atomic_write_text(path, text, secret=True)
+            salt = bytes.fromhex(text)
+        except (OSError, ValueError):
+            salt = secrets.token_bytes(32)
+        _SALTS[root] = salt
+    return salt
 
 
 def routing_hints_enabled() -> bool:

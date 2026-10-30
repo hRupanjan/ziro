@@ -17,6 +17,7 @@ import socket
 import sys
 from collections.abc import Callable
 from datetime import timezone
+from pathlib import Path
 from typing import Annotated
 
 from langchain_core.runnables import RunnableConfig
@@ -48,14 +49,21 @@ def _os() -> _Value:
     return {"family": platform.system().lower(), "release": platform.release(), "version": platform.version()}
 
 
-def _shell(shell_cfg: ShellConfig | None) -> _Value:
+def _shell(shell_cfg: ShellConfig | None, include_identity: bool) -> _Value:
     label, path = env.resolve_shell(shell_cfg)
-    return "unavailable" if label == "unavailable" else {"interpreter": label, "path": path}
+    if label == "unavailable":
+        return label
+    if not include_identity:  # the home dir names the user: identity off shows it as ~
+        try:
+            path = str(Path("~") / Path(path).relative_to(Path.home()))
+        except (ValueError, RuntimeError):
+            pass
+    return {"interpreter": label, "path": path}
 
 
 def _workspace(config: RunnableConfig | None) -> _Value:
     root = ((config or {}).get("configurable") or {}).get("workspace")
-    if root is None:
+    if not root:
         from ziro.core.paths import resolve_workspace_root
 
         root = resolve_workspace_root()
@@ -70,7 +78,7 @@ def _resources() -> _Value:
         mem = psutil.virtual_memory()
         return {"cpu_count": os.cpu_count(), "memory_total": mem.total, "memory_available": mem.available}
     except Exception as exc:
-        return {"error": f"{type(exc).__name__}: {exc}"}
+        return {"error": type(exc).__name__}  # the message can name /proc files
 
 
 def _locale() -> _Value:
@@ -99,7 +107,7 @@ def make_system_info_tools(cfg: SystemInfoConfig, shell_cfg: ShellConfig | None)
             "os": _os,
             "arch": lambda: {"machine": platform.machine()},
             "python": lambda: {"version": platform.python_version(), "implementation": sys.implementation.name},
-            "shell": lambda: _shell(shell_cfg),
+            "shell": lambda: _shell(shell_cfg, cfg.include_identity),
             "workspace": lambda: _workspace(config),
             "sandbox": lambda: "none",  # placeholder until F53
             "resources": _resources,

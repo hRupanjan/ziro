@@ -107,7 +107,7 @@ def test_psutil_failure_reports_error(monkeypatch):
         raise OSError("x")
 
     monkeypatch.setattr(psutil, "virtual_memory", boom)
-    assert _call(sections=["resources"])["resources"] == {"error": "OSError: x"}
+    assert _call(sections=["resources"])["resources"] == {"error": "OSError"}
 
 
 def test_env_var_never_leaks(monkeypatch):
