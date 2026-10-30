@@ -163,7 +163,7 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
 | `OPENROUTER_API_KEY` | Yes* | LLM access via OpenRouter (*only when the active provider is `openrouter`) |
 | `OPENROUTER_MODEL` | No | Model override (default: `google/gemini-2.5-flash-lite`) |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | No | Key for the `anthropic` / `openai` provider (with `ANTHROPIC_MODEL` / `OPENAI_MODEL`) |
-| `<LABEL>_API_KEY` | No | Key for a custom provider named `<label>` in `~/.ziro/custom_providers.json` |
+| `<LABEL>_API_KEY` | No | Key for a custom provider named `<label>` in `custom_providers.json` under your home (`~/.ziro`, or `$ZIRO_HOME` when set) |
 | `ZIRO_LLM_PROVIDER` | No | Global default provider when an agent pins no `provider:` (default: `openrouter`) |
 | `ZIRO_REASONING_EFFORT` | No | Extended reasoning: `low` / `medium` / `high` (empty disables) |
 | `DATABASE_URL` | No | Enables the production PostgreSQL + pgvector backends |

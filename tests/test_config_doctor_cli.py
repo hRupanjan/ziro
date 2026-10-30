@@ -92,7 +92,7 @@ def test_themes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (home / "colour.yaml").write_text(SLOTS.replace("primary: '#000000'", "primary: nope"), encoding="utf-8")
     (home / "missing.yaml").write_text("name: m\n", encoding="utf-8")
     (home / "typo.yaml").write_text(SLOTS + "primry: '#fff'\n", encoding="utf-8")
-    monkeypatch.setattr(T, "HOME_THEMES", home)
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
     count, issues = cli.check_themes()
     mine = {(Path(i.file).name, i.path, i.effect) for i in issues if Path(i.file).parent == home}
     assert ("colour.yaml", "primary", E.THEME_COLOUR) in mine

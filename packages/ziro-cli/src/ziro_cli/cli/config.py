@@ -48,7 +48,7 @@ def check_themes() -> tuple[int, list[Issue]]:
     import ziro_cli.tui.theme as T
 
     count, issues = 0, []
-    for root, layer in ((T.BUNDLED_THEMES, "bundled"), (T.PROJECT_ROOT / "themes", "project"), (T.HOME_THEMES, "user")):
+    for root, layer in ((T.BUNDLED_THEMES, "bundled"), (T.PROJECT_ROOT / "themes", "project"), (T.home_themes_dir(), "user")):
         if not root.is_dir():
             continue
         for f in sorted(root.glob("*.yaml")):
