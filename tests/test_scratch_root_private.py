@@ -77,6 +77,27 @@ def test_a_group_readable_root_is_never_used(temp):
     assert _mode(loose) == 0o775  # refused, not chmodded
 
 
+
+@posix
+def test_racing_first_calls_agree_on_one_fallback(temp, monkeypatch):
+    # the launch sweep thread and a tool call can both miss the cache: scratch must not move
+    loose = temp / f"ziro-{os.getuid()}"
+    loose.mkdir()
+    os.chmod(loose, 0o775)
+    real_mkdtemp = paths.tempfile.mkdtemp
+    inner: list[Path] = []
+    calls: list[int] = []
+
+    def mkdtemp(*a, **kw):
+        made = real_mkdtemp(*a, **kw)
+        calls.append(1)
+        if len(calls) == 1:
+            inner.append(paths.scratch_root())  # the other thread finishes first
+        return made
+
+    monkeypatch.setattr(paths.tempfile, "mkdtemp", mkdtemp)
+    assert paths.scratch_root() == inner[0] == paths.scratch_root()
+
 @posix
 def test_a_symlinked_root_is_never_used(tmp_path, temp):
     target = tmp_path / "home"

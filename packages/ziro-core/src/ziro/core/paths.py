@@ -252,9 +252,12 @@ def scratch_root() -> Path:
         return root
     from loguru import logger
 
-    fallback = Path(tempfile.mkdtemp(prefix=f"ziro-{uid}-"))
+    made = Path(tempfile.mkdtemp(prefix=f"ziro-{uid}-"))
+    fallback = _SCRATCH_FALLBACK.setdefault(temp, made)  # atomic: racing threads share the first one
+    if fallback != made:
+        made.rmdir()
+        return fallback
     logger.warning("scratch root {} is not a private folder you own; using {}", root, fallback)
-    _SCRATCH_FALLBACK[temp] = fallback
     return fallback
 
 
