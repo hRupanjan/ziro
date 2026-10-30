@@ -213,7 +213,11 @@ def thread_dirname(thread_id: str) -> str:
     "a."/"a") apart (#219, #223), so the readable prefix can be cut short enough for
     Windows' 260-char paths (nested subagent ids)."""
     digest = hashlib.sha256(thread_id.encode("utf-8", "surrogatepass")).hexdigest()[:16]
-    return f"{sanitize_thread_id(thread_id)[:48]}-{digest}"
+    prefix = sanitize_thread_id(thread_id)[:48]
+    # Windows opens "con.x-<hash>" as the console device, whatever follows the first dot
+    if re.match(r"(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])\.", prefix):
+        prefix = "_" + prefix
+    return f"{prefix}-{digest}"
 
 
 def scratch_root() -> Path:

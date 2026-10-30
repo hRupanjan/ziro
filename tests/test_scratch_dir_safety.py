@@ -116,3 +116,17 @@ def test_gc_sweep_still_sweeps_a_ziro_root_you_linked_yourself(tmp_path, temp):
     assert sc.gc_sweep(ttl_days=7) == 1
     assert not old.exists()
 
+
+_DEVICES = {"con", "prn", "aux", "nul", *(f"{p}{n}" for p in ("com", "lpt") for n in range(10))}
+
+
+@pytest.mark.parametrize("tid", ["con.x", "NUL.tar.gz", "com1.log", "Lpt9.a", "aux."])
+def test_thread_folders_never_take_a_windows_device_name(tmp_path, temp, tid, monkeypatch):
+    # Windows opens "con.x-<hash>" as the console, whatever follows the first dot
+    assert paths.thread_dirname(tid).split(".")[0].lower() not in _DEVICES
+    # media written under the old name still reads: a key carries its own folder
+    monkeypatch.setattr(media_store, "media_root", lambda: tmp_path / "media")
+    key = f"{paths.sanitize_thread_id(tid)[:48]}-{'0' * 16}/{'a' * 64}.png"
+    (tmp_path / "media" / key).parent.mkdir(parents=True)
+    (tmp_path / "media" / key).write_bytes(b"png")
+    assert media_store.get(key) == b"png"
