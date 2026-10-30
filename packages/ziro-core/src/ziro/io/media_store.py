@@ -73,6 +73,10 @@ def clear_thread(thread_id: str, others: Iterable[str] = ()) -> None:
     root = media_root()
     shutil.rmtree(root / thread_dir(thread_id), ignore_errors=True)
     legacy = _legacy_dir(thread_id)
-    # lower(): on macOS/Windows "A_b" and "a_b" were one dir
-    if legacy.lower() not in {_legacy_dir(t).lower() for t in others}:
+    if _fold(legacy) not in {_fold(_legacy_dir(t)) for t in others}:
         shutil.rmtree(root / legacy, ignore_errors=True)
+
+
+def _fold(name: str) -> str:
+    """Names one dir: macOS/Windows ignore case ("A_b" is "a_b"), Windows drops trailing dots ("a." is "a")."""
+    return name.lower().rstrip(".") if os.name == "nt" else name.lower()

@@ -70,6 +70,17 @@ def test_clear_thread_removes_only_that_thread():
     assert media_store.get(k2) == b"b"
 
 
+def test_clear_thread_keeps_a_legacy_dir_windows_names_alike():
+    """Windows drops a trailing dot, so the pre-#219 dirs of "a." and "a" are one dir: clearing
+    "a." deleted the media of "a" although "a" was among the live ids."""
+    sha = "0" * 64
+    legacy = media_store.media_root() / "a"
+    legacy.mkdir(parents=True)
+    (legacy / f"{sha}.png").write_bytes(b"kept")
+    media_store.clear_thread("a.", others=["a"])
+    assert media_store.get(f"a/{sha}.png") == b"kept"
+
+
 def test_describe_and_stub_text():
     block = {"type": "image", "ziro_media": "t/x.png", "ziro_name": "src/a.png",
              "ziro_bytes": 86_000, "ziro_dims": [1280, 720]}
