@@ -3044,7 +3044,7 @@ class ZiroTUI(App):
     async def _fork_command(self, arg: str, log: "TranscriptLog") -> None:
         """/fork [pick|<n>] [name] (F44): fork from settled state only, so refuse mid-turn
         (``fork`` is safe-while-busy precisely so it is refused here, not queued)."""
-        from ziro.state.fork import RUNNING, ForkRefused, fork_points, resolve_fork_target
+        from ziro.state.fork import RUNNING, ForkRefused, resolve_fork_target
         from ziro_cli.commands.builtins import _parse_fork_arg
         from ziro_cli.tui.screens.info_modals import ForkPickerModal
 
@@ -3053,7 +3053,7 @@ class ZiroTUI(App):
             log.write(f"[yellow]{RUNNING}[/yellow]")
             return
         kind, n, name = _parse_fork_arg(arg)
-        points = fork_points(await self._submit(self.runner.get_state_messages()))
+        points = await self._submit(self.runner.fork_points())
 
         def _go(mid: str) -> None:
             assert self.runner is not None
@@ -3067,7 +3067,7 @@ class ZiroTUI(App):
 
         try:
             if kind == "pick":
-                resolve_fork_target(points, None)  # refuses an empty thread
+                resolve_fork_target(points, None)  # refuses an empty thread, or one with nothing left to fork
                 self.push_screen(ForkPickerModal(points), lambda mid: _go(mid) if mid else None)
                 return
             _go(resolve_fork_target(points, n))

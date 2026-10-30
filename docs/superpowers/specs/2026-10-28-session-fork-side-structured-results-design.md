@@ -90,7 +90,9 @@ def fork_points(messages: list) -> list[ForkPoint]   # eligible replies, numbere
    checkpoint whose message list **ends with** that reply's id. Post-turn nodes
    (`output_guard`, `memory_post`) may write later checkpoints for the same
    turn; taking the latest one that still ends on the reply captures their
-   effects and nothing from the next turn.
+   effects and nothing from the next turn. A fork holds only the checkpoint it
+   was copied from, so a reply from before its fork point is found the same way
+   in its stored `ancestors`, nearest first (#223).
 3. Copy that checkpoint's full state (messages, todos, `subagent_runs` refs,
    compaction summary, thread grants, context pins including F54's frozen
    `env` pin, so the fork's system prompt and cache prefix match the original) to a new thread id from
@@ -122,7 +124,8 @@ Each with a plain message, nothing written:
 - a turn is running (fork from a settled state only);
 - no eligible reply (empty thread, or before the first answer);
 - `n` out of range, or the target is a user message or a mid-turn reply;
-- no checkpoint ends on the chosen reply (history cleared);
+- no checkpoint ends on the chosen reply (history cleared), or the reply is
+  from before a fork and the thread it was copied from is deleted;
 - `--fork-session` with an unknown id (non-zero exit).
 
 ### 3.6 Tests
