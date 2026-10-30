@@ -16,12 +16,14 @@ from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointMetadata, C
 
 from ziro.graph.state import MONITOR_WAKE, is_synthetic_human
 from ziro.state.snapshot import latest_values, thread_config
-from ziro.state.threads_index import fork_entry, title_from_content
+from ziro.state.threads_index import fork_ancestors, fork_entry, title_from_content
 
 NOTHING_TO_FORK = "Nothing to fork yet: this thread has no agent reply."
 OUT_OF_RANGE = "No agent reply {n}: pick 1-{k}."
 NOT_ELIGIBLE = "That message is not an agent reply that ends a turn. Fork from replies 1-{k} (/fork pick lists them)."
 NO_CHECKPOINT = "No saved checkpoint ends on that reply (its history was cleared)."
+SOURCE_GONE = ("That reply is from before this thread was forked, and the thread it was copied from is no longer "
+               "saved. Fork from a later reply.")
 UNKNOWN_THREAD = "No saved conversation for thread {thread_id}."
 RUNNING = "Wait for the current turn to finish, then run /fork."
 UNSETTLED = ("That reply's turn did not settle (it is still running or stopped before its final checks). "
@@ -73,6 +75,29 @@ def fork_notice(source: str, new: str) -> str:
     return f"Forked {source} to {new}. Return to the original with /thread {source}."
 
 
+async def _settled_checkpoint(
+    checkpointer: BaseCheckpointSaver, thread_id: str, target: str,
+) -> tuple[CheckpointTuple | None, bool]:
+    """The newest settled checkpoint of ``thread_id`` ending on ``target``, and whether an
+    unsettled one (a turn still running or stopped mid-way) ends on it."""
+    pending = False
+    async for tup in checkpointer.alist(thread_config(thread_id)):  # newest first
+        # the next turn's first checkpoint still ends on the reply but holds its user message in __start__
+        if (tup.metadata or {}).get("source") == "input":
+            continue
+        cv = tup.checkpoint["channel_values"]
+        msgs = cv.get("messages") or []
+        if not msgs or msgs[-1].id != target:
+            continue
+        # LangGraph keeps pending tasks as trigger channels (branch:to:<node>, ...): the turn is still
+        # running or stopped mid-way, e.g. before output_guard could withhold this reply
+        if any(k.startswith("__") or ":" in k for k in cv):
+            pending = True
+            continue
+        return tup, pending
+    return None, pending
+
+
 async def fork_thread(
     thread_id: str, *, at_message_id: str | None = None, name: str | None = None,
     checkpointer: BaseCheckpointSaver,
@@ -91,23 +116,16 @@ async def fork_thread(
         target = at_message_id
     else:
         raise ForkRefused(NOT_ELIGIBLE.format(k=len(points)))
-    chosen: CheckpointTuple | None = None
-    pending = False
-    async for tup in checkpointer.alist(thread_config(thread_id)):  # newest first
-        # the next turn's first checkpoint still ends on the reply but holds its user message in __start__
-        if (tup.metadata or {}).get("source") == "input":
-            continue
-        cv = tup.checkpoint["channel_values"]
-        msgs = cv.get("messages") or []
-        if not msgs or msgs[-1].id != target:
-            continue
-        # LangGraph keeps pending tasks as trigger channels (branch:to:<node>, ...): the turn is still
-        # running or stopped mid-way, e.g. before output_guard could withhold this reply
-        if any(k.startswith("__") or ":" in k for k in cv):
-            pending = True
-            continue
-        chosen = tup
-        break
+    chosen, pending = await _settled_checkpoint(checkpointer, thread_id, target)
+    if chosen is None and not pending:
+        # a fork holds only the checkpoint it was copied from: its earlier replies are its ancestors'
+        ancestors = fork_ancestors(thread_id)
+        for anc in ancestors:
+            if (chosen := (await _settled_checkpoint(checkpointer, anc, target))[0]) is not None:
+                break
+        else:
+            if any([await checkpointer.aget_tuple(thread_config(a)) is None for a in ancestors]):
+                raise ForkRefused(SOURCE_GONE)
     if chosen is None:
         raise ForkRefused(UNSETTLED if pending else NO_CHECKPOINT)
     new_id = uuid.uuid4().hex

@@ -203,6 +203,42 @@ async def test_fork_refuses_when_no_checkpoint_ends_on_reply():
         await fork_thread("t", at_message_id="ai-1", checkpointer=saver)
 
 
+async def test_fork_of_a_fork_at_an_inherited_reply_uses_the_source_checkpoint():
+    """A fork holds one copied checkpoint, so its earlier replies resolve through its ancestors (#223)."""
+    saver = MemorySaver()
+    graph = _tiny_graph(saver)
+    await _turn(graph, "t", "q1", 1)
+    await _turn(graph, "t", "q2", 2)
+    f1 = await fork_thread("t", checkpointer=saver)
+    f2 = await fork_thread(f1, checkpointer=saver)
+    for tid in (f1, f2):
+        new = await fork_thread(tid, at_message_id="ai-1", checkpointer=saver)
+        values = await latest_values(saver, new) or {}
+        assert [m.id for m in values["messages"]] == ["h-1", "ai-1"]
+        assert values["tool_permissions"] == ["grant-1"] and values["running_summary"] == "sum-1"
+        tup = await saver.aget_tuple(thread_config(new))
+        assert tup is not None and tup.metadata["forked_from"] == {"thread": tid, "message_id": "ai-1"}
+    assert load_index()[new]["forked_from"]["ancestors"] == ["t", f1, f2]
+
+
+async def test_fork_of_a_fork_refuses_an_inherited_reply_once_its_source_is_deleted():
+    from ziro.memory.checkpointer import delete_thread
+
+    saver = MemorySaver()
+    graph = _tiny_graph(saver)
+    await _turn(graph, "t", "q1", 1)
+    await _turn(graph, "t", "q2", 2)
+    f1 = await fork_thread("t", checkpointer=saver)
+    await delete_thread("t", checkpointer=saver)
+    count = await _all_checkpoints(saver)
+    msg = (r"^That reply is from before this thread was forked, and the thread it was copied from is no longer "
+           r"saved\. Fork from a later reply\.$")
+    with pytest.raises(ForkRefused, match=msg):
+        await fork_thread(f1, at_message_id="ai-1", checkpointer=saver)
+    assert await _all_checkpoints(saver) == count
+    assert await fork_thread(f1, at_message_id="ai-2", checkpointer=saver)
+
+
 async def test_fork_copies_index_entry():
     saver = MemorySaver()
     graph = _tiny_graph(saver)
