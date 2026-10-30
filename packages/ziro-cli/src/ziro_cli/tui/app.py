@@ -1830,6 +1830,13 @@ class ZiroTUI(App):
         text = _run_memory(lambda: memory_view(runner, arg), loop=self._graph_loop)  # type: ignore[arg-type]
         self.call_from_thread(self.query_one(TranscriptLog).write, text)
 
+    def _model_info_worker(self, model: str, provider: str | None, thread: str | None) -> None:
+        """Thread worker for ``/model info``: build the lines off the UI thread."""
+        from ziro_cli.commands import model_info
+
+        text = "\n".join(model_info.model_info_lines(model, provider, thread))
+        self.call_from_thread(self.query_one(TranscriptLog).write, text)
+
     def _apply_suggestion(self, insert: str) -> None:
         """Replace only the @token before the cursor (keeps text before and after)."""
         prompt = self.query_one(ChatInput)
@@ -2286,12 +2293,15 @@ class ZiroTUI(App):
             return True
         if name == "model":
             if arg.strip() == "info":
-                from ziro_cli.commands.model_info import model_info_lines
-
-                for line in model_info_lines(
-                    self.runner.active_model, self.runner.active_provider, self.runner.thread_id
-                ):
-                    log.write(line)
+                if not self.runner.active_model:
+                    log.write("[dim]No active model.[/dim]")
+                    return True
+                # Thread worker: the capability lookup may fetch a catalog (up to 5 s).
+                self.run_worker(
+                    partial(self._model_info_worker, self.runner.active_model,
+                            self.runner.active_provider, self.runner.thread_id),
+                    thread=True, group="model-info",
+                )
                 return True
             if not arg:
                 from ziro_cli.tui.screens.info_modals import ModelPickerModal
