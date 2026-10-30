@@ -141,3 +141,17 @@ def test_cache_follows_trust_and_home(tmp_path, monkeypatch):
     _user("tiers: {openrouter: {planning: u/two}}")
     assert resolve_tier_model_source("planning", "openrouter") == ("u/two", "config:user")
     assert load_models_config().tier_layers == {("openrouter", "planning"): "user"}
+
+
+def test_untrusted_project_cache_section_is_ignored(tmp_path, monkeypatch):
+    """#210: an untrusted project can neither turn routing hints off nor back on over the user's
+    ``false``; a trusted one can do both (it is the most specific layer)."""
+    from ziro.llm.adapter import routing_hints_enabled
+
+    _project(tmp_path, monkeypatch, "cache: {routing_hints: false}", False)
+    assert load_models_config().cache == {} and routing_hints_enabled() is True
+    _user("cache: {routing_hints: false}")
+    _project(tmp_path, monkeypatch, "cache: {routing_hints: true}", False)
+    assert routing_hints_enabled() is False
+    _project(tmp_path, monkeypatch, "cache: {routing_hints: true}", True)
+    assert routing_hints_enabled() is True
