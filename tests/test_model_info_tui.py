@@ -53,3 +53,24 @@ async def test_tui_model_info_without_an_active_model(monkeypatch):
         text = _text(app)
     assert called == []
     assert "No active model." in text
+
+
+async def test_tui_model_info_failure_shows_an_error_and_keeps_the_app(monkeypatch):
+    from tests.test_tui import _FakeRunner
+    from ziro_cli.commands import model_info
+    from ziro_cli.tui.app import ZiroTUI
+
+    def boom(*a, **k):
+        raise RuntimeError("catalog [down]")
+
+    monkeypatch.setattr(model_info, "model_info_lines", boom)
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert await app._handle_command("/model info") is True
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert app.is_running
+        text = _text(app)
+    assert "model info failed" in text
+    assert "catalog [down]" in text

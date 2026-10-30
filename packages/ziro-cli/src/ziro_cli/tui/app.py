@@ -1832,9 +1832,13 @@ class ZiroTUI(App):
 
     def _model_info_worker(self, model: str, provider: str | None, thread: str | None) -> None:
         """Thread worker for ``/model info``: build the lines off the UI thread."""
+        from ziro.plugins.text import printable_ascii
         from ziro_cli.commands import model_info
 
-        text = "\n".join(model_info.model_info_lines(model, provider, thread))
+        try:
+            text = "\n".join(model_info.model_info_lines(model, provider, thread))
+        except Exception as exc:  # noqa: BLE001 - a failed worker would end the app
+            text = f"[bold red]model info failed:[/bold red] {markup_escape(printable_ascii(str(exc)))}"
         self.call_from_thread(self.query_one(TranscriptLog).write, text)
 
     def _apply_suggestion(self, insert: str) -> None:
