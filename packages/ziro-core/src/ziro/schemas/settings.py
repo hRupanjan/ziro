@@ -26,6 +26,7 @@ from ziro.spec import PluginsSection
 from ziro.subagents.models import SpawnPolicy
 from ziro.tools.mcp_models import McpCatalog, McpSelector
 from ziro.tools.shell_models import ShellConfig
+from ziro.tools.system_info_models import SystemInfoConfig
 from ziro.voice.models import VoiceConfig
 from ziro.webfetch.models import WebFetchConfig
 from ziro.websearch.models import WebSearchConfig
@@ -53,6 +54,7 @@ class AgentSettings(BaseModel):
     webfetch: WebFetchConfig | None = None
     websearch: WebSearchConfig | None = None
     clarify: ClarifyConfig | None = None
+    system_info: SystemInfoConfig | None = None
     agents_md: AgentsMdConfig | None = None
     fs: FsConfig | None = None
     plugins: PluginsSection | None = None

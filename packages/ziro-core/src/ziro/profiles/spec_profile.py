@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from ziro.spec import PluginConfig
     from ziro.subagents.models import SpawnPolicy
     from ziro.tools.shell_models import ShellConfig
+    from ziro.tools.system_info_models import SystemInfoConfig
     from ziro.voice.models import VoiceConfig
     from ziro.webfetch.models import WebFetchConfig
     from ziro.websearch.models import WebSearchConfig
@@ -320,6 +321,11 @@ class SpecProfile:
         from ziro.core.config import load_clarify_config
 
         return load_clarify_config(_MISSING)
+
+    def load_system_info_config(self) -> "SystemInfoConfig":
+        from ziro.core.config import load_system_info_config
+
+        return load_system_info_config(_MISSING)
 
     def load_fs_config(self) -> "FsConfig":
         from ziro.core.config import load_fs_config
