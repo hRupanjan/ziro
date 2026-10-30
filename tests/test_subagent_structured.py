@@ -532,3 +532,18 @@ def test_render_without_structured_unchanged() -> None:
 
     plain = SubagentRunResult(run_id="r", agent_id="a", status="completed", summary="summary")
     assert _render(plain) == "[subagent a → r]\nsummary"
+
+
+async def test_plain_summary_capped_in_toolmessage_and_ledger(monkeypatch) -> None:
+    """Only a structured result was capped: a plain summary reached the parent and its state whole (#223)."""
+    from ziro.subagents import orchestrator
+    from ziro.subagents.models import SubagentRunResult
+
+    async def run(agent_id, task, **kw):
+        return SubagentRunResult(run_id="r1", agent_id=agent_id, status="completed", summary="y" * 500)
+
+    monkeypatch.setattr(orchestrator, "run_subagent", run)
+    _, cmd = await _spawn(_policy(transcript_max_chars=10), {})
+    content = cmd.update["messages"][0].content
+    assert content == "[subagent a → r1]\n" + "y" * 10 + "\n…(truncated at 10 chars)"
+    assert cmd.update["subagent_runs"][0]["summary"] == "y" * 10 + "\n…(truncated at 10 chars)"
