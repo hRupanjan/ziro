@@ -6384,6 +6384,7 @@ dependencies = [
     { name = "regex" },
     { name = "rich" },
     { name = "tokenizers" },
+    { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
 
 [package.optional-dependencies]
@@ -6450,6 +6451,7 @@ requires-dist = [
     { name = "sounddevice", marker = "extra == 'all'", specifier = "~=0.5.5" },
     { name = "sounddevice", marker = "extra == 'voice-local'", specifier = "~=0.5.5" },
     { name = "tokenizers", specifier = ">=0.22.2" },
+    { name = "tzdata", marker = "sys_platform == 'win32'", specifier = ">=2024.1" },
 ]
 provides-extras = ["all", "guardrails-local", "voice-local"]
 

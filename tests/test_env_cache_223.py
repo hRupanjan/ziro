@@ -80,6 +80,18 @@ def test_iana_tz_still_shown(monkeypatch):
     assert env.tz_name(datetime(2026, 10, 28, tzinfo=EDT)) == "America/New_York"
 
 
+def test_iana_tz_offset_is_the_zones_own():
+    """Windows' C runtime reads TZ as a POSIX rule, so TZ=America/New_York gave UTC+01:00 (tzname
+    "ric") next to the IANA name. A fresh process, since the runtime reads TZ once."""
+    import subprocess
+    from zoneinfo import ZoneInfo
+
+    code = "from ziro.context import env; n = env._now(); print(env.tz_name(n), env.utc_offset(n))"
+    out = subprocess.run([sys.executable, "-c", code], env={**os.environ, "TZ": "America/New_York"},
+                         capture_output=True, text=True, check=True).stdout.split()
+    assert out == ["America/New_York", env.utc_offset(datetime.now(ZoneInfo("America/New_York")))]
+
+
 # 3c: a first-turn date failure must not change the system prompt on the next turn
 async def test_first_turn_date_failure_keeps_prompt_frozen(monkeypatch, tmp_path):
     from ziro.context.node import make_context_node
