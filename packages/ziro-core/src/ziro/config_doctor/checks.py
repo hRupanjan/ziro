@@ -43,6 +43,28 @@ class Context:
                     types.setdefault(str(name), cfg["type"])
         return types
 
+    def inherited_layer(self, f: ConfigFile, loc: Sequence[str]) -> str | None:
+        """The nearest layer below ``f`` that sets ``loc`` (section first) for the
+        same agent, or the host settings for a layer file; ``None`` when only the
+        built-in default does."""
+        later = self.files[self.files.index(f) + 1:] if f in self.files else []
+        for other in later:
+            if f.kind == "layer":
+                if other.kind != "layer":
+                    continue
+                node = _read_whole(other)
+            elif other.kind == "agent" and other.agent == f.agent:
+                node = _read_whole(other)
+            elif other.kind == "split" and other.section == loc[0] and other.agent in (f.agent, None):
+                node = {loc[0]: _read_whole(other)}
+            else:
+                continue
+            for key in loc:
+                node = node.get(key) if isinstance(node, dict) else None
+            if node is not None:
+                return other.layer
+        return None
+
 
 def _read_whole(f: ConfigFile) -> object:
     try:
@@ -124,7 +146,7 @@ def _top_key_issue(f: ConfigFile, parsed: Parsed, loc: tuple[str | int, ...], un
     return None
 
 
-def _untrusted_key_issues(f: ConfigFile, parsed: Parsed, section: str, data: object,
+def _untrusted_key_issues(f: ConfigFile, ctx: Context, parsed: Parsed, section: str, data: object,
                           prefix: tuple[str | int, ...]) -> list[Issue]:
     """A key of an untrusted project's section that is dropped (``DANGEROUS_KEYS``)
     or may only tighten the lower layers (``NARROW_KEYS``)."""
@@ -135,7 +157,7 @@ def _untrusted_key_issues(f: ConfigFile, parsed: Parsed, section: str, data: obj
     dropped, narrowed = DANGEROUS_KEYS.get(section, frozenset()), NARROW_KEYS.get(section, frozenset())
     return [
         _issue(f, parsed, (*prefix, key), "warning", f"{section}.{key} in an untrusted project",
-               E.UNTRUSTED if key in dropped else E.NARROW_ONLY)
+               E.UNTRUSTED if key in dropped else E.narrow_only(ctx.inherited_layer(f, (section, key))))
         for key in sorted(k for k in data if isinstance(k, str) and k in dropped | narrowed)
     ]
 
@@ -161,7 +183,7 @@ def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
         effect = E.section_effect(section, p.loc[1:], unknown_key=p.unknown_key)
         issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
     issues += _literal_model_issues(f, parsed, doc.get("subagents"), ("subagents",))
-    issues += _untrusted_key_issues(f, parsed, "subagents", doc.get("subagents"), ("subagents",))
+    issues += _untrusted_key_issues(f, ctx, parsed, "subagents", doc.get("subagents"), ("subagents",))
     if f.untrusted:
         for section in sorted(DANGEROUS_SECTIONS & {k for k in doc if isinstance(k, str)}):
             issues.append(_issue(f, parsed, (section,), "warning",
@@ -189,7 +211,7 @@ def check_split(f: ConfigFile, ctx: Context) -> list[Issue]:
             issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
         if f.section == "subagents":
             issues += _literal_model_issues(f, parsed, data, ())
-        issues += _untrusted_key_issues(f, parsed, f.section, data, ())
+        issues += _untrusted_key_issues(f, ctx, parsed, f.section, data, ())
     if f.shadowed:
         issues.append(Issue(str(f.path), None, f.layer, "warning", "",
                             f"settings.yaml in this folder has a {f.section} section", E.SHADOWED))
@@ -227,7 +249,8 @@ def check_layer(f: ConfigFile, ctx: Context) -> list[Issue]:
         for section, values in (res.items() if isinstance(res, dict) else ()):
             for key in (values if isinstance(values, dict) else ()):
                 if isinstance(values[key], int | float):
-                    effect = E.UNTRUSTED if (section, key) in UNTRUSTED_IGNORED_RESOURCES else E.NARROW_ONLY
+                    effect = (E.UNTRUSTED if (section, key) in UNTRUSTED_IGNORED_RESOURCES
+                              else E.narrow_only(ctx.inherited_layer(f, ("resources", section, key))))
                     issues.append(_issue(f, parsed, ("resources", section, key), "warning",
                                          f"resources.{section}.{key} in an untrusted project", effect))
     return issues
@@ -334,7 +357,6 @@ def _check_tiers(f: ConfigFile, parsed: Parsed, section: object) -> list[Issue]:
         if not isinstance(pins, dict):
             out.append(_issue(f, parsed, ("tiers", provider), "error", "expected a mapping", E.IGNORED))
             continue
-        listed = set(llm_caps.list_models(provider)) if f.untrusted else set()
         for tier, model in pins.items():
             loc = ("tiers", provider, tier)
             if tier not in MODEL_TIERS:
@@ -342,9 +364,9 @@ def _check_tiers(f: ConfigFile, parsed: Parsed, section: object) -> list[Issue]:
                                   f"unknown tier {tier!r} (known: {', '.join(MODEL_TIERS)})", E.IGNORED))
             elif not isinstance(model, str) or not model:
                 out.append(_issue(f, parsed, loc, "error", "expected a model id", E.IGNORED))
-            elif f.untrusted and model not in listed:
+            elif f.untrusted:
                 out.append(_issue(f, parsed, loc, "warning",
-                                  f"{model!r} is not a model {provider} lists", E.UNTRUSTED))
+                                  "an untrusted project's tier pins are ignored", E.UNTRUSTED))
             elif llm_caps.model_capabilities(model, provider).tools is False:
                 out.append(_issue(f, parsed, loc, "warning",
                                   f"{model!r} does not support tools", E.TOOLS_OFF_TIER))
@@ -437,6 +459,32 @@ def check_subagent(f: ConfigFile, ctx: Context) -> list[Issue]:
             effect = E.RESPONSE_FORMAT if isinstance(fmt, dict) else E.IGNORED
             issues.append(Issue(str(f.path), None, f.layer, "error", "response_format", problem, effect))
     return issues
+
+
+def check_plugin_mcp() -> list[Issue]:
+    """Installed plugins' MCP servers under a built-in tool namespace: the runtime
+    refuses them (``tools/bootstrap.py``), and only the plugin's author can rename it."""
+    from ziro.plugins.discovery import _plugin_dir, get_registry, plugin_namespaces
+    from ziro.tools.namespaces import is_builtin_namespace, reserved_namespace_fix
+
+    try:
+        plugins = get_registry().plugins()
+        spaces = plugin_namespaces(plugins)
+    except Exception as exc:  # noqa: BLE001 - a broken plugin tree is a finding, not a crash
+        return [Issue("plugins", None, "plugin", "warning", "",
+                      f"could not read the installed plugins: {exc}", E.PLUGINS_UNCHECKED)]
+    out: list[Issue] = []
+    for p in plugins:
+        ns = spaces.get(p.id, "")
+        if not is_builtin_namespace(ns):
+            continue
+        for comp in p.components:
+            if comp.kind == "mcp_server":
+                name = f"{ns}:{comp.name}"
+                out.append(Issue(str(_plugin_dir(p) or p.id), None, "plugin", "error", name,
+                                 f"the name {name!r} is reserved for built-in tools; {reserved_namespace_fix(name)}",
+                                 E.SERVER_UNUSED))
+    return out
 
 
 def check_registry_default(f: ConfigFile, ctx: Context) -> list[Issue]:

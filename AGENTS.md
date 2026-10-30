@@ -314,7 +314,8 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
   `model_defaults` → `${EXECUTION_MODEL}` tier), walked with **failover** on error. **Model tiers**
   `planning`/`execution`/`fast_execution` (`ziro/llm/model_tiers.py` + `ziro/state/env_store.py`,
   resolved env `<STEM>_<TIER>_MODEL` > layered `models.yaml` `tiers:` pin > `<PROVIDER>_MODEL`;
-  `resolve_tier_model_source` reports which; an untrusted project pin must be a listed model);
+  `resolve_tier_model_source` reports which; an untrusted project's pins are ignored, since vetting them would fetch a model list;
+  `load_models_config` re-parses only when a layer's bytes change);
   `${TIER_MODEL}` usable in any `model:` field. **Routes** (F43): `spawn_subagent(route="instance:tier",
   effort=...)` moves a child to a credentialed instance's tier model; `ziro/subagents/routes.py` validates it in
   `tool.py` before anything starts (parse, credential, policy `routing:`, `requires:`, tools, effort) and the
