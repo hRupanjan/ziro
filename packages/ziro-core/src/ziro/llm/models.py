@@ -44,7 +44,10 @@ class ConnectionResolver(Protocol):
 @runtime_checkable
 class CapabilitySource(Protocol):
     """Per-provider capability lookups, sourced LIVE from the provider's own
-    authoritative source (see the design spec's "Live source of truth")."""
+    authoritative source (see the design spec's "Live source of truth").
+
+    A source may set a class attribute ``answers_from`` (``"catalog"`` or
+    ``"fallback"``, default ``"fallback"``); read it with ``getattr``."""
 
     def list_models(self) -> list[str]: ...  # the provider's own model list, live
     def context_length(self, model: str) -> int | None: ...
