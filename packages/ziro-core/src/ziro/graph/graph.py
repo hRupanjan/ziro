@@ -10,7 +10,13 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.store.base import BaseStore
 from loguru import logger
 
-from ziro.graph.nodes import _schema_bytes, make_agent_node, make_dynamic_tool_node
+from ziro.graph.nodes import (
+    _schema_bytes,
+    bound_tools,
+    core_qualified_names,
+    make_agent_node,
+    make_dynamic_tool_node,
+)
 from ziro.graph.state import HOOK_BLOCK_TAG, STOP_CONTINUE_TAG, AgentState, extract_text, is_synthetic_human
 
 # How many times to nudge the model after an empty reply before giving up and
@@ -99,11 +105,11 @@ def _build_compaction_node(
             cfg,
         )
 
-    already_bound = {t.name for t in core_tools + meta_tools}
+    core_qnames = core_qualified_names(registry, core_tools)
 
     def schema_bytes_fn(active_names: list[str]) -> int:
-        active = [t for t in registry.get(active_names) if t.name not in already_bound]
-        return _schema_bytes(core_tools + meta_tools + active)
+        offered = bound_tools(registry, core_tools, meta_tools, core_qnames, active_names)
+        return _schema_bytes([t for _, t in offered.values()])
 
     # Token cost of the rendered persona/system prompt — the largest *fixed*
     # request component. The agent node builds it from BASE_SYSTEM + soul +
