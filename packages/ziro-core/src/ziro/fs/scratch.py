@@ -1,9 +1,11 @@
 """The ``tmp://`` scratchpad: a thread-scoped ephemeral dir under platform temp.
 
 The agent writes ``tmp://draft.tex``; this maps the prefix to
-``<temp>/ziro/<key>/<thread>/draft.tex`` and confines within it — one anchor per
+``<scratch root>/<key>/<thread>/draft.tex`` and confines within it — one anchor per
 call (D6), and the real location stays an implementation detail the model cannot
-leak. GC sweeps whole ``<temp>/ziro/**`` thread dirs older than a TTL.
+leak. The root is private to this user (``paths.scratch_root``, #223). GC sweeps whole
+``<scratch root>/*/*`` thread dirs older than a TTL; the pre-#223 shared ``<temp>/ziro``
+is never swept (it may hold another user's files) and is left to the OS temp cleaner.
 """
 from __future__ import annotations
 
@@ -21,12 +23,12 @@ SCRATCH_PREFIX = "tmp://"
 
 def _under_scratch_root(path: Path) -> bool:
     """Defense in depth before any rmtree: ``path`` is a real (not linked) dir strictly
-    inside ``<temp>/ziro``, wherever its links point."""
+    inside the scratch root, wherever its links point."""
     try:
         if path.is_symlink():
             return False
         link = scratch_root()
-        # on a shared /tmp another user can plant <temp>/ziro first, as a link into your home
+        # a root linked by another user (scratch_root refuses links, this guards a race) is never swept
         if link.is_symlink() and hasattr(os, "getuid") and link.lstat().st_uid != os.getuid():
             return False
         root = link.resolve()
@@ -77,16 +79,13 @@ def clear_thread_scratch(thread_id: str, workspace: Path | None = None) -> int:
 
 
 def gc_sweep(ttl_days: int) -> int:
-    """Delete ``<temp>/ziro/*/*`` thread dirs whose mtime is older than
+    """Delete ``<scratch root>/*/*`` thread dirs whose mtime is older than
     ``ttl_days``. Returns the number of dirs removed. Never raises. Pre-#223 raw-name dirs
     age out here too; nothing else deletes them, as their name may belong to another thread."""
-    root = scratch_root()
-    if not root.is_dir():
-        return 0
     cutoff = time.time() - ttl_days * 86400
     removed = 0
     try:
-        for key_dir in root.iterdir():
+        for key_dir in scratch_root().iterdir():
             if not key_dir.is_dir():
                 continue
             for thread_dir in key_dir.iterdir():

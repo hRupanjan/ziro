@@ -668,7 +668,12 @@ re-registers tools through existing seams — **no graph-topology or `AgentState
 - **Scratchpad** (`ziro/fs/scratch.py`, `/scratch`) — `tmp://` URIs map onto `resolve_scratch_dir` and
   refuse escapes; the thread folder is `paths.thread_dirname` (shared with the media store: a raw id never
   names a folder, so `--thread ../..` cannot aim a clear outside, `A`/`a`/`a.` never share one, and `con.x` never names a Windows device), and every
-  scratch rmtree first checks the dir is a real dir strictly inside `<temp>/ziro`, never through a `<temp>/ziro` link another user owns (#223); `read_file`/`write_file`/`edit_file` accept them, `glob_files` refuses. `run_shell` gets
+  scratch rmtree first checks the dir is a real dir strictly inside the scratch root (#223). The root is per-user and private (#223):
+  `paths.scratch_root()` makes `<temp>/ziro-<uid>` 0o700 (explicit chmod past the umask) and uses it only while it is a real dir we own
+  with no group/other bits; otherwise it never chmods or deletes it and falls back to one `mkdtemp(prefix="ziro-<uid>-")` per process
+  (not failing loudly: anyone on a shared `/tmp` could then disable scratch for you). Windows keeps `%TEMP%\ziro` (per-user already,
+  inherited ACL). `resolve_scratch_dir` creates the key and thread dirs 0o700 itself. The pre-#223 shared `<temp>/ziro` is never swept;
+  the OS temp cleaner ages it out. `read_file`/`write_file`/`edit_file` accept `tmp://`, `glob_files` refuses. `run_shell` gets
   `ZIRO_SCRATCH` and `ZIRO_PROJECT_ROOT` (the gate root; scratch scripts run by path from it, never
   after `cd` into scratch, so their outputs land in the project) and `NODE_PATH` += `npm root -g` (host mode; global npm packages resolve from scratch scripts); `ShellGate.confine` accepts cwd under workspace OR scratch. `fs_policy.yaml`
   (`scratch_enabled`, `ttl_days`, `clear_on_resume`, `max_scratch_bytes`); `gc_sweep` daemon at launch.
