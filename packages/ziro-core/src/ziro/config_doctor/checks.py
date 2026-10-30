@@ -112,7 +112,7 @@ def _drop_unusable_servers(f: ConfigFile, parsed: Parsed, doc: dict, prefix: tup
     (a copy) so their fields are not reported again. Also drops ``auth: null``,
     which the loader reads as unset."""
     from ziro.tools.mcp_models import _unusable
-    from ziro.tools.namespaces import is_builtin_namespace
+    from ziro.tools.namespaces import is_builtin_namespace, reserved_namespace_fix
 
     node: object = doc
     for key in prefix:
@@ -126,7 +126,7 @@ def _drop_unusable_servers(f: ConfigFile, parsed: Parsed, doc: dict, prefix: tup
         if not isinstance(entry, dict):
             reason: str | None = f"expected a mapping, got {type(entry).__name__}"
         elif is_builtin_namespace(name):
-            reason = f"the name {name!r} is reserved for built-in tools; rename the server"
+            reason = f"the name {name!r} is reserved for built-in tools; {reserved_namespace_fix(name)}"
         elif "transport" in entry and entry["transport"] not in _TRANSPORTS:
             reason = f"unknown transport {entry['transport']!r}"
         else:
@@ -459,6 +459,28 @@ def check_subagent(f: ConfigFile, ctx: Context) -> list[Issue]:
             effect = E.RESPONSE_FORMAT if isinstance(fmt, dict) else E.IGNORED
             issues.append(Issue(str(f.path), None, f.layer, "error", "response_format", problem, effect))
     return issues
+
+
+def check_plugin_mcp() -> list[Issue]:
+    """Installed plugins' MCP servers under a built-in tool namespace: the runtime
+    refuses them (``tools/bootstrap.py``), and only the plugin's author can rename it."""
+    from ziro.plugins.discovery import _plugin_dir, get_registry, plugin_namespaces
+    from ziro.tools.namespaces import is_builtin_namespace, reserved_namespace_fix
+
+    plugins = get_registry().plugins()
+    spaces = plugin_namespaces(plugins)
+    out: list[Issue] = []
+    for p in plugins:
+        ns = spaces.get(p.id, "")
+        if not is_builtin_namespace(ns):
+            continue
+        for comp in p.components:
+            if comp.kind == "mcp_server":
+                name = f"{ns}:{comp.name}"
+                out.append(Issue(str(_plugin_dir(p) or p.id), None, "plugin", "error", name,
+                                 f"the name {name!r} is reserved for built-in tools; {reserved_namespace_fix(name)}",
+                                 E.SERVER_UNUSED))
+    return out
 
 
 def check_registry_default(f: ConfigFile, ctx: Context) -> list[Issue]:

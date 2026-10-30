@@ -41,6 +41,7 @@ from ziro.tools.mcp_client import (
     _wrap_timeout,
 )
 from ziro.tools.mcp_models import ServerStatus, ToolSpec, auth_kind_of
+from ziro.tools.namespaces import reserved_namespace_fix
 from ziro.tools.registry import ToolRegistry
 
 if TYPE_CHECKING:
@@ -223,7 +224,8 @@ class McpManager:
             )
         if _reserved_namespace(self._registry, server_name):  # #221: never started, never "connected"
             return self._mark(server_name, state="error",
-                              last_error="the name is reserved for built-in tools; rename the server")
+                              last_error="the name is reserved for built-in tools; "
+                              + reserved_namespace_fix(server_name))
         self._mark(server_name, state="connecting")
         cfg = {**cfg, "__server_name__": server_name}  # tells the OAuth broker its cache
         timeout_s = _server_timeout(cfg)

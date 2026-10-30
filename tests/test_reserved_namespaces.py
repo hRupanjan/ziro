@@ -205,3 +205,42 @@ def test_plugin_server_under_a_built_in_namespace_is_refused(server: str) -> Non
     reg = ToolRegistry()
     ingest_mcp_tools(reg, {server: [read_file], "files:x": [read_file]})
     assert reg.namespaces() == {"files:x"}
+
+
+def test_refused_plugin_server_does_not_say_rename_the_server() -> None:
+    """#223: a plugin server is ``<plugin>:<server>``; the user cannot rename it."""
+    from loguru import logger
+
+    from ziro.tools.registry import ToolRegistry
+
+    seen: list[str] = []
+    hid = logger.add(lambda m: seen.append(str(m)), level="WARNING")
+    try:
+        ingest_mcp_tools(ToolRegistry(), {"fs:r": [read_file], "shell": [read_file]})
+    finally:
+        logger.remove(hid)
+    plugin = next(s for s in seen if "'fs:r'" in s)
+    assert "rename the server" not in plugin and "plugin 'fs'" in plugin
+    assert "rename the server" in next(s for s in seen if "'shell'" in s)
+
+
+def test_doctor_flags_a_plugin_mcp_server_in_a_reserved_namespace(tmp_path, monkeypatch) -> None:
+    """#223: ``ziro config doctor`` reports a plugin whose MCP servers the runtime refuses."""
+    import json
+    from pathlib import Path
+
+    from ziro.config_doctor import run_doctor
+    from ziro.plugins import discovery
+
+    monkeypatch.delenv("ZIRO_PLUGIN_DIRS", raising=False)
+    native = tmp_path / "native"
+    for name in ("fs", "ok"):
+        d = native / name
+        (d / ".claude-plugin").mkdir(parents=True)
+        (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": name, "description": "d"}))
+        (d / ".mcp.json").write_text(json.dumps({"mcpServers": {"r": {"type": "http", "url": "https://x.test/m"}}}))
+    discovery.reload_registry(native_roots=[native], claude_code_dir=tmp_path / "cc" / "plugins",
+                              enabled_state={}, inline_dirs=[])
+    issues = [i for i in run_doctor().issues if Path(i.file).is_relative_to(native)]
+    assert [(i.severity, i.path) for i in issues] == [("error", "fs:r")]
+    assert "rename the server" not in issues[0].message and "plugin 'fs'" in issues[0].message
