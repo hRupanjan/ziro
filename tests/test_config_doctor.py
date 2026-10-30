@@ -439,3 +439,11 @@ def test_narrow_only_names_the_layer_it_tightens(tmp_path: Path, monkeypatch: py
     root = _project(tmp_path / "two", monkeypatch, {"settings.yaml": "resources:\n  jobs:\n    workers: 64\n"})
     effect = _by_path(_mine(root))["resources.jobs.workers"].effect
     assert effect == "Can only tighten the default value until this project is trusted."
+
+
+def test_configured_server_with_a_colon_is_told_to_rename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#223: a server in a config file is the user's own, never a plugin's, so the fix is a rename."""
+    root = _project(tmp_path, monkeypatch, {"agents/a/settings.yaml":
+        "mcp:\n  servers:\n    'fs:x':\n      command: npx\n"})
+    (i,) = [i for i in _mine(root) if i.severity == "error"]
+    assert "rename the server" in i.message and "plugin" not in i.message

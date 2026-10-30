@@ -112,7 +112,7 @@ def _drop_unusable_servers(f: ConfigFile, parsed: Parsed, doc: dict, prefix: tup
     (a copy) so their fields are not reported again. Also drops ``auth: null``,
     which the loader reads as unset."""
     from ziro.tools.mcp_models import _unusable
-    from ziro.tools.namespaces import is_builtin_namespace, reserved_namespace_fix
+    from ziro.tools.namespaces import is_builtin_namespace
 
     node: object = doc
     for key in prefix:
@@ -126,7 +126,7 @@ def _drop_unusable_servers(f: ConfigFile, parsed: Parsed, doc: dict, prefix: tup
         if not isinstance(entry, dict):
             reason: str | None = f"expected a mapping, got {type(entry).__name__}"
         elif is_builtin_namespace(name):
-            reason = f"the name {name!r} is reserved for built-in tools; {reserved_namespace_fix(name)}"
+            reason = f"the name {name!r} is reserved for built-in tools; rename the server"
         elif "transport" in entry and entry["transport"] not in _TRANSPORTS:
             reason = f"unknown transport {entry['transport']!r}"
         else:
