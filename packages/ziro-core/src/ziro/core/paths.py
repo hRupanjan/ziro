@@ -197,13 +197,38 @@ def memory_layers(workspace: Path | None = None) -> list[Path]:
     return layers
 
 
+def sanitize_thread_id(thread_id: str) -> str:
+    """A readable, separator-free folder name for a thread id. Not injective ("a b" and "a_b"
+    share one); :func:`thread_dirname` adds the hash that makes it so."""
+    sanitized = re.sub(r"[^A-Za-z0-9_.-]", "_", thread_id) or "_"
+    if re.match(r"^\.+$", sanitized):
+        return "_"
+    # media keys reject a leading "." or "-", so those threads' blobs would read back missing
+    return sanitized if re.match(r"[A-Za-z0-9_]", sanitized) else "_" + sanitized
+
+
+def thread_dirname(thread_id: str) -> str:
+    """One folder name per thread id on every OS: never ``..``, a separator or a drive, and
+    the hash of the raw id keeps ids that sanitize or case-fold alike ("a b"/"a_b", "A"/"a",
+    "a."/"a") apart (#219, #223), so the readable prefix can be cut short enough for
+    Windows' 260-char paths (nested subagent ids)."""
+    digest = hashlib.sha256(thread_id.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    prefix = sanitize_thread_id(thread_id)[:48]
+    # Windows opens "con.x-<hash>" as the console device, whatever follows the first dot
+    if re.match(r"(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])\.", prefix):
+        prefix = "_" + prefix
+    return f"{prefix}-{digest}"
+
+
+def scratch_root() -> Path:
+    return Path(tempfile.gettempdir()) / "ziro"
+
+
 def resolve_scratch_dir(thread_id: str, workspace: Path | None = None) -> Path:
-    """Per-thread scratch under platform temp: ``<temp>/ziro/<key>/<thread>``.
-    ``::`` in namespaced subagent thread ids is sanitized to ``--`` so the path
-    is filesystem-legal. Created lazily by callers, not here."""
+    """Per-thread scratch under platform temp: ``<temp>/ziro/<key>/<thread_dirname>``.
+    Created lazily by callers, not here."""
     root = workspace or resolve_workspace_root()
-    safe = thread_id.replace("::", "--")
-    return Path(tempfile.gettempdir()) / "ziro" / workspace_key(root) / safe
+    return scratch_root() / workspace_key(root) / thread_dirname(thread_id)
 
 
 def resolve_config_layers() -> list[Path]:
