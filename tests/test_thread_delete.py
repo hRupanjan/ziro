@@ -270,3 +270,38 @@ async def test_delete_keeps_a_legacy_media_dir_another_thread_maps_to(ws, media)
     assert media.get(key) == b"PNG"
     await delete_thread("a_b", checkpointer=_StubCheckpointer())
     assert media.get(key) is None
+
+
+def _runs(store, owner):
+    return [i.key for i in store.search(("subagent_runs", owner), limit=100)]
+
+
+async def test_delete_drops_the_threads_subagent_transcripts(ws):
+    """Subagent transcripts outlived their thread in the store (#223)."""
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.memory.checkpointer import delete_thread
+
+    store = InMemoryStore()
+    store.put(("subagent_runs", "t1"), "t1::sub::scout::1-a", {"transcript": "x"})
+    store.put(("subagent_runs", "t1::sub::scout::1-a::m0"), "nested", {"transcript": "y"})
+    store.put(("subagent_runs", "t10"), "t10::sub::scout::1-b", {"transcript": "keep"})
+    await delete_thread("t1", checkpointer=_StubCheckpointer(), store=store)
+    assert _runs(store, "t1") == [] and _runs(store, "t1::sub::scout::1-a::m0") == []
+    assert _runs(store, "t10") == ["t10::sub::scout::1-b"]
+
+
+async def test_a_fork_keeps_its_sources_transcripts_until_it_goes(ws):
+    """A fork reads its source's transcripts for the run ids in its ledger: they stay while it lives."""
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.state.threads_index import fork_entry
+
+    store = InMemoryStore()
+    store.put(("subagent_runs", "src"), "src::sub::scout::1-a", {"transcript": "x"})
+    fork_entry("src", "f1", title=None, message_id="m")
+    await delete_thread("src", checkpointer=_StubCheckpointer(), store=store)
+    assert _runs(store, "src") == ["src::sub::scout::1-a"]
+    await delete_thread("f1", checkpointer=_StubCheckpointer(), store=store)
+    assert _runs(store, "src") == []
