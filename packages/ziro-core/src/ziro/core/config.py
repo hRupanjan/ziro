@@ -1,4 +1,6 @@
 import os
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -168,6 +170,100 @@ def _load_yaml_or_data(
         return None
     with p.open() as f:
         return yaml.safe_load(f) or {}
+
+
+DEFAULT_LONG_CONTEXT_TOKENS = 200_000
+BOOL_CAP_FIELDS: tuple[str, ...] = ("vision", "reasoning", "tools", "long_context")
+INT_CAP_FIELDS: tuple[str, ...] = ("context_length", "max_output")
+
+
+@dataclass(frozen=True)
+class ModelsConfig:
+    """``models.yaml`` merged across the config layers (F43). ``capabilities`` is
+    ``provider -> model -> {field: value}``; ``cache`` is passed through raw for
+    F54/#208, which read it with ``.get(key, default)``."""
+
+    long_context_tokens: int = DEFAULT_LONG_CONTEXT_TOKENS
+    capabilities: Mapping[str, Mapping[str, Mapping[str, bool | int]]] = field(
+        default_factory=dict
+    )
+    cache: Mapping[str, object] = field(default_factory=dict)
+
+
+def models_yaml_layers() -> list[tuple[Path, str, bool]]:
+    """``(path, layer_name, untrusted)`` for each ``<layer>/models.yaml`` that
+    exists, most specific first. Layer names follow the config doctor."""
+    from ziro.core.agent_profiles import _is_within, _untrusted_project_ziro
+    from ziro.core.paths import PACKAGE_ROOT, project_config_dir, resolve_config_layers
+
+    untrusted = _untrusted_project_ziro()
+    project = project_config_dir()
+    out: list[tuple[Path, str, bool]] = []
+    for layer in resolve_config_layers():
+        path = layer / "models.yaml"
+        if not path.is_file():
+            continue
+        if layer == PACKAGE_ROOT:
+            name = "bundled"
+        elif project is not None and layer.resolve() == project.resolve():
+            name = "project"
+        else:
+            name = "user"
+        out.append((path, name, _is_within(layer, untrusted)))
+    return out
+
+
+def _positive_int(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def _cap_value(key: str, value: object, untrusted: bool) -> bool | int | None:
+    """An override field's kept value, ``None`` when dropped. An untrusted layer
+    may only narrow: bool fields to ``False``, never an int field."""
+    if key in BOOL_CAP_FIELDS and isinstance(value, bool):
+        return None if untrusted and value else value
+    if key in INT_CAP_FIELDS and not untrusted:
+        return _positive_int(value)
+    return None
+
+
+def load_models_config() -> ModelsConfig:
+    """Merge ``models.yaml`` across the config layers, most specific winning per
+    key. Never raises on content: a file that fails to parse or is not a mapping
+    skips that layer, a wrongly typed entry is dropped. Uncached (small files)."""
+    from loguru import logger
+
+    long_ctx = DEFAULT_LONG_CONTEXT_TOKENS
+    caps: dict[str, dict[str, dict[str, bool | int]]] = {}
+    cache: dict[str, object] = {}
+    for path, _name, untrusted in reversed(models_yaml_layers()):
+        try:
+            doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            logger.warning("ignoring {}: {}", path, exc)
+            continue
+        if not isinstance(doc, dict):
+            logger.warning("ignoring {}: not a mapping", path)
+            continue
+        n = _positive_int(doc.get("long_context_tokens"))
+        # A lower threshold widens long_context, so an untrusted layer may only raise it.
+        if n is not None and (not untrusted or n > long_ctx):
+            long_ctx = n
+        section = doc.get("capabilities")
+        for provider, models in section.items() if isinstance(section, dict) else ():
+            for model, entry in models.items() if isinstance(models, dict) else ():
+                for key, value in entry.items() if isinstance(entry, dict) else ():
+                    kept = _cap_value(str(key), value, untrusted)
+                    if kept is not None:
+                        caps.setdefault(str(provider), {}).setdefault(str(model), {})[
+                            str(key)
+                        ] = kept
+        section = doc.get("cache")
+        if isinstance(section, dict) and not untrusted:
+            cache.update({str(k): v for k, v in section.items()})
+    return ModelsConfig(long_context_tokens=long_ctx, capabilities=caps, cache=cache)
 
 
 def load_agent_config(

@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable
 from urllib.parse import urlparse
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from ziro.core.paths import resolve_user_data_dir
 from ziro.llm.models import Connection, ProviderSpec
@@ -128,6 +128,8 @@ class CustomCapabilities:
     list in the custom-providers file) declares what the endpoint accepts;
     default text only."""
 
+    answers_from: Literal["catalog", "fallback"] = "fallback"
+
     def __init__(
         self,
         *,
@@ -139,6 +141,7 @@ class CustomCapabilities:
         input_modalities: list[str] | None = None,
     ) -> None:
         self._modalities = frozenset(input_modalities or ["text"])
+        self._declared = frozenset(input_modalities) if input_modalities else None
         self._key_env = provider_env(label)["key"]
         self._style = style
         self._base_url = (base_url or "").rstrip("/")
@@ -214,6 +217,10 @@ class CustomCapabilities:
 
     def input_modalities(self, model: str) -> frozenset[str] | None:
         return self._modalities
+
+    def declared_modalities(self) -> frozenset[str] | None:
+        """The file's ``input_modalities`` as written, ``None`` when it had none."""
+        return self._declared
 
 
 def gateway_session_headers(base_url: str) -> dict[str, str]:

@@ -2269,6 +2269,14 @@ class ZiroTUI(App):
             self._switch(self.runner.switch_agent(arg), f"agent → {arg}", clear=True)
             return True
         if name == "model":
+            if arg.strip() == "info":
+                from ziro_cli.commands.model_info import model_info_lines
+
+                for line in model_info_lines(
+                    self.runner.active_model, self.runner.active_provider, self.runner.thread_id
+                ):
+                    log.write(line)
+                return True
             if not arg:
                 from ziro_cli.tui.screens.info_modals import ModelPickerModal
 

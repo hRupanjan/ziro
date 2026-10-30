@@ -102,14 +102,14 @@
 **Interfaces:**
 - Produces: class attribute `answers_from: Literal["catalog", "fallback"]` on the four sources (decision 2); `CustomCapabilities.declared_modalities(self) -> frozenset[str] | None`.
 
-- [ ] **Step 1: Write the failing tests** in `tests/test_llm_capabilities.py`:
+- [x] **Step 1: Write the failing tests** in `tests/test_llm_capabilities.py`:
   - `test_answers_from_per_source`: `OpenRouterCapabilities.answers_from == "catalog"`; `AnthropicCapabilities.answers_from == OpenAICapabilities.answers_from == CustomCapabilities.answers_from == "fallback"`.
   - `test_native_sources_support_tools`: `AnthropicCapabilities().supports_parameter("claude-sonnet-5", "tools") is True`; `OpenAICapabilities().supports_parameter("gpt-4o", "tools") is True`.
   - `test_custom_declared_modalities`: `CustomCapabilities(label="acme", style="openai", base_url="", headers={}, models=["x"]).declared_modalities() is None`; with `input_modalities=["text", "image"]` it is `frozenset({"text", "image"})`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_llm_capabilities.py -q -p no:cacheprovider`. Expected: the three new tests FAIL (AttributeError / `False`).
-- [ ] **Step 3: Implement.** Class attrs per decision 2; add `"tools"` to OpenAI's set; Anthropic returns `True` for `("max_tokens", "reasoning", "tools")`; `CustomCapabilities.__init__` stores `self._declared = frozenset(input_modalities) if input_modalities else None`. Add one sentence to the `CapabilitySource` docstring: sources may set `answers_from` (default `"fallback"`), read with `getattr`.
-- [ ] **Step 4: Run** the same command plus `tests/test_llm_models.py tests/test_openai_catalog.py tests/test_custom_providers.py`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(llm): label capability sources and report tools support`.
+- [x] **Step 2: Run** `uv run pytest tests/test_llm_capabilities.py -q -p no:cacheprovider`. Expected: the three new tests FAIL (AttributeError / `False`).
+- [x] **Step 3: Implement.** Class attrs per decision 2; add `"tools"` to OpenAI's set; Anthropic returns `True` for `("max_tokens", "reasoning", "tools")`; `CustomCapabilities.__init__` stores `self._declared = frozenset(input_modalities) if input_modalities else None`. Add one sentence to the `CapabilitySource` docstring: sources may set `answers_from` (default `"fallback"`), read with `getattr`.
+- [x] **Step 4: Run** the same command plus `tests/test_llm_models.py tests/test_openai_catalog.py tests/test_custom_providers.py`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(llm): label capability sources and report tools support`.
 
 ### Task 2: `models.yaml` loader (phase 1 keys)
 
@@ -125,16 +125,16 @@
   - `def models_yaml_layers() -> list[tuple[Path, str, bool]]`: `(path, layer_name, untrusted)` for each `<layer>/models.yaml` that exists, most specific first (decision 8).
   - `def load_models_config() -> ModelsConfig`
 
-- [ ] **Step 1: Write the failing tests** (helper `_user(text)` writes `Path(os.environ["ZIRO_HOME"]) / "models.yaml"`; helper `_project(tmp_path, monkeypatch, text, trusted)` writes `root/.ziro/models.yaml`, sets `ZIRO_PROJECT`, and calls `trust.record_trust(root)` when `trusted`):
+- [x] **Step 1: Write the failing tests** (helper `_user(text)` writes `Path(os.environ["ZIRO_HOME"]) / "models.yaml"`; helper `_project(tmp_path, monkeypatch, text, trusted)` writes `root/.ziro/models.yaml`, sets `ZIRO_PROJECT`, and calls `trust.record_trust(root)` when `trusted`):
   - `test_no_files_gives_defaults`: `load_models_config() == ModelsConfig()` and `.long_context_tokens == 200000`.
   - `test_capabilities_merge_most_specific_wins`: user `capabilities: {openrouter: {a/m: {vision: true, tools: false}}}`, trusted project `capabilities: {openrouter: {a/m: {vision: false}}}` -> `capabilities["openrouter"]["a/m"] == {"vision": False, "tools": False}`.
   - `test_untrusted_project_may_only_set_false`: untrusted project `capabilities: {openrouter: {a/m: {vision: true, reasoning: false, context_length: 999}}}` -> `{"reasoning": False}`.
   - `test_untrusted_long_context_tokens_can_only_narrow`: user `long_context_tokens: 300000`; untrusted project `100000` -> `300000`; untrusted project `400000` -> `400000`; trusted project `100000` -> `100000`.
   - `test_loader_skips_bad_entries_keeps_good`: user `long_context_tokens: big` and `capabilities: {openrouter: [1], anthropic: {c: {vision: maybe, tools: true, colour: red}}}` -> `long_context_tokens == 200000`, `capabilities == {"anthropic": {"c": {"tools": True}}}`; a second case with user file text `tiers: [x` (YAML error) plus trusted project `long_context_tokens: 250000` -> `250000`, no exception.
-- [ ] **Step 2: Run** `uv run pytest tests/test_models_config.py -q -p no:cacheprovider`. Expected: FAIL (ImportError).
-- [ ] **Step 3: Implement** per decisions 5, 7, 8, 9. Walk `models_yaml_layers()` from least to most specific so later writes win per `(provider, model, field)`. `yaml.safe_load`; on `(OSError, ValueError, yaml.YAMLError)` or non-dict, `logger.warning` and skip the layer. Import `_untrusted_project_ziro`, `_is_within` from `ziro.core.agent_profiles` inside the function.
-- [ ] **Step 4: Run** the test file. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(config): load capability overrides from layered models.yaml`.
+- [x] **Step 2: Run** `uv run pytest tests/test_models_config.py -q -p no:cacheprovider`. Expected: FAIL (ImportError).
+- [x] **Step 3: Implement** per decisions 5, 7, 8, 9. Walk `models_yaml_layers()` from least to most specific so later writes win per `(provider, model, field)`. `yaml.safe_load`; on `(OSError, ValueError, yaml.YAMLError)` or non-dict, `logger.warning` and skip the layer. Import `_untrusted_project_ziro`, `_is_within` from `ziro.core.agent_profiles` inside the function.
+- [x] **Step 4: Run** the test file. Expected: PASS.
+- [x] **Step 5: Commit** `feat(config): load capability overrides from layered models.yaml`.
 
 ### Task 3: `ModelCapabilities` and `model_capabilities()`
 
@@ -149,17 +149,17 @@
   - `@dataclass(frozen=True) class ModelCapabilities: vision: Cap; reasoning: Cap; tools: Cap; long_context: Cap; context_length: int | None; max_output: int | None; sources: Mapping[str, Source]` (keys: the six field names).
   - `def model_capabilities(model: str, provider: str | None = None, thread: str | None = None) -> ModelCapabilities`
 
-- [ ] **Step 1: Write the failing tests** (the module's autouse `_seed` gives `"m"`: ctx `200000`, max `8192`, params `{"max_tokens", "image_url"}`; add a second seeded `"r"` with params `{"max_tokens", "tools", "reasoning"}` and ctx `None` in the tests that need it):
+- [x] **Step 1: Write the failing tests** (the module's autouse `_seed` gives `"m"`: ctx `200000`, max `8192`, params `{"max_tokens", "image_url"}`; add a second seeded `"r"` with params `{"max_tokens", "tools", "reasoning"}` and ctx `None` in the tests that need it):
   - `test_record_shape_per_builtin_provider`: for `("m", "openrouter")`, `("claude-sonnet-5", "anthropic")`, `("gpt-4o", "openai")`: `set(rec.sources) == {"vision", "reasoning", "tools", "long_context", "context_length", "max_output"}`; openrouter sources all `"catalog"`, the other two all `"fallback"`. Openrouter `"m"`: `vision is True`, `tools is False`, `reasoning is False`, `context_length == 200000`, `max_output == 8192`, `long_context is True`. Anthropic `claude-sonnet-5`: `vision is reasoning is tools is True`, `context_length == 200000`, `max_output == 64000`.
   - `test_long_context_threshold_and_unknown`: user `models.yaml` `long_context_tokens: 300000` -> `"m"` `long_context is False`; `"r"` (ctx `None`) -> `long_context is None`.
   - `test_override_flips_and_labels`: user `capabilities: {openrouter: {m: {vision: false, context_length: 500000}}}` -> `vision is False`, `sources["vision"] == "override"`, `context_length == 500000`, `sources["context_length"] == "override"`, `long_context is True`, `sources["long_context"] == "override"`.
   - `test_untrusted_override_only_narrows`: untrusted project `capabilities: {openrouter: {m: {tools: true}}}` -> `tools is False`, `sources["tools"] == "catalog"`.
   - `test_media_rejection_is_per_thread`: `capabilities.mark_rejected("m", "openrouter", {"image"}, thread="t1")`; `model_capabilities("m", "openrouter", "t1")` -> `vision is False`, `sources["vision"] == "runtime"`; `thread="t2"` and `thread=None` -> `vision is True`, `"catalog"`.
   - `test_custom_provider_without_data_is_unknown`: `monkeypatch.setitem(registry._PROVIDERS, "acme", ProviderSpec(name="acme", adapter_loader=lambda: object, capabilities=CustomCapabilities(label="acme", style="openai", base_url="", headers={}, models=["x"]), connection=CustomConnection("acme", "", {})))` -> all six values `None`, all sources `"fallback"`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_llm_capabilities.py -q -p no:cacheprovider`. Expected: new tests FAIL (ImportError).
-- [ ] **Step 3: Implement** spec 3.3 derivation (`vision` = `"image" in mods` or `None` when `mods is None`, read from the raw source, not the thread-filtered `input_modalities`), then decisions 4, 5, 6 in the order base -> override -> runtime. Import `load_models_config` inside the function (`ziro.core.config` freezes env at import). No cache.
-- [ ] **Step 4: Run** the test file plus `tests/test_media_filter.py`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(llm): one capability record per model with per-field sources`.
+- [x] **Step 2: Run** `uv run pytest tests/test_llm_capabilities.py -q -p no:cacheprovider`. Expected: new tests FAIL (ImportError).
+- [x] **Step 3: Implement** spec 3.3 derivation (`vision` = `"image" in mods` or `None` when `mods is None`, read from the raw source, not the thread-filtered `input_modalities`), then decisions 4, 5, 6 in the order base -> override -> runtime. Import `load_models_config` inside the function (`ziro.core.config` freezes env at import). No cache.
+- [x] **Step 4: Run** the test file plus `tests/test_media_filter.py`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(llm): one capability record per model with per-field sources`.
 
 ### Task 4: `/model info` shows the record
 
@@ -172,13 +172,13 @@
 - Consumes: `model_capabilities`.
 - Produces: `def model_info_lines(model: str, provider: str | None, thread: str | None = None) -> list[str]`: first line `Model: {model} ({provider_name(provider)})`, then one line per field `  {field}: {value} ({source})` in the order of `ModelCapabilities` fields. Model and values pass through `rich.markup.escape`.
 
-- [ ] **Step 1: Write the failing tests** in `tests/test_commands.py`:
+- [x] **Step 1: Write the failing tests** in `tests/test_commands.py`:
   - `test_model_info_prints_record_with_sources`: seed openrouter `_CATALOG` with `"m"` as Task 3; `s = make_session()`; `s.active_model, s.active_provider = "m", "openrouter"`; `s.commands.get("model").handler(s, "info", con)` -> `s.pending_coro is None`, `"vision: yes (catalog)" in con.text`, `"context_length: 200000 (catalog)" in con.text`, `"tools: no (catalog)" in con.text`.
   - `test_model_info_lines_unknown_renders_question_mark`: with `_CATALOG = {}`, `model_info_lines("z/z", "openrouter")` contains `"  vision: ? (catalog)"`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_commands.py -q -p no:cacheprovider -k model_info`. Expected: FAIL.
-- [ ] **Step 3: Implement** `model_info_lines`; in `_model`, `if arg.strip() == "info":` print each line with `session.active_model, session.active_provider, session.thread_id` and return `CommandResult()` before the switch path. In the TUI branch, before `if not arg:`, the same check writes each line with `log.write(...)` (the same `log` the `/think` branch uses) using `self.runner.active_model, self.runner.active_provider, self.runner.thread_id`, then `return True`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_commands.py -q -p no:cacheprovider`. Expected: PASS (including `test_model_queues_pending_coro`).
-- [ ] **Step 5: Commit** `feat(cli): /model info shows the capability record`.
+- [x] **Step 2: Run** `uv run pytest tests/test_commands.py -q -p no:cacheprovider -k model_info`. Expected: FAIL.
+- [x] **Step 3: Implement** `model_info_lines`; in `_model`, `if arg.strip() == "info":` print each line with `session.active_model, session.active_provider, session.thread_id` and return `CommandResult()` before the switch path. In the TUI branch, before `if not arg:`, the same check writes each line with `log.write(...)` (the same `log` the `/think` branch uses) using `self.runner.active_model, self.runner.active_provider, self.runner.thread_id`, then `return True`.
+- [x] **Step 4: Run** `uv run pytest tests/test_commands.py -q -p no:cacheprovider`. Expected: PASS (including `test_model_queues_pending_coro`).
+- [x] **Step 5: Commit** `feat(cli): /model info shows the capability record`.
 
 ### Task 5: PR 1 gates + PR
 
