@@ -160,6 +160,48 @@ def test_untrusted_project_warns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert {i.effect for i in warn} == {E.UNTRUSTED} and len(warn) == 2
 
 
+@pytest.mark.parametrize("rel,prefix", [("agents/a/settings.yaml", "subagents."),
+                                         ("agents/a/subagent_policy.yaml", "")])
+def test_untrusted_subagent_keys_warn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                      rel: str, prefix: str) -> None:
+    """#222: dropped keys say they are ignored, narrow-only keys say they only tighten."""
+    from ziro.core import trust
+
+    body = ("routing: {enabled: true}\nmodel_defaults: {}\nmax_depth: 3\nmax_spawns_per_thread: 99\n"
+            "allowed_children: [tester]\ndenylist: []\nenabled: true\ntimeout_s: 10\ntranscript_max_chars: 10\n")
+    if prefix:
+        body = "subagents:\n" + "".join(f"  {line}\n" for line in body.splitlines())
+    root = _project(tmp_path, monkeypatch, {rel: body})
+    got = {p.removeprefix(prefix): i.effect for p, i in _by_path(_mine(root)).items() if i.severity == "warning"}
+    narrow = dict.fromkeys(["max_depth", "max_spawns_per_thread", "allowed_children", "denylist", "enabled",
+                            "timeout_s"], E.NARROW_ONLY)
+    assert got == {"routing": E.UNTRUSTED, "model_defaults": E.UNTRUSTED, **narrow}
+    trust.record_trust(root)
+    assert not [i for i in _mine(root) if i.severity == "warning"]
+
+
+def test_untrusted_subagent_files_and_resources_warn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#222: a child replacing a bundled one is ignored, a project-only child's
+    model pins are ignored, and ``resources.subagents`` caps only tighten."""
+    from ziro.core import trust
+
+    root = _project(tmp_path, monkeypatch, {
+        ".subagents/scout.agent.md": "---\nname: scout\n---\nbody\n",
+        ".subagents/helper.agent.md": "---\nname: helper\nmodel: ${EXECUTION_MODEL}\nreasoning_effort: high\n---\nb\n",
+        "settings.yaml": "resources:\n  subagents:\n    max_parallel: 9\n    max_background: 9\n",
+    })
+    got = {(Path(i.file).name, i.path): i.effect for i in _mine(root) if i.severity == "warning"}
+    assert got == {
+        ("scout.agent.md", ""): E.FILE_IGNORED,
+        ("helper.agent.md", "model"): E.UNTRUSTED,
+        ("helper.agent.md", "reasoning_effort"): E.UNTRUSTED,
+        ("settings.yaml", "resources.subagents.max_parallel"): E.NARROW_ONLY,
+        ("settings.yaml", "resources.subagents.max_background"): E.NARROW_ONLY,
+    }
+    trust.record_trust(root)
+    assert not [i for i in _mine(root) if i.severity == "warning"]
+
+
 def test_read_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _project(tmp_path, monkeypatch, {"agents/a/settings.yaml": "shell:\n  enabeld: true\n"})
 
@@ -333,6 +375,9 @@ def test_subagent_md_unknown_requires_is_error(tmp_path: Path, monkeypatch: pyte
 def test_literal_model_id_warns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _project(tmp_path, monkeypatch, {".subagents/x.agent.md":
                                             "---\nname: X\nmodel: openai/gpt-6\n---\nBody.\n"})
+    from ziro.core import trust
+
+    trust.record_trust(root)  # an untrusted project's model pin is ignored, so it gets no literal-id warning
     got = _by_path(_mine(root))
     assert got["model"].severity == "warning"
     assert got["model"].effect == E.LITERAL_MODEL

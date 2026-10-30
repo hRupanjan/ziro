@@ -124,6 +124,22 @@ def _top_key_issue(f: ConfigFile, parsed: Parsed, loc: tuple[str | int, ...], un
     return None
 
 
+def _untrusted_key_issues(f: ConfigFile, parsed: Parsed, section: str, data: object,
+                          prefix: tuple[str | int, ...]) -> list[Issue]:
+    """A key of an untrusted project's section that is dropped (``DANGEROUS_KEYS``)
+    or may only tighten the lower layers (``NARROW_KEYS``)."""
+    from ziro.core.trust import DANGEROUS_KEYS, NARROW_KEYS
+
+    if not f.untrusted or not isinstance(data, dict):
+        return []
+    dropped, narrowed = DANGEROUS_KEYS.get(section, frozenset()), NARROW_KEYS.get(section, frozenset())
+    return [
+        _issue(f, parsed, (*prefix, key), "warning", f"{section}.{key} in an untrusted project",
+               E.UNTRUSTED if key in dropped else E.NARROW_ONLY)
+        for key in sorted(k for k in data if isinstance(k, str) and k in dropped | narrowed)
+    ]
+
+
 def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
     from ziro.core.trust import DANGEROUS_SECTIONS
     from ziro.schemas.settings import AgentSettings
@@ -145,6 +161,7 @@ def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
         effect = E.section_effect(section, p.loc[1:], unknown_key=p.unknown_key)
         issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
     issues += _literal_model_issues(f, parsed, doc.get("subagents"), ("subagents",))
+    issues += _untrusted_key_issues(f, parsed, "subagents", doc.get("subagents"), ("subagents",))
     if f.untrusted:
         for section in sorted(DANGEROUS_SECTIONS & {k for k in doc if isinstance(k, str)}):
             issues.append(_issue(f, parsed, (section,), "warning",
@@ -172,6 +189,7 @@ def check_split(f: ConfigFile, ctx: Context) -> list[Issue]:
             issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
         if f.section == "subagents":
             issues += _literal_model_issues(f, parsed, data, ())
+        issues += _untrusted_key_issues(f, parsed, f.section, data, ())
     if f.shadowed:
         issues.append(Issue(str(f.path), None, f.layer, "warning", "",
                             f"settings.yaml in this folder has a {f.section} section", E.SHADOWED))
@@ -203,6 +221,11 @@ def check_layer(f: ConfigFile, ctx: Context) -> list[Issue]:
             if section in doc:
                 issues.append(_issue(f, parsed, (section,), "warning",
                                      f"{section} in an untrusted project", E.UNTRUSTED))
+        caps = (doc.get("resources") or {}).get("subagents") if isinstance(doc.get("resources"), dict) else None
+        for key in ("max_background", "max_parallel"):
+            if isinstance(caps, dict) and isinstance(caps.get(key), int | float):
+                issues.append(_issue(f, parsed, ("resources", "subagents", key), "warning",
+                                     f"resources.subagents.{key} in an untrusted project", E.NARROW_ONLY))
     return issues
 
 
@@ -387,8 +410,18 @@ def check_subagent(f: ConfigFile, ctx: Context) -> list[Issue]:
     if unknown:
         issues.append(Issue(str(f.path), None, f.layer, "error", "requires",
                             f"unknown requires: {', '.join(unknown)}", E.IGNORED))
+    if f.untrusted:
+        from ziro.core.agent_profiles import UNTRUSTED_SUBAGENT_PINS
+
+        if any(o.kind == "subagent" and not o.untrusted and o.path.name == f.path.name for o in ctx.files):
+            return [Issue(str(f.path), None, f.layer, "warning", "",
+                          "replaces a user or bundled subagent in an untrusted project", E.FILE_IGNORED)]
+        for key in UNTRUSTED_SUBAGENT_PINS:
+            if frontmatter.get(key) is not None:
+                issues.append(Issue(str(f.path), None, f.layer, "warning", key,
+                                    f"{key} in an untrusted project", E.UNTRUSTED))
     model = frontmatter.get("model")
-    if _is_literal_model(model):
+    if _is_literal_model(model) and not f.untrusted:
         issues.append(Issue(str(f.path), None, f.layer, "warning", "model",
                             f"literal model id {model!r}", E.LITERAL_MODEL))
     if "response_format" in frontmatter:
