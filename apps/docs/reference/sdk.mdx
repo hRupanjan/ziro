@@ -60,6 +60,11 @@ verdict is `ask` or `deny` is withheld at spawn, read-only ask-gated tools pass
 through, and `inherit_permissions` is a no-op. The full rule lives in
 `docs/subagents.md`, section "The spawn permission ceiling".
 
+The `BaseTool` objects you pass in `tools=` register under the `custom` namespace.
+An MCP server whose name is a namespace already in use (`custom` once you pass
+tools, or a built-in one such as `fs` or `shell`) is not started: Ziro only logs a
+warning and its tools are missing. Give the server another name in `mcp_servers=`.
+
 `agent.submit(prompt)` (or `await agent.asubmit(prompt)`) enqueues a durable
 background job and returns its job id; `agent.job(job_id)` reads the record. A
 job of a spec-driven agent carries its own profile, llm and libraries, and one
