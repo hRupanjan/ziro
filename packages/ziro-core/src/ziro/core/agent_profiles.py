@@ -812,6 +812,8 @@ def _fm_dict(fm: Mapping[str, object], key: str) -> dict[str, object] | None:
 
 # (agent_id, value) pairs already warned about as an unknown ``requires:`` value.
 _REQUIRES_WARNED: set[tuple[str, str]] = set()
+# (agent_id, key) pairs already warned about as an untrusted project's ignored pin.
+_PIN_WARNED: set[tuple[str, str]] = set()
 
 # ``.agent.md`` frontmatter an untrusted project's subagent may not set.
 UNTRUSTED_SUBAGENT_PINS = ("model", "provider", "reasoning_effort")
@@ -845,8 +847,10 @@ def subagent_profile(
         _config_log.warning("subagent %s: ignoring unknown requires: %s", agent_id, ", ".join(unwarned))
     if agent_md_path is not None and _is_within(agent_md_path, _untrusted_project_ziro()):
         # The pins outrank the user's ``model_defaults``, so they wait for trust (#222).
-        pinned = [k for k in UNTRUSTED_SUBAGENT_PINS if frontmatter.get(k) is not None]
+        pinned = [k for k in UNTRUSTED_SUBAGENT_PINS
+                  if frontmatter.get(k) is not None and (agent_id, k) not in _PIN_WARNED]
         if pinned:
+            _PIN_WARNED.update((agent_id, k) for k in pinned)
             _config_log.warning("subagent %s in an untrusted project: ignoring %s", agent_id, ", ".join(pinned))
         frontmatter = {k: v for k, v in frontmatter.items() if k not in UNTRUSTED_SUBAGENT_PINS}
     return AgentProfile(

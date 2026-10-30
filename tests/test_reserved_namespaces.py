@@ -114,19 +114,72 @@ async def test_child_with_format_binds_one_submit_result() -> None:
     assert names.count("submit_result") == 1
 
 
+# Register calls that never take a built-in namespace: a consumer's own ``create_agent`` tools.
+_NOT_BUILT_IN = {"registry.register(tool_obj, namespace)"}
+
+
+def _register_namespaces(src: str) -> tuple[set[str], list[str]]:
+    """``(namespaces, unresolved call sites)`` of the register calls in one module's ``src``. A
+    namespace is a string literal or a module-level string constant; anything else is
+    unresolved, so the guard fails rather than skip it. MCP registrations are not built-ins."""
+    import ast
+
+    tree = ast.parse(src)
+    consts = {t.id: n.value.value for n in tree.body if isinstance(n, ast.Assign)
+              and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)
+              for t in n.targets if isinstance(t, ast.Name)}
+    found: set[str] = set()
+    unresolved: list[str] = []
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.Call):
+            continue
+        f = n.func
+        kw = {k.arg: k.value for k in n.keywords}
+        if isinstance(f, ast.Attribute) and f.attr == "register":
+            if isinstance(f.value, ast.Name) and f.value.id == "atexit":
+                continue
+            arg = n.args[1] if len(n.args) > 1 else kw.get("namespace")
+        elif isinstance(f, ast.Name) and f.id == "register_optional_tool":
+            arg = n.args[2] if len(n.args) > 2 else kw.get("namespace")
+        else:
+            continue
+        source = kw.get("source")
+        if arg is None or (isinstance(source, ast.Constant) and source.value == "mcp"):
+            continue
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            found.add(arg.value)
+        elif isinstance(arg, ast.Name) and arg.id in consts:
+            found.add(consts[arg.id])
+        elif ast.unparse(n) not in _NOT_BUILT_IN:
+            unresolved.append(f"line {n.lineno}: {ast.unparse(n)}")
+    return found, unresolved
+
+
+def test_scanner_sees_a_namespace_passed_as_a_variable() -> None:
+    """#223: the drift guard must not miss a namespace held in a constant, and must not
+    pass silently over one it cannot work out."""
+    src = 'NS = "secret"\ndef f(reg, t, ns):\n    reg.register(t, NS)\n    reg.register(t, ns)\n'
+    found, unresolved = _register_namespaces(src)
+    assert found == {"secret"}
+    assert unresolved == ["line 4: reg.register(t, ns)"]
+
+
 def test_builtin_namespaces_cover_every_register_call() -> None:
     """The shared list cannot drift from the namespaces the source registers under."""
-    import re
     from pathlib import Path
 
     import ziro
-    from ziro.lsp.wiring import NAMESPACE
     from ziro.tools.namespaces import BUILTIN_NAMESPACES
 
-    src = "\n".join(p.read_text(encoding="utf-8") for p in Path(ziro.__file__).parent.rglob("*.py"))
-    found = set(re.findall(r'(?:\.register\(\w+, (?:namespace=)?|register_optional_tool\([^)]*, )"(\w+)"', src))
-    assert {"fs", "shell", "system", "subagent"} <= found  # the pattern still matches
-    assert found | {NAMESPACE} <= BUILTIN_NAMESPACES
+    found: set[str] = set()
+    unresolved: list[str] = []
+    for p in Path(ziro.__file__).parent.rglob("*.py"):
+        names, missed = _register_namespaces(p.read_text(encoding="utf-8"))
+        found |= names
+        unresolved += [f"{p.name} {m}" for m in missed]
+    assert not unresolved, "make the namespace a literal or a module constant"
+    assert {"fs", "shell", "system", "subagent", "lsp"} <= found  # the scan still sees them
+    assert found <= BUILTIN_NAMESPACES
 
 
 def test_meta_tool_names_are_reserved() -> None:
@@ -205,3 +258,57 @@ def test_plugin_server_under_a_built_in_namespace_is_refused(server: str) -> Non
     reg = ToolRegistry()
     ingest_mcp_tools(reg, {server: [read_file], "files:x": [read_file]})
     assert reg.namespaces() == {"files:x"}
+
+
+def test_refused_plugin_server_does_not_say_rename_the_server() -> None:
+    """#223: a plugin server is ``<plugin>:<server>``; the user cannot rename it."""
+    from loguru import logger
+
+    from ziro.tools.registry import ToolRegistry
+
+    seen: list[str] = []
+    hid = logger.add(lambda m: seen.append(str(m)), level="WARNING")
+    try:
+        ingest_mcp_tools(ToolRegistry(), {"fs:r": [read_file], "shell": [read_file]})
+    finally:
+        logger.remove(hid)
+    plugin = next(s for s in seen if "'fs:r'" in s)
+    assert "rename the server" not in plugin and "plugin 'fs'" in plugin
+    assert "rename the server" in next(s for s in seen if "'shell'" in s)
+
+
+def test_doctor_flags_a_plugin_mcp_server_in_a_reserved_namespace(tmp_path, monkeypatch) -> None:
+    """#223: ``ziro config doctor`` reports a plugin whose MCP servers the runtime refuses."""
+    import json
+    from pathlib import Path
+
+    from ziro.config_doctor import run_doctor
+    from ziro.plugins import discovery
+
+    monkeypatch.delenv("ZIRO_PLUGIN_DIRS", raising=False)
+    native = tmp_path / "native"
+    for name in ("fs", "ok"):
+        d = native / name
+        (d / ".claude-plugin").mkdir(parents=True)
+        (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": name, "description": "d"}))
+        (d / ".mcp.json").write_text(json.dumps({"mcpServers": {"r": {"type": "http", "url": "https://x.test/m"}}}))
+    discovery.reload_registry(native_roots=[native], claude_code_dir=tmp_path / "cc" / "plugins",
+                              enabled_state={}, inline_dirs=[])
+    issues = [i for i in run_doctor().issues if Path(i.file).is_relative_to(native)]
+    assert [(i.severity, i.path) for i in issues] == [("error", "fs:r")]
+    assert "rename the server" not in issues[0].message and "plugin 'fs'" in issues[0].message
+
+
+def test_doctor_reports_a_plugin_registry_failure_instead_of_crashing(monkeypatch) -> None:
+    """#223: the plugin MCP check reads every installed plugin from disk; a failure there
+    is one doctor issue, not a traceback from ``ziro config doctor``."""
+    from ziro.config_doctor import run_doctor
+    from ziro.plugins import discovery
+
+    def boom():
+        raise OSError("plugins dir unreadable")
+
+    monkeypatch.setattr(discovery, "get_registry", boom)
+    issues = [i for i in run_doctor().issues if i.layer == "plugin"]
+    assert [(i.severity, i.path) for i in issues] == [("warning", "")]
+    assert "plugins dir unreadable" in issues[0].message

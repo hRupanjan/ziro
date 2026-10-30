@@ -8,6 +8,7 @@ FAILS = "This agent's config fails to load."
 PLUGINS_OFF = "Plugins are disabled for this agent."
 MODES_OFF = "Execution modes are disabled for this agent."
 SERVER_UNUSED = "This server is not used."
+PLUGINS_UNCHECKED = "Installed plugins' MCP servers were not checked."
 FILE_IGNORED = "File ignored."
 AGENT_YAML = (
     "meta and persona use lower layers or defaults, plugins are disabled, "
@@ -22,7 +23,15 @@ FLAVOUR_AGENT = "Not shown in this flavour."
 OVERLAY_IGNORED = "Overlay ignored."
 OVERLAY_VALUE = "Ignored; the agent's own value applies."
 UNTRUSTED = "Ignored until this project is trusted."
-NARROW_ONLY = "Can only tighten the user's value until this project is trusted."
+
+
+def narrow_only(layer: str | None) -> str:
+    """A narrow-only key's effect, naming the lower layer that sets it
+    (``None``: only the built-in default does)."""
+    source = {"user": "user's", None: "default"}.get(layer, layer)
+    return f"Can only tighten the {source} value until this project is trusted."
+
+
 SHADOWED = "Not read: settings.yaml in the same folder defines this section."
 THEME_SKIPPED = "Theme skipped."
 THEME_COLOUR = "The built-in Ziro colour is used for this slot."
