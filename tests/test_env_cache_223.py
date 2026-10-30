@@ -69,6 +69,42 @@ def test_missing_bash_on_posix_is_unavailable(monkeypatch):
     assert env.resolve_shell(ShellConfig(interpreter="bash")) == ("unavailable", "unavailable")
 
 
+_WINDOWS = pytest.mark.skipif(os.name != "nt", reason="Windows host shells and paths")
+
+
+@_WINDOWS
+@pytest.mark.parametrize(("exe", "label"), [
+    (r"C:\Program Files\PowerShell\7\pwsh.exe", "pwsh"), ("powershell.exe", "powershell"),
+])
+def test_windows_pinned_host_shell_is_named(exe, label):
+    assert env.resolve_shell(ShellConfig(interpreter="host", shell_executable=exe)) == (label, exe)
+
+
+@_WINDOWS
+def test_windows_host_shell_defaults_to_comspec(monkeypatch):
+    monkeypatch.setenv("COMSPEC", r"C:\Windows\system32\cmd.exe")
+    assert env.resolve_shell(ShellConfig(interpreter="host")) == ("cmd", r"C:\Windows\system32\cmd.exe")
+
+
+@_WINDOWS
+def test_windows_missing_bash_is_unavailable(tmp_path):
+    cfg = ShellConfig(interpreter="bash", bash_path=str(tmp_path / "bash.exe"))
+    assert env.resolve_shell(cfg) == ("unavailable", "unavailable")
+
+
+@_WINDOWS
+def test_windows_home_redaction_ignores_case(monkeypatch, tmp_path):
+    home = tmp_path / "Alice"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(env, "resolve_shell", lambda cfg: ("pwsh", str(home).upper() + r"\bin\pwsh.exe"))
+    assert _info(sections=["shell"])["shell"]["path"] == r"~\bin\pwsh.exe"
+
+
+@_WINDOWS
+def test_windows_workspace_keeps_drive_and_backslashes(host):
+    assert env.env_lines(r"D:\Lab\new\tab", None).splitlines()[0] == r"Working directory: D:\Lab\new\tab"
+
+
 # 3b: a POSIX TZ rule string is not shown raw
 def test_posix_tz_string_not_shown_raw(monkeypatch):
     monkeypatch.setenv("TZ", "EST5EDT,M3.2.0,M11.1.0")
@@ -78,6 +114,18 @@ def test_posix_tz_string_not_shown_raw(monkeypatch):
 def test_iana_tz_still_shown(monkeypatch):
     monkeypatch.setenv("TZ", "America/New_York")
     assert env.tz_name(datetime(2026, 10, 28, tzinfo=EDT)) == "America/New_York"
+
+
+def test_iana_tz_offset_is_the_zones_own():
+    """Windows' C runtime reads TZ as a POSIX rule, so TZ=America/New_York gave UTC+01:00 (tzname
+    "ric") next to the IANA name. A fresh process, since the runtime reads TZ once."""
+    import subprocess
+    from zoneinfo import ZoneInfo
+
+    code = "from ziro.context import env; n = env._now(); print(env.tz_name(n), env.utc_offset(n))"
+    out = subprocess.run([sys.executable, "-c", code], env={**os.environ, "TZ": "America/New_York"},
+                         capture_output=True, text=True, check=True).stdout.split()
+    assert out == ["America/New_York", env.utc_offset(datetime.now(ZoneInfo("America/New_York")))]
 
 
 # 3c: a first-turn date failure must not change the system prompt on the next turn
