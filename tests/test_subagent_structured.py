@@ -501,6 +501,17 @@ async def test_structured_toolmessage_capped(monkeypatch) -> None:
     assert cmd.update["messages"][0].content == json.dumps(data)[:10] + "\n…(truncated at 10 chars)"
 
 
+async def test_structured_ledger_ref_capped(monkeypatch) -> None:
+    """The ToolMessage was capped but the ledger kept the whole result in the parent's state (#223)."""
+    from ziro.subagents import orchestrator
+
+    monkeypatch.setattr(orchestrator, "run_subagent", _structured_run({}, {"text": "x" * 50}))
+    _, cmd = await _spawn(_policy(transcript_max_chars=10), {})
+    assert cmd.update["subagent_runs"][0]["structured"] is None
+    _, cmd = await _spawn(_policy(transcript_max_chars=100), {})
+    assert cmd.update["subagent_runs"][0]["structured"] == {"text": "x" * 50}
+
+
 async def test_background_read_subagent_returns_structured(monkeypatch) -> None:
     from ziro.subagents import orchestrator
 

@@ -226,7 +226,49 @@ def test_copied_subagent_ref_resolves_transcript():
     store = InMemoryStore()
     store.put(("subagent_runs", "src"), "src::sub::scout::1", {"transcript": "child said hi"})
     fork_entry("src", "f1", title=None, message_id="m")
-    assert load_transcript(store, {"configurable": {"thread_id": "f1"}}, "src::sub::scout::1", 1000) == "child said hi"
+    assert load_transcript(store, {"configurable": {"thread_id": "f1"}}, "src::sub::scout::1", 1000, {"src::sub::scout::1"}) == "child said hi"
+
+
+def test_transcript_resolves_past_a_deleted_middle_fork():
+    """src -> a -> b, then a is deleted: b still reads src's transcript through its stored ancestors (#223)."""
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.state.threads_index import delete_entry, fork_entry
+    from ziro.subagents.orchestrator import load_transcript
+
+    store = InMemoryStore()
+    store.put(("subagent_runs", "src"), "src::sub::scout::1", {"transcript": "child said hi"})
+    fork_entry("src", "a", title=None, message_id="m1")
+    fork_entry("a", "b", title=None, message_id="m2")
+    delete_entry("a")
+    assert load_transcript(store, {"configurable": {"thread_id": "b"}}, "src::sub::scout::1", 1000, {"src::sub::scout::1"}) == "child said hi"
+
+
+async def test_fork_reads_only_subagent_transcripts_from_before_its_fork_point():
+    """Run ids are sequential, so a fork could guess the source's later runs; it sees only the runs
+    its copied ledger holds (the ones that existed at the fork point) (#223)."""
+    from types import SimpleNamespace
+
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.state.threads_index import fork_entry
+    from ziro.subagents.models import SpawnPolicy
+    from ziro.subagents.tool import make_subagent_tools
+
+    store = InMemoryStore()
+    store.put(("subagent_runs", "src"), "src::sub::scout::1", {"transcript": "before the fork"})
+    fork_entry("src", "f1", title=None, message_id="m")
+    store.put(("subagent_runs", "src"), "src::sub::scout::2", {"transcript": "after the fork"})
+    tool = next(t for t in make_subagent_tools(SimpleNamespace(store=store), SpawnPolicy())
+                if t.name == "get_subagent_transcript")
+    fork_state = {"messages": [], "subagent_runs": [{"run_id": "src::sub::scout::1", "agent_id": "scout"}]}
+    cfg = {"configurable": {"thread_id": "f1"}}
+
+    async def read(run_id: str) -> str:
+        return await tool.ainvoke({"run_id": run_id, "state": fork_state}, config=cfg)
+
+    assert await read("src::sub::scout::1") == "before the fork"
+    assert await read("src::sub::scout::2") == "No transcript found for run_id 'src::sub::scout::2'."
 
 
 async def test_image_in_copied_message_loads_after_original_deleted(tmp_path, monkeypatch):
@@ -257,7 +299,9 @@ async def test_fork_refuses_a_reply_whose_turn_has_not_settled():
                               {"messages": [HumanMessage("q2", id="h-2"), AIMessage("raw", id="ai-2")]},
                               as_node="respond")  # post (the post-turn node) is still pending
     count = await _all_checkpoints(saver)
-    with pytest.raises(ForkRefused, match=r"^Wait for the current turn to finish, then run /fork\.$"):
+    # no turn is running here (it stopped before post), so the refusal must not say "wait" (#223)
+    with pytest.raises(ForkRefused, match=r"^That reply's turn did not settle \(it is still running or stopped "
+                                          r"before its final checks\)\. Fork from an earlier reply\.$"):
         await fork_thread("t", checkpointer=saver)
     assert await _all_checkpoints(saver) == count and load_index() == {}
     new = await fork_thread("t", at_message_id="ai-1", checkpointer=saver)  # the settled earlier reply still forks
@@ -278,3 +322,15 @@ async def test_fork_drops_the_copy_when_the_index_write_fails(monkeypatch):
     with pytest.raises(OSError, match="disk full"):
         await fork_thread("t", checkpointer=saver)
     assert await _all_checkpoints(saver) == count
+
+
+async def test_fork_refuses_a_subagent_thread():
+    """``--fork-session a::sub::...`` made a top-level copy of a child's private run (#223)."""
+    saver = MemorySaver()
+    child = "src::sub::scout::1::m0"
+    await _turn(_tiny_graph(saver), child, "q1", 1)
+    count = await _all_checkpoints(saver)
+    with pytest.raises(ForkRefused, match=r"^Thread src::sub::scout::1::m0 is a subagent run: only a "
+                                          r"top-level conversation can be forked\.$"):
+        await fork_thread(child, checkpointer=saver)
+    assert await _all_checkpoints(saver) == count and load_index() == {}
