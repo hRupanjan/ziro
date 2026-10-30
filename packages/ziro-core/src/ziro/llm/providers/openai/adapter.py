@@ -12,11 +12,22 @@ from langchain_core.language_models import LanguageModelInput
 from langchain_core.messages import BaseMessage, BaseMessageChunk
 from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_core.tools import BaseTool
+from loguru import logger
 from pydantic import SecretStr
 
 from ziro.core.retry import RetryConfig, apply_retry
-from ziro.llm.adapter import LLMAdapter, session_headers, split_session_headers
+from ziro.llm.adapter import (
+    LLMAdapter,
+    cache_routing_key,
+    session_headers,
+    split_session_headers,
+)
 from ziro.llm.models import Connection, GenParams
+
+
+def _rejects_cache_key(exc: BaseException) -> bool:
+    """A gateway's 400/422 naming ``prompt_cache_key`` (F54 Decision 19)."""
+    return getattr(exc, "status_code", None) in (400, 422) and "prompt_cache_key" in str(exc)
 
 
 class OpenAIAdapter(LLMAdapter):
@@ -33,6 +44,7 @@ class OpenAIAdapter(LLMAdapter):
         chat_model,
         retry_cfg: RetryConfig | None = None,
         header_templates: dict[str, str] | None = None,
+        routing_hints: bool = False,
     ):
         self._chat_model = chat_model
         self._retry_cfg = retry_cfg or RetryConfig()
@@ -41,11 +53,29 @@ class OpenAIAdapter(LLMAdapter):
         # such as OpenCode route by session); see split_session_headers.
         self._header_templates = dict(header_templates or {})
         self._fallback_session = uuid.uuid4().hex
+        # F54: prompt_cache_key per call; a dict so bind_tools copies share the drop.
+        self._routing_hints = routing_hints
+        self._cache_key_state = {"rejected": False}
 
     def _call_kwargs(self, config: RunnableConfig | None) -> dict:
-        if not self._header_templates:
-            return {}
-        return {"extra_headers": session_headers(self._header_templates, config, self._fallback_session)}
+        kwargs: dict = {}
+        if self._header_templates:
+            kwargs["extra_headers"] = session_headers(
+                self._header_templates, config, self._fallback_session
+            )
+        if self._routing_hints and not self._cache_key_state["rejected"]:
+            kwargs["prompt_cache_key"] = cache_routing_key(config, self._fallback_session)
+        return kwargs
+
+    def _drop_cache_key(self, exc: BaseException, kwargs: dict) -> bool:
+        """Drop a rejected ``prompt_cache_key`` for this adapter; ``True`` to retry once."""
+        if "prompt_cache_key" not in kwargs or not _rejects_cache_key(exc):
+            return False
+        kwargs.pop("prompt_cache_key")
+        if not self._cache_key_state["rejected"]:
+            self._cache_key_state["rejected"] = True
+            logger.warning("{}: gateway rejected prompt_cache_key; sending requests without it", self.model)
+        return True
 
     @classmethod
     def build(
@@ -62,6 +92,7 @@ class OpenAIAdapter(LLMAdapter):
         adapter — reads of the registry / catalog stay torch-free."""
         from langchain_openai import ChatOpenAI
 
+        from ziro.llm.adapter import routing_hints_enabled
         from ziro.llm.providers.openai import catalog
 
         kwargs: dict = {}
@@ -81,7 +112,7 @@ class OpenAIAdapter(LLMAdapter):
             default_headers=static,
             **kwargs,
         )
-        return cls(chat_model, retry_cfg, templates)
+        return cls(chat_model, retry_cfg, templates, routing_hints=routing_hints_enabled())
 
     @property
     def model(self) -> str:
@@ -101,23 +132,53 @@ class OpenAIAdapter(LLMAdapter):
     def invoke(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None
     ) -> BaseMessage:
-        return self._runnable.invoke(messages, config, **self._call_kwargs(config))
+        kwargs = self._call_kwargs(config)
+        try:
+            return self._runnable.invoke(messages, config, **kwargs)
+        except Exception as exc:
+            if not self._drop_cache_key(exc, kwargs):
+                raise
+            return self._runnable.invoke(messages, config, **kwargs)
 
     async def ainvoke(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None
     ) -> BaseMessage:
-        return await self._runnable.ainvoke(messages, config, **self._call_kwargs(config))
+        kwargs = self._call_kwargs(config)
+        try:
+            return await self._runnable.ainvoke(messages, config, **kwargs)
+        except Exception as exc:
+            if not self._drop_cache_key(exc, kwargs):
+                raise
+            return await self._runnable.ainvoke(messages, config, **kwargs)
 
     def stream(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None
     ) -> Iterator[BaseMessageChunk]:
-        yield from self._runnable.stream(messages, config, **self._call_kwargs(config))
+        kwargs = self._call_kwargs(config)
+        started = False
+        try:
+            for chunk in self._runnable.stream(messages, config, **kwargs):
+                started = True
+                yield chunk
+        except Exception as exc:
+            if started or not self._drop_cache_key(exc, kwargs):
+                raise
+            yield from self._runnable.stream(messages, config, **kwargs)
 
     async def astream(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None
     ) -> AsyncIterator[BaseMessageChunk]:
-        async for chunk in self._runnable.astream(messages, config, **self._call_kwargs(config)):
-            yield chunk
+        kwargs = self._call_kwargs(config)
+        started = False
+        try:
+            async for chunk in self._runnable.astream(messages, config, **kwargs):
+                started = True
+                yield chunk
+        except Exception as exc:
+            if started or not self._drop_cache_key(exc, kwargs):
+                raise
+            async for chunk in self._runnable.astream(messages, config, **kwargs):
+                yield chunk
 
     def bind_tools(self, tools: list[BaseTool]) -> "OpenAIAdapter":
         bound = self._chat_model.bind_tools(tools)
@@ -127,6 +188,8 @@ class OpenAIAdapter(LLMAdapter):
         new._runnable = apply_retry(bound, self._retry_cfg)
         new._header_templates = self._header_templates
         new._fallback_session = self._fallback_session
+        new._routing_hints = self._routing_hints
+        new._cache_key_state = self._cache_key_state
         if hasattr(self, "_ziro_build"):
             setattr(new, "_ziro_build", getattr(self, "_ziro_build"))
         return new
