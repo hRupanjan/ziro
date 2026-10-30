@@ -172,6 +172,9 @@ class AgentProfile:
     # passes this into the child config so the child's search_skills / load_skill_ref
     # see only these skills. The top-level agent loop never sets the scope.
     skills: list[str] = field(default_factory=list)
+    # F44: default JSON Schema for this subagent's structured result (``*.agent.md``
+    # ``response_format:``); a spawn argument wins. Checked in ``run_subagent``.
+    response_format: dict[str, object] | None = None
     omit_agents_md: bool = False
     definition: "AgentDefinition | None" = None
     plugin_owner: str | None = None
@@ -800,6 +803,11 @@ def _fm_list(fm: Mapping[str, object], key: str) -> list[str]:
     return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
 
+def _fm_dict(fm: Mapping[str, object], key: str) -> dict[str, object] | None:
+    value = fm.get(key)
+    return {str(k): v for k, v in value.items()} if isinstance(value, Mapping) else None
+
+
 def subagent_profile(
     agent_id: str,
     frontmatter: Mapping[str, object],
@@ -834,6 +842,7 @@ def subagent_profile(
         reasoning_effort=_fm_str(frontmatter, "reasoning_effort"),
         agent_md_path=agent_md_path,
         skills=_fm_list(frontmatter, "skills"),
+        response_format=_fm_dict(frontmatter, "response_format"),
         omit_agents_md=_fm_bool(frontmatter, "omit_agents_md") or _fm_bool(frontmatter, "omitClaudeMd"),
         definition=definition,
         requires=requires,

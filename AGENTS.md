@@ -311,6 +311,14 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)`).
   `tool.py` before anything starts (parse, credential, policy `routing:`, `requires:`, tools, effort) and the
   model re-resolves from the tier, so provider and model stay one pair. `requires:` in `.agent.md` frontmatter
   (`vision`/`reasoning`/`long_context`) is checked on the default route too; unknown capability never satisfies it.
+- **Structured results** (F44): `response_format` (frontmatter or spawn/dispatch arg, JSON Schema object, at
+  most 32 KB, no remote `$ref`) adds a `submit_result` tool answered in `dynamic_tool_node` (no F06 gate),
+  2 retries, `ziro/subagents/structured.py`; the result rides `SubagentRunResult.structured` and the
+  `ToolMessage` is its JSON. A bad schema is refused in `run_subagent` before compile; the doctor reports file ones.
+  The 32 KB counts local `$ref` targets expanded; recursive refs, `$id`/anchors/nested `$schema` and
+  `pattern`/`patternProperties` are refused (validation runs on the graph loop: an exponential ref chain or a
+  backtracking regex would freeze it). Accepted args ride the success `ToolMessage.artifact`, never re-paired by
+  call id (providers repeat ids); the tool unbinds after the retries, and under the hard budget after one accept.
 - **State**: `AgentState.subagent_runs` (append+dedupe ledger; full transcripts in store under
   `("subagent_runs", parent_thread)`). Wiring: `register_subagent_tools(...)` (ns `subagent`). Docs:
   `docs/superpowers/{specs,plans}/2026-07-24-background-subagents*.md`.

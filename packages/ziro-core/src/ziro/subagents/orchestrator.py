@@ -48,6 +48,7 @@ from ziro.memory.models import MemoryConfig
 from ziro.memory.write_scopes import ALL_KINDS, child_write_kinds, kinds_from
 from ziro.subagents.ceiling import SpawnCeiling, default_spawn_ceiling
 from ziro.subagents.models import SpawnPolicy, SubagentModelDefault, SubagentRunResult
+from ziro.subagents.structured import FALLBACK_SUFFIX, SUBMIT_INSTRUCTION, accepted_result, schema_problem
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
@@ -445,6 +446,7 @@ def load_transcript(store, config: "RunnableConfig", run_id: str, max_chars: int
 class _RouteKw(TypedDict, total=False):
     route: Route
     effort: str
+    response_format: dict[str, object]
 
 
 class _Shown(TypedDict):
@@ -526,6 +528,7 @@ async def run_subagent(
     policy: SpawnPolicy,
     route: "Route | None" = None,
     effort: str | None = None,
+    response_format: dict[str, object] | None = None,
 ) -> SubagentRunResult:
     cfg = config["configurable"]
     depth = cfg.get("subagent_depth", 0)
@@ -570,6 +573,13 @@ async def run_subagent(
     # to that instance; the model always re-resolves from the tier on it.
     active_provider = route.instance if route is not None else (cfg.get("provider") or get_default_provider())
     child_profile = _child_profile(agent_id, spawn_ctx.subagents)
+    # F44: one schema check covers spawn, dispatch and skill forks; a bad schema
+    # (argument or file default) is refused before anything compiles.
+    fmt = response_format if response_format is not None else getattr(child_profile, "response_format", None)
+    if fmt is not None and (fmt_err := schema_problem(fmt)):
+        return SubagentRunResult(
+            run_id="-", agent_id=agent_id, status="denied", summary=f"response_format refused: {fmt_err}",
+        )
     # The trust verdict hashes the whole plugin tree: do it once per spawn, off the event loop,
     # and hand it to get_child_graph (which builds its own profile) rather than re-hashing per attempt.
     trusted_fn = getattr(child_profile, "plugin_trusted", None)
@@ -676,6 +686,8 @@ async def run_subagent(
                 logger.info("SubagentStart hook notice: {}", printable_ascii(note))
         except Exception:  # noqa: BLE001 - a hook must never break a subagent run
             pass
+    if fmt is not None:
+        first_message += "\n\n" + SUBMIT_INSTRUCTION
     last_error: Exception | None = None
     for i, model in enumerate(candidates):
         if i > 0 and spawn_ctx.runner is not None:
@@ -718,6 +730,7 @@ async def run_subagent(
                 "parent_thread_id": parent_thread,
                 **({"event_channel": cfg["event_channel"]} if cfg.get("event_channel") is not None else {}),
                 **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
+                **({"response_format": fmt} if fmt is not None else {}),
             },
             "recursion_limit": policy.child_recursion_count_default,
             "callbacks": config.get("callbacks", []),
@@ -773,11 +786,14 @@ async def run_subagent(
                     break
                 messages = final.get("messages", []) if isinstance(final, dict) else messages
         summary, artifacts = _extract_handoff(messages)
+        structured = accepted_result(messages) if fmt is not None else None
+        if fmt is not None and structured is None:
+            summary = f"{summary}\n{FALLBACK_SUFFIX}"
         _persist_transcript(spawn_ctx.store, parent_thread, run_id, agent_id, messages)
         return SubagentRunResult(
             run_id=run_id, agent_id=agent_id, status="completed",
             summary=summary, artifacts=artifacts, withheld=reported,
-            model=model, **shown,
+            model=model, structured=structured, **shown,
         )
 
     return SubagentRunResult(
@@ -818,7 +834,8 @@ async def run_subagents(
             ]
             return await run_subagent(
                 t["agent_id"], t["task"], state=local_state, config=config,
-                spawn_ctx=spawn_ctx, policy=policy, **_route_kw(t.get("route"), t.get("effort")),
+                spawn_ctx=spawn_ctx, policy=policy,
+                **_route_kw(t.get("route"), t.get("effort"), t.get("response_format")),
             )
 
     return list(await asyncio.gather(*[_one(i, t) for i, t in enumerate(tasks)]))
@@ -938,14 +955,18 @@ def _thread_sem(thread_id: str, size: int) -> asyncio.Semaphore:
     return sem
 
 
-def _route_kw(route: "Route | None", effort: str | None) -> _RouteKw:
-    """``route``/``effort`` kwargs for ``run_subagent``, only the ones that are set
-    (a no-route spawn calls it exactly as before)."""
+def _route_kw(
+    route: "Route | None", effort: str | None, response_format: dict[str, object] | None = None
+) -> _RouteKw:
+    """``route``/``effort``/``response_format`` kwargs for ``run_subagent``, only the
+    ones that are set (a plain spawn calls it exactly as before)."""
     kw = _RouteKw()
     if route is not None:
         kw["route"] = route
     if effort is not None:
         kw["effort"] = effort
+    if response_format is not None:
+        kw["response_format"] = response_format
     return kw
 
 
@@ -962,6 +983,7 @@ def start_background_subagent(
     gate_parallel: bool = False,
     route: "Route | None" = None,
     effort: str | None = None,
+    response_format: dict[str, object] | None = None,
 ) -> str:
     """Register a ``run_subagent`` run and return its ``sub_N`` handle at once.
 
@@ -980,7 +1002,7 @@ def start_background_subagent(
     handle = f"sub_{n}"
     snapshot = dict(state)
     holder: list[BackgroundSubagent] = []
-    route_kw = _route_kw(route, effort)
+    route_kw = _route_kw(route, effort, response_format)
 
     async def _body() -> SubagentRunResult:
         # run_subagent is looked up on the module at call time so tests that

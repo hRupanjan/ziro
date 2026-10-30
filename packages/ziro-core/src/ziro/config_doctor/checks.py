@@ -371,7 +371,8 @@ def _literal_model_issues(f: ConfigFile, parsed: Parsed, section: object,
 
 
 def check_subagent(f: ConfigFile, ctx: Context) -> list[Issue]:
-    """``*.agent.md``: unknown ``requires:`` values and literal ``model:`` ids."""
+    """``*.agent.md``: unknown ``requires:`` values, literal ``model:`` ids and an
+    unusable ``response_format`` schema."""
     from ziro.core.agent_md import parse_agent_md, parse_requires
 
     try:
@@ -387,6 +388,14 @@ def check_subagent(f: ConfigFile, ctx: Context) -> list[Issue]:
     if _is_literal_model(model):
         issues.append(Issue(str(f.path), None, f.layer, "warning", "model",
                             f"literal model id {model!r}", E.LITERAL_MODEL))
+    if "response_format" in frontmatter:
+        from ziro.subagents.structured import schema_problem
+
+        fmt = frontmatter["response_format"]
+        if problem := schema_problem(fmt):
+            # the loader drops a non-mapping value (no format); a bad mapping refuses spawns
+            effect = E.RESPONSE_FORMAT if isinstance(fmt, dict) else E.IGNORED
+            issues.append(Issue(str(f.path), None, f.layer, "error", "response_format", problem, effect))
     return issues
 
 

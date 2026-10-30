@@ -112,6 +112,7 @@ class SubagentRunRef(TypedDict, total=False):
     agent_id: str
     status: str
     summary: str
+    structured: dict[str, object] | None
 
 
 class SubagentRunResult(BaseModel):
@@ -132,6 +133,8 @@ class SubagentRunResult(BaseModel):
     effort: str | None = None
     model: str | None = None
     chosen_by: Literal["parent", "default"] = "default"
+    # F44: the accepted submit_result arguments when a response_format was in effect.
+    structured: dict[str, object] | None = None
 
     def to_ref(self) -> SubagentRunRef:
         return SubagentRunRef(
@@ -139,4 +142,5 @@ class SubagentRunResult(BaseModel):
             agent_id=self.agent_id,
             status=self.status,
             summary=self.summary,
+            structured=self.structured,
         )
