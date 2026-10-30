@@ -29,6 +29,7 @@ DUPLICATE = "The earlier value is ignored."
 MODELS_YAML = "File ignored; tiers and capability overrides come from env and defaults."
 TOOLS_OFF_TIER = "Routes to this tier are refused."
 LITERAL_MODEL = "Runs on this model; literal ids are deprecated, map a tier in models.yaml."
+RESPONSE_FORMAT = "Spawns of this subagent are refused until the schema is fixed."
 
 LEGACY_IMAGE_CAP = "Read as max_bytes.image; move it there."
 

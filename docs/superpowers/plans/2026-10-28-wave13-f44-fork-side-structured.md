@@ -440,7 +440,7 @@ Test scaffolding: `tests/test_subagent_structured.py` imports `_FakeChildGraph`-
 
 `failed_submissions`: count `ToolMessage`s with `name == SUBMIT_RESULT` and `status == "error"`. `accepted_result`: map `tool_call id -> args` for every `AIMessage` tool call named `submit_result`; return the args of the last `ToolMessage` with that name, `status == "success"` and a mapped id; else `None`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `test_schema_problem_accepts_object_schema`: `schema_problem(S) is None`; `schema_problem({"type":"object","$defs":{"a":{"type":"string"}},"properties":{"x":{"$ref":"#/$defs/a"}}}) is None`.
   - `test_schema_problem_refuses_non_object_root`: `{"type":"array"}` gives `response_format root must be type: object`; `"x"` gives `response_format must be a JSON Schema object`.
   - `test_schema_problem_refuses_oversize`: `{"type":"object","description":"x"*33000}` gives `response_format is larger than 32 KB`.
@@ -450,10 +450,10 @@ Test scaffolding: `tests/test_subagent_structured.py` imports `_FakeChildGraph`-
   - `test_submission_retry_countdown`: args `{"n":"x"}`: prior 0 content ends `(2 retries left).`; prior 1 ends `(1 retry left).`; prior 2 ends `No retries left: finish with a plain text answer.`
   - `test_submission_refused_after_retries_spent_even_if_valid`: args `{"n":3}`, prior 3: `status == "error"`, content `No retries left: finish with a plain text answer.`
   - `test_accepted_result_last_success_wins` (Review Focus 4): two accepted submissions `{"n":1}` then `{"n":2}` give `{"n": 2}`; an error-only history gives `None`; `failed_submissions` counts 2 for two error results.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_subagent_structured.py -q`
-- [ ] **Step 3: Implement**; `uv lock`; confirm `uv run python -c "import jsonschema"` in a fresh `uv sync --no-dev` is not needed (the lock shows `jsonschema` under `ziro-core`).
-- [ ] **Step 4: Run, verify PASS** and `uv run mypy .`.
-- [ ] **Step 5: Commit** `git commit -m "feat(subagents): response_format schema checks and submit_result helpers"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_subagent_structured.py -q`
+- [x] **Step 3: Implement**; `uv lock`; confirm `uv run python -c "import jsonschema"` in a fresh `uv sync --no-dev` is not needed (the lock shows `jsonschema` under `ziro-core`).
+- [x] **Step 4: Run, verify PASS** and `uv run mypy .`.
+- [x] **Step 5: Commit** `git commit -m "feat(subagents): response_format schema checks and submit_result helpers"`
 
 ### Task B2: Bind and answer `submit_result` in the graph
 
@@ -465,15 +465,15 @@ Test scaffolding: `tests/test_subagent_structured.py` imports `_FakeChildGraph`-
 - Consumes: `SUBMIT_RESULT`, `submit_result_tool`, `submission_message`, `failed_submissions` (B1).
 - Produces: when `config["configurable"].get("response_format")` is a mapping: `agent_node` binds `[*tools, submit_result_tool(fmt)]`; `dynamic_tool_node` answers each `submit_result` call with `submission_message(tc, fmt, failed_submissions(state["messages"]) + <error submissions already in out_messages this round>)` and `continue`s (no F06 gate, no hooks). Without a format, behaviour is byte-identical to today (a `submit_result` call gets today's "not active" message).
 
-- [ ] **Step 1: Write the failing tests** (build a real graph: `build_graph(llm, InMemoryStore(), MemorySaver(), profile=SpecProfile(AgentSpec(name="c")))` with a MagicMock llm as in `tests/test_runner_injection.py`)
+- [x] **Step 1: Write the failing tests** (build a real graph: `build_graph(llm, InMemoryStore(), MemorySaver(), profile=SpecProfile(AgentSpec(name="c")))` with a MagicMock llm as in `tests/test_runner_injection.py`)
   - `test_agent_node_binds_submit_result_only_with_format`: invoke once with `configurable={"thread_id":"x","response_format":S}`: the last `llm.bind_tools` call's tool names include `submit_result`; a second graph run without the key: not included.
   - `test_tool_node_answers_submit_result_without_permission_gate`: llm `side_effect=[AIMessage("", tool_calls=[{"id":"c1","name":"submit_result","args":{"n":3}}]), AIMessage("done")]`; final messages contain a `ToolMessage` `name == "submit_result"`, `status == "success"`; `accepted_result(final["messages"]) == {"n": 3}`; no `__interrupt__` in the result.
   - `test_failures_counted_within_one_round` (Review Focus 4): one AI message with three `submit_result` calls `{"n":"a"}`, `{"n":"b"}`, `{"n":"c"}`; the three answers end with `(2 retries left).`, `(1 retry left).`, `No retries left: finish with a plain text answer.`
   - `test_submit_result_without_format_is_not_active`: no `response_format`; the answer content starts with `Tool 'submit_result' is not active.`
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_subagent_structured.py -q -k "node or round or not_active"`
-- [ ] **Step 3: Implement** both seams (read `fmt` once per node call).
-- [ ] **Step 4: Run, verify PASS**; also `uv run pytest tests/test_tools.py tests/test_interrupts.py -q` (tool-node regressions).
-- [ ] **Step 5: Commit** `git commit -m "feat(subagents): bind and answer submit_result in the agent graph"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_subagent_structured.py -q -k "node or round or not_active"`
+- [x] **Step 3: Implement** both seams (read `fmt` once per node call).
+- [x] **Step 4: Run, verify PASS**; also `uv run pytest tests/test_tools.py tests/test_interrupts.py -q` (tool-node regressions).
+- [x] **Step 5: Commit** `git commit -m "feat(subagents): bind and answer submit_result in the agent graph"`
 
 ### Task B3: Models, frontmatter and the orchestrator
 
@@ -491,7 +491,7 @@ Test scaffolding: `tests/test_subagent_structured.py` imports `_FakeChildGraph`-
   - `run_subagent(..., response_format: dict[str, object] | None = None)`; `start_background_subagent(..., response_format: dict[str, object] | None = None)` passes it through both `_body` branches; `run_subagents` reads `t.get("response_format")` per task.
   - In `run_subagent`, after `child_profile` (line 522): `fmt = response_format if response_format is not None else getattr(child_profile, "response_format", None)`; `if fmt is not None and (err := schema_problem(fmt))`: return `SubagentRunResult(run_id="-", agent_id=agent_id, status="denied", summary=f"response_format refused: {err}")`. With `fmt`: `first_message += "\n\n" + SUBMIT_INSTRUCTION`; `child_config["configurable"]["response_format"] = fmt`; after `_extract_handoff`: `structured = accepted_result(messages)`; if `structured is None`: `summary = f"{summary}\n{FALLBACK_SUFFIX}"`; pass `structured=structured`. Without `fmt` nothing changes.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `test_file_schema_yields_structured`: fake profile with `response_format = S`; child returns `[H, AI(tc submit_result {"n":3}), ToolMessage(name="submit_result", status="success", tool_call_id=...), AI("done")]`; `result.structured == {"n": 3}`; `result.to_ref()["structured"] == {"n": 3}`; child config `configurable["response_format"] == S`; first message ends with `SUBMIT_INSTRUCTION`.
   - `test_spawn_argument_overrides_file`: profile has `S`, call passes `S2 = {"type":"object","properties":{"ok":{"type":"boolean"}}}`; child config carries `S2`.
   - `test_invalid_submissions_fall_back_to_summary`: three error `ToolMessage`s then `AI("plain answer")`; `structured is None`; `summary == "plain answer\n(no valid structured result)"`; `status == "completed"`.
@@ -500,10 +500,10 @@ Test scaffolding: `tests/test_subagent_structured.py` imports `_FakeChildGraph`-
   - `test_no_format_is_todays_behaviour`: no format anywhere: first message has no `submit_result`; `"response_format" not in child config`; `structured is None`; summary has no fallback suffix.
   - `test_run_subagents_passes_per_task_format`: headless fan-out with tasks `[{"agent_id":"a","task":"t","response_format":S}, {"agent_id":"b","task":"t"}]`; only the first child's config carries `S`.
   - `tests/test_subagent_md.py::test_agent_md_response_format_frontmatter`: write `x.agent.md` with frontmatter `response_format: {type: object, properties: {n: {type: integer}}}`; `_load_subagent_md(path).response_format == {"type":"object","properties":{"n":{"type":"integer"}}}`; a file without the key gives `None`; a non-mapping value gives `None`.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_subagent_structured.py tests/test_subagent_md.py -q`
-- [ ] **Step 3: Implement** as specified (keep any parameters F43 added to these functions).
-- [ ] **Step 4: Run, verify PASS**; also `uv run pytest tests/test_subagents.py tests/test_background_subagents.py tests/test_plugin_skill_fork.py -q`.
-- [ ] **Step 5: Commit** `git commit -m "feat(subagents): structured results through run_subagent"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_subagent_structured.py tests/test_subagent_md.py -q`
+- [x] **Step 3: Implement** as specified (keep any parameters F43 added to these functions).
+- [x] **Step 4: Run, verify PASS**; also `uv run pytest tests/test_subagents.py tests/test_background_subagents.py tests/test_plugin_skill_fork.py -q`.
+- [x] **Step 5: Commit** `git commit -m "feat(subagents): structured results through run_subagent"`
 
 ### Task B4: Spawn tools and the JSON `ToolMessage`
 
@@ -521,16 +521,16 @@ Test scaffolding: `tests/test_subagent_structured.py` imports `_FakeChildGraph`-
   - `dispatch_subagents` docstring: `tasks=[{agent_id, task, response_format?}]`; the interactive loop passes `t.get("response_format")`.
   - Every `_render` call inside `make_subagent_tools` passes `policy.transcript_max_chars`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `test_spawn_tool_returns_json_toolmessage`: monkeypatch `orchestrator.run_subagent` to return a completed result with `structured={"n": 3}` (pattern: `tests/test_subagents.py::test_spawn_subagent_tool_returns_toolmessage`); headless config; the `ToolMessage` content is exactly `{"n": 3}` and `subagent_runs[0]["structured"] == {"n": 3}`.
   - `test_spawn_tool_passes_response_format`: invoke with `response_format=S`; the patched `run_subagent` received `response_format == S`.
   - `test_structured_toolmessage_capped`: `_policy(transcript_max_chars=10)`, `structured={"text": "x"*50}`; content `== json.dumps(...)[:10] + "\n…(truncated at 10 chars)"`.
   - `test_background_read_subagent_returns_structured`: interactive config, `background=True`; then `read_subagent(handle, wait_s=5)` returns `{"n": 3}`.
   - `test_render_without_structured_unchanged`: `_render` of a plain completed result equals `"[subagent a → r]\nsummary"`.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_subagent_structured.py -q -k "tool or render or read"`
-- [ ] **Step 3: Implement**.
-- [ ] **Step 4: Run, verify PASS** plus `uv run pytest tests/test_subagents.py tests/test_background_subagents.py tests/test_tui_background_subagents.py -q`.
-- [ ] **Step 5: Commit** `git commit -m "feat(subagents): response_format on spawn and dispatch, JSON results"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_subagent_structured.py -q -k "tool or render or read"`
+- [x] **Step 3: Implement**.
+- [x] **Step 4: Run, verify PASS** plus `uv run pytest tests/test_subagents.py tests/test_background_subagents.py tests/test_tui_background_subagents.py -q`.
+- [x] **Step 5: Commit** `git commit -m "feat(subagents): response_format on spawn and dispatch, JSON results"`
 
 ### Task B5: Doctor reports bad file schemas
 
@@ -544,17 +544,17 @@ Test scaffolding: `tests/test_subagent_structured.py` imports `_FakeChildGraph`-
 - Consumes: `schema_problem` (B1), `parse_agent_md` (`ziro/core/agent_md.py`), `_subagents_root` (`ziro/core/agent_profiles.py:110`).
 - Produces: `def check_subagent(f: ConfigFile, ctx: Context) -> list[Issue]`: when frontmatter has `response_format` and `schema_problem` returns a message, one `Issue(str(f.path), None, f.layer, "error", "response_format", <message>, E.RESPONSE_FORMAT)`; else `[]`.
 
-- [ ] **Step 1: Write the failing tests** (follow the existing layer fixtures in `tests/test_config_doctor.py`)
+- [x] **Step 1: Write the failing tests** (follow the existing layer fixtures in `tests/test_config_doctor.py`)
   - `test_doctor_reports_invalid_response_format`: project layer `.subagents/x.agent.md` with `response_format: {type: array}`; `run_doctor()` has one error issue with `path == "response_format"`, message `response_format root must be type: object`, effect `E.RESPONSE_FORMAT`.
   - `test_doctor_accepts_valid_response_format_and_counts_file`: valid schema; no issue for that file; `files_checked` grew by 1.
-- [ ] **Step 2: Run, verify FAIL** `uv run pytest tests/test_config_doctor.py -q -k response_format`
-- [ ] **Step 3: Implement**.
-- [ ] **Step 4: Run, verify PASS** plus `uv run pytest tests/test_config_doctor.py tests/test_config_doctor_core.py tests/test_config_doctor_cli.py -q`.
-- [ ] **Step 5: Commit** `git commit -m "feat(doctor): report invalid subagent response_format schemas"`
+- [x] **Step 2: Run, verify FAIL** `uv run pytest tests/test_config_doctor.py -q -k response_format`
+- [x] **Step 3: Implement**.
+- [x] **Step 4: Run, verify PASS** plus `uv run pytest tests/test_config_doctor.py tests/test_config_doctor_core.py tests/test_config_doctor_cli.py -q`.
+- [x] **Step 5: Commit** `git commit -m "feat(doctor): report invalid subagent response_format schemas"`
 
 ### Task B6: Gates + PR B
 
-- [ ] **Step 1:** Add one line to the `AGENTS.md` "Subagents (F09)" bullets: `response_format` (frontmatter or spawn/dispatch arg, JSON Schema object, at most 32 KB, no remote `$ref`) adds a `submit_result` tool answered in `dynamic_tool_node` (no F06 gate), 2 retries, `ziro/subagents/structured.py`; the result rides `SubagentRunResult.structured` and the `ToolMessage` is its JSON.
+- [x] **Step 1:** Add one line to the `AGENTS.md` "Subagents (F09)" bullets: `response_format` (frontmatter or spawn/dispatch arg, JSON Schema object, at most 32 KB, no remote `$ref`) adds a `submit_result` tool answered in `dynamic_tool_node` (no F06 gate), 2 retries, `ziro/subagents/structured.py`; the result rides `SubagentRunResult.structured` and the `ToolMessage` is its JSON.
 - [ ] **Step 2:** Follow `docs/superpowers/plans/2026-10-28-wave13-runbook.md` for gates and the PR (branch `feat/wave13-f44-b-structured`, base `feat/wave13-f44-a-fork`; title `feat: F44 structured subagent results (response_format)`).
 
 ---

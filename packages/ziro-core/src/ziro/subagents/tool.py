@@ -13,6 +13,7 @@ birth, so it is always pollable and killable regardless of how it was spawned.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from typing import TYPE_CHECKING, Annotated
 
@@ -116,7 +117,11 @@ def _enumerate_children(
     return "; ".join(lines) if lines else "(none configured)"
 
 
-def _render(result: SubagentRunResult) -> str:
+def _render(result: SubagentRunResult, max_chars: int = 20000) -> str:
+    if result.structured is not None:
+        # the content must stay pure JSON: no header, route suffix or withheld line
+        text = json.dumps(result.structured, ensure_ascii=False)
+        return text[:max_chars] + f"\n…(truncated at {max_chars} chars)" if len(text) > max_chars else text
     tag = ""
     if result.chosen_by == "parent":
         parts = [f"route {result.route}" if result.route else "", f"model {result.model}" if result.model else "",
@@ -133,8 +138,8 @@ def _render(result: SubagentRunResult) -> str:
     return text
 
 
-def _render_many(results: list[SubagentRunResult]) -> str:
-    return "\n\n".join(_render(r) for r in results)
+def _render_many(results: list[SubagentRunResult], max_chars: int = 20000) -> str:
+    return "\n\n".join(_render(r, max_chars) for r in results)
 
 
 def _plugin_gate(agent_id: str, config: RunnableConfig) -> str | None:
@@ -213,6 +218,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         background: bool = False,
         route: str | None = None,
         effort: str | None = None,
+        response_format: dict[str, object] | None = None,
     ) -> Command:
         """Delegate a self-contained subtask to a specialized child agent that runs
         in ISOLATED context and returns one concise result. The child CANNOT see
@@ -231,6 +237,8 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         ``route`` is ``instance:tier`` from the Routes list below (a bare tier
         means that tier on your own provider). ``effort`` is one of high,
         medium, low, off, xhigh, max.
+
+        Pass response_format (a JSON Schema object) to get the child's result back as JSON matching it.
         """
         gate = _plugin_gate(agent_id, config)
         if gate is not None:
@@ -274,7 +282,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
             agent_id, task, state=state, config=config,
             spawn_ctx=spawn_ctx, policy=policy,
             on_done=getattr(spawn_ctx, "on_subagent_done", None),
-            detached=detach, route=chosen, effort=effort,
+            detached=detach, route=chosen, effort=effort, response_format=response_format,
         )
         if detach:
             return Command(update={"messages": [ToolMessage(
@@ -333,7 +341,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
                 tool_call_id=tool_call_id,
             )]})
         return Command(update={
-            "messages": [ToolMessage(_render(result), tool_call_id=tool_call_id)],
+            "messages": [ToolMessage(_render(result, policy.transcript_max_chars), tool_call_id=tool_call_id)],
             "subagent_runs": [result.to_ref()],  # _append_runs dedupes by run_id
         })
 
@@ -344,8 +352,8 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         state: Annotated[dict, InjectedState],
         config: Annotated[RunnableConfig, InjectedToolArg],
     ) -> Command:
-        """Parallel fan-out: run several children concurrently. tasks=[{agent_id, task, route?, effort?}]
-        (route and effort as for spawn_subagent).
+        """Parallel fan-out: run several children concurrently.
+        tasks=[{agent_id, task, route?, effort?, response_format?}] (as for spawn_subagent).
         Gated by enable_parallel; max_parallel bounds how many run at once. Returns a
         handle per child, which you wait on with read_subagent(handle, wait_s=60).
         A headless run blocks and returns one result block per child instead. Prefer
@@ -389,7 +397,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
                 tasks, state=state, config=config, spawn_ctx=spawn_ctx, policy=policy
             )
             return Command(update={
-                "messages": [ToolMessage(_render_many(results), tool_call_id=tool_call_id)],
+                "messages": [ToolMessage(_render_many(results, policy.transcript_max_chars), tool_call_id=tool_call_id)],
                 "subagent_runs": [r.to_ref() for r in results],
             })
 
@@ -439,6 +447,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
                 spawn_ctx=spawn_ctx, policy=policy,
                 on_done=getattr(spawn_ctx, "on_subagent_done", None),
                 detached=True, gate_parallel=True, route=t.get("route"), effort=t.get("effort"),
+                response_format=t.get("response_format"),
             ))
         listing = "\n".join(
             f"  {h}: {t['agent_id']}" for h, t in zip(handles, tasks)
@@ -480,7 +489,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
             if status == "unknown":
                 return f"[no such subagent: {handle!r}]"
             if result is not None:  # completed / failed / terminal
-                return _render(result)
+                return _render(result, policy.transcript_max_chars)
             if time.monotonic() >= deadline:
                 break
             await asyncio.sleep(0.5)
