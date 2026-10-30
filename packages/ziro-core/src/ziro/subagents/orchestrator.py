@@ -34,7 +34,7 @@ from collections import OrderedDict
 from collections.abc import Iterable, Mapping
 import dataclasses
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable, cast
+from typing import TYPE_CHECKING, Callable, Literal, TypedDict, cast
 
 from langchain_core.messages import HumanMessage
 from langgraph.errors import GraphBubbleUp, GraphRecursionError
@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from ziro.memory.provider import ScopeKind
     from ziro.tools.registry import ToolRegistry
     from ziro.sources import ProfileLike, SkillLibrary, SubagentLibrary
+    from ziro.subagents.routes import Route
 
 
 MAX_SUBAGENT_STOP_CONTINUATIONS = 10  # each child ainvoke gets a fresh step budget, so a Stop hook is bounded here
@@ -430,13 +431,43 @@ def load_transcript(store, config: "RunnableConfig", run_id: str, max_chars: int
 # Model + reasoning-effort resolution (policy table, not a CSV failover list)
 # ---------------------------------------------------------------------------
 
+class _RouteKw(TypedDict, total=False):
+    route: Route
+    effort: str
+
+
+class _Shown(TypedDict):
+    route: str | None
+    effort: str | None
+    chosen_by: Literal["parent", "default"]
+
+
+# (agent_id, model) pairs already warned about a literal model id (once per process).
+_LITERAL_WARNED: set[tuple[str, str]] = set()
+
+
+def _warn_literal(agent_id: str, models: Iterable[str]) -> None:
+    from ziro.llm.model_tiers import TIER_TOKENS
+
+    for model in models:
+        if model in TIER_TOKENS or (agent_id, model) in _LITERAL_WARNED:
+            continue
+        _LITERAL_WARNED.add((agent_id, model))
+        logger.warning(
+            "subagent {}: literal model id {!r} is deprecated; map a tier in models.yaml instead",
+            agent_id, model,
+        )
+
+
 def resolve_subagent_run_config(
     agent_id: str, provider: str, profile, policy: SpawnPolicy,
+    *, tier: str | None = None, effort: str | None = None,
 ) -> tuple[list[str], str | None]:
     """Ordered model candidates (tier tokens resolved) + reasoning effort for
     spawning ``agent_id`` under ``provider``.
 
     Precedence, independently for model and reasoning_effort:
+      0. A parent's validated route ``tier`` (model) / ``effort``, if given.
       1. The subagent's own ``.agent.md`` frontmatter field, if set (model ->
          wrapped as a 1-item list).
       2. ``policy.model_defaults[agent_id][provider]``.
@@ -452,14 +483,18 @@ def resolve_subagent_run_config(
 
     entry = _entry(agent_id) or _entry("default")
 
-    if profile.model:
+    if tier is not None:
+        candidates = [resolve_tier_model(tier, provider)]
+    elif profile.model:
+        _warn_literal(agent_id, [profile.model])
         candidates = [resolve_model_token(profile.model, provider) or profile.model]
     elif entry and entry.model:
+        _warn_literal(agent_id, entry.model)
         candidates = [resolve_model_token(m, provider) or m for m in entry.model]
     else:
         candidates = [resolve_tier_model("execution", provider)]
 
-    reasoning_effort = getattr(profile, "reasoning_effort", None)
+    reasoning_effort = effort if effort is not None else getattr(profile, "reasoning_effort", None)
     if reasoning_effort is None and entry is not None:
         reasoning_effort = entry.reasoning_effort
 
@@ -478,6 +513,8 @@ async def run_subagent(
     config: "RunnableConfig",
     spawn_ctx: SpawnContext,
     policy: SpawnPolicy,
+    route: "Route | None" = None,
+    effort: str | None = None,
 ) -> SubagentRunResult:
     cfg = config["configurable"]
     depth = cfg.get("subagent_depth", 0)
@@ -518,7 +555,9 @@ async def run_subagent(
     from ziro.core.config import get_default_provider
 
     run_id = f"{parent_thread}::sub::{agent_id}::{spawns_used + 1}"
-    active_provider = cfg.get("provider") or get_default_provider()
+    # A parent-chosen route (already validated by the spawn tool) moves the child
+    # to that instance; the model always re-resolves from the tier on it.
+    active_provider = route.instance if route is not None else (cfg.get("provider") or get_default_provider())
     child_profile = _child_profile(agent_id, spawn_ctx.subagents)
     # The trust verdict hashes the whole plugin tree: do it once per spawn, off the event loop,
     # and hand it to get_child_graph (which builds its own profile) rather than re-hashing per attempt.
@@ -526,9 +565,21 @@ async def run_subagent(
     trusted_kw = {}
     if getattr(child_profile, "plugin_owner", None) and callable(trusted_fn):
         trusted_kw["trusted"] = await asyncio.to_thread(trusted_fn)
+    run_kw: dict[str, str] = {}
+    if route is not None and route.tier != "default":
+        run_kw["tier"] = route.tier
+    if effort is not None:
+        run_kw["effort"] = effort
     candidates, reasoning_effort = resolve_subagent_run_config(
-        agent_id, active_provider, child_profile, policy
+        agent_id, active_provider, child_profile, policy, **run_kw
     )
+    chosen_by: Literal["parent", "default"] = "parent" if route is not None or effort is not None else "default"
+    route_name = route.name if route is not None else None
+    logger.info(
+        "spawn {}: route={} model={} effort={} chosen_by={}",
+        agent_id, route_name, candidates[0] if candidates else None, reasoning_effort, chosen_by,
+    )
+    shown = _Shown(route=route_name, effort=reasoning_effort, chosen_by=chosen_by)
     # Skill scope (subagent-only): a child defined via ``*.agent.md`` may declare a
     # ``skills:`` allowlist. Threaded into the child config so its search_skills /
     # load_skill_ref see only those skills. Empty list ⇒ unscoped (full library).
@@ -659,7 +710,11 @@ async def run_subagent(
             },
             "recursion_limit": policy.child_recursion_count_default,
             "callbacks": config.get("callbacks", []),
-            "metadata": {**config.get("metadata", {}), "subagent_run_id": run_id, "subagent_depth": depth + 1},
+            "metadata": {
+                **config.get("metadata", {}), "subagent_run_id": run_id, "subagent_depth": depth + 1,
+                "subagent_route": route_name, "subagent_model": model,
+                "subagent_effort": reasoning_effort, "subagent_chosen_by": chosen_by,
+            },
         }
 
         try:
@@ -669,6 +724,7 @@ async def run_subagent(
             return SubagentRunResult(
                 run_id=run_id, agent_id=agent_id, status="recursion",
                 summary="Child hit its step limit before finishing.", withheld=reported,
+                model=model, **shown,
             )
         except GraphBubbleUp:
             raise   # HITL interrupt / command — propagate, never fail over
@@ -710,13 +766,14 @@ async def run_subagent(
         return SubagentRunResult(
             run_id=run_id, agent_id=agent_id, status="completed",
             summary=summary, artifacts=artifacts, withheld=reported,
+            model=model, **shown,
         )
 
     return SubagentRunResult(
         run_id=run_id, agent_id=agent_id, status="error",
         summary=f"All {len(candidates)} candidate model(s) failed.",
         error=str(last_error) if last_error else "unknown",
-        withheld=reported,
+        withheld=reported, **shown,
     )
 
 
@@ -750,7 +807,7 @@ async def run_subagents(
             ]
             return await run_subagent(
                 t["agent_id"], t["task"], state=local_state, config=config,
-                spawn_ctx=spawn_ctx, policy=policy,
+                spawn_ctx=spawn_ctx, policy=policy, **_route_kw(t.get("route"), t.get("effort")),
             )
 
     return list(await asyncio.gather(*[_one(i, t) for i, t in enumerate(tasks)]))
@@ -870,6 +927,17 @@ def _thread_sem(thread_id: str, size: int) -> asyncio.Semaphore:
     return sem
 
 
+def _route_kw(route: "Route | None", effort: str | None) -> _RouteKw:
+    """``route``/``effort`` kwargs for ``run_subagent``, only the ones that are set
+    (a no-route spawn calls it exactly as before)."""
+    kw = _RouteKw()
+    if route is not None:
+        kw["route"] = route
+    if effort is not None:
+        kw["effort"] = effort
+    return kw
+
+
 def start_background_subagent(
     agent_id: str,
     task: str,
@@ -881,6 +949,8 @@ def start_background_subagent(
     on_done=None,
     detached: bool = True,
     gate_parallel: bool = False,
+    route: "Route | None" = None,
+    effort: str | None = None,
 ) -> str:
     """Register a ``run_subagent`` run and return its ``sub_N`` handle at once.
 
@@ -899,6 +969,7 @@ def start_background_subagent(
     handle = f"sub_{n}"
     snapshot = dict(state)
     holder: list[BackgroundSubagent] = []
+    route_kw = _route_kw(route, effort)
 
     async def _body() -> SubagentRunResult:
         # run_subagent is looked up on the module at call time so tests that
@@ -911,11 +982,11 @@ def start_background_subagent(
                 holder[0].mark_running()
                 return await run_subagent(
                     agent_id, task, state=snapshot, config=config,
-                    spawn_ctx=spawn_ctx, policy=policy,
+                    spawn_ctx=spawn_ctx, policy=policy, **route_kw,
                 )
         return await run_subagent(
             agent_id, task, state=snapshot, config=config,
-            spawn_ctx=spawn_ctx, policy=policy,
+            spawn_ctx=spawn_ctx, policy=policy, **route_kw,
         )
 
     bg = BackgroundSubagent(

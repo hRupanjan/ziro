@@ -186,3 +186,23 @@ def test_subagents_absent_from_top_level_picker(tmp_path, monkeypatch):
     top_ids = {p.agent_id for p in ap.all_agent_profiles()}
     assert "scout" not in top_ids  # dot-dir skipped by the agent-folder walk
     assert "scout" in {p.agent_id for p in ap.list_subagent_profiles()}
+
+
+def test_parse_requires():
+    from ziro.core.agent_md import parse_requires
+
+    assert parse_requires({"requires": ["vision", "telepathy", "vision", "reasoning"]}) == (
+        ("vision", "reasoning"),
+        ["telepathy"],
+    )
+    assert parse_requires({}) == ((), [])
+
+
+def test_subagent_profile_reads_requires(tmp_path):
+    from ziro.core.agent_profiles import _load_subagent_md
+
+    md = _write(
+        tmp_path, "x.agent.md",
+        "---\nname: X\ndescription: d\nrequires: [long_context, nope]\n---\nBody.\n",
+    )
+    assert _load_subagent_md(md).requires == ("long_context",)

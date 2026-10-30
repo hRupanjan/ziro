@@ -304,7 +304,11 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)`).
   `planning`/`execution`/`fast_execution` (`ziro/llm/model_tiers.py` + `ziro/state/env_store.py`,
   resolved env `<STEM>_<TIER>_MODEL` > layered `models.yaml` `tiers:` pin > `<PROVIDER>_MODEL`;
   `resolve_tier_model_source` reports which; an untrusted project pin must be a listed model);
-  `${TIER_MODEL}` usable in any `model:` field.
+  `${TIER_MODEL}` usable in any `model:` field. **Routes** (F43): `spawn_subagent(route="instance:tier",
+  effort=...)` moves a child to a credentialed instance's tier model; `ziro/subagents/routes.py` validates it in
+  `tool.py` before anything starts (parse, credential, policy `routing:`, `requires:`, tools, effort) and the
+  model re-resolves from the tier, so provider and model stay one pair. `requires:` in `.agent.md` frontmatter
+  (`vision`/`reasoning`/`long_context`) is checked on the default route too; unknown capability never satisfies it.
 - **State**: `AgentState.subagent_runs` (append+dedupe ledger; full transcripts in store under
   `("subagent_runs", parent_thread)`). Wiring: `register_subagent_tools(...)` (ns `subagent`). Docs:
   `docs/superpowers/{specs,plans}/2026-07-24-background-subagents*.md`.
