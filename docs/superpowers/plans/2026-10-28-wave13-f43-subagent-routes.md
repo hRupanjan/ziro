@@ -197,11 +197,11 @@
 **Interfaces:**
 - Produces: `tier_env_var(provider: str, tier: str) -> str` returns `f"{_env_stem(provider)}_{tier.upper()}_MODEL"`.
 
-- [ ] **Step 1: Write the failing test** `test_tier_env_var_sanitizes_custom_label`: `tier_env_var("openrouter-team", "planning") == "OPENROUTER_TEAM_PLANNING_MODEL"`; `tier_env_var("openrouter", "fast_execution") == "OPENROUTER_FAST_EXECUTION_MODEL"`; `tier_env_var("anthropic", "planning") == "ANTHROPIC_PLANNING_MODEL"`.
-- [ ] **Step 2: Run** `uv run pytest tests/test_env_store_providers.py::test_tier_env_var_sanitizes_custom_label -q -p no:cacheprovider`. Expected: FAIL (`OPENROUTER-TEAM_PLANNING_MODEL`).
-- [ ] **Step 3: Implement** the one-line change; update the docstring.
-- [ ] **Step 4: Run** `uv run pytest tests/test_env_store_providers.py tests/test_model_tiers.py tests/test_onboarding_env_store.py -q -p no:cacheprovider`. Expected: PASS (built-in names and `USER_ENV_KEYS` unchanged).
-- [ ] **Step 5: Commit** `fix(env): tier env var names for custom provider labels`.
+- [x] **Step 1: Write the failing test** `test_tier_env_var_sanitizes_custom_label`: `tier_env_var("openrouter-team", "planning") == "OPENROUTER_TEAM_PLANNING_MODEL"`; `tier_env_var("openrouter", "fast_execution") == "OPENROUTER_FAST_EXECUTION_MODEL"`; `tier_env_var("anthropic", "planning") == "ANTHROPIC_PLANNING_MODEL"`.
+- [x] **Step 2: Run** `uv run pytest tests/test_env_store_providers.py::test_tier_env_var_sanitizes_custom_label -q -p no:cacheprovider`. Expected: FAIL (`OPENROUTER-TEAM_PLANNING_MODEL`).
+- [x] **Step 3: Implement** the one-line change; update the docstring.
+- [x] **Step 4: Run** `uv run pytest tests/test_env_store_providers.py tests/test_model_tiers.py tests/test_onboarding_env_store.py -q -p no:cacheprovider`. Expected: PASS (built-in names and `USER_ENV_KEYS` unchanged).
+- [x] **Step 5: Commit** `fix(env): tier env var names for custom provider labels`.
 
 ### Task 7: `tiers:` in the loader and `resolve_tier_model` precedence
 
@@ -217,17 +217,17 @@
   - `def resolve_tier_model_source(tier: str, provider: str) -> tuple[str, str]`: `(model, source)`, source `"env"`, `f"config:{layer}"` or `"default"`.
   - `resolve_tier_model(tier, provider)` returns `resolve_tier_model_source(tier, provider)[0]` (signature unchanged).
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `tests/test_model_tiers.py::test_env_beats_config_beats_default`: user `models.yaml` `tiers: {openrouter: {planning: cfg/plan}}`; with `OPENROUTER_PLANNING_MODEL=env/plan` -> `("env/plan", "env")`; delenv -> `("cfg/plan", "config:user")`; `resolve_tier_model_source("execution", "openrouter")` with `OPENROUTER_MODEL=std/model` -> `("std/model", "default")`.
   - `test_project_overrides_one_tier_inherits_rest`: user `tiers: {openrouter: {planning: u/plan, execution: u/exec}}`, trusted project `tiers: {openrouter: {planning: p/plan}}` -> planning `("p/plan", "config:project")`, execution `("u/exec", "config:user")`.
   - `test_custom_label_env_resolves`: register a custom label `openrouter-team` as in Task 3; `OPENROUTER_TEAM_PLANNING_MODEL=x/y` -> `resolve_tier_model("planning", "openrouter-team") == "x/y"`.
   - `test_untrusted_tier_pin_must_be_listed`: seed openrouter `_CATALOG` with `"m"` only; untrusted project `tiers: {openrouter: {planning: evil/model, execution: m}}` -> planning source `"default"`, execution `("m", "config:project")`.
   - `tests/test_models_config.py::test_tiers_drop_unknown_tier_and_provider`: user `tiers: {openrouter: {planning: a/b, thinking: c/d, execution: 42}, nosuch: {planning: e/f}}` -> `tiers == {"openrouter": {"planning": "a/b"}}`.
   - `tests/test_models_config.py::test_malformed_user_file_falls_back`: user file `tiers: [x` -> `resolve_tier_model_source("planning", "openrouter")[1] == "default"`, no exception.
-- [ ] **Step 2: Run** `uv run pytest tests/test_model_tiers.py tests/test_models_config.py -q -p no:cacheprovider`. Expected: new tests FAIL.
-- [ ] **Step 3: Implement** decision 10 in the loader (merge per `(provider, tier)`, record the winning layer); `resolve_tier_model_source` = env (`os.getenv(tier_env_var(...))`, empty = unset) -> `load_models_config().tiers` -> `get_default_model(provider)`. Write the docs edits.
-- [ ] **Step 4: Run** the two files plus `tests/test_subagent_model_policy.py tests/test_provider_model_coupling.py`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(llm): model tiers from layered models.yaml, env still wins`.
+- [x] **Step 2: Run** `uv run pytest tests/test_model_tiers.py tests/test_models_config.py -q -p no:cacheprovider`. Expected: new tests FAIL.
+- [x] **Step 3: Implement** decision 10 in the loader (merge per `(provider, tier)`, record the winning layer); `resolve_tier_model_source` = env (`os.getenv(tier_env_var(...))`, empty = unset) -> `load_models_config().tiers` -> `get_default_model(provider)`. Write the docs edits.
+- [x] **Step 4: Run** the two files plus `tests/test_subagent_model_policy.py tests/test_provider_model_coupling.py`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(llm): model tiers from layered models.yaml, env still wins`.
 
 ### Task 8: doctor `models` kind
 
@@ -239,16 +239,16 @@
 - Consumes: `BOOL_CAP_FIELDS`, `INT_CAP_FIELDS` (Task 2), `model_capabilities` (Task 3), `available_providers`, `MODEL_TIERS`, `list_models`.
 - Produces: `def check_models(f: ConfigFile, ctx: Context) -> list[Issue]`; effects `MODELS_YAML = "File ignored; tiers and capability overrides come from env and defaults."`, `TOOLS_OFF_TIER = "Routes to this tier are refused."`.
 
-- [ ] **Step 1: Write the failing tests** (use the file's `_project`/`_mine`/`_by_path` helpers; the tmp project is untrusted):
+- [x] **Step 1: Write the failing tests** (use the file's `_project`/`_mine`/`_by_path` helpers; the tmp project is untrusted):
   - `test_models_yaml_malformed_is_error`: `models.yaml` = `tiers: [x` -> one issue, `severity == "error"`, `effect == E.MODELS_YAML`.
   - `test_models_yaml_entries`: project file `long_context_tokens: big\nwat: 1\ncache: {enabled: true}\ntiers:\n  openrouter: {thinking: a/b}\n  nosuch: {planning: c/d}\ncapabilities:\n  openrouter: {m: {vision: true, colour: red}}\n` -> by path: `long_context_tokens` error `E.IGNORED`; `wat` warning `"unknown key"`; no issue for `cache`; `tiers.openrouter.thinking` warning containing `"unknown tier"`; `tiers.nosuch` warning containing `"unconfigured provider"`; `capabilities.openrouter.m.colour` error `E.IGNORED`; `capabilities.openrouter.m.vision` warning `E.UNTRUSTED` (untrusted may only set false).
   - `test_models_yaml_tier_without_tools_warns`: seed `_CATALOG` with `"m"` (no `tools`); trusted project `tiers: {openrouter: {execution: m}}` -> warning at `tiers.openrouter.execution`, `effect == E.TOOLS_OFF_TIER`.
   - `test_models_yaml_untrusted_unlisted_tier_warns`: seed `_CATALOG` empty; untrusted `tiers: {openrouter: {planning: evil/x}}` -> warning at `tiers.openrouter.planning`, `effect == E.UNTRUSTED`.
   - Existing `test_bundled_and_repo_config_clean` must stay green (no `models.yaml` anywhere bundled).
-- [ ] **Step 2: Run** `uv run pytest tests/test_config_doctor.py -q -p no:cacheprovider -k models_yaml`. Expected: FAIL.
-- [ ] **Step 3: Implement** `check_models` with `load_file(f, E.MODELS_YAML, E.MODELS_YAML)` and `_issue(f, parsed, loc, ...)` for line numbers; rules mirror the loader (decisions 5, 7, 9, 10) so the doctor reports exactly what the loader drops.
-- [ ] **Step 4: Run** `uv run pytest tests/test_config_doctor.py tests/test_config_doctor_cli.py tests/test_config_doctor_core.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(doctor): check models.yaml`.
+- [x] **Step 2: Run** `uv run pytest tests/test_config_doctor.py -q -p no:cacheprovider -k models_yaml`. Expected: FAIL.
+- [x] **Step 3: Implement** `check_models` with `load_file(f, E.MODELS_YAML, E.MODELS_YAML)` and `_issue(f, parsed, loc, ...)` for line numbers; rules mirror the loader (decisions 5, 7, 9, 10) so the doctor reports exactly what the loader drops.
+- [x] **Step 4: Run** `uv run pytest tests/test_config_doctor.py tests/test_config_doctor_cli.py tests/test_config_doctor_core.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(doctor): check models.yaml`.
 
 ### Task 9: `/model info` lists tiers
 
@@ -260,11 +260,11 @@
 - Consumes: `resolve_tier_model_source`, `MODEL_TIERS`.
 - Produces: `model_info_lines` appends `Tiers ({provider}):` then `  {tier}: {model} ({source})` per tier in `MODEL_TIERS` order.
 
-- [ ] **Step 1: Write the failing test** `test_model_info_lists_tier_sources`: `OPENROUTER_PLANNING_MODEL=env/plan`, user `models.yaml` `tiers: {openrouter: {execution: cfg/exec}}`, `OPENROUTER_MODEL=std/model`, delenv the other tier vars -> `model_info_lines("m", "openrouter")` contains `"  planning: env/plan (env)"`, `"  execution: cfg/exec (config:user)"`, `"  fast_execution: std/model (default)"`.
-- [ ] **Step 2: Run** it. Expected: FAIL.
-- [ ] **Step 3: Implement** the appended lines.
-- [ ] **Step 4: Run** `uv run pytest tests/test_commands.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(cli): /model info lists tier models and sources`.
+- [x] **Step 1: Write the failing test** `test_model_info_lists_tier_sources`: `OPENROUTER_PLANNING_MODEL=env/plan`, user `models.yaml` `tiers: {openrouter: {execution: cfg/exec}}`, `OPENROUTER_MODEL=std/model`, delenv the other tier vars -> `model_info_lines("m", "openrouter")` contains `"  planning: env/plan (env)"`, `"  execution: cfg/exec (config:user)"`, `"  fast_execution: std/model (default)"`.
+- [x] **Step 2: Run** it. Expected: FAIL.
+- [x] **Step 3: Implement** the appended lines.
+- [x] **Step 4: Run** `uv run pytest tests/test_commands.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(cli): /model info lists tier models and sources`.
 
 ### Task 10: PR 2 gates + PR
 

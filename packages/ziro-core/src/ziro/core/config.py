@@ -180,14 +180,17 @@ INT_CAP_FIELDS: tuple[str, ...] = ("context_length", "max_output")
 @dataclass(frozen=True)
 class ModelsConfig:
     """``models.yaml`` merged across the config layers (F43). ``capabilities`` is
-    ``provider -> model -> {field: value}``; ``cache`` is passed through raw for
-    F54/#208, which read it with ``.get(key, default)``."""
+    ``provider -> model -> {field: value}``; ``tiers`` is ``provider -> tier ->
+    model`` with ``tier_layers`` naming the layer each pin came from; ``cache`` is
+    passed through raw for F54/#208, which read it with ``.get(key, default)``."""
 
     long_context_tokens: int = DEFAULT_LONG_CONTEXT_TOKENS
     capabilities: Mapping[str, Mapping[str, Mapping[str, bool | int]]] = field(
         default_factory=dict
     )
     cache: Mapping[str, object] = field(default_factory=dict)
+    tiers: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    tier_layers: Mapping[tuple[str, str], str] = field(default_factory=dict)
 
 
 def models_yaml_layers() -> list[tuple[Path, str, bool]]:
@@ -235,10 +238,17 @@ def load_models_config() -> ModelsConfig:
     skips that layer, a wrongly typed entry is dropped. Uncached (small files)."""
     from loguru import logger
 
+    from ziro.llm import capabilities as llm_caps
+    from ziro.llm.registry import available_providers
+    from ziro.state.env_store import MODEL_TIERS
+
     long_ctx = DEFAULT_LONG_CONTEXT_TOKENS
     caps: dict[str, dict[str, dict[str, bool | int]]] = {}
     cache: dict[str, object] = {}
-    for path, _name, untrusted in reversed(models_yaml_layers()):
+    tiers: dict[str, dict[str, str]] = {}
+    tier_layers: dict[tuple[str, str], str] = {}
+    known = set(available_providers())
+    for path, name, untrusted in reversed(models_yaml_layers()):
         try:
             doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         except (OSError, ValueError, yaml.YAMLError) as exc:
@@ -263,7 +273,26 @@ def load_models_config() -> ModelsConfig:
         section = doc.get("cache")
         if isinstance(section, dict) and not untrusted:
             cache.update({str(k): v for k, v in section.items()})
-    return ModelsConfig(long_context_tokens=long_ctx, capabilities=caps, cache=cache)
+        section = doc.get("tiers")
+        for provider, pins in section.items() if isinstance(section, dict) else ():
+            if provider not in known or not isinstance(pins, dict):
+                continue
+            # An untrusted pin must name a model the provider lists (empty list drops all).
+            listed = set(llm_caps.list_models(provider)) if untrusted else set()
+            for tier, model in pins.items():
+                if tier not in MODEL_TIERS or not isinstance(model, str) or not model:
+                    continue
+                if untrusted and model not in listed:
+                    continue
+                tiers.setdefault(provider, {})[tier] = model
+                tier_layers[(provider, tier)] = name
+    return ModelsConfig(
+        long_context_tokens=long_ctx,
+        capabilities=caps,
+        cache=cache,
+        tiers=tiers,
+        tier_layers=tier_layers,
+    )
 
 
 def load_agent_config(

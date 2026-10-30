@@ -70,3 +70,18 @@ def test_loader_skips_bad_entries_keeps_good(tmp_path, monkeypatch):
     _user("tiers: [x")
     _project(tmp_path, monkeypatch, "long_context_tokens: 250000", True)
     assert load_models_config().long_context_tokens == 250000
+
+
+def test_tiers_drop_unknown_tier_and_provider():
+    _user(
+        "tiers: {openrouter: {planning: a/b, thinking: c/d, execution: 42}, nosuch: {planning: e/f}}"
+    )
+    assert load_models_config().tiers == {"openrouter": {"planning": "a/b"}}
+
+
+def test_malformed_user_file_falls_back(monkeypatch):
+    from ziro.llm.model_tiers import resolve_tier_model_source
+
+    monkeypatch.delenv("OPENROUTER_PLANNING_MODEL", raising=False)
+    _user("tiers: [x")
+    assert resolve_tier_model_source("planning", "openrouter")[1] == "default"
