@@ -101,9 +101,10 @@ class SpawnContext:
 # Process-lifetime cache: compiling a child graph per spawn is the dominant cost
 # risk (the XL concern). Keyed by (agent_id, permission_fingerprint, provider, model)
 # so repeat spawns under identical rights + provider/model are free, while distinct
-# rights or a different failover candidate compile distinctly.
+# rights or a different failover candidate compile distinctly. The key also holds
+# the project's trust state, which decides the project files a compile reads.
 _GRAPH_CACHE: OrderedDict[
-    tuple[str, str, str | None, str, str | None, int, str, bool],
+    tuple[str, str, str | None, str, str | None, int, str, bool, str],
     tuple[object, "SubagentLibrary | None"],
 ] = OrderedDict()
 _GRAPH_CACHE_MAX = 64
@@ -112,6 +113,17 @@ _GRAPH_CACHE_MAX = 64
 def reset_subagent_cache() -> None:
     """Dev hook: clear the compiled-graph cache (e.g. after editing a child config)."""
     _GRAPH_CACHE.clear()
+
+
+def _project_trust_key() -> str:
+    """The project's config hash while it is trusted, else "": a revoke, or a
+    re-trust of edited files, never reuses a child compiled under the old answer
+    (``build_graph`` reads the trusted-only project files such as permissions)."""
+    from ziro.core import trust
+    from ziro.core.paths import find_project_root
+
+    root = find_project_root()
+    return trust.config_hash(root) if root is not None and trust.is_trusted(root) else ""
 
 
 def _parent_active_ids(parent_configurable: dict) -> set[str]:
@@ -217,8 +229,8 @@ def get_child_graph(
     Reuses the SINGLE ``build_graph`` entry point. Cache key includes
     provider+model+reasoning_effort — two runs on the same model but a
     different resolved effort must not share a cached binding. The key also holds
-    the child's resolved ``allowed`` set, so a trust grant or revoke never reuses a
-    compile built under the other answer. ``trusted`` (optional) is a precomputed ``plugin_trusted()`` verdict. ``headless`` defaults to True (fail
+    the child's resolved ``allowed`` set and the project's trust state, so a trust
+    grant or revoke (plugin or project) never reuses a compile built under the other answer. ``trusted`` (optional) is a precomputed ``plugin_trusted()`` verdict. ``headless`` defaults to True (fail
     closed): a plugin agent in an unattended run gets no tools. ``agent_shell`` (D94)
     lifts the child's own shell default-deny, only for a trusted plugin agent when not headless."""
     from ziro.compaction.window import resolve_output_budget
@@ -247,7 +259,7 @@ def get_child_graph(
     fp = _fingerprint(parent_rights) + _fingerprint(allowed)
     token = subagents.token if subagents is not None else 0
     version = subagents.version() if subagents is not None else ""
-    key = (agent_id, fp, provider, model, reasoning_effort, token, version, agent_shell)
+    key = (agent_id, fp, provider, model, reasoning_effort, token, version, agent_shell, _project_trust_key())
     if key in _GRAPH_CACHE:
         _GRAPH_CACHE.move_to_end(key)
         return _GRAPH_CACHE[key][0]

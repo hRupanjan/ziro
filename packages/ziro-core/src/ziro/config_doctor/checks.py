@@ -221,11 +221,15 @@ def check_layer(f: ConfigFile, ctx: Context) -> list[Issue]:
             if section in doc:
                 issues.append(_issue(f, parsed, (section,), "warning",
                                      f"{section} in an untrusted project", E.UNTRUSTED))
-        caps = (doc.get("resources") or {}).get("subagents") if isinstance(doc.get("resources"), dict) else None
-        for key in ("max_background", "max_parallel"):
-            if isinstance(caps, dict) and isinstance(caps.get(key), int | float):
-                issues.append(_issue(f, parsed, ("resources", "subagents", key), "warning",
-                                     f"resources.subagents.{key} in an untrusted project", E.NARROW_ONLY))
+        from ziro.core.resources import UNTRUSTED_IGNORED_RESOURCES
+
+        res = doc.get("resources")
+        for section, values in (res.items() if isinstance(res, dict) else ()):
+            for key in (values if isinstance(values, dict) else ()):
+                if isinstance(values[key], int | float):
+                    effect = E.UNTRUSTED if (section, key) in UNTRUSTED_IGNORED_RESOURCES else E.NARROW_ONLY
+                    issues.append(_issue(f, parsed, ("resources", section, key), "warning",
+                                         f"resources.{section}.{key} in an untrusted project", effect))
     return issues
 
 
