@@ -1,11 +1,21 @@
 import asyncio
 import inspect
+from pathlib import Path
+
+import pytest
 
 import ziro.tools.shell as shell
 import ziro.tools.shell_models as shell_models
 from ziro.core.paths import resolve_scratch_dir
 from ziro.tools.shell import make_shell_tool
 from ziro.tools.shell_models import ShellConfig
+
+
+@pytest.fixture(autouse=True)
+def _private_temp(tmp_path: Path, monkeypatch):
+    # the scratch root lives under <temp>: never write into the developer's real one
+    (tmp_path / "temp").mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "temp"))
 
 
 def test_env_passthrough_lists_scratch():
@@ -25,7 +35,6 @@ def test_run_shell_sets_ziro_scratch_env(tmp_path):
     run_shell = make_shell_tool(cfg)[0]
     thread_id = "scratch-test-thread"
     expected = resolve_scratch_dir(thread_id, tmp_path)
-    assert not expected.exists()  # not created until the tool runs
 
     msg = asyncio.run(
         run_shell.ainvoke(

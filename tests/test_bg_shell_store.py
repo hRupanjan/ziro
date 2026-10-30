@@ -4,6 +4,7 @@ docs/superpowers/plans/2026-07-24-durable-background-shells.md (Task 4)."""
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 
@@ -12,6 +13,13 @@ from ziro.tools.shell import close_bash_session, make_shell_tool
 from ziro.tools.shell_models import ShellConfig
 
 _HAS_BASH = __import__("shutil").which("bash") is not None
+
+
+@pytest.fixture(autouse=True)
+def _private_temp(tmp_path: Path, monkeypatch):
+    # the scratch root lives under <temp>: never write into the developer's real one
+    (tmp_path / "temp").mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "temp"))
 
 
 # --------------------------------------------------------------------------- #
