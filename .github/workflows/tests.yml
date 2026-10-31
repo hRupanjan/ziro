@@ -63,12 +63,12 @@ jobs:
         run: uv sync --all-packages   # dev + guardrails-local + voice-local (default-groups)
 
       # The hermetic PTY layer (marker e2e_hermetic) has its own job below: it is slow and sensitive to runner load.
-      # -n auto: one xdist worker per runner core.
+      # -n logical: one xdist worker per vCPU (auto counts physical cores, 1 on the 2-vCPU runner).
       - name: Run tests with coverage
         run: |
           uv run pytest \
             -m "not e2e_hermetic" \
-            -n auto \
+            -n logical \
             --cov --cov-branch \
             --cov-report=term-missing \
             --cov-report=xml \
