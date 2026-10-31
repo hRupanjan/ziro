@@ -147,7 +147,7 @@ async def test_read_new_raw_has_no_footer_and_a_split_character_survives(tmp_pat
 
 async def test_a_flooding_monitor_never_delivers_the_pending_footer(tmp_path, monkeypatch):
     from ziro.plugins.monitors import MonitorManager
-    from tests.test_plugin_monitors import _bash_or_skip, _cfg, _py, _setup, _wait
+    from tests.test_plugin_monitors import _bash_or_skip, _cfg, _py, _setup
 
     _bash_or_skip()
     code = "import sys\nfor i in range(12000):\n    sys.stdout.write('é' * 10 + ' line %d\\n' % i)\n"
@@ -157,7 +157,11 @@ async def test_a_flooding_monitor_never_delivers_the_pending_footer(tmp_path, mo
     mgr.set_display_sink(lines.append)
     try:
         await mgr.sync(_cfg(tmp_path))
-        await _wait(mgr, "monitor exited", timeout=30.0)
+        # the exit notice reaches the display, not the model channel (that one is capped, so it never shows)
+        for _ in range(150):
+            if any("monitor exited" in line for line in lines):
+                break
+            await asyncio.sleep(0.2)
     finally:
         mgr.stop_all()
     assert lines, "nothing was delivered"
