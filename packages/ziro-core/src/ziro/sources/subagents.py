@@ -201,6 +201,9 @@ class SubagentLibrary:
 
     def profile(self, agent_id: str) -> ProfileLike:
         self._refresh()
+        return self._profile(agent_id)
+
+    def _profile(self, agent_id: str) -> ProfileLike:
         from ziro.core.agent_md import AgentDefinition, parse_agent_md
         from ziro.core.agent_profiles import subagent_profile
         from ziro.profiles.spec_profile import _slug
@@ -225,7 +228,9 @@ class SubagentLibrary:
         return subagent_profile(agent_id, frontmatter, definition=definition, origin=meta.origin)
 
     def profiles(self, include_disabled: bool = True) -> list[ProfileLike]:
-        return [self.profile(meta.agent_id) for meta in self.catalog(include_disabled) if include_disabled or meta.enabled]
+        # catalog() refreshes once: a refresh per profile re-scanned every plugin's skills each time (~14 s at
+        # 65 profiles and 58 plugins on Windows)
+        return [self._profile(meta.agent_id) for meta in self.catalog(include_disabled) if include_disabled or meta.enabled]
 
     def version(self) -> str:
         parts: list[str] = []

@@ -50,3 +50,13 @@ def test_precedence_and_filtering():
     spec_lib = SubagentLibrary([a], specs=[AgentSpec(name="helper", system_prompt="spec body")])
     assert isinstance(spec_lib.profile("helper"), SpecProfile)
     assert [(m.agent_id, m.source_id) for m in spec_lib.catalog()] == [("helper", "spec")]
+
+
+def test_profiles_checks_the_sources_once():
+    """Startup: a version check per profile re-scanned every plugin's skills each time (~14 s on Windows)."""
+    src = MappingSource({f"agents/a{i}.agent.md": "x" for i in range(5)}, id="m")
+    calls = []
+    version = src.version
+    src.version = lambda: calls.append(1) or version()  # type: ignore[method-assign]
+    assert len(SubagentLibrary([src]).profiles()) == 5
+    assert len(calls) == 1
