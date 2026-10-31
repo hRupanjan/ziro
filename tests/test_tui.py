@@ -706,7 +706,9 @@ async def test_up_down_scroll_transcript_when_input_empty():
         # Down scrolls back toward the bottom
         for _ in range(400):
             await pilot.press("down")
-        await pilot.pause()
+            await pilot.pause()
+            if log._at_bottom():
+                break
         assert log._at_bottom()
 
 
