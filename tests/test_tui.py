@@ -4107,8 +4107,9 @@ async def test_queued_macro_is_awaited_by_the_drain_not_a_new_worker(monkeypatch
             await pilot.pause(0.05)
             if isinstance(app.screen, ApprovalModal):
                 break
+        assert isinstance(app.screen, ApprovalModal), f"no approval modal: {drain.state}, {runner.runs}"
         await pilot.click("#opt-allow")
-        await drain.wait()
+        await asyncio.wait_for(drain.wait(), 30)  # a hang here once stalled a whole xdist run
         await app.workers.wait_for_complete()
         assert [h.content for h in runner.runs] == [r"X at \@home", "second"]
 
