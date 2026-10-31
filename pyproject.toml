@@ -72,6 +72,8 @@ exclude_lines = [
 ]
 
 [tool.pytest.ini_options]
+# a test still running after this many seconds dumps every thread's stack (no kill): a hang names itself
+faulthandler_timeout = 300
 markers = [
     "e2e: real end-to-end run driving the TUI over a PTY (tui-test) with langfuse assertions; slow, opt-in, self-skips without the tui-test CLI or LANGFUSE_* creds",
     "e2e_hermetic: real ziro driven over a PTY / pipes against a local scripted model; no key, no Langfuse, no network (tests/e2e/hermetic)",

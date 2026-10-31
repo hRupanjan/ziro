@@ -3948,6 +3948,19 @@ def _shell_macro_app(monkeypatch):
     return make_invocable_command(inv)
 
 
+async def _press_option(app, pilot, option: str = "allow"):
+    """Press an approval modal option once it is laid out: a coordinate click on a fresh modal
+    misses under load (the macro then never runs)."""
+    from textual.widgets import Button
+
+    button = app.screen.query_one(f"#opt-{option}", Button)
+    for _ in range(100):
+        if button.region:
+            break
+        await pilot.pause()
+    button.press()
+
+
 async def _type_macro(app, pilot):
     inp = app.query_one(ChatInput)
     inp.value = "#mp:x"
@@ -3967,7 +3980,7 @@ async def test_trusted_shell_block_approved_runs_turn_with_output(monkeypatch):
         await pilot.pause()
         app.commands.register(cmd)
         await _type_macro(app, pilot)
-        await pilot.click("#opt-allow")
+        await _press_option(app, pilot)
         await app.workers.wait_for_complete()
         await pilot.pause()
         assert [h.content for h in runner.runs] == [r"X at \@home"]
@@ -3981,7 +3994,7 @@ async def test_trusted_shell_block_denied_starts_no_turn(monkeypatch):
         await pilot.pause()
         app.commands.register(cmd)
         await _type_macro(app, pilot)
-        await pilot.click("#opt-deny")
+        await _press_option(app, pilot, "deny")
         await app.workers.wait_for_complete()
         await pilot.pause()
         assert runner.runs == []
@@ -4110,9 +4123,10 @@ async def test_queued_macro_is_awaited_by_the_drain_not_a_new_worker(monkeypatch
             if isinstance(app.screen, ApprovalModal):
                 break
         assert isinstance(app.screen, ApprovalModal), f"no approval modal: {drain.state}, {runner.runs}"
-        await pilot.click("#opt-allow")
-        await asyncio.wait_for(drain.wait(), 30)  # a hang here once stalled a whole xdist run
-        await app.workers.wait_for_complete()
+        await _press_option(app, pilot)
+        # a hang here once stalled a whole xdist run; bound every wait so it fails with what it saw
+        await asyncio.wait_for(drain.wait(), 30)
+        await asyncio.wait_for(app.workers.wait_for_complete(), 30)
         assert [h.content for h in runner.runs] == [r"X at \@home", "second"]
 
 
