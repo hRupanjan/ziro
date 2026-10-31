@@ -1157,3 +1157,52 @@ async def test_settings_screen_opens_tier_row(iso):
         await pilot.press("escape")
         await pilot.pause()
     assert app.result is None
+
+
+async def test_model_section_paints_before_a_slow_catalog_and_fills_in(iso, monkeypatch):
+    """The catalog is a network fetch on a first run: the model screen must not wait for it."""
+    import threading
+
+    from textual.widgets import OptionList, Static
+
+    from ziro_cli.tui.screens import wizard as wz
+
+    release = threading.Event()
+    monkeypatch.setattr(wz, "_load_model_ids", lambda provider=None: release.wait(5) and ["slow/model"])
+    app = _Host(lambda: wz.SettingsScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("down", "down", "enter")   # the "model" section
+        await pilot.pause()
+        screen = app.screen
+        assert "Loading the model list" in str(screen.query_one("#wizard-model-hint", Static).render())
+        assert screen.query_one("#wizard-model-list", OptionList).option_count == 0
+        release.set()
+        for _ in range(50):
+            await pilot.pause(0.02)
+            if screen.query_one("#wizard-model-list", OptionList).option_count:
+                break
+        assert screen.query_one("#wizard-model-list", OptionList).option_count == 1
+        assert "filter the live model list" in str(screen.query_one("#wizard-model-hint", Static).render())
+
+
+async def test_esc_on_the_custom_provider_screens_cancels_back_to_the_provider_list(iso):
+    """Their titles say "Esc to cancel"; Esc used to move forward into the custom flow."""
+    from textual.widgets import OptionList, Static
+
+    from ziro_cli.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(120, 32)) as pilot:
+        await pilot.pause()
+        screen = app.screen
+        providers = screen.query_one("#wizard-provider-list", OptionList)
+        providers.highlighted = providers.option_count - 1  # "+ Add custom…" is last
+        await pilot.press("enter")
+        await pilot.pause()
+        assert screen._section() == "custom_style"
+        assert "custom style" in str(screen.query_one("#wizard-dots", Static).render())
+        await pilot.press("escape")
+        await pilot.pause()
+        assert screen._section() == "provider"
+        assert "custom" not in str(screen.query_one("#wizard-dots", Static).render())

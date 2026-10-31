@@ -964,11 +964,16 @@ def _maybe_prompt_trust() -> None:
     proj = find_project_root()
     if proj is None or trust.is_trusted(proj):
         return
+    # what trust would load; ZIRO_WORKSPACE can name a folder with none of it (an empty one claimed a .ziro/)
+    found = [name for name in (".ziro/", ".env", ".claude/settings.json", ".claude/settings.local.json")
+             if (proj / name).exists()]
+    if not found:
+        return
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return  # non-interactive → stay untrusted (fail-closed)
     stale = trust.is_recorded(proj)
     note = " (its config changed since you trusted it)" if stale else ""
-    print(f"\nThis directory ships a .ziro/ project config{note}:\n  {proj}")
+    print(f"\nThis directory ships project config ({', '.join(found)}){note}:\n  {proj}")
     print("Trusting it lets its permissions/MCP/hooks/.env load. Only trust code you know.")
     try:
         ans = input("Trust this directory? [y/N] ").strip().lower()
@@ -1195,6 +1200,11 @@ def main() -> None:
         sys.argv = [sys.argv[0], *argv[1:]]
 
     parser = _build_parser()
+    if setup_forced or flavour_forced:  # `ziro setup --help` printed the generic help with no word on setup
+        parser.prog = "ziro setup" if setup_forced else "ziro flavour"
+        parser.description = (
+            "Open the setup wizard (provider, API key, model, theme), even when a key is already set, then start ziro."
+            if setup_forced else "Open the flavour picker at launch to re-scope the session, then start ziro.")
     args = parser.parse_args()
     if args.fork_session and not args.thread:
         parser.error("--fork-session requires --resume <id>")
