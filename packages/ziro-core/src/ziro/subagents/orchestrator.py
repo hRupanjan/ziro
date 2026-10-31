@@ -795,10 +795,15 @@ async def run_subagent(
             },
         }
 
+        # LangGraph warns on stderr when there is no checkpointer to apply it to
+        durability: Literal["exit"] | None = "exit" if spawn_ctx.checkpointer is not None else None
         try:
-            # Fresh, EMPTY child state — parent history never crosses the boundary.
-            final = await child_graph.ainvoke({"messages": [HumanMessage(content=first_message)]}, child_config)
+            # Fresh, EMPTY child state — parent history never crosses the boundary. One checkpoint per
+            # run (an interrupt still saves); nothing reads the thread once the run ends (#241).
+            final = await child_graph.ainvoke({"messages": [HumanMessage(content=first_message)]}, child_config,
+                                              durability=durability)
         except GraphRecursionError:
+            await _drop_child_thread(spawn_ctx.checkpointer, child_config)
             return SubagentRunResult(
                 run_id=run_id, agent_id=agent_id, status="recursion",
                 summary="Child hit its step limit before finishing.", withheld=reported,
@@ -809,6 +814,7 @@ async def run_subagent(
         except Exception as exc:  # noqa: BLE001 — a provider/model error → try the next candidate
             last_error = exc
             logger.warning("subagent run {} on model {} failed: {}; failing over", run_id, model, exc)
+            await _drop_child_thread(spawn_ctx.checkpointer, child_config)
             continue
 
         messages = final.get("messages", []) if isinstance(final, dict) else []
@@ -832,7 +838,8 @@ async def run_subagent(
                     break
                 try:  # the same child graph and config: the child continues its own thread
                     final = await child_graph.ainvoke(
-                        {"messages": [_stop_continue_message(stop.reason, stop.context_text, "SubagentStop")]}, child_config)
+                        {"messages": [_stop_continue_message(stop.reason, stop.context_text, "SubagentStop")]}, child_config,
+                        durability=durability)
                 except GraphBubbleUp:
                     raise
                 except Exception as exc:  # noqa: BLE001 - the reply the child already gave stands
@@ -844,6 +851,7 @@ async def run_subagent(
         if fmt is not None and structured is None:
             summary = f"{summary}\n{FALLBACK_SUFFIX}"
         _persist_transcript(spawn_ctx.store, parent_thread, run_id, agent_id, messages)
+        await _drop_child_thread(spawn_ctx.checkpointer, child_config)
         return SubagentRunResult(
             run_id=run_id, agent_id=agent_id, status="completed",
             summary=summary, artifacts=artifacts, withheld=reported,
@@ -856,6 +864,15 @@ async def run_subagent(
         error=str(last_error) if last_error else "unknown",
         withheld=reported, **shown,
     )
+
+
+async def _drop_child_thread(checkpointer: object, child_config: "RunnableConfig") -> None:
+    """Delete a finished child attempt's checkpoints (and its own children's): the transcript and
+    the parent's ledger hold its result. Best-effort: a kept thread is a leak, never a failed run."""
+    try:
+        await checkpointer.adelete_thread(child_config["configurable"]["thread_id"])  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001
+        pass
 
 
 async def run_subagents(

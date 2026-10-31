@@ -252,7 +252,7 @@ class _FakeChildGraph:
         self.reply = reply
         self.calls: list = []
 
-    async def ainvoke(self, state, config):
+    async def ainvoke(self, state, config, **_kw):
         self.calls.append((state, config))
         from langchain_core.messages import AIMessage, HumanMessage
 

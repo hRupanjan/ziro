@@ -294,7 +294,7 @@ class _ScriptedChild:
         self.tail = list(tail)
         self.calls: list[tuple[dict, dict]] = []
 
-    async def ainvoke(self, state: dict, config: dict) -> dict:
+    async def ainvoke(self, state: dict, config: dict, **_kw) -> dict:
         self.calls.append((state, config))
         return {"messages": [HumanMessage(state["messages"][0].content), *self.tail]}
 

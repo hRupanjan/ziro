@@ -1,7 +1,15 @@
+import json
+import shutil
 from contextlib import asynccontextmanager
+from pathlib import Path
+
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from loguru import logger
 
 from ziro.core import config
 from ziro.core.paths import resolve_workspace_data_dir
+
+SWEPT = 1  # ``PRAGMA user_version`` once a DB had its one-time retention sweep (#241)
 
 
 @asynccontextmanager
@@ -16,10 +24,134 @@ async def get_checkpointer():
             await cp.setup()
             yield cp
     else:
-        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
-
-        async with AsyncSqliteSaver.from_conn_string(str(data_dir / "checkpoints.db")) as cp:
+        async with RetainingSqliteSaver.from_conn_string(str(data_dir / "checkpoints.db")) as cp:
+            await cp.maintain(data_dir)
             yield cp
+
+
+def _source(metadata: bytes | None) -> str | None:
+    try:
+        return json.loads(metadata or b"{}").get("source")
+    except ValueError:
+        return None
+
+
+class RetainingSqliteSaver(AsyncSqliteSaver):
+    """The SQLite saver, minus the checkpoints nothing reads (#241).
+
+    LangGraph writes the whole message list at every step of a turn. Resume reads the newest
+    checkpoint, a fork reads settled turn ends, so a turn's intermediate checkpoints (a row with a
+    ``loop`` child, and the turn's ``input`` row) go once the next turn starts. A thread's
+    subagent children (``<id>::sub::...``) go with it. The format is unchanged, so an older ziro
+    still reads the DB."""
+
+    async def aput(self, config, checkpoint, metadata, new_versions):
+        saved = await super().aput(config, checkpoint, metadata, new_versions)
+        conf = config["configurable"]
+        if metadata.get("source") == "input" and conf.get("checkpoint_id") and not conf.get("checkpoint_ns"):
+            try:  # the previous turn is over: keep its end (this input's parent), drop the steps before it
+                await self._prune_turn(str(conf["thread_id"]), conf["checkpoint_id"])
+            except Exception as exc:  # noqa: BLE001 — a kept row is a leak, never a failed turn
+                logger.debug("checkpoint retention skipped for {}: {}", conf["thread_id"], exc)
+        return saved
+
+    async def _prune_turn(self, thread_id: str, end: str) -> None:
+        doomed: list[str] = []
+        async with self.lock:
+            cur_source, parent = await self._row(thread_id, end)
+            # walk back from the end through the turn's steps; its ``input`` row is the last to go
+            while cur_source in ("loop", "update") and parent:
+                cur_source, grand = await self._row(thread_id, parent)
+                if cur_source not in ("loop", "input"):
+                    break
+                doomed.append(parent)
+                parent = grand
+            await self._delete(thread_id, doomed)
+        await self._reclaim()
+
+    async def _row(self, thread_id: str, checkpoint_id: str) -> tuple[str | None, str | None]:
+        async with self.conn.execute(
+            "SELECT metadata, parent_checkpoint_id FROM checkpoints "
+            "WHERE thread_id = ? AND checkpoint_ns = '' AND checkpoint_id = ?", (thread_id, checkpoint_id),
+        ) as cur:
+            row = await cur.fetchone()
+        return (_source(row[0]), row[1]) if row else (None, None)
+
+    async def _delete(self, thread_id: str, ids: list[str]) -> None:
+        """Delete ``ids`` of ``thread_id`` and their writes; the caller holds ``self.lock``."""
+        if not ids:
+            return
+        for table in ("checkpoints", "writes"):
+            await self.conn.executemany(
+                f"DELETE FROM {table} WHERE thread_id = ? AND checkpoint_ns = '' AND checkpoint_id = ?",
+                [(thread_id, i) for i in ids])
+        await self.conn.commit()
+
+    async def _reclaim(self) -> None:
+        """Hand freed pages back to the disk; a no-op unless the DB has ``auto_vacuum=INCREMENTAL``."""
+        async with self.conn.execute("PRAGMA incremental_vacuum") as cur:
+            await cur.fetchall()
+
+    async def adelete_thread(self, thread_id: str) -> None:
+        await super().adelete_thread(thread_id)
+        prefix = f"{thread_id}::sub::"
+        bounds = (prefix, prefix[:-1] + ";")  # every id starting with the prefix (";" follows ":")
+        async with self.lock:
+            for table in ("checkpoints", "writes"):
+                await self.conn.execute(f"DELETE FROM {table} WHERE thread_id >= ? AND thread_id < ?", bounds)
+            await self.conn.commit()
+        await self._reclaim()
+
+    async def maintain(self, data_dir: Path) -> None:
+        """A new DB gets incremental auto-vacuum; an older one is swept once, then VACUUMed once
+        (which turns auto-vacuum on). Best-effort: a failure leaves the DB as it was."""
+        try:
+            async with self.conn.execute("SELECT count(*) FROM sqlite_master WHERE name = 'checkpoints'") as cur:
+                fresh = await cur.fetchone() == (0,)
+            if fresh:  # must precede the first table
+                await self.conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
+                await self.conn.execute(f"PRAGMA user_version = {SWEPT}")
+                return
+            if await self._pragma("user_version") < SWEPT:
+                await self._sweep()
+                await self.conn.execute(f"PRAGMA user_version = {SWEPT}")
+            if await self._pragma("auto_vacuum") == 0:
+                live = (await self._pragma("page_count") - await self._pragma("freelist_count")) * \
+                    await self._pragma("page_size")
+                if shutil.disk_usage(data_dir).free < 2 * live:  # VACUUM copies the DB; retried next launch
+                    return
+                await self.conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
+                await self.conn.execute("VACUUM")  # fails while another process writes; retried next launch
+                await self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("checkpoint maintenance skipped: {}", exc)
+
+    async def _pragma(self, name: str) -> int:
+        async with self.conn.execute(f"PRAGMA {name}") as cur:
+            row = await cur.fetchone()
+        return int(row[0]) if row else 0
+
+    async def _sweep(self) -> None:
+        """Apply turn retention to every thread, and drop subagent children whose parent is gone."""
+        rows: dict[str, dict[str, tuple[str | None, str | None]]] = {}
+        async with self.conn.execute(
+            "SELECT thread_id, checkpoint_id, parent_checkpoint_id, metadata FROM checkpoints "
+            "WHERE checkpoint_ns = ''") as cur:
+            async for tid, cid, parent, meta in cur:
+                rows.setdefault(tid, {})[cid] = (_source(meta), parent)
+        async with self.lock:
+            for tid, by_id in rows.items():
+                doomed = [p for src, p in by_id.values()
+                          if src in ("loop", "update") and p in by_id and by_id[p][0] in ("loop", "input")]
+                for i in range(0, len(doomed), 500):  # short transactions: another process may be writing
+                    await self._delete(tid, doomed[i:i + 500])
+            async with self.conn.execute("SELECT DISTINCT thread_id FROM checkpoints") as cur:
+                saved = {r[0] for r in await cur.fetchall()}
+            for tid in saved:
+                if "::sub::" in tid and tid.split("::sub::", 1)[0] not in saved:
+                    for table in ("checkpoints", "writes"):
+                        await self.conn.execute(f"DELETE FROM {table} WHERE thread_id = ?", (tid,))
+                    await self.conn.commit()
 
 
 async def purge_thread(thread_id: str) -> None:

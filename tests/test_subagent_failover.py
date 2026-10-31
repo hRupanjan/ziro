@@ -11,7 +11,7 @@ from ziro.tools.registry import ToolRegistry
 
 class _Graph:
     def __init__(self, model, boom): self.model, self.boom = model, boom
-    async def ainvoke(self, state, config):
+    async def ainvoke(self, state, config, **_kw):
         if self.boom:
             raise RuntimeError(f"model {self.model} unavailable")
         from langchain_core.messages import AIMessage
@@ -151,7 +151,7 @@ async def test_two_routes_run_concurrently_on_two_providers(_wire, monkeypatch):
 
     class _Sync:
         def __init__(self, model): self.model = model
-        async def ainvoke(self, state, config):
+        async def ainvoke(self, state, config, **_kw):
             started.append(self.model)
             if len(started) == 2:
                 both.set()

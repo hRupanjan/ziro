@@ -42,7 +42,7 @@ class _FakeChildGraph:
         self.raise_recursion = raise_recursion
         self.calls: list = []
 
-    async def ainvoke(self, state, config):
+    async def ainvoke(self, state, config, **_kw):
         self.calls.append((state, config))
         if self.raise_recursion:
             raise GraphRecursionError("step limit")
@@ -322,6 +322,34 @@ async def test_run_subagent_returns_child_summary(monkeypatch):
     assert result.agent_id == "researcher"
 
 
+async def test_a_finished_child_runs_on_exit_durability_and_its_thread_is_deleted(monkeypatch):
+    """#241: nothing reads a child's checkpoints once its transcript is saved."""
+    import dataclasses
+
+    from ziro.subagents import orchestrator
+
+    class _Graph(_FakeChildGraph):
+        async def ainvoke(self, state, config, **kw):
+            self.kw = kw
+            return await super().ainvoke(state, config)
+
+    class _Saver:
+        deleted: list[str] = []
+
+        async def adelete_thread(self, thread_id):
+            self.deleted.append(thread_id)
+
+    fake, saver = _Graph(), _Saver()
+    monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake)
+    result = await orchestrator.run_subagent(
+        "researcher", "q", state={"subagent_runs": []}, config=_config(),
+        spawn_ctx=dataclasses.replace(_spawn_ctx(), checkpointer=saver), policy=_policy(),
+    )
+    assert result.status == "completed"
+    assert fake.kw == {"durability": "exit"}
+    assert saver.deleted == [fake.calls[0][1]["configurable"]["thread_id"]]
+
+
 async def test_run_subagent_thread_is_namespaced(monkeypatch):
     from ziro.subagents import orchestrator
 
@@ -507,7 +535,7 @@ async def test_child_exception_surfaces_as_error(monkeypatch):
     from ziro.subagents import orchestrator
 
     class _Boom(_FakeChildGraph):
-        async def ainvoke(self, state, config):
+        async def ainvoke(self, state, config, **_kw):
             raise RuntimeError("kaboom")
 
     monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: _Boom())
@@ -950,7 +978,7 @@ async def test_failover_fires_post_model_switch_with_source_auto(monkeypatch):
     class _FailFirst(_FakeChildGraph):
         n = 0
 
-        async def ainvoke(self, state, config):
+        async def ainvoke(self, state, config, **_kw):
             type(self).n += 1
             if type(self).n == 1:
                 raise RuntimeError("first model down")
