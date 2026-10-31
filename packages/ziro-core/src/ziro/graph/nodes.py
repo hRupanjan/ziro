@@ -1543,7 +1543,8 @@ def make_dynamic_tool_node(
                             if max_tool_message_tokens and max_tool_message_tokens > 0 else None)
                     text += f"\n\n{_cap_tool_text(lsp_block, room)}"
                 out_messages.append(ToolMessage(text, tool_call_id=call_id))
-                art = getattr(result, "artifact", None)
+                # a post_tool rewrite replaces `result` with plain text: the tool's own artifact is the media
+                art = getattr(result, "artifact", None) or getattr(tool_answer, "artifact", None)
                 if isinstance(art, dict) and is_media_block(art):
                     media_artifacts.append(art)
 
