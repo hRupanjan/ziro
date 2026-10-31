@@ -41,7 +41,7 @@ def captured(monkeypatch, tmp_path):
     seen: dict = {"ids": [], "profiles": []}
 
     class G:
-        async def ainvoke(self, state, config):
+        async def ainvoke(self, state, config, **_kw):
             from langchain_core.messages import AIMessage
 
             return {"messages": [state["messages"][0], AIMessage(content="DONE")]}

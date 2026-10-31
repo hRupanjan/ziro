@@ -121,7 +121,10 @@ pyproject.toml                 # virtual workspace root: publishes nothing; dev 
 
 ## Runtime modes (by `DATABASE_URL` env)
 
-- **Dev** (unset): `SqliteStore` (`./data/memories.db`) + `AsyncSqliteSaver` (`./data/checkpoints.db`), FAISS.
+- **Dev** (unset): `SqliteStore` (`./data/memories.db`) + `RetainingSqliteSaver` (`./data/checkpoints.db`), FAISS.
+  The saver (`memory/checkpointer.py`, #241) keeps only each turn's end once the next turn starts (resume
+  reads the newest row, fork reads turn ends), deletes `<id>::sub::*` with the thread, and sweeps + VACUUMs
+  an older DB once (`PRAGMA user_version`). Subagent children run `durability="exit"` and are deleted after the run.
 - **Prod** (set): `PostgresStore` + `AsyncPostgresSaver`, PGVector.
 
 ## Agent loop (`ziro/graph/graph.py`)

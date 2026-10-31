@@ -25,7 +25,7 @@ class _Graph:
     def __init__(self, model, seen):
         self.model, self.seen = model, seen
 
-    async def ainvoke(self, state, config):
+    async def ainvoke(self, state, config, **_kw):
         from langchain_core.messages import AIMessage
 
         self.seen.append(config)

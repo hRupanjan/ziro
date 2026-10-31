@@ -40,7 +40,7 @@ class _FakeChildGraph:
     touching an LLM, so ``run_subagent`` runs its real body through to the
     ``status="completed"`` return (and therefore the fire-site)."""
 
-    async def ainvoke(self, state, config):
+    async def ainvoke(self, state, config, **_kw):
         from langchain_core.messages import AIMessage
 
         return {"messages": [AIMessage(content="done")]}

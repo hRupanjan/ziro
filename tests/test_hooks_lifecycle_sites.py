@@ -83,7 +83,7 @@ def _run_scout(monkeypatch):
     inputs = []
 
     class Child(_FakeChildGraph):
-        async def ainvoke(self, inp, cfg):
+        async def ainvoke(self, inp, cfg, **_kw):
             inputs.append((inp["messages"][0].content, dict(cfg["configurable"])))
             return {"messages": [HumanMessage("t"), AIMessage(f"done {len(inputs)}")]}
 
@@ -204,7 +204,7 @@ def test_subagent_stop_continuations_are_capped(monkeypatch):
     calls = []
 
     class Child(_FakeChildGraph):
-        async def ainvoke(self, inp, cfg):
+        async def ainvoke(self, inp, cfg, **_kw):
             calls.append(1)
             return {"messages": [AIMessage("done")]}
 
@@ -218,7 +218,7 @@ def test_failed_stop_continuation_keeps_the_first_reply(monkeypatch):
     calls = []
 
     class Child(_FakeChildGraph):
-        async def ainvoke(self, inp, cfg):
+        async def ainvoke(self, inp, cfg, **_kw):
             calls.append(1)
             if len(calls) > 1:
                 raise RuntimeError("boom")

@@ -74,7 +74,7 @@ class _Graph:
     def __init__(self):
         self.calls = []
 
-    async def ainvoke(self, state, config):
+    async def ainvoke(self, state, config, **_kw):
         from langchain_core.messages import AIMessage
 
         self.calls.append((state, config))
