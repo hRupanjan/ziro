@@ -124,8 +124,10 @@ async def test_delete_thread_takes_its_subagent_children_only(ws):
         await cp.adelete_thread("t")
     con = sqlite3.connect(_db())
     left = {r[0] for r in con.execute("SELECT DISTINCT thread_id FROM checkpoints")}
+    free = con.execute("PRAGMA freelist_count").fetchone()[0]
     con.close()
     assert left == {"tt", "t:x", "u::sub::coder::1-abc::m0"}
+    assert free == 0  # the deleted rows' pages went back to the disk
 
 
 async def test_a_new_db_gets_incremental_auto_vacuum(ws):

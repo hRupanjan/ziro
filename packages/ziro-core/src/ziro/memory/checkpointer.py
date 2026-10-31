@@ -89,8 +89,9 @@ class RetainingSqliteSaver(AsyncSqliteSaver):
 
     async def _reclaim(self) -> None:
         """Hand freed pages back to the disk; a no-op unless the DB has ``auto_vacuum=INCREMENTAL``."""
-        async with self.conn.execute("PRAGMA incremental_vacuum") as cur:
-            await cur.fetchall()
+        # a cursor steps the pragma once, freeing one page; a script runs it to the end
+        async with self.conn.executescript("PRAGMA incremental_vacuum;"):
+            pass
 
     async def adelete_thread(self, thread_id: str) -> None:
         await super().adelete_thread(thread_id)
