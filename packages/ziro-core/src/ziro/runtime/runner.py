@@ -715,21 +715,11 @@ class TurnRunner:
             active_ids=effective_active_ids(self.thread_id, gate=self.plugin_gate))
         self.mcp_manager = McpManager(registry, mcp_cfg)
         self._registry = registry
-        # F25: MCP connects in the background in interactive mode (tools appear live as servers come
-        # online) and is awaited headless (the single turn needs the full surface). Interactive starts
-        # it BEFORE wiring the graph: servers spawn and resolve while the subagent menu builds, instead
-        # of after. The wiring is synchronous on this loop, so no MCP tool lands mid-build and the
-        # menu (part of the cached prompt prefix) stays the same on every launch.
-        if self.interactive:
-            await self._connect_mcp()
-            # Two yields: connect_all starts, then each server runs to its first network wait (a process
-            # spawned, a DNS lookup handed to a thread). A connect needs round trips, so none can finish
-            # and ingest tools before the wiring below.
-            for _ in range(2):
-                await asyncio.sleep(0)
+        # F25: wire the graph with LOCAL tools FIRST so the UI can paint, THEN connect
+        # MCP — backgrounded in interactive mode (tools appear live as servers come
+        # online), awaited headless (the single turn needs the full surface).
         self._wire_graph(llm)
-        if not self.interactive:
-            await self._connect_mcp()
+        await self._connect_mcp()
 
     async def _connect_mcp(self) -> None:
         """F25: connect MCP servers. Interactive → BACKGROUND task (the UI paints

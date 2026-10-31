@@ -1206,3 +1206,57 @@ async def test_esc_on_the_custom_provider_screens_cancels_back_to_the_provider_l
         await pilot.pause()
         assert screen._section() == "provider"
         assert "custom" not in str(screen.query_one("#wizard-dots", Static).render())
+
+
+async def test_esc_out_of_a_saved_custom_form_brings_the_key_step_back(iso, monkeypatch):
+    """A saved form drops "key"; backing into it and pressing Esc must not skip the key for the next provider."""
+    from ziro_cli.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(120, 32)) as pilot:
+        await pilot.pause()
+        screen = app.screen
+        screen._sections.insert(1, "custom_style")
+        screen._sections.insert(2, "custom_form")
+        screen._idx = 2
+        screen._show_section()
+        await pilot.pause()
+        monkeypatch.setattr("ziro.llm.custom.commit_custom_provider", lambda **kw: None)
+        screen.query_one("#wizard-custom-label", wz.Input).value = "mine"
+        screen._submit_custom_form()
+        await pilot.pause()
+        assert "key" not in screen._sections
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+        assert screen._section() == "custom_form"
+        await pilot.press("escape")
+        await pilot.pause()
+        assert screen._section() == "provider"
+        assert screen._sections[screen._idx + 1] == "key"
+
+
+async def test_tier_section_says_blank_is_allowed_while_the_catalog_loads(iso, monkeypatch):
+    import threading
+
+    from textual.widgets import Static
+
+    from ziro_cli.tui.screens import wizard as wz
+
+    release = threading.Event()
+    monkeypatch.setattr(wz, "_load_model_ids", lambda provider=None: release.wait(5) and [])
+    app = _Host(lambda: wz.WizardScreen(sections=("planning_model",)))
+    async with app.run_test(size=(120, 32)) as pilot:
+        await pilot.pause()
+        assert "Optional: blank uses" in str(app.screen.query_one("#wizard-model-hint", Static).render())
+        release.set()
+
+
+async def test_a_catalog_landing_after_the_wizard_finished_is_ignored(iso):
+    from ziro_cli.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.WizardScreen(sections=("model",)))
+    async with app.run_test(size=(120, 32)) as pilot:
+        await pilot.pause()
+        screen = app.screen
+        screen._idx = len(screen._sections)  # what _advance leaves when the last section is done
+        screen._models_loaded(screen._provider, "model", ["late/model"])  # must not raise IndexError
