@@ -33,21 +33,32 @@ def escape_env(text: str) -> str:
     return re.sub(r"<(/?env\b)", r"&lt;\1", escape_context(text), flags=re.IGNORECASE)
 
 
+# measured on Langfuse test-181 ("hi" in the ziro repo, 60 replays each): 17/60 replies recited the project, 7/60 with this
+SECTION_LEADS: dict[str, str] = {
+    "agents_md": "Rules for working in this project. Apply them when a task touches it; they are not a topic to bring up.",
+}
+
+
 def _title(key: str) -> str:
     return escape_context(SECTION_TITLES.get(key, key))
+
+
+def _body(key: str, text: str) -> str:
+    lead = SECTION_LEADS.get(key)
+    return f"{lead}\n{escape_context(text)}" if lead else escape_context(text)
 
 
 def render_full(sections: Sequence[tuple[str, str]], summary: str) -> str:
     blocks = []
     if summary:
         blocks.append("## Summary of earlier conversation\n" + escape_context(summary))
-    blocks.extend(f"## {_title(key)}\n{escape_context(text)}" for key, text in sections)
+    blocks.extend(f"## {_title(key)}\n{_body(key, text)}" for key, text in sections)
     return "\n\n".join(blocks)
 
 
 def render_changes(changes: Sequence[tuple[str, str | None]]) -> str:
     return "\n\n".join(
-        f"## {_title(key)} (removed)" if text is None else f"## {_title(key)} (changed)\n{escape_context(text)}"
+        f"## {_title(key)} (removed)" if text is None else f"## {_title(key)} (changed)\n{_body(key, text)}"
         for key, text in changes
     )
 
