@@ -791,18 +791,34 @@ def _start_import_prewarm() -> threading.Thread:
     pickers are on screen, so the engine build that follows finds them cached:
     the graph stack (~0.4 s), langchain_openai + openai's lazily imported chat
     resources (~1.3 s of _build_llm) and langfuse (TurnRunner.__init__). Imports
-    only, no clients. The build thread joins this before it imports, so a slow
+    only, no clients; plugin discovery warms beside it. The build thread joins this before it imports, so a slow
     prewarm never races it into a half-initialised module."""
     def _run() -> None:
         try:
             import langchain_openai  # noqa: F401
             import langfuse.langchain  # noqa: F401  (TurnRunner.__init__, ~1.7 s)
             import openai.resources.chat  # noqa: F401
+            import tiktoken
 
             import ziro.runtime.runner  # noqa: F401
+
+            # the encoding the compaction count falls back to for non-OpenAI models (~0.17 s to decode)
+            tiktoken.get_encoding("cl100k_base")
         except Exception:  # noqa: BLE001 — best-effort; the build imports for real
             pass
 
+    def _plugins() -> None:
+        # Plugin discovery (~1.6 s with 58 plugins on Windows, mostly path syscalls) depends on the
+        # workspace and home only, never on the pick; the engine build then finds the cached registry.
+        # Its own thread: syscalls release the GIL, so it overlaps the imports instead of queueing after them.
+        try:
+            from ziro.plugins.discovery import get_registry
+
+            get_registry()
+        except Exception:  # noqa: BLE001 — best-effort; the build discovers for real
+            pass
+
+    threading.Thread(target=_plugins, name="ziro-prewarm-plugins", daemon=True).start()
     t = threading.Thread(target=_run, name="ziro-prewarm", daemon=True)
     t.start()
     return t

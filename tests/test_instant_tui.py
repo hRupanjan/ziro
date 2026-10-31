@@ -41,10 +41,12 @@ def test_main_import_is_torch_free():
 
 def test_import_prewarm_is_torch_free():
     """The picker-time prewarm imports the graph stack + langchain_openai +
-    langfuse: it must load them and stay torch-free."""
+    langfuse and builds the plugin registry: it must do both and stay torch-free."""
     code = (
-        "import sys, ziro_cli.main as M; M._start_import_prewarm().join(); "
+        "import sys, threading, ziro_cli.main as M; M._start_import_prewarm().join(); "
+        "[t.join() for t in threading.enumerate() if t.name == 'ziro-prewarm-plugins']; "
         "assert 'ziro.runtime.runner' in sys.modules and 'langchain_openai' in sys.modules; "
+        "from ziro.plugins import discovery; assert discovery._REGISTRY is not None, 'plugins not warmed'; "
         "assert 'torch' not in sys.modules, 'prewarm pulled torch'"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
