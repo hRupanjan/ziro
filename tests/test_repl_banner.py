@@ -25,3 +25,17 @@ def test_render_banner_contains_wordmark_and_session_without_raising():
     assert "researcher" in out
     assert "gpt-4o" in out
     assert "dev_researcher_abc123" in out
+
+
+def test_repl_never_leaves_the_resync_coroutine_unawaited():
+    """#173: switch_thread queues a coroutine at startup; a Ctrl-C before any slash command
+    must not leave it for the GC (a "never awaited" warning). Checked statically, like the
+    exit drain: the rich REPL cannot be driven without a TTY."""
+    import inspect
+
+    from ziro_cli import main as main_mod
+
+    source = inspect.getsource(main_mod.chat)
+    switch = source.index("session.switch_thread(thread_id)")
+    assert source.index("await coro", switch) < source.index("_producer", switch)  # drained at startup
+    assert ".close()" in source[source.index("producer.cancel()"):source.index("Goodbye")]  # closed on teardown
