@@ -61,6 +61,9 @@ class _ForkLibrary(SubagentLibrary):
     def profile(self, agent_id: str) -> ProfileLike:
         return self._extra[agent_id] if agent_id in self._extra else self._base.profile(agent_id)
 
+    def _profile(self, agent_id: str) -> ProfileLike:  # profiles(): catalog() already refreshed the base
+        return self._extra[agent_id] if agent_id in self._extra else self._base._profile(agent_id)
+
     def catalog(self, include_disabled: bool = True) -> list[AgentMeta]:
         metas = [m for m in self._base.catalog(include_disabled) if m.agent_id not in self._extra]
         return metas + [AgentMeta(i, p.name, p.description, True, "fork", "host", None) for i, p in self._extra.items()]
