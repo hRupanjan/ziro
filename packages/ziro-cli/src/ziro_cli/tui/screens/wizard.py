@@ -58,6 +58,7 @@ def _load_model_ids(provider: str) -> list[str]:
         return []
 
 _CUSTOM_PROVIDER_OPTION = "+ Add custom…"
+_DOT_LABELS = {"custom_style": "custom style", "custom_form": "connection"}
 
 _TITLES = {
     "provider": "LLM provider  ·  Esc to skip",
@@ -167,6 +168,7 @@ class WizardScreen(ModalScreen[bool | str]):
         # shows a hint instead; a SECOND CONSECUTIVE Esc quits the app outright. ANY
         # other interaction (typing, picking an option, …) disarms it again.
         self._esc_quit_armed = False
+        self._dropped_key = False  # a saved custom form removed "key"; Esc back out of it restores it
 
     # ---- layout -----------------------------------------------------------
     def compose(self) -> ComposeResult:
@@ -189,7 +191,7 @@ class WizardScreen(ModalScreen[bool | str]):
         body.remove_children()
         sec = self._section()
         dots = "  ".join(
-            ("●" if i == self._idx else "○") + " " + name
+            ("●" if i == self._idx else "○") + " " + _DOT_LABELS.get(name, name).replace("_", " ")
             for i, name in enumerate(self._sections)
         )
         self.query_one("#wizard-dots", Static).update(dots)
@@ -229,7 +231,7 @@ class WizardScreen(ModalScreen[bool | str]):
             body.mount(Input(password=True, placeholder="sk-…",
                               id="wizard-key-input"))
         elif sec == "model" or sec in TIER_SECTIONS:
-            self._all_models = _load_model_ids(self._provider)
+            self._all_models = []  # filled by _fetch_models: the catalog can be a network fetch
             env_var = _model_env_var(self._provider, sec)
             # /settings pre-fills the "model" row from the thread's active model, but
             # only while still on the thread's provider (a mid-flow provider switch
@@ -240,27 +242,13 @@ class WizardScreen(ModalScreen[bool | str]):
                 else ""
             )
             current = self._staged.get(env_var) or seed_model or os.environ.get(env_var, "") or ""
-            if sec == "model":
-                hint = (
-                    "Type to filter the live model list, pick one, or type a custom id (Enter):"
-                    if self._all_models
-                    else "Catalog unavailable: type a model id (Enter), or Esc to skip:"
-                )
-            else:
-                from ziro.core.config import get_default_model
-
-                fallback = get_default_model(self._provider)
-                hint = (
-                    f"Optional: blank uses '{fallback}' (this provider's default model) "
-                    "for this tier. Type to filter, pick, or type a custom id (Enter):"
-                )
-            body.mount(Static(hint))
+            body.mount(Static(self._model_hint(sec, None), id="wizard-model-hint"))
             body.mount(Input(value=current, placeholder="filter or custom model id",
                               id="wizard-model-input"))
             # markup=False: model ids are external catalog data, not code markup.
             body.mount(OptionList(id="wizard-model-list", markup=False))
-            self._refresh_model_options(current)
             self.query_one("#wizard-model-input", Input).focus()
+            self._fetch_models(self._provider, sec)
         elif sec == "theme":
             from ziro_cli.tui.theme import active, discover_palettes, theme_choices
 
@@ -350,6 +338,36 @@ class WizardScreen(ModalScreen[bool | str]):
             return
         self._show_section()
 
+    @work(thread=True, group="wizard-models")
+    def _fetch_models(self, provider: str, sec: str) -> None:
+        """The catalog off the UI thread (a first fetch is a network call, 5 s at worst offline)."""
+        self.app.call_from_thread(self._models_loaded, provider, sec, _load_model_ids(provider))
+
+    def _models_loaded(self, provider: str, sec: str, models: list[str]) -> None:
+        # the user moved on before the catalog arrived (a finished wizard leaves _idx past the end)
+        if self._idx >= len(self._sections) or self._section() != sec or self._provider != provider:
+            return
+        self._all_models = models
+        try:
+            self.query_one("#wizard-model-hint", Static).update(self._model_hint(sec, models))
+            self._refresh_model_options(self.query_one("#wizard-model-input", Input).value)
+        except Exception:  # noqa: BLE001 - the section was torn down between the check and the update
+            pass
+
+    def _model_hint(self, sec: str, models: list[str] | None) -> str:
+        """``models`` is None while the catalog loads."""
+        if sec != "model":
+            from ziro.core.config import get_default_model
+
+            tail = "type a model id meanwhile (the list is loading)" if models is None \
+                else "Type to filter, pick, or type a custom id"
+            return (f"Optional: blank uses '{get_default_model(self._provider)}' (this provider's default model) "
+                    f"for this tier. {tail} (Enter):")
+        if models is None:
+            return "Loading the model list… type a model id meanwhile (Enter):"
+        return ("Type to filter the live model list, pick one, or type a custom id (Enter):" if models
+                else "Catalog unavailable: type a model id (Enter), or Esc to skip:")
+
     def _refresh_model_options(self, filt: str) -> None:
         """Filter-as-you-type over the live model list (mirrors the in-chat
         ModelPickerModal). Capped so a huge catalog stays responsive."""
@@ -396,6 +414,14 @@ class WizardScreen(ModalScreen[bool | str]):
             )
             return
         self._esc_quit_armed = False
+        if self._section() in ("custom_style", "custom_form"):  # "Esc to cancel": back to the provider list
+            self._sections = [s for s in self._sections if s not in ("custom_style", "custom_form")]
+            self._idx = self._sections.index("provider")
+            if self._dropped_key:  # a saved form dropped the key step; the provider picked next needs it back
+                self._sections.insert(self._idx + 1, "key")
+                self._dropped_key = False
+            self._show_section()
+            return
         self._revert_theme_preview()
         self._advance()
 
@@ -569,6 +595,7 @@ class WizardScreen(ModalScreen[bool | str]):
         # "key" section if the flow still has one ahead of us.
         if "key" in self._sections[self._idx + 1:]:
             self._sections.remove("key")
+            self._dropped_key = True
         self._advance()
 
 

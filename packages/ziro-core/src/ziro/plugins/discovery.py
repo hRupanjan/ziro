@@ -643,6 +643,7 @@ def _skill_entries(p: Plugin) -> list[tuple[str, Path, bool]]:
     if base is None:
         return []
     out: list[tuple[str, Path, bool]] = []
+    root: Path | None = None  # resolved once per plugin, not per skill (each resolve is 2 syscalls on Windows)
     for comp in p.components:
         if comp.kind != "skill":
             continue
@@ -650,7 +651,8 @@ def _skill_entries(p: Plugin) -> list[tuple[str, Path, bool]]:
         sid = str(comp.payload.get("skill_id") or rel.parent.name)
         d = base / rel.parent
         try:
-            inside = d.resolve().is_relative_to(base.resolve())
+            root = root or base.resolve()
+            inside = d.resolve().is_relative_to(root)
         except (OSError, ValueError, RuntimeError):  # symlink loop, NUL byte: unusable, never raise
             inside = False
         if inside:
