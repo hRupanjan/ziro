@@ -1251,12 +1251,33 @@ async def test_tier_section_says_blank_is_allowed_while_the_catalog_loads(iso, m
         release.set()
 
 
-async def test_a_catalog_landing_after_the_wizard_finished_is_ignored(iso):
+async def test_a_catalog_landing_after_the_wizard_finished_is_ignored(iso, monkeypatch):
+    """Type an id and press Enter before the catalog arrives (the hint invites it): the wizard finishes,
+    then the late catalog must not raise IndexError (a worker error exits the app)."""
+    import threading
+
     from ziro_cli.tui.screens import wizard as wz
 
-    app = _Host(lambda: wz.WizardScreen(sections=("model",)))
-    async with app.run_test(size=(120, 32)) as pilot:
+    release, done = threading.Event(), threading.Event()
+
+    def slow(provider=None):
+        release.wait(5)
+        done.set()
+        return ["late/model"]
+
+    monkeypatch.setattr(wz, "_load_model_ids", slow)
+    app = _Host(lambda: wz.SettingsScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("down", "down", "enter")   # the "model" row
         await pilot.pause()
         screen = app.screen
-        screen._idx = len(screen._sections)  # what _advance leaves when the last section is done
-        screen._models_loaded(screen._provider, "model", ["late/model"])  # must not raise IndexError
+        assert isinstance(screen, wz.WizardScreen)
+        screen.query_one("#wizard-model-input", wz.Input).value = "typed/model"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert screen._idx >= len(screen._sections)  # finished
+        screen._models_loaded(screen._provider, "model", ["late/model"])  # the callback the worker would make
+        release.set()
+        done.wait(5)
+        await pilot.pause()
