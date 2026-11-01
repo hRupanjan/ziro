@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import threading
 from collections.abc import Callable, Collection, Iterable, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -82,7 +83,11 @@ class SkillLibrary:
     def refresh(self, force: bool = False) -> bool:
         root = self._root_lib()
         rebuilt = False
-        with root._lock:
+        with root._lock, ExitStack() as passes:
+            for source in root.sources:  # optional hook: share one scan across this refresh's lookups
+                scan_pass = getattr(source, "scan_pass", None)
+                if callable(scan_pass):
+                    passes.enter_context(scan_pass())
             first_build = not hasattr(root, "_merged")
             diagnostics: list[Diagnostic] = []
             merged: dict[str, tuple[SkillMeta, str, Source]] = {}

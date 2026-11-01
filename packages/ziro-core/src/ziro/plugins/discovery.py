@@ -20,7 +20,9 @@ import os
 import re
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, TypedDict, Unpack
 from urllib.parse import quote, quote_plus, urlsplit
@@ -660,13 +662,45 @@ def _skill_entries(p: Plugin) -> list[tuple[str, Path, bool]]:
     return out
 
 
+# Set by skill_scan_pass(): {plugin id: (plugin, its _skill_entries)} for the pass, else None.
+_ENTRIES_PASS: ContextVar[dict[str, tuple[Plugin, list[tuple[str, Path, bool]]]] | None] = ContextVar(
+    "_ENTRIES_PASS", default=None)
+
+
+@contextmanager
+def skill_scan_pass() -> Iterator[None]:
+    """Scan each plugin's skill dirs once for the whole block instead of on every lookup.
+
+    A skill library refresh asks for the plugin roots, single dirs and owners several
+    times per skill; without this the /skills popup re-walked (and re-resolved) every
+    plugin per skill and froze the TUI. Reads still re-check containment (``local_path``)."""
+    if _ENTRIES_PASS.get() is not None:
+        yield
+        return
+    token = _ENTRIES_PASS.set({})
+    try:
+        yield
+    finally:
+        _ENTRIES_PASS.reset(token)
+
+
+def _entries(p: Plugin) -> list[tuple[str, Path, bool]]:
+    memo = _ENTRIES_PASS.get()
+    if memo is None:
+        return _skill_entries(p)
+    hit = memo.get(p.id)
+    if hit is None or hit[0] is not p:  # a registry reload mid-pass yields new Plugin objects
+        hit = memo[p.id] = (p, _skill_entries(p))
+    return hit[1]
+
+
 def enabled_plugin_skill_roots() -> list[Path]:
     """The skill roots (parents of multi-skill dirs) of every INSTALLED plugin (the
     union, activation is gated per-thread at search time, F-thread-plugins).
     Registry order, deduped; ``_REGISTRY`` None -> []."""
     out: list[Path] = []
     for p in _surface_plugins():
-        for _, d, single in _skill_entries(p):
+        for _, d, single in _entries(p):
             if not single and d.parent not in out:
                 out.append(d.parent)
     return out
@@ -677,7 +711,7 @@ def enabled_plugin_skill_dirs() -> dict[str, Path]:
     or the plugin root). First plugin wins. ``_REGISTRY`` None -> {}."""
     out: dict[str, Path] = {}
     for p in _surface_plugins():
-        for sid, d, single in _skill_entries(p):
+        for sid, d, single in _entries(p):
             if single:
                 out.setdefault(sid, d)
     return out
@@ -691,7 +725,7 @@ def plugin_skill_owners() -> dict[str, str]:
     out: dict[str, str] = {}
     for want_single in (False, True):
         for p in _surface_plugins():
-            for sid, _, single in _skill_entries(p):
+            for sid, _, single in _entries(p):
                 if single == want_single:
                     out.setdefault(sid, p.id)
     return out
