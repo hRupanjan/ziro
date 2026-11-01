@@ -98,7 +98,10 @@ class SkillsModal(ModalScreen[None]):
             skills, error = None, f"{type(exc).__name__}: {exc}"
         if not self.is_attached:  # closed before the library finished loading
             return
+        # Taken before any await: the popup can close mid-mount, and a query on a
+        # torn-down screen raises NoMatches, which would fail the worker and the app.
         box = self.query_one("#skills-list", VerticalScroll)
+        heading = self.query_one("#skills-title", Static)
         if skills is None:
             from rich.markup import escape
 
@@ -109,9 +112,11 @@ class SkillsModal(ModalScreen[None]):
             self._skills = skills
             await box.mount_all(self._entries(skills))
             title = self._title()
+        if not self.is_attached:
+            return
         # The loader and title change only once the entries are mounted: no blank flash.
         await box.query("#skills-loading").remove()
-        self.query_one("#skills-title", Static).update(title)
+        heading.update(title)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss(None)

@@ -1406,15 +1406,20 @@ async def test_skills_popup_shows_a_load_error_instead_of_spinning(monkeypatch):
         raise OSError("disk gone")
 
     monkeypatch.setattr("ziro.core.skills_catalog.list_skills", broken)
+    from ziro_cli.tui.skills_panel import SkillsModal
+
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         app.action_open_skills()
-        await app.screen.workers.wait_for_complete()
         await pilot.pause()
-        assert not app.screen.query(LoadingIndicator)
-        assert "unavailable" in str(app.screen.query_one("#skills-title", Static).render())
-        assert any("disk gone" in str(s.render()) for s in app.screen.query("#skills-list Static"))
+        modal = app.screen  # the modal's own workers, not the chat screen's
+        assert isinstance(modal, SkillsModal)
+        await modal.workers.wait_for_complete()
+        await pilot.pause()
+        assert not modal.query(LoadingIndicator)
+        assert "unavailable" in str(modal.query_one("#skills-title", Static).render())
+        assert any("disk gone" in str(s.render()) for s in modal.query("#skills-list Static"))
 
 
 async def test_skills_popup_closed_while_loading_is_harmless(monkeypatch):
@@ -1437,6 +1442,39 @@ async def test_skills_popup_closed_while_loading_is_harmless(monkeypatch):
         await modal.workers.wait_for_complete()
         await pilot.pause()
         assert not isinstance(app.screen, SkillsModal)
+
+
+async def test_skills_popup_closed_while_entries_mount_is_harmless(monkeypatch):
+    """Windows CI caught the race: the popup closed between the worker's awaits and
+    its title update raised NoMatches, which fails the worker and the whole app."""
+    from ziro.core.skills_catalog import SkillInfo
+    from ziro_cli.tui.skills_panel import SkillsModal
+
+    monkeypatch.setattr(
+        "ziro.core.skills_catalog.list_skills",
+        lambda **kw: [SkillInfo(name="X", description="d", skill_id="x", path=None)],  # type: ignore[arg-type]
+    )
+    real_entries, modals = SkillsModal._entries, []
+
+    def entries_then_close(self, skills):
+        modals.append(self)
+        self.app.pop_screen()  # lands while the worker awaits the mount
+        return real_entries(self, skills)
+
+    monkeypatch.setattr(SkillsModal, "_entries", entries_then_close)
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.action_open_skills()
+        for _ in range(50):
+            if modals:
+                break
+            await pilot.pause()
+        [modal] = modals
+        await modal.workers.wait_for_complete()
+        await pilot.pause()
+        assert not isinstance(app.screen, SkillsModal)
+        assert app.is_running  # a failed worker would have exited the app
 
 
 async def test_skills_modal_close_button_dismisses(monkeypatch):
