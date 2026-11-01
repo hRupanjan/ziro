@@ -295,19 +295,21 @@ def _filter_plugin_skills(results: list, config: Optional[RunnableConfig]) -> li
     (not owned by any plugin) always pass. Fails OPEN: any plugin-layer error
     degrades to no filtering — ``search_skills`` is a core tool bound every turn,
     so a plugin-layer failure must never raise into a turn."""
-    from ziro.plugins.discovery import plugin_skill_config_block, plugin_skill_owners
+    from ziro.plugins.discovery import plugin_skill_config_block, plugin_skill_owners, skill_scan_pass
 
     try:
         active = _plugin_active_ids(config)
         if active is None:
             return results
-        owners = plugin_skill_owners()
-        kept = []
-        for d in results:
-            name = d.metadata.get("skill_name", "")
-            owner = owners.get(name)
-            if owner is None or (owner in active and plugin_skill_config_block(name) is None):
-                kept.append(d)
+        # plugin_skill_config_block rescans every plugin per hit; one pass shares the scan.
+        with skill_scan_pass():
+            owners = plugin_skill_owners()
+            kept = []
+            for d in results:
+                name = d.metadata.get("skill_name", "")
+                owner = owners.get(name)
+                if owner is None or (owner in active and plugin_skill_config_block(name) is None):
+                    kept.append(d)
         return kept
     except Exception:  # noqa: BLE001 — fail open: plugin layer never breaks a turn
         return results

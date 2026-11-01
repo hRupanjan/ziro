@@ -177,7 +177,7 @@ def test_list_skills_scans_each_plugin_once(tmp_path: Path, monkeypatch):
         assert len(list_skills()) == n
         return calls
 
-    assert scans(20) == 20
+    assert (scans(5), scans(20)) == (5, 20)  # one scan per plugin, linear in plugin count
 
 
 def test_list_skills_no_plugin_roots_when_registry_unbuilt(tmp_path: Path, monkeypatch):

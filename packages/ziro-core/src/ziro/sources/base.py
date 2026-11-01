@@ -15,6 +15,13 @@ SKIP_DIRS = frozenset({"__pycache__", "node_modules"})
 
 @runtime_checkable
 class Source(Protocol):
+    """A skill/subagent source.
+
+    Optional hook, not declared here so existing sources stay valid: ``scan_pass()``
+    returning a context manager. ``SkillLibrary.refresh`` holds it for the whole
+    refresh, so a source can share one expensive scan across its per-skill lookups
+    (``ZiroDefaults`` uses it for plugin skill dirs)."""
+
     id: str
 
     def files(self, prefix: str) -> list[str]: ...
