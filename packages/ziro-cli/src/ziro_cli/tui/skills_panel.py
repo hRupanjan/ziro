@@ -15,12 +15,16 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
+from rich.console import Group, RenderableType
+from rich.markdown import Markdown as RichMarkdown
+from rich.markup import escape
+from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widget import Widget
-from textual.widgets import Button, LoadingIndicator, Markdown, Static
+from textual.widgets import Button, LoadingIndicator, Static
 
 from ziro_cli.tui.theme import active
 from ziro.core.skills_catalog import skill_source_tag
@@ -70,20 +74,23 @@ class SkillsModal(ModalScreen[None]):
             p = active()
             return [Static(f"[{p.muted}]No skills found. Add skills under skills/"
                            f"<name>/SKILL.md.[/{p.muted}]")]
+        muted = active().muted
         out: list[Widget] = []
         for sk in skills:
             # One bordered entry per skill: bold accent name (with its id)
             # over the description rendered as Markdown (muted, subordinate).
+            # A single Static per entry: a Markdown widget plus a container each
+            # took about 1.5 s to lay out for 68 skills.
             title = (
-                f"[b]{sk.name}[/b]  [dim]{sk.skill_id}[/dim]"
+                f"[b]{escape(sk.name)}[/b]  [dim]{escape(sk.skill_id)}[/dim]"
                 if sk.skill_id != sk.name
-                else f"[b]{sk.name}[/b]"
+                else f"[b]{escape(sk.name)}[/b]"
             )
-            title += f"  [dim]· {skill_source_tag(sk)}[/dim]"
-            parts: list[Widget] = [Static(title, classes="skill-name")]
+            title += f"  [dim]· {escape(skill_source_tag(sk))}[/dim]"
+            body: list[RenderableType] = [Text.from_markup(title)]
             if sk.description:
-                parts.append(Markdown(sk.description, classes="skill-desc"))
-            out.append(Vertical(*parts, classes="skill-entry"))
+                body.append(RichMarkdown(sk.description, style=muted))
+            out.append(Static(Group(*body), classes="skill-entry"))
         return out
 
     @work(exclusive=True, group="skills-load")
@@ -103,8 +110,6 @@ class SkillsModal(ModalScreen[None]):
         box = self.query_one("#skills-list", VerticalScroll)
         heading = self.query_one("#skills-title", Static)
         if skills is None:
-            from rich.markup import escape
-
             p = active()
             await box.mount(Static(f"[{p.muted}]Could not load the skills library: {escape(error)}[/{p.muted}]"))
             title = "Skills: unavailable"

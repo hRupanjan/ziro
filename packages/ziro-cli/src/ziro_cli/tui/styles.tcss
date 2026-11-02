@@ -373,17 +373,12 @@ OAuthPromptModal, PluginPanel, PluginInfoModal, PluginConfigModal {
 #skills-list { height: auto; max-height: 20; margin-top: 1; }
 /* Shown while the library loads on a worker thread; 1fr would collapse in an auto-height list. */
 #skills-loading { height: 3; color: $primary; }
-/* One block per skill, separated by a blank row + a hairline rule. */
+/* One block per skill (a single Static: bold name line over a muted description),
+   separated by a blank row + a hairline rule. */
 .skill-entry {
     height: auto;
+    color: $foreground;
     margin-bottom: 1;
     padding-bottom: 1;
     border-bottom: solid $secondary;
-}
-.skill-name { color: $foreground; text-style: bold; }
-.skill-desc {
-    color: $text-muted;
-    background: $surface;
-    margin: 0;
-    padding: 0;
 }
