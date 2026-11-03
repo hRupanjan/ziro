@@ -1396,7 +1396,35 @@ async def test_skills_popup_loads_off_the_ui_thread_with_a_loader(monkeypatch):
         assert loader_thread and loader_thread[0] is not threading.main_thread()
         assert not app.screen.query(LoadingIndicator)
         assert "1 available" in str(app.screen.query_one("#skills-title", Static).render())
-        assert "Deep Research" in str(app.screen.query_one(".skill-name", Static).render())
+        entry = app.screen.query_one(".skill-entry", Static)
+        drawn = "\n".join(entry.render_line(y).text for y in range(entry.size.height))
+        assert "Deep Research" in drawn
+
+
+async def test_skills_popup_entry_renders_markdown_and_literal_names(monkeypatch):
+    """One Static per entry (layout cost): the description still renders as Markdown,
+    and a plugin-supplied name with brackets is shown as is, never parsed as markup."""
+    from textual.widgets import Static
+
+    from ziro.core.skills_catalog import SkillInfo
+
+    monkeypatch.setattr(
+        "ziro.core.skills_catalog.list_skills",
+        lambda **kw: [SkillInfo(name="pdf [beta]", description="Use **bold** and `code`.",
+                                skill_id="pdf", path=None)],  # type: ignore[arg-type]
+    )
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        app.action_open_skills()
+        await pilot.pause()
+        modal = app.screen
+        await modal.workers.wait_for_complete()
+        await pilot.pause()
+        entry = modal.query_one(".skill-entry", Static)
+        drawn = "\n".join(entry.render_line(y).text for y in range(entry.size.height))
+        assert "pdf [beta]" in drawn
+        assert "Use bold and code." in drawn  # Markdown syntax consumed, not shown raw
 
 
 async def test_skills_popup_shows_a_load_error_instead_of_spinning(monkeypatch):
