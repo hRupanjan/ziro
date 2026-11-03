@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 
 from ziro.core import paths
@@ -25,6 +26,14 @@ class ZiroDefaults:
             except Exception:
                 pass
         return list(paths.skill_roots())
+
+    def scan_pass(self) -> AbstractContextManager[None]:
+        """Held by ``SkillLibrary.refresh`` so its per-skill lookups share one plugin scan."""
+        if not self.plugins:
+            return nullcontext()
+        from ziro.plugins import discovery
+
+        return discovery.skill_scan_pass()
 
     def _skill_dirs(self) -> dict[str, Path]:
         if not self.plugins:
