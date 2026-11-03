@@ -150,6 +150,36 @@ def test_list_skills_native_shadows_plugin_on_id_clash(tmp_path: Path, monkeypat
     assert by_id["shared"].name == "NativeShared"  # native wins the clash
 
 
+def test_list_skills_scans_each_plugin_once(tmp_path: Path, monkeypatch):
+    # /skills froze the TUI: each skill re-walked every plugin (and resolved every skill dir),
+    # 2480 scans for 20 one-skill plugins.
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [])
+    real = discovery._skill_entries
+    calls = 0
+
+    def counting(p):
+        nonlocal calls
+        calls += 1
+        return real(p)
+
+    monkeypatch.setattr(discovery, "_skill_entries", counting)
+
+    def scans(n: int) -> int:
+        nonlocal calls
+        root = tmp_path / f"plugins{n}"
+        for i in range(n):
+            _make_plugin_skill(root, f"p{i}", f"s{i}", f"S{i}")
+        monkeypatch.setattr(discovery, "_REGISTRY", None)
+        discovery.reload_registry(native_roots=[root], claude_code_dir=tmp_path / "n", enabled_state={})
+        calls = 0
+        assert len(list_skills()) == n
+        return calls
+
+    assert (scans(5), scans(20)) == (5, 20)  # one scan per plugin, linear in plugin count
+
+
 def test_list_skills_no_plugin_roots_when_registry_unbuilt(tmp_path: Path, monkeypatch):
     from ziro.plugins import discovery
 

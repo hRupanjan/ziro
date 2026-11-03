@@ -54,6 +54,26 @@ def test_filter_plugin_skills_drops_inactive_keeps_native_and_active(monkeypatch
     assert names == ["native-skill", "active-skill"]  # inactive-owned dropped
 
 
+def test_filter_plugin_skills_scans_each_plugin_once(tmp_path, monkeypatch):
+    # plugin_skill_config_block rescanned every plugin per search hit (the /skills freeze pattern).
+    from ziro.rag import retriever
+
+    reg = PluginRegistry()
+    for i in range(10):
+        reg.add(_plugin_with_skill(tmp_path, f"cc/p{i}", f"s{i}"))
+    monkeypatch.setattr(disc, "_REGISTRY", reg)
+    monkeypatch.setattr(disc, "active_ids_from_configurable", lambda cfg: {f"cc/p{i}" for i in range(10)})
+    real, calls = disc._skill_entries, []
+    monkeypatch.setattr(disc, "_skill_entries", lambda p: calls.append(p.id) or real(p))
+
+    results = [_doc(f"s{i}") for i in range(10)]
+    kept = retriever._filter_plugin_skills(results, {"configurable": {"thread_id": "t1"}})
+    assert kept == results
+    # plugin_skill_owners walks each plugin twice (multi, then single dirs): 20 in
+    # _plugin_active_ids outside the pass, then 10 inside it. Was 240 (grows with hits x plugins).
+    assert len(calls) == 30
+
+
 def test_filter_plugin_skills_fails_open_on_error(monkeypatch):
     from ziro.rag import retriever
 

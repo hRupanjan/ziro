@@ -1625,8 +1625,8 @@ class ZiroTUI(App):
 
         Reads the on-disk skills library (torch-free, no graph/model call), so it is
         safe to open even while a turn is in flight (issue: popup commands mid-turn).
+        The modal reads it on a worker thread: a large plugin library froze the UI.
         A scoped persona narrows the list; the top-level agent sees the whole library."""
-        from ziro.core.skills_catalog import list_skills
         from ziro_cli.tui.skills_panel import SkillsModal
 
         scope = None
@@ -1634,7 +1634,7 @@ class ZiroTUI(App):
         if profile is not None:
             scope = set(getattr(profile, "skills", []) or []) or None
         self._hide_suggestions()
-        self.push_screen(SkillsModal(list_skills(scope=scope)))
+        self.push_screen(SkillsModal(scope=scope))
 
     def _has_pushed_screen(self) -> bool:
         """True whenever ANY screen sits above the base chat screen — a modal

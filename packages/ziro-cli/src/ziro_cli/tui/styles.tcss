@@ -371,6 +371,8 @@ OAuthPromptModal, PluginPanel, PluginInfoModal, PluginConfigModal {
     padding: 1 2;
 }
 #skills-list { height: auto; max-height: 20; margin-top: 1; }
+/* Shown while the library loads on a worker thread; 1fr would collapse in an auto-height list. */
+#skills-loading { height: 3; color: $primary; }
 /* One block per skill, separated by a blank row + a hairline rule. */
 .skill-entry {
     height: auto;

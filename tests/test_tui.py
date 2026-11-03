@@ -1364,6 +1364,119 @@ async def test_skills_command_opens_popup(monkeypatch):
         assert runner.runs == []                    # opening a popup is not a turn
 
 
+async def test_skills_popup_loads_off_the_ui_thread_with_a_loader(monkeypatch):
+    """/skills froze the TUI while a large plugin library was read on the UI thread.
+    The popup now opens at once with a loader and fills in from a worker thread."""
+    import threading
+
+    from textual.widgets import LoadingIndicator, Static
+
+    from ziro.core.skills_catalog import SkillInfo
+    from ziro_cli.tui.skills_panel import SkillsModal
+
+    release, loader_thread = threading.Event(), []
+
+    def slow_list_skills(**kw):
+        loader_thread.append(threading.current_thread())
+        release.wait(10)
+        return [SkillInfo(name="Deep Research", description="d", skill_id="deep-research", path=None)]  # type: ignore[arg-type]
+
+    monkeypatch.setattr("ziro.core.skills_catalog.list_skills", slow_list_skills)
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.action_open_skills()
+        await pilot.pause()
+        assert isinstance(app.screen, SkillsModal)  # open before the library finished loading
+        assert app.screen.query(LoadingIndicator)
+        assert "loading" in str(app.screen.query_one("#skills-title", Static).render())
+        release.set()
+        await app.screen.workers.wait_for_complete()
+        await pilot.pause()
+        assert loader_thread and loader_thread[0] is not threading.main_thread()
+        assert not app.screen.query(LoadingIndicator)
+        assert "1 available" in str(app.screen.query_one("#skills-title", Static).render())
+        assert "Deep Research" in str(app.screen.query_one(".skill-name", Static).render())
+
+
+async def test_skills_popup_shows_a_load_error_instead_of_spinning(monkeypatch):
+    from textual.widgets import LoadingIndicator, Static
+
+    def broken(**kw):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr("ziro.core.skills_catalog.list_skills", broken)
+    from ziro_cli.tui.skills_panel import SkillsModal
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.action_open_skills()
+        await pilot.pause()
+        modal = app.screen  # the modal's own workers, not the chat screen's
+        assert isinstance(modal, SkillsModal)
+        await modal.workers.wait_for_complete()
+        await pilot.pause()
+        assert not modal.query(LoadingIndicator)
+        assert "unavailable" in str(modal.query_one("#skills-title", Static).render())
+        assert any("disk gone" in str(s.render()) for s in modal.query("#skills-list Static"))
+
+
+async def test_skills_popup_closed_while_loading_is_harmless(monkeypatch):
+    import threading
+
+    from ziro_cli.tui.skills_panel import SkillsModal
+
+    release = threading.Event()
+    monkeypatch.setattr("ziro.core.skills_catalog.list_skills", lambda **kw: (release.wait(10), [])[1])
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.action_open_skills()
+        await pilot.pause()
+        modal = app.screen
+        assert isinstance(modal, SkillsModal)
+        app.pop_screen()  # closed before the worker returns
+        await pilot.pause()
+        release.set()
+        await modal.workers.wait_for_complete()
+        await pilot.pause()
+        assert not isinstance(app.screen, SkillsModal)
+
+
+async def test_skills_popup_closed_while_entries_mount_is_harmless(monkeypatch):
+    """Windows CI caught the race: the popup closed between the worker's awaits and
+    its title update raised NoMatches, which fails the worker and the whole app."""
+    from ziro.core.skills_catalog import SkillInfo
+    from ziro_cli.tui.skills_panel import SkillsModal
+
+    monkeypatch.setattr(
+        "ziro.core.skills_catalog.list_skills",
+        lambda **kw: [SkillInfo(name="X", description="d", skill_id="x", path=None)],  # type: ignore[arg-type]
+    )
+    real_entries, modals = SkillsModal._entries, []
+
+    def entries_then_close(self, skills):
+        modals.append(self)
+        self.app.pop_screen()  # lands while the worker awaits the mount
+        return real_entries(self, skills)
+
+    monkeypatch.setattr(SkillsModal, "_entries", entries_then_close)
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.action_open_skills()
+        for _ in range(50):
+            if modals:
+                break
+            await pilot.pause()
+        [modal] = modals
+        await modal.workers.wait_for_complete()
+        await pilot.pause()
+        assert not isinstance(app.screen, SkillsModal)
+        assert app.is_running  # a failed worker would have exited the app
+
+
 async def test_skills_modal_close_button_dismisses(monkeypatch):
     """The skills popup has a clear Close button that returns to the chat."""
     from ziro.core.skills_catalog import SkillInfo
