@@ -15,10 +15,11 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from rich.console import Group, RenderableType
+from rich.console import Console, ConsoleOptions, Group, RenderableType, RenderResult
 from rich.markdown import Markdown as RichMarkdown
 from rich.markup import escape
 from rich.text import Text
+from rich.theme import Theme as RichTheme
 from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -31,6 +32,24 @@ from ziro.core.skills_catalog import skill_source_tag
 
 if TYPE_CHECKING:
     from ziro.core.skills_catalog import SkillInfo
+    from ziro_cli.tui.theme import Palette
+
+
+class _Description:
+    """A skill description as Rich Markdown in the palette's colours.
+
+    Rich's defaults draw code as cyan on black and code blocks on Monokai's
+    background, which clash with the theme (black boxes on a light one)."""
+
+    def __init__(self, text: str, p: "Palette") -> None:
+        ansi = "ansi_dark" if p.dark else "ansi_light"  # token colours only, no background
+        self._md = RichMarkdown(text, style=p.muted, code_theme=ansi)
+        self._theme = RichTheme({"markdown.code": f"bold {p.foreground}"})
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        # Inline code takes its style from the console theme, not from code_theme.
+        with console.use_theme(self._theme):
+            yield from console.render(self._md, options)
 
 
 class SkillsModal(ModalScreen[None]):
@@ -70,11 +89,10 @@ class SkillsModal(ModalScreen[None]):
         return "Skills: loading…" if self._skills is None else f"Skills: {len(self._skills)} available"
 
     def _entries(self, skills: "list[SkillInfo]") -> list[Widget]:
+        p = active()
         if not skills:
-            p = active()
             return [Static(f"[{p.muted}]No skills found. Add skills under skills/"
                            f"<name>/SKILL.md.[/{p.muted}]")]
-        muted = active().muted
         out: list[Widget] = []
         for sk in skills:
             # One bordered entry per skill: bold accent name (with its id)
@@ -89,7 +107,7 @@ class SkillsModal(ModalScreen[None]):
             title += f"  [dim]· {escape(skill_source_tag(sk))}[/dim]"
             body: list[RenderableType] = [Text.from_markup(title)]
             if sk.description:
-                body.append(RichMarkdown(sk.description, style=muted))
+                body.append(_Description(sk.description, p))
             out.append(Static(Group(*body), classes="skill-entry"))
         return out
 

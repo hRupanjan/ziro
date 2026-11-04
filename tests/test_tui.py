@@ -1427,6 +1427,37 @@ async def test_skills_popup_entry_renders_markdown_and_literal_names(monkeypatch
         assert "Use bold and code." in drawn  # Markdown syntax consumed, not shown raw
 
 
+async def test_skills_popup_code_uses_the_theme_not_rich_defaults(monkeypatch):
+    """Rich drew inline code cyan on black and code blocks on Monokai's background,
+    black boxes on a light theme. Code now sits on the entry's own background."""
+    from rich.color import Color
+    from textual.widgets import Static
+
+    from ziro.core.skills_catalog import SkillInfo
+    from ziro_cli.tui.theme import active
+
+    monkeypatch.setattr(
+        "ziro.core.skills_catalog.list_skills",
+        lambda **kw: [SkillInfo(name="pdf", description="Run `make pdf`.\n\n```\nblock line\n```",
+                                skill_id="pdf", path=None)],  # type: ignore[arg-type]
+    )
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        app.action_open_skills()
+        await pilot.pause()
+        modal = app.screen
+        await modal.workers.wait_for_complete()
+        await pilot.pause()
+        entry = modal.query_one(".skill-entry", Static)
+        segs = {s.text.strip(): s.style for y in range(entry.size.height)
+                for s in entry.render_line(y) if s.text.strip() and s.style}
+        backdrop = segs["Run"].bgcolor
+        assert segs["make pdf"].bgcolor == backdrop
+        assert segs["block line"].bgcolor == backdrop
+        assert segs["make pdf"].color == Color.parse(active().foreground)
+
+
 async def test_skills_popup_shows_a_load_error_instead_of_spinning(monkeypatch):
     from textual.widgets import LoadingIndicator, Static
 
