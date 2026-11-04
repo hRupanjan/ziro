@@ -2083,9 +2083,9 @@ list.
 
 ### F59 — Agent Teams (lead, teammates, mailbox, shared task list)  *(Track D · post-F45)*
 
-A lead agent starts named teammates that each run their own long-lived thread,
-message each other, and work a shared task list. Built on F45's durable
-mailbox, so a team survives a restart.
+**Full specification: [#259](https://github.com/hRupanjan/ziro/issues/259).** A lead agent starts named teammates that
+each run their own long-lived thread, message each other, and work a shared
+task list. Built on F45's durable mailbox, so a team survives a restart.
 
 - **Lead and teammates.** The lead (the root session) creates the team and
   spawns teammates; teammates get no team tools of their own (no nested teams).
@@ -2183,7 +2183,7 @@ soft F47.
 > - F46: [#205](https://github.com/hRupanjan/ziro/issues/205)
 > - F50: [#206](https://github.com/hRupanjan/ziro/issues/206)
 > - F19d: [#207](https://github.com/hRupanjan/ziro/issues/207)
-> - F59: issue to be filed (spec section 12 of the F45 design for now)
+> - F59: [#259](https://github.com/hRupanjan/ziro/issues/259)
 >
 
 > **Replan 2026-07-03:** rows 1–6 below (F1–F18) plus F24/F25/F26/F27 are
@@ -2229,7 +2229,7 @@ soft F47.
 > | 16 | F56 Harness Orchestration Groundwork (external agents as subagents) ([#200](https://github.com/hRupanjan/ziro/issues/200)) | D/J | 16 | F9 (shipped); soft F43, F47, F49, F53 | L |
 > | 14 | F57 Secret Store Out of the Agent's Reach (per-`ZIRO_HOME` encrypted store, key in keyring) ([#196](https://github.com/hRupanjan/ziro/issues/196)) | B | 14 | — ; soft F53, F52 | L |
 > | 14 | F58 Message Queue Revamp + `/steer` ([#197](https://github.com/hRupanjan/ziro/issues/197)) | E | 14 | F13 (shipped); soft F47, F55 | L |
-> | 15 | F59 Agent Teams (lead, teammates, mailbox, shared task list) | D | 15 | F45, F58; soft F47 | XL |
+> | 15 | F59 Agent Teams (lead, teammates, mailbox, shared task list) ([#259](https://github.com/hRupanjan/ziro/issues/259)) | D | 15 | F45, F58; soft F47 | XL |
 >
 > **F48 runs alone.** It renames 45 modules and touches 67 test files, so every
 > in-flight branch holding `app/` conflicts with it. Land it on a quiet tree and

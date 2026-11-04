@@ -12,7 +12,7 @@ Related: F47 [#194](https://github.com/hRupanjan/ziro/issues/194) (steering uses
 the mailbox), F58 [#197](https://github.com/hRupanjan/ziro/issues/197) (the
 session queue is the root's inbox), F55 [#198](https://github.com/hRupanjan/ziro/issues/198)
 (a wakeup is a dated message), F57 [#196](https://github.com/hRupanjan/ziro/issues/196)
-(row signing key), agent teams (next feature, F59, section 12).
+(row signing key), agent teams (next feature, F59 [#259](https://github.com/hRupanjan/ziro/issues/259), section 12).
 
 ## 1. Goal and reframe
 
