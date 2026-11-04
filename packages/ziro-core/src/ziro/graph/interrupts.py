@@ -15,10 +15,12 @@ by a *different* process reading the shared Postgres checkpoint).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import threading
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
@@ -161,7 +163,15 @@ class InterruptResponse(BaseModel):
     source: Literal["human", "auto_deny", "timeout", "policy"] = "human"
 
 
-CURRENT_CALL: "ContextVar[str | None]" = ContextVar("ziro_current_call", default=None)
+@dataclass
+class ToolCall:
+    """The tool call the tool node is running. ``asks`` counts the prompts it raised, per prompt digest."""
+
+    id: str
+    asks: dict[str, int] = field(default_factory=dict)
+
+
+CURRENT_CALL: "ContextVar[ToolCall | None]" = ContextVar("ziro_current_call", default=None)
 """The tool call the tool node is running, so an interrupt raised inside a tool names its call."""
 
 
@@ -197,15 +207,23 @@ def raise_interrupt(req: InterruptRequest) -> InterruptResponse:
     them idempotent. The convenience builders below do nothing but build the
     request before the ``interrupt()`` call, so they are safe by construction.
     """
-    call_id = req.payload.get("call_id") or CURRENT_CALL.get()
+    call = CURRENT_CALL.get()
+    call_id = req.payload.get("call_id") or (call.id if call else None)
     if call_id and "request_id" not in req.payload:  # an interrupt raised inside a tool names its call
-        req = req.model_copy(update={"payload": {**req.payload, "request_id": f"tool:{call_id}"}})
+        # Named by content, not position: if an earlier prompt of this call is gone on a re-run, a position
+        # number would renumber the rest and the shifted answer would still match. Repeats of one prompt count.
+        body = json.dumps([req.kind, req.reason, req.options, req.payload], sort_keys=True, default=str)
+        digest = hashlib.sha256(body.encode()).hexdigest()[:12]
+        n = call.asks.get(digest, 0) if call else 0
+        if call:
+            call.asks[digest] = n + 1  # the tool node sets a fresh ToolCall per run, so a re-run counts the same
+        req = req.model_copy(update={"payload": {**req.payload, "request_id": f"tool:{call_id}:{digest}:{n}"}})
     expected = req.payload.get("request_id")
     _fire_notification(req)  # idempotent per request (dedupes resume-reruns)
     resume_value = interrupt(req.model_dump())  # pauses the graph here
     got = resume_value.get("payload", {}).get("request_id") if isinstance(resume_value, dict) else None
-    if expected is not None and got is not None and got != expected:
-        raise MisroutedAnswer(f"answer for {got} reached {expected}")
+    if expected is not None and got != expected:  # an answer without an id is refused too: fail closed
+        raise MisroutedAnswer(f"answer for {got or 'an unnamed request'} reached {expected}")
     # On resume, ``resume_value`` is the dict we shaped on the driver side.
     if isinstance(resume_value, InterruptResponse):
         return resume_value

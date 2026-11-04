@@ -16,7 +16,7 @@ from langgraph.errors import GraphBubbleUp
 from langgraph.store.base import BaseStore
 
 # STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
-from ziro.graph.interrupts import CURRENT_CALL, MisroutedAnswer
+from ziro.graph.interrupts import CURRENT_CALL, MisroutedAnswer, ToolCall
 from ziro.graph.state import HOOK_BLOCK_TAG, MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, STOP_CONTINUE_TAG, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
 from ziro.io.media import is_media_block
 from ziro.io.media_filter import merge_context_messages, prepare_for_model
@@ -1488,7 +1488,7 @@ def make_dynamic_tool_node(
                 invoke_args["state"] = state
             try:
                 invoke_name = invoke_name_map.get(name, name)
-                current = CURRENT_CALL.set(call_id)  # an interrupt inside the tool names its call
+                current = CURRENT_CALL.set(ToolCall(call_id))  # an interrupt inside the tool names its call
                 try:
                     result = await tool_map[name].ainvoke(
                         {

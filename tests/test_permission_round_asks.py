@@ -15,6 +15,7 @@ from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command
+from typing_extensions import TypedDict
 
 from ziro.graph.interrupts import InterruptRequest, InterruptResponse, resume_value
 from ziro.permissions.models import PermissionPolicy
@@ -183,4 +184,63 @@ def test_hook_confirmation_never_receives_the_permission_answer():
     granted["now"] = True
     intr = out["__interrupt__"][0]
     out = app.invoke(Command(resume={intr.id: resume_value(InterruptRequest(**intr.value), InterruptResponse(action="deny"))}), cfg)
+    assert out["out"] == "refused"
+
+
+
+class _Out(TypedDict):
+    out: str
+
+
+def _two_asks_graph(skip_first: dict[str, bool]):
+    from langgraph.graph import END, START, StateGraph
+
+    from ziro.graph.interrupts import CURRENT_CALL, InterruptKind, MisroutedAnswer, ToolCall, raise_interrupt
+
+    def ask(reason: str):
+        return raise_interrupt(InterruptRequest(kind=InterruptKind.ASK_USER_QUESTION, reason=reason, options=["a", "b"]))
+
+    def node(state: _Out) -> dict[str, str]:
+        token = CURRENT_CALL.set(ToolCall("c1"))  # what the tool node does around each call
+        try:
+            if not skip_first["now"]:
+                ask("first?")
+            resp = ask("second?")
+        except MisroutedAnswer:
+            return {"out": "refused"}
+        finally:
+            CURRENT_CALL.reset(token)
+        return {"out": resp.action}
+
+    g = StateGraph(_Out)
+    g.add_node("n", node)
+    g.add_edge(START, "n")
+    g.add_edge("n", END)
+    return g.compile(checkpointer=InMemorySaver())
+
+
+def _answer(intr, action: str) -> dict:
+    return resume_value(InterruptRequest(**intr.value), InterruptResponse(action=action))
+
+
+def test_two_prompts_from_one_call_get_different_ids():
+    # One tool asks twice. If the first prompt is gone on the re-run, LangGraph replays the first answer into
+    # the second prompt by position; the two ids must differ so that answer is refused.
+    skip = {"now": False}
+    app = _two_asks_graph(skip)
+    cfg = {"configurable": {"thread_id": "t"}}
+    first = app.invoke({"out": ""}, cfg)["__interrupt__"][0]
+    second = app.invoke(Command(resume={first.id: _answer(first, "a")}), cfg)["__interrupt__"][0]
+    assert first.value["payload"]["request_id"] != second.value["payload"]["request_id"]
+    skip["now"] = True
+    out = app.invoke(Command(resume={second.id: _answer(second, "b")}), cfg)
+    assert out["out"] == "refused"
+
+
+def test_an_answer_without_an_id_is_refused():
+    # A driver that resumes a named prompt without echoing its id is refused rather than trusted.
+    app = _two_asks_graph({"now": True})
+    cfg = {"configurable": {"thread_id": "t"}}
+    intr = app.invoke({"out": ""}, cfg)["__interrupt__"][0]
+    out = app.invoke(Command(resume={intr.id: InterruptResponse(action="a").model_dump()}), cfg)
     assert out["out"] == "refused"
