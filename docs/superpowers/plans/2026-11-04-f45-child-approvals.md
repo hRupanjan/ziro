@@ -5,8 +5,8 @@
 **Goal:** A subagent's approval request reaches the human through the root, survives a restart, and is answered by call id. Session grants and session hooks reach every agent of the session.
 
 **Architecture:** Six PRs, one per spec phase, each shippable alone and merged in order:
-- Phase 0 finishes the tool-round work #258 started: approvals move to their own `tool_gate` node, so a resume never re-gates.
-- Phase 1 has the waiting spawn tool ask the human directly through an `ask_human` function in the turn config (no interrupt crosses the parent's graph), and adds session grants.
+- Phase 0 finishes the tool-round work #258 started (request ids on every prompt): one batched prompt per round, pausing tools first in their pass, `sync` saves.
+- Phase 1 adds one approval queue per session: the root and every child push requests, one modal (or REPL reader, SDK handler) answers them, children before parents. It also adds session grants.
 - Phase 2 backs those requests with a durable mailbox, spawn records, fenced leases, a tool journal and recovery.
 - Phase 3 handles requests between turns and from background children.
 - Phase 4 adds `permissionMode` and `hooks:` to child files, and runs session hooks in children.
@@ -27,21 +27,28 @@
 - UI snapshots regenerate on Linux only.
 - Each PR: `uv run pytest tests -q -n 8 --ignore=tests/e2e --ignore=tests/evals` and `uv run mypy .` clean. Known flake: `tests/test_bg_shell_store.py::test_spawn_persists_record_then_updates_on_exit`; rerun it alone.
 - Before any push or PR, switch gh by `git config user.email` (`hrupanjan@gmail.com` means `gh auth switch -u hRupanjan`), then confirm with `gh api user -q .login`.
-- Branches: `feat/f45-p0-approval-node`, `feat/f45-p1-child-asks`, `feat/f45-p2-mailbox`, `feat/f45-p3-between-turns`, `feat/f45-p4-child-files`, `feat/f45-p5-compiled`. Each branches off master after the previous one merges.
+- Branches: `feat/f45-p0-batched-asks`, `feat/f45-p1-approval-queue`, `feat/f45-p2-mailbox`, `feat/f45-p3-between-turns`, `feat/f45-p4-child-files`, `feat/f45-p5-compiled`. Each branches off master after the previous one merges.
 
 ## Review Focus
 
-1. **Several dispatched children asking at once in the TUI.** `dispatch_subagents` runs children concurrently; their prompts must appear one at a time and each answer must reach its own child. Test: Task 1.1 `test_concurrent_asks_are_serialized`, plus Task 1.2 `test_dispatched_children_ask_one_at_a_time`.
-2. **`/stop` while a child's prompt is open.** The prompt closes, the child is killed, and no child thread or prompt is left. Test: Task 1.2 `test_stop_while_asking_leaves_no_child_thread`, Task 1.1 `test_cancelled_approval_closes_modal`.
-3. **A user who answers slowly.** A child waiting for an answer must not hit `timeout_s` and be escalated or cancelled. Test: Task 1.2 `test_waiting_does_not_count_toward_timeout`.
-4. **Another agent granting while the root is paused.** It must not change what the paused round runs. Test: Task 0.2 `test_grant_written_while_paused_does_not_change_what_runs`.
+1. **A child's request arriving while you are about to press a key on the parent's.** The modal swaps, and a key press within 0.5 s must not answer the new prompt. Test: Task 1.3 `test_child_request_swaps_modal_and_ignores_keys_briefly`.
+2. **`/stop` while several requests are queued.** It cancels the root's and the killed foreground children's requests, keeps background ones, and leaves no child thread. Test: Task 1.2 `test_stop_cancels_requests_and_leaves_no_child_thread`, Task 1.3 `test_stop_keeps_background_request`.
+3. **A user who answers slowly.** A waiting child must not hit `timeout_s`, and a REPL or sync SDK prompt must not lose a phase 2 lease. Test: Task 1.2 `test_waiting_does_not_count_toward_timeout`, Task 2.3 `test_lease_kept_while_blocking_prompt_open`.
+4. **A grant written by another agent while the root is paused.** The shifted answer is refused, never applied. #258 covers it (`test_in_tool_answer_for_another_request_is_refused`); Task 0.2 keeps it green with batches.
 5. **A quick restart on the same machine (phase 2).** The child is recovered without waiting out the 30 s lease. Test: Task 2.6 `test_same_host_restart_recovers_without_lease_wait`.
 
 ---
 
-# Phase 0: approval node, batched asks, `sync` (PR `feat/f45-p0-approval-node`)
+# Phase 0: batched asks, pausing tools first, `sync` (PR `feat/f45-p0-batched-asks`)
 
-#258 already did these: a gate pass and run pass inside one node, grants saved after the round runs, the `call_id` echo through `resume_value`, and the git recheck. Keep `tests/test_permission_round_asks.py` green throughout.
+#258 already did these:
+- the gate pass and run pass;
+- grants saved after the round runs;
+- request ids `<stage>:<call id>` with `CURRENT_CALL` and `MisroutedAnswer`, in `ziro.graph.interrupts`;
+- `resume_value`;
+- the git recheck.
+
+Keep `tests/test_permission_round_asks.py` green throughout.
 
 ### Task 0.1: Batched permission interrupt, split by the drivers
 
@@ -52,30 +59,25 @@
 
 **Interfaces:**
 - Produces, in `ziro.graph.interrupts`:
-  - `permissions_request(asks: list[dict[str, Any]]) -> InterruptRequest`. Each ask is `{"call_id", "tool", "args", "reason", "options"}`.
-    - The payload is `{"calls": asks, "call_ids": [...]}`.
+  - `permissions_request(asks: list[dict[str, Any]], stage: str = "permission") -> InterruptRequest`. Each ask is `{"call_id", "tool", "args", "reason", "options"}`.
+    - The payload is `{"calls": asks, "request_id": f"{stage}:{','.join(sorted(ids))}"}`.
     - With one ask, the payload also carries `tool`, `args` and `call_id`, and `reason`/`options` come from the ask.
-    - With more than one: `reason=f"Approve {n} tool calls"`, `options=["allow", "allow_session", "allow_always", "deny"]`, `default_action="deny"`.
-  - `request_permissions(asks) -> dict[str, InterruptResponse]`, keyed by `call_id`.
-    - It calls `raise_interrupt(permissions_request(asks))` and reads `resp.payload["answers"]`.
-    - With no `answers` key (an old single-call driver), the response maps to the single ask, using #258's mismatch rule.
-    - An unanswered call becomes `InterruptResponse(action="deny", source="auto_deny")`. Answers for unknown ids are ignored.
-  - `split_request(req: InterruptRequest) -> list[InterruptRequest]`.
-    - A batch becomes single-call requests, each copying the batch's `child` label if present.
-    - Any other request comes back as `[req]`.
-  - `async answer_request(req, render) -> dict[str, Any]`, the resume value.
-    - `render` returns `InterruptResponse` or an awaitable of one.
-    - For a batch: `{"action": first action, "payload": {"answers": {call_id: dump}}, "source": first source}`.
+    - With more than one: `reason=f"Approve {n} tool calls"`, `options=["allow", "allow_always", "deny"]`, `default_action="deny"`.
+  - `request_permissions(asks, stage="permission") -> dict[str, InterruptResponse]`, keyed by call id.
+    - `MisroutedAnswer` propagates; the node refuses every call of the batch on it.
+    - An unanswered call becomes `InterruptResponse(action="deny", source="auto_deny")`. Unknown ids are ignored.
+  - `split_request(req: InterruptRequest) -> list[InterruptRequest]`. A batch becomes single-call requests, each with `request_id=f"{stage}:{call_id}"` and the batch's `child` label copied. Any other request comes back as `[req]`.
+  - `async answer_request(req, render) -> dict[str, Any]`, the resume value. `render` returns `InterruptResponse` or an awaitable of one.
+    - Batch: `{"action": first action, "payload": {"answers": {call_id: dump}, "request_id": req.payload["request_id"]}, "source": first source}`.
     - Otherwise: `resume_value(req, resp)`.
-  - `CURRENT_CALL: ContextVar[str | None]`. `raise_interrupt` adds `payload["call_ids"] = [CURRENT_CALL.get()]` when the payload has no `call_ids` and the var is set.
-- Drivers replace `resume_value(req, resp)` with `await answer_request(req, renderer)`. They log one `interrupt_log` entry per answered call.
+- Drivers replace `resume_value(req, resp)` with `await answer_request(req, renderer)`, and log one `interrupt_log` entry per answered call.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```python
 def test_split_batch_into_single_requests():
     parts = split_request(permissions_request([ask("c1", "a"), ask("c2", "b")]))
-    assert [p.payload["call_id"] for p in parts] == ["c1", "c2"]
+    assert [p.payload["request_id"] for p in parts] == ["permission:c1", "permission:c2"]
     assert all("calls" not in p.payload for p in parts)
 
 def test_split_copies_child_label():
@@ -89,217 +91,271 @@ async def test_answer_request_keys_answers_by_call_id():
                                  lambda r: InterruptResponse(action=next(answers)))
     assert value["payload"]["answers"]["c1"]["action"] == "allow_always"
     assert value["payload"]["answers"]["c2"]["action"] == "deny"
+    assert value["payload"]["request_id"] == "permission:c1,c2"
 
 async def test_headless_default_applies_per_call(monkeypatch):
     monkeypatch.setenv("CHAT_ONCE_INTERRUPT_DEFAULT", "allow")
     value = await answer_request(permissions_request([ask("c1", "a"), ask("c2", "b")]), render_non_interactive)
     assert {a["action"] for a in value["payload"]["answers"].values()} == {"allow"}
-
-def test_raise_interrupt_stamps_current_call(monkeypatch):
-    seen = {}
-    monkeypatch.setattr(interrupts, "interrupt", lambda v: seen.setdefault("v", v) and {"action": "x"})
-    token = CURRENT_CALL.set("c9")
-    try:
-        raise_interrupt(InterruptRequest(kind=InterruptKind.HANDOFF, reason="r"))
-    finally:
-        CURRENT_CALL.reset(token)
-    assert seen["v"]["payload"]["call_ids"] == ["c9"]
 ```
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_interrupt_batch.py -q -p no:xdist`. Expected: ImportError.
 - [ ] **Step 3: Implement** the functions and update the drivers.
-- [ ] **Step 4: Run** the new tests plus `tests/test_interrupts.py tests/test_runner.py`. Expected: PASS.
+- [ ] **Step 4: Run** the new tests plus `tests/test_interrupts.py tests/test_runner.py tests/test_permission_round_asks.py`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(interrupts): batched permission requests, answered per call id`.
 
-### Task 0.2: Separate `tool_gate` and `tools` nodes
+### Task 0.2: The tool node asks once per stage
 
 **Files:**
-- Modify: `packages/ziro-core/src/ziro/graph/nodes.py`. Split `make_dynamic_tool_node` into `make_tool_gate_node(...)` and `make_dynamic_tool_node(...)`, with the same build arguments.
-- Modify: `packages/ziro-core/src/ziro/graph/state.py` (`AgentState.round_decisions: dict`, replace-on-write)
-- Modify: `packages/ziro-core/src/ziro/graph/graph.py`. Every edge into `tools` now goes to `tool_gate`; add `tool_gate -> tools`. `tools` routes through `_route_after_tools`, whose two edge maps both gain `"tools"` (Task 0.3).
-- Test: `tests/test_permission_round_asks.py` (extend), `tests/test_tool_gate_node.py`
+- Modify: `packages/ziro-core/src/ziro/graph/nodes.py` (`make_dynamic_tool_node` gate pass)
+- Test: `tests/test_permission_round_asks.py` (extend)
 
 **Interfaces:**
-- `tool_gate` writes `round_decisions` exactly as in spec 4.1. It also returns the error `ToolMessage`s for denied and refused calls, saves durable grants and the `tool_permissions` update at its end, and records `notices`.
-- Asks go through `request_permissions` (Task 0.1): one batch after the F06 and `permission_request` steps, then one batch for plugin `hitl` asks after `pre_tool`.
-- `tools` reads `round_decisions` and runs only calls that have `run: True` and no `ToolMessage` after the latest AIMessage. It invokes with the stored args, inside `CURRENT_CALL.set(call_id)`. It never calls `_f06_verdict`. The git recheck from #258 moves here.
-- If `round_decisions["ai_message_id"]` is not the latest AIMessage's id, `tools` answers every call with an error `ToolMessage`: "Tool call was not approved in this round; call it again." This is fail-closed and should never happen.
-- "Answered" is computed only over messages after the latest AIMessage (M2).
+- Consumes: `request_permissions` (Task 0.1).
+- Gate pass, in this order:
+  - **A.** Per call: name checks, F06 verdict, `permission_request` hook. An `ask` call is recorded as pending, nothing asked yet.
+  - **B.** One `request_permissions(pending)`.
+  - **C.** Apply answers in call order.
+  - **D.** `pre_tool` per surviving call. Plugin `hitl` asks are collected.
+  - **E.** One `request_permissions(collected, stage="hook")` with `options=["allow", "deny"]`.
+  - **F.** The run pass. Grants are saved at the end of the round, as #258 does.
+- On `MisroutedAnswer` at B or E: every call of that batch gets `_MISROUTED`.
+- The per-call `request_permission` calls in the node are removed. `request_permission` stays exported.
+- "Answered" (calls skipped) and duplicate ids are computed only over messages after the latest AIMessage, by position. A duplicate or empty call id after the first gets an error `ToolMessage`: "Duplicate tool call id; this call was not run."
 
-- [ ] **Step 1: Write the failing tests**
-
-```python
-def test_two_asks_in_one_round_raise_one_interrupt():
-    graph, _, _ = _setup(PermissionPolicy(ask=["custom:*"]))
-    out = asyncio.run(_first_pause(graph))
-    assert len(out["__interrupt__"]) == 1
-    assert out["__interrupt__"][0].value["payload"]["call_ids"] == ["c1", "c2"]
-
-def test_grant_written_while_paused_does_not_change_what_runs():
-    # deploy approved once; confirm pauses in tools; another agent grants wipe meanwhile
-    graph, store, ran = _setup(PermissionPolicy(ask=["custom:*"]), pausing=True)
-    asyncio.run(_drive(graph, ["allow", "yes"], between_second=lambda: save_session_grant(store, "t", "custom:deploy", "x")))
-    assert ran == ["deploy", "confirm:yes"]
-
-def test_grant_does_not_shift_an_answer_given_inside_a_tool():   # existing, tightened
-    ...
-    assert ran == ["deploy", "confirm:yes, go ahead"]
-```
-
-  `save_session_grant` comes from Task 1.3. Until then, write a durable grant in this test instead, and switch it to the session grant in Task 1.3.
-- [ ] **Step 2: Run** the files. Expected: FAIL (two interrupts; `deploy` runs twice).
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `tests/test_permission_round_asks.py tests/test_tool_gate_node.py tests/test_permissions.py tests/test_git_guard.py tests/test_hooks_lifecycle_sites.py tests/test_plugin_shell_blocks.py tests/test_lsp_permission_gate.py tests/test_context_graph.py`. Expected: PASS. Tests that call `make_dynamic_tool_node` directly with a policy now need the gate node first: add a `_gate_then_run(policy, registry, store, state, config)` helper to `tests/test_permissions.py` and use it in place of `_make_node(...)(...)`.
-- [ ] **Step 5: Commit** `fix(graph): decide approvals in their own node so a resume never re-gates`.
+- [ ] **Step 1: Write the failing tests:**
+  - `test_two_asks_in_one_round_raise_one_interrupt`: one `__interrupt__`, and its `payload["request_id"] == "permission:c1,c2"`.
+  - `test_batched_answers_apply_per_call`: answers `{"c1": "allow_always", "c2": "deny"}`; `ran == ["deploy"]`, durable grants `{"custom:deploy"}`.
+  - `test_duplicate_call_ids_run_once`.
+- [ ] **Step 2: Run.** Expected: FAIL.
+- [ ] **Step 3: Implement.** Update `_drive` in the test file to resume through `answer_request`.
+- [ ] **Step 4: Run** `tests/test_permission_round_asks.py tests/test_permissions.py tests/test_git_guard.py tests/test_hooks_lifecycle_sites.py tests/test_plugin_shell_blocks.py tests/test_lsp_permission_gate.py tests/test_modes_gate.py tests/test_tool_binding.py tests/test_hooks_tool_round_d78.py tests/test_hooks_tool_node_pr3.py tests/test_reserved_namespaces.py tests/test_lsp_wiring.py`. Expected: PASS. Tests that monkeypatch `request_permission` on the node now patch `request_permissions`.
+- [ ] **Step 5: Commit** `feat(permissions): ask every approval of a tool round in one prompt`.
 
 ### Task 0.3: Pausing tools come first in their pass
 
 **Files:**
 - Modify: `clarify/tools.py`, `handoff/tools.py`, `modes/tools.py` (tag the tools)
-- Modify: `graph/nodes.py` (`tools` pass prefix rule; media and `PostToolBatch` only on the final pass)
-- Modify: `graph/graph.py` (`_route_after_tools` returns `"tools"` while calls remain)
+- Modify: `graph/nodes.py` (prefix rule; media and `PostToolBatch` only on the final pass)
+- Modify: `graph/graph.py` (`_route_after_tools` returns `"tools"` while calls remain; add `"tools"` to both `tools` edge maps)
 - Test: `tests/test_interrupting_tools_round.py`
 
 **Interfaces:**
 - `INTERRUPTS_KEY = "ziro_interrupts"` in `ziro.graph.nodes`. A tool is interrupting when `(tool.metadata or {}).get(INTERRUPTS_KEY) is True`.
-- Prefix rule (spec 4.1): of the calls still to run, a pass handles them up to (not including) the first interrupting call after position 0.
-- `_route_after_tools`: the hook-block `END` check stays first. It returns `"tools"` while the latest AIMessage has a call with no `ToolMessage` after it, otherwise `"agent"` (or its `otherwise`).
-- The media follow-up `HumanMessage` and `PostToolBatch` run only on the pass that leaves no call unanswered. `PostToolBatch` gets records for every call of the round, read from state messages plus this pass.
+- Prefix rule (spec 4.2).
+- `_route_after_tools`: the hook-block `END` check stays first. It returns `"tools"` while the latest AIMessage has a call with no `ToolMessage` after it.
+- `PostToolBatch` gets records for every call of the round, from state messages plus this pass.
 
-- [ ] **Step 1: Write the failing tests**
+- [ ] **Step 1: Write the failing tests:**
   - `test_call_before_interrupting_tool_runs_once`: round `probe`, `ask_user_question`, `probe`; `ran == ["probe#1", "probe#3"]`.
   - `test_post_tool_batch_fires_once_with_all_records`
   - `test_media_message_after_all_tool_messages`
+  - In `test_permission_round_asks.py`, tighten `test_grant_does_not_shift_an_answer_given_inside_a_tool` to `ran == ["deploy", "confirm:yes, go ahead"]`.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** them plus `tests/test_clarify.py tests/test_hooks_lifecycle_sites.py`. Expected: PASS.
+- [ ] **Step 4: Run** them plus `tests/test_clarify.py tests/test_hooks_lifecycle_sites.py tests/test_context_graph.py`. Expected: PASS.
 - [ ] **Step 5: Commit** `fix(graph): a tool that pauses no longer re-runs earlier calls of its round`.
 
-### Task 0.4: `sync` durability
+### Task 0.4: `sync` durability and child cleanup on cancel
 
 **Files:**
 - Modify: `runtime/runner.py` (every root-graph `astream`/`ainvoke` in `TurnRunner`), `queue/worker.py`, `ziro_cli/main.py`
-- Modify: `subagents/orchestrator.py` (child `durability`: `"sync"` when a checkpointer exists, else `None`)
-- Modify: `AGENTS.md` (the children-run-`exit` line)
+- Modify: `subagents/orchestrator.py`:
+  - child `durability`: `"sync"` when a checkpointer exists, else `None`;
+  - `except asyncio.CancelledError: await asyncio.shield(_drop_child_thread(...)); raise` around the child `ainvoke`.
+- Modify: `AGENTS.md`
 - Test: `tests/test_sync_durability.py`
 
-- [ ] **Step 1: Write the failing test.** `test_root_crash_keeps_user_message` runs a subprocess with the real graph, a `RetainingSqliteSaver` on a tmp DB, and a tool calling `os._exit(1)`. Relaunch and assert that `(await graph.aget_state(cfg)).values["messages"][0].content == "go"`.
+- [ ] **Step 1: Write the failing tests:**
+  - `test_root_crash_keeps_user_message`: a subprocess with the real graph, `RetainingSqliteSaver` on a tmp DB, and a tool calling `os._exit(1)`. Relaunch, then assert the first message is `"go"`.
+  - `test_cancelled_child_leaves_no_thread`.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** it plus `tests/test_checkpoint_retention.py tests/test_background_subagents.py`. Expected: PASS.
-- [ ] **Step 5: Commit** `fix(runtime): save every step so a crash mid-turn keeps the turn`. Open the PR (title `fix(permissions): F45 phase 0`).
+- [ ] **Step 4: Run** them plus `tests/test_checkpoint_retention.py tests/test_background_subagents.py`. Expected: PASS.
+- [ ] **Step 5: Commit** `fix(runtime): save every step so a crash mid-turn keeps the turn`. Open the PR `fix(permissions): F45 phase 0`.
 
 ---
 
-# Phase 1: a child's request is asked directly, session grants (PR `feat/f45-p1-child-asks`)
+# Phase 1: approval queue, child requests, session grants (PR `feat/f45-p1-approval-queue`)
 
-### Task 1.1: `ask_human` in the turn config
+### Task 1.1: `ApprovalQueue` and the root's prompts through it
 
 **Files:**
-- Modify: `runtime/runner.py` (`run_turn` sets it), `queue/worker.py`, `ziro_cli/main.py`, `agent.py` (SDK), `ziro_cli/tui/app.py` (`_approve` closes its modal when the awaiting future is cancelled)
-- Create: `packages/ziro-core/src/ziro/graph/ask.py`
-- Test: `tests/test_ask_human.py`
+- Create: `packages/ziro-core/src/ziro/graph/approvals.py`
+- Modify: `runtime/runner.py` (a `TurnRunner` owns one queue; `run_turn` answers its interrupts through it; each turn's config carries `ask_human`), `queue/worker.py`, `agent.py`
+- Test: `tests/test_approval_queue.py`
 
 **Interfaces:**
-- Produces, in `ziro.graph.ask`:
-  - `AskHuman = Callable[[InterruptRequest], Awaitable[InterruptResponse]]`
-  - `make_ask_human(render: Callable[[InterruptRequest], InterruptResponse | Awaitable[InterruptResponse]]) -> AskHuman`. It serializes calls with one `asyncio.Lock`, runs a sync `render` via `asyncio.to_thread`, and propagates cancellation to an awaitable render.
-  - `ASK_HUMAN_KEY = "ask_human"`, the `configurable` key. It is a live object, never stored.
-- `run_turn` builds one `AskHuman` per `TurnRunner` from its `renderer`, and puts it in the turn config. The queue worker and headless runs use `render_non_interactive`, so children of headless runs get the default.
+- Produces, in `ziro.graph.approvals`:
+  - `@dataclass(frozen=True) class Pending` with fields `req: InterruptRequest`, `depth: int`, `lineage: tuple[str, ...]` (run ids from the root down; the root is `()`), `seq: int` and `future: asyncio.Future[InterruptResponse]`.
+  - `class ApprovalQueue`:
+    - `push(req: InterruptRequest, *, depth: int = 0, lineage: tuple[str, ...] = ()) -> Awaitable[InterruptResponse]`. It is thread-safe (`call_soon_threadsafe` onto the queue's loop). Cancelling the awaitable removes the item.
+    - `head() -> Pending | None`
+    - `answer(seq: int, resp: InterruptResponse) -> bool`
+    - `cancel(lineage_prefix: tuple[str, ...]) -> int`: cancels the items of that subtree.
+    - `subscribe(cb: Callable[[], None]) -> Callable[[], None]`: called on every change.
+    - `__len__`
+  - The ordering, which is the algorithm, so it is given in full:
+
+```python
+def _key(p: Pending, items: list[Pending]) -> tuple:
+    # an item waits while any queued item descends from it (its lineage extends p's)
+    blocked = any(q is not p and q.lineage[:len(p.lineage)] == p.lineage and len(q.lineage) > len(p.lineage)
+                  for q in items)
+    return (blocked, -p.depth, p.seq)
+# head() = min(items, key=_key)
+```
+
+  - `ASK_HUMAN_KEY = "ask_human"` (a live key).
+  - `make_ask_human(queue, depth, lineage) -> Callable[[InterruptRequest], Awaitable[InterruptResponse]]`.
+  - `async consume(queue, render) -> None`: the loop for front-ends whose `render` is plain. It answers `head()` repeatedly. A sync `render` runs via `asyncio.to_thread`.
+- `run_turn` sends each split request (Task 0.1) through `queue.push(..., depth=0, lineage=())`. The renderer passed to `run_turn` becomes the queue's consumer: `consume` for the REPL, SDK and headless; the TUI subscribes instead (Task 1.3).
 
 - [ ] **Step 1: Write the failing tests:**
-  - `test_concurrent_asks_are_serialized`: two tasks; render records enter and exit with no overlap.
+  - `test_child_request_comes_before_parent`: push root `p`, then child `c` (lineage `("r1",)`); `head()` is `c`.
+  - `test_deeper_first_then_fifo`
+  - `test_parent_waits_while_descendant_queued`
+  - `test_push_from_another_thread`
+  - `test_cancel_subtree`
+  - `test_cancelled_push_removes_item`
+  - `test_run_turn_answers_through_queue`
   - `test_sync_render_runs_off_loop`
-  - `test_cancel_propagates_to_render`
-  - `test_run_turn_puts_ask_human_in_config`
-  - TUI pilot `test_cancelled_approval_closes_modal`
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** them plus `tests/test_tui.py tests/test_runner.py`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(runtime): a turn carries its ask-the-human function`.
+- [ ] **Step 4: Run** them plus `tests/test_runner.py tests/test_create_agent.py`. Expected: PASS.
+- [ ] **Step 5: Commit** `feat(runtime): one approval queue per session`.
 
-### Task 1.2: `run_subagent` asks through `ask_human`
+### Task 1.2: Children push their requests
 
 **Files:**
-- Modify: `subagents/orchestrator.py` (`run_subagent`; `child_config` passes `ask_human` and `session_id` through; the `SubagentStop` continuation uses the same loop), `subagents/models.py` (`SpawnPolicy.max_child_requests: int = 50`), `subagents/tool.py` (the foreground timer excludes waiting; escalation clears `ask_human`)
+- Modify: `subagents/orchestrator.py`:
+  - `run_subagent` and `start_background_subagent`;
+  - `child_config` carries `ask_human` (rebuilt with the child's depth and lineage) and `session_id`;
+  - the `SubagentStop` continuation uses the same loop.
+- Modify: `subagents/models.py` (`SpawnPolicy.max_child_requests: int = 50`)
+- Modify: `subagents/tool.py` (the foreground timeout excludes waiting time)
 - Test: `tests/test_subagent_asks.py`
 
 **Interfaces:**
-- Consumes: `split_request`, `answer_request` (Task 0.1); `ASK_HUMAN_KEY` (Task 1.1).
+- Consumes: `split_request`, `answer_request` (Task 0.1); `ASK_HUMAN_KEY`, `make_ask_human` (Task 1.1).
 - Produces:
-  - `label_request(req: InterruptRequest, agent_id: str, run_id: str, depth: int) -> InterruptRequest`, in `orchestrator.py`.
+  - `label_request(req: InterruptRequest, agent_id: str, run_id: str, depth: int) -> InterruptRequest`.
     - `reason=f"[{agent_id}, depth {depth}] {req.reason}"`.
-    - `payload["child"] = {"agent_id", "run_id", "depth"}`, kept if already present (a grandchild).
-  - `async _drive_child(child_graph, child_input, child_config, *, ask: AskHuman | None, label: Callable[[InterruptRequest], InterruptRequest], limit: int, waiting: _WaitClock) -> tuple[dict, list[str]]`. It returns the final state and the notes for automatically answered requests. The loop:
+    - `payload["child"] = {"agent_id", "run_id", "depth"}`, kept if already set (a grandchild).
+  - `class WaitClock`, with `waited: float` and `async timed(aw)`. One clock per run is stored on the `BackgroundSubagent` handle; the foreground wait loop in `tool.py` extends its deadline by `handle.clock.waited`.
+  - `async _drive_child(child_graph, child_input, child_config, *, durability, label, limit: int, clock: WaitClock) -> tuple[dict, list[str]]`. It returns the final state and the actions applied automatically. The loop:
 
 ```python
-final = await child_graph.ainvoke(child_input, child_config, durability=durability)
+notes: list[str] = []
 asked = 0
+final = await child_graph.ainvoke(child_input, child_config, durability=durability)
 while (ints := final.get("__interrupt__")):
     resume = {}
     for intr in ints:
         req = label(InterruptRequest(**intr.value))
-        def render(r):
+        async def render(r):
             nonlocal asked
             asked += 1
-            if ask is None or asked > limit:
-                resp = render_non_interactive(r) if asked <= limit else InterruptResponse(action="deny", source="policy")
-                notes.append(resp.action); return resp
-            return waiting.timed(ask(r))          # pauses the spawn timer while awaited
+            ask = child_config["configurable"].get(ASK_HUMAN_KEY)
+            if asked > limit:
+                notes.append("deny"); return InterruptResponse(action="deny", source="policy")
+            if ask is None:
+                resp = render_non_interactive(r); notes.append(resp.action); return resp
+            return await clock.timed(ask(r))
         resume[intr.id] = await answer_request(req, render)
     final = await child_graph.ainvoke(Command(resume=resume), child_config, durability=durability)
+return final, notes
 ```
 
-  - `_WaitClock`: a small class with `waited: float` and `async timed(aw)`, which adds the awaited time. The foreground spawn tool's timeout loop extends its deadline by `waited`.
-  - Result summary suffix when `notes` is non-empty: `"\n[An approval request from this subagent was answered automatically with '<action>'; no one was asked.]"`, once per distinct action.
-- A pause never fails over or drops the thread before the child finishes.
-- On escalation to background (`bg.detached = True`), set `bg.ask = None`; `_drive_child` reads `ask` through the handle on each request.
+- The result summary suffix when `notes` is non-empty: `"\n[An approval request from this subagent was answered automatically with '<action>'; no one was asked.]"`, once per distinct action.
+- `/stop` and `kill_subagent` call `queue.cancel(lineage)` for the killed run.
+- A pause never fails over and never drops the thread before the child finishes.
 
 - [ ] **Step 1: Write the failing tests** (real `run_subagent`, scripted child with `ask=["custom:*"]`):
-  - `test_child_ask_reaches_ask_human_labelled`: reason starts `[tester, depth 1]`; after `allow` the tool ran once; status `completed`.
+  - `test_child_ask_reaches_queue_labelled`: reason starts `[tester, depth 1]`; after `allow` the tool ran once; status `completed`.
   - `test_deny_keeps_child_running`
-  - `test_no_ask_human_gets_default_and_says_so`
-  - `test_grandchild_request_keeps_inner_label`
-  - `test_waiting_does_not_count_toward_timeout`: `timeout_s=0.5`, ask_human sleeps 1 s, child completes.
-  - `test_escalated_child_stops_asking`
-  - `test_request_limit_denies_after_max`: limit 2, third request denied.
-  - `test_stop_while_asking_leaves_no_child_thread`: cancel the spawn; ask_human sees `CancelledError`; checkpointer has no `::sub::` thread.
-  - `test_pause_does_not_fail_over`
+  - `test_background_child_asks_through_queue`
   - `test_dispatched_children_ask_one_at_a_time`
+  - `test_grandchild_request_before_parent_child_and_keeps_label`
+  - `test_no_ask_human_gets_default_and_says_so`
+  - `test_waiting_does_not_count_toward_timeout`: `timeout_s=0.5`, the answer comes after 1 s, the child completes.
+  - `test_request_limit_denies_after_max`
+  - `test_stop_cancels_requests_and_leaves_no_child_thread`
+  - `test_pause_does_not_fail_over`
   - `test_subagent_stop_continuation_can_ask`
-- [ ] **Step 2: Run.** Expected: FAIL (today: `completed` with partial text, tool never ran).
+- [ ] **Step 2: Run.** Expected: FAIL (today: `completed` with partial text, the tool never ran).
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** them plus `tests/test_background_subagents.py tests/test_background_routing.py tests/test_child_graph_bound_tools.py`. Expected: PASS.
 - [ ] **Step 5: Commit** `fix(subagents): a child's approval request is asked instead of lost`.
 
-### Task 1.3: Session grants
+### Task 1.3: TUI modal and REPL reader on the queue
 
 **Files:**
-- Modify: `permissions/store.py`, `permissions/policy.py` (`check_permission` gains `session_grants: set[str] = frozenset()` after deny rules), `permissions/gate.py` / `graph/nodes.py` `_f06_verdict` (pass session grants; `tool_gate` saves them), `permissions/models.py` (option `allow_session`), `graph/interrupts.py` (`request_permission` default options add `allow_session`), `subagents/ceiling.py` caller in `orchestrator.py:681` (thread_grants union session grants), `permissions/hook.py:38`, `memory/checkpointer.py` (`delete_thread` clears them), `ziro_cli/tui/modals.py` (button label "Allow for this session, all agents"), `render_interactive` (accept `allow_session`)
+- Modify: `ziro_cli/tui/app.py`:
+  - replace `_approve`/`_approve_cross`/`_approval_modal` with a queue subscriber;
+  - `_close_approval_modal` calls `queue.cancel(())` only for root items on turn end.
+- Modify: `ziro_cli/tui/modals.py` (the approval modal takes the queue; a counter "1 of N"; swaps on a new head with keys ignored for 0.5 s)
+- Modify: `ziro_cli/main.py` (one stdin reader thread feeding both chat input and queue answers)
+- Test: `tests/test_tui.py` (pilot), `tests/test_tui_snapshots.py`, `tests/test_repl_queue.py`
+
+**Interfaces:**
+- Consumes: `ApprovalQueue.subscribe/head/answer` (Task 1.1).
+- The TUI subscriber posts a Textual message from any thread (`call_from_thread`). On a non-empty queue with no modal open, it opens the modal from a `@work` worker (F12). The modal re-renders on each change and closes when the queue empties.
+- REPL: `ReplReader`, one daemon thread reading lines into an `asyncio.Queue`. The prompt loop answers `head()` when the approval queue is non-empty, otherwise takes chat input. A cancelled item just moves on; no `input()` is left blocked.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `test_one_modal_for_root_and_child_requests`
+  - `test_modal_counter_updates_while_open`
+  - `test_child_request_swaps_modal_and_ignores_keys_briefly`
+  - `test_background_request_opens_modal_between_turns`
+  - `test_stop_keeps_background_request`
+  - `test_repl_cancelled_request_does_not_swallow_next_line`
+  - snapshot `test_approval_modal_queue`
+- [ ] **Step 2: Run.** Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** them plus `tests/test_tui.py`, and regenerate the snapshots on Linux. Expected: PASS.
+- [ ] **Step 5: Commit** `feat(tui): one approval modal fed by the session queue`.
+
+### Task 1.4: Session grants
+
+**Files:**
+- Modify: `permissions/store.py`
+- Modify: `permissions/policy.py` (`evaluate` gains `session_grants: frozenset[str] = frozenset()`, checked after step (4) deny and before (5) ask)
+- Modify: `permissions/mode.py` (`apply_mode`/`_apply_mode` pass it through; the LSP read rule reads it)
+- Modify: `permissions/gate.py` (`check_permission` passes it)
+- Modify: `graph/nodes.py`:
+  - `_f06_verdict` and the git-commit grant check take it;
+  - the gate loads it once per round;
+  - the end of the round saves new ones.
+- Modify: `graph/graph.py` (`mcp_hook_access` passes it)
+- Modify: `subagents/ceiling.py` (`ceiling_withheld` takes `session_grants` as its own argument, not in `thread_grants`) and its caller in `orchestrator.py`
+- Modify: `permissions/hook.py`, `memory/checkpointer.py` (`delete_thread` clears), `permissions/models.py` and `graph/interrupts.py` (option `allow_session`), `ziro_cli/tui/modals.py` (label and help text), `render_interactive`
 - Test: `tests/test_session_grants.py`
 
 **Interfaces:**
 - Produces, in `ziro.permissions.store`:
-  - `session_of(configurable: Mapping[str, Any]) -> str`, which returns `configurable.get("session_id") or configurable.get("root_thread_id") or configurable["thread_id"]`
+  - `session_of(configurable) -> str`: `session_id`, else `root_thread_id`, else `thread_id`.
   - `load_session_grants(store, session_id) -> set[str]`. A failed load returns `set()`.
   - `save_session_grant(store, session_id, grant_key, granted_by) -> None`
   - `clear_session_grants(store, session_id) -> None`
-- `run_subagent` adds `"session_id": session_of(cfg)` to `child_config`.
-- Write rule: only `resp.action == "allow_session"` with `resp.source == "human"`, and never for destructive git. `resolve_parent_rights` is unchanged.
+- Write rule: `resp.action == "allow_session"` and `resp.source == "human"`, never destructive git. `resolve_parent_rights` is unchanged.
+- Modal help text: "Allow for this session, all agents. Lasts until this thread is deleted."
 
 - [ ] **Step 1: Write the failing tests:**
   - `test_child_allow_session_lifts_root_and_sibling_ask`
   - `test_plain_allow_from_child_does_not_reach_root`
   - `test_headless_default_never_writes_session_grant`
-  - `test_deny_rule_beats_session_grant`: a child policy with `deny=["custom:wipe"]` and a session grant for `custom:wipe`; the call is denied.
-  - `test_session_grant_not_in_parent_rights`: `resolve_parent_rights` excludes it.
+  - `test_deny_rule_beats_session_grant`
+  - `test_ceiling_deny_beats_session_grant`
   - `test_ceiling_reads_session_grant`
+  - `test_session_grant_not_in_parent_rights`
   - `test_child_allow_always_stays_with_child`
   - `test_session_grants_cleared_with_root_thread`
   - `test_destructive_git_never_session_granted`
+  - `test_lsp_and_mcp_hook_access_see_session_grants`
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** them plus `tests/test_permissions.py tests/test_permission_round_asks.py tests/test_git_guard.py tests/test_tui.py`, and regenerate the approval modal snapshot on Linux (`tests/test_tui_snapshots.py --snapshot-update -k approval`). Expected: PASS.
+- [ ] **Step 4: Run** them plus `tests/test_permissions.py tests/test_permission_round_asks.py tests/test_git_guard.py tests/test_tui.py tests/test_modes_gate.py`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(permissions): "allow for this session, all agents"`. Open the PR `feat(subagents): F45 phase 1`.
 
 ---
@@ -325,8 +381,7 @@ New package `packages/ziro-core/src/ziro/mailbox/`:
   - `post(row: MailboxRow) -> str`
   - `claim_answer(id: str, answer: dict, answered_by: str) -> bool` (`UPDATE ... WHERE status='pending'`, row-count check)
   - `wait(id: str, timeout: float | None) -> MailboxRow`
-  - `pending(root_thread: str, surface: str = "queue") -> list[MailboxRow]`
-  - `set_surface(id: str, surface: Literal["inline", "queue"]) -> None`
+  - `pending(root_thread: str) -> list[MailboxRow]`
   - `mark_applied(id: str, owner: str) -> bool` (fenced)
   - `cancel_for_run(run_id: str) -> int`
   - `expire_due(now: float) -> list[MailboxRow]`
@@ -349,12 +404,13 @@ New package `packages/ziro-core/src/ziro/mailbox/`:
 
 ### Task 2.3: Leases and answer rules
 
-- `LeaseKeeper(store, owner).hold(run_id)` and `.release(run_id)`. A background task renews `lease_until = now + 30` every 10 s.
+- `LeaseKeeper(db_path, owner).hold(run_id)` and `.release(run_id)`. A dedicated daemon thread with its own sqlite connection (Postgres: its own connection) renews `lease_until = now + 30` every 10 s for every held record, paused ones included. It never touches the event loop; a probe showed a loop heartbeat stalls for the whole answer under a blocking prompt.
+- `LeaseKeeper.owns(run_id) -> bool` reads the thread's last renewal result. A child checks it before each mutating tool call (in the tool node, when `configurable["mailbox"]` is set) and stops with "This subagent was taken over by another process." if it lost the record. `journal_put` is fenced by owner.
 - Takeover is `UPDATE spawn_record SET owner=?, lease_until=? WHERE run_id=? AND (lease_until < now OR owner=?)`. The last case is passed only when `owner_is_dead(owner)` holds: same host and boot id, and `os.kill(pid, 0)` raises `ProcessLookupError`.
 - When `recover_thread` skips a live lease, it schedules one retry at `lease_until + 1 s` with `loop.call_at`.
 - `rules.may_answer`: `permission`, `question`, `handoff` and `plan_approval` accept only `human`, `headless` and `timeout`; `shutdown`, `message` and `idle` reject everything until F59.
 - `SpawnPolicy.request_timeout_s: float = 1800`. An untrusted project may only lower it, enforced where the policy loads.
-- Tests: `test_second_owner_cannot_take_live_record`, `test_takeover_after_lease_expiry`, `test_takeover_when_owner_pid_dead_same_host`, `test_fenced_write_rejected_after_takeover`, `test_agent_cannot_answer_permission`, `test_untrusted_project_cannot_raise_request_timeout`.
+- Tests: `test_lease_kept_while_blocking_prompt_open` (a sync renderer sleeping 2 s with a 0.3 s test lease), `test_paused_record_renewed`, `test_child_stops_before_mutating_call_after_takeover`, `test_second_owner_cannot_take_live_record`, `test_takeover_after_lease_expiry`, `test_takeover_when_owner_pid_dead_same_host`, `test_fenced_write_rejected_after_takeover`, `test_agent_cannot_answer_permission`, `test_untrusted_project_cannot_raise_request_timeout`.
 - Commit: `feat(mailbox): ownership leases and answer rules`.
 
 ### Task 2.4: Spawn records and mailbox-backed child requests
@@ -363,13 +419,11 @@ New package `packages/ziro-core/src/ziro/mailbox/`:
 
 - Before starting, the spawn tool calls `record_for_call(parent_thread, ai_message_id, position)`. If a record exists and is not `done`, it attaches to that child (waits for it, through recovery) instead of starting a second one.
 - `run_subagent` writes a `SpawnRecord` before the first `ainvoke`: `configurable = {k: v for k, v in child_config["configurable"].items() if k not in LIVE_KEYS}`, `ceiling_rights` = the rights the child was built with, and the parent call key. `status` moves `running`, then `paused`, then `done`/`error`, all fenced.
-- In `_drive_child`, each split request is first posted as a `MailboxRow` (`call_ids`, `child_thread`, `interrupt_id`, `expires_at = now + request_timeout_s`), with a `notification` hook fired from the root's runner. Then:
-  - With `ask_human`: `set_surface(id, "inline")`, await `ask_human`, then `claim_answer`. If the claim fails, the row was answered elsewhere; use the row's answer.
-  - Without it: `wait` on the row. Until phase 3 merges, rows without a front-end are answered at once with the headless default (`_DEFERRED_UI = True`, removed in Task 3.1).
+- `ApprovalQueue.push` writes a `MailboxRow` first (`request_id`, `child_thread`, `interrupt_id`, `expires_at = now + request_timeout_s`) and fires a `notification` hook from the root's runner. The queue's future resolves from `claim_answer`, whoever claims first (the human, expiry, or a recovering process).
 - A failing `post` resolves that request to deny, adding the notice "An approval request from this subagent could not be stored and was denied."
 - Expiry: a task on the graph loop calls `expire_due` every 30 s and resolves rows with the headless default, `answered_by="timeout"`.
 - Tests:
-  - `test_paused_row_written_with_call_ids_and_interrupt_id`
+  - `test_paused_row_written_with_request_id_and_interrupt_id`
   - `test_record_configurable_is_child_config_minus_live_keys`: build a real `child_config` and compare.
   - `test_respawn_of_same_call_attaches_to_existing_child`
   - `test_answer_claimed_elsewhere_is_used`
@@ -383,6 +437,8 @@ New package `packages/ziro-core/src/ziro/mailbox/`:
 
 - `READ_ONLY_KEY = "ziro_read_only"`, set in tool metadata on: fs reads, rag and skill search, memory reads, web search and fetch, task list reads, `read_subagent`.
 - MCP ingest copies `annotations.readOnlyHint` into the same key.
+- `spawn_subagent` and `dispatch_subagents` are tagged `REATTACH_KEY = "ziro_reattach"`: a `started` entry re-runs them, and they attach through `record_for_call` (Task 2.4) instead of getting `CUT_OFF`.
+- A `finished` entry stores the full result: the `ToolMessage` dump and, for a `Command`, its whole `update`, so a replay restores `subagent_runs`, `todos` and `active_tools` too.
 - Run pass, per call: `journal_put(thread_id, ai_message_id, position, qname, read_only, "started")` before invoking. Afterwards it writes `"finished"` with the final `ToolMessage` dump, or `"interrupted"` on `GraphBubbleUp`.
 - On `tools` node entry, per call:
   - `finished`: replay the stored message, without running the call.
@@ -396,6 +452,8 @@ New package `packages/ziro-core/src/ziro/mailbox/`:
   - `test_started_read_only_call_reruns`
   - `test_repeated_call_ids_across_rounds_do_not_replay_stale_result`: keyed by `ai_message_id`.
   - `test_mcp_read_only_hint_captured`
+  - `test_started_spawn_reattaches_instead_of_cut_off`
+  - `test_replayed_command_restores_state_update`
 - Commit: `feat(graph): a crashed round never re-runs a call that may have taken effect`.
 
 ### Task 2.6: Recovery on thread open, step budget, cleanup and stop
@@ -403,11 +461,11 @@ New package `packages/ziro-core/src/ziro/mailbox/`:
 **Files:** `mailbox/recovery.py`, `runtime/runner.py` (on thread open), `ziro_cli/tui/app.py` (`/threads` switch calls the same), `subagents/orchestrator.py`, `memory/checkpointer.py`, `subagents/tool.py` (`kill_subagent`).
 
 - `recover_thread` takes over only records whose lease has expired, matching `data_dir` and `user_id`:
-  - answered and not applied: read the child's pending interrupts (`aget_state(child_config).interrupts`). If their `call_ids` equal the row's, resume with the answer. Otherwise mark the row applied and post the child's current request;
+  - answered and not applied: read the child's pending interrupts (`aget_state(child_config).interrupts`). If their `request_id` equals the row's, resume with the answer. Otherwise mark the row applied and post the child's current request;
   - pending: left for the front-end;
   - `running`: `ainvoke(None, child_config)`.
 - It rebuilds the child with `get_child_graph` from the record. The new ceiling verdict is intersected with `ceiling_rights`, so rights only narrow.
-- The result goes to the parent through `spawn_ctx.on_subagent_done`.
+- The result goes to the record's `parent_thread` as a notice for that thread's next step: the root through `spawn_ctx.on_subagent_done`, a parent that is itself a child when that child resumes.
 - A record whose profile is gone becomes `error`, its rows are cancelled, and the parent is notified.
 - Step budget: `recursion_limit = policy.child_recursion_count_default - checkpoint.metadata["step"]`, floored at 1.
 - `_drop_child_thread`, `adelete_thread(parent)` and the old-DB sweep skip a `paused` record's thread unless `delete_root` is running.
@@ -425,37 +483,24 @@ New package `packages/ziro-core/src/ziro/mailbox/`:
 
 ---
 
-# Phase 3: between-turn and background requests (PR `feat/f45-p3-between-turns`)
+# Phase 3: restart-durable queue, SDK polling, typing badge (PR `feat/f45-p3-durable-queue`)
 
-### Task 3.1: Engine consumer API
+### Task 3.1: Queue rebuilt from rows
 
-- `TurnRunner.pending_requests() -> list[MailboxRow]` and `TurnRunner.answer(row_id: str, resp: InterruptResponse) -> bool`. They claim via `may_answer("human")`; access from the TUI goes through `run_coroutine_threadsafe` onto the graph loop.
-- `on_mailbox_request: Callable[[MailboxRow], None] | None` on `SpawnContext`, called when a row is posted.
-- Remove `_DEFERRED_UI`.
-- `pending_requests` lists only `surface="queue"` rows, so an inline prompt is never shown twice.
-- Tests: `test_pending_lists_background_child_request`, `test_answer_resumes_child`, `test_inline_request_not_in_pending`.
+- `ApprovalQueue.restore(rows: list[MailboxRow]) -> None` re-adds pending rows in their original order (`depth`, `lineage` from the row's `child` label, `seq` from `created_at`). It is called by `recover_thread` (Task 2.6) when a thread opens. The TUI subscriber then opens the modal.
+- Tests: `test_restart_with_two_pending_reopens_in_order`, `test_restored_answer_resumes_child`.
 
-### Task 3.2: TUI
+### Task 3.2: TUI typing badge
 
-**Files:** `ziro_cli/tui/app.py`, `ziro_cli/tui/modals.py`.
-
-- A `MailboxRequest(Message)` is posted from `on_mailbox_request` via `call_from_thread`.
-- A request queue shows one modal at a time, from a `@work` worker (F12). The modal title names the child and depth.
-- A footer badge `"N requests (ctrl+r)"` is shown while a request is queued and the user is typing, so a modal never steals focus mid-typing.
-- `_close_approval_modal` auto-denies only root requests.
-- Tests (pilot):
-  - `test_request_between_turns_opens_modal`
-  - `test_two_requests_queue`
-  - `test_stop_leaves_background_request_open`
-  - `test_deny_keeps_child_running`
-  - one Linux snapshot `test_child_request_modal`.
+- When the queue becomes non-empty while the input has focus and is non-empty, show a footer badge "N requests (ctrl+r)" instead of opening the modal; `ctrl+r` opens it. With empty input, the modal opens at once.
+- Tests (pilot): `test_badge_while_typing`, `test_ctrl_r_opens_modal`; Linux snapshot `test_request_badge`.
 
 ### Task 3.3: REPL and SDK
 
-- REPL: before reading input, show `pending_requests()` and prompt for each through `render_interactive`.
-- SDK: `Agent(on_interrupt=...)` also receives child requests (labelled); `Agent.requests() -> list[MailboxRow]` and `Agent.answer(id, resp) -> bool`.
-- Tests: `test_repl_shows_pending_before_prompt`, `test_sdk_handler_gets_child_request`, `test_sdk_poll_and_answer`.
-- Commit each task separately. Open the PR `feat(tui): F45 phase 3`, then run a live check on one provider: a child asks, approve in the TUI, restart while paused, answer after relaunch.
+- REPL: requests restored after a restart are shown before the first prompt.
+- SDK: `Agent.requests() -> list[MailboxRow]` and `Agent.answer(id: str, resp: InterruptResponse) -> bool` for hosts that poll; `on_interrupt` keeps receiving every request, labelled.
+- Tests: `test_repl_shows_restored_requests_first`, `test_sdk_poll_and_answer`.
+- Commit each task separately. Open the PR `feat(subagents): F45 phase 3`, then run a live check on one provider: a child asks, approve in the TUI, restart while paused, answer after relaunch.
 
 ---
 
