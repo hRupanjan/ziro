@@ -199,6 +199,7 @@ class WorkerPool:
             MAX_INTERRUPT_ROUNDS,
             InterruptRequest,
             render_non_interactive,
+            resume_value,
         )
         from ziro.graph.state import collect_turn_reply
         from ziro.io.attachments import build_turn
@@ -319,7 +320,7 @@ class WorkerPool:
                     req = InterruptRequest(**intr.value)
                     resp = render_non_interactive(req)
                     log.append({"kind": req.kind.value, "action": resp.action})
-                    resume[intr.id] = resp.model_dump()
+                    resume[intr.id] = resume_value(req, resp)
                 invoke_input = Command(resume=resume)
 
             await self._reg.mark(

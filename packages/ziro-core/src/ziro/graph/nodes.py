@@ -1087,6 +1087,12 @@ def _not_approved_message(qname: str, action: str) -> str:
             "not done, and ask how they want to proceed if needed.")
 
 
+_MISROUTED = ("Tool '{}' was not run: the approval answer received was for a different call. "
+              "Call it again to get a fresh approval prompt.")
+_GIT_CHANGED = ("Tool '{}' was not run: the working tree changed after it was approved, earlier in this round. "
+                "Call it again to approve it against the current changes.")
+
+
 def make_dynamic_tool_node(
     core_tools: list,
     meta_tools: list,
@@ -1215,8 +1221,54 @@ def make_dynamic_tool_node(
         if fmt is not None:
             from ziro.subagents.structured import SUBMIT_RESULT, failed_submissions, submission_message
 
+        # Per-call helpers; they read the current call's name, qname, tool_source and call_id.
+        def _hctx(event: HookEvent, **kw) -> HookContext:
+            return hook_context(
+                event, config, state=state, modes_config=_modes_config, tool_name=name, qualified_name=qname,
+                tool_source=tool_source, tool_use_id=call_id, **kw)
+
+        async def _policy_denial(reason: str, call_args: dict) -> str:
+            """The denial text. A PermissionDenied hook may say a retry is fine; the denial still stands and
+            a retry is a new call that re-enters the whole gate."""
+            text = f"Tool '{qname}' is not permitted by policy ({reason})."
+            try:
+                pd = await _runner.arun(HookEvent.permission_denied, _hctx(
+                    HookEvent.permission_denied, tool_args=copy.deepcopy(call_args),
+                    event_data={"reason": reason, **({"mcp_server": qname.rsplit(":", 1)[0]} if tool_source == "mcp" else {})}))
+            except Exception as exc:  # noqa: BLE001 - a hook never turns a denial into a crash
+                logger.debug("PermissionDenied hook failed: {}", type(exc).__name__)
+                return text
+            notices.extend(pd.notices)
+            if (pd.payload or {}).get("retry") is not True or _retry_offered(state.get("messages") or [], name, call_args):
+                return text
+            return text + _RETRY_HINT
+
+        def _recheck(strict: bool):
+            """Hook-modified args are a new call: re-run the gate on them (worker thread). ``strict`` also
+            refuses an `ask`, since nobody approved the changed call."""
+            def check(hctx: HookContext) -> str | None:
+                g = _f06_verdict(_perm_policy, _modes_config, config, state, qname, tool_source,
+                                 dict(hctx.tool_args or {}), grants_now, durable_grants, recheck=True)
+                if g.decision.action == "deny":
+                    return f"A hook changed this call and policy does not permit it ({g.decision.reason})."
+                if strict and g.decision.action == "ask":
+                    return "A hook changed this call and the changed call needs approval it did not get."
+                return None
+            return check if _perm_policy is not None else None
+
+        def _misrouted(resp) -> bool:
+            """LangGraph replays answers by position; the echoed call id says which call an answer was for."""
+            got = resp.payload.get("call_id")
+            return got is not None and got != call_id
+
+        # Gate pass: every call of the round is judged and every prompt answered before any call runs, and
+        # grants are saved only once all answers are in. A resume re-runs this pass with the same state, so
+        # each replayed answer lands on the call it was given for, and no call of the round runs twice.
+        plans: list = []  # per call, in order: a finished ToolMessage, or a tuple for the run pass
+        new_durable: list[str] = []
         for tc in last.tool_calls:
             name = tc["name"]
+            git_check = None
             args = dict(tc.get("args", {}))
             call_id = tc.get("id", "")
 
@@ -1224,12 +1276,12 @@ def make_dynamic_tool_node(
                 continue
 
             if fmt is not None and name == SUBMIT_RESULT:
-                prior = failed_submissions(state["messages"]) + failed_submissions(out_messages)
-                out_messages.append(submission_message(tc, fmt, prior))
+                prior = failed_submissions(state["messages"]) + failed_submissions([m for m in plans if not isinstance(m, tuple)])
+                plans.append(submission_message(tc, fmt, prior))
                 continue
 
             if name not in tool_map:
-                out_messages.append(
+                plans.append(
                     ToolMessage(
                         f"Tool '{name}' is not active. "
                         "Use search_tools() to find it, then load_tools() to activate.",
@@ -1249,7 +1301,7 @@ def make_dynamic_tool_node(
             tool_source = registry.source_of(qname)
 
             if qname in excluded:  # D87: checked before the F06 gate, never widens it
-                out_messages.append(
+                plans.append(
                     ToolMessage(
                         f"Tool '{name}' is disallowed for this turn by the skill that started it.",
                         tool_call_id=call_id,
@@ -1257,41 +1309,6 @@ def make_dynamic_tool_node(
                     )
                 )
                 continue
-
-            # ── F06 permission gate (resolve qualified name, then allow/deny/ask) ──
-            def _hctx(event: HookEvent, **kw) -> HookContext:
-                return hook_context(
-                    event, config, state=state, modes_config=_modes_config, tool_name=name, qualified_name=qname,
-                    tool_source=tool_source, tool_use_id=call_id, **kw)
-
-            async def _policy_denial(reason: str, call_args: dict) -> str:
-                """The denial text. A PermissionDenied hook may say a retry is fine; the denial still stands and
-                a retry is a new call that re-enters the whole gate."""
-                text = f"Tool '{qname}' is not permitted by policy ({reason})."
-                try:
-                    pd = await _runner.arun(HookEvent.permission_denied, _hctx(
-                        HookEvent.permission_denied, tool_args=copy.deepcopy(call_args),
-                        event_data={"reason": reason, **({"mcp_server": qname.rsplit(":", 1)[0]} if tool_source == "mcp" else {})}))
-                except Exception as exc:  # noqa: BLE001 - a hook never turns a denial into a crash
-                    logger.debug("PermissionDenied hook failed: {}", type(exc).__name__)
-                    return text
-                notices.extend(pd.notices)
-                if (pd.payload or {}).get("retry") is not True or _retry_offered(state.get("messages") or [], name, call_args):
-                    return text
-                return text + _RETRY_HINT
-
-            def _recheck(strict: bool):
-                """Hook-modified args are a new call: re-run the gate on them (worker thread). ``strict`` also
-                refuses an `ask`, since nobody approved the changed call."""
-                def check(hctx: HookContext) -> str | None:
-                    g = _f06_verdict(_perm_policy, _modes_config, config, state, qname, tool_source,
-                                     dict(hctx.tool_args or {}), grants_now, durable_grants, recheck=True)
-                    if g.decision.action == "deny":
-                        return f"A hook changed this call and policy does not permit it ({g.decision.reason})."
-                    if strict and g.decision.action == "ask":
-                        return "A hook changed this call and the changed call needs approval it did not get."
-                    return None
-                return check if _perm_policy is not None else None
 
             grants_now = set(state_update.get("tool_permissions", []))
             if _perm_policy is not None:
@@ -1302,7 +1319,7 @@ def make_dynamic_tool_node(
                     args, grants_now, durable_grants)
                 decision = gate.decision
                 if decision.action == "deny":
-                    out_messages.append(
+                    plans.append(
                         ToolMessage(
                             await _policy_denial(decision.reason, args),
                             tool_call_id=call_id,
@@ -1317,7 +1334,7 @@ def make_dynamic_tool_node(
                         recheck=_recheck(False))
                     notices.extend(pr.notices)
                     if pr.verb == "deny":
-                        out_messages.append(
+                        plans.append(
                             ToolMessage(
                                 f"Tool '{qname}' was denied by a permission hook ({pr.reason or 'no reason given'}).",
                                 tool_call_id=call_id,
@@ -1333,7 +1350,7 @@ def make_dynamic_tool_node(
                             args, grants_now, durable_grants)
                         decision = gate.decision
                         if decision.action == "deny":
-                            out_messages.append(
+                            plans.append(
                                 ToolMessage(
                                     await _policy_denial(decision.reason, args),
                                     tool_call_id=call_id,
@@ -1358,14 +1375,18 @@ def make_dynamic_tool_node(
                             ws = Path(config["configurable"].get("workspace") or resolve_workspace_root())
                             # Two git subprocesses: off the event loop, so a stuck
                             # git can't stall the turn (or the TUI's loop).
-                            summary = await asyncio.to_thread(
-                                change_summary, ws / str(args.get("cwd") or "."))
+                            git_path = ws / str(args.get("cwd") or ".")
+                            summary = await asyncio.to_thread(change_summary, git_path)
                             shown = {**shown, "uncommitted_changes": summary}
+                            git_check = (git_path, summary)
                         resp = request_permission(
-                            qname, shown, reason=gate.ask_reason, options=gate.ask_options)
+                            qname, shown, reason=gate.ask_reason, options=gate.ask_options, call_id=call_id)
+                        if _misrouted(resp):
+                            plans.append(ToolMessage(_MISROUTED.format(qname), tool_call_id=call_id, status="error"))
+                            continue
                         approved = resp.action in ("allow", "allow_always")
                         if not approved:
-                            out_messages.append(
+                            plans.append(
                                 ToolMessage(
                                     _not_approved_message(qname, resp.action),
                                     tool_call_id=call_id,
@@ -1380,9 +1401,7 @@ def make_dynamic_tool_node(
                         if git_kind == "destructive":
                             pass
                         elif resp.action == "allow_always" and _perm_store is not None:
-                            from ziro.permissions.store import save_durable_grant
-
-                            save_durable_grant(_perm_store, perm_user, perm_agent, grant_key)
+                            new_durable.append(grant_key)
                             durable_grants.add(grant_key)
                         elif decision.scope == "thread":
                             state_update.setdefault("tool_permissions", [])
@@ -1396,7 +1415,7 @@ def make_dynamic_tool_node(
             notices.extend(outcome.notices)
             pre_context = outcome.context_text
             if outcome.verb == "deny":
-                out_messages.append(
+                plans.append(
                     ToolMessage(
                         (outcome.payload or {}).get(
                             "message",
@@ -1415,9 +1434,12 @@ def make_dynamic_tool_node(
 
                     resp = request_permission(
                         qname, redact_args(args), reason=f"A plugin hook asks to confirm: {_hook_reason((outcome.reason or '').strip().split(chr(10))[0], 200) or qname}",
-                        options=["allow", "deny"])
+                        options=["allow", "deny"], call_id=call_id)
+                    if _misrouted(resp):
+                        plans.append(ToolMessage(_MISROUTED.format(qname), tool_call_id=call_id, status="error"))
+                        continue
                     if resp.action not in ("allow", "allow_always"):
-                        out_messages.append(
+                        plans.append(
                             ToolMessage(
                                 _not_approved_message(qname, resp.action),
                                 tool_call_id=call_id,
@@ -1427,7 +1449,7 @@ def make_dynamic_tool_node(
                         continue
                 else:
                     # A native hook's interrupt degrades to a deny with a notice.
-                    out_messages.append(
+                    plans.append(
                         ToolMessage(
                             outcome.reason or f"Tool '{name}' requires confirmation.",
                             tool_call_id=call_id,
@@ -1437,6 +1459,31 @@ def make_dynamic_tool_node(
                     continue
             elif outcome.context is not None and outcome.context.tool_args is not None:
                 args = outcome.context.tool_args  # apply arg modifications (re-checked against policy by the runner)
+
+            plans.append((name, call_id, qname, tool_source, args, pre_context, git_check))
+
+        if new_durable and _perm_store is not None:
+            from ziro.permissions.store import save_durable_grant
+
+            for grant_key in new_durable:
+                save_durable_grant(_perm_store, perm_user, perm_agent, grant_key)
+
+        # Run pass: the allowed calls, in order.
+        ran_any = False
+        for plan in plans:
+            if not isinstance(plan, tuple):
+                out_messages.append(plan)
+                continue
+            name, call_id, qname, tool_source, args, pre_context, git_check = plan
+            if git_check is not None and ran_any:
+                # The prompt showed the tree before this round's earlier calls ran; if they changed it, the
+                # approval no longer matches what the call would commit.
+                from ziro.permissions.git import change_summary
+
+                if await asyncio.to_thread(change_summary, git_check[0]) != git_check[1]:
+                    out_messages.append(ToolMessage(_GIT_CHANGED.format(qname), tool_call_id=call_id, status="error"))
+                    continue
+            ran_any = True
 
             # Full ToolCall format: InjectedToolCallId reads from 'id'; InjectedState
             # reads 'state' from args for local tools that declare it. MCP tools receive

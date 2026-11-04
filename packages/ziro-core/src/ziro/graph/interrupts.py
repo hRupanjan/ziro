@@ -161,6 +161,16 @@ class InterruptResponse(BaseModel):
     source: Literal["human", "auto_deny", "timeout", "policy"] = "human"
 
 
+def resume_value(req: InterruptRequest, resp: InterruptResponse) -> dict[str, Any]:
+    """What a driver resumes with: the response, plus the request's ``call_id`` when it had one.
+    LangGraph replays answers by position, so the node uses the echoed id to refuse an answer
+    that was given for a different call."""
+    value = resp.model_dump()
+    if (call_id := req.payload.get("call_id")) is not None:
+        value["payload"] = {**value["payload"], "call_id": call_id}
+    return value
+
+
 def interrupt(value: Any) -> Any:
     """LangGraph's ``interrupt``, imported on first call: the TUI imports this module
     for the request/response models before it paints, and ``langgraph.types``
@@ -198,15 +208,18 @@ def request_permission(
     default: str = "deny",
     reason: str | None = None,
     options: list[str] | None = None,
+    call_id: str | None = None,
 ) -> InterruptResponse:
     """Plan 06 entry point. Returns the operator's allow/deny/allow_always decision.
     ``reason``/``options`` let an overlay (the git guard) explain the ask and drop
-    ``allow_always`` for an action that must be confirmed every time."""
+    ``allow_always`` for an action that must be confirmed every time. ``call_id`` names the
+    tool call; a driver echoes it back through ``resume_value`` so the node can check that
+    the answer it was handed is for this call."""
     return raise_interrupt(
         InterruptRequest(
             kind=InterruptKind.TOOL_PERMISSION,
             reason=reason or f"Approve tool call: {tool_name}",
-            payload={"tool": tool_name, "args": args},
+            payload={"tool": tool_name, "args": args, **({"call_id": call_id} if call_id else {})},
             options=options or ["allow", "deny", "allow_always"],
             default_action=default,
         )
@@ -354,8 +367,8 @@ def _format_prompt(req: InterruptRequest) -> str:
         f"\n[bold yellow]⏸ {req.kind.value}: action required[/bold yellow]",
         req.reason,
     ]
-    if req.payload:
-        lines.append(f"  details: {req.payload}")
+    if detail := {k: v for k, v in req.payload.items() if k != "call_id"}:  # the id is for the graph
+        lines.append(f"  details: {detail}")
     if req.options:
         lines.append(
             f"  options: {', '.join(req.options)}"

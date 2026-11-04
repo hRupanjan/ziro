@@ -1,0 +1,115 @@
+"""Several approval prompts in one tool round, on the real root graph.
+
+LangGraph hands resume values back by position when a node re-runs. Before the fix, a grant saved mid-round
+changed which calls asked on the re-run, so an answer reached the wrong call: a denied call ran and got a
+durable grant, and an allowed call ran twice.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.tools import tool
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.store.memory import InMemoryStore
+from langgraph.types import Command
+
+from ziro.graph.interrupts import InterruptRequest, InterruptResponse, resume_value
+from ziro.permissions.models import PermissionPolicy
+from ziro.permissions.store import load_durable_grants, save_durable_grant
+
+
+@pytest.fixture(autouse=True)
+def _keys(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+
+
+def _setup(policy: PermissionPolicy):
+    from ziro.graph.graph import build_graph
+    from ziro.profiles.spec_profile import SpecProfile
+    from ziro.spec import AgentSpec, ToolConfig
+
+    ran: list[str] = []
+
+    @tool
+    def deploy(target: str) -> str:
+        """Deploy."""
+        ran.append("deploy")
+        return "deployed"
+
+    @tool
+    def wipe(target: str) -> str:
+        """Wipe a database."""
+        ran.append("wipe")
+        return "wiped"
+
+    class Model:
+        def bind_tools(self, *a, **k):
+            return self
+
+        def with_retry(self, *a, **k):
+            return self
+
+        def invoke(self, msgs, *a, **k):
+            if any(isinstance(m, ToolMessage) for m in msgs):
+                return AIMessage("done")
+            return AIMessage("", tool_calls=[{"name": "deploy", "args": {"target": "prod"}, "id": "c1"},
+                                             {"name": "wipe", "args": {"target": "prod"}, "id": "c2"}])
+
+        async def ainvoke(self, msgs, *a, **k):
+            return self.invoke(msgs)
+
+    store = InMemoryStore()
+    spec = AgentSpec(name="p", tools=ToolConfig(core=(deploy, wipe)), permissions=policy)
+    graph = build_graph(Model(), store, InMemorySaver(), profile=SpecProfile(spec))
+    return graph, store, ran
+
+
+async def _drive(graph, answers, between=None):
+    cfg = {"configurable": {"thread_id": "t", "user_id": "u", "agent_id": "p"}}
+    out = await graph.ainvoke({"messages": [HumanMessage("go")]}, cfg)
+    asked: list[str] = []
+    for answer in answers:
+        ints = out.get("__interrupt__")
+        if not ints:
+            break
+        asked.append(ints[0].value["payload"]["tool"])
+        if between is not None:
+            between()
+            between = None
+        resume = {i.id: resume_value(InterruptRequest(**i.value), InterruptResponse(action=answer)) for i in ints}
+        out = await graph.ainvoke(Command(resume=resume), cfg)
+    assert not out.get("__interrupt__")
+    results = {m.tool_call_id: m for m in out["messages"] if isinstance(m, ToolMessage)}
+    return asked, results
+
+
+def test_allow_always_then_deny_runs_only_the_allowed_call():
+    graph, store, ran = _setup(PermissionPolicy(ask=["custom:*"]))
+    asked, results = asyncio.run(_drive(graph, ["allow_always", "deny"]))
+    assert asked == ["custom:deploy", "custom:wipe"]
+    assert ran == ["deploy"]
+    assert results["c2"].status == "error"
+    assert load_durable_grants(store, "u", "p") == {"custom:deploy"}
+
+
+def test_allowed_call_runs_once_when_a_later_call_asks():
+    graph, _, ran = _setup(PermissionPolicy(allow=["custom:deploy"], ask=["custom:wipe"]))
+    asked, results = asyncio.run(_drive(graph, ["allow"]))
+    assert asked == ["custom:wipe"]
+    assert ran == ["deploy", "wipe"]
+    assert results["c1"].status != "error" and results["c2"].status != "error"
+
+
+def test_an_answer_for_another_call_is_not_applied():
+    # Another session grants deploy while this one is paused on deploy's prompt: on resume deploy no longer
+    # asks, so the answer meant for deploy would be handed to wipe's prompt. It must not approve wipe.
+    graph, store, ran = _setup(PermissionPolicy(ask=["custom:*"]))
+    asked, results = asyncio.run(_drive(
+        graph, ["allow", "allow"], between=lambda: save_durable_grant(store, "u", "p", "custom:deploy")))
+    assert asked == ["custom:deploy"]
+    assert ran == ["deploy"]
+    assert results["c2"].status == "error" and "different call" in results["c2"].content
