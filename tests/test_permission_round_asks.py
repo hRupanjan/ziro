@@ -27,7 +27,7 @@ def _keys(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
 
 
-def _setup(policy: PermissionPolicy):
+def _setup(policy: PermissionPolicy, *, pausing: bool = False):
     from ziro.graph.graph import build_graph
     from ziro.profiles.spec_profile import SpecProfile
     from ziro.spec import AgentSpec, ToolConfig
@@ -46,6 +46,18 @@ def _setup(policy: PermissionPolicy):
         ran.append("wipe")
         return "wiped"
 
+    @tool
+    def confirm(question: str) -> str:
+        """Ask the user a question mid-run, as ask_user_question and request_handoff do."""
+        from ziro.graph.interrupts import InterruptKind, InterruptRequest, raise_interrupt
+
+        resp = raise_interrupt(InterruptRequest(kind=InterruptKind.HANDOFF, reason=question))
+        ran.append(f"confirm:{resp.action}")
+        return resp.action
+
+    second = ({"name": "confirm", "args": {"question": "ok?"}, "id": "c2"} if pausing
+              else {"name": "wipe", "args": {"target": "prod"}, "id": "c2"})
+
     class Model:
         def bind_tools(self, *a, **k):
             return self
@@ -56,14 +68,13 @@ def _setup(policy: PermissionPolicy):
         def invoke(self, msgs, *a, **k):
             if any(isinstance(m, ToolMessage) for m in msgs):
                 return AIMessage("done")
-            return AIMessage("", tool_calls=[{"name": "deploy", "args": {"target": "prod"}, "id": "c1"},
-                                             {"name": "wipe", "args": {"target": "prod"}, "id": "c2"}])
+            return AIMessage("", tool_calls=[{"name": "deploy", "args": {"target": "prod"}, "id": "c1"}, second])
 
         async def ainvoke(self, msgs, *a, **k):
             return self.invoke(msgs)
 
     store = InMemoryStore()
-    spec = AgentSpec(name="p", tools=ToolConfig(core=(deploy, wipe)), permissions=policy)
+    spec = AgentSpec(name="p", tools=ToolConfig(core=(deploy, wipe, confirm)), permissions=policy)
     graph = build_graph(Model(), store, InMemorySaver(), profile=SpecProfile(spec))
     return graph, store, ran
 
@@ -76,7 +87,7 @@ async def _drive(graph, answers, between=None):
         ints = out.get("__interrupt__")
         if not ints:
             break
-        asked.append(ints[0].value["payload"]["tool"])
+        asked.append(ints[0].value["payload"].get("tool", ints[0].value["kind"]))
         if between is not None:
             between()
             between = None
@@ -113,3 +124,14 @@ def test_an_answer_for_another_call_is_not_applied():
     assert asked == ["custom:deploy"]
     assert ran == ["deploy"]
     assert results["c2"].status == "error" and "different call" in results["c2"].content
+
+
+def test_grant_does_not_shift_an_answer_given_inside_a_tool():
+    # deploy is approved "always" in the gate pass; confirm then pauses inside the run pass. On resume the node
+    # re-runs: had the grant been saved already, deploy would not ask and confirm would get "allow_always".
+    graph, store, ran = _setup(PermissionPolicy(ask=["custom:deploy"]), pausing=True)
+    asked, _ = asyncio.run(_drive(graph, ["allow_always", "yes, go ahead"]))
+    assert asked[0] == "custom:deploy"
+    # deploy runs again on resume: a pausing tool re-running earlier calls of its round is F45 phase 0 work
+    assert [r for r in ran if r.startswith("confirm")] == ["confirm:yes, go ahead"]
+    assert load_durable_grants(store, "u", "p") == {"custom:deploy"}

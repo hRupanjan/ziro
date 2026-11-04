@@ -1262,7 +1262,7 @@ def make_dynamic_tool_node(
             return got is not None and got != call_id
 
         # Gate pass: every call of the round is judged and every prompt answered before any call runs, and
-        # grants are saved only once all answers are in. A resume re-runs this pass with the same state, so
+        # grants are saved only once the round has run. A resume re-runs this pass with the same state, so
         # each replayed answer lands on the call it was given for, and no call of the round runs twice.
         plans: list = []  # per call, in order: a finished ToolMessage, or a tuple for the run pass
         new_durable: list[str] = []
@@ -1462,12 +1462,6 @@ def make_dynamic_tool_node(
 
             plans.append((name, call_id, qname, tool_source, args, pre_context, git_check))
 
-        if new_durable and _perm_store is not None:
-            from ziro.permissions.store import save_durable_grant
-
-            for grant_key in new_durable:
-                save_durable_grant(_perm_store, perm_user, perm_agent, grant_key)
-
         # Run pass: the allowed calls, in order.
         ran_any = False
         for plan in plans:
@@ -1594,6 +1588,14 @@ def make_dynamic_tool_node(
                 art = getattr(result, "artifact", None) or getattr(tool_answer, "artifact", None)
                 if isinstance(art, dict) and is_media_block(art):
                     media_artifacts.append(art)
+
+        # Saved only once the round has run: a tool that pauses inside the run pass re-runs this node on resume,
+        # and a grant saved earlier would drop its call's prompt from the replay, shifting the tool's answer.
+        if new_durable and _perm_store is not None:
+            from ziro.permissions.store import save_durable_grant
+
+            for grant_key in new_durable:
+                save_durable_grant(_perm_store, perm_user, perm_agent, grant_key)
 
         # PostToolBatch: once per round, after every call of it has an answer.
         stopped = ""
