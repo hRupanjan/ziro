@@ -161,13 +161,22 @@ class InterruptResponse(BaseModel):
     source: Literal["human", "auto_deny", "timeout", "policy"] = "human"
 
 
+CURRENT_CALL: "ContextVar[str | None]" = ContextVar("ziro_current_call", default=None)
+"""The tool call the tool node is running, so an interrupt raised inside a tool names its call."""
+
+
+class MisroutedAnswer(Exception):
+    """The answer replayed into this interrupt was given for a different request. LangGraph replays answers
+    by position when a node re-runs; if the requests asked before this one changed between runs (a grant
+    written meanwhile, a hook answering differently), the answers shift. The caller refuses the call."""
+
+
 def resume_value(req: InterruptRequest, resp: InterruptResponse) -> dict[str, Any]:
-    """What a driver resumes with: the response, plus the request's ``call_id`` when it had one.
-    LangGraph replays answers by position, so the node uses the echoed id to refuse an answer
-    that was given for a different call."""
+    """What a driver resumes with: the response, plus the request's ``request_id`` when it had one, so the
+    node can tell an answer meant for another request (``MisroutedAnswer``)."""
     value = resp.model_dump()
-    if (call_id := req.payload.get("call_id")) is not None:
-        value["payload"] = {**value["payload"], "call_id": call_id}
+    if (request_id := req.payload.get("request_id")) is not None:
+        value["payload"] = {**value["payload"], "request_id": request_id}
     return value
 
 
@@ -188,8 +197,15 @@ def raise_interrupt(req: InterruptRequest) -> InterruptResponse:
     them idempotent. The convenience builders below do nothing but build the
     request before the ``interrupt()`` call, so they are safe by construction.
     """
+    call_id = req.payload.get("call_id") or CURRENT_CALL.get()
+    if call_id and "request_id" not in req.payload:  # an interrupt raised inside a tool names its call
+        req = req.model_copy(update={"payload": {**req.payload, "request_id": f"tool:{call_id}"}})
+    expected = req.payload.get("request_id")
     _fire_notification(req)  # idempotent per request (dedupes resume-reruns)
     resume_value = interrupt(req.model_dump())  # pauses the graph here
+    got = resume_value.get("payload", {}).get("request_id") if isinstance(resume_value, dict) else None
+    if expected is not None and got is not None and got != expected:
+        raise MisroutedAnswer(f"answer for {got} reached {expected}")
     # On resume, ``resume_value`` is the dict we shaped on the driver side.
     if isinstance(resume_value, InterruptResponse):
         return resume_value
@@ -209,17 +225,19 @@ def request_permission(
     reason: str | None = None,
     options: list[str] | None = None,
     call_id: str | None = None,
+    stage: str = "permission",
 ) -> InterruptResponse:
     """Plan 06 entry point. Returns the operator's allow/deny/allow_always decision.
     ``reason``/``options`` let an overlay (the git guard) explain the ask and drop
-    ``allow_always`` for an action that must be confirmed every time. ``call_id`` names the
-    tool call; a driver echoes it back through ``resume_value`` so the node can check that
-    the answer it was handed is for this call."""
+    ``allow_always`` for an action that must be confirmed every time. ``call_id`` and ``stage``
+    (``permission``, or ``hook`` for a plugin hook's confirmation of the same call) make the
+    request id a driver echoes back through ``resume_value``; a replayed answer for any other
+    request raises ``MisroutedAnswer``."""
     return raise_interrupt(
         InterruptRequest(
             kind=InterruptKind.TOOL_PERMISSION,
             reason=reason or f"Approve tool call: {tool_name}",
-            payload={"tool": tool_name, "args": args, **({"call_id": call_id} if call_id else {})},
+            payload={"tool": tool_name, "args": args, **({"call_id": call_id, "request_id": f"{stage}:{call_id}"} if call_id else {})},
             options=options or ["allow", "deny", "allow_always"],
             default_action=default,
         )
@@ -367,7 +385,7 @@ def _format_prompt(req: InterruptRequest) -> str:
         f"\n[bold yellow]⏸ {req.kind.value}: action required[/bold yellow]",
         req.reason,
     ]
-    if detail := {k: v for k, v in req.payload.items() if k != "call_id"}:  # the id is for the graph
+    if detail := {k: v for k, v in req.payload.items() if k not in ("call_id", "request_id")}:  # ids are for the graph
         lines.append(f"  details: {detail}")
     if req.options:
         lines.append(

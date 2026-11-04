@@ -79,7 +79,7 @@ def _setup(policy: PermissionPolicy, *, pausing: bool = False):
     return graph, store, ran
 
 
-async def _drive(graph, answers, between=None):
+async def _drive(graph, answers, between=None, between_second=None):
     cfg = {"configurable": {"thread_id": "t", "user_id": "u", "agent_id": "p"}}
     out = await graph.ainvoke({"messages": [HumanMessage("go")]}, cfg)
     asked: list[str] = []
@@ -91,6 +91,8 @@ async def _drive(graph, answers, between=None):
         if between is not None:
             between()
             between = None
+        if between_second is not None and len(asked) == 2:
+            between_second()
         resume = {i.id: resume_value(InterruptRequest(**i.value), InterruptResponse(action=answer)) for i in ints}
         out = await graph.ainvoke(Command(resume=resume), cfg)
     assert not out.get("__interrupt__")
@@ -135,3 +137,50 @@ def test_grant_does_not_shift_an_answer_given_inside_a_tool():
     # deploy runs again on resume: a pausing tool re-running earlier calls of its round is F45 phase 0 work
     assert [r for r in ran if r.startswith("confirm")] == ["confirm:yes, go ahead"]
     assert load_durable_grants(store, "u", "p") == {"custom:deploy"}
+
+
+def test_in_tool_answer_for_another_request_is_refused():
+    # deploy is approved once; confirm pauses inside the run pass. While paused, deploy gets a durable grant from
+    # elsewhere, so on resume deploy no longer asks and the replay hands confirm the answer given for deploy.
+    graph, store, ran = _setup(PermissionPolicy(ask=["custom:deploy"]), pausing=True)
+    asked, results = asyncio.run(_drive(
+        graph, ["allow", "yes"], between_second=lambda: save_durable_grant(store, "u", "p", "custom:deploy")))
+    assert not any(r.startswith("confirm") for r in ran)
+    assert results["c2"].status == "error" and "different question" in results["c2"].content
+
+
+def test_hook_confirmation_never_receives_the_permission_answer():
+    # One call asks twice in one node run: its permission prompt, then a plugin hook's confirmation. If the first
+    # prompt disappears on the re-run (a grant arrived), its replayed answer must not answer the second.
+    from langgraph.graph import END, START, StateGraph
+    from typing_extensions import TypedDict
+
+    from ziro.graph.interrupts import MisroutedAnswer, request_permission
+
+    granted = {"now": False}
+
+    class S(TypedDict):
+        out: str
+
+    def node(_: S) -> S:
+        try:
+            if not granted["now"]:
+                request_permission("custom:x", {}, call_id="c1")
+            resp = request_permission("custom:x", {}, options=["allow", "deny"], call_id="c1", stage="hook")
+        except MisroutedAnswer:
+            return {"out": "refused"}
+        return {"out": resp.action}
+
+    g = StateGraph(S)
+    g.add_node("n", node)
+    g.add_edge(START, "n")
+    g.add_edge("n", END)
+    app = g.compile(checkpointer=InMemorySaver())
+    cfg = {"configurable": {"thread_id": "t"}}
+    out = app.invoke({"out": ""}, cfg)
+    req = InterruptRequest(**out["__interrupt__"][0].value)
+    out = app.invoke(Command(resume={out["__interrupt__"][0].id: resume_value(req, InterruptResponse(action="allow"))}), cfg)
+    granted["now"] = True
+    intr = out["__interrupt__"][0]
+    out = app.invoke(Command(resume={intr.id: resume_value(InterruptRequest(**intr.value), InterruptResponse(action="deny"))}), cfg)
+    assert out["out"] == "refused"

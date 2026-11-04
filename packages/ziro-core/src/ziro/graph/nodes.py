@@ -16,6 +16,7 @@ from langgraph.errors import GraphBubbleUp
 from langgraph.store.base import BaseStore
 
 # STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
+from ziro.graph.interrupts import CURRENT_CALL, MisroutedAnswer
 from ziro.graph.state import HOOK_BLOCK_TAG, MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, STOP_CONTINUE_TAG, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
 from ziro.io.media import is_media_block
 from ziro.io.media_filter import merge_context_messages, prepare_for_model
@@ -1089,6 +1090,8 @@ def _not_approved_message(qname: str, action: str) -> str:
 
 _MISROUTED = ("Tool '{}' was not run: the approval answer received was for a different call. "
               "Call it again to get a fresh approval prompt.")
+_MISROUTED_TOOL = ("Tool '{}' stopped: the answer it received was for a different question. "
+                   "Call it again to ask again.")
 _GIT_CHANGED = ("Tool '{}' was not run: the working tree changed after it was approved, earlier in this round. "
                 "Call it again to approve it against the current changes.")
 
@@ -1256,11 +1259,6 @@ def make_dynamic_tool_node(
                 return None
             return check if _perm_policy is not None else None
 
-        def _misrouted(resp) -> bool:
-            """LangGraph replays answers by position; the echoed call id says which call an answer was for."""
-            got = resp.payload.get("call_id")
-            return got is not None and got != call_id
-
         # Gate pass: every call of the round is judged and every prompt answered before any call runs, and
         # grants are saved only once the round has run. A resume re-runs this pass with the same state, so
         # each replayed answer lands on the call it was given for, and no call of the round runs twice.
@@ -1379,9 +1377,10 @@ def make_dynamic_tool_node(
                             summary = await asyncio.to_thread(change_summary, git_path)
                             shown = {**shown, "uncommitted_changes": summary}
                             git_check = (git_path, summary)
-                        resp = request_permission(
-                            qname, shown, reason=gate.ask_reason, options=gate.ask_options, call_id=call_id)
-                        if _misrouted(resp):
+                        try:
+                            resp = request_permission(
+                                qname, shown, reason=gate.ask_reason, options=gate.ask_options, call_id=call_id)
+                        except MisroutedAnswer:
                             plans.append(ToolMessage(_MISROUTED.format(qname), tool_call_id=call_id, status="error"))
                             continue
                         approved = resp.action in ("allow", "allow_always")
@@ -1432,10 +1431,11 @@ def make_dynamic_tool_node(
                     from ziro.graph.interrupts import request_permission
                     from ziro.permissions.gate import redact_args
 
-                    resp = request_permission(
-                        qname, redact_args(args), reason=f"A plugin hook asks to confirm: {_hook_reason((outcome.reason or '').strip().split(chr(10))[0], 200) or qname}",
-                        options=["allow", "deny"], call_id=call_id)
-                    if _misrouted(resp):
+                    try:
+                        resp = request_permission(
+                            qname, redact_args(args), reason=f"A plugin hook asks to confirm: {_hook_reason((outcome.reason or '').strip().split(chr(10))[0], 200) or qname}",
+                            options=["allow", "deny"], call_id=call_id, stage="hook")
+                    except MisroutedAnswer:
                         plans.append(ToolMessage(_MISROUTED.format(qname), tool_call_id=call_id, status="error"))
                         continue
                     if resp.action not in ("allow", "allow_always"):
@@ -1488,15 +1488,19 @@ def make_dynamic_tool_node(
                 invoke_args["state"] = state
             try:
                 invoke_name = invoke_name_map.get(name, name)
-                result = await tool_map[name].ainvoke(
-                    {
-                        "type": "tool_call",
-                        "name": invoke_name,
-                        "id": call_id,
-                        "args": invoke_args,
-                    },
-                    config,
-                )
+                current = CURRENT_CALL.set(call_id)  # an interrupt inside the tool names its call
+                try:
+                    result = await tool_map[name].ainvoke(
+                        {
+                            "type": "tool_call",
+                            "name": invoke_name,
+                            "id": call_id,
+                            "args": invoke_args,
+                        },
+                        config,
+                    )
+                finally:
+                    CURRENT_CALL.reset(current)
             except GraphBubbleUp:
                 # GraphInterrupt (raised by interrupt() inside a tool — F02/F07/F-ask)
                 # must propagate uncaught so the graph pauses and returns
@@ -1505,6 +1509,9 @@ def make_dynamic_tool_node(
                 # real pause. Mirrors langgraph.prebuilt.tool_node.ToolNode's own
                 # `except GraphBubbleUp: raise` guard.
                 raise
+            except MisroutedAnswer:
+                out_messages.append(ToolMessage(_MISROUTED_TOOL.format(qname), tool_call_id=call_id, status="error"))
+                continue
             except Exception as exc:
                 logger.warning("Tool '{}' raised {}: {}", name, type(exc).__name__, exc)
                 # Failure event: plugin PostToolUseFailure hooks see it, native and code hooks do not.

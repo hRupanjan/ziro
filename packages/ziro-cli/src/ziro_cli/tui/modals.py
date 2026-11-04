@@ -86,7 +86,7 @@ class ApprovalModal(ModalScreen[InterruptResponse]):
             if chip:
                 yield Static(markup_escape(str(chip).upper()), id="chip", classes="approval-chip")
             yield Static(markup_escape(self.req.reason), id="reason")
-            if detail := {k: v for k, v in self.req.payload.items() if k != "call_id"}:  # the id is for the graph
+            if detail := {k: v for k, v in self.req.payload.items() if k not in ("call_id", "request_id")}:  # ids are for the graph
                 yield Static(markup_escape(str(detail)), id="detail")
 
             if self.req.kind == InterruptKind.HANDOFF:
