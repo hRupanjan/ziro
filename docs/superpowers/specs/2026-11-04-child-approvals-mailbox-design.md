@@ -77,6 +77,10 @@ model.
 | F7 | Three cleanups would delete a paused child: `_drop_child_thread`, `adelete_thread(parent)` (every `::sub::` id), the one-time launch sweep. | `memory/checkpointer.py:96,135` |
 | F8 | Foreground spawns already run as `BackgroundSubagent` tasks awaited with `policy.timeout_s` (`subagents/tool.py:306`), so one child path serves both. | code |
 | F9 | The TUI renderer `_approve` is a standalone coroutine, but it holds one `_approval_modal` slot and `/stop` or a turn end auto-denies it (`_close_approval_modal`). | `tui/app.py:3589,3617` |
+| F10 | The lost request, reproduced through the real `run_subagent` + `get_child_graph`: a child whose own policy asks before `ops:deploy` returns `status="completed"`, the parent receives `"I will deploy now."`, the tool never ran, nobody was asked, and the child's checkpoints are deleted. Same with `checkpointer=None`. | `a_spawn.py`, `a_nocp.py` |
+| F11 | A node pauses at its FIRST `interrupt()`: two asks in one node come out one per pause, and the node re-runs from the top on each resume. | `c_two.py`: gate pass ran 3 times for 2 asks |
+| F12 | A Textual modal opens from a message posted by another thread with no turn running, and its answer routes back, when shown from a `@work` worker. `push_screen_wait` outside a worker raises `NoActiveWorker`. | `d_tui.py` |
+| F13 | A child's hook runner holds only the native `hooks.yaml` layer; plugin hooks and SDK code hooks are deliberately not inherited (`build_hook_runner(top_level=False)`, `graph/graph.py:402`). Claude Code applies settings, managed and plugin hooks inside subagents. | code |
 
 Real graph, scripted model, two calls per round, ms per graph step (two runs each):
 
@@ -116,9 +120,11 @@ two:
 
 1. **Gate pass** over every unanswered call of the round: resolve the qualified
    name, F06 + mode + git overlay, `permission_request` and `pre_tool` hooks.
-   Every `ask` raises its interrupt here, before any call runs. LangGraph
-   returns all of them together (one `__interrupt__` list, one resume map; the
-   root loop already resumes by id, `runtime/runner.py:1520`).
+   Every `ask` raises its interrupt here, before any call runs. LangGraph pauses
+   a node at its first interrupt (F11), so a round with two asks prompts twice,
+   one after the other; on each resume the gate pass re-runs, earlier answers
+   are replayed by LangGraph, and the next ask pauses. No call runs until every
+   ask of the round is answered.
 2. **Run pass**: execute the allowed calls in order, `post_tool` hooks, results.
 
 A resume re-runs only the gate pass, which has no side effects (hooks are
@@ -168,8 +174,8 @@ tool_journal(thread_id TEXT, call_id TEXT, qname TEXT, mutating INTEGER,
 
 - A round of `shell:run_shell` + an ask-gated call: approve; the shell tool ran
   once (fails today).
-- Two ask-gated calls in one round: one `__interrupt__` list with both, one
-  resume answers both.
+- Two ask-gated calls and one allowed mutating call in one round: two prompts
+  in turn; the allowed call runs once, only after both are answered.
 - Crash during a mutating call under `sync` (subprocess + `os._exit`, as in
   `real.py`): new process continues; the call is not re-run; the model sees the
   crash notice; a non-mutating call in the same round is re-run.
@@ -394,8 +400,11 @@ mapped onto ziro's presets:
   `hooks/cc.py` as skill hooks are.
 - Registered on the child's runner when it starts and removed when it ends;
   `Stop` becomes `SubagentStop`.
-- Session hooks keep firing inside children (verify: the child builds its own
-  runner; a test asserts a session `pre_tool` hook sees a child's call).
+- Session hooks inside children (F13): keep ziro's rule. A child gets the native
+  `hooks.yaml` layer plus its own `hooks:` block; plugin and SDK code hooks stay
+  top-level only. This is stricter than Claude Code (which runs plugin hooks in
+  subagents) and is listed as an owner decision; switching later only means
+  passing the session runner's plugin and code hooks to the child build.
 - Trust: a project child's hooks run only when the project is trusted; an
   untrusted project's child still runs, without them, with a log line. User
   and bundled children need no trust. Plugin children ignore the field.
@@ -403,8 +412,8 @@ mapped onto ziro's presets:
 ### 7.3 Tests
 
 Mode table cases; parent-plan pins child; `bypassPermissions` ignored; hooks
-fire only during the child; untrusted project skips hooks; session hook sees
-child calls.
+fire only during the child; untrusted project skips hooks; a native
+`hooks.yaml` `pre_tool` hook sees a child's call and an SDK code hook does not.
 
 ## 8. Phase 5: compiled children (SDK only)
 
