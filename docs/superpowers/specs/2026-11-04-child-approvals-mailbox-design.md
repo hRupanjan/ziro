@@ -3,8 +3,9 @@
 Status: approved in conversation 2026-11-01/04 (framing, Claude Code parity,
 mailbox, restart rules); revised after an independent review on 2026-11-04;
 owner decisions settled 2026-11-04 (section 11); revised again after a
-second independent review on 2026-11-04 (approval node, direct waiting for
-child requests, session grant order, request ids, fenced leases). The F14
+second and third independent reviews on 2026-11-04: request ids on every
+prompt (shipped in #258, no separate approval node), one approval queue per
+session, session grant order, fenced leases renewed from a thread. The F14
 misrouting fix shipped ahead of F45 in
 [#258](https://github.com/hRupanjan/ziro/pull/258).
 Issue: [#193](https://github.com/hRupanjan/ziro/issues/193) (F45, wave 14).
@@ -106,188 +107,135 @@ Six phases, one PR each, in order. Each ships alone.
 
 | Phase | Delivers | Main files |
 |---|---|---|
-| 0 | Rest of the security fix (#258 shipped the first part): approval node and run node, one batched ask per round, pausing tools first in their pass; `sync` durability | `graph/nodes.py`, `graph/interrupts.py`, `runtime/runner.py`, `queue/worker.py`, front-end renderers |
-| 1 | A foreground child's requests are asked directly by the waiting spawn tool; session grants shared by every agent | `subagents/orchestrator.py`, `subagents/tool.py`, `permissions/store.py` |
+| 0 | Rest of the security fix (#258 shipped request ids and the gate/run split): one batched ask per round, pausing tools first in their pass; `sync` durability | `graph/nodes.py`, `graph/interrupts.py`, `runtime/runner.py`, `queue/worker.py`, front-end renderers |
+| 1 | One approval queue per session (root and every child push, one modal answers); session grants shared by every agent | `subagents/orchestrator.py`, `subagents/tool.py`, `permissions/store.py` |
 | 2 | Durable mailbox, spawn records, leases, journal, recovery | new `ziro/mailbox/`, `subagents/orchestrator.py`, `memory/checkpointer.py`, `graph/nodes.py` |
-| 3 | Between-turn and background requests in the TUI, REPL, SDK | `ziro_cli/tui/app.py`, `ziro_cli/tui/modals.py`, `ziro_cli/repl*`, `agent.py` |
+| 3 | Queue survives restart; typing badge; SDK polling | `ziro_cli/tui/app.py`, `ziro_cli/tui/modals.py`, `ziro_cli/repl*`, `agent.py` |
 | 4 | `permissionMode` and `hooks:` in child files; mode inheritance | `core/agent_profiles.py`, `skills/frontmatter.py`, `permissions/mode.py`, `subagents/orchestrator.py`, `hooks/` |
 | 5 | Compiled children (SDK only) | `spec.py`, `sources/subagents.py`, `subagents/orchestrator.py` |
 
 Phase 0 is urgent and independent of F45.
 
-## 4. Phase 0: an approval node, one batched ask per round, `sync`
+## 4. Phase 0: batched asks, pausing tools first, `sync`
 
-**Shipped in #258:** a gate pass and a run pass inside the tool node, grants
-saved after the round has run, the call id on each prompt echoed back by
-every driver (`resume_value`; an answer for another call refuses the call),
-and the git summary check (a changed tree refuses the commit with "call it
-again"). Prompts are still one per call. #258 leaves two gaps the review
-found (C1): an in-tool interrupt after an approval still re-runs the gate on
-resume, so a grant written meanwhile by another agent shifts its answer; and
-a pausing tool re-runs earlier calls of its round (F2).
+**Shipped in #258:**
+- a gate pass and a run pass inside the tool node;
+- grants saved after the round has run;
+- a **request id** on every prompt, `<stage>:<call id>` with stage `permission`, `hook`, or `tool` (an interrupt raised inside a tool, named through a context variable the tool node sets), echoed back by every driver through `resume_value`;
+- `raise_interrupt` raises `MisroutedAnswer` when a replayed answer carries another request's id, and the node refuses that call with "call it again";
+- the git summary check (a changed tree refuses the commit with "call it again").
 
-### 4.1 Approval node and run node
+Together these make any shift of replayed answers fail closed: a grant written by another agent while a turn is paused, a hook answering differently on the re-run, or two prompts for one call. No separate approval node is needed. A rare race costs the model one retry, never a wrong answer.
 
-The tool step becomes two graph nodes:
+### 4.1 One batched interrupt per stage, answered by call id
 
-1. **`tool_gate`** judges every unanswered call of the latest AIMessage: name
-   checks, F06 + mode + git overlay, `permission_request` hook, `pre_tool`
-   hook (args may change; recheck as today). Every call whose verdict is
-   `ask` goes into **one** interrupt (4.2); a plugin hook's `hitl` ask from
-   `pre_tool` goes into a second batch after it. It applies the answers by
-   call id, saves grants once at its end, and writes one decision per call
-   to state:
+- The gate pass collects every `ask` of the round into one interrupt, `kind=TOOL_PERMISSION`, `payload={"calls": [{call_id, tool, args (redacted), reason, options, git?}...], "request_id": "permission:<sorted call ids>"}`. Plugin `hitl` asks from `pre_tool` form a second batch with stage `hook`.
+- A batch of one keeps today's top-level `tool`, `args`, `call_id`, `reason`, `options`.
+- Drivers (`TurnRunner.run_turn`, the queue worker, the REPL loop) split a batch into single-call requests, ask each through their renderer, and resume with `{"answers": {call_id: InterruptResponse}, "request_id": ...}`. Front-ends keep seeing one call at a time. Headless applies its default per call.
+- The node maps answers by call id. A call with no answer is denied, and answers for calls the batch did not ask are ignored.
+- `MAX_INTERRUPT_ROUNDS` counts one per batch.
+- The batch offers `allow`, `allow_always` and `deny`. `allow_session` arrives in phase 1.
 
-   ```
-   round_decisions: {"ai_message_id": str,
-                     "calls": {call_id: {"run": bool, "args": dict,
-                                         "message": str | None,
-                                         "pre_context": str | None,
-                                         "git_check": [path, summary] | None}}}
-   ```
+### 4.2 Pausing tools come first in their pass
 
-   Denied and refused calls get their error `ToolMessage` here.
-2. **`tools`** runs only calls whose decision says `run`, in call order, with
-   the stored args. It never re-checks permissions, so nothing written by
-   another agent while the turn is paused can change what it runs.
-
-Because the gate's decisions are checkpointed when `tool_gate` finishes, a
-resume of an in-tool interrupt re-runs only `tools`, never the gate (fixes
-C1). The git recheck (#258) moves to `tools`.
-
-**Pausing tools.** A tool is tagged interrupting at registration
-(`ask_user_question`, `request_handoff`, `exit_plan_mode`). A `tools` pass
-handles calls up to, not including, the first interrupting call after
-position 0, then routes back to `tools` for the rest. An interrupting call is
-therefore always first in its pass and no earlier call re-runs when it
-resumes (fixes F2). The media follow-up message and `PostToolBatch` run only
-on the pass that answers the round's last call. "Unanswered" means no
-`ToolMessage` after the latest AIMessage, keyed by `ai_message_id` and
-position, since providers repeat call ids.
-
-### 4.2 One batched interrupt, answered by call id
-
-- One interrupt per batch, `kind=TOOL_PERMISSION`,
-  `payload={"calls": [{call_id, tool, args (redacted), reason, options,
-  git?}...]}`. A batch of one also keeps today's top-level `tool`, `args`,
-  `call_id`, `reason`, `options`.
-- Drivers (`TurnRunner.run_turn`, the queue worker, the REPL loop) split a
-  batch into single-call requests, ask each through their renderer, and
-  resume with `{"answers": {call_id: InterruptResponse}}`. Front-ends (TUI
-  `_approve`, `render_interactive`, SDK `on_interrupt`) keep seeing one call
-  at a time. Headless applies its default per call.
-- The node maps answers by call id; a call with no answer is denied. An
-  answer set that names calls the batch did not ask is ignored.
-- Every interrupt payload carries `call_ids` (the batch's calls, or the
-  running call for an in-tool interrupt, from a context variable the tool
-  node sets around each invoke). Phase 2 uses it to check a stored answer
-  still matches the child's pending interrupt.
-
-`MAX_INTERRUPT_ROUNDS` counts one per batch.
+- A tool is tagged interrupting at registration: `ask_user_question`, `request_handoff`, `exit_plan_mode`.
+- A tool-node pass handles calls up to, not including, the first interrupting call after position 0, then routes back to the tool node for the rest. An interrupting call is therefore always first in its pass, and no earlier call re-runs when it resumes (fixes F2).
+- The media follow-up message and `PostToolBatch` run only on the pass that answers the round's last call.
+- "Unanswered" means no `ToolMessage` after the latest AIMessage, matched by position, because providers repeat call ids. A round whose AIMessage has duplicate or empty call ids answers the duplicates with an error and runs only the first of each.
+- Step budget: each extra pass is one graph step. A pass is added only by an interrupting call, so ordinary rounds cost what they do today.
 
 ### 4.3 `sync` durability
 
-Root turns (`TurnRunner._invoke`), queue jobs, the REPL and children pass
-`durability="sync"` (F3-F5). Children are still deleted when they finish
-(#241); the per-turn prune is unchanged. `AGENTS.md`'s line about children
-running `durability="exit"` is updated.
+- Root turns (`TurnRunner._invoke`), queue jobs, the REPL and children pass `durability="sync"` (F3-F5).
+- Children are still deleted when they finish (#241), and the per-turn prune is unchanged.
+- `run_subagent` deletes the child thread on `CancelledError` too, since under `sync` a cancelled child would otherwise leave its thread behind.
+- `AGENTS.md`'s line about children running `durability="exit"` is updated.
 
 ### 4.4 Tests
 
-- #258's tests stay green; `test_grant_does_not_shift_an_answer_given_inside_a_tool`
-  also asserts `deploy` ran once.
+- #258's tests stay green.
 - Two asks in one round raise one interrupt; answers apply by call id.
-- A session grant written while the root is paused on an in-tool interrupt
-  does not change what runs on resume.
-- A call before an interrupting tool runs once; media and `PostToolBatch`
-  fire once per round.
-- Git commit after a write in the same round: refused with "call it again"
-  when the summary changed.
+- A call before an interrupting tool runs once, and `test_grant_does_not_shift_an_answer_given_inside_a_tool` asserts `deploy` ran once.
+- Media and `PostToolBatch` fire once per round.
+- Duplicate call ids in one AIMessage never run twice.
 - Headless default applies per call; an SDK handler sees one call at a time.
-- Root crash mid-turn (subprocess + `os._exit`): the user's message is in the
-  thread on relaunch.
+- Git commit after a write in the same round is refused when the summary changed.
+- Root crash mid-turn (subprocess + `os._exit`): the user's message is in the thread on relaunch.
+- A cancelled child leaves no thread.
 
-## 5. Phase 1: a child's request is asked directly, session grants
+## 5. Phase 1: the approval queue, child requests, session grants
 
-### 5.1 The spawn tool waits for the answer
+### 5.1 One approval queue per session
 
-No interrupt crosses the parent's graph. A child's request is a function
-call the waiting parent makes:
+This is the event queue from section 1. Every agent pushes requests; one consumer, the root's front-end, answers them.
 
-- `TurnRunner.run_turn` (and the queue worker, the REPL, the SDK) puts an
-  `ask_human` callable in the turn's config: `async (InterruptRequest) ->
-  InterruptResponse`, wrapping the same renderer the turn uses (TUI
-  `_approve_cross`, `render_interactive` off the loop, SDK `on_interrupt`,
-  or `render_non_interactive`). It holds one lock per root session, so
-  concurrent children ask one at a time. Cancelling the call closes the
-  prompt it opened.
-- `run_subagent` loops while its child returns `__interrupt__`: it splits
-  each request (4.2), labels it (`[agent_id, depth N] reason`, plus a
-  `child` field with agent id, run id, depth; a grandchild's label is kept),
-  awaits `ask_human` for each, and resumes the child with
-  `Command(resume={interrupt id: answer})`. The child's own graph replays
-  its own interrupts by id, as at the root.
-- Children pass `ask_human` to their children, so a grandchild's request
-  reaches the same human.
-- With no `ask_human` (background children until phase 3, skill forks,
-  headless), each request gets the headless default, and the result says so:
-  "An approval request from this subagent was answered automatically with
-  '<action>'; no one was asked."
-- A pause is not a model failure: no failover, no `_drop_child_thread`.
-- `policy.timeout_s` counts only time the child is not waiting for an
-  answer. A foreground child that times out and moves to the background
-  stops using `ask_human` from then on (headless default until phase 3).
-- The `SubagentStop` continuation runs through the same loop.
-- `/stop` cancels the spawn tool, which cancels the `ask_human` await (its
-  prompt closes) and kills the child, as today.
-- Child requests never count toward `MAX_INTERRUPT_ROUNDS`; a child that
-  asks more than `max_child_requests` times (new `subagent_policy.yaml` key,
-  default 50) gets denies from then on.
-- A restart in phase 1 loses a running or waiting foreground child, as today
-  (F6); phase 2 recovers it.
+- **Queue.** `ApprovalQueue`, one per session, held by `TurnRunner` and outliving turns. `push(req) -> Future[InterruptResponse]` adds a labelled request. The front-end consumes it.
+- **Who pushes:**
+  - the root's own prompts (`run_turn` sends its interrupts through the queue instead of calling the renderer directly);
+  - every child: foreground, background and dispatched;
+  - grandchildren, through the same queue;
+  - later, F59 teammates.
 
-This is the event queue from section 1 in its first form: children push
-requests, the root's consumer answers, and nothing nests in the parent's
-graph, which is also how a team lead must work (section 12).
+  Children reach it through `ask_human = queue.push`, put in each turn's config and passed on to children. A child holds only the push side; nothing in a child can read or answer the queue.
+- **Order.** A request from a descendant comes before its ancestors' requests. Deeper requests go first, and requests of equal depth go in arrival order. A parent's request is answered only after every queued request from its descendants. A foreground parent waiting on its child cannot progress until the child does, so the child's answer frees it first.
+- **TUI.** One approval modal. While it is open, it subscribes to the queue and shows the head, with a counter "1 of N".
+  - Requests that arrive while it is open join the queue without a second modal.
+  - If a request that sorts ahead of the one shown arrives (a child's, while a parent's is shown), the modal swaps to it and ignores keys for 0.5 s so a press meant for the old prompt cannot answer the new one.
+  - The modal closes when the queue is empty.
+  - It opens from a `@work` worker (F12), so a background child's request between turns opens it too.
+  - `/stop` cancels the root turn's requests and those of the foreground children it kills. Background children's requests stay.
+- **REPL.** A single stdin reader thread consumes the queue in order and also reads chat input, so a cancelled request never leaves an `input()` blocked.
+- **SDK.** A sync `on_interrupt` runs off the loop (`asyncio.to_thread`) in queue order; an async one is awaited.
+- **Headless.** The consumer answers each request with the headless default.
+- **Child loop.** `run_subagent` loops while its child returns `__interrupt__`. It splits each request (4.1), labels it (`[agent_id, depth N] reason`, plus a `child` field with agent id, run id, depth, and the parent's run id for ordering; a grandchild's label is kept), awaits `ask_human`, and resumes the child with `Command(resume={interrupt id: answer})`. The child's own request ids (4.1) guard its replay.
+- **No `ask_human`** (no front-end, or an SDK host without a handler): each request gets the headless default, and the result says so: "An approval request from this subagent was answered automatically with '<action>'; no one was asked."
+- **Timing:**
+  - A pause is not a model failure: no failover, no `_drop_child_thread`.
+  - `policy.timeout_s` counts only time the child is not waiting for an answer.
+  - The `SubagentStop` continuation runs through the same loop.
+  - A child that asks more than `max_child_requests` times (new `subagent_policy.yaml` key, default 50) gets denies from then on.
+- **Restart.** A restart in phase 1 loses running and waiting children, as today (F6). Phase 2 recovers them.
 
 ### 5.2 Session grants (requirement 4, F15)
 
-- **Options.** Approval prompts offer `allow` (this call and, per
-  `remember_default_scope`, the asking agent's own thread, as today),
-  `allow_session` ("Allow for this session, all agents"), `allow_always`
-  (the asking agent, durable) and `deny`. Plain `allow` never grants other
-  agents.
-- **Session grants.** Stored in the permissions store under
-  `("session_grants", session_id)`, key `grant_key`, value `{granted_by,
-  created_at}`. `session_id` is `configurable["session_id"]`, defaulting to
-  the root thread id; children inherit it, and a team (F59) shares one. Only
-  an answer with `source == "human"` writes one; the headless default and
-  `CHAT_ONCE_INTERRUPT_DEFAULT` never do. Deleted with the root thread.
-- **Order.** `check_permission` takes session grants as their own argument
-  and checks them after deny rules and the dangerous defaults, before `ask`.
-  Durable and thread grants keep today's place (they come from the asking
-  agent's own policy).
-- **Ceiling.** The spawn ceiling reads session grants as part of its
-  `thread_grants` input, so a session grant can let a later child hold a tool
-  a HITL-gated parent would otherwise withhold, exactly as if the root had
-  granted it. Session grants are never added to `resolve_parent_rights`, so
-  they never widen what a child or grandchild may hold beyond its parent.
+- **Options.**
+  - `allow`: this call and, per `remember_default_scope`, the asking agent's own thread, as today.
+  - `allow_session`, labelled "Allow for this session, all agents".
+  - `allow_always`: the asking agent, durable.
+  - `deny`.
+
+  Plain `allow` never grants other agents.
+- **Storage.** The permissions store, under `("session_grants", session_id)`, key `grant_key`, value `{granted_by, created_at}`.
+  - `session_id` is `configurable["session_id"]`, defaulting to the root thread id. Children inherit it, and a team (F59) shares one.
+  - Only an answer with `source == "human"` writes one; the headless default and `CHAT_ONCE_INTERRUPT_DEFAULT` never do.
+  - A grant lasts until the root thread is deleted (it survives restarts), and the prompt help text says so.
+- **Order.** Session grants are a separate input to the gate path: `_f06_verdict`, then `apply_mode`/`_apply_mode`, then `evaluate`. `evaluate` checks them after the dangerous defaults and the deny rules, before `ask`. Durable and thread grants keep today's place, since they come from the asking agent's own policy. The same input reaches the LSP read rule (`permissions/mode.py`), the git-commit grant check in `_f06_verdict`, and `mcp_hook_access`.
+- **Ceiling.** The spawn ceiling (`ceiling_withheld`) takes session grants as the same separate input, checked after deny rules. A session grant can let a later child hold a tool a HITL-gated parent would otherwise withhold, exactly as if the root had granted it, but never past a deny. Session grants are never added to `resolve_parent_rights`.
 - **Allow always** stays under the asking agent's own `agent_id`.
 - Destructive git approvals are never stored.
 
 ### 5.3 Tests
 
-Lost-request regression (F10, fails today); a foreground child's request
-reaches the root renderer labelled and its tool runs once after `allow`;
-deny keeps the child running; two dispatched children asking at once are
-shown one at a time; a grandchild's request keeps its label; `/stop` closes
-the prompt and leaves no child thread; a child waiting longer than
-`timeout_s` is not timed out; a background child gets the headless default
-and its result says so; 51 requests from one child: the 51st is denied;
-`allow_session` from a child lifts the root's and a sibling's next ask;
-plain `allow` from a child does not; a headless default never writes a
-session grant; a deny rule beats a session grant; a session grant never
-reaches `resolve_parent_rights`; rows are dropped with the root thread.
+- **Lost request:** the F10 regression (fails today).
+- **Child requests:**
+  - A foreground child's request reaches the modal labelled, and its tool runs once after `allow`.
+  - A deny keeps the child running.
+  - A background child's request opens the modal between turns.
+  - Two dispatched children's requests show one at a time.
+  - A grandchild's request is shown before its parent child's and keeps its label.
+  - A child's request arriving while a parent's is shown swaps the modal, and keys are ignored for 0.5 s.
+- **Stop and limits:**
+  - `/stop` cancels the root's and killed foreground children's requests, leaves background ones, and leaves no child thread.
+  - A child waiting longer than `timeout_s` is not timed out.
+  - With no `ask_human`, the result says the default was used.
+  - The 51st request from one child is denied.
+  - A cancelled REPL request does not swallow the next input line.
+- **Session grants:**
+  - `allow_session` from a child lifts the root's and a sibling's next ask; plain `allow` does not.
+  - A headless default never writes a session grant.
+  - A deny rule beats a session grant, in the gate and in the ceiling.
+  - A session grant never reaches `resolve_parent_rights`.
+  - Rows are dropped with the root thread.
 
 ## 6. Phase 2: durable mailbox, spawn records, recovery
 
@@ -301,7 +249,7 @@ the SQLite saver does.
 
 ```
 mailbox(id, data_dir, user_id, session_id, root_thread, sender, recipient,
-        kind, payload, call_ids, status, answer, answered_by, surface,
+        kind, payload, request_id, status, answer, answered_by,
         child_thread, interrupt_id, created_at, expires_at, applied)
 spawn_record(run_id, data_dir, user_id, session_id, root_thread,
              parent_thread, parent_ai_message_id, parent_position,
@@ -323,11 +271,11 @@ tool_journal(thread_id, ai_message_id, position, qname, read_only, state,
   tool that re-runs (an SDK host resuming after a restart) looks up its
   record before starting and attaches to the existing child instead of
   starting a second one.
-- `call_ids` (4.2) lets recovery check that a stored answer still matches
+- `request_id` (4.1) lets recovery check that a stored answer still matches
   the child's pending interrupt.
-- `surface` is `inline` while a waiting spawn tool shows the request through
-  `ask_human`, `queue` otherwise; phase 3 lists only `queue` rows, so a
-  request is never shown twice.
+- Rows back the phase 1 `ApprovalQueue`: every push writes a row first, and
+  the queue's order and contents are rebuilt from pending rows on restart.
+  There is one consumer, so a request is never shown twice.
 - `status`: mailbox `pending|answered|expired|cancelled`; spawn
   `running|paused|done|error`.
 - Writes commit before anything waits on them. Claims are `UPDATE ... WHERE
@@ -347,7 +295,17 @@ process may take over a record only with `UPDATE ... WHERE lease_until <
 now`, or when the owner is on the same host and boot and its pid is gone, so
 a quick restart does not wait out the lease. Every write by the driver is
 fenced: `... WHERE run_id=? AND owner=?`; a process that slept past its lease
-finds its writes rejected and stops driving. A second TUI or a `ziro -p` run
+finds its writes rejected, stops driving, and leaves the child to the new
+owner through its row.
+- The heartbeat runs on a dedicated thread with its own database
+  connection, not on the event loop. Probe: with a blocking prompt (REPL
+  `input()`, a sync SDK handler) an event-loop heartbeat stalled for the
+  whole 1.5 s answer and lost a 0.3 s lease; a thread heartbeat kept a gap
+  of 0.10 s.
+- Paused records are renewed like running ones.
+- Before each mutating tool call a child checks that its process still owns
+  the record; if not it stops before the call (journal writes are fenced
+  the same way). A second TUI or a `ziro -p` run
 on the same workspace therefore never drives or auto-denies a live session's
 children. When recovery skips a record because its lease is live, it
 schedules one retry for when the lease runs out.
@@ -368,10 +326,10 @@ the root's consumer (`TurnRunner`, the SDK).
 2. `run_subagent` writes one mailbox row per request (child thread,
    interrupt id, `call_ids`), sets the record `paused`, fires `notification`
    from the root's runner.
-3. A foreground child's spawn tool shows it through `ask_human` (row
-   `surface=inline`) and claims the answer onto the row; a background child
-   waits on the row (phase 3 shows it). Whichever answer claims the row first
-   wins; the other side reads the row.
+3. The request goes through the session's `ApprovalQueue` (5.1), now backed
+   by the row. The answer is claimed onto the row; whichever answer claims it
+   first wins (the human, expiry, or a recovering process), and the waiter
+   reads the row.
 4. It resumes the child (`Command(resume={child interrupt id: answer})`) and
    marks the row `applied`.
 
@@ -389,13 +347,16 @@ match), and only for records whose lease has expired:
 
 - answered, not applied: read the child's pending interrupt; if its
   `call_ids` match the row's, resume with the answer; otherwise the child had
-  already moved on, so mark the row `applied` and post its new request;
+  already moved on, so mark the row `applied` and post its new request.
+  Interrupt ids alone cannot tell two requests of one node apart (F11);
 - pending: keep waiting; the front-end shows it;
 - `running`: continue with `ainvoke(None, child_config)`; the journal guards
   its last round.
 
-A recovered child's result goes to the parent's inbox as a notice through the
-`on_subagent_done` path (F6: the original spawn call was closed). Children are
+A recovered child's result goes to its own parent thread
+(`spawn_record.parent_thread`) as a notice for that thread's next step: the
+root through the `on_subagent_done` path, a parent that is itself a child
+when that child resumes (F6: the original spawn call was closed). Children are
 rebuilt from the record: the ceiling is re-evaluated (rights only narrow) and
 an untrusted project re-applies its trust rules. A record whose profile is gone
 becomes `error`, its rows are cancelled and the parent gets an error notice.
@@ -413,8 +374,14 @@ becomes `error`, its rows are cancelled and the parent gets an error notice.
 - Known read-only: built-ins tagged `read_only=True` at registration (fs
   reads, rag and skill search, memory reads, web search and fetch, task list
   reads, `read_subagent`), and MCP tools whose `readOnlyHint` is true (captured
-  at MCP ingest; not stored today). Everything else, including `spawn_subagent`
-  and memory writes, is treated as mutating.
+  at MCP ingest; not stored today). Everything else, including memory writes, is
+  treated as mutating.
+- `spawn_subagent` and `dispatch_subagents` are re-runnable: a `started`
+  spawn re-runs and attaches to its existing child through the spawn record
+  (6.1) instead of getting the cut-off message.
+- A `finished` entry stores the call's full result: the `ToolMessage` and,
+  for a `Command` result, its whole `update` (`subagent_runs`, `todos`,
+  `active_tools`), so a replay restores state as well as text.
 
 ### 6.8 Step budget
 
@@ -443,19 +410,21 @@ child's next prompt with the old answer; a same-host restart recovers without
 waiting out the lease; a writer whose lease was taken has its writes
 rejected; an SDK resume after a restart attaches to the existing child.
 
-## 7. Phase 3: between-turn and background requests
+## 7. Phase 3: restart-durable queue, SDK polling, between-turn polish
 
-- TUI: a `MailboxRequest` message posted from any thread; a request queue (one
-  modal at a time, title names the child and depth); the modal shown from a
-  `@work` worker (F12); a footer badge plus a key, so a request never steals
-  focus while typing; `_close_approval_modal` closes only root requests.
-- REPL: pending requests shown at the prompt before input is read.
-- SDK: `Agent(on_interrupt=...)` also receives child requests, labelled with
-  the child; `Agent.requests()` / `Agent.answer(id, resp)` for hosts that poll.
-- The pending list holds only `surface=queue` rows (6.1).
-- Tests: TUI pilot (request between turns, two queued, `/stop` leaves a
-  background child's request open, deny keeps the child running); Linux
-  snapshots.
+Phase 1 already shows every request, root and child, through one queue and
+one modal. Phase 3 adds:
+
+- After a restart, the queue is rebuilt from pending rows (6.1) and the modal
+  opens for them when the thread is opened.
+- TUI: a footer badge "N requests (ctrl+r)" when a request arrives while the
+  user is typing, so the modal opens on the key instead of stealing focus.
+- REPL: pending requests from before a restart are shown at the prompt before
+  input is read.
+- SDK: `Agent.requests()` and `Agent.answer(id, resp)` for hosts that poll
+  instead of passing `on_interrupt`.
+- Tests: restart with two pending requests reopens them in order; the badge
+  appears while typing and the key opens the modal; SDK poll and answer.
 
 ## 8. Phase 4: `permissionMode` and `hooks:` in child files
 
@@ -538,8 +507,10 @@ a child.
 
 | Case | Behaviour |
 |---|---|
-| Answer for one call applied to another | Answers keyed by call id; approvals decided in their own node, so a resume never re-gates (phase 0) |
-| A grant written while a turn is paused | Cannot change what the paused turn runs (4.1) |
+| Answer for one call applied to another | Batches answered by call id; every replayed answer checked against its request id (`<stage>:<call id>`), a mismatch refuses the call (#258, 4.1) |
+| A grant written while a turn is paused | Shifts replayed answers; caught by the request id check, the call is refused and retried |
+| Two prompts at once | One queue, one modal (5.1) |
+| An agent answering its own request | Children hold only the queue's push side |
 | A grant reaching further than meant | Only an explicit, human `allow_session` writes a session grant; it is checked after deny rules, never widens `resolve_parent_rights`, and "always" grants stay with the asking agent (5.2) |
 | A guard hook missing a child's call | Plugin and code hooks run in children (8.2) |
 | Child answering a request | No answer API in a child; rules table rejects agents for human kinds |
