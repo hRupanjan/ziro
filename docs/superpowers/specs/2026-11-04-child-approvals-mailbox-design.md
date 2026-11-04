@@ -2,7 +2,8 @@
 
 Status: approved in conversation 2026-11-01/04 (framing, Claude Code parity,
 mailbox, restart rules); revised after an independent review on 2026-11-04;
-pending written-spec review.
+owner decisions settled 2026-11-04 (section 11). The F14 misrouting fix
+shipped ahead of F45 in [#258](https://github.com/hRupanjan/ziro/pull/258).
 Issue: [#193](https://github.com/hRupanjan/ziro/issues/193) (F45, wave 14).
 Related: F47 [#194](https://github.com/hRupanjan/ziro/issues/194) (steering uses
 the mailbox), F58 [#197](https://github.com/hRupanjan/ziro/issues/197) (the
@@ -20,7 +21,7 @@ review changed the shape:
 - **Approval answers can go to the wrong call today (security).** In one tool
   round with two ask-gated calls, answering "allow always" to the first and
   "deny" to the second runs the denied call and saves a durable grant for it
-  (F14). Phase 0 fixes this on its own.
+  (F14). Fixed ahead of F45 in #258; phase 0 finishes the job.
 - **A child's approval request is lost today.** `run_subagent` ignores the
   `__interrupt__` its child returns, folds the child's partial text back as the
   result and deletes the child's thread; nobody is asked (F10).
@@ -42,8 +43,10 @@ review changed the shape:
 3. Only a human (or the configured headless default, or expiry) answers a
    permission, question or handoff request; no agent answers one, its own
    included.
-4. Approving a child's request never widens the root's or any other agent's
-   rights.
+4. "Allow for this session" covers every agent of the session, whichever
+   agent asked; "allow always" stays with the agent that asked. No grant
+   overrides a deny rule or lifts a tool past the spawn ceiling, and a
+   destructive git approval is for one call only.
 5. A paused child survives a restart and resumes after the answer; a child that
    crashes mid-turn continues from its last step without re-running a call that
    is not known to be read-only.
@@ -82,7 +85,7 @@ and `RetainingSqliteSaver` with a scripted model.
 | F10 | Lost request through the real `run_subagent`: child asks before `ops:deploy`; result `completed`, parent gets `"I will deploy now."`, tool never ran, child checkpoints deleted. Same with `checkpointer=None`. | `a_spawn.py`, `a_nocp.py` |
 | F11 | A node pauses at its first `interrupt()`; all interrupts in one node share one id; LangGraph replays resume values by order. | `c_two.py`, `review/idx.py` |
 | F12 | A Textual modal opens from a cross-thread post with no turn running, inside a `@work` worker; outside one `push_screen_wait` raises `NoActiveWorker`. | `d_tui.py` |
-| F13 | A child's hook runner holds only native `hooks.yaml`; plugin and SDK code hooks are top-level only (`graph/graph.py:402`). Child graphs and runners are cached and shared by concurrent runs; `SubagentStop` fires on the parent's runner (`orchestrator.py:829`). | code |
+| F13 | A child's hook runner holds only native `hooks.yaml`; plugin and SDK code hooks are top-level only (`graph/graph.py:402`), so a plugin's guard hook never sees a child's tool call. Claude Code runs settings and plugin hooks inside subagents, with `agent_id`/`agent_type` in the input. Child graphs and runners are cached and shared by concurrent runs; `SubagentStop` fires on the parent's runner (`orchestrator.py:829`). | code |
 | F14 | **Misrouted answer, root, today.** Two ask-gated calls in one round; answer `allow_always`, then `deny`. Both ran (`deploy` twice), and durable grants now hold `custom:deploy` AND `custom:wipe`. Cause: grants load once at node start (`nodes.py:1199`) and save immediately (`:1385`); on resume the first call no longer asks, so the second call's `interrupt()` receives the first answer (F11). | `e_grant.py` |
 | F15 | A child's gate reads its own thread's `tool_permissions` and durable grants keyed by the child's `agent_id` (`nodes.py:1190-1199`); the spawn ceiling reads the parent's. | code |
 
@@ -100,8 +103,8 @@ Six phases, one PR each, in order. Each ships alone.
 
 | Phase | Delivers | Main files |
 |---|---|---|
-| 0 | Security fix: one batched ask per tool round; `sync` durability | `graph/nodes.py`, `graph/interrupts.py`, `runtime/runner.py`, `queue/worker.py`, front-end renderers |
-| 1 | Child requests reach the human in-turn (foreground); child grants table | `subagents/orchestrator.py`, `subagents/tool.py`, `permissions/store.py` |
+| 0 | Rest of the security fix (#258 shipped the gate/run split): one batched ask per tool round, in-tool interrupts end the round; `sync` durability | `graph/nodes.py`, `graph/interrupts.py`, `runtime/runner.py`, `queue/worker.py`, front-end renderers |
+| 1 | Child requests reach the human in-turn (foreground); session grants shared by every agent | `subagents/orchestrator.py`, `subagents/tool.py`, `permissions/store.py` |
 | 2 | Durable mailbox, spawn records, leases, journal, recovery | new `ziro/mailbox/`, `subagents/orchestrator.py`, `memory/checkpointer.py`, `graph/nodes.py` |
 | 3 | Between-turn and background requests in the TUI, REPL, SDK | `ziro_cli/tui/app.py`, `ziro_cli/tui/modals.py`, `ziro_cli/repl*`, `agent.py` |
 | 4 | `permissionMode` and `hooks:` in child files; mode inheritance | `core/agent_profiles.py`, `skills/frontmatter.py`, `permissions/mode.py`, `subagents/orchestrator.py`, `hooks/` |
@@ -110,6 +113,15 @@ Six phases, one PR each, in order. Each ships alone.
 Phase 0 is urgent and independent of F45.
 
 ## 4. Phase 0: one batched ask per round
+
+**Shipped in #258:** the gate pass and run pass (4.1 steps 1, 3, 4), grants
+saved once after every answer, the call id on each prompt echoed back by
+every driver (`resume_value`; a mismatched answer refuses the call), and the
+git summary check (a changed tree refuses the commit with "call it again"
+instead of asking again). Prompts are still one per call. **Left for phase
+0:** the single batched interrupt (step 2) and its front-ends (4.2), the
+`interrupts` tag for in-tool interrupts, `sync` durability (4.3), and the
+tests in 4.4 not already in `tests/test_permission_round_asks.py`.
 
 ### 4.1 Gate pass, one interrupt, run pass
 
@@ -195,28 +207,43 @@ new UI.
 - A pause is not a model failure: no failover, no `_drop_child_thread`.
 - `policy.timeout_s` stops counting while the child waits for an answer.
 
-### 5.2 Child grants (requirement 4, F15)
+### 5.2 Session grants (requirement 4, F15)
 
-A table `child_grants(root_thread, agent_id, grant_key, scope)` in the
-permissions store:
+Grants follow Claude Code's split:
 
-- "Allow for this session" on a child's request: a row with `scope=session`,
-  dropped with the root thread.
-- "Allow always": the existing durable store under the child's own
-  `agent_id` (what the child's gate already reads), never the root's.
-- The child's gate reads its thread grants, these session rows, and its own
-  durable grants. The root's gate and the spawn ceiling never read child
-  grants.
-
-This differs from Claude Code, which applies a child's grant to the whole
-session; ziro keeps a child's approval from switching off the parent's gate.
+- **"Allow for this session"** applies to every agent of the session, root
+  and children, whichever agent asked. A table
+  `session_grants(root_thread, grant_key, granted_by, created_at)` in the
+  permissions store holds them; `granted_by` is the asking agent's id, for
+  the audit log only. Every gate whose `root_thread` matches reads it, next
+  to its own thread's `tool_permissions`. A root prompt answered "for this
+  session" writes a row as well as the root's `tool_permissions`, so a child
+  stops asking for what the root was already granted. Rows go with the root
+  thread (`adelete_thread`, retention prune).
+- **"Allow always"**: the existing durable store under the asking agent's
+  own `agent_id` (what its gate already reads). A child's "always" never
+  reaches the root's durable grants, and the root's never reaches a child's.
+- **Limits that no grant lifts**: deny rules and the dangerous defaults are
+  checked before grants (`check_permission` order, unchanged); a session
+  grant skips a question, it does not add a tool to a child's registry, so
+  the spawn ceiling still decides what a child holds. The ceiling reads
+  session grants as it reads the root's thread grants today, so a shell grant
+  given "for this session" from a child's prompt lets later children hold
+  shell, as it would had the root asked. Destructive git approvals are never
+  stored.
+- `grant_key` is the same key the gate already computes (qualified name, or
+  the shell command pattern), so the root and its children share one key
+  space.
 
 ### 5.3 Tests
 
 Lost-request regression (F10, fails today); deny one call and the child keeps
-running; a session grant lifts the child's next ask and not the root's; an
-"always" grant for `tester` leaves `default`'s gate asking; background child
-gets the headless default.
+running; "for this session" from a child's prompt lifts the root's next ask
+and a sibling's; a root session grant lifts a child's ask; an "always" grant
+for `tester` leaves `default`'s gate asking and survives no other agent; a
+deny rule still refuses a session-granted tool; a session grant does not add
+a tool past the spawn ceiling; rows are dropped with the root thread;
+background child gets the headless default.
 
 ## 6. Phase 2: durable mailbox, spawn records, recovery
 
@@ -393,9 +420,24 @@ honoured only toward stricter.
   hooks on a shared runner.
 - The file's `Stop` hooks fire as `SubagentStop` from `run_subagent` (where
   `SubagentStop` fires today), scoped to that child.
-- Session hooks: keep ziro's rule (F13). A child gets native `hooks.yaml` plus
-  its own block; plugin and SDK code hooks stay top-level. Stricter than
-  Claude Code; owner decision (section 11).
+- Session hooks run inside children, as in Claude Code (F13). The child's
+  runner gets the session's native `hooks.yaml`, enabled plugin hooks (same
+  trust gate and headless rule as the root: `_fold_plugin_hooks` with the
+  root's plugin gate and `plugins_headless`) and SDK code hooks, plus its own
+  block. Only tool-level events fire in a child: `pre_tool`,
+  `permission_request`, `permission_denied`, `post_tool`, `post_tool_batch`
+  (and the task events). Session-level events stay with the root:
+  `session_start`, `session_end`, `pre_turn`, `post_turn`, `pre_compact`,
+  `post_compact`, `notification`; a child's start and end fire
+  `subagent_start`/`subagent_stop` on the parent, as today.
+- Hook input inside a child carries `agent_id` and `agent_type` (D51), so a
+  hook can tell a child's call from the root's.
+- `build_hook_runner(top_level=False)` builds this runner; plugin skill
+  frontmatter hooks (D35) stay root-only, since they belong to a thread.
+- An SDK code hook is called from the child's turn the same way as from the
+  root's; the deciding-subscriber loop rule (`hooks/events.py`) already covers
+  a child running on the root's loop.
+- Cost: one hook process per matching child tool call, as in Claude Code.
 - Trust: a project child's hooks need a trusted project; untrusted: the child
   runs without them, with a log line. Plugin children ignore the field.
 
@@ -403,8 +445,12 @@ honoured only toward stricter.
 
 Mode table; parent-plan pins child; `bypassPermissions` ignored; two
 concurrent runs of one child with different hook files do not cross; a file
-`Stop` hook fires once per run; untrusted project skips hooks; native
-`pre_tool` sees a child's call, an SDK code hook does not.
+`Stop` hook fires once per run; untrusted project skips the file's hooks;
+native, plugin and SDK code `pre_tool` hooks see a child's call with
+`agent_id`; a plugin `PreToolUse` deny refuses a child's call; an untrusted
+or gate-denied plugin's hooks stay out of children; headless keeps plugin
+shell hooks inert in children; `pre_turn` and `session_start` do not fire for
+a child.
 
 ## 9. Phase 5: compiled children (SDK only)
 
@@ -424,7 +470,8 @@ concurrent runs of one child with different hook files do not cross; a file
 | Case | Behaviour |
 |---|---|
 | Answer for one call applied to another | Impossible: answers keyed by call id (phase 0) |
-| Child approval widening the parent | Child grants never read by the root or the ceiling (5.2) |
+| A grant reaching further than meant | Session grants cover the session only and never beat a deny rule or the ceiling; "always" grants stay with the asking agent (5.2) |
+| A guard hook missing a child's call | Plugin and code hooks run in children (8.2) |
 | Child answering a request | No answer API in a child; rules table rejects agents for human kinds |
 | Child with shell forging an answer row | Known limit, as for the durable grants store today; closed later by signing rows with an F57-held key or by the F53 sandbox |
 | Second process on the same workspace | Leases (6.2) |
@@ -436,12 +483,17 @@ concurrent runs of one child with different hook files do not cross; a file
 
 ## 11. Owner decisions
 
-1. Child grants scoped to the child (5.2), not the whole session as Claude
-   Code does. Recommended: keep.
-2. Session plugin and SDK code hooks stay out of children (8.2). Recommended:
-   keep.
-3. `CHAT_ONCE_INTERRUPT_DEFAULT` also governs children in headless runs (4.2,
-   6.3). Recommended: yes, one rule.
+Settled 2026-11-04:
+
+1. **Grants**: "allow for this session" covers every agent of the session,
+   whichever agent asked; "allow always" stays with the asking agent (5.2).
+   Matches Claude Code.
+2. **Hooks**: session native, plugin and SDK code hooks run inside children
+   for tool-level events (8.2). Matches Claude Code; replaces the root-only
+   rule from #169.
+3. **Headless**: `CHAT_ONCE_INTERRUPT_DEFAULT` (or the per-kind default when
+   unset) answers children's requests too, one rule for every agent (4.2,
+   6.3).
 
 ## 12. Forward compatibility with agent teams
 
