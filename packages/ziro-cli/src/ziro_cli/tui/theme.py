@@ -21,6 +21,9 @@ from typing import TYPE_CHECKING, Annotated, Any
 import yaml
 from loguru import logger
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from rich.console import Console, ConsoleOptions, RenderResult
+from rich.markdown import CodeBlock, Markdown
+from rich.syntax import Syntax
 from rich.theme import Theme as RichTheme
 from textual.theme import Theme
 
@@ -195,6 +198,42 @@ def to_rich_theme(p: Palette) -> RichTheme:
         "wordmark": f"bold {p.foreground}",
         "rule.line": p.primary,
     })
+
+
+class _ThemedCodeBlock(CodeBlock):
+    background = "default"
+
+    @classmethod
+    def create(cls, markdown: Markdown, token: Any) -> CodeBlock:
+        block = super().create(markdown, token)
+        block.background = getattr(markdown, "code_background", "default")  # type: ignore[attr-defined]
+        return block
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        yield Syntax(str(self.text).rstrip(), self.lexer_name, theme=self.theme,
+                     word_wrap=True, padding=1, background_color=self.background)
+
+
+class ThemedMarkdown(Markdown):
+    """Rich Markdown with code in the palette's colours.
+
+    Rich's defaults draw inline code cyan on black and code blocks on Monokai's
+    dark background: black boxes on a light theme. Here code blocks sit on the
+    palette's surface with ANSI token colours, and inline code is bold foreground
+    on the surface."""
+
+    elements = {**Markdown.elements, "fence": _ThemedCodeBlock, "code_block": _ThemedCodeBlock}
+
+    def __init__(self, markup: str, p: Palette | None = None, **kwargs: Any) -> None:
+        p = p or active()
+        super().__init__(markup, code_theme="ansi_dark" if p.dark else "ansi_light", **kwargs)
+        self.code_background = p.surface
+        self._theme = RichTheme({"markdown.code": f"bold {p.foreground} on {p.surface}"})
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        # Inline code takes its style from the console theme, not from code_theme.
+        with console.use_theme(self._theme):
+            yield from super().__rich_console__(console, options)
 
 
 # The legacy carbon Textual Theme — seed the cache so to_textual_theme(carbon) is it.

@@ -15,11 +15,9 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from rich.console import Console, ConsoleOptions, Group, RenderableType, RenderResult
-from rich.markdown import Markdown as RichMarkdown
+from rich.console import Group, RenderableType
 from rich.markup import escape
 from rich.text import Text
-from rich.theme import Theme as RichTheme
 from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -27,29 +25,11 @@ from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Button, LoadingIndicator, Static
 
-from ziro_cli.tui.theme import active
+from ziro_cli.tui.theme import ThemedMarkdown, active
 from ziro.core.skills_catalog import skill_source_tag
 
 if TYPE_CHECKING:
     from ziro.core.skills_catalog import SkillInfo
-    from ziro_cli.tui.theme import Palette
-
-
-class _Description:
-    """A skill description as Rich Markdown in the palette's colours.
-
-    Rich's defaults draw code as cyan on black and code blocks on Monokai's
-    background, which clash with the theme (black boxes on a light one)."""
-
-    def __init__(self, text: str, p: "Palette") -> None:
-        ansi = "ansi_dark" if p.dark else "ansi_light"  # token colours only, no background
-        self._md = RichMarkdown(text, style=p.muted, code_theme=ansi)
-        self._theme = RichTheme({"markdown.code": f"bold {p.foreground}"})
-
-    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
-        # Inline code takes its style from the console theme, not from code_theme.
-        with console.use_theme(self._theme):
-            yield from console.render(self._md, options)
 
 
 class SkillsModal(ModalScreen[None]):
@@ -107,7 +87,7 @@ class SkillsModal(ModalScreen[None]):
             title += f"  [dim]· {escape(skill_source_tag(sk))}[/dim]"
             body: list[RenderableType] = [Text.from_markup(title)]
             if sk.description:
-                body.append(_Description(sk.description, p))
+                body.append(ThemedMarkdown(sk.description, p, style=p.muted))
             out.append(Static(Group(*body), classes="skill-entry"))
         return out
 

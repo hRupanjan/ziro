@@ -200,3 +200,25 @@ def test_transcript_labels_import_the_accents():
     log.add_user("hello")
     log.add_agent("hi back")
     assert AMBER and STEEL  # constants importable; label colors verified manually
+
+
+def test_themed_markdown_draws_code_in_the_palette_not_rich_defaults():
+    """Rich's defaults drew inline code cyan on black and code blocks on Monokai's
+    background: black boxes on a light theme. Chat, the plan modal, the REPL and the
+    skills popup all render through ThemedMarkdown."""
+    from rich.color import Color
+    from rich.console import Console
+
+    from ziro_cli.tui.cc_theme import LIGHT_BASE
+    from ziro_cli.tui.theme import BUILTIN_ZIRO, ThemedMarkdown
+
+    for p in (BUILTIN_ZIRO, LIGHT_BASE):
+        console = Console(width=60, color_system="truecolor", force_terminal=True)
+        md = ThemedMarkdown("Run `uv sync`.\n\n```python\nprint('hi')\n```", p)
+        segs = {s.text.strip(): s.style for line in console.render_lines(md, console.options)
+                for s in line if s.text.strip() and s.style}
+        surface = Color.parse(p.surface)
+        assert segs["uv sync"].bgcolor == surface
+        assert segs["uv sync"].color == Color.parse(p.foreground)
+        assert segs["print"].bgcolor == surface  # the code block's own background
+        assert console.get_style("markdown.code") != segs["uv sync"]  # theme popped after render
