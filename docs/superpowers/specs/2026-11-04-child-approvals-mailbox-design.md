@@ -424,9 +424,10 @@ honoured only toward stricter.
   runner gets the session's native `hooks.yaml`, enabled plugin hooks (same
   trust gate and headless rule as the root: `_fold_plugin_hooks` with the
   root's plugin gate and `plugins_headless`) and SDK code hooks, plus its own
-  block. Only tool-level events fire in a child: `pre_tool`,
-  `permission_request`, `permission_denied`, `post_tool`, `post_tool_batch`
-  (and the task events). Session-level events stay with the root:
+  block. Plugin and code hooks fire only tool-level events in a child:
+  `pre_tool`, `permission_request`, `permission_denied`, `post_tool`,
+  `post_tool_batch` (and the task events); native hooks keep the events they
+  fire in a child today. Session-level events stay with the root:
   `session_start`, `session_end`, `pre_turn`, `post_turn`, `pre_compact`,
   `post_compact`, `notification`; a child's start and end fire
   `subagent_start`/`subagent_stop` on the parent, as today.
