@@ -2072,6 +2072,45 @@ wait for the turn to end; there is no way to correct an agent mid-turn.
 
 ---
 
+## 5i. Batch 10 (F59): agent teams
+
+The orchestrator route stays as it is: a parent spawns children that report
+back one result. Agent teams add a second shape beside it, modelled on Claude
+Code's agent teams: long-lived peers that message each other and share a task
+list.
+
+---
+
+### F59 — Agent Teams (lead, teammates, mailbox, shared task list)  *(Track D · post-F45)*
+
+A lead agent starts named teammates that each run their own long-lived thread,
+message each other, and work a shared task list. Built on F45's durable
+mailbox, so a team survives a restart.
+
+- **Lead and teammates.** The lead (the root session) creates the team and
+  spawns teammates; teammates get no team tools of their own (no nested teams).
+  A `team_member` table holds each teammate (long-lived, no depth or single
+  task), replacing F45's `spawn_record` for them.
+- **Messages.** `SendMessage` posts a `message` row to a teammate's address,
+  delivered at a safe point between steps (F58's steer path). Receive rights
+  are per address, replacing F45's "only the root consumes".
+- **Shared task list.** Create, claim (atomic), complete; `TaskCreated` and
+  `TaskCompleted` hooks; `TeammateIdle` fires with the teammate's last answer.
+- **Approvals.** A teammate's permission, question and handoff requests reach
+  the human through the lead's front-end (F45). `plan_approval` goes to the
+  lead, capped by the lead's own rights: a plan that needs more goes to the
+  human. No agent answers a human request.
+- **Shutdown.** A `shutdown` request answered by the addressed teammate.
+- **Grants and hooks.** Session grants cover the whole team (F45 decision 1);
+  session hooks run in teammates for tool events (F45 decision 2).
+- **Restart.** `sync` saves, leases, journal and recovery from F45.
+
+Design notes: `docs/superpowers/specs/2026-11-04-child-approvals-mailbox-design.md`
+section 12. Deps: F45 (mailbox, leases, recovery), F58 (safe-point delivery);
+soft F47.
+
+---
+
 ## 6. Cross-Cutting Concerns
 
 - **Deployment target — both, dev-first:** Build and validate every feature in
@@ -2144,6 +2183,7 @@ wait for the turn to end; there is no way to correct an agent mid-turn.
 > - F46: [#205](https://github.com/hRupanjan/ziro/issues/205)
 > - F50: [#206](https://github.com/hRupanjan/ziro/issues/206)
 > - F19d: [#207](https://github.com/hRupanjan/ziro/issues/207)
+> - F59: issue to be filed (spec section 12 of the F45 design for now)
 >
 
 > **Replan 2026-07-03:** rows 1–6 below (F1–F18) plus F24/F25/F26/F27 are
@@ -2189,6 +2229,7 @@ wait for the turn to end; there is no way to correct an agent mid-turn.
 > | 16 | F56 Harness Orchestration Groundwork (external agents as subagents) ([#200](https://github.com/hRupanjan/ziro/issues/200)) | D/J | 16 | F9 (shipped); soft F43, F47, F49, F53 | L |
 > | 14 | F57 Secret Store Out of the Agent's Reach (per-`ZIRO_HOME` encrypted store, key in keyring) ([#196](https://github.com/hRupanjan/ziro/issues/196)) | B | 14 | — ; soft F53, F52 | L |
 > | 14 | F58 Message Queue Revamp + `/steer` ([#197](https://github.com/hRupanjan/ziro/issues/197)) | E | 14 | F13 (shipped); soft F47, F55 | L |
+> | 15 | F59 Agent Teams (lead, teammates, mailbox, shared task list) | D | 15 | F45, F58; soft F47 | XL |
 >
 > **F48 runs alone.** It renames 45 modules and touches 67 test files, so every
 > in-flight branch holding `app/` conflicts with it. Land it on a quiet tree and
