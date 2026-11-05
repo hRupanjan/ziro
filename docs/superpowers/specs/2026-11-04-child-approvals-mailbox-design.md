@@ -140,10 +140,10 @@ Together these make any shift of replayed answers fail closed: a grant written b
 - A batch of one keeps today's top-level `tool`, `args`, `call_id`, `reason`, `options`.
 - Drivers (`TurnRunner.run_turn`, the queue worker, the REPL loop) split a batch into single-call requests, ask each through their renderer, and resume with `{"answers": {call_id: InterruptResponse}, "request_id": ...}`. Front-ends keep seeing one call at a time. Headless applies its default per call.
 - The node maps answers by call id. A call with no answer is denied.
-- **A deny always applies.** On a replay, a `deny` answer for a call that no longer asks (a session grant arrived meanwhile) still denies that call. Only `allow` answers for calls that no longer ask are dropped. Otherwise a person who granted a tool to a child and then denied the root's call to it would see the denied call run.
+- **Grants are read as of the round's start.** The agent node records when each round began (`round_started_at[ai_message_id]`, a state field it writes with the AIMessage). The gate ignores session and durable grants created after that time for that round; thread grants come from the checkpointed state and are already stable. So the set of calls that ask is the same on every re-run of a pass: a grant written by another agent while the turn is paused cannot drop a call from the batch, a replayed batch answer matches its batch exactly, and a `deny` the person gave is never lost. (Applying replayed denies to calls that no longer ask cannot work: when every call of a batch was granted meanwhile, no prompt runs on the re-run and the stored answers are never read.) The cost is that a prompt already shown stays asked even if a grant arrived while it waited.
 - **Ids bind content.** Each batch entry and each single prompt gets an id with a digest: `permission:<call id>:<digest>` and `hook:<call id>:<digest>`, the digest over `(tool, args as shown, reason, options)`, as `tool:` ids already have. A hook that rewrites the arguments on the re-run changes the digest, so the replayed answer is refused.
 - **One resume-value builder.** `batch_resume_value(batch_request_id, answers)` builds the batch resume value with the ids inside `payload` (`{"action", "payload": {"answers": {call_id: response}, "request_id": ...}, "source"}`), the shape `raise_interrupt` reads. Drivers and phase 2 recovery both use it; nothing builds the shape by hand.
-- A replayed batch answer is accepted when its stage matches and its `answers` keys cover every call the batch asks now, each with a matching per-call digest. The check reads the resume value's `answers`, never a parsed id string (call ids may contain commas). A call set can shrink between runs (a session grant from a child arrived while the root was paused, phase 1), and the answers for the calls still asking are kept. Answers are keyed by call id, so no answer can reach another call. A replayed answer that misses a call now asking is refused.
+- A replayed batch answer is accepted only when its id matches the batch exactly (stage, call ids and per-call digests). Matching reads the resume value's `answers`, never a parsed id string (call ids may contain commas).
 - `MAX_INTERRUPT_ROUNDS` counts one per batch.
 - Behaviour change: two calls to the same tool in one round are both in the batch and both asked. Today the second is skipped after a thread-scoped allow of the first (`nodes.py` gate loop). The batch shows them together, so the cost is one more answer in the same prompt.
 - The batch offers `allow`, `allow_always` and `deny`. `allow_session` arrives in phase 1.
@@ -175,8 +175,7 @@ Together these make any shift of replayed answers fail closed: a grant written b
 - Media and `PostToolBatch` fire once per round.
 - Duplicate call ids in one AIMessage never run twice.
 - Headless default applies per call; an SDK handler sees one call at a time.
-- A batch answer replayed after one of its calls was granted elsewhere still applies to the remaining calls.
-- A deny for a call that no longer asks on replay still denies it.
+- A grant written by another agent while the root is paused does not change which calls of the round ask; the replayed answers, including a deny, apply to their calls.
 - A hook that rewrites a call's arguments on the re-run gets its replayed approval refused.
 - An untagged SDK tool that interrupts at position 1: call 0 runs once.
 - A tool returning a `Command` with no message does not loop.
@@ -636,7 +635,7 @@ a child.
 | Case | Behaviour |
 |---|---|
 | Answer for one call applied to another | Batches answered by call id; every replayed answer checked against its request id (section 4), a mismatch or a missing id refuses the call (#258, 4.1) |
-| A grant written while a turn is paused | Shifts replayed answers; caught by the request id check, the call is refused and retried; a deny still applies to a call that no longer asks (4.1) |
+| A grant written while a turn is paused | Shifts replayed answers; caught by the request id check, the call is refused and retried; grants are read as of the round's start, so a deny is never lost (4.1) |
 | A hook rewriting a call's arguments on the re-run | The content digest in the id changes; the replayed approval is refused (4.1) |
 | Two prompts at once | One queue, one modal; the shown prompt is never replaced (5.1) |
 | An agent answering its own request | Children hold only the queue's push side |
