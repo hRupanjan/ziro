@@ -252,7 +252,7 @@ Naming: the queue belongs to the running process (one `TurnRunner`, kept across 
 - **Restart.**
   - A restart in phase 1 loses running and waiting children, as today (F6). Phase 2 recovers them.
   - The root's own pending prompt is re-asked: `TurnRunner.resume_pending()` runs when a thread opens (launch, resume, `/threads` switch). If the root graph's `aget_state().interrupts` is non-empty, it runs the resume loop from `ainvoke(None)` through the queue before accepting input. A review probe confirmed `ainvoke(None)` re-raises the pending interrupt; without this, the next message silently drops the pending prompt. `ChatSession` (REPL) does the same on start.
-  - Only the process that owns the root thread re-asks. Phase 1 has no cross-process lock, so it re-asks only when no other live ziro process has the thread open (the threads index records the owning process's id and start time; `procinfo.is_alive` checks it). Phase 2 replaces this with a root-thread lease (6.2), so two processes never answer and resume the same prompt.
+  - Only the process that owns the root thread re-asks. Phase 1 has no cross-process lock, so it re-asks only when no other live ziro process has the thread open (the threads index records the owning process's id and start time, checked with the same dead-owner test as 6.2, where an unreadable process counts as alive). Phase 2 replaces this with a root-thread lease (6.2), so two processes never answer and resume the same prompt.
 
 ### 5.2 Session grants (requirement 4, F15)
 
@@ -677,7 +677,7 @@ a child.
 | Child answering a request | No answer API in a child; rules table rejects agents for human kinds |
 | Child with shell forging an answer row | Known limit, as for the durable grants store today; closed later by signing rows with an F57-held key or by the F53 sandbox |
 | Second process on the same workspace | Leases with fenced writes (6.2) |
-| Dead-owner check killing a live process (Windows) | `procinfo.is_alive`, never `os.kill(pid, 0)` (6.2) |
+| Dead-owner check killing or misjudging a live process | Dead only on `NoSuchProcess` or a start-time mismatch; `AccessDenied` counts as alive; never `os.kill(pid, 0)` (6.2) |
 | A recovered grandchild run or reported twice | Result stored on the record; a re-run spawn call attaches; no notice when one attached (6.6) |
 | Recovery resuming with a stale answer | `batch_request_id` checked against the child's pending interrupt (6.6) |
 | A recovered child driven twice | One run registry: reattach or recovery, never both (6.6) |
