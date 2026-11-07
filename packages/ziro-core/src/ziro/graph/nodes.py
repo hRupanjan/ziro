@@ -17,6 +17,8 @@ from langgraph.store.base import BaseStore
 
 # STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
 from ziro.graph.interrupts import CURRENT_CALL, MisroutedAnswer, ToolCall
+from ziro.graph.journal import INTERRUPTED, CallJournal
+from ziro.graph.journal import replay as journal_replay
 from ziro.graph.state import HOOK_BLOCK_TAG, MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, STOP_CONTINUE_TAG, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
 from ziro.io.media import is_media_block
 from ziro.io.media_filter import merge_context_messages, prepare_for_model
@@ -1462,14 +1464,22 @@ def make_dynamic_tool_node(
 
             plans.append((name, call_id, qname, tool_source, args, pre_context, git_check))
 
-        # Run pass: the allowed calls, in order.
+        # Run pass: the allowed calls, in order. The journal keeps a call that already ran (before a crash,
+        # or before a later call of the round paused) from running again when the round re-runs.
         ran_any = False
+        journal = (CallJournal.open(_perm_store, config, state["messages"])
+                   if any(isinstance(p, tuple) for p in plans) else None)
         for plan in plans:
             if not isinstance(plan, tuple):
                 out_messages.append(plan)
                 continue
             name, call_id, qname, tool_source, args, pre_context, git_check = plan
-            if git_check is not None and ran_any:
+            jkey = journal.key(call_id, name) if journal is not None else ""
+            saved = journal.entry(jkey) if journal is not None else None
+            if saved is not None and saved["state"] == "started":
+                out_messages.append(ToolMessage(INTERRUPTED, tool_call_id=call_id, status="error"))
+                continue
+            if git_check is not None and ran_any and saved is None:
                 # The prompt showed the tree before this round's earlier calls ran; if they changed it, the
                 # approval no longer matches what the call would commit.
                 from ziro.permissions.git import change_summary
@@ -1490,18 +1500,27 @@ def make_dynamic_tool_node(
                 invoke_name = invoke_name_map.get(name, name)
                 current = CURRENT_CALL.set(ToolCall(call_id))  # an interrupt inside the tool names its call
                 try:
-                    result = await tool_map[name].ainvoke(
-                        {
-                            "type": "tool_call",
-                            "name": invoke_name,
-                            "id": call_id,
-                            "args": invoke_args,
-                        },
-                        config,
-                    )
+                    if saved is not None:
+                        result = journal_replay(saved)
+                    else:
+                        if journal is not None:
+                            await asyncio.to_thread(journal.started, jkey)
+                        result = await tool_map[name].ainvoke(
+                            {
+                                "type": "tool_call",
+                                "name": invoke_name,
+                                "id": call_id,
+                                "args": invoke_args,
+                            },
+                            config,
+                        )
+                        if journal is not None:
+                            await asyncio.to_thread(journal.finished, jkey, result)
                 finally:
                     CURRENT_CALL.reset(current)
             except GraphBubbleUp:
+                if journal is not None and saved is None:
+                    await asyncio.to_thread(journal.forget, jkey)  # paused for an answer: it runs again on resume
                 # GraphInterrupt (raised by interrupt() inside a tool — F02/F07/F-ask)
                 # must propagate uncaught so the graph pauses and returns
                 # __interrupt__; swallowing it here would silently convert every
@@ -1510,9 +1529,13 @@ def make_dynamic_tool_node(
                 # `except GraphBubbleUp: raise` guard.
                 raise
             except MisroutedAnswer:
+                if journal is not None:
+                    await asyncio.to_thread(journal.failed, jkey, _MISROUTED_TOOL.format(qname))
                 out_messages.append(ToolMessage(_MISROUTED_TOOL.format(qname), tool_call_id=call_id, status="error"))
                 continue
             except Exception as exc:
+                if journal is not None and saved is None:
+                    await asyncio.to_thread(journal.failed, jkey, str(exc))
                 logger.warning("Tool '{}' raised {}: {}", name, type(exc).__name__, exc)
                 # Failure event: plugin PostToolUseFailure hooks see it, native and code hooks do not.
                 failed = await _runner.arun(HookEvent.post_tool, _hctx(

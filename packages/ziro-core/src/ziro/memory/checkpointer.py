@@ -191,6 +191,9 @@ async def delete_thread(thread_id: str, *, checkpointer=None, store=None) -> boo
         # @ref / read_file media for this thread; other known ids guard the shared pre-#219 dirs
         clear_thread(thread_id, (sources | set(load_index())) - {thread_id})
         _clear_transcripts(store, thread_id)
+        from ziro.graph.journal import clear_thread as clear_journal
+
+        clear_journal(store, thread_id)
 
     from ziro.llm.capabilities import reset_rejections
 
