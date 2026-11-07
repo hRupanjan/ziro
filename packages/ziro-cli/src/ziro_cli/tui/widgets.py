@@ -18,7 +18,6 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
-from rich.markdown import Markdown
 from rich.text import Text
 from textual import events
 from textual.binding import Binding
@@ -26,7 +25,7 @@ from textual.markup import escape as markup_escape
 from textual.message import Message
 from textual.widgets import RichLog, Static, TextArea
 
-from ziro_cli.tui.theme import active
+from ziro_cli.tui.theme import ThemedMarkdown, active
 from ziro.core.paths import WORKSPACE_ROOT
 from ziro.core.ui_prefs import get_show_thread_in_footer
 from ziro.plugins.text import printable_ascii
@@ -382,7 +381,7 @@ class TranscriptLog(RichLog):
         # scroll per turn keeps repaints minimal.
         self.write("", scroll_end=False)  # blank-line rhythm between turns
         self.write(f"[b][{amber}]you[/{amber}][/b]", scroll_end=False)
-        self.write(Markdown(text), scroll_end=False)
+        self.write(ThemedMarkdown(text), scroll_end=False)
         self._pin_bottom()
 
     def add_agent(self, text: str) -> None:
@@ -394,7 +393,7 @@ class TranscriptLog(RichLog):
         follow = self._at_bottom()
         self.write("", scroll_end=False)
         self.write(f"[b][{steel}]agent[/{steel}][/b]", scroll_end=False)
-        self.write(Markdown(text), scroll_end=False)
+        self.write(ThemedMarkdown(text), scroll_end=False)
         if follow:
             self._pin_bottom()
 

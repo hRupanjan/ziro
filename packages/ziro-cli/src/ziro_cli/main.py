@@ -7,12 +7,11 @@ from collections.abc import MutableMapping
 from typing import TYPE_CHECKING, Any, TextIO
 
 from rich.console import Console, Group
-from rich.markdown import Markdown
 from rich.rule import Rule
 from rich.text import Text
 from rich.theme import Theme as RichTheme
 
-from ziro_cli.tui.theme import ASH, BONE, NEON, SLATE
+from ziro_cli.tui.theme import ASH, BONE, NEON, SLATE, ThemedMarkdown
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -504,7 +503,7 @@ async def chat(
                 display = await asyncio.to_thread(
                     display_text, session._hook_runner, session.config, reply_text,
                     message_id=str(getattr(result["messages"][-1], "id", "") or ""), turn_id=uuid.uuid4().hex)
-                console.print(Markdown(display))
+                console.print(ThemedMarkdown(display))
                 console.print()
 
                 # F11: read the post-output-guard reply back aloud (fail-open). Skip a

@@ -16,7 +16,6 @@ import asyncio
 from typing import TYPE_CHECKING
 
 from rich.console import Group, RenderableType
-from rich.markdown import Markdown as RichMarkdown
 from rich.markup import escape
 from rich.text import Text
 from textual import work
@@ -26,7 +25,7 @@ from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Button, LoadingIndicator, Static
 
-from ziro_cli.tui.theme import active
+from ziro_cli.tui.theme import ThemedMarkdown, active
 from ziro.core.skills_catalog import skill_source_tag
 
 if TYPE_CHECKING:
@@ -70,11 +69,10 @@ class SkillsModal(ModalScreen[None]):
         return "Skills: loading…" if self._skills is None else f"Skills: {len(self._skills)} available"
 
     def _entries(self, skills: "list[SkillInfo]") -> list[Widget]:
+        p = active()
         if not skills:
-            p = active()
             return [Static(f"[{p.muted}]No skills found. Add skills under skills/"
                            f"<name>/SKILL.md.[/{p.muted}]")]
-        muted = active().muted
         out: list[Widget] = []
         for sk in skills:
             # One bordered entry per skill: bold accent name (with its id)
@@ -89,7 +87,7 @@ class SkillsModal(ModalScreen[None]):
             title += f"  [dim]· {escape(skill_source_tag(sk))}[/dim]"
             body: list[RenderableType] = [Text.from_markup(title)]
             if sk.description:
-                body.append(RichMarkdown(sk.description, style=muted))
+                body.append(ThemedMarkdown(sk.description, p, style=p.muted))
             out.append(Static(Group(*body), classes="skill-entry"))
         return out
 

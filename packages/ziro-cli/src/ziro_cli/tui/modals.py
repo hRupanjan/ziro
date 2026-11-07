@@ -29,12 +29,12 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from rich.markdown import Markdown
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 # escape_markup escapes EVERY '[' — textual/rich escape leave a lone/unclosed '[' that
 # Textual's visualize parser then crashes on (see ziro_cli.tui.widgets.escape_markup).
+from ziro_cli.tui.theme import ThemedMarkdown
 from ziro_cli.tui.widgets import escape_markup as markup_escape
 from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Input, RadioButton, Static
@@ -342,7 +342,7 @@ class PlanApprovalModal(ModalScreen[InterruptResponse]):
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="modal", classes="plan-modal"):
             yield Static("⏸  Review plan", id="title", classes="modal-title")
-            yield Static(Markdown(self.plan), id="plan-body")
+            yield Static(ThemedMarkdown(self.plan), id="plan-body")
             yield Static("Enter/click Approve · Esc rejects", classes="modal-hint")
             with Horizontal(classes="modal-actions"):
                 yield Button("Reject", id="opt-reject", variant="error")
