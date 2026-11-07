@@ -90,6 +90,11 @@ async def test_exception_fires_post_tool_failure_and_its_context_joins_the_error
     assert msg.content == f"Error: kaput\n\n{_HOOK_DATA_LABEL}\nsaw PostToolUseFailure: kaput"
 
 
+def _echo(payload: dict, action: str) -> dict:
+    """An answer the way real drivers shape it: echoing the prompt's request id (``resume_value``)."""
+    return {"action": action, "payload": {"request_id": payload["payload"].get("request_id")}}
+
+
 _hitl = lambda ctx: HookDecision(verb="interrupt", reason="sure?", payload={"hitl": True})
 _plain_interrupt = lambda ctx: HookDecision(verb="interrupt", reason="stop here")
 
@@ -98,7 +103,7 @@ async def test_pre_tool_ask_raises_real_hitl(monkeypatch):
     import ziro.graph.interrupts as I
     from ziro.graph.nodes import make_dynamic_tool_node
     asked = []
-    monkeypatch.setattr(I, "interrupt", lambda payload: (asked.append(payload), {"action": "deny"})[1])
+    monkeypatch.setattr(I, "interrupt", lambda payload: (asked.append(payload), _echo(payload, "deny"))[1])
     node = make_dynamic_tool_node([_tool()], [], _reg(), runner=_runner(pre_tool_a="_hitl"))
     out = await _run(node)
     assert asked and "A plugin hook asks to confirm: sure?" == asked[0]["reason"]
@@ -127,7 +132,7 @@ async def test_pre_tool_ask_prompt_reason_is_one_short_line(monkeypatch):
     import ziro.graph.interrupts as I
     from ziro.graph.nodes import make_dynamic_tool_node
     asked = []
-    monkeypatch.setattr(I, "interrupt", lambda payload: (asked.append(payload), {"action": "deny"})[1])
+    monkeypatch.setattr(I, "interrupt", lambda payload: (asked.append(payload), _echo(payload, "deny"))[1])
     node = make_dynamic_tool_node([_tool()], [], _reg(), runner=_runner(pre_tool_a="_long_hitl"))
     await _run(node)
     reason = asked[0]["reason"]
@@ -138,7 +143,7 @@ async def test_pre_tool_ask_prompt_reason_is_one_short_line(monkeypatch):
 async def test_pre_tool_ask_approved_runs_the_call(monkeypatch):
     import ziro.graph.interrupts as I
     from ziro.graph.nodes import make_dynamic_tool_node
-    monkeypatch.setattr(I, "interrupt", lambda payload: {"action": "allow"})
+    monkeypatch.setattr(I, "interrupt", lambda payload: _echo(payload, "allow"))
     ran: list = []
     node = make_dynamic_tool_node([_tool(ran=ran)], [], _reg(), runner=_runner(pre_tool_a="_hitl"))
     assert (await _run(node))["messages"][0].content == "ran q" and ran == ["q"]
@@ -202,7 +207,7 @@ async def test_permission_request_cannot_approve_destructive_git(monkeypatch):
     import ziro.permissions.git as G
     from ziro.graph.nodes import make_dynamic_tool_node
     asked = []
-    monkeypatch.setattr(I, "interrupt", lambda payload: (asked.append(payload), {"action": "deny"})[1])
+    monkeypatch.setattr(I, "interrupt", lambda payload: (asked.append(payload), _echo(payload, "deny"))[1])
     monkeypatch.setattr(G, "classify_git", lambda *a, **k: "destructive")
     monkeypatch.setattr(G, "change_summary", lambda *a, **k: "")
     shell = StructuredTool.from_function(lambda command="": "ran", name="run_shell", description="d")
@@ -275,7 +280,7 @@ async def test_permission_request_modify_to_destructive_git_still_asks_the_human
     import ziro.permissions.git as G
     from ziro.graph.nodes import make_dynamic_tool_node
     asked: list = []
-    monkeypatch.setattr(I, "interrupt", lambda payload: (asked.append(payload), {"action": "deny"})[1])
+    monkeypatch.setattr(I, "interrupt", lambda payload: (asked.append(payload), _echo(payload, "deny"))[1])
     monkeypatch.setattr(G, "classify_git", _git_kind)
     monkeypatch.setattr(G, "change_summary", lambda *a, **k: "")
     ran: list = []

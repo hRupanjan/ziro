@@ -1,0 +1,152 @@
+"""The tool-call journal: a call that ran is never run again after a crash.
+
+The tool node runs a round's calls in one LangGraph task, so a crash in the middle of the round loses
+the results of the calls that already ran, and a reopened thread re-runs the whole round. The journal
+records each call in the graph store: ``started`` before it runs, its result once it returns. When the
+round runs again (after a crash, or a pause inside a later call), a finished call hands back its
+saved result and a call that was cut off mid-run is reported as interrupted, never re-run.
+
+Rows live under ``("tool_journal", <workspace and thread digest>)``, keyed by the round (the index and
+id of the AI message) and the call. A round's rows are deleted when the thread's next round starts,
+and with the thread.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING
+
+from loguru import logger
+
+if TYPE_CHECKING:
+    from langchain_core.runnables import RunnableConfig
+    from langgraph.store.base import BaseStore
+
+NAMESPACE = "tool_journal"
+INTERRUPTED = (
+    "This call was running when ziro stopped, so it was not run again. Its effects may be partial: "
+    "check the current state before retrying."
+)
+
+
+class JournaledFailure(Exception):
+    """A call that failed before the crash fails the same way on the re-run, without running."""
+
+
+def _serde():
+    from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+
+    # the state-update sentinels tools return; anything else that fails the round trip is not saved
+    return JsonPlusSerializer(allowed_msgpack_modules=[
+        ("ziro.tasks.reducer", "ReplaceTodos"), ("ziro.graph.state", "ReplaceActiveTools")])
+
+
+def thread_namespace(thread_id: str, checkpoint_ns: str = "") -> tuple[str, str]:
+    """The thread's rows, apart from another project's thread of the same id (the store is per user)."""
+    from ziro.core.paths import resolve_workspace_data_dir
+
+    digest = hashlib.sha256(f"{resolve_workspace_data_dir()}\0{thread_id}\0{checkpoint_ns}".encode()).hexdigest()[:32]
+    return (NAMESPACE, digest)
+
+
+def clear_thread(store: "BaseStore | None", thread_id: str) -> None:
+    """Drop ``thread_id``'s rows. Best-effort: a row left behind is a small leak."""
+    if store is None:
+        return
+    try:
+        ns = thread_namespace(thread_id)
+        for item in store.search(ns, limit=1000):
+            store.delete(ns, item.key)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("tool journal clear skipped for {}: {}", thread_id, exc)
+
+
+class CallJournal:
+    """One round's journal. Every method is best-effort: a broken store only loses the protection."""
+
+    def __init__(self, store: "BaseStore", ns: tuple[str, ...], round_key: str) -> None:
+        self._store, self._ns, self._round = store, ns, round_key
+        self._rows: dict[str, dict] = {}
+
+    @classmethod
+    def open(cls, store: "BaseStore | None", config: "RunnableConfig", messages: Sequence) -> "CallJournal | None":
+        conf = config.get("configurable") or {}
+        thread_id = conf.get("thread_id")
+        if store is None or not thread_id or not messages:
+            return None
+        # inside a node the namespace ends with this step's task ("tools:<id>"); the graph's own is the rest
+        ns_label = "|".join(str(conf.get("checkpoint_ns") or "").split("|")[:-1])
+        round_key = f"{len(messages) - 1}|{getattr(messages[-1], 'id', None) or ''}"
+        journal = cls(store, thread_namespace(thread_id, ns_label), round_key)
+        try:
+            for item in store.search(journal._ns, limit=1000):
+                if item.value.get("round") == round_key:
+                    journal._rows[item.key] = item.value
+                else:  # an earlier round finished, or was abandoned
+                    store.delete(journal._ns, item.key)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("tool journal unavailable: {}", exc)
+            return None
+        return journal
+
+    def key(self, call_id: str, name: str) -> str:
+        blob = json.dumps([self._round, call_id, name])
+        return hashlib.sha256(blob.encode()).hexdigest()[:40]
+
+    def entry(self, key: str) -> dict | None:
+        return self._rows.get(key)
+
+    def _put(self, key: str, value: dict) -> None:
+        value = {"round": self._round, **value}
+        try:
+            self._store.put(self._ns, key, value, index=False)
+            self._rows[key] = value
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("tool journal write failed: {}", exc)
+
+    def started(self, key: str) -> None:
+        self._put(key, {"state": "started"})
+
+    def finished(self, key: str, result: object) -> None:
+        """Save the call's result. One that would not come back identical stays ``started``."""
+        from langgraph.types import Command
+
+        kind, body = "value", result
+        if isinstance(result, Command):
+            if result.goto or result.resume is not None or result.graph:
+                return
+            kind, body = "command", result.update
+        try:
+            serde = _serde()
+            typed = serde.dumps_typed(body)
+            if serde.loads_typed(typed) != body:
+                return
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("tool journal could not save a result: {}", exc)
+            return
+        self._put(key, {"state": "done", "kind": kind, "type": typed[0],
+                        "data": base64.b64encode(typed[1]).decode()})
+
+    def failed(self, key: str, error: str) -> None:
+        self._put(key, {"state": "failed", "error": error})
+
+    def forget(self, key: str) -> None:
+        """The call paused for an answer and must run again on resume."""
+        self._rows.pop(key, None)
+        try:
+            self._store.delete(self._ns, key)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("tool journal delete failed: {}", exc)
+
+
+def replay(entry: Mapping) -> object:
+    """The saved outcome of a finished call: its result, or its failure raised again."""
+    from langgraph.types import Command
+
+    if entry["state"] == "failed":
+        raise JournaledFailure(entry["error"])
+    body = _serde().loads_typed((entry["type"], base64.b64decode(entry["data"])))
+    return Command(update=body) if entry["kind"] == "command" else body

@@ -181,7 +181,7 @@ async def chat(
     from ziro_cli.repl_input import ReplInput
     from ziro.core.agent_profiles import select_profile
     from ziro.core.config import get_langfuse_handler
-    from ziro.graph.interrupts import InterruptRequest, render_interactive
+    from ziro.graph.interrupts import InterruptRequest, render_interactive, resume_value
     from ziro.graph.state import collect_turn_reply, extract_text
     from ziro.hooks.display import display_text
     from ziro.io.attachments import build_turn
@@ -448,7 +448,7 @@ async def chat(
                         for intr in interrupts:
                             req = InterruptRequest(**intr.value)
                             resp = render_interactive(req, console)
-                            resume_map[intr.id] = resp.model_dump()
+                            resume_map[intr.id] = resume_value(req, resp)
                         invoke_input = Command(resume=resume_map)
 
                 # On a guardrail block the last message is the sole refusal; surface
