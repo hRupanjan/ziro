@@ -2085,28 +2085,32 @@ list.
 
 **Full specification: [#259](https://github.com/hRupanjan/ziro/issues/259).** A lead agent starts named teammates that
 each run their own long-lived thread, message each other, and work a shared
-task list. Built on F45's durable mailbox, so a team survives a restart.
+task list. Adds a durable mailbox for messages between agents, on top of
+F45's approval queue, spawn records and leases, so a team survives a restart.
 
 - **Lead and teammates.** The lead (the root session) creates the team and
   spawns teammates; teammates get no team tools of their own (no nested teams).
   A `team_member` table holds each teammate (long-lived, no depth or single
   task), replacing F45's `spawn_record` for them.
 - **Messages.** `SendMessage` posts a `message` row to a teammate's address,
-  delivered at a safe point between steps (F58's steer path). Receive rights
-  are per address, replacing F45's "only the root consumes".
+  delivered at a safe point between steps (F58's steer path), through the new
+  mailbox table. Receive rights
+  are per address.
 - **Shared task list.** Create, claim (atomic), complete; `TaskCreated` and
   `TaskCompleted` hooks; `TeammateIdle` fires with the teammate's last answer.
-- **Approvals.** A teammate's permission, question and handoff requests reach
-  the human through the lead's front-end (F45). `plan_approval` goes to the
+- **Approvals.** A teammate's permission prompts reach
+  the human through the lead's approval queue (F45), waiting in place. A teammate
+  in plan mode gets `exit_plan_mode`, answered by the
   lead, capped by the lead's own rights: a plan that needs more goes to the
   human. No agent answers a human request.
 - **Shutdown.** A `shutdown` request answered by the addressed teammate.
 - **Grants and hooks.** Session grants cover the whole team (F45 decision 1);
   session hooks run in teammates for tool events (F45 decision 2).
-- **Restart.** `sync` saves, leases, journal and recovery from F45.
+- **Restart.** `sync` saves, the tool-call journal (#261), leases and recovery
+  from F45.
 
 Design notes: `docs/superpowers/specs/2026-11-04-child-approvals-mailbox-design.md`
-section 12. Deps: F45 (mailbox, leases, recovery), F58 (safe-point delivery);
+section 12. Deps: F45 (approval queue, leases, recovery), F58 (safe-point delivery);
 soft F47.
 
 ---
