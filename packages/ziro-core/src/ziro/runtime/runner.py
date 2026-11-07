@@ -57,6 +57,7 @@ from ziro.graph.interrupts import (
     InterruptRequest,
     InterruptResponse,
     render_non_interactive,
+    resume_value,
 )
 from ziro.graph.state import TURN_OVERRIDES_KEY, collect_turn_reply, extract_text
 from ziro.hooks.model_switch import ModelSwitchRefused  # noqa: F401 - re-exported: the TUI prints it in red
@@ -1532,7 +1533,7 @@ class TurnRunner:
                             "source": resp.source,
                         }
                     )
-                    resume_map[intr.id] = resp.model_dump()
+                    resume_map[intr.id] = resume_value(req, resp)
                 invoke_input = Command(resume=resume_map)
 
         messages = result["messages"]

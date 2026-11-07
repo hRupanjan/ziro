@@ -15,10 +15,12 @@ by a *different* process reading the shared Postgres checkpoint).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import threading
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
@@ -161,6 +163,33 @@ class InterruptResponse(BaseModel):
     source: Literal["human", "auto_deny", "timeout", "policy"] = "human"
 
 
+@dataclass
+class ToolCall:
+    """The tool call the tool node is running. ``asks`` counts the prompts it raised, per prompt digest."""
+
+    id: str
+    asks: dict[str, int] = field(default_factory=dict)
+
+
+CURRENT_CALL: "ContextVar[ToolCall | None]" = ContextVar("ziro_current_call", default=None)
+"""The tool call the tool node is running, so an interrupt raised inside a tool names its call."""
+
+
+class MisroutedAnswer(Exception):
+    """The answer replayed into this interrupt was given for a different request. LangGraph replays answers
+    by position when a node re-runs; if the requests asked before this one changed between runs (a grant
+    written meanwhile, a hook answering differently), the answers shift. The caller refuses the call."""
+
+
+def resume_value(req: InterruptRequest, resp: InterruptResponse) -> dict[str, Any]:
+    """What a driver resumes with: the response, plus the request's ``request_id`` when it had one, so the
+    node can tell an answer meant for another request (``MisroutedAnswer``)."""
+    value = resp.model_dump()
+    if (request_id := req.payload.get("request_id")) is not None:
+        value["payload"] = {**value["payload"], "request_id": request_id}
+    return value
+
+
 def interrupt(value: Any) -> Any:
     """LangGraph's ``interrupt``, imported on first call: the TUI imports this module
     for the request/response models before it paints, and ``langgraph.types``
@@ -178,8 +207,23 @@ def raise_interrupt(req: InterruptRequest) -> InterruptResponse:
     them idempotent. The convenience builders below do nothing but build the
     request before the ``interrupt()`` call, so they are safe by construction.
     """
+    call = CURRENT_CALL.get()
+    call_id = req.payload.get("call_id") or (call.id if call else None)
+    if call_id and "request_id" not in req.payload:  # an interrupt raised inside a tool names its call
+        # Named by content, not position: if an earlier prompt of this call is gone on a re-run, a position
+        # number would renumber the rest and the shifted answer would still match. Repeats of one prompt count.
+        body = json.dumps([req.kind, req.reason, req.options, req.payload], sort_keys=True, default=str)
+        digest = hashlib.sha256(body.encode()).hexdigest()[:12]
+        n = call.asks.get(digest, 0) if call else 0
+        if call:
+            call.asks[digest] = n + 1  # the tool node sets a fresh ToolCall per run, so a re-run counts the same
+        req = req.model_copy(update={"payload": {**req.payload, "request_id": f"tool:{call_id}:{digest}:{n}"}})
+    expected = req.payload.get("request_id")
     _fire_notification(req)  # idempotent per request (dedupes resume-reruns)
     resume_value = interrupt(req.model_dump())  # pauses the graph here
+    got = resume_value.get("payload", {}).get("request_id") if isinstance(resume_value, dict) else None
+    if expected is not None and got != expected:  # an answer without an id is refused too: fail closed
+        raise MisroutedAnswer(f"answer for {got or 'an unnamed request'} reached {expected}")
     # On resume, ``resume_value`` is the dict we shaped on the driver side.
     if isinstance(resume_value, InterruptResponse):
         return resume_value
@@ -198,15 +242,20 @@ def request_permission(
     default: str = "deny",
     reason: str | None = None,
     options: list[str] | None = None,
+    call_id: str | None = None,
+    stage: str = "permission",
 ) -> InterruptResponse:
     """Plan 06 entry point. Returns the operator's allow/deny/allow_always decision.
     ``reason``/``options`` let an overlay (the git guard) explain the ask and drop
-    ``allow_always`` for an action that must be confirmed every time."""
+    ``allow_always`` for an action that must be confirmed every time. ``call_id`` and ``stage``
+    (``permission``, or ``hook`` for a plugin hook's confirmation of the same call) make the
+    request id a driver echoes back through ``resume_value``; a replayed answer for any other
+    request raises ``MisroutedAnswer``."""
     return raise_interrupt(
         InterruptRequest(
             kind=InterruptKind.TOOL_PERMISSION,
             reason=reason or f"Approve tool call: {tool_name}",
-            payload={"tool": tool_name, "args": args},
+            payload={"tool": tool_name, "args": args, **({"call_id": call_id, "request_id": f"{stage}:{call_id}"} if call_id else {})},
             options=options or ["allow", "deny", "allow_always"],
             default_action=default,
         )
@@ -354,8 +403,8 @@ def _format_prompt(req: InterruptRequest) -> str:
         f"\n[bold yellow]⏸ {req.kind.value}: action required[/bold yellow]",
         req.reason,
     ]
-    if req.payload:
-        lines.append(f"  details: {req.payload}")
+    if detail := {k: v for k, v in req.payload.items() if k not in ("call_id", "request_id")}:  # ids are for the graph
+        lines.append(f"  details: {detail}")
     if req.options:
         lines.append(
             f"  options: {', '.join(req.options)}"
