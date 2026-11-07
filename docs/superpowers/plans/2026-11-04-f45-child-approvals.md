@@ -5,7 +5,7 @@
 **Goal:** Every prompt, the root's and every child's, waits in place on one approval queue that the front-end answers one at a time. A child's permission request reaches the human labelled with the child, a crash asks again without running anything twice, and session grants and session hooks reach every agent of the session.
 
 **Architecture:** Six PRs, one per spec phase, each shippable alone and merged in order:
-- Phase 0: the approval queue; the root's prompts wait in place through it in every host (TUI, REPL, headless, queue worker, SDK); LangGraph interrupt only as the fallback for hosts that drive the graph themselves; `sync` saves; a cut-off step resumes when its thread opens.
+- Phase 0: the approval queue; the root's prompts wait in place through it in every host (TUI, REPL, headless, queue worker, SDK); LangGraph interrupt only as the fallback for hosts that drive the graph themselves; `sync` saves; a turn cut off by a crash continues only when the user says so.
 - Phase 1: children push their permission prompts to the same queue, labelled; session grants; deny rules before grants.
 - Phase 2: spawn records, fenced leases, recovery of running children after a restart, spawn calls that reattach.
 - Phase 3: a typing badge in the TUI and SDK polling.
@@ -37,7 +37,8 @@ Already merged or open ahead of F45: #258 (gate and run passes, request ids), #2
 2. **`/stop` while several requests are queued.** It cancels the root's and the killed foreground children's items, closes the modal of a cancelled item without a key press, keeps background ones (including a killed child's background grandchildren), and leaves no child thread. Tests: Task 0.1 `test_cancel_runs_exact`, Task 0.3 `test_stop_closes_modal_of_cancelled_item_without_key_press`, Task 1.1 `test_stop_cancels_items_and_leaves_no_child_thread`.
 3. **A child asking mid-turn in the REPL.** It is shown through `ReplInput` without Enter and never deadlocks. Test: Task 0.4 `test_repl_child_request_shown_mid_turn_without_enter` (the root case in phase 0, the child case added in Task 1.1).
 4. **A slow answer.** A waiting child, or a waiting grandchild's ancestors, must not hit `timeout_s`; the timeout loop must not spin; a blocking prompt must not lose a phase 2 lease. Tests: Task 1.1 `test_waiting_does_not_count_toward_timeout`, `test_grandchild_wait_pauses_parent_spawn_clock`, `test_timeout_loop_does_not_spin_after_deadline`, Task 2.2 `test_lease_kept_while_blocking_prompt_open`.
-5. **A crash at each point.** Prompt open, tool running, model answering, child waiting: on relaunch nothing runs twice and an open prompt is asked again. Tests: Task 0.5 `test_crash_with_prompt_open_reasks`, `test_crash_while_tool_runs_does_not_rerun`, Task 2.4 `test_restart_with_child_prompt_open`.
+5. **A crash at each point, and a stop that is not a crash.** Prompt open, tool running, model answering, child waiting: on relaunch the user is asked whether to continue; if so nothing runs twice, nothing already answered is asked again, and an open prompt is asked again. A stopped, errored or step-limited turn is never offered. Tests: Task 0.5 `test_crash_with_prompt_open_reasks`, `test_crash_while_tool_runs_does_not_rerun_or_reask`, `test_stopped_turn_never_offered`, Task 2.4 `test_restart_with_child_prompt_open`.
+6. **The two paths stay apart.** Anything that changes which prompts a re-run raises, or when grants are saved, is queue-path only; the fallback path (no `ask_human`) must behave exactly as #258 and #261 leave it. Tests: Task 0.2 `test_fallback_unchanged_with_in_tool_interrupt_after_approval`, `tests/test_permission_round_asks.py` and `tests/test_tool_call_journal.py` unmodified.
 
 ---
 
@@ -51,14 +52,17 @@ Already merged or open ahead of F45: #258 (gate and run passes, request ids), #2
 
 **Interfaces:**
 - Produces, in `ziro.graph.approvals`:
-  - `@dataclass(frozen=True) class Pending` with `req: InterruptRequest`, `depth: int`, `lineage: tuple[str, ...]` (run ids from the root down; the root is `()`), `seq: int`, `created_at: float` (UTC epoch seconds), `future: concurrent.futures.Future[InterruptResponse]`.
-  - `class ApprovalQueue(request_timeout_s: float = 1800, default: Callable[[InterruptRequest], InterruptResponse] = render_non_interactive)`. All state is guarded by one `threading.Lock`; every method is safe from any thread and never blocks on the UI.
-    - `push(req, *, depth=0, lineage=()) -> concurrent.futures.Future[InterruptResponse]`. Cancelling the future removes the item.
+  - `@dataclass(frozen=True) class Pending` with `req: InterruptRequest`, `depth: int`, `lineage: tuple[str, ...]` (run ids from the root down; the root is `()`), `turn_id: str | None` (set on root items only), `seq: int`, `created_at: float` (UTC epoch seconds), `future: concurrent.futures.Future[InterruptResponse]`.
+  - `class ApprovalQueue(default: Callable[[InterruptRequest], InterruptResponse] = render_non_interactive)`. All state is guarded by one `threading.Lock`; every method is safe from any thread and never blocks on the UI. No expiry (spec 4.1).
+    - `push(req, *, depth=0, lineage=(), turn_id=None) -> concurrent.futures.Future[InterruptResponse]`. A root push (`depth == 0`) requires `turn_id`; a child push must not carry one. With no consumer attached, returns a future already resolved with `default(req)` (`source` from `default`). Cancelling the future removes the item.
+    - `attach_consumer() -> detach` and `consumers -> int`: `consume` and the TUI subscriber attach; `run_turn(renderer=...)` attaches for one turn.
     - `current() -> Pending | None`: the item being shown. Once set, it stays until answered or cancelled; a new push never replaces it.
     - `next() -> Pending | None`: takes the next item by `_key` and makes it current; returns the current one if set.
-    - `answer(seq, resp) -> bool`: resolves that item's future (`if not fut.done()`), clears `current` if it was that item; `False` if the item is gone.
+    - `answer(seq, resp) -> bool`: resolves that item's future under the lock, ignoring `InvalidStateError`; clears `current` if it was that item; appends `(turn_id, req, resp)` to the turn log for a root item; `False` if the item is gone.
+    - `cancel_turn(turn_id) -> int`: cancels the root items of that turn.
     - `cancel_runs(run_ids: set[str]) -> int`: cancels the items pushed by exactly those runs (the last element of `lineage`), never by prefix.
-    - `expire(now) -> int`: resolves items older than `request_timeout_s` with `default(req)` and `source="timeout"`. Called by a timer the owner starts (`loop.call_later`, rescheduled per push).
+    - `close() -> None`: cancels every item and refuses later pushes (they resolve with `default`).
+    - `turn_log(turn_id) -> list[tuple[InterruptRequest, InterruptResponse]]`, cleared by `drop_turn_log(turn_id)`.
     - Removing an item that is `current` clears `current` and notifies subscribers, so `next()` never returns a dead item.
     - `subscribe(cb) -> unsubscribe`: `cb` runs on the thread that changed the queue, after the lock is released, and must not block.
     - `__len__`
@@ -81,9 +85,14 @@ def _key(p: Pending) -> tuple[bool, int]:
   - `test_sync_tool_blocks_on_queue_from_executor`: a function in `run_in_executor` blocks on `fut.result()`; answering unblocks it.
   - `test_subscriber_called_outside_lock`
   - `test_cancel_runs_exact`: cancelling run `r1` leaves its child `r1/r2`'s item queued.
+  - `test_cancel_turn_cancels_root_items_only`: a background child's item pushed during the turn stays.
+  - `test_cancel_wakes_executor_waiter`: a thread blocked on `fut.result()` gets `CancelledError`.
+  - `test_close_cancels_everything_and_later_pushes_get_default`
+  - `test_no_consumer_answers_with_default_at_once`
   - `test_cancel_current_clears_it_and_notifies`
+  - `test_answer_racing_cancel_from_another_thread_is_harmless`
   - `test_answer_after_cancel_returns_false`
-  - `test_expire_resolves_with_default_and_timeout_source`
+  - `test_turn_log_records_root_answers`
   - `test_child_request_of_another_kind_is_rejected`
 - [ ] **Step 2: Run.** Expected: FAIL (module missing).
 - [ ] **Step 3: Implement.**
@@ -93,17 +102,24 @@ def _key(p: Pending) -> tuple[bool, int]:
 ### Task 0.2: Every prompt asks through `ask()`
 
 **Files:**
-- Modify: `graph/interrupts.py` (`ask`, `aask`; `request_permission`, `request_handoff`, `request_ask_user_question`, `request_plan_approval` take `config` and route through them)
-- Modify: `graph/nodes.py` (the gate pass awaits `aask`; it passes `config`)
+- Modify: `graph/interrupts.py` (`ask`, `aask`, `arequest_permission`; `request_permission`, `request_handoff`, `request_ask_user_question`, `request_plan_approval` take `config` and route through them; the notification dedupe applies on the fallback path only)
+- Modify: `graph/journal.py` (states `approved` and `denied`; `PROMPT_TOOLS` write no `started` row)
+- Modify: `graph/nodes.py` (the journal opens before the gate pass; on the queue path the gate skips calls with a saved outcome, re-reads grants after each wait and saves an answer's grant at once; the gate awaits `arequest_permission`)
 - Modify: `clarify/tools.py`, `handoff/tools.py`, `modes/tools.py` (the tools take `config: RunnableConfig` and pass it)
 - Test: `tests/test_ask_in_place.py`
 
 **Interfaces:**
-- `ask(req: InterruptRequest, config: RunnableConfig) -> InterruptResponse` (sync tools) and `async aask(req, config) -> InterruptResponse` (the tool node):
-  - With `configurable[ASK_HUMAN_KEY]`: `_fire_notification(req)`, push, wait (`fut.result()` or `await asyncio.wrap_future(fut)`). A cancelled wait raises `CancelledError` (a stopped turn).
-  - Without it: `raise_interrupt(req)` (#258's path, request ids included).
-- The gate pass is unchanged in order and shape: it awaits each ask, then the run pass runs the allowed calls. No round snapshot, no batching, no tags.
-- `ToolMessage` text for a deny is unchanged.
+- `ask(req: InterruptRequest, config: RunnableConfig) -> InterruptResponse` (sync tools) and `async aask(req, config) -> InterruptResponse`; `arequest_permission(...)` is the node's async twin of `request_permission`:
+  - With `configurable[ASK_HUMAN_KEY]` (queue path): `_fire_notification(req)` once per push, push (root pushes pass `configurable["turn_id"]`), wait (`fut.result()` or `await asyncio.wrap_future(fut)`). A cancelled wait raises `CancelledError`. `ask()` raises `RuntimeError` if the calling thread is running an event loop (`asyncio.get_running_loop()` succeeds), where blocking would deadlock.
+  - Without it (fallback path): `raise_interrupt(req)` (#258's path, request ids and dedupe included).
+- `queue_path = ASK_HUMAN_KEY in configurable`, computed once per node run. The rules below apply only when it is true (spec 4.2 table); when false the node is byte-for-byte #261's behaviour.
+- Journal additions (`graph/journal.py`):
+  - `approved(key, *, args, pre_context, git_check)` and `denied(key, message)` rows, written right after the answer and before the next call is judged.
+  - On a re-run, `entry(key)["state"]`: `denied` gives a `ToolMessage` with the saved message; `approved` puts the saved plan tuple in `plans` without running hooks or prompts; `started`/`done`/`failed` as in #261.
+  - `PROMPT_TOOLS = frozenset({"clarify:ask_user_question", "handoff:request_handoff", "mode:exit_plan_mode"})`: no `started` row; a `done` row is still written after the tool returns.
+  - The journal now opens before the gate pass (on both paths; on the fallback path only the run pass reads it).
+- Grants on the queue path: after each answer, durable and session grants are re-loaded before the next call is judged, and an `allow_always` is saved at once (on the fallback path both stay as in #258).
+- No round snapshot, no batching, no tags. `ToolMessage` text for a deny is unchanged.
 
 - [ ] **Step 1: Write the failing tests** (real `build_graph`, scripted model, an `ask_human` whose consumer answers from a script, as `scratchpad/wip/wip.py` did):
   - `test_allow_then_deny_waits_in_place`: `ran == ["deploy"]`, `wipe` denied, `aget_state().interrupts` empty after every step.
@@ -111,26 +127,34 @@ def _key(p: Pending) -> tuple[bool, int]:
   - `test_ask_user_question_waits_in_place`: the tool returns the typed answer; the graph never pauses.
   - `test_handoff_waits_in_place`
   - `test_plan_approval_waits_in_place`
-  - `test_no_ask_human_uses_interrupt`: `tests/test_permission_round_asks.py` passes unchanged.
+  - `test_no_ask_human_uses_interrupt`: `tests/test_permission_round_asks.py` and `tests/test_tool_call_journal.py` pass unchanged.
+  - `test_fallback_unchanged_with_in_tool_interrupt_after_approval`: no `ask_human`; `deploy` approved, then `confirm` interrupts inside the run pass; on resume the gate asks again through replay, `confirm` gets its own answer, `deploy` runs once.
+  - `test_rerun_reuses_gate_outcome_on_queue_path`: queue path; `deploy` approved, `wipe` denied, then a raw in-tool `interrupt()` re-runs the node; no prompt is pushed again, `wipe` keeps its denial, `deploy` runs once.
+  - `test_approved_call_runs_with_saved_args`: a `pre_tool` hook rewrote the args before the crash; the re-run uses the saved args and does not fire the hook again.
+  - `test_prompt_tool_has_no_started_row_while_waiting`
+  - `test_allow_always_saved_at_once_on_queue_path`
+  - `test_ask_on_event_loop_thread_raises`
+  - `test_notification_fires_per_push_on_queue_path`
   - `test_stopped_turn_cancels_its_prompt`: cancelling the turn task while a prompt is open leaves no item queued and runs nothing.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** them plus `tests/test_permission_round_asks.py tests/test_tool_call_journal.py tests/test_clarify.py tests/test_interrupts.py tests/test_modes_gate.py`. Expected: PASS.
+- [ ] **Step 4: Run** them plus `tests/test_permission_round_asks.py tests/test_tool_call_journal.py tests/test_clarify.py tests/test_interrupts.py tests/test_modes_gate.py`. Expected: PASS, with the two existing files unmodified.
 - [ ] **Step 5: Commit** `feat(graph): prompts wait in place when the host has an approval queue`.
 
 ### Task 0.3: TUI consumer
 
 **Files:**
-- Modify: `ziro_cli/tui/app.py`: the runner's queue gets a subscriber; `_approval_modal` is replaced. `_approve` and `_approve_cross` stay as thin wrappers over `queue.push(req, depth=0)`, so model-switch (`switch_model(approve=...)`) and pending-macro (`finish_pending_macro(approve=...)`) approvals go through the queue. Turn end and `/stop` no longer auto-deny: the stopped turn cancels its own items.
-- Modify: `ziro_cli/tui/modals.py`: the approval, question, handoff and plan modals take a `Pending` and the queue; a live "1 of N" counter.
+- Modify: `ziro_cli/tui/app.py`: the runner's queue gets a subscriber (attached as a consumer); `_approval_modal` is replaced. `_approve` and `_approve_cross` stay as thin wrappers over `queue.push(req, depth=0, turn_id=...)`, so model-switch (`switch_model(approve=...)`) and pending-macro (`finish_pending_macro(approve=...)`) approvals go through the queue. Turn end and `/stop` no longer auto-deny: the stopped turn cancels its own items. `action_stop` with no turn future calls `self.workers.cancel_group(self, "default")` instead of `self.workers.cancel_all()` (`app.py:1381`); check that every worker it was meant to reach runs in the default group.
+- Modify: `ziro_cli/tui/modals.py`: the approval, question, handoff, plan and `RESUME_TURN` modals take a `Pending` and the queue; a live "1 of N" counter; an `unsolicited: bool` flag that focuses "deny" (or "Leave it") and ignores Enter until `clock() - opened_at >= 0.5`, with `clock` injectable.
 - Test: `tests/test_tui.py` (pilot), `tests/test_tui_snapshots.py`
 
 **Interfaces:**
 - The subscriber is `lambda: ui_loop.call_soon_threadsafe(self._on_queue_change)`, never `call_from_thread` (it blocks the graph thread; the freeze `app.py` documents).
 - `_on_queue_change` (UI loop):
-  - A modal open whose `seq` is no longer queued (cancelled, expired): close it at once.
+  - A modal open whose `seq` is no longer queued (cancelled): close it at once.
   - A modal open otherwise: update its counter only. Never replace it.
-  - No modal, no `opening` flag, queue non-empty: set `opening = True`, start the `@work` worker (F12). The worker is the only place a modal opens: it shows `queue.next()`, and after each answer shows the next or clears `opening` and exits.
+  - No modal, no `opening` flag, queue non-empty: set `opening = True`, start the worker with `self.run_worker(..., group="approvals", exclusive=False)` (F12). The worker is the only place a modal opens: it shows `queue.next()`, and after each answer shows the next. Its `finally` clears `opening` and calls `_on_queue_change()` once, so a cancelled worker never leaves later prompts unshown.
+  - A modal is `unsolicited` unless it opened in direct reply to a key the user pressed (model switch, macro approval).
 - A modal answers `queue.answer(self.pending.seq, resp)`; on `False` it closes without effect.
 
 - [ ] **Step 1: Write the failing tests:**
@@ -141,30 +165,38 @@ def _key(p: Pending) -> tuple[bool, int]:
   - `test_push_from_graph_thread_does_not_block`
   - `test_stop_closes_modal_of_cancelled_item_without_key_press`
   - `test_two_notifications_open_one_modal`
+  - `test_stop_without_turn_keeps_modal_worker_usable`: `/stop` with no turn running, then a push; the modal opens.
+  - `test_cancelled_modal_worker_clears_opening_flag`
+  - `test_unsolicited_modal_focuses_deny_and_ignores_early_enter`
   - `test_model_switch_approval_waits_behind_shown_request`
   - `test_macro_approval_goes_through_queue`
   - snapshot `test_approval_modal_queue`
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** them plus `tests/test_tui.py`; regenerate snapshots on Linux. Expected: PASS.
+- [ ] **Step 4: Run** them plus `tests/test_tui.py`; existing tests that press Enter on a modal at once pass a clock past the guard. Regenerate snapshots on Linux ("deny" is now focused). Expected: PASS.
 - [ ] **Step 5: Commit** `feat(tui): one approval modal fed by the queue`.
 
 ### Task 0.4: REPL, headless, queue worker, SDK
 
 **Files:**
-- Modify: `runtime/runner.py`: `TurnRunner` owns one queue (kept across `/threads` switches); every turn config carries `ask_human` and `session_id = thread_id`; `open_session(render)` starts `consume` for headless and SDK hosts; the resume loop (`MAX_INTERRUPT_ROUNDS`) stays for the fallback and answers through the queue.
-- Modify: `agent.py` (an `Agent` owns a queue; `on_interrupt` becomes its renderer; sync handlers run via `asyncio.to_thread`)
+- Modify: `runtime/runner.py`:
+  - `TurnRunner` owns one queue (kept across `/threads` switches) and closes it in `close()`.
+  - `run_turn` creates a `turn_id`; every turn config carries `ask_human`, `session_id = thread_id` and `turn_id`; its `finally` calls `queue.cancel_turn(turn_id)`; `TurnResult.interrupts` and `interrupted` are built from `queue.turn_log(turn_id)` on the queue path (from `__interrupt__` on the fallback path, as today).
+  - `run_turn(renderer=...)`: when `queue.consumers == 0`, attach `consume(queue, renderer)` for this turn and detach in the `finally`.
+  - `open_session(render)` attaches `consume` for headless and SDK hosts for the life of the runner.
+  - `print_once` (in this file) calls `open_session`.
+  - The resume loop (`MAX_INTERRUPT_ROUNDS`) stays for the fallback.
+- Modify: `agent.py` (an `Agent` owns a queue; `on_interrupt` becomes its renderer; sync handlers run via `asyncio.to_thread`; `close()` closes the queue)
 - Modify: `ziro_cli/repl_input.py`: `ask()` serves one request at a time (a second `ask()` waits on a condition); `cancel_request()`; a `/stop` line read for a request is reported as a stop.
-- Modify: `ziro_cli/commands/session.py` (`ChatSession` owns a queue, sets `ask_human` and `session_id`, starts the consumer with the session)
+- Modify: `ziro_cli/commands/session.py` (`ChatSession` owns a queue, sets `ask_human`, `session_id` and `turn_id`, starts the consumer with the session, closes the queue on exit)
 - Modify: `ziro_cli/main.py` (macro approvals through the queue)
-- Modify: `ziro_cli/commands/builtins.py` (model-switch approval and command prompts read through `ReplInput`, such as `/plugins config`, go through the queue as root items)
-- Modify: `graph/interrupts.py` (`render_interactive` and `_render_ask_user_question` take `read_line: Callable[[str], str] = input`)
-- Modify: `queue/worker.py` (each job owns a queue answered by today's headless rules, `__queue__` handoff included)
-- Modify: `ziro_cli/cli/run.py` or wherever `print_once` opens `runner.session()` (call `open_session`)
+- Modify: `ziro_cli/commands/builtins.py` (the model-switch approval goes through the queue as a root item; command prompts such as `/plugins config`, which reads a secret, stay on `ReplInput.ask` directly)
+- Modify: `graph/interrupts.py` (`render_interactive` and `_render_ask_user_question` take `read_line: Callable[[str], str] = input`; an answer that matches no option asks again and prints the line back as "not sent to chat")
+- Modify: `queue/worker.py` (each job owns a queue answered by today's headless rules, `__queue__` handoff included; the job's `interrupts` come from the turn log)
 - Test: `tests/test_queue_hosts.py`
 
 **Interfaces:**
-- The REPL consumer is `consume(queue, render)` for the whole session, `render = lambda req: render_interactive(req, read_line=session.repl_input.ask)` via `asyncio.to_thread`. It is not the prompt loop (the REPL awaits whole turns).
+- The REPL consumer is `consume(queue, render)` for the whole session, `render = lambda req: render_interactive(req, read_line=session.repl_input.ask)` via `asyncio.to_thread`. It is not the prompt loop (the REPL awaits whole turns). Command prompts calling `ReplInput.ask` directly wait their turn in its FIFO, so the consumer never asks while one is open.
 - `ReplInput.cancel_request()` is wired through the queue's subscriber, so a cancelled item's pending `ask()` is dropped and the next line goes to chat.
 - A `/stop` line read for a request cancels the turn and does not answer it; between turns it cancels nothing and the request stays.
 
@@ -176,36 +208,64 @@ def _key(p: Pending) -> tuple[bool, int]:
   - `test_prompt_never_receives_plugin_secret`: `/plugins config` is reading a secret when a prompt arrives; the secret goes to the plugin prompt only.
   - `test_only_repl_input_thread_reads_terminal`
   - `test_repl_macro_and_model_switch_approvals_use_queue`
+  - `test_unmatched_answer_reasks_and_prints_line_back`
   - `test_headless_answers_with_default`
   - `test_worker_handoff_queue_default_unchanged`
+  - `test_worker_job_interrupts_listed_on_queue_path`
+  - `test_turn_result_interrupts_listed_on_queue_path`
+  - `test_run_turn_renderer_is_attached_when_no_consumer`
+  - `test_background_request_between_turns_without_consumer_gets_default_and_note`
   - `test_sdk_sync_handler_runs_off_loop`
-  - `test_root_config_has_session_id_and_ask_human`
+  - `test_agent_close_with_prompt_open_returns`
+  - `test_repl_exit_with_prompt_open_returns`
+  - `test_root_config_has_session_id_ask_human_and_turn_id`
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** them plus `tests/test_runner.py tests/test_create_agent.py tests/test_cli*.py tests/test_repl*.py tests/test_queue*.py`. Expected: PASS.
+- [ ] **Step 4: Run** them plus `tests/test_runner.py tests/test_create_agent.py tests/test_cli*.py tests/test_repl*.py tests/test_queue*.py tests/evals/` collection only (`--collect-only`, the evals call `run_turn(renderer=...)`). Expected: PASS.
 - [ ] **Step 5: Commit** `feat(runtime): every host answers prompts through the queue`.
 
-### Task 0.5: `sync` durability and resuming a cut-off step
+### Task 0.5: `sync` durability, the turn-open marker, asking to continue
 
 **Files:**
-- Modify: `runtime/runner.py` (`_invoke` passes `durability="sync"`; `resume_pending()`), `queue/worker.py`, `ziro_cli/commands/session.py` and `ziro_cli/main.py` (REPL: `durability="sync"`, `resume_pending` on start), `subagents/orchestrator.py` (children `durability="sync"`; delete the child thread on `CancelledError`), `state/threads_index.py` (owner pid and start time), `AGENTS.md`
+- Modify: `state/threads_index.py` (`TurnMarker(turn_id, pid, create_time)`; `open_turn(thread_id, marker)`, `close_turn(thread_id, turn_id)`, `turn_marker(thread_id) -> TurnMarker | None`; creates the entry for a new thread)
+- Create: `packages/ziro-core/src/ziro/runtime/procinfo.py` (`owner_is_dead(pid, create_time) -> bool`: psutil `NoSuchProcess` or a different `create_time`; any other error alive; never `os.kill`)
+- Modify: `runtime/runner.py` (`_invoke` passes `durability="sync"`; `run_turn` opens the marker before invoking and closes it in the `finally` that also cancels the turn's items, so finish, stop, error and the step-limit path all clear it; `resume_pending()`; `release()` on `/threads` switch and `close()`)
+- Modify: `graph/interrupts.py` (`InterruptKind.RESUME_TURN`, root-only, options `continue` and `leave`, headless default `leave`)
+- Modify: `agent.py` (`Agent.resume_cut_off() -> TurnResult | None`)
+- Modify: `queue/worker.py` (on start, a job with `requeue_running_on_start` whose thread has a cut-off marker continues with `ainvoke(None)` instead of re-sending its message)
+- Modify: `ziro_cli/commands/session.py` and `ziro_cli/main.py` (REPL: `durability="sync"`, the marker, `resume_pending` on start)
 - Modify: `ziro_cli/tui/app.py` (call `resume_pending()` on launch, resume and `/threads` switch, before accepting input)
+- Modify: `subagents/orchestrator.py` (children `durability="sync"`; delete the child thread on `CancelledError`)
+- Modify: `AGENTS.md` (children no longer run `durability="exit"`)
 - Test: `tests/test_resume_pending.py`
 
 **Interfaces:**
-- `TurnRunner.resume_pending() -> TurnResult | None`: if this process owns the thread (no other live owner in the threads index; dead only on `NoSuchProcess` or a start-time mismatch, `AccessDenied` alive; never `os.kill(pid, 0)`) and `(await graph.aget_state(cfg)).next` is non-empty, notify "Continuing the turn that was cut off" and run `ainvoke(None, cfg)` (a pending interrupt on the fallback path goes through the resume loop); else `None`.
+- `TurnRunner.resume_pending() -> TurnResult | None`:
+  1. `m = turn_marker(thread_id)`; return `None` if `m` is None, or if `not owner_is_dead(m.pid, m.create_time)` (a live process has the thread mid-turn).
+  2. Count the round's finished calls from the journal for the message.
+  3. Push a `RESUME_TURN` item ("The last turn was cut off when ziro stopped. Continue it?", N of M calls had finished) and wait.
+  4. `continue`: take over the marker for a new `turn_id` and run the turn from `ainvoke(None, cfg)` through the normal `run_turn` machinery (journal, queue, resume loop for a fallback interrupt). `leave`: `close_turn` and return `None`.
+- Headless (`print_once`): the `RESUME_TURN` default is `leave`, so it prints "The last turn on this thread was cut off and was not continued" and runs the new prompt.
+- The orphan repair and the next turn after `leave` behave as after a `/stop` today (asserted by a test, not assumed).
 
 - [ ] **Step 1: Write the failing tests** (subprocess + `os._exit`, as `scratchpad/wip/wip.py`):
-  - `test_crash_with_prompt_open_reasks`: relaunch, `resume_pending()` asks the same prompt again, nothing ran, answering completes the turn.
-  - `test_crash_while_tool_runs_does_not_rerun`: relaunch; the finished call is not re-run, the cut-off one is reported as interrupted.
+  - `test_crash_with_prompt_open_reasks`: relaunch, answer `continue`; the same prompt is asked again, nothing ran, answering completes the turn.
+  - `test_crash_after_first_answer_asks_only_the_second`
+  - `test_crash_while_tool_runs_does_not_rerun_or_reask`: relaunch, `continue`; the finished call is not re-run and its prompt is not shown, the cut-off one is reported as interrupted.
+  - `test_crash_with_question_open_asks_again`
   - `test_crash_mid_turn_keeps_user_message`
-  - `test_resume_pending_skips_when_another_live_process_owns_thread`
-  - `test_resume_pending_none_when_nothing_cut_off`
+  - `test_leave_clears_marker_and_next_message_runs`
+  - `test_stopped_turn_never_offered`, `test_errored_turn_never_offered`, `test_step_limited_turn_never_offered` (an agent with an output guard, so `next` stays pending)
+  - `test_live_owner_not_offered`
+  - `test_headless_never_continues`
+  - `test_sdk_resume_cut_off_is_explicit`
+  - `test_worker_continues_instead_of_resending`
+  - `test_marker_released_on_thread_switch_and_close`
   - `test_cancelled_child_leaves_no_thread`
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** them plus `tests/test_runner.py tests/test_checkpointer*.py tests/test_background_subagents.py`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(runtime): sync saves; a cut-off turn continues when its thread opens`. Open the PR `feat(subagents): F45 phase 0`.
+- [ ] **Step 4: Run** them plus `tests/test_runner.py tests/test_checkpoint_retention.py tests/test_background_subagents.py tests/test_queue*.py`. Expected: PASS.
+- [ ] **Step 5: Commit** `feat(runtime): sync saves; a cut-off turn continues only when the user says so`. Open the PR `feat(subagents): F45 phase 0`.
 
 ---
 
@@ -223,7 +283,8 @@ def _key(p: Pending) -> tuple[bool, int]:
 - `label_request(req, agent_id, run_id, depth) -> InterruptRequest`: `reason=f"[{agent_id}, depth {depth}] {req.reason}"`; `payload["child"] = {"agent_id", "run_id", "depth"}`, kept if already set (a grandchild).
 - `class LabelledAskHuman(AskHuman)`: `push(req)` labels, counts (past `max_child_requests` it returns a done future with `deny`, `source="policy"`), marks the wait on the run's `WaitClock`, and records every non-human answer for the note.
 - `class WaitClock`: `waited`, `open_waits`, `parent`, `changed: asyncio.Event`; `open()`/`close()` act on this clock and every ancestor; `running(now)` is time with no wait open. One per run, created with the parent run's clock, stored on the `BackgroundSubagent` handle. Opened and closed from any thread through `loop.call_soon_threadsafe`.
-- The foreground wait in `tool.py` loops over `asyncio.wait({bg.wait(), clock.changed.wait()}, timeout=...)`: while a wait is open, no timeout; otherwise `timeout_s - running(now)`. It never re-arms with a zero or negative timeout.
+- The foreground wait in `tool.py` wraps both waits in tasks (Python 3.11 rejects bare coroutines in `asyncio.wait`): `done_t = asyncio.ensure_future(bg.wait())` once, and a fresh `changed_t = asyncio.ensure_future(clock.changed.wait())` per iteration (after `clock.changed.clear()`), then `asyncio.wait({done_t, changed_t}, timeout=..., return_when=FIRST_COMPLETED)`. While a wait is open, no timeout; otherwise `timeout_s - running(now)`. It never re-arms with a zero or negative timeout, and it cancels the losing `changed_t` each iteration and both tasks on exit.
+- A child's items carry no `turn_id`; they end by answer, by `cancel_runs` for the exact killed runs, or by `queue.close()` (spec 4.1).
 - Fallback: while the child's result has `__interrupt__`, push each request through the labelled push and resume with `Command(resume={intr.id: resume_value(req, resp)})`. A child without a checkpointer answers deny and records the note.
 - Note suffix when any answer was not human: `"\n[An approval request from this subagent was answered automatically with '<action>'; no one was asked.]"`, once per distinct action.
 
@@ -313,7 +374,7 @@ Phases 0 and 1 already survive a crash without a wrong answer or a repeated call
 
 **Files:**
 - Create: `packages/ziro-core/src/ziro/subagents/leases.py`
-- Modify: `subagents/records.py` (fenced writes), `runtime/runner.py` (the root-thread lease replaces the threads-index owner check in `resume_pending`)
+- Modify: `subagents/records.py` (fenced writes), `runtime/runner.py` (the root-thread lease replaces the turn-open marker's owner check in `resume_pending`; the marker itself stays, since it tells a crash from a stop)
 - Test: `tests/test_leases.py`
 
 **Interfaces:**
@@ -343,19 +404,20 @@ Phases 0 and 1 already survive a crash without a wrong answer or a repeated call
 ### Task 2.4: Recovery on thread open, cleanup and stop
 
 **Files:**
-- Modify: `subagents/orchestrator.py` (`recover(root_thread)`: records with an expired lease, deepest first, rebuilt from the record, ceiling re-evaluated, trust re-applied, driven with `ainvoke(None, child_config)` under `sync`, recursion budget from the checkpoint's `step`)
-- Modify: `runtime/runner.py` (`resume_pending` runs `recover` before resuming the root's step)
+- Modify: `subagents/orchestrator.py` (`recover(root_thread)`: records with an expired lease, deepest first, rebuilt from the record, ceiling re-evaluated, trust re-applied, driven with `ainvoke(None, child_config)` under `sync`, `recursion_limit = child_recursion_count_default - (step - continuation_step)`; `abandon(root_thread)`: the turn's `running` records become `error` and their background children are cancelled; `run_subagent` sets `continuation_step` at the start of each `SubagentStop` continuation)
+- Modify: `runtime/runner.py` (`resume_pending` runs `recover` only after the user answers `continue`, before resuming the root's step; on `leave` it runs `abandon`)
 - Modify: `memory/checkpointer.py` and `subagents/orchestrator.py` (`_drop_child_thread`, `adelete_thread(parent)` and the old-DB sweep skip a `running` child unless its root is being deleted)
 - Test: `tests/test_recovery.py`
 
 - [ ] **Step 1: Write the failing tests** (subprocess kill and relaunch):
-  - `test_restart_with_child_prompt_open`: the child's prompt is asked again after relaunch, the child finishes, the parent's spawn call returns its result once.
+  - `test_restart_with_child_prompt_open`: relaunch, answer `continue`; the child's prompt is asked again, the child finishes, the parent's spawn call returns its result once.
+  - `test_restart_leave_abandons_children`: answer `leave`; the turn's records become `error`, no child is driven, the next message runs.
   - `test_restart_while_child_runs_mid_step`
   - `test_second_process_never_drives_first_process_children`
   - `test_recovered_plugin_agent_stays_toolless_headless`
   - `test_record_with_missing_profile_errors`
   - `test_paused_child_not_swept`
-  - `test_recursion_budget_counts_steps_taken`
+  - `test_recursion_budget_counts_steps_since_continuation`
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run.** Expected: PASS.

@@ -6,7 +6,10 @@ rounds on 2026-11-04/05 kept finding new ways for LangGraph's positional
 replay of resume values to hand an answer to the wrong prompt. On 2026-11-07
 the design was changed so a prompt **waits inside the step** instead of
 pausing the graph (decision 4), after an experiment on ziro's real graph
-(F16). Shipped ahead of F45:
+(F16). A seventh review the same day found the wiring gaps fixed here: a
+stopped turn looked like a crashed one, a re-run asked again for calls that
+had run, and nothing cancelled the root's own prompts; a cut-off turn now
+continues only when the user says so (decision 7). Shipped ahead of F45:
 [#258](https://github.com/hRupanjan/ziro/pull/258) (gate and run passes,
 request ids), [#260](https://github.com/hRupanjan/ziro/pull/260) (a child
 raises permission prompts only), [#261](https://github.com/hRupanjan/ziro/pull/261)
@@ -54,17 +57,19 @@ ziro's real graph, and six reviews changed the shape:
 2. A child's permission request reaches a human through the root's front-end,
    labelled with the child; its answer goes back to that child only. A waiting
    child stalls only itself.
-3. Only a human (or the configured headless default, or expiry) answers a
-   permission request; no agent answers one, its own included.
+3. Only a human (or the configured headless default when no person can be
+   asked) answers a permission request; no agent answers one, its own included.
 4. "Allow for this session" covers every agent of the session, whichever
    agent asked; "allow always" stays with the agent that asked. No grant of
    any kind overrides a deny rule (today durable and thread grants are
    checked before deny rules; phase 1 moves the deny check first) or lifts a
    tool past the spawn ceiling, and a destructive git approval is for one
    call only.
-5. After a crash, no tool call runs twice (#261), a prompt that was open is
-   asked again, and a child that was running or waiting is driven again from
-   its last step.
+5. After a crash, no tool call runs twice (#261), nobody is asked again about
+   a call already answered, and the user decides whether the cut-off turn
+   continues. If it does, a prompt that was open is asked again and a child
+   that was running or waiting is driven again from its last step. A turn the
+   user stopped, or one that errored, is never continued on its own.
 6. The parent spawning children that report back keeps its contract:
    `spawn_subagent` returns one `ToolMessage`.
 7. A child file may set `permissionMode` and `hooks:`.
@@ -168,50 +173,102 @@ one per SDK `Agent`.
   arrival order (5.1 explains why no other priority).
 - The queue's state is guarded by a lock. The queue notifies the UI with
   `call_soon_threadsafe` (never `call_from_thread`, which blocks the graph
-  thread and froze the TUI before), checks `if not fut.done()` before
-  resolving, and suppresses `RuntimeError` from a closed loop. Nothing reaches
-  stderr from the graph thread (AGENTS.md).
-- **Cancellation.** `cancel(run_ids)` resolves the matching items with
-  `CancelledError` and removes them. A turn that ends or is stopped cancels
-  its own pending items (today's auto-deny of `_approval_modal` on turn end
-  becomes this).
-- **Expiry.** An item older than `request_timeout_s` (new key, default 1800 s;
-  an untrusted project may only lower it) resolves to the headless default
-  with `source="timeout"`.
+  thread and froze the TUI before). Answering and cancelling resolve the
+  future under the lock and ignore `InvalidStateError`, so an answer racing a
+  cancellation from the graph thread is harmless. Nothing reaches stderr from
+  the graph thread (AGENTS.md).
+- **The root's items carry a turn id.** `run_turn` creates one per root turn,
+  and only the root's own pushes carry it. A child's item carries its run id
+  instead and ends only by its own run being killed (below), so a background
+  child's prompt survives the end of the turn that spawned it. The queue keeps
+  a log of answered root items by turn id, which fills `TurnResult.interrupts`
+  and a queue-worker job's `interrupts`, as `__interrupt__` does today.
+- **How an item ends.** Exactly three ways, no others:
+  1. The consumer answers it.
+  2. It is cancelled: a root item when its turn ends in any way (finish,
+     `/stop`, error, step limit; `run_turn`'s `finally` cancels the turn's
+     items); a child's item when `/stop` or `kill_subagent` kills the exact
+     run that pushed it (a foreground child is killed with a stopped turn;
+     background children are not); any item when the session closes (`queue.close()`, called by `TurnRunner.close`,
+     `Agent.close` and REPL exit). A waiter in an executor thread wakes with
+     `CancelledError`, so a stopped turn never leaves a thread blocked.
+  3. No consumer is attached (an SDK or `print_once` caller between turns):
+     it is answered at once with the headless default, and the note in 5.1
+     applies.
+
+  There is no expiry. A prompt a person can see waits until they answer it,
+  as in Claude Code; an automatic answer would let a default (or
+  `CHAT_ONCE_INTERRUPT_DEFAULT`) allow something while they are away.
 
 ### 4.2 Every prompt asks through `ask()`
 
 `graph/interrupts.py` gains one entry point, `ask(req, config)`:
 
-- With `configurable["ask_human"]` present: fire `notification` (deduped as
-  today), push, wait. The tool node uses `await aask(...)`; sync tools use
-  `ask(...)`.
-- Without it: `raise_interrupt(req)`, today's path (4.4).
+- With `configurable["ask_human"]` present (the **queue path**): fire
+  `notification`, push, wait. The tool node uses `await aask(...)` (through
+  `arequest_permission`); sync tools use `ask(...)`. `ask()` raises if it is
+  called on a thread that is running an event loop, where blocking would
+  deadlock it.
+- Without it (the **fallback path**): `raise_interrupt(req)`, today's path
+  (4.4).
 
-`request_permission`, `request_handoff`, `request_ask_user_question` and
-`request_plan_approval` route through it. The gate pass is unchanged in shape:
-it awaits each ask in order, then the run pass runs the allowed calls. Prompts
-stay one per call; the front-end shows "1 of N" from the queue length. The
-batched prompt planned earlier existed to cut interrupt rounds and replay
-risk, and is dropped.
+`request_permission` (async twin `arequest_permission`), `request_handoff`,
+`request_ask_user_question` and `request_plan_approval` route through it.
+Prompts stay one per call; the front-end shows "1 of N" from the queue
+length. The batched prompt planned earlier existed to cut interrupt rounds
+and replay risk, and is dropped.
 
-Because nothing replays:
-- the round snapshot of grants and mode is not needed: a grant written by
-  another agent while a prompt is open simply applies to calls not yet asked;
+**The two paths differ on purpose.** On the fallback path, the prompts a
+re-run raises must match the replayed answers one for one, so anything that
+changes which prompts a re-run raises, or when grants are saved, would bring
+back the F14 shift. Every such behaviour below is queue-path only, and the
+fallback path stays exactly as #258 and #261 leave it:
+
+| Behaviour | Queue path | Fallback path |
+|---|---|---|
+| Gate outcome per call | saved in the journal right after the answer (`approved` or `denied`) | not saved |
+| A re-run of the round | skips the gate (hooks and prompts) for calls with a saved outcome | asks again; LangGraph replays the stored answers |
+| Grants | re-read after each wait; an answer's grant is saved at once | read once per round; saved after the round has run (#258) |
+| `notification` hook | fired once per push | deduped across replays, as today |
+
+Why the fallback keeps asking again: a raw `interrupt()` inside a later tool
+re-runs the node, and LangGraph hands the stored answers back by position. If
+the gate skipped its prompts, the in-tool prompt would receive a gate answer
+(`MisroutedAnswer`, #258). On the queue path the gate's prompts are not
+interrupts, so the only replayed answer is the in-tool one.
+
+**Journal states** (one state machine in `graph/journal.py`, extending #261):
+
+| State | Written | On a re-run of the round |
+|---|---|---|
+| `denied` | queue path, after a deny or a hook refusal, with its message | reuse the message; no prompt |
+| `approved` | queue path, after an approval, with the final arguments (after `pre_tool` rewrites), the hook context and the git summary | run it with the saved arguments; no prompt |
+| `started` | before the call runs | report it interrupted. Exceptions: prompt tools (`ask_user_question`, `request_handoff`, `exit_plan_mode`) write no `started` row while they wait, so a crash with their prompt open asks again; spawn tools are reported interrupted in phase 0 and reattach in phase 2 (6.3) |
+| `done`, `failed` | after the call | reuse the result or the error |
+
+The saved git summary is compared with the tree before the call runs, as
+today, so a tree changed by calls that ran before the crash refuses the
+commit with "call it again".
+
+Because nothing replays on the queue path:
+- the round snapshot of grants and mode is not needed: grants are re-read
+  after each wait, so a grant written by another agent while a prompt is open
+  applies to calls not yet asked, and an answer stays with its own call;
 - tags on pausing tools and the `GraphInterrupt` safety net are not needed: a
-  pausing tool waits in place, and the journal already keeps earlier calls
-  from re-running (F2, #261);
+  pausing tool waits in place, and the journal keeps earlier calls from
+  re-running (F2, #261);
 - content digests in prompt ids are not needed on the queue path.
 
 ### 4.3 What the hosts do
 
 | Host | Consumer |
 |---|---|
-| TUI | One approval modal opened from a `@work` worker (F12), counter "1 of N". It answers the item it shows (by sequence number). It closes when the item it shows leaves the queue (cancelled, expired). One opener flag, so two notifications never open two modals. Model-switch and macro approvals (`_approve`, `_approve_cross`) become thin wrappers over `push`. |
-| REPL | A consumer task for the whole session renders each item with `render_interactive(req, read_line=repl_input.ask)` off the loop (the REPL awaits the whole turn, so a prompt-loop consumer would deadlock). `ReplInput.ask` serves one request at a time; command prompts (`/plugins config`, other `builtins.py` prompts) and macro and model-switch approvals go through the queue as root items, so a prompt never takes a line typed into a secret prompt. `ReplInput.cancel_request()` drops a pending `ask()` when its item is cancelled. A `/stop` line typed while a prompt is shown stops the turn instead of answering. |
+| TUI | One approval modal opened from a worker in its own group (`approvals`, not exclusive), counter "1 of N". It answers the item it shows (by sequence number). It closes when the item it shows leaves the queue (cancelled). One `opening` flag, cleared in the worker's `finally`, which then re-checks the queue, so a cancelled worker never blocks later prompts. `/stop` with no turn running cancels the turn's worker group (`default`) instead of `workers.cancel_all()`, which today would also cancel the modal worker, history replay, the update check and plugin notices. A modal that opens on its own (a child's request, or a root prompt while the user may be typing) focuses "deny" and ignores Enter for 0.5 s (an injectable clock, so tests can skip the delay). Model-switch and macro approvals (`_approve`, `_approve_cross`) become thin wrappers over `push`. |
+| REPL | A consumer task for the whole session renders each item with `render_interactive(req, read_line=repl_input.ask)` off the loop (the REPL awaits the whole turn, so a prompt-loop consumer would deadlock). `ReplInput.ask` serves one request at a time, in arrival order. Command prompts (`/plugins config` reads a secret) stay on `ReplInput.ask` directly: its one-at-a-time order already keeps the consumer from asking while a command prompt is open, and the queue cannot carry a secret prompt. Macro and model-switch approvals go through the queue as root items. `ReplInput.cancel_request()` drops a pending `ask()` when its item is cancelled. A `/stop` line typed while a prompt is shown stops the turn instead of answering. An answer that matches no option asks again and prints the line back as "not sent to chat", so a chat line typed just as a prompt arrived is not lost silently. |
 | Headless (`-p`) | The consumer answers each item with the headless default (`CHAT_ONCE_INTERRUPT_DEFAULT` or the per-kind default). Starts with the session (`TurnRunner.open_session`). |
 | Queue worker | Its job's consumer applies today's headless rules, including the `__queue__` handoff default. |
 | SDK `Agent` | A sync `on_interrupt` runs off the loop (`asyncio.to_thread`) in queue order; an async one is awaited. Phase 3 adds polling. |
+| `run_turn(renderer=...)` callers (`print_once`, `_drain_background`, evals, tests) | `run_turn` attaches a consumer built from `renderer` for the turn when the session has none attached, and detaches it when the turn ends. Between turns, rule 3 of 4.1 applies. |
 | Host driving the graph itself | No `ask_human`: LangGraph interrupt, unchanged (4.4). |
 
 The runner's resume loop (`MAX_INTERRUPT_ROUNDS`) stays for the fallback path;
@@ -236,22 +293,42 @@ path is a fallback-only bug, not a design change.
   `durability="sync"` (F3-F5). Children are still deleted when they finish
   (#241), and the per-turn prune is unchanged. `run_subagent` deletes the
   child thread on `CancelledError` too.
-- **A cut-off step resumes on thread open.** `TurnRunner.resume_pending()`
-  runs when a thread opens (launch, resume, `/threads` switch), and
-  `ChatSession` does the same on start. If the root's
-  `aget_state().next` is non-empty (the process died mid-step: a prompt was
-  open, a tool was running, or the model was answering), it shows "Continuing
-  the turn that was cut off" and runs `ainvoke(None)` before accepting input.
-  An open prompt is asked again, a call that ran reuses its result, a call cut
-  off mid-run is reported as interrupted (#261). This also closes F6: a spawn
-  call cut off by a crash re-runs instead of being patched by the orphan
-  repair (phase 2 makes it reattach to the child).
-- A pending interrupt (fallback path, 4.4) is resumed the same way through the
-  queue.
-- Only the process that owns the root thread resumes it. Phase 0 checks that
-  no other live ziro process has the thread open (the threads index records
-  the owner's pid and start time; dead only on `NoSuchProcess` or a start-time
-  mismatch, as in 6.2). Phase 2 replaces this with a root-thread lease.
+- **The turn-open marker.** A pending `next` in the checkpoint does not mean
+  a crash: a turn the user stopped, a turn that errored and a step-limited
+  turn (routed to `memory_post` or `output_guard`) all leave one too. So
+  `run_turn` writes a marker in the threads index when a root turn starts
+  (thread id, owner pid, process start time, turn id) and clears it in a
+  `finally` that covers finish, stop, error and step limit. A turn was cut off
+  by a crash only when the marker is still set **and** its owner is dead
+  (psutil `NoSuchProcess` or a different start time; `AccessDenied` counts as
+  alive; never `os.kill(pid, 0)`). A marker held by a live process means
+  another ziro has the thread mid-turn, and nothing is offered. The marker is
+  created at a thread's first turn and released on exit and on a `/threads`
+  switch.
+- **The user decides** (decision 7). `TurnRunner.resume_pending()` runs when
+  a thread opens (launch, resume, `/threads` switch); `ChatSession` does the
+  same on start. For a cut-off turn it pushes one root item, kind
+  `RESUME_TURN`: "The last turn was cut off when ziro stopped. Continue it?"
+  with "Continue" and "Leave it", listing how many calls had finished.
+  - **Continue:** `ainvoke(None)` (a pending interrupt on the fallback path
+    goes through the resume loop). A call that ran reuses its result, a call
+    already answered is not asked again (4.2), a call cut off mid-run is
+    reported as interrupted (#261), and a prompt that was open is asked again.
+  - **Leave it:** clears the marker only. The next message works as after a
+    `/stop` today: the new input replaces the pending step and the orphan
+    repair patches the unanswered calls for the model.
+  - **Headless (`-p`):** never continues; prints "The last turn on this thread
+    was cut off and was not continued" and runs the new prompt.
+  - **SDK:** `Agent.resume_cut_off() -> TurnResult | None`, explicit; never
+    automatic.
+  - **Queue worker:** a job whose thread has a cut-off marker continues with
+    `ainvoke(None)` when `requeue_running_on_start` is on (the operator's
+    standing answer), instead of re-sending the job's message, which the
+    thread already holds.
+- In phase 0 a spawn call cut off by a crash is reported as interrupted
+  (#261); phase 2 makes it reattach to its child (6.3).
+- Phase 2 replaces the marker's owner check with the root-thread lease; the
+  marker itself stays.
 - `AGENTS.md`'s line about children running `durability="exit"` is updated.
 
 ### 4.6 Tests
@@ -261,20 +338,38 @@ path is a fallback-only bug, not a design change.
 - A grant written by another agent while a prompt is open: the open prompt's
   answer applies to its own call; a later call of the round that the grant
   covers is not asked.
-- `ask_user_question` and `request_handoff` wait in place (sync tools in the
-  executor) and their answers reach the tool.
-- A crash while a prompt is open (subprocess + `os._exit`): on relaunch the
-  turn continues, the prompt is asked again, nothing ran twice.
-- A crash while a tool runs: on relaunch the turn continues, the finished call
-  is not re-run, the cut-off one is reported as interrupted.
-- Root crash mid-turn under `sync`: the user's message is in the thread on
-  relaunch.
-- Fallback: with no `ask_human`, #258's tests pass unchanged.
-- A cancelled item never resolves twice; `/stop` cancels the turn's items and
-  closes a modal that shows one, without a key press.
+- `ask_user_question`, `request_handoff` and `exit_plan_mode` wait in place
+  (sync tools in the executor) and their answers reach the tool.
+- Crash tests (subprocess + `os._exit`, relaunch, answer "Continue"):
+  - prompt open: it is asked again, nothing ran;
+  - the second of two prompts open: only the second is asked again;
+  - a tool running: the finished call is not re-run and its prompt is not
+    shown again, the cut-off one is reported as interrupted;
+  - an `ask_user_question` prompt open: the question is asked again, not
+    reported as interrupted;
+  - mid-turn: the user's message is in the thread.
+- "Leave it": the marker is cleared and the next message runs normally.
+- A turn the user stopped, a turn that errored and a step-limited turn are
+  never offered on reopen.
+- Headless never continues a cut-off turn; the worker continues one instead of
+  re-sending its message.
+- Fallback: with no `ask_human`, #258's and #261's tests pass unchanged,
+  including a raw in-tool `interrupt()` after an approval.
+- `/stop` cancels the turn's items (root prompts included), closes a modal
+  that shows one without a key press, and wakes a sync prompt tool blocked in
+  an executor; `queue.close()` lets REPL exit and `Agent.close()` return with
+  a prompt open.
+- `/stop` with no turn running leaves the modal worker able to open the next
+  prompt.
+- A modal that opens on its own focuses "deny" and ignores Enter for 0.5 s.
+- A `run_turn(renderer=...)` caller is answered by its renderer; between
+  turns with no consumer, a background request gets the default at once with
+  the note.
+- `TurnResult.interrupts` and a worker job's `interrupts` list the answered
+  prompts on the queue path.
 - REPL: a second `ReplInput.ask` waits for the first; a prompt never receives
-  a line typed into `/plugins config`.
-- Expiry resolves to the headless default with `source="timeout"`.
+  a line typed into `/plugins config`; an answer matching no option asks again
+  and prints the line back.
 - A cancelled child leaves no thread.
 
 ## 5. Phase 1: children on the queue, session grants
@@ -322,8 +417,8 @@ path is a fallback-only bug, not a design change.
     `subagent_policy.yaml` key, default 50) gets denies from then on.
 - **Note on automatic answers.** Whenever a child's request is answered by
   anything other than a person (`resp.source != "human"`: the headless
-  consumer, a worker job, the request limit, expiry, a child with no
-  checkpointer), the result says so: "An approval request from this subagent
+  consumer, a worker job, the request limit, no consumer attached, a child
+  with no checkpointer), the result says so: "An approval request from this subagent
   was answered automatically with '<action>'; no one was asked."
 - Children's prompts asked while the process dies are lost with the process;
   phase 2 drives the child again and its gate asks again.
@@ -385,7 +480,8 @@ path is a fallback-only bug, not a design change.
 ## 6. Phase 2: spawn records, leases, recovery
 
 Phases 0 and 1 already survive a crash without a wrong answer or a repeated
-call: an open prompt is asked again and the journal stops re-runs. Phase 2
+call: once the user chooses to continue, an open prompt is asked again and
+the journal stops re-runs. Phase 2
 adds what a restart still loses: children that were running or waiting when
 the process died.
 
@@ -402,7 +498,8 @@ spawn_record(run_id, data_dir, user_id, session_id, root_thread,
              parent_thread, parent_ai_message_id, parent_position, task_index,
              parent_agent_id, agent_id, task, depth, attempt, model, provider,
              route, effort, response_format, configurable, ceiling_rights,
-             background, result, status, owner, lease_until, created_at)
+             background, continuation_step, result, status, owner,
+             lease_until, created_at)
 ```
 
 - `configurable` stores every key of the child's config except `LIVE_KEYS`
@@ -441,13 +538,16 @@ spawn_record(run_id, data_dir, user_id, session_id, root_thread,
   that counts suspend (`CLOCK_BOOTTIME` on Linux, `time.monotonic()`
   elsewhere), the timestamp taken before the `UPDATE` is sent.
 - **Root-thread lease.** The same lease covers the root thread (a record with
-  `run_id = root thread`), so only the owner runs `resume_pending()` (4.5).
+  `run_id = root thread`) and replaces the turn-open marker's owner check, so
+  only the owner offers to continue a cut-off turn (4.5). The marker itself
+  stays: it is what tells a crash from a stop.
 
 ### 6.3 Spawn calls reattach
 
-- The journal (#261) reports a call cut off mid-run as interrupted. Spawn
-  tools (`spawn_subagent`, `dispatch_subagents`) are the exception: a
-  `started` spawn call re-runs, looks up its records by `(parent_thread,
+- The journal (#261) reports a call cut off mid-run as interrupted, and in
+  phase 0 and 1 that includes spawn calls. From phase 2 spawn tools
+  (`spawn_subagent`, `dispatch_subagents`) are the exception: a `started`
+  spawn call re-runs, looks up its records by `(parent_thread,
   parent_ai_message_id, parent_position, task_index)`, and attaches to the
   existing child instead of starting a new one. A `done` record returns its
   `result` as the `ToolMessage`.
@@ -457,8 +557,10 @@ spawn_record(run_id, data_dir, user_id, session_id, root_thread,
 
 ### 6.4 Recovery
 
-Runs when a root thread is opened, for that thread only, in its own workspace
-(`data_dir`, `user_id` match), for records whose lease has expired. It claims
+Runs only after the user answers "Continue" to the cut-off turn (4.5), for
+that thread only, in its own workspace (`data_dir`, `user_id` match), for
+records whose lease has expired. On "Leave it", the turn's `running`
+records become `error` and their background children are cancelled. It claims
 the lease and drives each `running` child with `ainvoke(None, child_config)`
 under `sync`: the child's journal stops re-runs and its gate asks again
 through the queue. Records are walked deepest first, so a grandchild is
@@ -472,7 +574,10 @@ usually being driven when its parent's step resumes and reattaches.
   only narrow) and an untrusted project re-applies its trust rules. A record
   whose profile is gone becomes `error`, and the parent gets an error result.
 - `recursion_limit` for a recovered child is `child_recursion_count_default`
-  minus the steps already taken (the checkpoint's `step` metadata).
+  minus the steps taken since its current continuation started. Each
+  `SubagentStop` continuation gets a fresh budget today, so the record stores
+  the checkpoint `step` at which the current continuation began
+  (`continuation_step`), and recovery subtracts from that, not from zero.
 
 ### 6.5 Cleanup and stop (F7, F8)
 
@@ -483,9 +588,13 @@ behaviour); background children survive the turn.
 
 ### 6.6 Tests
 
-- Restart while a child's prompt is open (subprocess kill, relaunch): the
-  child's prompt is asked again, the child finishes, the parent's spawn call
-  returns its result once.
+- Restart while a child's prompt is open (subprocess kill, relaunch,
+  "Continue"): the child's prompt is asked again, the child finishes, the
+  parent's spawn call returns its result once.
+- Same, answering "Leave it": the child's record becomes `error`, no child is
+  driven, and the next message runs normally.
+- A recovered child that had run one `SubagentStop` continuation gets the
+  budget left in that continuation, not in its whole run.
 - Restart while a child runs mid-step: it continues; a finished call is not
   re-run.
 - A cut-off spawn call reattaches and never starts a second child; a `done`
@@ -590,12 +699,16 @@ gate-denied plugin's hooks stay out of children; `pre_turn` and
 | A grant reaching further than meant | Only an explicit, human `allow_session` writes a session grant; checked after deny rules; never widens `resolve_parent_rights` (5.2) |
 | A plugin hook using a session grant | Session grants never reach `mcp_hook_access` (5.2) |
 | A guard hook missing a child's call | Plugin and code hooks run in children (8.2) |
-| Two processes resuming the same root or child | Threads-index owner check in phase 0, leases with fenced writes in phase 2 (4.5, 6.2) |
+| Two processes resuming the same root or child | The turn-open marker's owner check in phase 0, leases with fenced writes in phase 2 (4.5, 6.2) |
+| A stopped or errored turn re-running on reopen | Only a turn whose marker is set and whose owner is dead is offered, and only the user continues it (4.5) |
+| A call already answered asked again after a crash | The queue path saves each gate outcome in the journal; the fallback path keeps replaying (4.2) |
+| A prompt left open after `/stop`, or blocking exit | Items carry a turn id and end with their turn; `queue.close()` at session end (4.1) |
+| Enter pressed while typing approving a prompt | A modal that opens on its own focuses "deny" and ignores Enter for 0.5 s (4.3) |
 | Dead-owner check killing or misjudging a live process | Dead only on `NoSuchProcess` or a start-time mismatch; never `os.kill(pid, 0)` (6.2) |
 | A re-run spawn call starting a second child | Spawn record keyed by the parent's call; one run registry (6.3) |
 | Recovery in the wrong project | Records scoped by `data_dir` and `user_id`; recovery only on thread open |
 | Recovered plugin agent gaining tools | All non-live config keys restored, ceiling re-evaluated (6.1, 6.4) |
-| Request never answered | Expires to the headless default (4.1) |
+| Request never answered | Waits, as in Claude Code; ends with its turn, `/stop` or session close; with no consumer attached it gets the headless default at once (4.1) |
 | An automated SDK handler writing session grants | Documented: such a handler returns `source="policy"` (5.2) |
 | A crash during a call | Not re-run; the model is told its effects may be partial (#261) |
 
@@ -615,6 +728,10 @@ gate-denied plugin's hooks stay out of children; `pre_turn` and
    journal (#261).
 6. **A child raises permission prompts only** (2026-11-07): #260, as in
    Claude Code; routing a child's plan to its parent is F59.
+7. **A cut-off turn continues only when the user says so** (2026-11-07): on
+   reopen ziro asks "Continue" or "Leave it" (4.5); headless never continues;
+   the SDK continues only when the host calls `resume_cut_off()`; the queue
+   worker follows `requeue_running_on_start`.
 
 ## 12. Forward compatibility with agent teams and F47
 
@@ -638,5 +755,5 @@ subprocess crash tests (prompt open, tool running, mid-turn) and #258's tests
 on the fallback path. Phase 2: subprocess crash, restart and two-process
 tests. Phase 3: TUI pilot tests and Linux snapshots. A live check on one
 provider after phase 3: a child asks, approve in the TUI, kill the process
-while a child's prompt is open, relaunch, answer, and the parent gets the
-child's result.
+while a child's prompt is open, relaunch, choose "Continue", answer, and the
+parent gets the child's result.
