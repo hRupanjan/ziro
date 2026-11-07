@@ -135,8 +135,8 @@ def test_grant_does_not_shift_an_answer_given_inside_a_tool():
     graph, store, ran = _setup(PermissionPolicy(ask=["custom:deploy"]), pausing=True)
     asked, _ = asyncio.run(_drive(graph, ["allow_always", "yes, go ahead"]))
     assert asked[0] == "custom:deploy"
-    # deploy runs again on resume: a pausing tool re-running earlier calls of its round is F45 phase 0 work
-    assert [r for r in ran if r.startswith("confirm")] == ["confirm:yes, go ahead"]
+    # deploy does not run again on resume: the tool-call journal hands back its saved result
+    assert ran == ["deploy", "confirm:yes, go ahead"]
     assert load_durable_grants(store, "u", "p") == {"custom:deploy"}
 
 
