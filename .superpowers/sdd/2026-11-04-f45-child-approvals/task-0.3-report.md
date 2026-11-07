@@ -28,3 +28,26 @@
 - Types: `uv run mypy .` -> **Success: no issues found in 864 source files**.
 - Full suite: `uv run pytest tests -q -n 8 --ignore=tests/e2e --ignore=tests/evals` -> **18 failed, 8490 passed, 22 skipped, 57 warnings**. Failures were the 18 snapshot assertions listed above.
 - `git diff --check` -> clean.
+
+## Fix round 1
+
+### Findings addressed
+
+- **Critical: gate records were written but never read.** Queue-path tool calls now follow the requested recovery order: reuse run records first; reuse saved denials; recheck saved plans against current F06 deny/mode policy and the saved git tree without rerunning `pre_tool`; and resume an `asked` record using its saved answer before rerunning `pre_tool` and writing a plan. A raw in-tool interrupt still clears only the run record, so the planned gate entry survives its resume. The fallback path opens no gate journal and ignores these records.
+- Fixed portable git-check storage by persisting the path as a string and rebuilding it as a `Path` when loading a planned record.
+- Queue prompt tools now omit `started` rows even when a test or custom profile exposes the reserved prompt tool under its short name. They still write the completed result after returning.
+- Queue responses are journaled immediately, durable grants are reloaded after the wait, and `allow_always` is persisted before the next tool call can be judged.
+- Expanded `tests/test_ask_in_place.py` to cover planned/asked/denied replay, current deny rules, stale git state, run-started recovery, queue and fallback interrupts, prompt tool waiting, cancellation, clarify/handoff/plan prompts, grant refresh, and per-push notification behavior. The existing round-ask and tool-journal tests remain unmodified.
+
+### Verification
+
+- RED: `uv run pytest tests/test_ask_in_place.py::test_planned_call_runs_with_saved_args_without_prompt -q` failed because the saved planned gate record was ignored and a prompt was raised.
+- Targeted command: `uv run pytest tests/test_ask_in_place.py tests/test_permission_round_asks.py tests/test_tool_call_journal.py tests/test_clarify.py tests/test_interrupts.py tests/test_modes_gate.py tests/test_git_guard.py -q -n 8`
+
+  Output tail: **262 passed, 5 warnings in 18.50s**.
+
+- Type check: `uv run mypy .`
+
+  Output tail: **Success: no issues found in 864 source files**.
+
+- `git diff --check` -> clean. `tests/test_permission_round_asks.py` and `tests/test_tool_call_journal.py` have no changes.

@@ -1269,6 +1269,7 @@ def make_dynamic_tool_node(
         plans: list = []  # per call, in order: a finished ToolMessage, or a tuple for the run pass
         new_durable: list[str] = []
         journal = CallJournal.open(_perm_store, config, state["messages"]) if queue_path else None
+        revalidate_git: set[str] = set()
         for tc in last.tool_calls:
             name = tc["name"]
             git_check = None
@@ -1302,7 +1303,49 @@ def make_dynamic_tool_node(
                 or name
             )
             tool_source = registry.source_of(qname)
+            prompt_tool = qname in PROMPT_TOOLS or name in {
+                "ask_user_question", "request_handoff", "exit_plan_mode"}
             gate_key = journal.gate_key(call_id, name) if queue_path and journal is not None else ""
+            run_key = journal.key(call_id, name) if queue_path and journal is not None else ""
+
+            if run_key and journal is not None:
+                run_entry = journal.entry(run_key)
+                if run_entry is not None:
+                    if run_entry["state"] == "started":
+                        plans.append(ToolMessage(INTERRUPTED, tool_call_id=call_id, status="error"))
+                    else:
+                        plans.append((name, call_id, qname, tool_source, args, None, None))
+                    continue
+
+            saved_answer = None
+            if gate_key and journal is not None:
+                gate_entry = journal.gate_entry(gate_key)
+                if gate_entry is not None and gate_entry["state"] == "denied":
+                    plans.append(ToolMessage(gate_entry["message"], tool_call_id=call_id, status="error"))
+                    continue
+                if gate_entry is not None and gate_entry["state"] == "planned":
+                    args = dict(gate_entry["args"])
+                    pre_context = gate_entry.get("pre_context")
+                    git_check = gate_entry.get("git_check")
+                    if isinstance(git_check, tuple) and len(git_check) == 2:
+                        git_check = (Path(git_check[0]), str(git_check[1]))
+                    if _perm_policy is not None:
+                        current_gate = await asyncio.to_thread(
+                            _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source,
+                            args, set(state_update.get("tool_permissions", [])), durable_grants, recheck=True)
+                        if current_gate.decision.action == "deny":
+                            message = await _policy_denial(current_gate.decision.reason, args)
+                            await asyncio.to_thread(journal.denied, gate_key, message)
+                            plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
+                            continue
+                    plans.append((name, call_id, qname, tool_source, args, pre_context, git_check))
+                    if git_check is not None:
+                        revalidate_git.add(call_id)
+                    continue
+                if gate_entry is not None and gate_entry["state"] == "asked":
+                    from ziro.graph.interrupts import InterruptResponse
+
+                    saved_answer = InterruptResponse(**gate_entry["answer"])
 
             if qname in excluded:  # D87: checked before the F06 gate, never widens it
                 plans.append(
@@ -1315,7 +1358,30 @@ def make_dynamic_tool_node(
                 continue
 
             grants_now = set(state_update.get("tool_permissions", []))
-            if _perm_policy is not None:
+            if saved_answer is not None and _perm_policy is not None:
+                gate = await asyncio.to_thread(
+                    _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source,
+                    args, grants_now, durable_grants, recheck=True)
+                decision = gate.decision
+                approved = saved_answer.action in ("allow", "allow_always")
+                if decision.action == "deny" or not approved:
+                    message = (await _policy_denial(decision.reason, args) if decision.action == "deny"
+                               else _not_approved_message(qname, saved_answer.action))
+                    if journal is not None:
+                        await asyncio.to_thread(journal.denied, gate_key, message)
+                    plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
+                    continue
+                if gate.git_kind != "destructive" and saved_answer.action == "allow_always" and _perm_store is not None:
+                    from ziro.permissions.store import save_durable_grant
+
+                    await asyncio.to_thread(save_durable_grant, _perm_store, perm_user, perm_agent, gate.grant_key)
+                    durable_grants = await asyncio.to_thread(
+                        load_durable_grants, _perm_store, perm_user, perm_agent)
+                elif gate.git_kind != "destructive" and decision.scope == "thread":
+                    state_update.setdefault("tool_permissions", [])
+                    if gate.grant_key not in state_update["tool_permissions"]:
+                        state_update["tool_permissions"].append(gate.grant_key)
+            elif _perm_policy is not None:
                 from ziro.permissions.gate import redact_args
 
                 gate = await asyncio.to_thread(
@@ -1323,6 +1389,11 @@ def make_dynamic_tool_node(
                     args, grants_now, durable_grants)
                 decision = gate.decision
                 if decision.action == "deny":
+                    if gate_key and journal is not None:
+                        message = await _policy_denial(decision.reason, args)
+                        await asyncio.to_thread(journal.denied, gate_key, message)
+                        plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
+                        continue
                     plans.append(
                         ToolMessage(
                             await _policy_denial(decision.reason, args),
@@ -1338,6 +1409,11 @@ def make_dynamic_tool_node(
                         recheck=_recheck(False))
                     notices.extend(pr.notices)
                     if pr.verb == "deny":
+                        if gate_key and journal is not None:
+                            message = f"Tool '{qname}' was denied by a permission hook ({pr.reason or 'no reason given'})."
+                            await asyncio.to_thread(journal.denied, gate_key, message)
+                            plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
+                            continue
                         plans.append(
                             ToolMessage(
                                 f"Tool '{qname}' was denied by a permission hook ({pr.reason or 'no reason given'}).",
@@ -1354,6 +1430,11 @@ def make_dynamic_tool_node(
                             args, grants_now, durable_grants)
                         decision = gate.decision
                         if decision.action == "deny":
+                            if gate_key and journal is not None:
+                                message = await _policy_denial(decision.reason, args)
+                                await asyncio.to_thread(journal.denied, gate_key, message)
+                                plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
+                                continue
                             plans.append(
                                 ToolMessage(
                                     await _policy_denial(decision.reason, args),
@@ -1394,6 +1475,16 @@ def make_dynamic_tool_node(
                         except MisroutedAnswer:
                             plans.append(ToolMessage(_MISROUTED.format(qname), tool_call_id=call_id, status="error"))
                             continue
+                        if gate_key and journal is not None:
+                            await asyncio.to_thread(journal.asked, gate_key, resp.model_dump())
+                            if _perm_store is not None:
+                                from ziro.permissions.store import load_durable_grants
+
+                                try:
+                                    durable_grants = await asyncio.to_thread(
+                                        load_durable_grants, _perm_store, perm_user, perm_agent)
+                                except Exception:
+                                    durable_grants = set()
                         approved = resp.action in ("allow", "allow_always")
                         if not approved:
                             if gate_key and journal is not None:
@@ -1413,7 +1504,8 @@ def make_dynamic_tool_node(
                         if git_kind == "destructive":
                             pass
                         elif resp.action == "allow_always" and _perm_store is not None:
-                            new_durable.append(grant_key)
+                            if not queue_path:
+                                new_durable.append(grant_key)
                             durable_grants.add(grant_key)
                             if queue_path:
                                 from ziro.permissions.store import save_durable_grant
@@ -1424,8 +1516,6 @@ def make_dynamic_tool_node(
                             if grant_key not in state_update["tool_permissions"]:
                                 state_update["tool_permissions"].append(grant_key)
                         grants_now = set(state_update.get("tool_permissions", []))
-                        if gate_key and journal is not None:
-                            await asyncio.to_thread(journal.asked, gate_key, resp.model_dump())
 
             # ── pre_tool hook (deny / modify / interrupt) ──
             outcome = await _runner.arun(
@@ -1433,12 +1523,15 @@ def make_dynamic_tool_node(
             notices.extend(outcome.notices)
             pre_context = outcome.context_text
             if outcome.verb == "deny":
+                message = (outcome.payload or {}).get(
+                    "message", outcome.reason or f"Tool '{name}' was blocked by policy.")
+                if gate_key and journal is not None:
+                    await asyncio.to_thread(journal.denied, gate_key, message)
+                    plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
+                    continue
                 plans.append(
                     ToolMessage(
-                        (outcome.payload or {}).get(
-                            "message",
-                            outcome.reason or f"Tool '{name}' was blocked by policy.",
-                        ),
+                        message,
                         tool_call_id=call_id,
                         status="error",
                     )
@@ -1463,6 +1556,11 @@ def make_dynamic_tool_node(
                         plans.append(ToolMessage(_MISROUTED.format(qname), tool_call_id=call_id, status="error"))
                         continue
                     if resp.action not in ("allow", "allow_always"):
+                        if gate_key and journal is not None:
+                            message = _not_approved_message(qname, resp.action)
+                            await asyncio.to_thread(journal.denied, gate_key, message)
+                            plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
+                            continue
                         plans.append(
                             ToolMessage(
                                 _not_approved_message(qname, resp.action),
@@ -1473,6 +1571,11 @@ def make_dynamic_tool_node(
                         continue
                 else:
                     # A native hook's interrupt degrades to a deny with a notice.
+                    if gate_key and journal is not None:
+                        message = outcome.reason or f"Tool '{name}' requires confirmation."
+                        await asyncio.to_thread(journal.denied, gate_key, message)
+                        plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
+                        continue
                     plans.append(
                         ToolMessage(
                             outcome.reason or f"Tool '{name}' requires confirmation.",
@@ -1503,12 +1606,14 @@ def make_dynamic_tool_node(
             if saved is not None and saved["state"] == "started":
                 out_messages.append(ToolMessage(INTERRUPTED, tool_call_id=call_id, status="error"))
                 continue
-            if git_check is not None and ran_any and saved is None:
+            if git_check is not None and (ran_any or call_id in revalidate_git) and saved is None:
                 # The prompt showed the tree before this round's earlier calls ran; if they changed it, the
                 # approval no longer matches what the call would commit.
                 from ziro.permissions.git import change_summary
 
                 if await asyncio.to_thread(change_summary, git_check[0]) != git_check[1]:
+                    if call_id in revalidate_git and journal is not None:
+                        await asyncio.to_thread(journal.denied, journal.gate_key(call_id, name), _GIT_CHANGED.format(qname))
                     out_messages.append(ToolMessage(_GIT_CHANGED.format(qname), tool_call_id=call_id, status="error"))
                     continue
             ran_any = True
@@ -1527,7 +1632,7 @@ def make_dynamic_tool_node(
                     if saved is not None:
                         result = journal_replay(saved)
                     else:
-                        if journal is not None and qname not in PROMPT_TOOLS:
+                        if journal is not None and not prompt_tool:
                             await asyncio.to_thread(journal.started, jkey)
                         result = await tool_map[name].ainvoke(
                             {

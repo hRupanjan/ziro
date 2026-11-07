@@ -111,6 +111,8 @@ class CallJournal:
         self._put(key, {"state": "asked", "answer": answer})
 
     def planned(self, key: str, args: dict, pre_context: str | None, git_check: object) -> None:
+        if isinstance(git_check, tuple) and len(git_check) == 2:
+            git_check = (str(git_check[0]), git_check[1])
         self._put(key, {"state": "planned", "args": args, "pre_context": pre_context,
                         "git_check": git_check})
 
