@@ -170,6 +170,11 @@ def resolve_parent_rights(
     return rights
 
 
+# A child raises permission prompts only (as in Claude Code): it never asks the user, hands off to a human, or
+# leaves plan mode (a child never runs in one; resolve_spec gives it no mode). F59 may route a plan to the parent.
+CHILD_NEVER_TOOLS = frozenset({"clarify:ask_user_question", "handoff:request_handoff", "mode:exit_plan_mode"})
+
+
 def resolve_child_allowed(
     registry: "ToolRegistry",
     child_policy: "ToolPolicy",
@@ -196,6 +201,7 @@ def resolve_child_allowed(
     else:
         child_requested = set(registry.expand(list(child_policy.core_tools)))
         allowed = {q for q in child_requested if q in parent_rights}
+    allowed -= CHILD_NEVER_TOOLS
     banned = list(exclude)
     if banned:
         allowed -= set(registry.expand(banned))

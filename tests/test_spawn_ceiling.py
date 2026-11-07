@@ -535,3 +535,32 @@ def test_session_bind_graph_hook_runner_follows_plugins_headless(monkeypatch):
 
     sess._bind_graph()
     assert seen["headless"] is True
+
+
+def test_child_never_gets_tools_that_ask_the_user_even_when_parent_holds_them(tmp_path, monkeypatch):
+    """A subagent may raise permission prompts only: no clarify question, handoff, or plan exit reaches it."""
+    from ziro.core.agent_models import ToolPolicy
+    from ziro.core.agent_profiles import all_agent_profiles
+    from ziro.handoff.tools import make_handoff_tools
+    from ziro.modes.tools import make_mode_tools
+    from ziro.subagents.orchestrator import CHILD_NEVER_TOOLS, resolve_child_allowed
+    from ziro.tools.bootstrap import build_local_registry
+
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
+    (tmp_path / "home").mkdir()
+    (tmp_path / "ws").mkdir()
+    p = next(p for p in all_agent_profiles() if p.agent_id == "default")
+    registry = build_local_registry(InMemoryStore(), profile=p)
+    # registered the way bootstrap does when their policies are on, so the names are the real ones
+    for ns, tools in (("handoff", make_handoff_tools()), ("mode", make_mode_tools())):
+        if not registry.expand([ns]):
+            for t in tools:
+                registry.register(t, ns)
+    asking = ["clarify", "handoff", "mode"]
+    assert set(registry.expand(asking)) == CHILD_NEVER_TOOLS
+    parent = set(registry.expand([*asking, "fs"]))
+    for policy, inherit in ((ToolPolicy(core_tools=[*asking, "fs"]), False), (ToolPolicy(), True)):
+        allowed = resolve_child_allowed(registry, policy, parent, inherit=inherit)
+        assert not allowed & CHILD_NEVER_TOOLS
+        assert "fs:read_file" in allowed
