@@ -30,6 +30,7 @@ INTERRUPTED = (
     "This call was running when ziro stopped, so it was not run again. Its effects may be partial: "
     "check the current state before retrying."
 )
+PROMPT_TOOLS = frozenset({"clarify:ask_user_question", "handoff:request_handoff", "mode:exit_plan_mode"})
 
 
 class JournaledFailure(Exception):
@@ -96,8 +97,25 @@ class CallJournal:
         blob = json.dumps([self._round, call_id, name])
         return hashlib.sha256(blob.encode()).hexdigest()[:40]
 
+    def gate_key(self, call_id: str, name: str) -> str:
+        blob = json.dumps(["gate", self._round, call_id, name])
+        return hashlib.sha256(blob.encode()).hexdigest()[:40]
+
     def entry(self, key: str) -> dict | None:
         return self._rows.get(key)
+
+    def gate_entry(self, key: str) -> dict | None:
+        return self._rows.get(key)
+
+    def asked(self, key: str, answer: object) -> None:
+        self._put(key, {"state": "asked", "answer": answer})
+
+    def planned(self, key: str, args: dict, pre_context: str | None, git_check: object) -> None:
+        self._put(key, {"state": "planned", "args": args, "pre_context": pre_context,
+                        "git_check": git_check})
+
+    def denied(self, key: str, message: str) -> None:
+        self._put(key, {"state": "denied", "message": message})
 
     def _put(self, key: str, value: dict) -> None:
         value = {"round": self._round, **value}

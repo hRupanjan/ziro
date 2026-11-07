@@ -17,7 +17,7 @@ from langgraph.store.base import BaseStore
 
 # STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
 from ziro.graph.interrupts import CURRENT_CALL, MisroutedAnswer, ToolCall
-from ziro.graph.journal import INTERRUPTED, CallJournal
+from ziro.graph.journal import INTERRUPTED, PROMPT_TOOLS, CallJournal
 from ziro.graph.journal import replay as journal_replay
 from ziro.graph.state import HOOK_BLOCK_TAG, MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, STOP_CONTINUE_TAG, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
 from ziro.io.media import is_media_block
@@ -1199,6 +1199,8 @@ def make_dynamic_tool_node(
         # F06: fetch durable allow-always grants once per turn (one store.search),
         # not per call. Skipped entirely when the gate is off.
         cfg = config["configurable"]
+        from ziro.graph.approvals import ASK_HUMAN_KEY
+        queue_path = ASK_HUMAN_KEY in cfg
         excluded = set(registry.expand(list(cfg["turn_exclude_tools"]))) if cfg.get("turn_exclude_tools") else set()
         perm_user = cfg.get("user_id", "default")
         perm_agent = cfg.get("agent_id", "default")
@@ -1266,6 +1268,7 @@ def make_dynamic_tool_node(
         # each replayed answer lands on the call it was given for, and no call of the round runs twice.
         plans: list = []  # per call, in order: a finished ToolMessage, or a tuple for the run pass
         new_durable: list[str] = []
+        journal = CallJournal.open(_perm_store, config, state["messages"]) if queue_path else None
         for tc in last.tool_calls:
             name = tc["name"]
             git_check = None
@@ -1299,6 +1302,7 @@ def make_dynamic_tool_node(
                 or name
             )
             tool_source = registry.source_of(qname)
+            gate_key = journal.gate_key(call_id, name) if queue_path and journal is not None else ""
 
             if qname in excluded:  # D87: checked before the F06 gate, never widens it
                 plans.append(
@@ -1365,7 +1369,7 @@ def make_dynamic_tool_node(
                         # Raise the shared F02 HITL interrupt. The driver loop renders
                         # the request and resumes with the human's decision; chat_once
                         # auto-denies (fail-closed) so a single-shot run never hangs.
-                        from ziro.graph.interrupts import request_permission
+                        from ziro.graph.interrupts import arequest_permission, request_permission
 
                         shown = redact_args(args)
                         if git_kind is not None:
@@ -1380,13 +1384,20 @@ def make_dynamic_tool_node(
                             shown = {**shown, "uncommitted_changes": summary}
                             git_check = (git_path, summary)
                         try:
-                            resp = request_permission(
-                                qname, shown, reason=gate.ask_reason, options=gate.ask_options, call_id=call_id)
+                            if queue_path:
+                                resp = await arequest_permission(
+                                    qname, shown, reason=gate.ask_reason, options=gate.ask_options, call_id=call_id,
+                                    config=config)
+                            else:
+                                resp = request_permission(
+                                    qname, shown, reason=gate.ask_reason, options=gate.ask_options, call_id=call_id)
                         except MisroutedAnswer:
                             plans.append(ToolMessage(_MISROUTED.format(qname), tool_call_id=call_id, status="error"))
                             continue
                         approved = resp.action in ("allow", "allow_always")
                         if not approved:
+                            if gate_key and journal is not None:
+                                await asyncio.to_thread(journal.denied, gate_key, _not_approved_message(qname, resp.action))
                             plans.append(
                                 ToolMessage(
                                     _not_approved_message(qname, resp.action),
@@ -1404,11 +1415,17 @@ def make_dynamic_tool_node(
                         elif resp.action == "allow_always" and _perm_store is not None:
                             new_durable.append(grant_key)
                             durable_grants.add(grant_key)
+                            if queue_path:
+                                from ziro.permissions.store import save_durable_grant
+
+                                await asyncio.to_thread(save_durable_grant, _perm_store, perm_user, perm_agent, grant_key)
                         elif decision.scope == "thread":
                             state_update.setdefault("tool_permissions", [])
                             if grant_key not in state_update["tool_permissions"]:
                                 state_update["tool_permissions"].append(grant_key)
                         grants_now = set(state_update.get("tool_permissions", []))
+                        if gate_key and journal is not None:
+                            await asyncio.to_thread(journal.asked, gate_key, resp.model_dump())
 
             # ── pre_tool hook (deny / modify / interrupt) ──
             outcome = await _runner.arun(
@@ -1430,13 +1447,18 @@ def make_dynamic_tool_node(
             if outcome.verb == "interrupt":
                 if (outcome.payload or {}).get("hitl") is True:
                     # A plugin hook asks the human (Claude Code `permissionDecision: "ask"`).
-                    from ziro.graph.interrupts import request_permission
+                    from ziro.graph.interrupts import arequest_permission, request_permission
                     from ziro.permissions.gate import redact_args
 
                     try:
-                        resp = request_permission(
-                            qname, redact_args(args), reason=f"A plugin hook asks to confirm: {_hook_reason((outcome.reason or '').strip().split(chr(10))[0], 200) or qname}",
-                            options=["allow", "deny"], call_id=call_id, stage="hook")
+                        if queue_path:
+                            resp = await arequest_permission(
+                                qname, redact_args(args), reason=f"A plugin hook asks to confirm: {_hook_reason((outcome.reason or '').strip().split(chr(10))[0], 200) or qname}",
+                                options=["allow", "deny"], call_id=call_id, stage="hook", config=config)
+                        else:
+                            resp = request_permission(
+                                qname, redact_args(args), reason=f"A plugin hook asks to confirm: {_hook_reason((outcome.reason or '').strip().split(chr(10))[0], 200) or qname}",
+                                options=["allow", "deny"], call_id=call_id, stage="hook")
                     except MisroutedAnswer:
                         plans.append(ToolMessage(_MISROUTED.format(qname), tool_call_id=call_id, status="error"))
                         continue
@@ -1463,12 +1485,14 @@ def make_dynamic_tool_node(
                 args = outcome.context.tool_args  # apply arg modifications (re-checked against policy by the runner)
 
             plans.append((name, call_id, qname, tool_source, args, pre_context, git_check))
+            if gate_key and journal is not None:
+                await asyncio.to_thread(journal.planned, gate_key, args, pre_context, git_check)
 
         # Run pass: the allowed calls, in order. The journal keeps a call that already ran (before a crash,
         # or before a later call of the round paused) from running again when the round re-runs.
         ran_any = False
-        journal = (CallJournal.open(_perm_store, config, state["messages"])
-                   if any(isinstance(p, tuple) for p in plans) else None)
+        if not queue_path and any(isinstance(p, tuple) for p in plans):
+            journal = CallJournal.open(_perm_store, config, state["messages"])
         for plan in plans:
             if not isinstance(plan, tuple):
                 out_messages.append(plan)
@@ -1503,7 +1527,7 @@ def make_dynamic_tool_node(
                     if saved is not None:
                         result = journal_replay(saved)
                     else:
-                        if journal is not None:
+                        if journal is not None and qname not in PROMPT_TOOLS:
                             await asyncio.to_thread(journal.started, jkey)
                         result = await tool_map[name].ainvoke(
                             {

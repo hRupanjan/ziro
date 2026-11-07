@@ -15,6 +15,7 @@ by a *different* process reading the shared Postgres checkpoint).
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -26,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Literal, Optional
 
 from loguru import logger
 from pydantic import BaseModel, Field
+from langchain_core.runnables import RunnableConfig
 
 if TYPE_CHECKING:
     from rich.console import Console
@@ -35,6 +37,7 @@ if TYPE_CHECKING:
 # Bound on the non-interactive resume loop so a node that re-interrupts on a
 # denied action can never wedge automation in an infinite loop.
 MAX_INTERRUPT_ROUNDS = 8
+_EMPTY_CONFIG: RunnableConfig = {}
 
 # ---- F30: notification fire on HITL interrupt ----
 #
@@ -69,7 +72,7 @@ def set_interrupt_hook_runner(runner: object | None) -> None:
     _notified_var.set(set())
 
 
-def _fire_notification(req: "InterruptRequest") -> None:
+def _fire_notification(req: "InterruptRequest", *, dedupe: bool = True) -> None:
     """Fire HookEvent.notification once per unique InterruptRequest.
 
     LangGraph re-runs the code *before* interrupt() on every resume (see
@@ -99,9 +102,10 @@ def _fire_notification(req: "InterruptRequest") -> None:
         sig = f"{kind}|{req.reason}|{payload_key}"
     except Exception:  # noqa: BLE001 — never let payload serialization skip the pause
         sig = f"{kind}|{req.reason}"
-    if sig in seen:  # resume re-runs the pre-interrupt code — fire once per request
+    if dedupe and sig in seen:  # resume re-runs the pre-interrupt code — fire once per request
         return
-    seen.add(sig)
+    if dedupe:
+        seen.add(sig)
     try:
         from ziro.hooks.models import HookEvent, hook_context
 
@@ -233,6 +237,43 @@ def raise_interrupt(req: InterruptRequest) -> InterruptResponse:
     return InterruptResponse(action=str(resume_value), source="human")
 
 
+def _ask_human(config: RunnableConfig) -> object | None:
+    configurable = config.get("configurable") or {}
+    return configurable.get("ask_human")
+
+
+def ask(req: InterruptRequest, config: RunnableConfig) -> InterruptResponse:
+    """Ask the configured host in place, or use LangGraph's interrupt fallback."""
+    ask_human = _ask_human(config)
+    if ask_human is None:
+        return raise_interrupt(req)
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        raise RuntimeError("ask() cannot block a thread running an event loop; use aask()")
+    _fire_notification(req, dedupe=False)
+    future = ask_human.push(req)  # type: ignore[attr-defined]
+    try:
+        return future.result()
+    except concurrent.futures.CancelledError as exc:
+        raise asyncio.CancelledError() from exc
+
+
+async def aask(req: InterruptRequest, config: RunnableConfig) -> InterruptResponse:
+    """Async counterpart to :func:`ask`."""
+    ask_human = _ask_human(config)
+    if ask_human is None:
+        return raise_interrupt(req)
+    _fire_notification(req, dedupe=False)
+    future = ask_human.push(req)  # type: ignore[attr-defined]
+    try:
+        return await asyncio.wrap_future(future)
+    except concurrent.futures.CancelledError as exc:
+        raise asyncio.CancelledError() from exc
+
+
 # ---- Convenience builders (plan 06 / 07 call these, never interrupt() directly) ----
 
 def request_permission(
@@ -244,6 +285,7 @@ def request_permission(
     options: list[str] | None = None,
     call_id: str | None = None,
     stage: str = "permission",
+    config: RunnableConfig = _EMPTY_CONFIG,
 ) -> InterruptResponse:
     """Plan 06 entry point. Returns the operator's allow/deny/allow_always decision.
     ``reason``/``options`` let an overlay (the git guard) explain the ask and drop
@@ -251,58 +293,71 @@ def request_permission(
     (``permission``, or ``hook`` for a plugin hook's confirmation of the same call) make the
     request id a driver echoes back through ``resume_value``; a replayed answer for any other
     request raises ``MisroutedAnswer``."""
-    return raise_interrupt(
+    return ask(
         InterruptRequest(
             kind=InterruptKind.TOOL_PERMISSION,
             reason=reason or f"Approve tool call: {tool_name}",
             payload={"tool": tool_name, "args": args, **({"call_id": call_id, "request_id": f"{stage}:{call_id}"} if call_id else {})},
             options=options or ["allow", "deny", "allow_always"],
             default_action=default,
-        )
+        ), config
     )
 
 
-def request_handoff(reason: str, context: Optional[dict[str, Any]] = None) -> InterruptResponse:
+async def arequest_permission(
+    tool_name: str, args: dict[str, Any], *, config: RunnableConfig,
+    default: str = "deny", reason: str | None = None, options: list[str] | None = None,
+    call_id: str | None = None, stage: str = "permission",
+) -> InterruptResponse:
+    return await aask(InterruptRequest(
+        kind=InterruptKind.TOOL_PERMISSION, reason=reason or f"Approve tool call: {tool_name}",
+        payload={"tool": tool_name, "args": args,
+                 **({"call_id": call_id, "request_id": f"{stage}:{call_id}"} if call_id else {})},
+        options=options or ["allow", "deny", "allow_always"], default_action=default,
+    ), config)
+
+
+def request_handoff(reason: str, context: Optional[dict[str, Any]] = None, *, config: RunnableConfig = _EMPTY_CONFIG) -> InterruptResponse:
     """Plan 07 entry point. Returns the human operator's authored reply."""
-    return raise_interrupt(
+    return ask(
         InterruptRequest(
             kind=InterruptKind.HANDOFF,
             reason=reason,
             payload=context or {},
             options=[],                  # free-text reply, no fixed options
             default_action="__queue__",  # non-interactive: park for an operator
-        )
+        ), config
     )
 
 
 def request_ask_user_question(
-    questions: list[dict[str, Any]], *, default: str = "__best_effort__"
+    questions: list[dict[str, Any]], config: RunnableConfig = _EMPTY_CONFIG, *, default: str = "__best_effort__"
 ) -> InterruptResponse:
     """Ask-user-question entry point. Returns the human's structured answers
     (``resp.payload["answers"]``) or the best-effort sentinel when no human
     is present (headless drivers)."""
-    return raise_interrupt(
+    return ask(
         InterruptRequest(
             kind=InterruptKind.ASK_USER_QUESTION,
             reason="Agent needs clarification",
             payload={"questions": questions},
             options=[],                 # structured per-question answers, not a flat option list
             default_action=default,
-        )
+        ), config
     )
 
 
-def request_plan_approval(plan: str, *, default: str = "reject") -> InterruptResponse:
+def request_plan_approval(plan: str, config: RunnableConfig = _EMPTY_CONFIG, *, default: str = "reject") -> InterruptResponse:
     """Modes entry point (exit_plan_mode). Returns the human's approve/reject
     decision on a proposed plan before the thread leaves a plan-gate mode."""
-    return raise_interrupt(
+    return ask(
         InterruptRequest(
             kind=InterruptKind.PLAN_APPROVAL,
             reason="Approve plan before execution",
             payload={"plan": plan},
             options=["approve", "reject"],
             default_action=default,
-        )
+        ), config
     )
 
 
