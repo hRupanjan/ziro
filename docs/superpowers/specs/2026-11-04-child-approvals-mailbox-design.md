@@ -9,7 +9,11 @@ pausing the graph (decision 4), after an experiment on ziro's real graph
 (F16). A seventh review the same day found the wiring gaps fixed here: a
 stopped turn looked like a crashed one, a re-run asked again for calls that
 had run, and nothing cancelled the root's own prompts; a cut-off turn now
-continues only when the user says so (decision 7). Shipped ahead of F45:
+continues only when the user says so (decision 7). An eighth review found
+gaps in those fixes, fixed here: gate and run records kept apart in the
+journal, one turn scope for every host, background children offered on
+reopen, and an unfinished round closed from the journal (decision 8). The
+phase 0 design is frozen for implementation. Shipped ahead of F45:
 [#258](https://github.com/hRupanjan/ziro/pull/258) (gate and run passes,
 request ids), [#260](https://github.com/hRupanjan/ziro/pull/260) (a child
 raises permission prompts only), [#261](https://github.com/hRupanjan/ziro/pull/261)
@@ -132,14 +136,15 @@ Six phases, one PR each, in order. Each ships alone.
 
 | Phase | Delivers | Main files |
 |---|---|---|
-| 0 | Root prompts wait in place on an approval queue; LangGraph interrupt only as the fallback; `sync` durability; a cut-off step resumes on thread open | `graph/approvals.py` (new), `graph/interrupts.py`, `graph/nodes.py`, `runtime/runner.py`, `queue/worker.py`, `agent.py`, `ziro_cli/tui/app.py`, `ziro_cli/tui/modals.py`, `ziro_cli/main.py`, `ziro_cli/repl_input.py` |
+| 0 | Root prompts wait in place on an approval queue; LangGraph interrupt only as the fallback; gate records in the journal; `sync` durability; a cut-off turn continues only when the user says so | `graph/approvals.py` (new), `runtime/turns.py` (new), `graph/interrupts.py`, `graph/journal.py`, `graph/nodes.py`, `runtime/runner.py`, `state/threads_index.py`, `tools/procinfo.py`, `queue/worker.py`, `agent.py`, `ziro_cli/tui/app.py`, `ziro_cli/tui/modals.py`, `ziro_cli/main.py`, `ziro_cli/commands/session.py`, `ziro_cli/repl_input.py` |
 | 1 | Children's permission prompts on the same queue, labelled; session grants; deny rules before grants | `subagents/orchestrator.py`, `subagents/tool.py`, `permissions/policy.py`, `permissions/store.py`, `graph/nodes.py`, `subagents/ceiling.py` |
 | 2 | Spawn records, leases, recovery of running children after a restart, spawn calls that reattach | new `ziro/subagents/records.py`, `subagents/orchestrator.py`, `graph/journal.py`, `memory/checkpointer.py` |
 | 3 | Typing badge; SDK polling | `ziro_cli/tui/app.py`, `ziro_cli/tui/modals.py`, `agent.py` |
 | 4 | `permissionMode` and `hooks:` in child files; mode inheritance | `core/agent_profiles.py`, `skills/frontmatter.py`, `permissions/mode.py`, `subagents/orchestrator.py`, `hooks/` |
 | 5 | Compiled children (SDK only) | `spec.py`, `sources/subagents.py`, `subagents/orchestrator.py` |
 
-## 4. Phase 0: prompts wait in place, `sync`, resume a cut-off step
+
+## 4. Phase 0: prompts wait in place, `sync`, a cut-off turn
 
 **Already shipped:**
 - #258: the tool node's gate pass (verdicts, hooks, every prompt) and run
@@ -160,9 +165,10 @@ one per SDK `Agent`.
 
 - `push(req) -> concurrent.futures.Future[InterruptResponse]`. A
   `concurrent.futures.Future` because prompts come from two places: the async
-  tool node awaits it through `asyncio.wrap_future`, and the root-only prompt
-  tools (`ask_user_question`, `request_handoff`, `exit_plan_mode`) are sync
-  tools that LangGraph runs in an executor thread, where they block on
+  tool node awaits it through `asyncio.wrap_future` (cancelling that await
+  cancels the future), and the root-only prompt tools (`ask_user_question`,
+  `request_handoff`, `exit_plan_mode`) are sync tools that LangGraph runs in
+  an executor thread (probe: off the loop), where they block on
   `fut.result()`.
 - `ask_human` in `configurable` is the push side. It is a live object, never
   checkpointed (listed with `lsp_manager`, `event_channel`). Nothing that holds
@@ -177,28 +183,44 @@ one per SDK `Agent`.
   future under the lock and ignore `InvalidStateError`, so an answer racing a
   cancellation from the graph thread is harmless. Nothing reaches stderr from
   the graph thread (AGENTS.md).
-- **The root's items carry a turn id.** `run_turn` creates one per root turn,
-  and only the root's own pushes carry it. A child's item carries its run id
-  instead and ends only by its own run being killed (below), so a background
-  child's prompt survives the end of the turn that spawned it. The queue keeps
-  a log of answered root items by turn id, which fills `TurnResult.interrupts`
-  and a queue-worker job's `interrupts`, as `__interrupt__` does today.
+- **Every item has a scope**, which decides how it is cancelled:
+  - `turn:<id>`: the root's own prompts during a turn. Every host opens a
+    turn through one `TurnScope` (4.5): `run_turn`, the REPL's `_process` and
+    the queue worker's job loop.
+  - `run:<id>`: a child's prompts. A background child's prompt therefore
+    survives the end of the turn that spawned it.
+  - `session`: root prompts outside any turn (the cut-off-turn prompt of 4.5,
+    model-switch and macro approvals).
+
+  The queue keeps a log of answered items by turn, which fills
+  `TurnResult.interrupts` and a queue-worker job's `interrupts`, as
+  `__interrupt__` does today.
 - **How an item ends.** Exactly three ways, no others:
-  1. The consumer answers it.
-  2. It is cancelled: a root item when its turn ends in any way (finish,
-     `/stop`, error, step limit; `run_turn`'s `finally` cancels the turn's
-     items); a child's item when `/stop` or `kill_subagent` kills the exact
-     run that pushed it (a foreground child is killed with a stopped turn;
-     background children are not); any item when the session closes (`queue.close()`, called by `TurnRunner.close`,
-     `Agent.close` and REPL exit). A waiter in an executor thread wakes with
-     `CancelledError`, so a stopped turn never leaves a thread blocked.
-  3. No consumer is attached (an SDK or `print_once` caller between turns):
-     it is answered at once with the headless default, and the note in 5.1
-     applies.
+  1. **Answered.** The consumer answers it. If the consumer's render raises
+     while the item is still live (an SDK handler throws, the modal errors),
+     the item is answered `deny` with `source="policy"` and the note in 5.1,
+     so a turn never hangs on a broken front-end. In the REPL, Ctrl-D or
+     Ctrl-C while a prompt is shown stops the turn, as `/stop` does.
+  2. **Cancelled.** A `turn:` item when its `TurnScope` exits in any way
+     (finish, `/stop`, error, step limit); a `run:` item when `/stop` or
+     `kill_subagent` kills that exact run (a foreground child is killed with a
+     stopped turn; background children are not); any item when the session
+     closes (`queue.close()`, after the running turn is cancelled: at the end
+     of `TurnRunner.session()`, in `Agent.close`, on REPL exit). Pushes after
+     close are cancelled at once, never answered by a default.
+  3. **No consumer.** With no consumer attached, an item gets the headless
+     default at once, with the note in 5.1: at push time, and for every item
+     still queued when the last consumer detaches (a `run_turn(renderer=...)`
+     caller's consumer leaves when its turn ends).
 
   There is no expiry. A prompt a person can see waits until they answer it,
   as in Claude Code; an automatic answer would let a default (or
   `CHAT_ONCE_INTERRUPT_DEFAULT`) allow something while they are away.
+- A cancelled wait reaches the waiting code as `asyncio.CancelledError` (a
+  `BaseException`): `ask()` re-raises `concurrent.futures.CancelledError`,
+  which subclasses `Exception`, as `asyncio.CancelledError`. So a tool's own
+  `except Exception` and the run pass's error handling never turn a
+  cancellation into a tool failure or a `failed` journal row.
 
 ### 4.2 Every prompt asks through `ask()`
 
@@ -226,8 +248,8 @@ fallback path stays exactly as #258 and #261 leave it:
 
 | Behaviour | Queue path | Fallback path |
 |---|---|---|
-| Gate outcome per call | saved in the journal right after the answer (`approved` or `denied`) | not saved |
-| A re-run of the round | skips the gate (hooks and prompts) for calls with a saved outcome | asks again; LangGraph replays the stored answers |
+| Gate records (below) | written as each call is judged | neither written nor read |
+| A re-run of the round | follows the re-run order below | asks again; LangGraph replays the stored answers |
 | Grants | re-read after each wait; an answer's grant is saved at once | read once per round; saved after the round has run (#258) |
 | `notification` hook | fired once per push | deduped across replays, as today |
 
@@ -237,18 +259,41 @@ the gate skipped its prompts, the in-tool prompt would receive a gate answer
 (`MisroutedAnswer`, #258). On the queue path the gate's prompts are not
 interrupts, so the only replayed answer is the in-tool one.
 
-**Journal states** (one state machine in `graph/journal.py`, extending #261):
+**Two records per call.** The journal keeps the gate's decision apart from
+the run's progress, under different keys, so writing one never overwrites the
+other:
 
-| State | Written | On a re-run of the round |
-|---|---|---|
-| `denied` | queue path, after a deny or a hook refusal, with its message | reuse the message; no prompt |
-| `approved` | queue path, after an approval, with the final arguments (after `pre_tool` rewrites), the hook context and the git summary | run it with the saved arguments; no prompt |
-| `started` | before the call runs | report it interrupted. Exceptions: prompt tools (`ask_user_question`, `request_handoff`, `exit_plan_mode`) write no `started` row while they wait, so a crash with their prompt open asks again; spawn tools are reported interrupted in phase 0 and reattach in phase 2 (6.3) |
-| `done`, `failed` | after the call | reuse the result or the error |
+| Record | States | Written by | Read by |
+|---|---|---|---|
+| run (`#261`, key and format unchanged) | `started`, `done`, `failed` | the run pass, both paths | both paths |
+| gate (new key) | `asked{answer}`, `planned{args, pre_context, git_check}`, `denied{message}` | the gate pass, queue path only | the queue path only |
 
-The saved git summary is compared with the tree before the call runs, as
-today, so a tree changed by calls that ran before the crash refuses the
-commit with "call it again".
+- `asked` is written right after the person's answer; `planned` once the
+  `pre_tool` hooks have finished, holding the final arguments; `denied` after
+  a deny or a hook refusal.
+- A thread first run with a queue and reopened by a host without one never
+  reads gate records, so it behaves exactly as #261.
+- Prompt tools (`ask_user_question`, `request_handoff`, `exit_plan_mode`)
+  write no `started` row while they wait, so a crash with their prompt open
+  asks again.
+- A raw in-tool `interrupt()` (`GraphBubbleUp`) deletes only that call's run
+  record. Its gate record stays, so the resume neither asks again nor re-fires
+  its hooks.
+
+**The re-run order** (queue path), per call:
+1. A run record exists: #261's rules, and the gate is skipped. `done` and
+   `failed` reuse the outcome; `started` reports the call interrupted (spawn
+   tools: interrupted in phase 0, reattach in phase 2, 6.3). A call that
+   partly ran is never asked about again.
+2. Else gate `denied`: reuse the message.
+3. Else gate `planned`: re-check deny rules, the mode and the spawn ceiling
+   against current state, without prompting (a deny rule or a readonly mode
+   added meanwhile wins); always compare the saved git summary with the tree
+   (a changed tree, by an earlier call or by the user while ziro was down,
+   refuses the commit with "call it again"); then run.
+4. Else gate `asked`: run the `pre_tool` hooks again with the saved answer
+   (a hook that asks prompts again), then as 3.
+5. Else: the normal gate.
 
 Because nothing replays on the queue path:
 - the round snapshot of grants and mode is not needed: grants are re-read
@@ -263,16 +308,17 @@ Because nothing replays on the queue path:
 
 | Host | Consumer |
 |---|---|
-| TUI | One approval modal opened from a worker in its own group (`approvals`, not exclusive), counter "1 of N". It answers the item it shows (by sequence number). It closes when the item it shows leaves the queue (cancelled). One `opening` flag, cleared in the worker's `finally`, which then re-checks the queue, so a cancelled worker never blocks later prompts. `/stop` with no turn running cancels the turn's worker group (`default`) instead of `workers.cancel_all()`, which today would also cancel the modal worker, history replay, the update check and plugin notices. A modal that opens on its own (a child's request, or a root prompt while the user may be typing) focuses "deny" and ignores Enter for 0.5 s (an injectable clock, so tests can skip the delay). Model-switch and macro approvals (`_approve`, `_approve_cross`) become thin wrappers over `push`. |
-| REPL | A consumer task for the whole session renders each item with `render_interactive(req, read_line=repl_input.ask)` off the loop (the REPL awaits the whole turn, so a prompt-loop consumer would deadlock). `ReplInput.ask` serves one request at a time, in arrival order. Command prompts (`/plugins config` reads a secret) stay on `ReplInput.ask` directly: its one-at-a-time order already keeps the consumer from asking while a command prompt is open, and the queue cannot carry a secret prompt. Macro and model-switch approvals go through the queue as root items. `ReplInput.cancel_request()` drops a pending `ask()` when its item is cancelled. A `/stop` line typed while a prompt is shown stops the turn instead of answering. An answer that matches no option asks again and prints the line back as "not sent to chat", so a chat line typed just as a prompt arrived is not lost silently. |
+| TUI | One approval modal opened from a worker in its own group (`approvals`, not exclusive), counter "1 of N". It answers the item it shows (by sequence number). It closes when the item it shows leaves the queue (cancelled). One `opening` flag, cleared in the worker's `finally`, which then re-checks the queue, so a cancelled worker never blocks later prompts. `/stop` during a turn that has no turn future (a macro run sets `_turn_active` without one, `app.py:2707`) cancels the turn's worker group (`default`) instead of `workers.cancel_all()` (`app.py:1381`), which would also cancel the modal worker; workers in their own groups (voice setup, memory, side questions) are no longer cancelled by that `/stop`. A modal that opens on its own (a child's request, or a root prompt while the user may be typing) focuses "deny" and ignores Enter for 0.5 s (an injectable clock, so tests can skip the delay). Model-switch and macro approvals (`_approve`, `_approve_cross`) become thin wrappers over a `session` push. |
+| REPL | A consumer task for the whole session renders each item with `render_interactive(req, read_line=repl_input.ask)` off the loop (the REPL awaits the whole turn, so a prompt-loop consumer would deadlock). `_process` opens a `TurnScope` per turn. `ReplInput.ask` serves one request at a time, in arrival order. Command prompts (`/plugins config` reads a secret) stay on `ReplInput.ask` directly: its one-at-a-time order already keeps the consumer from asking while a command prompt is open, and the queue cannot carry a secret prompt. Macro and model-switch approvals go through the queue as `session` items. The raw-interrupt branch of the REPL's resume loop (`main.py:451`) pushes through the queue instead of reading stdin. `ReplInput.cancel_request()` drops a pending `ask()` when its item is cancelled. A `/stop` line typed while a prompt is shown stops the turn instead of answering. An answer that matches no option asks again and prints the line back as "not sent to chat". |
 | Headless (`-p`) | The consumer answers each item with the headless default (`CHAT_ONCE_INTERRUPT_DEFAULT` or the per-kind default). Starts with the session (`TurnRunner.open_session`). |
-| Queue worker | Its job's consumer applies today's headless rules, including the `__queue__` handoff default. |
-| SDK `Agent` | A sync `on_interrupt` runs off the loop (`asyncio.to_thread`) in queue order; an async one is awaited. Phase 3 adds polling. |
-| `run_turn(renderer=...)` callers (`print_once`, `_drain_background`, evals, tests) | `run_turn` attaches a consumer built from `renderer` for the turn when the session has none attached, and detaches it when the turn ends. Between turns, rule 3 of 4.1 applies. |
+| Queue worker | Its job loop opens a `TurnScope`; its consumer applies today's headless rules, including the `__queue__` handoff default. |
+| SDK `Agent` | A sync `on_interrupt` runs off the loop (`asyncio.to_thread`) in queue order; an async one is awaited. Raw interrupts in `run_turn`'s resume loop also go through the queue, so the handler sees every request in queue order. Phase 3 adds polling. |
+| `run_turn(renderer=...)` callers (`print_once`, `_drain_background`, evals, tests) | `run_turn` attaches a consumer built from `renderer` for the turn when the session has none attached, and detaches it when the turn ends (rule 3 of 4.1 then answers anything left). |
 | Host driving the graph itself | No `ask_human`: LangGraph interrupt, unchanged (4.4). |
 
-The runner's resume loop (`MAX_INTERRUPT_ROUNDS`) stays for the fallback path;
-with a queue it never iterates.
+The resume loops (the runner's `MAX_INTERRUPT_ROUNDS`, the REPL's, the queue
+worker's) stay: on the fallback path for every prompt, and on any host for a
+raw in-tool `interrupt()`. On a queue host they answer through the queue.
 
 ### 4.4 The interrupt fallback
 
@@ -287,44 +333,66 @@ plugin tool also takes this path on any host. For both:
 No further replay hardening is planned; anything found later in the fallback
 path is a fallback-only bug, not a design change.
 
-### 4.5 `sync` durability and a cut-off step
+### 4.5 `sync` durability and a cut-off turn
 
-- Root turns (`TurnRunner._invoke`), queue jobs, the REPL and children pass
-  `durability="sync"` (F3-F5). Children are still deleted when they finish
-  (#241), and the per-turn prune is unchanged. `run_subagent` deletes the
-  child thread on `CancelledError` too.
+- Root turns, queue jobs, the REPL and children pass `durability="sync"`
+  (F3-F5). Children are still deleted when they finish (#241), and the
+  per-turn prune is unchanged. `run_subagent` deletes the child thread on
+  `CancelledError` too.
+- **`TurnScope`** (`runtime/turns.py`), entered by `run_turn`, the REPL's
+  `_process` and the queue worker's job loop: it creates the turn id, writes
+  the turn-open marker, and in its `finally` cancels the turn's `turn:` items,
+  closes the round if the turn was stopped or errored (below), and clears the
+  marker.
 - **The turn-open marker.** A pending `next` in the checkpoint does not mean
   a crash: a turn the user stopped, a turn that errored and a step-limited
-  turn (routed to `memory_post` or `output_guard`) all leave one too. So
-  `run_turn` writes a marker in the threads index when a root turn starts
-  (thread id, owner pid, process start time, turn id) and clears it in a
-  `finally` that covers finish, stop, error and step limit. A turn was cut off
-  by a crash only when the marker is still set **and** its owner is dead
-  (psutil `NoSuchProcess` or a different start time; `AccessDenied` counts as
-  alive; never `os.kill(pid, 0)`). A marker held by a live process means
-  another ziro has the thread mid-turn, and nothing is offered. The marker is
-  created at a thread's first turn and released on exit and on a `/threads`
-  switch.
-- **The user decides** (decision 7). `TurnRunner.resume_pending()` runs when
-  a thread opens (launch, resume, `/threads` switch); `ChatSession` does the
-  same on start. For a cut-off turn it pushes one root item, kind
-  `RESUME_TURN`: "The last turn was cut off when ziro stopped. Continue it?"
-  with "Continue" and "Leave it", listing how many calls had finished.
-  - **Continue:** `ainvoke(None)` (a pending interrupt on the fallback path
-    goes through the resume loop). A call that ran reuses its result, a call
-    already answered is not asked again (4.2), a call cut off mid-run is
-    reported as interrupted (#261), and a prompt that was open is asked again.
-  - **Leave it:** clears the marker only. The next message works as after a
-    `/stop` today: the new input replaces the pending step and the orphan
-    repair patches the unanswered calls for the model.
-  - **Headless (`-p`):** never continues; prints "The last turn on this thread
-    was cut off and was not continued" and runs the new prompt.
+  turn (routed to `memory_post` or `output_guard`) all leave one too. So the
+  marker (thread id, owner pid, process start time, turn id) is written when a
+  turn starts and cleared however it ends. A turn was cut off by a crash only
+  when the marker is still set **and** its owner is dead. The owner check
+  reuses `tools/procinfo.py` (`is_alive`, start times compared within 1.0 s),
+  extended so `AccessDenied` counts as alive for this use; never
+  `os.kill(pid, 0)`.
+  - Where it lives: the threads index (`state/threads_index.py`, written
+    under its cross-process file lock) for root threads. Queue-worker job
+    threads (`job::...`) are not in the index; there the job's `RUNNING`
+    status is the marker.
+  - Taking it over is a compare-and-swap on the old turn id inside the
+    index's file lock, so of two processes opening the same thread only one
+    offers anything.
+  - Created at a thread's first turn, released on exit and on a `/threads`
+    switch, and dropped from a fork (`fork_entry` copies the entry).
+- **Closing a round.** `close_round(thread)` writes ToolMessages for the
+  round's calls that have none, from the run records: `done` gets its saved
+  result, `started` the interrupted message, and a call that never ran "Not
+  run: the turn ended before this call ran". It writes them with
+  `aupdate_state(..., as_node="tools")` (probe: the next message then runs
+  normally, and the model sees what really ran instead of the orphan repair's
+  "did not complete", decision 8). Used by "Leave it", by a stopped turn and
+  by a turn that errored.
+- **The user decides** (decision 7). `resume_pending()` runs when a thread
+  opens (launch, resume, `/threads` switch), after the host's consumer is
+  attached (the TUI subscriber, the REPL's consumer task), so the prompt it
+  pushes can be answered. It offers one `session` item, kind `RESUME_TURN`,
+  when there is a cut-off turn or (phase 2) the root has expired `running`
+  child records, such as a background child cut off between turns: "ziro
+  stopped while work on this thread was unfinished. Continue it?" with
+  "Continue" and "Leave it", listing the finished calls and children.
+  - **Continue:** take over the marker; `ainvoke(None)` through a new
+    `TurnScope` (a pending interrupt on the fallback path goes through the
+    resume loop); phase 2 recovers the children first (6.4). The re-run
+    order of 4.2 applies: nothing that ran runs again, nothing answered is
+    asked again, a prompt that was open is asked again.
+  - **Leave it:** `close_round`, clear the marker; phase 2 abandons the
+    children (6.4).
+  - **Headless (`-p`):** never continues; "Leave it" applies, and it prints
+    "The last turn on this thread was cut off and was not continued".
   - **SDK:** `Agent.resume_cut_off() -> TurnResult | None`, explicit; never
     automatic.
-  - **Queue worker:** a job whose thread has a cut-off marker continues with
-    `ainvoke(None)` when `requeue_running_on_start` is on (the operator's
-    standing answer), instead of re-sending the job's message, which the
-    thread already holds.
+  - **Queue worker:** on start, a `RUNNING` job whose thread has a pending
+    step continues with `ainvoke(None)` when `requeue_running_on_start` is on
+    (the operator's standing answer), instead of re-sending the job's message,
+    which the thread already holds.
 - In phase 0 a spawn call cut off by a crash is reported as interrupted
   (#261); phase 2 makes it reattach to its child (6.3).
 - Phase 2 replaces the marker's owner check with the root-thread lease; the
@@ -341,30 +409,39 @@ path is a fallback-only bug, not a design change.
 - `ask_user_question`, `request_handoff` and `exit_plan_mode` wait in place
   (sync tools in the executor) and their answers reach the tool.
 - Crash tests (subprocess + `os._exit`, relaunch, answer "Continue"):
-  - prompt open: it is asked again, nothing ran;
+  - a prompt open: it is asked again, nothing ran;
   - the second of two prompts open: only the second is asked again;
-  - a tool running: the finished call is not re-run and its prompt is not
-    shown again, the cut-off one is reported as interrupted;
-  - an `ask_user_question` prompt open: the question is asked again, not
-    reported as interrupted;
+  - an approved call running: it is reported interrupted and its prompt is not
+    shown again; a finished call is not re-run or asked about;
+  - after `pre_tool` rewrote an approved call's arguments: the saved arguments
+    are used and the hook does not fire again;
+  - a deny rule added before "Continue" refuses a saved approval;
+  - a git commit approved before the crash, tree changed since: refused;
+  - an `ask_user_question` prompt open: the question is asked again;
   - mid-turn: the user's message is in the thread.
-- "Leave it": the marker is cleared and the next message runs normally.
+- A raw in-tool `interrupt()` on a queue host after an approval: on resume
+  the approved call is not asked again and its hooks do not re-fire.
+- A thread run with a queue, crashed, and reopened by a host without one:
+  #261's behaviour exactly.
+- "Leave it", `/stop` and an errored turn close the round: a call that ran
+  shows its real result to the model on the next message.
 - A turn the user stopped, a turn that errored and a step-limited turn are
-  never offered on reopen.
-- Headless never continues a cut-off turn; the worker continues one instead of
+  never offered; two processes opening one cut-off thread offer it once; a
+  fork does not inherit the marker.
+- Headless never continues; the worker continues a `RUNNING` job instead of
   re-sending its message.
-- Fallback: with no `ask_human`, #258's and #261's tests pass unchanged,
-  including a raw in-tool `interrupt()` after an approval.
-- `/stop` cancels the turn's items (root prompts included), closes a modal
-  that shows one without a key press, and wakes a sync prompt tool blocked in
-  an executor; `queue.close()` lets REPL exit and `Agent.close()` return with
-  a prompt open.
-- `/stop` with no turn running leaves the modal worker able to open the next
-  prompt.
+- Fallback: with no `ask_human`, #258's and #261's tests pass unchanged.
+- `/stop` in the TUI, the REPL and the worker cancels the turn's items and
+  wakes a sync prompt tool blocked in an executor, which then writes no
+  `failed` row; `queue.close()` lets REPL exit and `Agent.close()` return with
+  a prompt open; a push after close is cancelled.
+- `/stop` during a macro approval leaves the modal worker able to open the
+  next prompt.
+- An SDK handler that raises answers deny with the note; the turn ends.
 - A modal that opens on its own focuses "deny" and ignores Enter for 0.5 s.
-- A `run_turn(renderer=...)` caller is answered by its renderer; between
-  turns with no consumer, a background request gets the default at once with
-  the note.
+- A `run_turn(renderer=...)` caller is answered by its renderer; an item
+  still queued when that consumer detaches gets the default with the note; a
+  background request between turns with no consumer gets the default at once.
 - `TurnResult.interrupts` and a worker job's `interrupts` list the answered
   prompts on the queue path.
 - REPL: a second `ReplInput.ask` waits for the first; a prompt never receives
@@ -557,10 +634,13 @@ spawn_record(run_id, data_dir, user_id, session_id, root_thread,
 
 ### 6.4 Recovery
 
-Runs only after the user answers "Continue" to the cut-off turn (4.5), for
-that thread only, in its own workspace (`data_dir`, `user_id` match), for
-records whose lease has expired. On "Leave it", the turn's `running`
-records become `error` and their background children are cancelled. It claims
+Runs only after the user answers "Continue" to the prompt of 4.5, for that
+thread only, in its own workspace (`data_dir`, `user_id` match), for every
+`running` record of the root thread whose lease has expired, whether or not
+a turn was cut off: a background child outlives its turn, so one cut off
+between turns has no marker, and the prompt is offered for it alone. On
+"Leave it", all those records become `error`, their children are cancelled,
+and their threads are left to the cleanup of 6.5. It claims
 the lease and drives each `running` child with `ainvoke(None, child_config)`
 under `sync`: the child's journal stops re-runs and its gate asks again
 through the queue. Records are walked deepest first, so a grandchild is
@@ -701,8 +781,14 @@ gate-denied plugin's hooks stay out of children; `pre_turn` and
 | A guard hook missing a child's call | Plugin and code hooks run in children (8.2) |
 | Two processes resuming the same root or child | The turn-open marker's owner check in phase 0, leases with fenced writes in phase 2 (4.5, 6.2) |
 | A stopped or errored turn re-running on reopen | Only a turn whose marker is set and whose owner is dead is offered, and only the user continues it (4.5) |
-| A call already answered asked again after a crash | The queue path saves each gate outcome in the journal; the fallback path keeps replaying (4.2) |
-| A prompt left open after `/stop`, or blocking exit | Items carry a turn id and end with their turn; `queue.close()` at session end (4.1) |
+| A call already answered asked again after a crash | Gate records on the queue path, kept apart from run records; the fallback path keeps replaying (4.2) |
+| A saved approval outliving a new deny rule, mode or tree change | The re-run re-checks deny rules, mode, ceiling and the git summary before running (4.2) |
+| A prompt left open after `/stop`, or blocking exit | Every item has a scope; `TurnScope` cancels a turn's items in every host; `queue.close()` at session end (4.1, 4.5) |
+| A broken front-end hanging a turn | A render that raises answers deny; the last consumer detaching answers what is left with the default (4.1) |
+| A cancelled wait recorded as a tool failure | `ask()` re-raises it as `asyncio.CancelledError` (4.1) |
+| Two processes continuing one cut-off turn | Compare-and-swap takeover of the marker (4.5) |
+| The model redoing a call that ran, after a stop or "Leave it" | `close_round` reports what ran (4.5, decision 8) |
+| A background child cut off between turns left running forever | Offered on thread open with the cut-off turn prompt; recovered or abandoned (6.4) |
 | Enter pressed while typing approving a prompt | A modal that opens on its own focuses "deny" and ignores Enter for 0.5 s (4.3) |
 | Dead-owner check killing or misjudging a live process | Dead only on `NoSuchProcess` or a start-time mismatch; never `os.kill(pid, 0)` (6.2) |
 | A re-run spawn call starting a second child | Spawn record keyed by the parent's call; one run registry (6.3) |
@@ -732,6 +818,11 @@ gate-denied plugin's hooks stay out of children; `pre_turn` and
    reopen ziro asks "Continue" or "Leave it" (4.5); headless never continues;
    the SDK continues only when the host calls `resume_cut_off()`; the queue
    worker follows `requeue_running_on_start`.
+8. **A round that does not finish is closed from the journal** (2026-11-07):
+   on "Leave it", on `/stop` and on an error, the round's open calls get
+   ToolMessages from the run records (a call that ran shows its result), so
+   the model is not told a call that ran "did not complete". This changes
+   what the model sees after `/stop` today.
 
 ## 12. Forward compatibility with agent teams and F47
 
