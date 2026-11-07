@@ -566,6 +566,60 @@ def test_handoff_waits_in_place_and_has_no_started_record():
     asyncio.run(scenario())
 
 
+def test_prompt_tool_and_normal_tool_keep_independent_run_records():
+    import threading
+    from langchain_core.messages import AIMessage
+    from ziro.graph.journal import CallJournal
+    from ziro.handoff.tools import make_handoff_tools
+
+    started = threading.Event()
+    release = threading.Event()
+
+    @tool
+    def deploy(target: str) -> str:
+        """Deploy."""
+        started.set()
+        release.wait(timeout=5)
+        return target
+
+    async def scenario():
+        queue = ApprovalQueue()
+        prompt_open = asyncio.Event()
+        release_prompt = asyncio.Event()
+        graph, store = _graph(PermissionPolicy(allow=["custom:*"]), (
+            (make_handoff_tools()[0], {"reason": "Need judgment"}, "prompt"),
+            (deploy, {"target": "prod"}, "deploy"),
+        ))
+
+        async def render(_req):
+            prompt_open.set()
+            await release_prompt.wait()
+            return InterruptResponse(action="Proceed")
+
+        consumer = asyncio.create_task(consume(queue, render))
+        cfg = _config(queue)
+        running = asyncio.create_task(graph.ainvoke({"messages": [HumanMessage("go")]}, cfg))
+        await prompt_open.wait()
+        journal = CallJournal.open(store, cfg, [HumanMessage("go"), AIMessage("", id="ai-round")])
+        assert journal is not None
+        prompt_row = journal.entry(journal.key("prompt", "request_handoff"))
+        assert prompt_row is None
+        release_prompt.set()
+        assert await asyncio.to_thread(started.wait, 5)
+        journal = CallJournal.open(store, cfg, [HumanMessage("go"), AIMessage("", id="ai-round")])
+        assert journal is not None
+        deploy_row = journal.entry(journal.key("deploy", "deploy"))
+        assert deploy_row is not None and deploy_row["state"] == "started"
+        release.set()
+        await running
+        consumer.cancel()
+        await asyncio.gather(consumer, return_exceptions=True)
+    try:
+        asyncio.run(scenario())
+    finally:
+        release.set()
+
+
 def test_cancelled_wait_is_not_a_failed_row():
     import pytest
     from ziro.handoff.tools import make_handoff_tools

@@ -1303,8 +1303,6 @@ def make_dynamic_tool_node(
                 or name
             )
             tool_source = registry.source_of(qname)
-            prompt_tool = qname in PROMPT_TOOLS or name in {
-                "ask_user_question", "request_handoff", "exit_plan_mode"}
             gate_key = journal.gate_key(call_id, name) if queue_path and journal is not None else ""
             run_key = journal.key(call_id, name) if queue_path and journal is not None else ""
 
@@ -1601,6 +1599,8 @@ def make_dynamic_tool_node(
                 out_messages.append(plan)
                 continue
             name, call_id, qname, tool_source, args, pre_context, git_check = plan
+            prompt_tool = qname in PROMPT_TOOLS or name in {
+                "ask_user_question", "request_handoff", "exit_plan_mode"}
             jkey = journal.key(call_id, name) if journal is not None else ""
             saved = journal.entry(jkey) if journal is not None else None
             if saved is not None and saved["state"] == "started":

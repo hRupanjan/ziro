@@ -32,6 +32,7 @@ from langchain_core.runnables import RunnableConfig
 if TYPE_CHECKING:
     from rich.console import Console
 
+    from ziro.graph.approvals import AskHuman
     from ziro.hooks.models import HookContext
 
 # Bound on the non-interactive resume loop so a node that re-interrupts on a
@@ -237,7 +238,7 @@ def raise_interrupt(req: InterruptRequest) -> InterruptResponse:
     return InterruptResponse(action=str(resume_value), source="human")
 
 
-def _ask_human(config: RunnableConfig) -> object | None:
+def _ask_human(config: RunnableConfig) -> AskHuman | None:
     configurable = config.get("configurable") or {}
     return configurable.get("ask_human")
 
@@ -254,7 +255,7 @@ def ask(req: InterruptRequest, config: RunnableConfig) -> InterruptResponse:
     else:
         raise RuntimeError("ask() cannot block a thread running an event loop; use aask()")
     _fire_notification(req, dedupe=False)
-    future = ask_human.push(req)  # type: ignore[attr-defined]
+    future = ask_human.push(req)
     try:
         return future.result()
     except concurrent.futures.CancelledError as exc:
@@ -267,7 +268,7 @@ async def aask(req: InterruptRequest, config: RunnableConfig) -> InterruptRespon
     if ask_human is None:
         return raise_interrupt(req)
     _fire_notification(req, dedupe=False)
-    future = ask_human.push(req)  # type: ignore[attr-defined]
+    future = ask_human.push(req)
     try:
         return await asyncio.wrap_future(future)
     except concurrent.futures.CancelledError as exc:
