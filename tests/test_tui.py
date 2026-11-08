@@ -17,6 +17,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+import pytest
+
 from ziro.graph.approvals import ApprovalQueue
 from ziro.runtime.runner import TurnResult
 from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
@@ -4701,3 +4703,42 @@ async def test_ctrl_r_opens_modal():
         await _press_option(app, pilot, "allow")
         assert await _until(pilot, lambda: fut.done())
         assert fut.result() == InterruptResponse(action="allow", source="human")
+
+
+@pytest.mark.parametrize("cross", [False, True], ids=["inline", "graph-loop"])
+async def test_continued_turn_streams_and_shows_its_reply(cross):
+    """"Continue" on the cut-off-turn offer runs a turn that renders like any other: busy while it
+    runs, streamed tool call, final reply in the transcript."""
+    from types import SimpleNamespace
+
+    from ziro_cli.tui.widgets import TranscriptLog
+
+    seen: dict = {}
+
+    @dataclass
+    class _ResumingRunner(_FakeRunner):
+        async def resume_pending(self, renderer=None, on_event=None, on_continue=None):
+            assert on_event is not None and on_continue is not None
+            await on_continue()
+            ai = SimpleNamespace(type="ai", id="m1", tool_calls=[{"id": "c1", "name": "spawn_fetcher", "args": {}}])
+            on_event({"type": "state", "values": {"messages": [ai], "todos": [], "active_tools": []}})
+            await asyncio.sleep(0.05)  # let the UI loop paint the event
+            seen["busy"] = app._busy
+            return TurnResult(thread_id=self.thread_id, agent_id="fake", reply="continued reply")
+
+    import threading
+
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    try:
+        app = ZiroTUI(_ResumingRunner(), graph_loop=loop if cross else None)
+        async with app.run_test() as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            text = " ".join(str(line) for line in app.query_one(TranscriptLog).lines)
+            assert "spawn_fetcher" in text and "continued reply" in text
+            assert seen["busy"] is True and app._busy is False
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)

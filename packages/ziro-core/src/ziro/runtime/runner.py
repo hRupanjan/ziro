@@ -1669,8 +1669,16 @@ class TurnRunner:
         if self.graph is not None:
             await close_round(self.graph, self._config, self._store)
 
-    async def resume_pending(self, renderer: Renderer | None = None) -> TurnResult | None:
+    async def resume_pending(
+        self,
+        renderer: Renderer | None = None,
+        on_event: EventSink | None = None,
+        on_continue: Callable[[], Awaitable[None]] | None = None,
+    ) -> TurnResult | None:
         """Offer a dead owner's unfinished turn and continue only after consent.
+
+        ``on_event`` streams the continued turn like ``run_turn``'s; ``on_continue`` is awaited once the
+        user has chosen to continue, so a front-end can show the turn as running only then.
 
         ``left_cut_off`` tells the caller a cut-off turn was found and left (``print_once`` says so
         itself: this runs on the queue's thread and must not print)."""
@@ -1692,6 +1700,8 @@ class TurnRunner:
             self.left_cut_off = outcome == "left"
             if outcome != "continue":
                 return None
+            if on_continue is not None:
+                await on_continue()
             async with TurnScope(
                 self.queue, self.thread_id, marker=self._marker(),
                 on_close=self._close_round,
@@ -1700,7 +1710,7 @@ class TurnRunner:
                     "ask_human": make_ask_human(self.queue, scope=scope.scope, depth=0, lineage=()),
                     "session_id": self.thread_id, "turn_id": scope.turn_id,
                 })
-                return await self._run_turn(None, renderer=renderer or render_non_interactive)
+                return await self._run_turn(None, renderer=renderer or render_non_interactive, on_event=on_event)
         finally:
             if consumer is not None:
                 consumer.cancel()
