@@ -58,6 +58,7 @@ from ziro.subagents.structured import FALLBACK_SUFFIX, SUBMIT_INSTRUCTION, accep
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
+    from langgraph.graph.state import CompiledStateGraph
     from ziro.graph.approvals import ApprovalQueue
     from ziro.subagents.records import SpawnRecordStore
 
@@ -973,9 +974,14 @@ async def run_subagent(
     # to that instance and runs the model the check saw.
     active_provider = route.instance if route is not None else (cfg.get("provider") or get_default_provider())
     child_profile = _child_profile(agent_id, spawn_ctx.subagents)
+    # F45 phase 5: an SDK-supplied prebuilt graph runs in place of a ziro-compiled one. Depth, caps,
+    # allowlist and the ceiling still apply; the graph is bound already, so it has one candidate and no model.
+    compiled = getattr(child_profile, "compiled", None)
     # F44: one schema check covers spawn, dispatch and skill forks; a bad schema
     # (argument or file default) is refused before anything compiles.
     fmt = response_format if response_format is not None else getattr(child_profile, "response_format", None)
+    if compiled is not None:
+        fmt = None
     if fmt is not None and (fmt_err := schema_problem(fmt)):
         return SubagentRunResult(
             run_id="-", agent_id=agent_id, status="denied", summary=f"response_format refused: {fmt_err}",
@@ -992,10 +998,10 @@ async def run_subagent(
         run_kw["model"] = route.model
     if effort is not None:
         run_kw["effort"] = effort
-    candidates, reasoning_effort = resolve_subagent_run_config(
-        agent_id, active_provider, child_profile, policy, **run_kw
-    )
-    requires = tuple(getattr(child_profile, "requires", ()) or ())
+    candidates, reasoning_effort = (
+        ([""], None) if compiled is not None
+        else resolve_subagent_run_config(agent_id, active_provider, child_profile, policy, **run_kw))
+    requires = tuple(getattr(child_profile, "requires", ()) or ()) if compiled is None else ()
     if requires:
         from ziro.subagents.routes import missing_requires
 
@@ -1093,6 +1099,12 @@ async def run_subagent(
         logger.info(
             "spawn {}: tools withheld by parent ceiling: {}", agent_id, ", ".join(reported)
         )
+    if compiled is not None and reported:
+        # ziro cannot strip tools from a foreign graph, so a gated parent refuses one that declares them
+        return SubagentRunResult(
+            run_id="-", agent_id=agent_id, status="denied", withheld=reported,
+            summary=f"'{agent_id}' is a compiled child that declares tools the parent ceiling withholds: "
+            f"{', '.join(reported)}. It cannot be spawned here.")
     from ziro.plugins.agents import agent_shell_allowed
 
     owner = getattr(child_profile, "plugin_owner", None)
@@ -1153,13 +1165,15 @@ async def run_subagent(
             except Exception:  # noqa: BLE001 - a hook must never break a subagent run
                 pass
         # --- cached compile + isolated, per-attempt thread ---
-        child_graph = get_child_graph(
+        child_graph = compiled if compiled is not None else get_child_graph(
             agent_id, ceiling_rights, store=spawn_ctx.store,
             checkpointer=spawn_ctx.checkpointer, registry=spawn_ctx.registry,
             provider=active_provider, model=model, reasoning_effort=reasoning_effort,
             subagents=spawn_ctx.subagents, headless=headless, agent_shell=shell_ok, **trusted_kw,
             code_hooks=code_hooks, plugin_gate=cfg.get("plugin_gate"), active_ids=active_ids,
         )
+        # a compiled graph resumes its own raw interrupts on its own checkpointer, not the session's
+        saver = getattr(compiled, "checkpointer", None) if compiled is not None else spawn_ctx.checkpointer
         tool_ran = threading.Event()
         child_config: "RunnableConfig" = {
             "configurable": {
@@ -1195,6 +1209,9 @@ async def run_subagent(
                 **({"event_channel": cfg["event_channel"]} if cfg.get("event_channel") is not None else {}),
                 **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
                 **({"response_format": fmt} if fmt is not None else {}),
+                # a compiled graph must build its tools from this view; recovery cannot rebuild it
+                **({"registry": spawn_ctx.registry.view(ceiling_rights), "compiled_child": True}
+                   if compiled is not None else {}),
             },
             "recursion_limit": policy.child_recursion_count_default,
             "callbacks": config.get("callbacks", []),
@@ -1219,11 +1236,11 @@ async def run_subagent(
             """Save the result before the thread goes (the cleanup skips a running child); a taken lease stops us."""
             if durable is not None and not await durable.finish(result):
                 return _lost(run_id, agent_id)
-            await _drop_child_thread(spawn_ctx.checkpointer, child_config)
+            await _drop_child_thread(saver, child_config)
             return result
 
         # LangGraph warns on stderr when there is no checkpointer to apply it to
-        durability: Literal["sync"] | None = "sync" if spawn_ctx.checkpointer is not None else None
+        durability: Literal["sync"] | None = "sync" if saver is not None else None
         drive = _Drive()
         try:
             # Fresh, EMPTY child state — parent history never crosses the boundary. One checkpoint per
@@ -1231,7 +1248,7 @@ async def run_subagent(
             final = await _invoke_child(
                 child_graph, child_config, {"messages": [HumanMessage(content=first_message)]},
                 agent_id=agent_id, run_id=run_id, depth=depth + 1, child_ask=child_ask,
-                durability=durability, checkpointer=spawn_ctx.checkpointer, drive=drive)
+                durability=durability, checkpointer=saver, drive=drive)
         except asyncio.CancelledError:
             await finish(SubagentRunResult(run_id=run_id, agent_id=agent_id, status="error", summary="Cancelled."))
             raise
@@ -1317,6 +1334,13 @@ async def _run_recovered(
             return _lost(run_id, agent_id)
         await _drop_child_thread(spawn_ctx.checkpointer, child_config)
         return result
+
+    # F45 5.1: a compiled child ran on an SDK-supplied graph that is not in the record,
+    # so it cannot be rebuilt as a normal profile. Fail closed rather than recompiling it.
+    if conf.get("compiled_child"):
+        return await stop(
+            "This subagent ran on an SDK-supplied compiled graph, which cannot be rebuilt from a "
+            "spawn record, so its run was not continued.")
 
     try:
         profile = _child_profile(agent_id, spawn_ctx.subagents)

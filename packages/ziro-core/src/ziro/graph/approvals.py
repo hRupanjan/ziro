@@ -50,7 +50,7 @@ ASK_HUMAN_KEY = "ask_human"
 CHILD_TOOL_RAN_KEY = "child_tool_ran"
 OWNS_KEY = "lease_owns"
 LIVE_KEYS = frozenset({"lsp_manager", "skill_library", "event_channel", ASK_HUMAN_KEY,
-                       CHILD_TOOL_RAN_KEY, "_wait_clock", OWNS_KEY, "plugin_gate"})
+                       CHILD_TOOL_RAN_KEY, "_wait_clock", OWNS_KEY, "plugin_gate", "registry"})
 """``configurable`` keys that are live objects: never checkpointed, never stored with a spawn record."""
 
 AUTO_NOTE_KEY = "auto_note"
