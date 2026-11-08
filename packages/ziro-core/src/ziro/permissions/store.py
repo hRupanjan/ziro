@@ -10,9 +10,18 @@ future ``revoke`` is a single ``store.delete((...), qualified_name)``.
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 
-from langgraph.store.base import BaseStore
+from langgraph.store.base import BaseStore, SearchItem
+
+
+def _search_all(store: BaseStore, namespace: tuple[str, ...]) -> Iterator[SearchItem]:
+    offset = 0
+    while page := store.search(namespace, limit=100, offset=offset):
+        yield from page
+        if len(page) < 100:
+            break
+        offset += len(page)
 
 
 def load_durable_grants(store: BaseStore, user_id: str, agent_id: str) -> set[str]:
@@ -46,7 +55,7 @@ def session_of(configurable: Mapping[str, object]) -> str:
 
 def load_session_grants(store: BaseStore, session_id: str) -> set[str]:
     try:
-        return {str(item.key) for item in store.search(("session_grants", session_id)) if item.key}
+        return {str(item.key) for item in _search_all(store, ("session_grants", session_id)) if item.key}
     except Exception:
         return set()
 
@@ -57,5 +66,6 @@ def save_session_grant(store: BaseStore, session_id: str, grant_key: str, grante
 
 
 def clear_session_grants(store: BaseStore, session_id: str) -> None:
-    for item in store.search(("session_grants", session_id)):
+    items = list(_search_all(store, ("session_grants", session_id)))
+    for item in items:
         store.delete(("session_grants", session_id), item.key)

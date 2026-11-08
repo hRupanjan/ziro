@@ -83,6 +83,20 @@ def _durable_grants(session: MacroSession) -> set[str]:
         return set()
 
 
+def _session_grants(session: MacroSession) -> frozenset[str]:
+    store = session.store
+    if store is None:
+        return frozenset()
+    from ziro.permissions.store import load_session_grants, session_of
+
+    conf = session.config.get("configurable") or {}
+    session_id = session_of(conf)
+    try:
+        return frozenset(load_session_grants(store, session_id)) if session_id else frozenset()
+    except Exception:  # noqa: BLE001 - an unreadable grant store means no grants (fail closed)
+        return frozenset()
+
+
 async def block_verdict(session: MacroSession, command: str) -> PermissionDecision:
     """The permission verdict for one block, as the graph gate would give it for the
     agent's own ``shell:run_shell`` call. Durable grants count; thread grants are
@@ -96,10 +110,11 @@ async def block_verdict(session: MacroSession, command: str) -> PermissionDecisi
     spec = resolve_spec(session.config, modes_config)
     mutating = tuple(modes_config.mutating_globs) if modes_config else DEFAULT_MUTATING_GLOBS
     durable = await asyncio.to_thread(_durable_grants, session)
+    session_grants = await asyncio.to_thread(_session_grants, session)
     registry = session.tool_registry
     source = registry.source_of(_QNAME) if registry is not None else "local"
     decision = apply_mode(session.profile.load_permissions(), spec, _QNAME, source,
-                          set(), durable, mutating)
+                          set(), durable, mutating, session_grants)
     if decision.action == "deny" or spec.preset == "auto":
         return decision
     # shortcut: no `git checkout <branch>` exemption (it needs the shell session's cwd), so it asks.

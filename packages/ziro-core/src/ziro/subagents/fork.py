@@ -25,6 +25,7 @@ from ziro.sources import AgentMeta, ProfileLike, SubagentLibrary, default_subage
 from ziro.subagents.models import SpawnPolicy, SubagentRunResult
 from ziro.subagents.orchestrator import (
     SpawnContext,
+    await_with_wait_clock,
     _is_allowed_child,
     count_background_subagents,
     count_thread_spawns,
@@ -201,12 +202,13 @@ async def _run_skill_fork(
     if bg is None:
         raise MacroAborted(f"#{inv.name} lost its forked run")
     try:
-        await asyncio.wait_for(bg.wait(), policy.timeout_s)
-    except asyncio.TimeoutError:
-        kill_background_subagent(thread_id, handle)
-        return ForkOutcome(None, SubagentRunResult(
-            run_id="-", agent_id=child_id, status="error",
-            summary=f"Forked run exceeded {policy.timeout_s:g}s and was cancelled."), child_id)
+        timed_out = await await_with_wait_clock(bg, policy.timeout_s)
+        if timed_out:
+            kill_background_subagent(thread_id, handle)
+            return ForkOutcome(None, SubagentRunResult(
+                run_id="-", agent_id=child_id, status="error",
+                summary=f"Forked run exceeded {policy.timeout_s:g}s and was cancelled."), child_id)
+        await bg.wait()
     except asyncio.CancelledError:
         # the turn was cancelled while waiting: reclaim the registry entry (see spawn_subagent)
         if bg.status == "running":

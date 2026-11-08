@@ -25,6 +25,61 @@ def test_session_grants_are_a_separate_input():
     assert decision.action == "allow"
 
 
+def test_nonhuman_fallback_allow_session_does_not_write_grant():
+    import asyncio
+
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from langchain_core.tools import tool
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import Command
+    from ziro.graph.graph import build_graph
+    from ziro.graph.interrupts import InterruptRequest, InterruptResponse, resume_value
+    from ziro.permissions.store import load_session_grants
+    from ziro.profiles.spec_profile import SpecProfile
+    from ziro.spec import AgentSpec, ToolConfig
+
+    @tool
+    def deploy(target: str) -> str:
+        """Deploy target."""
+        return target
+
+    class Model:
+        def bind_tools(self, *_args, **_kwargs):
+            return self
+
+        def with_retry(self, *_args, **_kwargs):
+            return self
+
+        def invoke(self, messages, *_args, **_kwargs):
+            if any(isinstance(message, ToolMessage) for message in messages):
+                return AIMessage("done")
+            return AIMessage("", tool_calls=[{"name": "deploy", "args": {"target": "prod"}, "id": "c1"}])
+
+        async def ainvoke(self, messages, *_args, **_kwargs):
+            return self.invoke(messages)
+
+    store, saver = InMemoryStore(), InMemorySaver()
+    graph = build_graph(
+        Model(), store, saver,
+        profile=SpecProfile(AgentSpec(name="test", tools=ToolConfig(core=(deploy,)),
+                                      permissions=PermissionPolicy(ask=["custom:*"]))),
+    )
+    config = {"configurable": {"thread_id": "root", "session_id": "root", "user_id": "u",
+                               "agent_id": "test"}}
+
+    async def run():
+        first = await graph.ainvoke({"messages": [HumanMessage("deploy")]}, config)
+        intr = first["__interrupt__"][0]
+        req = InterruptRequest.model_validate(intr.value)
+        return await graph.ainvoke(Command(resume={
+            intr.id: resume_value(req, InterruptResponse(action="allow_session", source="policy"))
+        }), config)
+
+    final = asyncio.run(run())
+    assert not final.get("__interrupt__")
+    assert load_session_grants(store, "root") == set()
+
+
 def test_session_grant_store_lifecycle():
     from ziro.permissions.store import (
         clear_session_grants,
@@ -58,8 +113,10 @@ def test_session_grants_cleared_with_root_thread(tmp_path, monkeypatch):
             pass
 
     store = InMemoryStore()
-    save_session_grant(store, thread_id, "custom:deploy", "human")
-    assert load_session_grants(store, thread_id) == {"custom:deploy"}
+    grants = {f"custom:deploy_{i}" for i in range(215)}
+    for grant in grants:
+        save_session_grant(store, thread_id, grant, "human")
+    assert load_session_grants(store, thread_id) == grants
 
     assert asyncio.run(delete_thread(thread_id, checkpointer=Checkpointer(), store=store))
     assert load_session_grants(store, thread_id) == set()
@@ -127,18 +184,109 @@ def test_child_allow_session_lifts_root_and_sibling_ask():
 
 
 def test_plain_allow_from_child_does_not_reach_root():
-    assert evaluate(PermissionPolicy(ask=["custom:*"]), "custom:deploy", "local", set(), set()).action == "ask"
+    import asyncio
+
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from langchain_core.tools import tool
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.store.memory import InMemoryStore
+    from ziro.graph.approvals import ApprovalQueue, consume, make_ask_human
+    from ziro.graph.graph import build_graph
+    from ziro.graph.interrupts import InterruptResponse
+    from ziro.permissions.store import load_session_grants
+    from ziro.profiles.spec_profile import SpecProfile
+    from ziro.spec import AgentSpec, ToolConfig
+
+    @tool
+    def deploy(target: str) -> str:
+        """Deploy target."""
+        return target
+
+    class Model:
+        def bind_tools(self, *_args, **_kwargs): return self
+        def with_retry(self, *_args, **_kwargs): return self
+        def invoke(self, messages, *_args, **_kwargs):
+            if any(isinstance(message, ToolMessage) for message in messages):
+                return AIMessage("done")
+            return AIMessage("", tool_calls=[{"name": "deploy", "args": {"target": "prod"}, "id": "c1"}])
+        async def ainvoke(self, messages, *_args, **_kwargs): return self.invoke(messages)
+
+    store, saver, queue = InMemoryStore(), InMemorySaver(), ApprovalQueue()
+    graph = build_graph(Model(), store, saver, profile=SpecProfile(AgentSpec(
+        name="test", tools=ToolConfig(core=(deploy,)), permissions=PermissionPolicy(ask=["custom:*"]),
+    )))
+
+    async def run():
+        consumer = asyncio.create_task(consume(
+            queue, lambda _req: InterruptResponse(action="allow", source="human")))
+        config = {"configurable": {"thread_id": "child", "session_id": "root", "user_id": "u",
+                                   "agent_id": "child", "ask_human": make_ask_human(
+                                       queue, scope="turn:child", depth=0, lineage=())}}
+        await graph.ainvoke({"messages": [HumanMessage("deploy")]}, config)
+        consumer.cancel()
+        await asyncio.gather(consumer, return_exceptions=True)
+        root_asked = asyncio.Event()
+        async def approve_root(_req):
+            root_asked.set()
+            return InterruptResponse(action="allow", source="human")
+        root_consumer = asyncio.create_task(consume(queue, approve_root))
+        root_config = {"configurable": {"thread_id": "root", "session_id": "root", "user_id": "u",
+                                        "agent_id": "root", "ask_human": make_ask_human(
+                                            queue, scope="turn:root", depth=0, lineage=())}}
+        try:
+            root = await graph.ainvoke({"messages": [HumanMessage("deploy")]}, root_config)
+            return root, root_asked.is_set()
+        finally:
+            root_consumer.cancel()
+            await asyncio.gather(root_consumer, return_exceptions=True)
+
+    root, asked = asyncio.run(run())
+    assert not root.get("__interrupt__")
+    assert asked
+    assert load_session_grants(store, "root") == set()
 
 
 def test_headless_default_never_writes_session_grant():
-    from ziro.graph.approvals import ApprovalQueue, make_ask_human
-    from ziro.graph.interrupts import InterruptKind, InterruptRequest
+    import asyncio
 
-    queue = ApprovalQueue()
-    child = make_ask_human(queue, scope="turn:root", depth=0, lineage=()).child("tester", "r1", 1)
-    response = child.push(InterruptRequest(kind=InterruptKind.TOOL_PERMISSION, reason="approve")).result()
-    assert response.source != "human"
-    assert child.automatic_note
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from langchain_core.tools import tool
+    from langgraph.checkpoint.memory import InMemorySaver
+    from ziro.graph.approvals import ApprovalQueue, make_ask_human
+    from ziro.graph.graph import build_graph
+    from ziro.permissions.store import load_session_grants
+    from ziro.profiles.spec_profile import SpecProfile
+    from ziro.spec import AgentSpec, ToolConfig
+
+    ran: list[str] = []
+
+    @tool
+    def deploy(target: str) -> str:
+        """Deploy target."""
+        ran.append(target)
+        return target
+
+    class Model:
+        def bind_tools(self, *_args, **_kwargs): return self
+        def with_retry(self, *_args, **_kwargs): return self
+        def invoke(self, messages, *_args, **_kwargs):
+            if any(isinstance(message, ToolMessage) for message in messages):
+                return AIMessage("done")
+            return AIMessage("", tool_calls=[{"name": "deploy", "args": {"target": "prod"}, "id": "c1"}])
+        async def ainvoke(self, messages, *_args, **_kwargs): return self.invoke(messages)
+
+    store, queue = InMemoryStore(), ApprovalQueue()
+    graph = build_graph(Model(), store, InMemorySaver(), profile=SpecProfile(AgentSpec(
+        name="test", tools=ToolConfig(core=(deploy,)), permissions=PermissionPolicy(ask=["custom:*"]),
+    )))
+    config = {"configurable": {"thread_id": "root", "session_id": "root", "user_id": "u",
+                               "agent_id": "test", "ask_human": make_ask_human(
+                                   queue, scope="turn:root", depth=0, lineage=())}}
+
+    result = asyncio.run(graph.ainvoke({"messages": [HumanMessage("deploy")]}, config))
+    assert not result.get("__interrupt__")
+    assert ran == []
+    assert load_session_grants(store, "root") == set()
 
 
 def test_ceiling_deny_beats_session_grant():
@@ -167,9 +315,10 @@ def test_session_grant_not_in_parent_rights():
     from ziro.subagents.orchestrator import resolve_parent_rights
     from ziro.tools.registry import ToolRegistry
 
-    rights = resolve_parent_rights({"tool_permissions": []}, {"configurable": {}},
-                                   parent_core=["custom:deploy"], registry=ToolRegistry())
-    assert rights == {"custom:deploy"}
+    rights = resolve_parent_rights(
+        {"tool_permissions": []}, {"configurable": {"session_grants": ["custom:deploy"]}},
+        parent_core=["custom:read"], registry=ToolRegistry())
+    assert rights == {"custom:read"}
 
 
 def test_child_allow_always_stays_with_child():
@@ -192,25 +341,78 @@ def test_lsp_sees_session_grants():
 
 
 def test_mcp_hook_access_ignores_session_grants():
+    from langgraph.store.memory import InMemoryStore
     from langchain_core.tools import StructuredTool
     from ziro.graph.graph import mcp_hook_access
+    from ziro.permissions.store import load_session_grants, save_session_grant
     from ziro.tools.registry import ToolRegistry
 
     registry = ToolRegistry()
     tool = StructuredTool.from_function(lambda: "ok", name="fetch", description="fetch")
     registry.register(tool, "server", source="mcp")
+    store = InMemoryStore()
+    save_session_grant(store, "root", "server:fetch", "human")
     _lookup, allowed = mcp_hook_access(registry, PermissionPolicy(ask=["server:*"]), None)
+    assert load_session_grants(store, "root") == {"server:fetch"}
     assert not allowed("server:fetch")
 
 
 def test_destructive_git_never_session_granted():
-    from ziro.graph.nodes import _f06_verdict
+    import asyncio
 
-    # The git overlay still asks for destructive calls even when their qualified
-    # shell name is present in the session grants.
-    verdict = _f06_verdict(PermissionPolicy(allow=["shell:run_shell"]), None,
-                           {"configurable": {"workspace": "."}}, {"messages": []},
-                           "shell:run_shell", "local", {"command": "git reset --hard"}, set(), set(),
-                           frozenset({"shell:run_shell"}))
-    assert verdict.git_kind == "destructive"
-    assert verdict.decision.action == "ask"
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from langchain_core.tools import tool
+    from langgraph.checkpoint.memory import InMemorySaver
+    from ziro.graph.approvals import ApprovalQueue, consume, make_ask_human
+    from ziro.graph.graph import build_graph
+    from ziro.graph.interrupts import InterruptResponse
+    from ziro.permissions.store import load_session_grants
+    from ziro.profiles.spec_profile import SpecProfile
+    from ziro.spec import AgentSpec, ToolConfig
+    from ziro.tools.registry import ToolRegistry
+
+    ran: list[str] = []
+
+    @tool
+    def run_shell(command: str) -> str:
+        """Run a command."""
+        ran.append(command)
+        return "done"
+
+    class Model:
+        def bind_tools(self, *_args, **_kwargs): return self
+        def with_retry(self, *_args, **_kwargs): return self
+        def invoke(self, messages, *_args, **_kwargs):
+            if any(isinstance(message, ToolMessage) for message in messages):
+                return AIMessage("done")
+            return AIMessage("", tool_calls=[{
+                "name": "run_shell", "args": {"command": "git reset --hard"}, "id": "git-call",
+            }])
+        async def ainvoke(self, messages, *_args, **_kwargs): return self.invoke(messages)
+
+    store, queue, registry = InMemoryStore(), ApprovalQueue(), ToolRegistry()
+    registry.register(run_shell, "shell")
+    graph = build_graph(
+        Model(), store, InMemorySaver(), registry=registry,
+        profile=SpecProfile(AgentSpec(
+            name="test", tools=ToolConfig(core=("shell:run_shell",)),
+            permissions=PermissionPolicy(allow=["shell:run_shell"]),
+        )),
+    )
+    config = {"configurable": {"thread_id": "root", "session_id": "root", "user_id": "u",
+                               "agent_id": "test", "workspace": ".",
+                               "ask_human": make_ask_human(queue, scope="turn:root", depth=0, lineage=())}}
+
+    async def run():
+        consumer = asyncio.create_task(consume(
+            queue, lambda _req: InterruptResponse(action="allow_session", source="human")))
+        try:
+            return await graph.ainvoke({"messages": [HumanMessage("reset")]}, config)
+        finally:
+            consumer.cancel()
+            await asyncio.gather(consumer, return_exceptions=True)
+
+    result = asyncio.run(run())
+    assert not result.get("__interrupt__")
+    assert ran == ["git reset --hard"]
+    assert load_session_grants(store, "root") == set()

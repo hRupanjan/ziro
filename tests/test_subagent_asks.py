@@ -111,6 +111,85 @@ def test_wait_clock_pauses_ancestors():
     asyncio.run(run())
 
 
+def test_wait_clock_closed_loop_does_not_break_ancestor_update():
+    async def make_clocks():
+        parent = WaitClock()
+        child = WaitClock(parent)
+        return parent, child
+
+    parent, child = asyncio.run(make_clocks())
+    child.open()
+    assert child.open_waits == 1
+    assert parent.open_waits == 1
+
+
+def test_forked_run_wait_does_not_count_toward_timeout():
+    import ziro.subagents.orchestrator as orch
+
+    async def run():
+        clock = WaitClock()
+
+        async def child():
+            clock.open()
+            await asyncio.sleep(0.05)
+            clock.close()
+
+        bg = orch.BackgroundSubagent(child(), "forked", wait_clock=clock)
+        timed_out = await orch.await_with_wait_clock(bg, 0.01)
+        assert not timed_out
+        await bg.wait()
+
+    asyncio.run(run())
+
+
+def test_skill_fork_wait_excludes_approval_time(monkeypatch):
+    from ziro.subagents import fork
+    import ziro.subagents.orchestrator as orch
+    from langgraph.store.memory import InMemoryStore
+    from ziro.tools.registry import ToolRegistry
+
+    clock = None
+
+    async def child():
+        clock.open()
+        await asyncio.sleep(0.05)
+        clock.close()
+        return orch.SubagentRunResult(run_id="fork-run", agent_id="tester", status="completed", summary="ok")
+
+    bg = None
+
+    def start(*_args, **_kwargs):
+        nonlocal clock, bg
+        clock = WaitClock()
+        bg = orch.BackgroundSubagent(child(), "fork-run", detached=False, wait_clock=clock)
+        return "fork-handle"
+
+    monkeypatch.setattr(fork, "_child", lambda *_args: ("tester", {}))
+    monkeypatch.setattr(fork, "_is_allowed_child", lambda *_args: True)
+    monkeypatch.setattr(fork, "default_subagent_library", lambda: object())
+    monkeypatch.setattr(fork, "_ForkLibrary", lambda base, _extra: base)
+    monkeypatch.setattr(fork, "_note_skill_run", lambda *_args: None)
+    monkeypatch.setattr(fork, "count_thread_spawns", lambda _thread: 0)
+    monkeypatch.setattr(fork, "start_background_subagent", start)
+    monkeypatch.setattr(fork, "get_background_subagent", lambda *_args: bg)
+    monkeypatch.setattr(fork, "drop_background_subagent", lambda *_args: None)
+
+    inv = SimpleNamespace(name="macro", frontmatter=SimpleNamespace(
+        model=None, effort=None, disallowed_tools=(), agent=None, background=False,
+    ))
+    parent_profile = SimpleNamespace(
+        load_subagent_policy=lambda: SpawnPolicy(timeout_s=0.01),
+    )
+    context = SpawnContext(llm=object(), store=InMemoryStore(), checkpointer=None,
+                            registry=ToolRegistry(), subagents=object())
+    outcome = asyncio.run(fork._run_skill_fork(
+        inv, "task", context, {"configurable": {"thread_id": "root"}}, parent_profile,
+        {"subagent_runs": []},
+    ))
+    assert outcome.result is not None
+    assert outcome.result.status == "completed"
+
+
 def test_background_child_asks_through_queue(monkeypatch):
     import ziro.subagents.orchestrator as orch
     from langgraph.store.memory import InMemoryStore
@@ -205,14 +284,18 @@ def test_stop_cancels_items_and_leaves_no_child_thread(monkeypatch):
         while len(queue) == 0 and asyncio.get_running_loop().time() < deadline:
             await asyncio.sleep(0)
         pending = queue.next()
+        other_future = config["configurable"]["ask_human"].child(
+            "other", "other-run", 1).push(_request())
         bg = orch.get_background_subagent("root", handle)
         assert pending is not None and bg is not None
         assert orch.kill_background_subagent("root", handle)
         await asyncio.gather(bg._task, return_exceptions=True)
         assert pending.future.cancelled()
+        assert not other_future.cancelled()
         assert saver.deleted == [seen_threads[0]]
         assert orch.get_background_subagent("root", handle) is None
         detach()
+        queue.cancel_runs({"other-run"})
         orch.close_subagent_bg("root")
 
     asyncio.run(run())
@@ -291,6 +374,66 @@ def test_grandchild_wait_pauses_parent_spawn_clock():
         grandchild.close()
         await asyncio.sleep(0.02)
         assert parent.running(asyncio.get_running_loop().time()) >= 0.015
+
+    asyncio.run(run())
+
+
+def test_real_grandchild_clock_pauses_parent_spawn_clock(monkeypatch):
+    import ziro.subagents.orchestrator as orch
+    from langgraph.store.memory import InMemoryStore
+    from ziro.core.agent_models import ToolPolicy
+    from ziro.tools.registry import ToolRegistry
+
+    profile = SimpleNamespace(agent_id="tester", name="tester", description="", model=None,
+                               enabled=True, skills=[], load_tool_policy=lambda: ToolPolicy())
+    monkeypatch.setattr(orch, "get_subagent_profile", lambda _agent_id: profile)
+    spawn_ctx = SpawnContext(llm=object(), store=InMemoryStore(), checkpointer=None,
+                             registry=ToolRegistry())
+    clocks = []
+    session_ids = []
+    child_threads = []
+
+    class GrandchildGraph:
+        async def ainvoke(self, _state, _config, **_kwargs):
+            return {"messages": [HumanMessage("task"), AIMessage("done")]}
+
+    class ChildGraph:
+        async def ainvoke(self, _state, child_config, **_kwargs):
+            child_cfg = child_config["configurable"]
+            session_ids.append(child_cfg.get("session_id"))
+            child_threads.append(child_cfg["thread_id"])
+            handle = orch.start_background_subagent(
+                "solver", "grandchild", state={"subagent_runs": []}, config=child_config,
+                spawn_ctx=spawn_ctx, policy=policy, detached=True,
+            )
+            bg = orch.get_background_subagent(child_cfg["thread_id"], handle)
+            assert bg is not None
+            clocks.append(bg.wait_clock)
+            await bg.wait()
+            return {"messages": [HumanMessage("task"), AIMessage("done")]}
+
+    def build(agent_id, *_args, **_kwargs):
+        return ChildGraph() if agent_id == "tester" else GrandchildGraph()
+
+    monkeypatch.setattr(orch, "get_child_graph", build)
+    policy = SpawnPolicy(max_depth=2, background="always")
+
+    async def run():
+        handle = orch.start_background_subagent(
+            "tester", "child", state={"subagent_runs": []},
+            config={"configurable": {"thread_id": "root"}}, spawn_ctx=spawn_ctx,
+            policy=policy, detached=True,
+        )
+        bg = orch.get_background_subagent("root", handle)
+        assert bg is not None
+        parent_clock = bg.wait_clock
+        await bg.wait()
+        assert clocks and clocks[0] is not None
+        assert clocks[0].parent is parent_clock
+        assert session_ids == ["root"]
+        orch.close_subagent_bg("root")
+        for child_thread in child_threads:
+            orch.close_subagent_bg(child_thread)
 
     asyncio.run(run())
 
@@ -517,8 +660,103 @@ def test_child_without_checkpointer_raw_interrupt_denied_with_note(monkeypatch):
         spawn_ctx=SpawnContext(llm=object(), store=InMemoryStore(), checkpointer=None,
                                registry=ToolRegistry()), policy=SpawnPolicy(),
     ))
-    assert resumed[0]["action"] == "deny"
+    assert resumed == []
+    assert result.status == "completed"
     assert "answered automatically with 'deny'" in result.summary
+
+
+def test_real_graph_without_checkpointer_raw_interrupt_denied_with_note(monkeypatch):
+    import ziro.subagents.orchestrator as orch
+    from langchain_core.tools import tool
+    from langgraph.store.memory import InMemoryStore
+    from langgraph.types import interrupt
+    from ziro.core.agent_models import ToolPolicy
+    from ziro.graph.graph import build_graph
+    from ziro.permissions.models import PermissionPolicy
+    from ziro.profiles.spec_profile import SpecProfile
+    from ziro.spec import AgentSpec, ToolConfig
+    from ziro.tools.registry import ToolRegistry
+
+    @tool
+    def pause_for_approval() -> str:
+        """Pause with a raw LangGraph interrupt."""
+        interrupt(_request().model_dump())
+        return "resumed"
+
+    class Model:
+        def bind_tools(self, *_args, **_kwargs):
+            return self
+
+        def with_retry(self, *_args, **_kwargs):
+            return self
+
+        def invoke(self, messages, *_args, **_kwargs):
+            if any(getattr(message, "tool_calls", None) for message in messages):
+                return AIMessage("done")
+            return AIMessage("", tool_calls=[{
+                "name": "pause_for_approval", "args": {}, "id": "raw-call",
+            }])
+
+        async def ainvoke(self, messages, *_args, **_kwargs):
+            return self.invoke(messages)
+
+    profile = SimpleNamespace(agent_id="tester", name="tester", description="", model=None,
+                               enabled=True, skills=[], load_tool_policy=lambda: ToolPolicy())
+    monkeypatch.setattr(orch, "get_subagent_profile", lambda _agent_id: profile)
+    store = InMemoryStore()
+    graph = build_graph(
+        Model(), store, None,
+        profile=SpecProfile(AgentSpec(
+            name="tester", tools=ToolConfig(core=(pause_for_approval,)),
+            permissions=PermissionPolicy(default_action="allow"),
+        )),
+    )
+    monkeypatch.setattr(orch, "get_child_graph", lambda *_args, **_kwargs: graph)
+    registry = ToolRegistry()
+    registry.register(pause_for_approval, "custom")
+
+    result = asyncio.run(orch.run_subagent(
+        "tester", "task", state={"subagent_runs": []},
+        config={"configurable": {"thread_id": "root", "provider": "openrouter"}},
+        spawn_ctx=SpawnContext(llm=object(), store=store, checkpointer=None,
+                               registry=registry, parent_core=["custom:pause_for_approval"]),
+        policy=SpawnPolicy(),
+    ))
+    assert result.status == "completed"
+    assert "answered automatically with 'deny'" in result.summary
+
+
+def test_raw_interrupt_notes_are_deduplicated_by_action(monkeypatch):
+    import ziro.subagents.orchestrator as orch
+    from langgraph.store.memory import InMemoryStore
+    from langgraph.types import Command, Interrupt
+    from ziro.core.agent_models import ToolPolicy
+    from ziro.tools.registry import ToolRegistry
+
+    class Graph:
+        def __init__(self):
+            self.resumes = 0
+
+        async def ainvoke(self, value, _config, **_kwargs):
+            if isinstance(value, Command):
+                self.resumes += 1
+                if self.resumes == 2:
+                    return {"messages": [HumanMessage("task"), AIMessage("finished")]}
+            return {"__interrupt__": [Interrupt(value=_request().model_dump(), id=f"raw-{self.resumes}")]}
+
+    graph = Graph()
+    profile = SimpleNamespace(agent_id="tester", name="tester", description="", model=None,
+                               enabled=True, skills=[], load_tool_policy=lambda: ToolPolicy())
+    monkeypatch.setattr(orch, "get_subagent_profile", lambda _agent_id: profile)
+    monkeypatch.setattr(orch, "get_child_graph", lambda *_args, **_kwargs: graph)
+    result = asyncio.run(orch.run_subagent(
+        "tester", "task", state={"subagent_runs": []}, config={"configurable": {"thread_id": "root"}},
+        spawn_ctx=SpawnContext(llm=object(), store=InMemoryStore(), checkpointer=object(),
+                               registry=ToolRegistry()),
+        policy=SpawnPolicy(),
+    ))
+    assert graph.resumes == 2
+    assert result.summary.count("answered automatically with 'deny'") == 1
 
 
 def test_dash_p_child_answer_carries_note(monkeypatch):
@@ -547,7 +785,7 @@ def test_dash_p_child_answer_carries_note(monkeypatch):
     assert "answered automatically with 'allow'; no one was asked" in result.summary
 
 
-def test_no_failover_after_child_tool_run(monkeypatch):
+def test_no_failover_after_child_tool_raises(monkeypatch):
     import ziro.subagents.orchestrator as orch
     from langchain_core.messages import ToolMessage
     from langchain_core.tools import tool
@@ -567,7 +805,7 @@ def test_no_failover_after_child_tool_run(monkeypatch):
     def effect(target: str) -> str:
         """Apply an external effect."""
         effects.append(target)
-        return target
+        raise RuntimeError("tool failed after applying effect")
 
     profile = SimpleNamespace(
         agent_id="tester", name="tester", description="", model=None, enabled=True, skills=[],

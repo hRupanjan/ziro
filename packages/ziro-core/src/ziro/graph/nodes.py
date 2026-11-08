@@ -1513,7 +1513,7 @@ def make_dynamic_tool_node(
                         # durable store; otherwise honor the policy's default thread
                         # scope so the rest of the thread skips the prompt.
                         # A destructive git approval is for this one call, never kept.
-                        if git_kind == "destructive" or (queue_path and resp.source != "human"):
+                        if git_kind == "destructive" or resp.source != "human":
                             pass  # an answer no person gave runs its own call but grants nothing
                         elif resp.action == "allow_session" and _perm_store is not None:
                             session_grants.add(grant_key)
@@ -1646,6 +1646,12 @@ def make_dynamic_tool_node(
                 invoke_name = invoke_name_map.get(name, name)
                 current = CURRENT_CALL.set(ToolCall(call_id))  # an interrupt inside the tool names its call
                 try:
+                    if not prompt_tool:
+                        from ziro.graph.approvals import CHILD_TOOL_RAN_KEY
+
+                        marker = (config.get("configurable") or {}).get(CHILD_TOOL_RAN_KEY)
+                        if isinstance(marker, threading.Event):
+                            marker.set()
                     if saved is not None:
                         result = journal_replay(saved)
                     else:
@@ -1660,12 +1666,6 @@ def make_dynamic_tool_node(
                             },
                             config,
                         )
-                    if not prompt_tool:
-                        from ziro.graph.approvals import CHILD_TOOL_RAN_KEY
-
-                        marker = (config.get("configurable") or {}).get(CHILD_TOOL_RAN_KEY)
-                        if isinstance(marker, threading.Event):
-                            marker.set()
                     if journal is not None and saved is None:
                         await asyncio.to_thread(journal.finished, jkey, result)
                 finally:

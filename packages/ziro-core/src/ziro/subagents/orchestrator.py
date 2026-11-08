@@ -56,6 +56,7 @@ from ziro.subagents.structured import FALLBACK_SUFFIX, SUBMIT_INSTRUCTION, accep
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
+    from ziro.graph.approvals import ApprovalQueue
 
     from ziro.core.agent_models import ToolPolicy
     from langgraph.store.base import BaseStore
@@ -98,7 +99,10 @@ class WaitClock:
             elif was_open and not self.open_waits and self._opened_at is not None:
                 self.waited += time.monotonic() - self._opened_at
                 self._opened_at = None
-        self.loop.call_soon_threadsafe(self.changed.set)
+        try:
+            self.loop.call_soon_threadsafe(self.changed.set)
+        except RuntimeError:
+            pass  # the loop has closed; still propagate this wait to the ancestors
         if self.parent is not None:
             self.parent._change(delta)
 
@@ -847,8 +851,9 @@ async def run_subagent(
                 "plugin_active_ids": sorted(_parent_active_ids(cfg)),
                 "parent_thread_id": parent_thread,
                 "child_tool_ran": tool_ran,
+                **({"_wait_clock": wait_clock} if wait_clock is not None else {}),
                 **({ASK_HUMAN_KEY: child_ask} if child_ask is not None else {}),
-                **({"session_id": cfg["session_id"]} if cfg.get("session_id") else {}),
+                "session_id": session_id,
                 **({"event_channel": cfg["event_channel"]} if cfg.get("event_channel") is not None else {}),
                 **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
                 **({"response_format": fmt} if fmt is not None else {}),
@@ -865,7 +870,7 @@ async def run_subagent(
         # LangGraph warns on stderr when there is no checkpointer to apply it to
         durability: Literal["sync"] | None = "sync" if spawn_ctx.checkpointer is not None else None
         waited = False
-        raw_interrupt_note = ""
+        raw_interrupt_actions: set[str] = set()
         try:
             # Fresh, EMPTY child state — parent history never crosses the boundary. One checkpoint per
             # run (an interrupt still saves); nothing reads the thread once the run ends (#241).
@@ -881,19 +886,14 @@ async def run_subagent(
                 labelled = label_request(req, agent_id, run_id, depth + 1)
                 if spawn_ctx.checkpointer is None:
                     response = InterruptResponse(action="deny", source="policy")
-                    raw_interrupt_note += (
-                        f"\n[An approval request from this subagent was answered automatically "
-                        f"with '{response.action}'; no one was asked.]"
-                    )
+                    raw_interrupt_actions.add(response.action)
+                    break
                 elif child_ask is not None:
                     waited = True
                     response = await asyncio.wrap_future(child_ask.push(req))
                 else:
                     response = InterruptResponse(action="deny", source="policy")
-                    raw_interrupt_note += (
-                        "\n[An approval request from this subagent was answered automatically "
-                        "with 'deny'; no one was asked.]"
-                    )
+                    raw_interrupt_actions.add(response.action)
                 final = await child_graph.ainvoke(
                     Command(resume={intr.id: resume_value(labelled, response)}), child_config,
                     durability=durability,
@@ -954,7 +954,12 @@ async def run_subagent(
         summary, artifacts = _extract_handoff(messages)
         if child_ask is not None:
             summary += child_ask.automatic_note
-        summary += raw_interrupt_note
+        if raw_interrupt_actions:
+            summary += "\n" + "\n".join(
+                f"[An approval request from this subagent was answered automatically with '{action}'; "
+                "no one was asked.]"
+                for action in sorted(raw_interrupt_actions)
+            )
         structured = accepted_result(messages) if fmt is not None else None
         if fmt is not None and structured is None:
             summary = f"{summary}\n{FALLBACK_SUFFIX}"
@@ -1050,7 +1055,7 @@ class BackgroundSubagent:
         detached: bool = True,
         initial_status: str = "running",
         wait_clock: WaitClock | None = None,
-        approval_queue: object | None = None,
+        approval_queue: "ApprovalQueue | None" = None,
     ):
         self.run_id = run_id
         self.status = initial_status  # queued | running | completed | failed | cancelled
@@ -1105,10 +1110,43 @@ class BackgroundSubagent:
 
     def cancel(self) -> None:
         if self.approval_queue is not None:
-            self.approval_queue.cancel_runs({self.run_id})  # type: ignore[attr-defined]
+            self.approval_queue.cancel_runs({self.run_id})
         if not self._task.done():
             self._task.cancel()
 
+
+async def await_with_wait_clock(bg: BackgroundSubagent, timeout_s: float) -> bool:
+    """Wait for a run, excluding the time this run and its descendants await approval.
+
+    Return True when active-run time exhausts the budget. The background task remains
+    alive on timeout so each caller can apply its own cancellation/escalation policy.
+    """
+    clock = bg.wait_clock
+    started_at = time.monotonic()
+    done_t = asyncio.ensure_future(bg.wait())
+    try:
+        while not done_t.done():
+            now = time.monotonic()
+            running = clock.running(now) if clock is not None else now - started_at
+            remaining = timeout_s - running
+            if remaining <= 0:
+                return True
+            if clock is None:
+                await asyncio.wait({done_t}, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
+                continue
+            clock.changed.clear()
+            changed_t = asyncio.ensure_future(clock.changed.wait())
+            try:
+                await asyncio.wait({done_t, changed_t},
+                                   timeout=None if clock.open_waits else remaining,
+                                   return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                if not changed_t.done():
+                    changed_t.cancel()
+        return False
+    finally:
+        if not done_t.done():
+            done_t.cancel()
 
 # Process-lifetime registry: {thread_id: {handle: BackgroundSubagent}}.
 _SUB_BG: dict[str, dict[str, BackgroundSubagent]] = {}

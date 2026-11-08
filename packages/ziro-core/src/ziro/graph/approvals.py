@@ -30,7 +30,7 @@ import time
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Future, InvalidStateError
 from dataclasses import dataclass
-from typing import cast
+from typing import Protocol, cast
 
 from loguru import logger
 
@@ -48,7 +48,8 @@ ASK_HUMAN_KEY = "ask_human"
 """The ``configurable`` key carrying the queue's push side (``AskHuman``)."""
 
 CHILD_TOOL_RAN_KEY = "child_tool_ran"
-LIVE_KEYS = frozenset({"lsp_manager", "skill_library", "event_channel", ASK_HUMAN_KEY, CHILD_TOOL_RAN_KEY})
+LIVE_KEYS = frozenset({"lsp_manager", "skill_library", "event_channel", ASK_HUMAN_KEY,
+                       CHILD_TOOL_RAN_KEY, "_wait_clock"})
 """``configurable`` keys that are live objects: never checkpointed, never stored with a spawn record."""
 
 AUTO_NOTE_KEY = "auto_note"
@@ -69,6 +70,20 @@ class Pending:
     seq: int
     created_at: float  # UTC epoch seconds
     future: Future[InterruptResponse]
+
+
+class _AskParent(Protocol):
+    @property
+    def _queue(self) -> ApprovalQueue: ...
+
+    @property
+    def _lineage(self) -> tuple[str, ...]: ...
+
+
+class ApprovalWaitClock(Protocol):
+    def open(self) -> None: ...
+
+    def close(self) -> None: ...
 
 
 def _key(pending: Pending) -> tuple[bool, int]:
@@ -389,7 +404,7 @@ class AskHuman:
         return self._queue.push(req, scope=self._scope, depth=self._depth, lineage=self._lineage)
 
     def child(self, agent_id: str, run_id: str, depth: int, *, max_requests: int = 50,
-              clock: object | None = None) -> "LabelledAskHuman":
+              clock: ApprovalWaitClock | None = None) -> "LabelledAskHuman":
         return LabelledAskHuman(self, agent_id, run_id, depth, max_requests, clock)
 
 
@@ -403,8 +418,8 @@ def label_request(req: InterruptRequest, agent_id: str, run_id: str, depth: int)
 class LabelledAskHuman:
     """A child's queue push; children can request approval but cannot answer it."""
 
-    def __init__(self, parent: "AskHuman | LabelledAskHuman", agent_id: str, run_id: str, depth: int,
-                 max_requests: int, clock: object | None) -> None:
+    def __init__(self, parent: _AskParent, agent_id: str, run_id: str, depth: int,
+                 max_requests: int, clock: ApprovalWaitClock | None) -> None:
         self.parent, self.agent_id, self.run_id, self.depth = parent, agent_id, run_id, depth
         self.max_requests, self.clock = max_requests, clock
         self._count = 0
@@ -420,7 +435,7 @@ class LabelledAskHuman:
         return (*self.parent._lineage, self.run_id)
 
     def child(self, agent_id: str, run_id: str, depth: int, *, max_requests: int = 50,
-              clock: object | None = None) -> "LabelledAskHuman":
+              clock: ApprovalWaitClock | None = None) -> "LabelledAskHuman":
         return LabelledAskHuman(self, agent_id, run_id, depth, max_requests, clock)
 
     def push(self, req: InterruptRequest) -> Future[InterruptResponse]:
@@ -439,10 +454,10 @@ class LabelledAskHuman:
                 lineage=self._lineage,
             )
             if self.clock is not None:
-                self.clock.open()  # type: ignore[attr-defined]
+                self.clock.open()
         def finished(done: Future[InterruptResponse]) -> None:
             if self.clock is not None and not limited:
-                self.clock.close()  # type: ignore[attr-defined]
+                self.clock.close()
             if done.done() and not done.cancelled():
                 try:
                     response = done.result()

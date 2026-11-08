@@ -388,6 +388,11 @@ def render_interactive(
     if req.kind == InterruptKind.PLAN_APPROVAL:
         return _render_plan_approval(req, console, read_line=line_reader)
 
+    if "allow_session" in req.options:
+        say = console.print if console is not None else print
+        say("allow_session: Allow every call of this tool for this session, all agents. "
+            "Lasts until this thread is deleted.")
+
     prompt = _format_prompt(req)
     if console is not None:
         console.print(prompt)

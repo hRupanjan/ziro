@@ -43,6 +43,7 @@ from ziro.subagents.routes import (
 )
 from ziro.subagents.orchestrator import (
     SpawnContext,
+    await_with_wait_clock,
     count_background_subagents,
     count_thread_spawns,
     drop_background_subagent,
@@ -97,6 +98,8 @@ def _enumerate_children(
                 if ":" not in entry and registry is not None and entry not in registry.namespaces():
                     # A bare concrete tool name: judge its qualified form, as a namespace token is.
                     qname = registry.resolve_qualified_name(entry) or qname
+                # This build-time menu hint is conservative; run_subagent loads session grants
+                # for the authoritative runtime spawn check.
                 if ceiling_withheld(
                     ceiling,
                     [qname],
@@ -302,36 +305,11 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
 
         bg = get_background_subagent(thread_id, handle)
         assert bg is not None  # just registered
-        done_t = asyncio.ensure_future(bg.wait())
         try:
-            timed_out = False
-            while not done_t.done():
-                clock = bg.wait_clock
-                now = time.monotonic()
-                running = clock.running(now) if clock is not None else now
-                remaining = policy.timeout_s - running
-                if remaining <= 0:
-                    timed_out = True
-                    break
-                if clock is not None:
-                    clock.changed.clear()
-                    changed_t = asyncio.ensure_future(clock.changed.wait())
-                    timeout = None if clock.open_waits else remaining
-                    waiters = {done_t, changed_t}
-                else:
-                    changed_t = None
-                    timeout = remaining
-                    waiters = {done_t}
-                try:
-                    await asyncio.wait(waiters, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
-                finally:
-                    if changed_t is not None and not changed_t.done():
-                        changed_t.cancel()
+            timed_out = await await_with_wait_clock(bg, policy.timeout_s)
             if not timed_out:
-                await done_t
+                await bg.wait()
         except asyncio.CancelledError:
-            if not done_t.done():
-                done_t.cancel()
             # The turn itself was cancelled while we awaited inline. The child is
             # stopped with its exact queue scope so no approval is stranded.
             if bg.status == "running":
@@ -339,9 +317,6 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
             else:
                 drop_background_subagent(thread_id, handle)
             raise
-        finally:
-            if not done_t.done():
-                done_t.cancel()
         if timed_out:
             # Headless cannot poll a handle, and `never` opted out of detaching,
             # so both cancel instead of escalating.
