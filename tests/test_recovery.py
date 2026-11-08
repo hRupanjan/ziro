@@ -363,6 +363,39 @@ async def test_recovered_child_keeps_its_mode(tmp_path, monkeypatch):
     assert seen["spec"].preset == "accept_edits"
 
 
+async def test_recovered_child_rebuilds_with_the_same_hooks(tmp_path, monkeypatch):
+    """The recovered child's runner holds its file's hooks and the root's code hooks, plugin gate and the active
+    plugin set it was spawned with (4.3); the live gate is not stored, the host that recovers supplies it."""
+    from ziro.hooks import HookRegistry, HookRunner
+    from ziro.hooks.cc import cc_hooks_config
+    from ziro.hooks.models import Hook, HookEvent
+    from ziro.spec import PluginConfig
+
+    built: list = []
+    from ziro.compaction.models import CompactionConfig
+    from ziro.core.retry import RetryConfig
+
+    profile = _profile()
+    profile.load_compaction_config, profile.load_retry_config = CompactionConfig, RetryConfig
+    profile.child_hooks = cc_hooks_config({"PreToolUse": [{"hooks": [{"type": "command", "command": "echo one"}]}]}, owner="tester")
+    code = (Hook(event=HookEvent.pre_tool, fn=lambda ctx: None),)
+    gate = PluginConfig(enabled=True)
+    monkeypatch.setattr(orch, "get_subagent_profile", lambda _id: profile)
+    monkeypatch.setattr("ziro.core.config.get_llm", lambda *a, **k: object())
+    monkeypatch.setattr(orch, "build_graph", lambda *a, **k: built.append(k["hook_runner"]) or _Graph())
+    ctx = _ctx(tmp_path, runner=HookRunner(HookRegistry({}), code_hooks=code))
+    conf = {**_record()["configurable"], "plugin_active_ids": ["p/x"], "plugin_gate": gate}
+    await ctx.checkpointer.spawn_records.put(_record(configurable=conf))
+    await orch.recover("root", spawn_ctx=ctx, policy=SpawnPolicy(),
+                       config={"configurable": {**CONFIG["configurable"], "plugin_gate": gate}})
+    await asyncio.wait_for(orch._RUN_FUTURES["root::sub::tester::1-abc"], 10)
+    (runner,) = built
+    assert runner.code_hooks == code and not runner.top_level
+    assert [h.spec.shell for h in runner._registry._by_event[HookEvent.pre_tool]] == ["echo one"]
+    saved = await ctx.checkpointer.spawn_records.get("root::sub::tester::1-abc")
+    assert saved is not None and "plugin_gate" not in saved["configurable"]  # a live key, never stored
+
+
 async def test_recovered_plugin_agent_stays_toolless_headless(tmp_path, monkeypatch, plugin_env):
     allowed: list[set[str]] = []
 

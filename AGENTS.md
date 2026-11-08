@@ -221,6 +221,10 @@ defines what `readonly`/`confirm` clamp. Enforcement lives in `ziro/permissions/
 A subagent runs the parent's mode unless its file sets `permissionMode` (`child_mode_token`: a parent `readonly`
 pins it, a parent `auto` gives it `auto`, `bypassPermissions` is ignored, an untrusted project's value only
 tightens); `run_subagent` passes `parent_mode`/`child_mode`/`child_mode_untrusted` in the child config.
+A child's hook runner (`build_hook_runner(top_level=False)`) folds in native hooks, the root's trusted plugin hooks and
+code hooks (those two only for `CHILD_HOOK_EVENTS`) and the file's `hooks:` block; `get_child_graph` keys on all of
+them. A file `Stop` hook runs as `SubagentStop`. Hook input in a child carries the run id as `agent_id` and the root's
+`session_id`.
 
 ## Progressive tool loading
 

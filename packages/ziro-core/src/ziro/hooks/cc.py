@@ -677,8 +677,10 @@ def cc_stdin(event: HookEvent, ctx: HookContext) -> dict[str, object]:
     if (effort := ctx.runtime.get("reasoning_effort")) and isinstance(effort, str):
         data["effort"] = {"level": effort}
     if ctx.config.get("subagent_depth"):
-        data["agent_id"] = ctx.config.get("thread_id")
+        # the run id (what SubagentStart/Stop carry), not the attempt thread; the session is the root's
+        data["agent_id"] = str(ctx.config.get("thread_id") or "").rsplit("::m", 1)[0]
         data["agent_type"] = ctx.config.get("agent_id")
+        data["session_id"] = str(ctx.config.get("session_id") or data["session_id"])
     if event in TOOL_EVENTS and (qualified := ctx.qualified_name or ctx.tool_name):
         data["tool_name"] = cc_tool_name(qualified, ctx.tool_source) or qualified
         args = ctx.tool_args or {}
