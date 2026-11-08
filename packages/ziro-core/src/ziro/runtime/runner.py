@@ -906,10 +906,9 @@ class TurnRunner:
             try:
                 yield self
             finally:
-                from ziro.state.threads_index import close_turn, turn_marker
+                from ziro.runtime.turns import release_own_turn
 
-                if (marker := turn_marker(self.thread_id)) is not None:
-                    close_turn(self.thread_id, marker.turn_id)
+                release_own_turn(self.thread_id, getattr(getattr(self, "_checkpointer", None), "spawn_records", None))
                 self.queue.close()
                 # D56: the plugin monitors stop FIRST, before any long await: a
                 # slow teardown (an extraction drain, a session_end hook) must
@@ -1136,10 +1135,9 @@ class TurnRunner:
         prev = (self.active_provider, self.active_model)
         self._close_bash_session()  # must precede the reassign — it reads thread_id
         old_thread = getattr(self, "thread_id", "")
-        from ziro.state.threads_index import close_turn, turn_marker
+        from ziro.runtime.turns import release_own_turn
 
-        if (marker := turn_marker(old_thread)) is not None:
-            close_turn(old_thread, marker.turn_id)
+        release_own_turn(old_thread, getattr(getattr(self, "_checkpointer", None), "spawn_records", None))
         self.thread_id = thread_id
         self.pending_macro = None  # a queued macro belongs to the thread it was typed in
         self.pending_plugin_trust = None

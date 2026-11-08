@@ -125,6 +125,33 @@ class JobMarker:
         """No-op: the worker marks the job terminal after the turn."""
 
 
+def release_own_turn(thread_id: str, records: "SpawnRecordStore | None" = None) -> bool:
+    """Clear the open-turn marker of ``thread_id`` only when this process owns it; True when cleared.
+
+    The one release for a session end, a thread switch and the REPL's exit: a marker another live process
+    wrote (we got ``TurnBusy``, or only opened the thread), or one a dead process left for the resume offer,
+    stays. Ours is cleared with its root lease."""
+    from ziro.state.threads_index import turn_marker
+
+    marker = turn_marker(thread_id)
+    if marker is None:
+        return False
+    if not _owns(marker):
+        return False
+    cleared = close_turn(thread_id, marker.turn_id)
+    if cleared:
+        _release_root(records, thread_id)
+    return cleared
+
+
+def _owns(marker: TurnMarker) -> bool:
+    """Whether ``marker`` was written by this very process (pid and start time; the pid alone when the OS hid ours)."""
+    mine = _this_process_marker("")
+    if marker.pid != mine.pid:
+        return False
+    return marker.create_time is None or mine.create_time is None or abs(marker.create_time - mine.create_time) <= 1.0
+
+
 def owner_is_dead(marker: TurnMarker) -> bool:
     """Whether a still-set marker belongs to a process that is gone (4.5).
 

@@ -675,10 +675,9 @@ class ChatSession:
         prev = (self.active_provider, self.active_model)
         self._close_bash_session()
         old_thread = getattr(self, "thread_id", "")
-        from ziro.state.threads_index import close_turn, turn_marker
+        from ziro.runtime.turns import release_own_turn
 
-        if (marker := turn_marker(old_thread)) is not None:
-            close_turn(old_thread, marker.turn_id)
+        release_own_turn(old_thread, getattr(getattr(self, "checkpointer", None), "spawn_records", None))
         self.thread_id = thread_id
         self.pending_macro = None  # a queued macro belongs to the thread it was typed in
         self.pending_plugin_trust = None

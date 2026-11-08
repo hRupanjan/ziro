@@ -617,10 +617,9 @@ async def chat(
                     session.current_turn.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await session.current_turn
-                from ziro.state.threads_index import close_turn, turn_marker
+                from ziro.runtime.turns import release_own_turn
 
-                if (marker := turn_marker(session.thread_id)) is not None:
-                    close_turn(session.thread_id, marker.turn_id)
+                release_own_turn(session.thread_id, getattr(getattr(session, "checkpointer", None), "spawn_records", None))
                 session.approval_queue.close()
                 unsubscribe_approval()
                 approval_consumer.cancel()
