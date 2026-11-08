@@ -201,6 +201,8 @@ class WorkerPool:
             render_non_interactive,
             resume_value,
         )
+        from ziro.graph.approvals import ApprovalQueue, make_ask_human
+        from ziro.runtime.turns import JobMarker, TurnScope
         from ziro.graph.state import collect_turn_reply
         from ziro.io.attachments import build_turn
         from ziro.tools.bootstrap import build_local_registry
@@ -310,18 +312,28 @@ class WorkerPool:
             invoke_input: "dict | Command" = {"messages": [human], "turn_notices": []}
             log: list[dict] = []
             result: dict = {}
-            for _ in range(MAX_INTERRUPT_ROUNDS):
-                result = await graph.ainvoke(invoke_input, cfg)
-                interrupts = result.get("__interrupt__")
-                if not interrupts:
-                    break
-                resume = {}
-                for intr in interrupts:
-                    req = InterruptRequest(**intr.value)
-                    resp = render_non_interactive(req)
-                    log.append({"kind": req.kind.value, "action": resp.action})
-                    resume[intr.id] = resume_value(req, resp)
-                invoke_input = Command(resume=resume)
+            approval_queue = ApprovalQueue()
+            async with TurnScope(approval_queue, job.thread_id, marker=JobMarker()) as turn:
+                cfg["configurable"].update({
+                    "ask_human": make_ask_human(approval_queue, scope=turn.scope, depth=0, lineage=()),
+                    "session_id": job.thread_id,
+                    "turn_id": turn.turn_id,
+                })
+                for _ in range(MAX_INTERRUPT_ROUNDS):
+                    result = await graph.ainvoke(invoke_input, cfg, durability="sync")
+                    interrupts = result.get("__interrupt__")
+                    if not interrupts:
+                        break
+                    resume = {}
+                    for intr in interrupts:
+                        req = InterruptRequest(**intr.value)
+                        fut = approval_queue.push(req, scope=turn.scope)
+                        resp = fut.result()
+                        log.append({"kind": req.kind.value, "action": resp.action})
+                        resume[intr.id] = resume_value(req, resp)
+                    invoke_input = Command(resume=resume)
+                log = [{"kind": req.kind.value, "action": resp.action}
+                       for req, resp in approval_queue.turn_log(turn.turn_id)]
 
             await self._reg.mark(
                 job,

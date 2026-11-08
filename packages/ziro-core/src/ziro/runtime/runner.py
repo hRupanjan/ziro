@@ -15,10 +15,11 @@ path, and the single-shot ``chat_once`` all funnel their turn through
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sys
 import uuid
 from collections.abc import Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Literal, Optional, cast
 
@@ -84,8 +85,8 @@ _TITLE_TASKS: set = set()
 
 # An interrupt renderer maps a request → a response. Sync (render_interactive /
 # render_non_interactive) or async (the TUI modal awaits a human button press).
-Renderer = Callable[
-    [InterruptRequest], "InterruptResponse | Awaitable[InterruptResponse]"
+Renderer = Callable[[InterruptRequest], "InterruptResponse"] | Callable[
+    [InterruptRequest], "Awaitable[InterruptResponse]"
 ]
 EventSink = Callable[[dict], None]  # TUI-only: incremental stream/state events
 
@@ -353,6 +354,9 @@ class TurnRunner:
         # nothing to clear. Captured before the fallback below overwrites it.
         resuming_thread = thread_id is not None
         self.thread_id = thread_id or uuid.uuid4().hex
+        from ziro.graph.approvals import ApprovalQueue
+
+        self.queue = ApprovalQueue()
         # fs_policy.yaml: loaded once here (mirrors attach_cfg/plugin_gate below) so
         # both the clear-on-resume check right below and the launch GC sweep in
         # session() can read it without a second profile round-trip.
@@ -456,6 +460,7 @@ class TurnRunner:
             "recursion_limit": _foreground_recursion_limit(getattr(self, "profile", None)),
             "configurable": {
                 "thread_id": self.thread_id,
+                "session_id": self.thread_id,
                 "user_id": self.user_id,
                 "agent_id": self.profile.agent_id,
                 # Gateway seam: memory/scratch resolvers read this instead of
@@ -897,6 +902,7 @@ class TurnRunner:
             try:
                 yield self
             finally:
+                self.queue.close()
                 # D56: the plugin monitors stop FIRST, before any long await: a
                 # slow teardown (an extraction drain, a session_end hook) must
                 # never leave a monitor process alive, and a monitor leads its
@@ -933,6 +939,15 @@ class TurnRunner:
         Must never raise: a broken/misconfigured hook must not break cleanup."""
         await afire_session_end(self.profile, getattr(self, "thread_id", None), reason=reason,
                                 runner=getattr(self, "_hook_runner", None), channel=getattr(self, "events", None))
+
+    async def open_session(self, render: Renderer) -> asyncio.Task[None]:
+        """Start the queue consumer for headless and SDK style session hosts."""
+        from ziro.graph.approvals import consume
+
+        task = asyncio.create_task(consume(self.queue, render))
+        while self.queue.consumers == 0:
+            await asyncio.sleep(0)
+        return task
 
     def _stop_monitors(self) -> None:
         """D56: plugin monitors stop at session end. Never raises.
@@ -1503,6 +1518,48 @@ class TurnRunner:
     ) -> TurnResult:
         """THE single copy of the interrupt-aware resume loop. Bounded for safety
         (it was unbounded in main.py — the TUI inherits the chat_once bound)."""
+        from ziro.graph.approvals import consume, make_ask_human
+        from ziro.runtime.turns import IndexMarker, TurnScope
+
+        if not hasattr(self, "queue"):
+            from ziro.graph.approvals import ApprovalQueue
+
+            self.queue = ApprovalQueue()
+        if not hasattr(self, "_config"):
+            self._config = {"configurable": {}}
+        self._config.setdefault("configurable", {})
+
+        async with TurnScope(self.queue, self.thread_id, marker=IndexMarker(self.thread_id)) as scope:
+            self._config["configurable"].update({
+                "ask_human": make_ask_human(self.queue, scope=scope.scope, depth=0, lineage=()),
+                "session_id": self.thread_id,
+                "turn_id": scope.turn_id,
+            })
+            consumer: asyncio.Task[None] | None = None
+            if self.queue.consumers == 0:
+                consumer = asyncio.create_task(consume(self.queue, renderer))
+                while self.queue.consumers == 0:
+                    await asyncio.sleep(0)
+            try:
+                result = await self._run_turn(human, renderer=renderer, on_event=on_event)
+                result.interrupts = [
+                    {"kind": req.kind.value, "reason": req.reason, "action": resp.action,
+                     "source": resp.source}
+                    for req, resp in self.queue.turn_log(scope.turn_id)
+                ]
+                result.interrupted = bool(result.interrupts)
+                return result
+            finally:
+                if consumer is not None:
+                    consumer.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await consumer
+                self.queue.drop_turn_log(scope.turn_id)
+
+    async def _run_turn(
+        self, human: "HumanMessage", *, renderer: Renderer, on_event: EventSink | None = None
+    ) -> TurnResult:
+        """Drive a turn inside the queue scope established by ``run_turn``."""
         invoke_input: "dict | Command" = {"messages": [human], "turn_notices": []}
         interrupt_log: list[dict] = []
         result: dict = {}
@@ -1522,9 +1579,15 @@ class TurnRunner:
                 resume_map = {}
                 for intr in interrupts:
                     req = InterruptRequest(**intr.value)
-                    resp = renderer(req)
-                    if hasattr(resp, "__await__"):  # async TUI modal
-                        resp = await resp  # type: ignore[misc]
+                    responder = self._config.get("configurable", {}).get("ask_human")
+                    if responder is None:
+                        resp = renderer(req)
+                        if not isinstance(resp, InterruptResponse):
+                            resp = await cast(Awaitable[InterruptResponse], resp)
+                    else:
+                        from ziro.graph.approvals import AskHuman
+
+                        resp = await asyncio.wrap_future(cast(AskHuman, responder).push(req))
                     interrupt_log.append(
                         {
                             "kind": req.kind.value,
@@ -1645,10 +1708,10 @@ class TurnRunner:
         """ainvoke when no sink; astream (incremental) when the TUI wants events."""
         assert self.graph is not None  # only invoked inside an open session()
         if on_event is None:
-            return await self.graph.ainvoke(invoke_input, config=self._config)
+            return await self.graph.ainvoke(invoke_input, config=self._config, durability="sync")
         final: dict = {}
         async for mode, chunk in self.graph.astream(
-            invoke_input, config=self._config, stream_mode=["messages", "values"]
+            invoke_input, config=self._config, stream_mode=["messages", "values"], durability="sync"
         ):
             if mode == "values":
                 # values-mode chunk is the full state dict (astream's union return
@@ -1791,7 +1854,17 @@ async def print_once(
         done: list[tuple[str, str, str]] = []
         runner._subagent_done_sink = lambda rid, aid, st: done.append((rid, aid, st))
         human, _ = runner.make_human(message, attach, outside_media=typed)
-        res = await runner.run_turn(human, renderer=render_non_interactive)
+        open_session = getattr(runner, "open_session", None)
+        approval_consumer = (
+            await open_session(render_non_interactive) if open_session is not None else None
+        )
+        try:
+            res = await runner.run_turn(human, renderer=render_non_interactive)
+        finally:
+            if approval_consumer is not None:
+                approval_consumer.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await approval_consumer
         turns = [res, *await _drain_background(runner, done)]
         shown = [await runner.display_reply(t) for t in turns]
     # One -p call may run follow-up turns; the JSON describes all of them, so a

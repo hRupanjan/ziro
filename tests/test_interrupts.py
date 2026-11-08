@@ -173,8 +173,9 @@ def test_render_interactive_blank_falls_back_to_default(monkeypatch):
     assert resp.action == "deny"
 
 
-def test_render_interactive_invalid_falls_back_to_default(monkeypatch):
-    monkeypatch.setattr("builtins.input", lambda *a: "maybe")
+def test_render_interactive_invalid_reasks(monkeypatch, capsys):
+    answers = iter(["maybe", "deny"])
+    monkeypatch.setattr("builtins.input", lambda *a: next(answers))
     req = InterruptRequest(
         kind=InterruptKind.TOOL_PERMISSION,
         reason="approve",
@@ -183,6 +184,7 @@ def test_render_interactive_invalid_falls_back_to_default(monkeypatch):
     )
     resp = render_interactive(req)
     assert resp.action == "deny"
+    assert "maybe was not sent to chat" in capsys.readouterr().out
 
 
 def test_render_interactive_handoff_is_freetext(monkeypatch):

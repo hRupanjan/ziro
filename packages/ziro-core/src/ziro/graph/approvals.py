@@ -151,7 +151,12 @@ class ApprovalQueue:
             future.cancel()
             return future
         if immediate:
-            future.set_result(_with_note(self.default(req)))
+            resp = _with_note(self.default(req))
+            future.set_result(resp)
+            turn_id = _turn_of(scope)
+            if turn_id is not None:
+                with self._lock:
+                    self._turn_logs.setdefault(turn_id, []).append((req, resp))
             return future
         self._notify(subscribers)
         return future

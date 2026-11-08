@@ -23,7 +23,7 @@ import threading
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Literal, Optional
+from typing import TYPE_CHECKING, Any, Callable, Literal, Optional
 
 from loguru import logger
 from pydantic import BaseModel, Field
@@ -364,23 +364,28 @@ def request_plan_approval(plan: str, config: RunnableConfig = _EMPTY_CONFIG, *, 
 
 # ---- Driver-side rendering (used by main.py / chat_once.py) ----
 
-def render_interactive(req: InterruptRequest, console: "Console | None" = None) -> InterruptResponse:
+def render_interactive(
+    req: InterruptRequest,
+    console: "Console | None" = None,
+    read_line: "Callable[[str], str] | None" = None,
+) -> InterruptResponse:
     """Render an interrupt request at an interactive terminal and collect a decision.
 
     ``console`` is a ``rich.Console`` (optional); falls back to builtin ``input()``.
     """
+    line_reader = read_line or (console.input if console is not None else input)
     if req.kind == InterruptKind.ASK_USER_QUESTION:
-        return _render_ask_user_question(req, console)
+        return _render_ask_user_question(req, console, read_line=line_reader)
     if req.kind == InterruptKind.PLAN_APPROVAL:
-        return _render_plan_approval(req, console)
+        return _render_plan_approval(req, console, read_line=line_reader)
 
     prompt = _format_prompt(req)
     if console is not None:
         console.print(prompt)
-        raw = console.input("[bold yellow]Decision:[/bold yellow] ").strip()
+        raw = line_reader("[bold yellow]Decision:[/bold yellow] ").strip()
     else:
         print(prompt)
-        raw = input("Decision: ").strip()
+        raw = line_reader("Decision: ").strip()
 
     if req.kind == InterruptKind.HANDOFF:
         # Handoff: the whole line is the operator's authored reply.
@@ -389,17 +394,22 @@ def render_interactive(req: InterruptRequest, console: "Console | None" = None) 
     # Permission/validation: map the typed answer to an option, default on blank.
     choice = raw.lower() or (req.default_action or "deny")
     if req.options and choice not in req.options:
-        choice = req.default_action or req.options[-1]
+        say = console.print if console is not None else print
+        while choice not in req.options:
+            say(f"{raw} was not sent to chat; choose one of: {', '.join(req.options)}")
+            raw = line_reader("Decision: ").strip()
+            choice = raw.lower() or (req.default_action or "deny")
     return InterruptResponse(action=choice, source="human")
 
 
 def _render_ask_user_question(
-    req: InterruptRequest, console: "Console | None" = None
+    req: InterruptRequest, console: "Console | None" = None,
+    *, read_line: "Callable[[str], str] | None" = None,
 ) -> InterruptResponse:
     """One question at a time: numbered options, comma-separated for multi-select,
     blank defaults to the first option, any non-numeric line is free-text "Other"."""
     say = console.print if console is not None else print
-    ask = (lambda p: console.input(p)) if console is not None else input
+    ask = read_line or (console.input if console is not None else input)
 
     answers: dict[str, list[str] | str] = {}
     for q in req.payload.get("questions", []):
@@ -425,13 +435,14 @@ def _render_ask_user_question(
 
 
 def _render_plan_approval(
-    req: InterruptRequest, console: "Console | None" = None
+    req: InterruptRequest, console: "Console | None" = None,
+    *, read_line: "Callable[[str], str] | None" = None,
 ) -> InterruptResponse:
     """Print the plan, read one line: y/yes/approve → approve, anything else
     (including blank) → reject (fail-closed, mirrors the non-interactive default)."""
     plan = req.payload.get("plan", "")
     say = console.print if console is not None else print
-    ask = (lambda p: console.input(p)) if console is not None else input
+    ask = read_line or (console.input if console is not None else input)
 
     say(f"\n[bold yellow]Plan:[/bold yellow]\n{plan}" if console else f"\nPlan:\n{plan}")
     raw = ask("Approve this plan? [y/N]: ").strip().lower()

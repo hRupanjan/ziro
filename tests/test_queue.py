@@ -196,7 +196,7 @@ async def test_worker_pool_serializes_flavour_build_window(monkeypatch):
         def __init__(self, agent_id):
             self._agent_id = agent_id
 
-        async def ainvoke(self, invoke_input, cfg):
+        async def ainvoke(self, invoke_input, cfg, durability=None):
             return {"messages": [AIMessage(content="ok")]}
 
     def fake_build_graph(llm, store, cp, *, registry, profile, **kw):
@@ -273,7 +273,7 @@ async def test_worker_pool_build_lock_serializes_the_window(monkeypatch):
             pass
 
     class _FakeGraph:
-        async def ainvoke(self, invoke_input, cfg):
+        async def ainvoke(self, invoke_input, cfg, durability=None):
             return {"messages": [AIMessage(content="ok")]}
 
     monkeypatch.setattr(ap_mod, "get_agent_profile", lambda aid: _FakeProfile(aid))
@@ -548,7 +548,7 @@ def _patch_run_one_pipeline(monkeypatch, profile_factory, *, sleep: float = 0.0)
         def __init__(self, agent_id):
             self._agent_id = agent_id
 
-        async def ainvoke(self, invoke_input, cfg):
+        async def ainvoke(self, invoke_input, cfg, durability=None):
             captured[self._agent_id] = cfg
             return {"messages": [AIMessage(content="ok")]}
 

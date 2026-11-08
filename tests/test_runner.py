@@ -122,13 +122,13 @@ class _StubGraph:
         self.calls: list = []
         self._idx = 0
 
-    async def ainvoke(self, invoke_input, config=None):
+    async def ainvoke(self, invoke_input, config=None, durability=None):
         self.calls.append(invoke_input)
         result = self.script[min(self._idx, len(self.script) - 1)]
         self._idx += 1
         return result
 
-    async def astream(self, invoke_input, config=None, stream_mode=None):
+    async def astream(self, invoke_input, config=None, stream_mode=None, durability=None):
         self.calls.append(invoke_input)
         final = self.script[min(self._idx, len(self.script) - 1)]
         self._idx += 1
@@ -601,7 +601,7 @@ async def test_recursion_limit_notice_is_persisted(monkeypatch):
         def __init__(self):
             self.updates = []
 
-        async def ainvoke(self, invoke_input, config=None):
+        async def ainvoke(self, invoke_input, config=None, durability=None):
             raise GraphRecursionError("limit")
 
         async def aget_state(self, config):
@@ -633,7 +633,7 @@ async def test_recursion_limit_notice_is_truthful_and_flagged(monkeypatch):
                HumanMessage("fix all"), *_round(1), *_round(2), *_round(3)]
 
     class _LimitGraph:
-        async def ainvoke(self, invoke_input, config=None):
+        async def ainvoke(self, invoke_input, config=None, durability=None):
             raise GraphRecursionError("limit")
 
         async def aget_state(self, config):

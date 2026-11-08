@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import warnings
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -117,6 +117,7 @@ class Agent:
         self._thread_arg = thread
         self._user = user
         self._runner: "TurnRunner | None" = None
+        self._approval_consumer: asyncio.Task[None] | None = None
         from ziro.hooks.events import EventChannel  # light: no torch
 
         self._events = EventChannel()
@@ -232,9 +233,20 @@ class Agent:
             self._stack = AsyncExitStack()
             await self._stack.enter_async_context(runner.session())
             self._opened = True
+            open_session = getattr(runner, "open_session", None)
+            if open_session is not None:
+                self._approval_consumer = await open_session(self._renderer())
         return self
 
     async def _aclose(self) -> None:
+        queue = getattr(self._runner, "queue", None)
+        if queue is not None:
+            queue.close()
+        if self._approval_consumer is not None:
+            self._approval_consumer.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._approval_consumer
+            self._approval_consumer = None
         if self._pool is not None:
             await self._pool.stop()
             self._pool = None

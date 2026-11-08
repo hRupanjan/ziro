@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import contextlib
 import inspect
 import threading
 import uuid
@@ -144,7 +145,6 @@ async def _take_pending_turn(session: "ChatSession", console: Console) -> "Human
     first, else the plain human message. ``None`` when nothing was queued or the macro aborted."""
     import rich.markup
 
-    from ziro.graph.interrupts import render_interactive
     from ziro_cli.commands.macro_runner import finish_pending_macro
 
     async def _inline(c):  # type: ignore[no-untyped-def]
@@ -156,7 +156,9 @@ async def _take_pending_turn(session: "ChatSession", console: Console) -> "Human
         return human
     return await finish_pending_macro(
         session, macro,
-        approve=lambda req: asyncio.to_thread(render_interactive, req, console),
+        approve=lambda req: asyncio.wrap_future(
+            session.approval_queue.push(req, scope="session")
+        ),
         submit=_inline,
         notify=lambda s: console.print(f"[yellow]{rich.markup.escape(s)}[/yellow]"),
     )
@@ -181,7 +183,7 @@ async def chat(
     from ziro_cli.repl_input import ReplInput
     from ziro.core.agent_profiles import select_profile
     from ziro.core.config import get_langfuse_handler
-    from ziro.graph.interrupts import InterruptRequest, render_interactive, resume_value
+    from ziro.graph.interrupts import InterruptRequest, resume_value
     from ziro.graph.state import collect_turn_reply, extract_text
     from ziro.hooks.display import display_text
     from ziro.io.attachments import build_turn
@@ -234,6 +236,18 @@ async def chat(
             # The REPL's one terminal reader, shared with the slash commands that
             # need an answer (the producer below is its only reader).
             session.repl_input = repl_input
+            repl_input.on_stop = session.request_stop
+            from ziro.graph.approvals import ApprovalQueue, consume
+            from ziro.graph.interrupts import render_interactive
+            from ziro.runtime.turns import IndexMarker, TurnScope
+
+            if not hasattr(session, "approval_queue"):
+                session.approval_queue = ApprovalQueue()
+
+            approval_consumer = asyncio.create_task(consume(
+                session.approval_queue,
+                lambda req: render_interactive(req, read_line=repl_input.ask),
+            ))
             # Build llm / tool-registry / graph / config for the chosen agent.
             # rebuild_for_agent starts a fresh thread; honour an explicit --thread
             # by swapping it back in afterwards.
@@ -414,42 +428,59 @@ async def chat(
                 assert session.graph is not None  # built by rebuild_for_agent at startup
                 from ziro.graph.state import TURN_OVERRIDES_KEY
 
-                async with session.turn_overrides(
-                    getattr(human, "additional_kwargs", {}).get(TURN_OVERRIDES_KEY)
-                ):
-                    while True:
-                        try:
-                            result = await session.graph.ainvoke(invoke_input, config=session.config)
-                        except GraphRecursionError:
-                            # F27: stuck loop hit the super-step bound — surface partial
-                            # work + a readable notice instead of an opaque traceback.
-                            from langchain_core.messages import AIMessage
+                async with TurnScope(
+                    session.approval_queue, session.thread_id,
+                    marker=IndexMarker(session.thread_id),
+                ) as turn_scope:
+                    from ziro.graph.approvals import make_ask_human
 
-                            snap = await session.graph.aget_state(session.config)
-                            partial = list((snap.values or {}).get("messages", []))
-                            result = {
-                                "messages": [
-                                    *partial,
-                                    AIMessage(
-                                        content=(
-                                            "I stopped because I hit the step limit for "
-                                            "this turn without finishing: likely repeating "
-                                            "an approach that wasn't working. Let me know if "
-                                            "you'd like me to continue differently."
-                                        )
-                                    ),
-                                ]
-                            }
-                            break
-                        interrupts = result.get("__interrupt__")
-                        if not interrupts:
-                            break
-                        resume_map = {}
-                        for intr in interrupts:
-                            req = InterruptRequest(**intr.value)
-                            resp = render_interactive(req, console)
-                            resume_map[intr.id] = resume_value(req, resp)
-                        invoke_input = Command(resume=resume_map)
+                    session.config["configurable"].update({
+                        "ask_human": make_ask_human(
+                            session.approval_queue, scope=turn_scope.scope, depth=0, lineage=()
+                        ),
+                        "session_id": session.thread_id,
+                        "turn_id": turn_scope.turn_id,
+                    })
+                    async with session.turn_overrides(
+                        getattr(human, "additional_kwargs", {}).get(TURN_OVERRIDES_KEY)
+                        ):
+                        while True:
+                            try:
+                                result = await session.graph.ainvoke(
+                                    invoke_input, config=session.config, durability="sync"
+                                )
+                            except GraphRecursionError:
+                                # F27: stuck loop hit the super-step bound — surface partial
+                                # work + a readable notice instead of an opaque traceback.
+                                from langchain_core.messages import AIMessage
+
+                                snap = await session.graph.aget_state(session.config)
+                                partial = list((snap.values or {}).get("messages", []))
+                                result = {
+                                    "messages": [
+                                        *partial,
+                                        AIMessage(
+                                            content=(
+                                                "I stopped because I hit the step limit for "
+                                                "this turn without finishing: likely repeating "
+                                                "an approach that wasn't working. Let me know if "
+                                                "you'd like me to continue differently."
+                                            )
+                                        ),
+                                    ]
+                                }
+                                break
+                            interrupts = result.get("__interrupt__")
+                            if not interrupts:
+                                break
+                            resume_map = {}
+                            for intr in interrupts:
+                                req = InterruptRequest(**intr.value)
+                                resp = await asyncio.wrap_future(
+                                    session.approval_queue.push(req, scope=turn_scope.scope)
+                                )
+                                resume_map[intr.id] = resume_value(req, resp)
+                            invoke_input = Command(resume=resume_map)
 
                 # On a guardrail block the last message is the sole refusal; surface
                 # it verbatim. Otherwise assemble the whole turn so answer text the
@@ -550,6 +581,14 @@ async def chat(
                 stop.set()
                 producer.cancel()
                 repl_input.close()
+                if session.current_turn is not None and not session.current_turn.done():
+                    session.current_turn.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await session.current_turn
+                session.approval_queue.close()
+                approval_consumer.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await approval_consumer
                 # a queued command awaitable the loop never ran (a Ctrl-C, /quit): closed, never
                 # left for the GC to warn about
                 pending, session.pending_coro = session.pending_coro, None

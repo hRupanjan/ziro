@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
     from ziro.graph.interrupts import InterruptRequest, InterruptResponse
+    from ziro.graph.approvals import ApprovalQueue
     from ziro.hooks.runner import HookRunner
     from ziro.fs.models import FsConfig
     from ziro.io.attachments import AttachmentConfig
@@ -123,6 +124,7 @@ class ChatSession:
     # flavour-core (Phase B): the flavour selected at launch (None ⇒ no flavour
     # scoping — backward-compatible). Activated once in __post_init__.
     flavour: str | None = None
+    approval_queue: "ApprovalQueue" = field(init=False, repr=False)
 
     # the slash-command dispatch table (handlers reach it via session.commands)
     commands: "CommandRegistry | None" = None
@@ -212,6 +214,9 @@ class ChatSession:
         right overlay from turn one. Authoritative either way — a None flavour
         clears any leftover active flavour rather than silently inheriting one."""
         from ziro.runtime.runner import _activate_flavour
+        from ziro.graph.approvals import ApprovalQueue
+
+        self.approval_queue = ApprovalQueue()
 
         _activate_flavour(self.flavour)
         # plugin-config: resolve the plugin policy gate AFTER the flavour is
@@ -253,6 +258,8 @@ class ChatSession:
         cancelled, False if nothing was running. Safe to call from any task."""
         turn = self.current_turn
         if turn is not None and not turn.done():
+            if self.repl_input is not None:
+                self.repl_input.cancel_request()
             turn.cancel()
             return True
         return False
@@ -338,6 +345,7 @@ class ChatSession:
             "recursion_limit": _foreground_recursion_limit(self.profile),
             "configurable": {
                 "thread_id": self.thread_id,
+                "session_id": self.thread_id,
                 "user_id": self.user_id,
                 "agent_id": self.profile.agent_id,
                 # Gateway seam: memory/scratch resolvers read this instead of
