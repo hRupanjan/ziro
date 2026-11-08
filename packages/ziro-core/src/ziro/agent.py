@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from ziro.queue.worker import JobRegistry, WorkerPool
     from ziro.runtime.runner import TurnResult, TurnRunner
     from ziro.graph.interrupts import InterruptRequest, InterruptResponse
+    from ziro.graph.approvals import PendingRequest
     from ziro.sources import SkillDiscovery, Source
     from ziro.subagents.models import SpawnPolicy
 
@@ -206,6 +207,25 @@ class Agent:
         from ziro.graph.interrupts import render_non_interactive  # fail-closed deny
 
         return render_non_interactive
+
+    # ---- approval polling (F45 phase 3) -------------------------------------
+
+    def requests(self) -> "list[PendingRequest]":
+        """List the approval queue's pending requests, a frozen view each
+        (``seq``, ``req``, ``depth``, ``lineage``). For hosts that poll instead of
+        passing ``on_interrupt``; answer one with :meth:`answer`."""
+        from ziro.graph.approvals import PendingRequest
+
+        queue = self._ensure_runner().queue
+        return [
+            PendingRequest(seq=p.seq, req=p.req, depth=p.depth, lineage=p.lineage)
+            for p in queue.items()
+        ]
+
+    def answer(self, seq: int, resp: "InterruptResponse") -> bool:
+        """Answer the queued request with sequence ``seq``; ``False`` when it is
+        already gone (answered or cancelled)."""
+        return self._ensure_runner().queue.answer(seq, resp)
 
     # ---- lifecycle ---------------------------------------------------------
 
