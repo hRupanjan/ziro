@@ -27,7 +27,7 @@ from loguru import logger
 from pydantic import ValidationError
 
 from ziro.hooks.models import (
-    HONORED_VERBS, TOOL_EVENTS, CcHandler, HookContext, HookDecision, HookEvent, HookSpec, is_http_url,
+    HONORED_VERBS, TOOL_EVENTS, CcHandler, HookContext, HookDecision, HookEvent, HooksConfig, HookSpec, is_http_url,
 )
 
 if TYPE_CHECKING:
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "CC_EVENT_MAP", "CC_HANDLER_TYPES", "CcHandler", "CcHookResult", "allowed_env", "cap_hook_text", "cc_decision",
-    "cc_event_name", "cc_handler", "cc_hook_grants", "cc_hook_import_notes", "cc_hook_matches",
+    "cc_event_name", "cc_handler", "cc_hook_grants", "cc_hooks_config", "cc_hook_import_notes", "cc_hook_matches",
     "cc_matcher_note", "cc_stdin", "cc_tool_name", "effective_timeout", "hook_env", "if_rule_matches",
     "is_tool_failure", "match_cc_matcher", "parse_if_rule", "plugin_may_run", "plugin_option_env",
     "primary_argument", "project_dir", "run_cc_hook", "stop_async_hooks",
@@ -310,6 +310,31 @@ def effective_timeout(h: CcHandler) -> float:
     if h.hook_type == "prompt" or h.cc_event == "UserPromptSubmit":
         return 30.0
     return 600.0
+
+
+def cc_hooks_config(hooks: Mapping[str, list[dict[str, object]]], *, owner: str) -> HooksConfig | None:
+    """A child agent file's ``hooks:`` block as native shell hooks (the file is the user's or project's own, not
+    a plugin's), or ``None`` when no handler is runnable. Only ``command`` handlers run. A file ``Stop`` is the
+    child's own end, so it becomes ``subagent_stop``. A matcher is a ziro glob over the tool name; ``a|b`` is
+    two hooks. shortcut: no Claude Code regex or ``if:`` rule in a file hook, upgrade if agent files need them."""
+    specs: list[HookSpec] = []
+    for cc_event, groups in hooks.items():
+        event = HookEvent.subagent_stop if cc_event == "Stop" else CC_EVENT_MAP.get(cc_event)
+        if event is None or cc_event == "PostToolUseFailure":
+            continue
+        for group in groups:
+            handlers = group.get("hooks")
+            matcher = group.get("matcher")
+            matchers = [m for m in matcher.split("|") if m] if isinstance(matcher, str) else []
+            for raw in handlers if isinstance(handlers, list) else []:
+                h = cc_handler(cc_event, raw, plugin_root="") if isinstance(raw, Mapping) else None
+                if h is None or h.hook_type != "command" or h.if_rule:
+                    continue
+                for m in matchers or ["*"]:
+                    specs.append(HookSpec(
+                        name=f"{owner}:file:{cc_event}:{len(specs)}", event=event, matcher=m, shell=h.command,
+                        interpolate=False, use_bash=True, stdin="claude_code", timeout_s=effective_timeout(h)))
+    return HooksConfig(hooks=specs) if specs else None
 
 
 def cc_hook_import_notes(event: str, raw: Mapping[str, object]) -> list[str]:

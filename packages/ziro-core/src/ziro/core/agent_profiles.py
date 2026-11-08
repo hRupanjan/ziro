@@ -192,6 +192,9 @@ class AgentProfile:
     agent_shell: bool = False
     auto_compact_window: int | None = None
     agent_memory: "AgentMemory | None" = None
+    # F45 4.1: a native child file's ``permissionMode`` and ``hooks:`` (a plugin agent sets neither).
+    permission_mode: str | None = None
+    child_hooks: "HooksConfig | None" = None
     _trusted: bool | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -815,6 +818,8 @@ _REQUIRES_WARNED: set[tuple[str, str]] = set()
 # (agent_id, key) pairs already warned about as an untrusted project's ignored pin.
 _PIN_WARNED: set[tuple[str, str]] = set()
 
+_MODE_WARNED: set[tuple[str, str]] = set()  # (agent_id, value) pairs already warned about as an unknown permissionMode
+
 # ``.agent.md`` frontmatter an untrusted project's subagent may not set.
 UNTRUSTED_SUBAGENT_PINS = ("model", "provider", "reasoning_effort")
 
@@ -853,6 +858,14 @@ def subagent_profile(
             _PIN_WARNED.update((agent_id, k) for k in pinned)
             _config_log.warning("subagent %s in an untrusted project: ignoring %s", agent_id, ", ".join(pinned))
         frontmatter = {k: v for k, v in frontmatter.items() if k not in UNTRUSTED_SUBAGENT_PINS}
+    from ziro.hooks.cc import cc_hooks_config
+    from ziro.skills.frontmatter import parse_agent_frontmatter
+
+    agent_fm = parse_agent_frontmatter(frontmatter)
+    raw_mode = frontmatter.get("permissionMode")
+    if raw_mode is not None and agent_fm.permission_mode is None and (agent_id, str(raw_mode)) not in _MODE_WARNED:
+        _MODE_WARNED.add((agent_id, str(raw_mode)))
+        _config_log.warning("subagent %s: ignoring unknown permissionMode: %s", agent_id, raw_mode)
     return AgentProfile(
         agent_id=agent_id,
         name=_fm_str(frontmatter, "name") or agent_id,
@@ -868,6 +881,8 @@ def subagent_profile(
         omit_agents_md=_fm_bool(frontmatter, "omit_agents_md") or _fm_bool(frontmatter, "omitClaudeMd"),
         definition=definition,
         requires=requires,
+        permission_mode=agent_fm.permission_mode,
+        child_hooks=cc_hooks_config(agent_fm.hooks, owner=agent_id),
     )
 
 
