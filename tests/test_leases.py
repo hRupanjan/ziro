@@ -184,3 +184,43 @@ def test_a_live_lease_holder_is_never_offered_its_turn(tmp_path, monkeypatch):
     # the marker names a DEAD pid, but another live process holds an unexpired root lease: nothing is offered
     outcome, asked = _offer(tmp_path, monkeypatch, 2**30, _me("other-live"), time.time() + 1000)
     assert outcome == "none" and asked == []
+
+
+def test_a_second_live_process_cannot_enter_a_turn_on_the_same_root(tmp_path, monkeypatch):
+    from ziro.runtime.turns import IndexMarker, TurnBusy, TurnScope
+    from ziro.graph.approvals import ApprovalQueue
+    from ziro.state import threads_index
+
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    records = SqliteSpawnRecords(tmp_path / "checkpoints.db")
+    other = _me("other-live")  # a live process (this pid) with another owner id: not provably dead
+    assert records.claim_root("root", other.encode(), {"data_dir": "d", "user_id": "u", "session_id": "root"})
+    threads_index.open_turn("root", threads_index.TurnMarker("a-turn", os.getpid(), 0.0))
+
+    async def enter():
+        async with TurnScope(ApprovalQueue(), "root", marker=IndexMarker("root", records)):
+            raise AssertionError("the turn must not run")
+
+    with pytest.raises(TurnBusy):
+        asyncio.run(enter())
+    marker = threads_index.turn_marker("root")
+    assert marker is not None and marker.turn_id == "a-turn"  # the owner's marker is untouched
+    assert records.finish_root("root", other.encode())  # ... and so is its lease
+
+
+def test_a_dead_owners_root_lease_is_taken_by_the_next_turn(tmp_path, monkeypatch):
+    from ziro.runtime.turns import IndexMarker
+    from ziro.state import threads_index
+
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    records = SqliteSpawnRecords(tmp_path / "checkpoints.db")
+    dead = _me("dead", 2**30)  # its lease has not expired, but its process is gone
+    assert records.claim_root("root", dead.encode(), {"data_dir": "d", "user_id": "u", "session_id": "root"})
+    IndexMarker("root", records).open(threads_index.TurnMarker("new-turn", os.getpid(), 0.0))
+    marker = threads_index.turn_marker("root")
+    assert marker is not None and marker.turn_id == "new-turn"
+    keeper = leases.keeper_for(records)
+    assert keeper.owns("root")
+    keeper.close()

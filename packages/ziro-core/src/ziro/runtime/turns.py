@@ -22,7 +22,7 @@ import os
 import uuid
 from collections.abc import Awaitable, Callable
 from types import TracebackType
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol, cast
 
 from loguru import logger
 
@@ -36,6 +36,10 @@ if TYPE_CHECKING:
     from langgraph.store.base import BaseStore
 
     from ziro.subagents.records import SpawnRecordStore
+
+
+class TurnBusy(Exception):
+    """Another live process holds this thread's root lease: this turn does not start."""
 
 
 class MarkerStore(Protocol):
@@ -59,17 +63,28 @@ class IndexMarker:
 
     def open(self, marker: TurnMarker) -> None:
         if self.records is not None:
-            from ziro.core.paths import resolve_workspace_data_dir
-            from ziro.subagents.leases import keeper_for
-
-            keeper = keeper_for(self.records)
-            root = {"data_dir": str(resolve_workspace_data_dir()), "user_id": self.user_id, "session_id": self.thread_id}
-            if self.records.claim_root(self.thread_id, keeper.owner_key, root):
-                keeper.hold(self.thread_id)
-            else:  # another live process holds the thread: this turn runs without the lease
-                logger.warning("root lease for thread {} is held elsewhere", self.thread_id)
+            self._claim()
         open_turn(self.thread_id, marker)
 
+    def _claim(self) -> None:
+        """Take the root lease or raise ``TurnBusy``, before the marker is touched: a live owner's marker stays."""
+        from ziro.core.paths import resolve_workspace_data_dir
+        from ziro.subagents.leases import OwnerId, keeper_for
+
+        records = cast("SpawnRecordStore", self.records)
+        keeper = keeper_for(records)
+        root = {"data_dir": str(resolve_workspace_data_dir()), "user_id": self.user_id, "session_id": self.thread_id}
+        if not records.claim_root(self.thread_id, keeper.owner_key, root):
+            # not expired, but its owner may be provably gone (a crash a moment ago): take it from the dead one
+            held_by = records.owner_of(self.thread_id)
+            try:
+                previous = OwnerId.decode(held_by) if held_by else None
+            except (TypeError, ValueError):
+                previous = None
+            if previous is None or not keeper.try_take(self.thread_id, previous):
+                raise TurnBusy(f"thread {self.thread_id} is being run by another ziro process")
+            return
+        keeper.hold(self.thread_id)
     def close(self, turn_id: str) -> None:
         close_turn(self.thread_id, turn_id)
         _release_root(self.records, self.thread_id)
@@ -148,6 +163,8 @@ class TurnScope:
     async def __aenter__(self) -> TurnScope:
         try:
             self.marker.open(_this_process_marker(self.turn_id))
+        except TurnBusy:
+            raise  # another process owns the thread: starting would run two turns on one checkpoint thread
         except Exception as exc:  # noqa: BLE001 - a marker write must never end a turn
             logger.opt(exception=exc).warning(
                 "turn marker not written for thread {}: the turn runs unmarked", self.thread_id

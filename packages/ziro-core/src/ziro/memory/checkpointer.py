@@ -1,3 +1,4 @@
+import functools
 import json
 import shutil
 from contextlib import asynccontextmanager
@@ -18,10 +19,9 @@ async def get_checkpointer():
     data_dir = resolve_workspace_data_dir()
     data_dir.mkdir(parents=True, exist_ok=True)
     if config.use_production():
-        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
         from ziro.subagents.records import PostgresSpawnRecords
 
-        async with RetainingPostgresSaver.from_conn_string(config.get_database_url()) as cp:
+        async with _postgres_saver_class().from_conn_string(config.get_database_url()) as cp:
             await cp.setup()
             cp.spawn_records = PostgresSpawnRecords(config.get_database_url())
             await cp.spawn_records.setup()
@@ -49,7 +49,10 @@ async def _running_children(saver: object, thread_id: str) -> set[str]:
     if records is None:
         return set()
     if "::sub::" not in thread_id:
-        await records.delete_root(thread_id)
+        from ziro.state.threads_index import load_index
+
+        user = (load_index().get(thread_id) or {}).get("user")  # the records of this workspace and user only
+        await records.delete_root(thread_id, str(resolve_workspace_data_dir()), user if isinstance(user, str) else None)
         return set()
     return await records.running_child_threads()
 
@@ -195,37 +198,27 @@ class RetainingSqliteSaver(AsyncSqliteSaver):
                     await self.conn.commit()
 
 
-class RetainingPostgresSaver:
-    """Postgres saver that also removes namespaced child checkpoints."""
+@functools.cache
+def _postgres_saver_class():
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
-    def __init__(self, saver) -> None:
-        self._saver = saver
+    class RetainingPostgresSaver(AsyncPostgresSaver):
+        """Postgres saver that also removes namespaced child checkpoints (a saver, so ``build_graph`` takes it)."""
 
-    @classmethod
-    @asynccontextmanager
-    async def from_conn_string(cls, connection_string: str):
-        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+        async def adelete_thread(self, thread_id: str) -> None:
+            running = await _running_children(self, thread_id)
+            if thread_id in running:
+                return
+            await super().adelete_thread(thread_id)
+            keep = list(running)
+            async with self._cursor(pipeline=True) as cur:
+                for table in ("checkpoints", "checkpoint_blobs", "checkpoint_writes"):
+                    # starts_with is a literal prefix: "_" and "%" in a thread id are not wildcards
+                    await cur.execute(
+                        f"DELETE FROM {table} WHERE starts_with(thread_id, %s) AND NOT (thread_id = ANY(%s))",
+                        (f"{thread_id}::sub::", keep))
 
-        async with AsyncPostgresSaver.from_conn_string(connection_string) as saver:
-            yield cls(saver)
-
-    async def setup(self) -> None:
-        await self._saver.setup()
-
-    def __getattr__(self, name: str):
-        return getattr(self._saver, name)
-
-    async def adelete_thread(self, thread_id: str) -> None:
-        running = await _running_children(self, thread_id)
-        if thread_id in running:
-            return
-        await self._saver.adelete_thread(thread_id)
-        keep = list(running)
-        for table in ("checkpoints", "checkpoint_writes"):
-            await self._saver.conn.execute(
-                f"DELETE FROM {table} WHERE thread_id LIKE %s AND NOT (thread_id = ANY(%s))",
-                (f"{thread_id}::sub::%", keep))
-        await self._saver.conn.commit()
+    return RetainingPostgresSaver
 
 
 async def purge_thread(thread_id: str) -> None:

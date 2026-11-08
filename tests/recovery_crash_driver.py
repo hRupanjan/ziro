@@ -26,6 +26,7 @@ from ziro.permissions.models import PermissionPolicy
 from ziro.profiles.spec_profile import SpecProfile
 from ziro.runtime.runner import TurnRunner
 from ziro.spec import AgentSpec, ToolConfig
+from ziro.subagents.models import SpawnPolicy
 
 THREAD = "recovery-relaunch"
 PROMPT = "delegate this"
@@ -33,7 +34,9 @@ CRASH_DIR = "ZIRO_CRASH_DIR"
 # case -> (child tool calls, background spawn, where the process dies, interactive)
 #   prompt: the child's 1st permission prompt     tool: inside the child's 2nd call
 #   bgprompt: as prompt, for a background child   hold: blocks (until a file exists) in the prompt instead
+#   escalate: a foreground child that outlives the spawn timeout (the turn gets its handle), then the process dies
 CASES = {
+    "escalate": (["slow"], False, "escalate", True),
     "prompt": (["one"], False, "prompt", False),
     "tool": (["first", "second"], False, "tool:second", False),
     "bgprompt": (["one"], True, "prompt", True),
@@ -54,6 +57,9 @@ def _log(name: str, line: str) -> None:
 def child_action(label: str) -> str:
     """Record a side effect; die here for the case's call."""
     _log("runs.log", f"started:{label}")
+    if label == "slow" and os.environ.get("ZIRO_CRASH_CASE") == "escalate":
+        time.sleep(6)  # past the spawn timeout, after the turn got its handle
+        os._exit(1)
     if os.environ.get("ZIRO_CRASH_CASE") and CASES[os.environ["ZIRO_CRASH_CASE"]][2] == f"tool:{label}":
         os._exit(1)
     return f"result:{label}"
@@ -114,12 +120,13 @@ def install(patch=None) -> None:
 def runner_for(case: str) -> TurnRunner:
     worker = AgentSpec(
         name="worker", description="does the action", tools=ToolConfig(core=(child_action,)),
-        permissions=PermissionPolicy(ask=["custom:child_action"]),
+        permissions=PermissionPolicy(ask=[] if case == "escalate" else ["custom:child_action"]),
     )
     spec = AgentSpec(
         name="recovery-test",
         tools=ToolConfig(core=(child_action, "subagent:spawn_subagent", "subagent:read_subagent")),
         agents=(worker,),
+        subagents=SpawnPolicy(timeout_s=1.0) if case == "escalate" else None,  # only that case needs a short timeout
     )
     return TurnRunner(
         "user", agent=None, thread_id=THREAD, interactive=CASES[case][3], profile=SpecProfile(spec),
@@ -148,7 +155,7 @@ async def _child(case: str) -> None:
         while runner.queue.consumers == 0:
             await asyncio.sleep(0)
         await runner.run_turn(HumanMessage(PROMPT), renderer=render)
-        if CASES[case][1]:  # a background child outlives the turn; its prompt kills the process
+        if CASES[case][1] or where == "escalate":  # a background child outlives the turn and kills the process
             await asyncio.sleep(30)
         consumer.cancel()
     sys.exit(0 if where == "hold" else 3)  # every other case was supposed to die

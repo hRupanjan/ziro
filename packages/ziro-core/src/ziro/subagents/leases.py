@@ -18,6 +18,7 @@ from ziro.tools.procinfo import is_alive, proc_identity
 LEASE_SECONDS = 30.0
 RENEW_SECONDS = 10.0
 FRESH_SECONDS = 25.0
+LEASE_THREAD_NAME = "ziro-lease-keeper"  # the REPL routes this thread's log records to a file
 
 
 @dataclass(frozen=True)
@@ -73,7 +74,7 @@ class LeaseKeeper:
         self._held: dict[str, float] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="ziro-lease-keeper", daemon=True)
+        self._thread = threading.Thread(target=self._run, name=LEASE_THREAD_NAME, daemon=True)
 
     def start(self) -> None:
         if not self._thread.is_alive():

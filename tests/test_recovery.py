@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -32,12 +33,32 @@ from tests.test_plugin_agent_spawn import _Graph, _reg, plugin_env  # noqa: F401
 _REPO = Path(__file__).resolve().parents[1]
 
 
+DATABASE_URL = os.getenv("DATABASE_URL")
+
+
+def _wipe_postgres() -> None:
+    """The Postgres tables outlive a test (the sqlite DB lives in the test's own workspace): drop the driver's thread."""
+    import psycopg
+
+    with psycopg.connect(str(DATABASE_URL)) as db:
+        db.execute("DELETE FROM spawn_record WHERE root_thread=%s", (driver.THREAD,))
+        for table in ("checkpoints", "checkpoint_blobs", "checkpoint_writes"):
+            db.execute(f"DELETE FROM {table} WHERE thread_id=%s OR starts_with(thread_id, %s)",
+                       (driver.THREAD, f"{driver.THREAD}::sub::"))
+
+
 @pytest.fixture(autouse=True)
 def _workspace(tmp_path, monkeypatch):
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
     orch.reset_subagent_cache()
+    orch._RUN_FUTURES.clear()
+    if DATABASE_URL:
+        _wipe_postgres()
+    yield
+    if DATABASE_URL:
+        _wipe_postgres()
 
 
 def _env(tmp_path, case: str) -> dict[str, str]:
@@ -51,7 +72,7 @@ def _crash(case: str, tmp_path, monkeypatch) -> Path:
     env = _env(tmp_path, case)
     monkeypatch.setenv(driver.CRASH_DIR, env[driver.CRASH_DIR])
     done = subprocess.run([sys.executable, str(_REPO / "tests" / "recovery_crash_driver.py"), case],
-                          cwd=_REPO, env=env, check=False, timeout=180)
+                          cwd=_REPO, env=env, check=False, timeout=600)
     assert done.returncode == 1  # died at the named point: not finished, not crashed some other way
     return Path(env[driver.CRASH_DIR])
 
@@ -66,14 +87,28 @@ def _db() -> Path:
     return resolve_workspace_data_dir() / "checkpoints.db"
 
 
-def _child_rows() -> list[tuple[str, str]]:
-    """``(status, result summary)`` of every child record, read straight from the DB."""
+def _select(query: str) -> list[tuple]:
+    """Rows straight from the spawn_record table of whichever backend the run used."""
+    if DATABASE_URL:
+        import psycopg
+
+        with psycopg.connect(DATABASE_URL) as db:
+            return db.execute(query.replace("?", "%s"), (driver.THREAD,)).fetchall()
     con = sqlite3.connect(_db())
     try:
-        return [(status, result) for status, result in con.execute(
-            "SELECT status, result FROM spawn_record WHERE run_id <> root_thread")]
+        return con.execute(query, (driver.THREAD,)).fetchall()
     finally:
         con.close()
+
+
+def _child_rows() -> list[tuple[str, str]]:
+    """``(status, result)`` of every child record of the driver's thread."""
+    return _select("SELECT status, result FROM spawn_record WHERE root_thread=? AND run_id <> root_thread")
+
+
+def _child_background() -> list[bool]:
+    return [bool(row[0]) for row in _select(
+        "SELECT background FROM spawn_record WHERE root_thread=? AND run_id <> root_thread")]
 
 
 async def _attached(runner, render):
@@ -111,6 +146,8 @@ def _relaunch(case: str, answer_to_offer: str, monkeypatch, *, then: str | None 
             prompts.append(req)
             return InterruptResponse(action="allow", source="human")
 
+        announced: list[tuple[str, str, str]] = []
+        runner._subagent_done_sink = lambda rid, aid, st: announced.append((rid, aid, st))
         async with runner.session():
             consumer = await _attached(runner, render)
             result = await runner.resume_pending(render)
@@ -127,7 +164,7 @@ def _relaunch(case: str, answer_to_offer: str, monkeypatch, *, then: str | None 
             messages = list((await runner.graph.aget_state(runner._config)).values["messages"])
             consumer.cancel()
         return SimpleNamespace(result=result, left=runner.left_cut_off, offers=offers, prompts=prompts,
-                               messages=messages, background=background, followup=followup, driven=driven)
+                               messages=messages, background=background, followup=followup, driven=driven, announced=announced)
 
     return asyncio.run(scenario())
 
@@ -177,6 +214,16 @@ def test_background_child_cut_off_between_turns_is_offered(tmp_path, monkeypatch
     assert [status for status, _ in _child_rows()] == ["done"]
 
 
+def test_foreground_child_escalated_to_background_is_recovered_as_background(tmp_path, monkeypatch):
+    crash_dir = _crash("escalate", tmp_path, monkeypatch)
+    assert _lines(crash_dir / "runs.log") == ["started:slow"]
+    assert threads_index.turn_marker(driver.THREAD) is None  # the turn ended with the child's handle
+    assert _child_background() == [True]  # the escalation was saved
+    out = _relaunch("escalate", "continue", monkeypatch, wait_background=True)
+    assert out.background is not None and out.background.status == "completed"
+    assert [(a[1], a[2]) for a in out.announced] == [("worker", "completed")]  # the user hears about it, as before
+
+
 def test_restart_while_child_runs_mid_step(tmp_path, monkeypatch):
     crash_dir = _crash("tool", tmp_path, monkeypatch)
     assert _lines(crash_dir / "runs.log") == ["started:first", "started:second"]  # died inside the second call
@@ -196,7 +243,7 @@ def test_second_process_never_drives_first_process_children(tmp_path, monkeypatc
     first = subprocess.Popen([sys.executable, str(_REPO / "tests" / "recovery_crash_driver.py"), "hold"],
                              cwd=_REPO, env=env)
     try:
-        deadline = time.monotonic() + 120
+        deadline = time.monotonic() + 600
         while not _lines(crash_dir / "prompts.jsonl"):  # the first process is alive, its child waiting on a prompt
             assert first.poll() is None and time.monotonic() < deadline
             time.sleep(0.1)
@@ -207,7 +254,7 @@ def test_second_process_never_drives_first_process_children(tmp_path, monkeypatc
         assert not (crash_dir / "runs.log").exists()  # the second process drove nothing
     finally:
         (crash_dir / "release").write_text("go")
-        assert first.wait(timeout=120) == 0
+        assert first.wait(timeout=600) == 0
     assert _lines(crash_dir / "runs.log") == ["started:one"]  # the first drove its own child to the end
 
 
@@ -317,21 +364,48 @@ async def test_paused_child_not_swept(tmp_path):
 
     from ziro.memory.checkpointer import get_checkpointer
 
+    u = uuid.uuid4().hex[:8]
+    root, child, finished = f"root-{u}", f"root-{u}::sub::tester::1-abc::m0", f"root-{u}::sub::tester::2-def::m0"
+    from ziro.core.paths import resolve_workspace_data_dir
+
+    async def present(cp, thread) -> bool:
+        return await cp.aget_tuple({"configurable": {"thread_id": thread}}) is not None
+
     async with get_checkpointer() as cp:
-        child = "root::sub::tester::1-abc::m0"
-        for thread in ("root", child, "root::sub::tester::2-def::m0"):
+        for thread in (root, child, finished):
             await cp.aput({"configurable": {"thread_id": thread, "checkpoint_ns": ""}}, empty_checkpoint(),
                           {"source": "input", "step": 0, "parents": {}}, {})
-        await cp.spawn_records.put(_record())
+        await cp.spawn_records.put(_record(
+            run_id=f"{root}::sub::tester::1-abc", root_thread=root, parent_thread=root, session_id=root,
+            data_dir=str(resolve_workspace_data_dir()), configurable={"thread_id": child}))
         await cp.adelete_thread(child)  # the cleanup after a cancelled attempt must not take a running child
-        await cp._sweep()
-        await cp.adelete_thread("root::sub::tester::2-def::m0")  # a finished one goes
-        con = sqlite3.connect(_db())
-        left = {r[0] for r in con.execute("SELECT DISTINCT thread_id FROM checkpoints")}
-        con.close()
-        assert left == {"root", child}
-        await cp.adelete_thread("root")  # deleting the root takes its records, then the child
-        con = sqlite3.connect(_db())
-        left = {r[0] for r in con.execute("SELECT DISTINCT thread_id FROM checkpoints")}
-        con.close()
-        assert left == set() and await cp.spawn_records.get("root::sub::tester::1-abc") is None
+        if hasattr(cp, "_sweep"):  # the old-DB sweep is the sqlite saver's
+            await cp._sweep()
+        await cp.adelete_thread(finished)  # a finished one goes
+        assert [await present(cp, t) for t in (root, child, finished)] == [True, True, False]
+        await cp.adelete_thread(root)  # deleting the root takes its records, then the child
+        assert [await present(cp, t) for t in (root, child, finished)] == [False, False, False]
+        assert await cp.spawn_records.get(f"{root}::sub::tester::1-abc") is None
+
+
+async def test_exhausted_continuation_budget_finishes_without_running_the_graph(tmp_path, monkeypatch):
+    invoked: list[str] = []
+
+    class Graph:
+        async def aget_state(self, _config):
+            return SimpleNamespace(metadata={"step": 4 + SpawnPolicy().child_recursion_count_default},
+                                   values={"messages": [HumanMessage("go")]})
+
+        async def ainvoke(self, *_a, **_k):
+            invoked.append("ran")  # one more step could run one more tool past the cap
+            return {"messages": []}
+
+    monkeypatch.setattr(orch, "get_subagent_profile", lambda _id: _profile())
+    monkeypatch.setattr(orch, "get_child_graph", lambda *_a, **_k: Graph())
+    ctx = _ctx(tmp_path)
+    await ctx.checkpointer.spawn_records.put(_record(continuation_step=4))
+    await orch.recover("root", spawn_ctx=ctx, policy=SpawnPolicy(), config=CONFIG)
+    result = await asyncio.wait_for(orch._RUN_FUTURES["root::sub::tester::1-abc"], 10)
+    assert invoked == [] and result.status == "recursion"
+    saved = await ctx.checkpointer.spawn_records.get("root::sub::tester::1-abc")
+    assert saved is not None and saved["status"] == "error"

@@ -786,7 +786,7 @@ def _install_lsp_process_hooks() -> None:
 
 
 def _route_autoupdate_logging() -> None:
-    """Keep the plugin auto-update and LSP log lines off the REPL's (and a ``-p`` run's) console.
+    """Keep the plugin auto-update, LSP and lease-renewal log lines off the REPL's (and a ``-p`` run's) console.
 
     Those threads log through loguru (they never write stderr themselves), and loguru's default
     sink would print their lines in the middle of a prompt. Only those threads' records are
@@ -799,6 +799,7 @@ def _route_autoupdate_logging() -> None:
     from ziro.core.paths import resolve_workspace_data_dir
     from ziro.lsp import LSP_THREAD_NAME
     from ziro.plugins.autoupdate import THREAD_NAME
+    from ziro.subagents.leases import LEASE_THREAD_NAME
 
     try:
         logger.remove(0)  # loguru's default stderr sink
@@ -809,13 +810,18 @@ def _route_autoupdate_logging() -> None:
         return str(r["name"]).startswith("ziro.lsp") or r["thread"].name == LSP_THREAD_NAME
 
     # diagnose=False: a traceback must not print the values of local variables (a plugin secret, a key)
-    logger.add(sys.stderr, diagnose=False, filter=lambda r: r["thread"].name != THREAD_NAME and not _lsp(r))
+    def _lease(r) -> bool:
+        return r["thread"].name == LEASE_THREAD_NAME
+
+    logger.add(sys.stderr, diagnose=False,
+               filter=lambda r: r["thread"].name != THREAD_NAME and not _lsp(r) and not _lease(r))
     log_dir = resolve_workspace_data_dir() / "logs"
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
         logger.add(str(log_dir / "plugin-autoupdate.log"), level="INFO", diagnose=False,
                    filter=lambda r: r["thread"].name == THREAD_NAME)
         logger.add(str(log_dir / "lsp.log"), level="INFO", diagnose=False, filter=_lsp)
+        logger.add(str(log_dir / "leases.log"), level="INFO", diagnose=False, filter=_lease)
     except OSError:
         pass  # no log file: the threads' lines are dropped, never printed
 

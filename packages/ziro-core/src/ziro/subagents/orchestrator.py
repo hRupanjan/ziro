@@ -51,6 +51,7 @@ from ziro.graph.state import collect_turn_reply, extract_text, is_synthetic_huma
 from ziro.memory.models import MemoryConfig
 from ziro.memory.write_scopes import ALL_KINDS, child_write_kinds, kinds_from
 from ziro.subagents.ceiling import SpawnCeiling, default_spawn_ceiling
+from ziro.subagents.leases import LeaseLost
 from ziro.subagents.models import SpawnPolicy, SubagentModelDefault, SubagentRunResult
 from ziro.subagents.structured import FALLBACK_SUFFIX, SUBMIT_INSTRUCTION, accepted_result, schema_problem
 
@@ -704,16 +705,24 @@ class _Durable:
         self.keeper = keeper_for(records)
         self.owner = self.keeper.owner_key
 
-    async def start(self, fields: Mapping[str, object]) -> None:
-        """Write the record (running, leased) before the child starts, and keep its lease."""
+    def owns(self) -> bool:
+        """Whether this process still holds the child's lease: the tool node asks before each call."""
+        return self.keeper.owns(self.run_id)
+
+    async def start(self, fields: Mapping[str, object]) -> bool:
+        """Write the record (running, leased) before the child starts, and keep its lease.
+
+        False when either failed: a child nothing recorded or fenced must not run, since a crash or a
+        takeover would then find nothing to reattach to or to stop."""
         from ziro.subagents.leases import LEASE_SECONDS
 
         try:
             await self.records.put({**fields, "run_id": self.run_id, "status": "running", "owner": self.owner,
                                     "lease_until": time.time() + LEASE_SECONDS})
-            await asyncio.to_thread(self.keeper.hold, self.run_id)
+            return await asyncio.to_thread(self.keeper.hold, self.run_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("spawn record for {} not written: {}", self.run_id, type(exc).__name__)
+            return False
 
     async def step(self, value: int) -> None:
         try:
@@ -988,7 +997,7 @@ async def run_subagent(
     # ``skills:`` allowlist. Threaded into the child config so its search_skills /
     # load_skill_ref see only those skills. Empty list ⇒ unscoped (full library).
     child_skills = list(getattr(child_profile, "skills", []) or [])
-    from ziro.graph.approvals import ASK_HUMAN_KEY
+    from ziro.graph.approvals import ASK_HUMAN_KEY, OWNS_KEY
 
     parent_ask = cfg.get(ASK_HUMAN_KEY)
     wait_clock = cfg.get("_wait_clock")
@@ -1130,6 +1139,7 @@ async def run_subagent(
                 "parent_thread_id": parent_thread,
                 "root_thread": cfg.get("root_thread", parent_thread),
                 "child_tool_ran": tool_ran,
+                **({OWNS_KEY: durable.owns} if durable is not None else {}),
                 **({"_wait_clock": wait_clock} if wait_clock is not None else {}),
                 **({ASK_HUMAN_KEY: child_ask} if child_ask is not None else {}),
                 "session_id": session_id,
@@ -1147,10 +1157,14 @@ async def run_subagent(
         }
 
         if durable is not None and call is not None:
-            await durable.start(_record_fields(
+            started = await durable.start(_record_fields(
                 call, run_id=run_id, cfg=cfg, parent_thread=parent_thread, agent_id=agent_id, task=task, depth=depth + 1,
                 attempt=i, model=model, provider=active_provider, route=route, effort=reasoning_effort, fmt=fmt,
                 child_config=child_config, ceiling_rights=ceiling_rights, session_id=session_id))
+            if not started:
+                return SubagentRunResult(
+                    run_id=run_id, agent_id=agent_id, status="error", withheld=reported, model=model, **shown,
+                    summary="This subagent could not be recorded, so it was not started.", error="spawn record unavailable")
 
         async def finish(result: SubagentRunResult) -> SubagentRunResult:
             """Save the result before the thread goes (the cleanup skips a running child); a taken lease stops us."""
@@ -1180,6 +1194,8 @@ async def run_subagent(
             ))
         except GraphBubbleUp:
             raise   # HITL interrupt / command — propagate, never fail over
+        except LeaseLost:
+            return _lost(run_id, agent_id)  # another process drives this child now: nothing more from here
         except Exception as exc:  # noqa: BLE001 — a provider/model error → try the next candidate
             last_error = exc
             logger.warning("subagent run {} on model {} failed: {}; failing over", run_id, model, exc)
@@ -1234,8 +1250,7 @@ async def _run_recovered(
     its stored rights (they only narrow) and an untrusted project or a headless run keeps a plugin agent
     toolless. It continues its own checkpointed thread with ``ainvoke(None)``: the journal stops re-runs
     and a pending gate asks again through the queue."""
-    from ziro.graph.approvals import ASK_HUMAN_KEY, CHILD_TOOL_RAN_KEY
-    from ziro.subagents.leases import LeaseLost
+    from ziro.graph.approvals import ASK_HUMAN_KEY, CHILD_TOOL_RAN_KEY, OWNS_KEY
     from ziro.subagents.routes import Route
 
     records = cast("SpawnRecordStore", _records(spawn_ctx))
@@ -1303,14 +1318,17 @@ async def _run_recovered(
     skill_lib = _child_skill_library(root_cfg, spawn_ctx, profile)
     conf.update({
         "memory_write_kinds": kinds_from(conf.get("memory_write_kinds")), "skill_library": skill_lib,
-        "_wait_clock": wait_clock, CHILD_TOOL_RAN_KEY: tool_ran, "lease_owns": lambda: durable.keeper.owns(run_id),
+        "_wait_clock": wait_clock, CHILD_TOOL_RAN_KEY: tool_ran, OWNS_KEY: durable.owns,
         **({ASK_HUMAN_KEY: child_ask} if child_ask is not None else {}),
         **({"event_channel": root_cfg["event_channel"]} if root_cfg.get("event_channel") is not None else {}),
     })
     step, has_messages = await _state_of(graph, child_config)
     # what is left of the current continuation (a Stop hook gives each one a fresh budget)
     used = max(0, step - int(cast("int", record.get("continuation_step")) or 0))
-    child_config["recursion_limit"] = max(1, policy.child_recursion_count_default - used)
+    remaining = policy.child_recursion_count_default - used
+    if remaining <= 0:  # another step could run another tool past the cap
+        return await stop("Child hit its step limit before finishing.", "recursion")
+    child_config["recursion_limit"] = remaining
     child_config["callbacks"] = config.get("callbacks", [])
     child_config["metadata"] = {**config.get("metadata", {}), "subagent_run_id": run_id, "subagent_depth": depth,
                                 "subagent_model": model, "recovered": True}
@@ -1352,6 +1370,19 @@ async def _run_recovered(
 
 def _user_of(config: "RunnableConfig") -> str:
     return str((config.get("configurable") or {}).get("user_id", "default"))
+
+
+async def mark_detached(spawn_ctx: SpawnContext, run_id: str) -> None:
+    """A foreground child escalated to a background handle: its record says so, so a restart recovers it as one."""
+    records = _records(spawn_ctx)
+    if records is None or run_id not in _RUN_FUTURES:
+        return
+    from ziro.subagents.leases import keeper_for
+
+    try:
+        await records.set_background(run_id, keeper_for(records).owner_key, True)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("background state for {} not saved: {}", run_id, type(exc).__name__)
 
 
 async def orphaned_children(spawn_ctx: SpawnContext, root_thread: str, user_id: str) -> list[dict[str, object]]:

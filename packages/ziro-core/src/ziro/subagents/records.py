@@ -48,6 +48,13 @@ def _jsonable(value: object) -> object:
     raise TypeError(f"{type(value).__name__} is not stored in a spawn record")
 
 
+def _jsonb(encoded: object):
+    """A JSON column's parameter for psycopg, which will not adapt a bare dict or list."""
+    from psycopg.types.json import Jsonb
+
+    return Jsonb(json.loads(str(encoded)))
+
+
 def _dumps(value: object) -> str:
     return json.dumps(value, separators=(",", ":"), default=_jsonable)
 
@@ -79,11 +86,13 @@ class SpawnRecordStore(Protocol):
                            parent_position: int, task_index: int) -> dict[str, object] | None: ...
     async def set_result(self, run_id: str, owner: str, status: str, result: object) -> bool: ...
     async def running_for_root(self, root_thread: str, data_dir: str, user_id: str) -> list[dict[str, object]]: ...
-    async def delete_root(self, root_thread: str) -> None: ...
+    async def delete_root(self, root_thread: str, data_dir: str, user_id: str | None = None) -> None: ...
     async def running_child_threads(self) -> set[str]: ...
     async def set_continuation(self, run_id: str, owner: str, step: int) -> bool: ...
+    async def set_background(self, run_id: str, owner: str, background: bool) -> bool: ...
     def claim_root(self, run_id: str, owner: str, root: Mapping[str, object]) -> bool: ...
     def finish_root(self, run_id: str, owner: str) -> bool: ...
+    def owner_of(self, run_id: str) -> str | None: ...
     def renew_lease(self, run_id: str, owner: str) -> bool: ...
     def try_take(self, run_id: str, owner: str, dead_owner: str | None = None) -> bool: ...
 
@@ -149,9 +158,10 @@ class SqliteSpawnRecords:
                 rows = await cur.fetchall()
         return [_decode(row) for row in rows]
 
-    async def delete_root(self, root_thread: str) -> None:
+    async def delete_root(self, root_thread: str, data_dir: str, user_id: str | None = None) -> None:
         async with self._connect() as db:
-            await db.execute("DELETE FROM spawn_record WHERE root_thread=?", (root_thread,))
+            await db.execute("DELETE FROM spawn_record WHERE root_thread=? AND data_dir=? AND (? IS NULL OR user_id=?)",
+                             (root_thread, data_dir, user_id, user_id))
             await db.commit()
 
     async def running_child_threads(self) -> set[str]:
@@ -167,6 +177,18 @@ class SqliteSpawnRecords:
                                    (step, run_id, owner))
             await db.commit()
             return cur.rowcount == 1
+
+    async def set_background(self, run_id: str, owner: str, background: bool) -> bool:
+        async with self._connect() as db:
+            cur = await db.execute("UPDATE spawn_record SET background=? WHERE run_id=? AND owner=?",
+                                   (int(background), run_id, owner))
+            await db.commit()
+            return cur.rowcount == 1
+
+    def owner_of(self, run_id: str) -> str | None:
+        with contextlib.closing(self._sync()) as db:
+            row = db.execute("SELECT owner FROM spawn_record WHERE run_id=?", (run_id,)).fetchone()
+        return row[0] if row else None
 
     def renew_lease(self, run_id: str, owner: str) -> bool:
         with contextlib.closing(self._sync()) as db:
@@ -227,7 +249,7 @@ class PostgresSpawnRecords:
         value = _encode(record)
         async with await self._connect() as db:
             names = ",".join(_FIELDS)
-            vals = [json.loads(str(value[k])) if k in _JSON_FIELDS and value.get(k) is not None else value.get(k) for k in _FIELDS]
+            vals = [_jsonb(value[k]) if k in _JSON_FIELDS and value.get(k) is not None else value.get(k) for k in _FIELDS]
             await db.execute(f"INSERT INTO spawn_record ({names}) VALUES ({','.join('%s' for _ in _FIELDS)}) ON CONFLICT(run_id) DO UPDATE SET " + ",".join(f"{k}=EXCLUDED.{k}" for k in _FIELDS[1:]), vals)
             await db.commit()
 
@@ -248,16 +270,17 @@ class PostgresSpawnRecords:
 
     async def set_result(self, run_id: str, owner: str, status: str, result: object) -> bool:
         async with await self._connect() as db:
-            cur = await db.execute("UPDATE spawn_record SET status=%s,result=%s WHERE run_id=%s AND owner=%s", (status, _dumps(result), run_id, owner))
+            cur = await db.execute("UPDATE spawn_record SET status=%s,result=%s WHERE run_id=%s AND owner=%s", (status, _jsonb(_dumps(result)), run_id, owner))
             await db.commit()
             return cur.rowcount == 1
 
     async def running_for_root(self, root_thread: str, data_dir: str, user_id: str) -> list[dict[str, object]]:
         return await self._query(f"SELECT {','.join(_FIELDS)} FROM spawn_record WHERE root_thread=%s AND data_dir=%s AND user_id=%s AND status='running' AND run_id<>root_thread", (root_thread, data_dir, user_id))
 
-    async def delete_root(self, root_thread: str) -> None:
+    async def delete_root(self, root_thread: str, data_dir: str, user_id: str | None = None) -> None:
         async with await self._connect() as db:
-            await db.execute("DELETE FROM spawn_record WHERE root_thread=%s", (root_thread,))
+            await db.execute("DELETE FROM spawn_record WHERE root_thread=%s AND data_dir=%s AND (%s::text IS NULL OR user_id=%s)",
+                             (root_thread, data_dir, user_id, user_id))
             await db.commit()
 
     async def running_child_threads(self) -> set[str]:
@@ -273,6 +296,19 @@ class PostgresSpawnRecords:
             cur = await db.execute("UPDATE spawn_record SET continuation_step=%s WHERE run_id=%s AND owner=%s", (step, run_id, owner))
             await db.commit()
             return cur.rowcount == 1
+
+    async def set_background(self, run_id: str, owner: str, background: bool) -> bool:
+        async with await self._connect() as db:
+            cur = await db.execute("UPDATE spawn_record SET background=%s WHERE run_id=%s AND owner=%s", (background, run_id, owner))
+            await db.commit()
+            return cur.rowcount == 1
+
+    def owner_of(self, run_id: str) -> str | None:
+        import psycopg
+
+        with psycopg.connect(self.connection_string) as db:
+            row = db.execute("SELECT owner FROM spawn_record WHERE run_id=%s", (run_id,)).fetchone()
+        return row[0] if row else None
 
     def renew_lease(self, run_id: str, owner: str) -> bool:
         import psycopg

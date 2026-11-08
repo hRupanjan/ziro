@@ -150,3 +150,84 @@ async def test_record_keeps_every_child_config_key_but_the_live_ones(tmp_path, m
     saved = await ctx.checkpointer.spawn_records.find_by_call("root", "ai1", 0, 0)
     assert saved is not None and set(saved["configurable"]) == set(seen) - LIVE_KEYS
     assert saved["configurable"]["root_thread"] == "root" and saved["depth"] == 1
+
+
+def _real_child(tmp_path, monkeypatch, on_model_call):
+    """A real child graph with a tool ``act``; ``on_model_call`` runs when the model is first asked."""
+    from langchain_core.tools import tool
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from ziro.graph.graph import build_graph
+    from ziro.permissions.models import PermissionPolicy
+    from ziro.profiles.spec_profile import SpecProfile
+    from ziro.spec import AgentSpec, ToolConfig
+
+    ran: list[str] = []
+
+    @tool
+    def act(target: str) -> str:
+        """Do the thing."""
+        ran.append(target)
+        return "done"
+
+    class Model:
+        def bind_tools(self, *_a, **_k):
+            return self
+
+        def with_retry(self, *_a, **_k):
+            return self
+
+        def invoke(self, messages, *_a, **_k):
+            from langchain_core.messages import ToolMessage
+
+            if any(isinstance(m, ToolMessage) for m in messages):
+                return AIMessage("finished")
+            on_model_call()
+            return AIMessage("", tool_calls=[{"name": "act", "args": {"target": "prod"}, "id": "c1", "type": "tool_call"}])
+
+        async def ainvoke(self, messages, *_a, **_k):
+            return self.invoke(messages)
+
+    spec = AgentSpec(name="tester", tools=ToolConfig(core=(act,)), permissions=PermissionPolicy(default_action="allow"))
+    graph = build_graph(Model(), InMemoryStore(), InMemorySaver(), profile=SpecProfile(spec))
+    monkeypatch.setattr(orch, "get_subagent_profile", lambda _id: _profile())
+    monkeypatch.setattr(orch, "get_child_graph", lambda *_a, **_k: graph)
+    ctx = SpawnContext(llm=object(), store=InMemoryStore(), checkpointer=_Saver(tmp_path / "checkpoints.db"),
+                       registry=ToolRegistry())
+    return ctx, ran
+
+
+async def test_first_driver_whose_lease_was_taken_runs_no_more_tools(tmp_path, monkeypatch):
+    """A process suspended past its lease wakes up: the child it was driving must not run its next tool."""
+    from ziro.subagents import leases
+
+    holder: dict = {}
+
+    def suspended_and_taken():
+        records = holder["ctx"].checkpointer.spawn_records
+        keeper = leases.keeper_for(records)
+        run_id = next(iter(orch._RUN_FUTURES))
+        assert records.try_take(run_id, "another-process", dead_owner=keeper.owner_key)  # another process took it
+        real_clock = leases._lease_clock
+        monkeypatch.setattr(leases, "_lease_clock", lambda: real_clock() + 100)  # ... while this one slept
+
+    ctx, ran = _real_child(tmp_path, monkeypatch, suspended_and_taken)
+    holder["ctx"] = ctx
+    result = await asyncio.wait_for(orch.run_subagent("tester", "go", state={}, config=_config(), spawn_ctx=ctx,
+                                                      policy=SpawnPolicy()), 30)
+    assert ran == []  # the tool never ran
+    assert result.status == "error" and "took over" in result.summary
+    saved = await ctx.checkpointer.spawn_records.find_by_call("root", "ai1", 0, 0)
+    assert saved is not None and saved["owner"] == "another-process" and saved["status"] == "running"
+
+
+async def test_child_is_not_started_without_its_record_and_lease(tmp_path, monkeypatch):
+    ctx, child = _setup(tmp_path, monkeypatch)
+
+    async def refuse(_record):
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(ctx.checkpointer.spawn_records, "put", refuse)
+    child.gate.set()
+    result = await orch.run_subagent("tester", "go", state={}, config=_config(), spawn_ctx=ctx, policy=SpawnPolicy())
+    assert child.starts == [] and result.status == "error"  # nothing unrecorded runs, so nothing can be lost

@@ -52,6 +52,7 @@ from ziro.subagents.orchestrator import (
     get_background_subagent,
     kill_background_subagent,
     load_transcript,
+    mark_detached,
     read_background_subagent,
     run_subagents,
     start_background_subagent,
@@ -351,6 +352,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
                     tool_call_id=tool_call_id,
                 )]})
             bg.detached = True
+            await mark_detached(spawn_ctx, bg.run_id)  # a restart then recovers it as a background child
             return Command(update={"messages": [ToolMessage(
                 f"[subagent {agent_id} exceeded {policy.timeout_s:g}s; still running "
                 f"as {handle!r}. Wait for it with read_subagent({handle!r}, wait_s=60); stop with "
