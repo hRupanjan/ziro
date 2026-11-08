@@ -4768,3 +4768,25 @@ async def test_approval_modal_shows_every_option_button_whole(width, options):
             assert button.region.width >= len(str(button.label)) + 2  # not clipped to a stub
         app.screen.action_cancel()
         await pilot.pause()
+
+
+async def test_resume_modal_is_centered_on_the_screen():
+    from ziro_cli.tui.modals import ResumeTurnModal
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        req = InterruptRequest(
+            kind=InterruptKind.RESUME_TURN,
+            reason="The last turn on this thread was cut off. Continue it?",
+            payload={"finished_calls": []},
+            options=["continue", "leave"],
+            default_action="leave",
+        )
+        app.run_worker(app.push_screen_wait(_shown(ResumeTurnModal, req)))
+        await pilot.pause()
+        box, screen = app.screen.query_one("#modal").region, app.screen.region
+        assert abs((box.x - screen.x) - (screen.right - box.right)) <= 1
+        assert abs((box.y - screen.y) - (screen.bottom - box.bottom)) <= 1
+        app.screen.finish(InterruptResponse(action="leave", source="human"))
+        await pilot.pause()

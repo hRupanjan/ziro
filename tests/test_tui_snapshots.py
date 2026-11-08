@@ -177,6 +177,25 @@ def test_approval_modal(snap_compare):
                         run_before=run_before)
 
 
+def test_resume_turn_modal(snap_compare):
+    from ziro.graph.interrupts import InterruptKind, InterruptRequest
+
+    async def run_before(pilot):
+        from ziro_cli.tui.modals import ResumeTurnModal
+        req = InterruptRequest(
+            kind=InterruptKind.RESUME_TURN,
+            reason="The last turn on this thread was cut off. Continue it?",
+            payload={"finished_calls": []}, options=["continue", "leave"], default_action="leave")
+        pilot.app.run_worker(pilot.app._approve(req))
+        for _ in range(20):
+            if isinstance(pilot.app.screen, ResumeTurnModal):
+                break
+            await pilot.pause()
+        await pilot.pause()
+
+    assert snap_compare(snap_app_factory(), terminal_size=(100, 30), run_before=run_before)
+
+
 def test_approval_modal_queue(snap_compare):
     """Two requests queued: one modal with the "1 of 2" counter, "deny" focused (it opened on its own)."""
     from ziro.graph.interrupts import InterruptKind, InterruptRequest
