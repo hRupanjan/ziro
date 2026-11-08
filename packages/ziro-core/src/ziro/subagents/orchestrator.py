@@ -34,11 +34,14 @@ import uuid
 from collections import OrderedDict
 from collections.abc import Collection, Iterable, Mapping
 import dataclasses
+import threading
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Literal, TypedDict, cast
 
 from langchain_core.messages import HumanMessage
 from langgraph.errors import GraphBubbleUp, GraphRecursionError
+from langgraph.types import Command
 from loguru import logger
 
 from ziro.core.agent_profiles import AgentProfile, get_subagent_profile, list_subagent_profiles
@@ -65,6 +68,44 @@ if TYPE_CHECKING:
 
 
 MAX_SUBAGENT_STOP_CONTINUATIONS = 10  # each child ainvoke gets a fresh step budget, so a Stop hook is bounded here
+
+
+class WaitClock:
+    """Elapsed run time excluding this run's and its descendants' approval waits."""
+
+    def __init__(self, parent: "WaitClock | None" = None) -> None:
+        self.parent = parent
+        self.loop = asyncio.get_running_loop()
+        self.started_at = time.monotonic()
+        self.changed = asyncio.Event()
+        self.waited = 0.0
+        self.open_waits = 0
+        self._opened_at: float | None = None
+        self._lock = threading.Lock()
+
+    def open(self) -> None:
+        self._change(1)
+
+    def close(self) -> None:
+        self._change(-1)
+
+    def _change(self, delta: int) -> None:
+        with self._lock:
+            was_open = self.open_waits > 0
+            self.open_waits = max(0, self.open_waits + delta)
+            if not was_open and self.open_waits:
+                self._opened_at = time.monotonic()
+            elif was_open and not self.open_waits and self._opened_at is not None:
+                self.waited += time.monotonic() - self._opened_at
+                self._opened_at = None
+        self.loop.call_soon_threadsafe(self.changed.set)
+        if self.parent is not None:
+            self.parent._change(delta)
+
+    def running(self, now: float) -> float:
+        with self._lock:
+            waited = self.waited + (now - self._opened_at if self._opened_at is not None else 0.0)
+        return max(0.0, now - self.started_at - waited)
 
 
 @dataclass
@@ -596,6 +637,8 @@ async def run_subagent(
     # The ledger count alone repeats: a background run never writes the ledger, so two runs could share an id,
     # one overwriting the other's transcript and resuming its child thread. The suffix makes it unique (#223).
     run_id = f"{parent_thread}::sub::{agent_id}::{spawns_used + 1}-{uuid.uuid4().hex[:12]}"
+    if isinstance(cfg.get("subagent_run_id"), str):
+        run_id = cfg["subagent_run_id"]
     # A routed parent's checked pair binds a child that picks no route: policy allowed that pair,
     # not the instance's other tiers (#223).
     route = route or cfg.get("route")
@@ -663,6 +706,14 @@ async def run_subagent(
     # ``skills:`` allowlist. Threaded into the child config so its search_skills /
     # load_skill_ref see only those skills. Empty list ⇒ unscoped (full library).
     child_skills = list(getattr(child_profile, "skills", []) or [])
+    from ziro.graph.approvals import ASK_HUMAN_KEY
+
+    parent_ask = cfg.get(ASK_HUMAN_KEY)
+    wait_clock = cfg.get("_wait_clock")
+    child_ask = parent_ask.child(
+        agent_id, run_id, depth + 1, max_requests=policy.max_child_requests,
+        clock=wait_clock,
+    ) if parent_ask is not None and callable(getattr(parent_ask, "child", None)) else None
     # Memory write ceiling (C3): the child's kinds = its own write_scopes
     # (default: its own agent scope) intersected with this run's kinds, plus its
     # own agent scope. A parent that is itself a child passes its own threaded
@@ -788,6 +839,8 @@ async def run_subagent(
                 # recover it). active_ids_from_configurable reads this first.
                 "plugin_active_ids": sorted(_parent_active_ids(cfg)),
                 "parent_thread_id": parent_thread,
+                **({ASK_HUMAN_KEY: child_ask} if child_ask is not None else {}),
+                **({"session_id": cfg["session_id"]} if cfg.get("session_id") else {}),
                 **({"event_channel": cfg["event_channel"]} if cfg.get("event_channel") is not None else {}),
                 **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
                 **({"response_format": fmt} if fmt is not None else {}),
@@ -803,11 +856,40 @@ async def run_subagent(
 
         # LangGraph warns on stderr when there is no checkpointer to apply it to
         durability: Literal["sync"] | None = "sync" if spawn_ctx.checkpointer is not None else None
+        waited = False
+        raw_interrupt_note = ""
         try:
             # Fresh, EMPTY child state — parent history never crosses the boundary. One checkpoint per
             # run (an interrupt still saves); nothing reads the thread once the run ends (#241).
             final = await child_graph.ainvoke({"messages": [HumanMessage(content=first_message)]}, child_config,
                                               durability=durability)
+            while isinstance(final, dict) and final.get("__interrupt__"):
+                from ziro.graph.approvals import label_request
+                from ziro.graph.interrupts import InterruptRequest, InterruptResponse, resume_value
+
+                interrupted = final["__interrupt__"]
+                intr = interrupted[0]
+                req = InterruptRequest.model_validate(intr.value)
+                labelled = label_request(req, agent_id, run_id, depth + 1)
+                if spawn_ctx.checkpointer is None:
+                    response = InterruptResponse(action="deny", source="policy")
+                    raw_interrupt_note += (
+                        f"\n[An approval request from this subagent was answered automatically "
+                        f"with '{response.action}'; no one was asked.]"
+                    )
+                elif child_ask is not None:
+                    waited = True
+                    response = await asyncio.wrap_future(child_ask.push(req))
+                else:
+                    response = InterruptResponse(action="deny", source="policy")
+                    raw_interrupt_note += (
+                        "\n[An approval request from this subagent was answered automatically "
+                        "with 'deny'; no one was asked.]"
+                    )
+                final = await child_graph.ainvoke(
+                    Command(resume={intr.id: resume_value(labelled, response)}), child_config,
+                    durability=durability,
+                )
         except asyncio.CancelledError:
             await _drop_child_thread(spawn_ctx.checkpointer, child_config)
             raise
@@ -824,6 +906,12 @@ async def run_subagent(
             last_error = exc
             logger.warning("subagent run {} on model {} failed: {}; failing over", run_id, model, exc)
             await _drop_child_thread(spawn_ctx.checkpointer, child_config)
+            if waited:
+                return SubagentRunResult(
+                    run_id=run_id, agent_id=agent_id, status="error",
+                    summary="Child failed after an approval wait; it was not restarted.",
+                    error=str(exc), withheld=reported, model=model, **shown,
+                )
             continue
 
         messages = final.get("messages", []) if isinstance(final, dict) else []
@@ -856,6 +944,9 @@ async def run_subagent(
                     break
                 messages = final.get("messages", []) if isinstance(final, dict) else messages
         summary, artifacts = _extract_handoff(messages)
+        if child_ask is not None:
+            summary += child_ask.automatic_note
+        summary += raw_interrupt_note
         structured = accepted_result(messages) if fmt is not None else None
         if fmt is not None and structured is None:
             summary = f"{summary}\n{FALLBACK_SUFFIX}"
@@ -950,6 +1041,8 @@ class BackgroundSubagent:
         on_done=None,
         detached: bool = True,
         initial_status: str = "running",
+        wait_clock: WaitClock | None = None,
+        approval_queue: object | None = None,
     ):
         self.run_id = run_id
         self.status = initial_status  # queued | running | completed | failed | cancelled
@@ -957,6 +1050,8 @@ class BackgroundSubagent:
         # True only when the run actually detached. A child awaited inline stays
         # False so it never consumes the max_background budget.
         self.detached = detached
+        self.wait_clock = wait_clock
+        self.approval_queue = approval_queue
         self._on_done = on_done
         self._task = asyncio.ensure_future(coro)
         self._task.add_done_callback(self._finish)
@@ -1001,6 +1096,8 @@ class BackgroundSubagent:
                 logger.warning("on_subagent_done sink error: {}", exc)
 
     def cancel(self) -> None:
+        if self.approval_queue is not None:
+            self.approval_queue.cancel_runs({self.run_id})  # type: ignore[attr-defined]
         if not self._task.done():
             self._task.cancel()
 
@@ -1081,6 +1178,16 @@ def start_background_subagent(
     _SUB_SEQ[thread_id] = n
     handle = f"sub_{n}"
     snapshot = dict(state)
+    configurable = dict((config.get("configurable") or {}))
+    config = {**config, "configurable": configurable}
+    wait_clock = WaitClock(configurable.get("_wait_clock"))
+    configurable["_wait_clock"] = wait_clock
+    configurable["subagent_run_id"] = (
+        f"{thread_id}::sub::{agent_id}::{len(snapshot.get('subagent_runs', []) or []) + 1}-"
+        f"{uuid.uuid4().hex[:12]}"
+    )
+    ask = configurable.get("ask_human")
+    approval_queue = getattr(ask, "_queue", None)
     holder: list[BackgroundSubagent] = []
     route_kw = _route_kw(route, effort, response_format)
 
@@ -1104,10 +1211,12 @@ def start_background_subagent(
 
     bg = BackgroundSubagent(
         _body(),
-        run_id=f"{thread_id}::bg::{agent_id}::{n}",
+        run_id=configurable["subagent_run_id"],
         on_done=on_done,
         detached=detached,
         initial_status="queued" if gate_parallel else "running",
+        wait_clock=wait_clock,
+        approval_queue=approval_queue,
     )
     holder.append(bg)
     _SUB_BG.setdefault(thread_id, {})[handle] = bg

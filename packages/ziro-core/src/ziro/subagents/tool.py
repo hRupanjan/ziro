@@ -302,9 +302,47 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
 
         bg = get_background_subagent(thread_id, handle)
         assert bg is not None  # just registered
+        done_t = asyncio.ensure_future(bg.wait())
         try:
-            await asyncio.wait_for(bg.wait(), policy.timeout_s)
-        except asyncio.TimeoutError:
+            timed_out = False
+            while not done_t.done():
+                clock = bg.wait_clock
+                now = time.monotonic()
+                running = clock.running(now) if clock is not None else now
+                remaining = policy.timeout_s - running
+                if remaining <= 0:
+                    timed_out = True
+                    break
+                if clock is not None:
+                    clock.changed.clear()
+                    changed_t = asyncio.ensure_future(clock.changed.wait())
+                    timeout = None if clock.open_waits else remaining
+                    waiters = {done_t, changed_t}
+                else:
+                    changed_t = None
+                    timeout = remaining
+                    waiters = {done_t}
+                try:
+                    await asyncio.wait(waiters, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    if changed_t is not None and not changed_t.done():
+                        changed_t.cancel()
+            if not timed_out:
+                await done_t
+        except asyncio.CancelledError:
+            if not done_t.done():
+                done_t.cancel()
+            # The turn itself was cancelled while we awaited inline. The child is
+            # stopped with its exact queue scope so no approval is stranded.
+            if bg.status == "running":
+                kill_background_subagent(thread_id, handle)
+            else:
+                drop_background_subagent(thread_id, handle)
+            raise
+        finally:
+            if not done_t.done():
+                done_t.cancel()
+        if timed_out:
             # Headless cannot poll a handle, and `never` opted out of detaching,
             # so both cancel instead of escalating.
             if not interactive or policy.background == "never":
@@ -329,18 +367,6 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
                 f"kill_subagent({handle!r}).]",
                 tool_call_id=tool_call_id,
             )]})
-        except asyncio.CancelledError:
-            # The turn itself was cancelled while we awaited inline. bg.wait()
-            # shields the child's task, so it keeps running; without this the
-            # registry entry would strand forever with detached=False, never
-            # tripping the cap and never leaving _SUB_BG. Reclaim it: kill a
-            # still-running child, drop one that finished in the meantime.
-            if bg.status == "running":
-                kill_background_subagent(thread_id, handle)
-            else:
-                drop_background_subagent(thread_id, handle)
-            raise
-
         result = bg.result
         drop_background_subagent(thread_id, handle)
         if result is None:
