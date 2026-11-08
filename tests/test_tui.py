@@ -4503,8 +4503,16 @@ async def test_typed_answer_kept_when_request_arrives():
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        app.query_one(ChatInput).value = "half a sentence"
+        inp = app.query_one(ChatInput)
+        inp.value = "half a sentence"
+        inp.focus()
         _push_from_thread(runner.queue, _perm())
+        # While typing, the unsolicited request badges the footer instead of
+        # stealing focus, so the typed answer is untouched.
+        footer = app.query_one(StatusFooter)
+        assert await _until(pilot, lambda: "requests (ctrl+r)" in footer.last_text)
+        assert not _on_modal(app)
+        await pilot.press("ctrl+r")
         assert await _until(pilot, lambda: _on_modal(app))
         await _press_option(app, pilot, "deny")
         assert await _until(pilot, lambda: not _on_modal(app))
@@ -4654,3 +4662,42 @@ async def test_stop_during_macro_approval_keeps_modal_worker_usable(monkeypatch)
         assert await _until(pilot, lambda: _on_modal(app))
         await _press_option(app, pilot, "deny")
         assert await _until(pilot, lambda: fut.done())
+
+
+# ---- F45 task 3.1: typing badge ----
+
+async def test_badge_while_typing():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        inp = app.query_one(ChatInput)
+        inp.value = "drafting a reply"
+        inp.focus()
+        footer = app.query_one(StatusFooter)
+        _push_from_thread(runner.queue, _perm())
+        assert await _until(pilot, lambda: "requests (ctrl+r)" in footer.last_text)
+        await pilot.pause()
+        assert not _on_modal(app)  # the badge, not the modal, while the user is typing
+        assert "1 requests (ctrl+r)" in footer.last_text
+
+
+async def test_ctrl_r_opens_modal():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    app._modal_clock = _stepping_clock()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        inp = app.query_one(ChatInput)
+        inp.value = "drafting a reply"
+        inp.focus()
+        footer = app.query_one(StatusFooter)
+        fut = _push_from_thread(runner.queue, _perm())
+        assert await _until(pilot, lambda: "requests (ctrl+r)" in footer.last_text)
+        assert not _on_modal(app)
+        await pilot.press("ctrl+r")
+        assert await _until(pilot, lambda: _on_modal(app))
+        assert "requests (ctrl+r)" not in footer.last_text  # the badge cleared once shown
+        await _press_option(app, pilot, "allow")
+        assert await _until(pilot, lambda: fut.done())
+        assert fut.result() == InterruptResponse(action="allow", source="human")

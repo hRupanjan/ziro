@@ -337,6 +337,11 @@ class ApprovalQueue:
         with self._lock:
             return len(self._items)
 
+    def items(self) -> list[Pending]:
+        """A snapshot of the queued items (the shown one included), in consume order."""
+        with self._lock:
+            return sorted(self._items, key=_key)
+
     # ---- internals (the caller holds the lock) ----
 
     def _pop_seq_locked(self, seq: int) -> Pending | None:

@@ -926,6 +926,8 @@ class StatusFooter(Static):
         # indicator (prefix) and the session identity. They are kept as state and
         # re-composed on every change so a startup tick never wipes the identity.
         self._startup: dict | None = None
+        # F45: the "N requests (ctrl+r)" badge shown while the user is typing.
+        self._request_badge: str = ""
 
     def _bind_store(self, store: "UIStore") -> None:
         """Repaint session identity from the store."""
@@ -985,6 +987,11 @@ class StatusFooter(Static):
         self._startup = status
         self._recompose()
 
+    def set_request_badge(self, text: str) -> None:
+        """F45: show or clear the ``N requests (ctrl+r)`` badge while the user is typing."""
+        self._request_badge = text
+        self._recompose()
+
     def _startup_prefix(self) -> str | None:
         """The ``● warming model · MCP 3/5 connected · 1 failed…`` indicator, or None
         when startup has settled / no status is set."""
@@ -1014,6 +1021,9 @@ class StatusFooter(Static):
         """Compose the two concerns — startup prefix + session line — into one line.
         Each is independent state, so a startup tick never clobbers the identity."""
         line = self._session_line
+        if self._request_badge:
+            color = active().primary
+            line = f"[{color}]\\[{escape_markup(self._request_badge)}][/{color}]  {line}"
         prefix = self._startup_prefix()
         if prefix:
             line = f"{prefix}  [dim]|[/dim]  {line}"
