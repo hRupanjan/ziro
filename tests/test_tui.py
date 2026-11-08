@@ -1079,7 +1079,7 @@ async def test_approval_modal_labels_session_grant():
         from textual.widgets import Button, Static
 
         button = app.screen.query_one("#opt-allow_session", Button)
-        assert str(button.label) == "Allow for this session, all agents"
+        assert str(button.label) == "Allow for session"
         assert any("Lasts until this thread is deleted." in str(widget.render())
                    for widget in app.screen.query(Static))
         app.screen.action_cancel()
@@ -4742,3 +4742,29 @@ async def test_continued_turn_streams_and_shows_its_reply(cross):
     finally:
         loop.call_soon_threadsafe(loop.stop)
         thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("options", [["allow", "allow_session", "deny"], ["allow", "allow_session", "deny", "allow_always"]])
+@pytest.mark.parametrize("width", [80, 140])
+async def test_approval_modal_shows_every_option_button_whole(width, options):
+    from textual.widgets import Button
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test(size=(width, 30)) as pilot:
+        await pilot.pause()
+        req = InterruptRequest(
+            kind=InterruptKind.TOOL_PERMISSION,
+            reason="Approve tool call: web_fetch",
+            options=options,
+            default_action="deny",
+        )
+        app.run_worker(app.push_screen_wait(_shown(ApprovalModal, req)))
+        await pilot.pause()
+        inner = app.screen.query_one("#modal").content_region
+        buttons = list(app.screen.query(Button))
+        assert len(buttons) == len(options)
+        for button in buttons:
+            assert inner.contains_region(button.region), (button.id, button.region, inner)
+            assert button.region.width >= len(str(button.label)) + 2  # not clipped to a stub
+        app.screen.action_cancel()
+        await pilot.pause()

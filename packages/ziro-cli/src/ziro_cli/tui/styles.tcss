@@ -172,6 +172,9 @@ OAuthPromptModal, PluginPanel, PluginInfoModal, PluginConfigModal {
     padding: 1 2;
 }
 
+/* Four option buttons (allow, session, deny, always) need 61 columns of the box. */
+ApprovalModal #modal { width: 68; }
+
 #reason {
     color: $foreground;
     padding-top: 1;
