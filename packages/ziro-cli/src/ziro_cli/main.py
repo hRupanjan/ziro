@@ -239,7 +239,7 @@ async def chat(
             repl_input.on_stop = session.request_stop
             from ziro.graph.approvals import ApprovalQueue, consume
             from ziro.graph.interrupts import render_interactive
-            from ziro.runtime.turns import IndexMarker, TurnScope
+            from ziro.runtime.turns import IndexMarker, TurnBusy, TurnScope
 
             if not hasattr(session, "approval_queue"):
                 session.approval_queue = ApprovalQueue()
@@ -596,6 +596,9 @@ async def chat(
                     session.current_turn = turn
                     try:
                         should_quit = await turn
+                    except TurnBusy as exc:  # another process runs this thread: one line, the prompt returns
+                        console.print(str(exc), style="yellow", markup=False, soft_wrap=True)
+                        should_quit = False
                     except asyncio.CancelledError:
                         console.print("[meta]■ stopped[/meta]\n")
                         should_quit = False
@@ -1304,6 +1307,7 @@ def main() -> None:
             OutputStyleUnavailable,
             print_once,
         )
+        from ziro.runtime.turns import TurnBusy
         from ziro.state.env_store import load_env_layers
         from ziro.state.users import last_user
 
@@ -1346,6 +1350,9 @@ def main() -> None:
             ))
         except OutputStyleUnavailable:
             # The stderr warning was already printed by the engine.
+            sys.exit(1)
+        except TurnBusy as exc:  # plain text on stderr: stdout stays empty (and clean JSON with --json)
+            print(str(exc), file=sys.stderr)
             sys.exit(1)
         except Exception as exc:  # noqa: BLE001 — match chat_once's error contract
             print(json.dumps({"error": str(exc)}), file=sys.stderr)

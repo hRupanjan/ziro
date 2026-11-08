@@ -38,8 +38,19 @@ if TYPE_CHECKING:
     from ziro.subagents.records import SpawnRecordStore
 
 
+TURN_BUSY_MESSAGE = (
+    "This thread has a turn running in another ziro process. Wait for it to finish, or open another thread."
+)
+
+
 class TurnBusy(Exception):
-    """Another live process holds this thread's root lease: this turn does not start."""
+    """Another live process holds this thread's root lease: this turn does not start.
+
+    Raised by ``TurnScope`` before the turn's marker is touched. The TUI, the REPL and ``ziro -p`` catch it and
+    say ``TURN_BUSY_MESSAGE``; the SDK (``Agent.turn``/``aturn``) lets it propagate."""
+
+    def __init__(self, message: str = TURN_BUSY_MESSAGE) -> None:
+        super().__init__(message)
 
 
 class MarkerStore(Protocol):
@@ -82,7 +93,7 @@ class IndexMarker:
             except (TypeError, ValueError):
                 previous = None
             if previous is None or not keeper.try_take(self.thread_id, previous):
-                raise TurnBusy(f"thread {self.thread_id} is being run by another ziro process")
+                raise TurnBusy()
             return
         keeper.hold(self.thread_id)
     def close(self, turn_id: str) -> None:

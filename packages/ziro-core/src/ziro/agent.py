@@ -315,7 +315,11 @@ class Agent:
         self, message: str, *, attach: Optional[list[str]] = None, user: Optional[str] = None
     ) -> "TurnResult":
         """Full ``TurnResult`` (guardrail flags, interrupts, raw state).
-        ``to_json()`` is the exact chat_once contract."""
+        ``to_json()`` is the exact chat_once contract.
+
+        Raises ``ziro.runtime.turns.TurnBusy`` when another ziro process is running a turn on this
+        thread (it holds the thread's lease): nothing ran and the other turn is untouched. Wait and
+        retry, or use another thread."""
         self._bind_user(user)
         await self._aopen()
         self._check_loop()
@@ -326,6 +330,7 @@ class Agent:
     def turn(
         self, message: str, *, attach: Optional[list[str]] = None, user: Optional[str] = None
     ) -> "TurnResult":
+        """Blocking ``aturn``; raises ``ziro.runtime.turns.TurnBusy`` under the same condition."""
         return self._submit(self.aturn(message, attach=attach, user=user))
 
     async def aresume_cut_off(self, *, user: Optional[str] = None) -> "TurnResult | None":
