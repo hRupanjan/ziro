@@ -212,12 +212,15 @@ persona + running compaction summary into the system prompt each call.
 
 Per-agent, config-driven overlay **on top of** the F06 permission layer — modes only re-shape
 `deny`/`ask`/`allow` globs, no graph-topology or `AgentState` change. `ModeSpec` presets:
-`passthrough`/`readonly`/`confirm`/`auto`, each with a `note` injected into the system prompt and a
+`passthrough`/`readonly`/`confirm`/`auto`/`accept_edits`, each with a `note` injected into the system prompt and a
 `badge_color` the TUI renders. Shipped in `agents/default/modes_policy.yaml`: `normal` (passthrough),
 `plan` (readonly + `plan_gate`, `exec_mode: ask`), `auto` (no confirmation), `ask` (confirm per call).
 `plan_gate: true` registers `exit_plan_mode(plan=…)` — calling that tool is the ONLY approved exit from
 plan mode; a plan written as prose strands the turn. `mutating_globs` (default `fs_write:*`, `shell:*`)
 defines what `readonly`/`confirm` clamp. Enforcement lives in `ziro/permissions/mode.py`.
+A subagent runs the parent's mode unless its file sets `permissionMode` (`child_mode_token`: a parent `readonly`
+pins it, a parent `auto` gives it `auto`, `bypassPermissions` is ignored, an untrusted project's value only
+tightens); `run_subagent` passes `parent_mode`/`child_mode`/`child_mode_untrusted` in the child config.
 
 ## Progressive tool loading
 

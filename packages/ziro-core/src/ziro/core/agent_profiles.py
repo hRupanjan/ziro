@@ -195,6 +195,7 @@ class AgentProfile:
     # F45 4.1: a native child file's ``permissionMode`` and ``hooks:`` (a plugin agent sets neither).
     permission_mode: str | None = None
     child_hooks: "HooksConfig | None" = None
+    untrusted_project: bool = False  # the file is in a project that is not trusted: its mode only tightens
     _trusted: bool | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -850,7 +851,8 @@ def subagent_profile(
     if unwarned:
         _REQUIRES_WARNED.update((agent_id, u) for u in unwarned)
         _config_log.warning("subagent %s: ignoring unknown requires: %s", agent_id, ", ".join(unwarned))
-    if agent_md_path is not None and _is_within(agent_md_path, _untrusted_project_ziro()):
+    untrusted = agent_md_path is not None and _is_within(agent_md_path, _untrusted_project_ziro())
+    if untrusted:
         # The pins outrank the user's ``model_defaults``, so they wait for trust (#222).
         pinned = [k for k in UNTRUSTED_SUBAGENT_PINS
                   if frontmatter.get(k) is not None and (agent_id, k) not in _PIN_WARNED]
@@ -883,6 +885,7 @@ def subagent_profile(
         requires=requires,
         permission_mode=agent_fm.permission_mode,
         child_hooks=cc_hooks_config(agent_fm.hooks, owner=agent_id),
+        untrusted_project=untrusted,
     )
 
 

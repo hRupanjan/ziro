@@ -339,6 +339,30 @@ async def test_recursion_budget_counts_steps_since_continuation(tmp_path, monkey
     assert seen["limit"] == policy.child_recursion_count_default - (9 - 4)  # this continuation's steps, not the whole run's
 
 
+async def test_recovered_child_keeps_its_mode(tmp_path, monkeypatch):
+    """The stored config carries the child's mode keys (plain strings), so the rebuilt child runs the same mode (4.2)."""
+    from ziro.permissions.mode import resolve_spec
+
+    seen: dict[str, object] = {}
+
+    class Graph:
+        async def aget_state(self, _config):
+            return SimpleNamespace(metadata={"step": 1}, values={"messages": [HumanMessage("go")]})
+
+        async def ainvoke(self, _input, config, **_kw):
+            seen["spec"] = resolve_spec(config, None)
+            return {"messages": [HumanMessage("go"), AIMessage("done")]}
+
+    monkeypatch.setattr(orch, "get_subagent_profile", lambda _id: _profile())
+    monkeypatch.setattr(orch, "get_child_graph", lambda *_a, **_k: Graph())
+    ctx = _ctx(tmp_path)
+    conf = {**_record()["configurable"], "scoped_skills": [], "parent_mode": "passthrough", "child_mode": "acceptEdits"}
+    await ctx.checkpointer.spawn_records.put(_record(configurable=conf))
+    await orch.recover("root", spawn_ctx=ctx, policy=SpawnPolicy(), config=CONFIG)
+    await asyncio.wait_for(orch._RUN_FUTURES["root::sub::tester::1-abc"], 10)
+    assert seen["spec"].preset == "accept_edits"
+
+
 async def test_recovered_plugin_agent_stays_toolless_headless(tmp_path, monkeypatch, plugin_env):
     allowed: list[set[str]] = []
 

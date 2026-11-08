@@ -4,8 +4,9 @@ from __future__ import annotations
 from typing import Literal
 
 from pydantic import BaseModel
+from pydantic.json_schema import SkipJsonSchema
 
-Preset = Literal["passthrough", "readonly", "confirm", "auto"]
+Preset = Literal["passthrough", "readonly", "confirm", "auto", "accept_edits"]
 BadgeColor = Literal["steel", "amber", "red", "muted"]
 
 
@@ -20,6 +21,7 @@ class ModeSpec(BaseModel):
     exec_mode: str = ""
     note: str = ""
     badge_color: BadgeColor | None = None
+    ask_denies: SkipJsonSchema[bool] = False  # a subagent's `dontAsk` (F45): an ask resolves to deny; never in a file
 
     def badge(self) -> str:
         return self.label or self.name.upper()

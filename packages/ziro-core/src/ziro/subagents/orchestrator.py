@@ -1073,6 +1073,14 @@ async def run_subagent(
     # a descendant keeps at least its parent's narrowing; a plugin agent never sees the user's or project's notes
     child_memory = getattr(child_profile, "agent_memory", None) or cfg.get("agent_memory") or ("project" if owner else None)
     first_message = _preloaded_task(task, child_profile, skill_lib)
+    from ziro.permissions.mode import mode_token, resolve_spec
+
+    # 8.1: the child's mode is the parent's unless its file says otherwise (resolve_spec reads these three keys)
+    child_modes: dict[str, object] = {"parent_mode": mode_token(resolve_spec(config, spawn_ctx.ceiling.modes_config))}
+    if file_mode := getattr(child_profile, "permission_mode", None):
+        child_modes["child_mode"] = file_mode
+        if getattr(child_profile, "untrusted_project", False):
+            child_modes["child_mode_untrusted"] = True
     if spawn_ctx.runner is not None:
         try:
             from ziro.context.render import escape_context
@@ -1131,6 +1139,7 @@ async def run_subagent(
                 **({"agent_memory": child_memory} if child_memory else {}),
                 "skill_library": skill_lib,
                 "plugins_headless": cfg.get("plugins_headless", True),
+                **child_modes,
                 **({"turn_exclude_tools": turn_exclude} if turn_exclude else {}),
                 # Thread-scoped plugins: the child inherits the PARENT thread's active
                 # set (its own `::` thread is never indexed, so the resolver couldn't
