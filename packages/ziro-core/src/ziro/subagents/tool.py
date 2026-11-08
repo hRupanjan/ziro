@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, cast
 
 if TYPE_CHECKING:
     from ziro.sources import SubagentLibrary
@@ -289,8 +289,12 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
                 tool_call_id=tool_call_id,
             )]})
 
+        child_config = {**config, "configurable": {
+            **(config.get("configurable") or {}), "_spawn_call_id": tool_call_id,
+        }}
+
         handle = start_background_subagent(
-            agent_id, task, state=state, config=config,
+            agent_id, task, state=state, config=cast(RunnableConfig, child_config),
             spawn_ctx=spawn_ctx, policy=policy,
             on_done=getattr(spawn_ctx, "on_subagent_done", None),
             detached=detach, route=chosen, effort=effort, response_format=response_format,
@@ -451,8 +455,11 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
                 {"run_id": f"__pending_{j}", "agent_id": "?", "status": "pending", "summary": ""}
                 for j in range(i)
             ]
+            child_config = {**config, "configurable": {
+                **(config.get("configurable") or {}), "_spawn_call_id": f"{tool_call_id}:{i}",
+            }}
             handles.append(start_background_subagent(
-                str(t["agent_id"]), str(t["task"]), state=local_state, config=config,
+                str(t["agent_id"]), str(t["task"]), state=local_state, config=cast(RunnableConfig, child_config),
                 spawn_ctx=spawn_ctx, policy=policy,
                 on_done=getattr(spawn_ctx, "on_subagent_done", None),
                 detached=True, gate_parallel=True, route=t.get("route"), effort=t.get("effort"),

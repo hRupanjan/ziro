@@ -32,6 +32,7 @@ INTERRUPTED = (
     "check the current state before retrying."
 )
 PROMPT_TOOLS = frozenset({"clarify:ask_user_question", "handoff:request_handoff", "mode:exit_plan_mode"})
+REATTACH_TOOLS = frozenset({"subagent:spawn_subagent", "subagent:dispatch_subagents"})
 
 
 class JournaledFailure(Exception):

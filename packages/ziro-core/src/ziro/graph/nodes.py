@@ -18,7 +18,7 @@ from langgraph.store.base import BaseStore
 
 # STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
 from ziro.graph.interrupts import CURRENT_CALL, MisroutedAnswer, ToolCall
-from ziro.graph.journal import INTERRUPTED, PROMPT_TOOLS, CallJournal
+from ziro.graph.journal import INTERRUPTED, PROMPT_TOOLS, REATTACH_TOOLS, CallJournal
 from ziro.graph.journal import replay as journal_replay
 from ziro.graph.state import HOOK_BLOCK_TAG, MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, STOP_CONTINUE_TAG, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
 from ziro.io.media import is_media_block
@@ -1317,7 +1317,7 @@ def make_dynamic_tool_node(
             if run_key and journal is not None:
                 run_entry = journal.entry(run_key)
                 if run_entry is not None:
-                    if run_entry["state"] == "started":
+                    if run_entry["state"] == "started" and name not in REATTACH_TOOLS:
                         plans.append(ToolMessage(INTERRUPTED, tool_call_id=call_id, status="error"))
                     else:
                         plans.append((name, call_id, qname, tool_source, args, None, None))
@@ -1620,7 +1620,7 @@ def make_dynamic_tool_node(
                 "ask_user_question", "request_handoff", "exit_plan_mode"}
             jkey = journal.key(call_id, name) if journal is not None else ""
             saved = journal.entry(jkey) if journal is not None else None
-            if saved is not None and saved["state"] == "started":
+            if saved is not None and saved["state"] == "started" and name not in REATTACH_TOOLS:
                 out_messages.append(ToolMessage(INTERRUPTED, tool_call_id=call_id, status="error"))
                 continue
             if git_check is not None and (ran_any or call_id in revalidate_git) and saved is None:

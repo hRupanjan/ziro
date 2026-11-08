@@ -643,6 +643,9 @@ async def run_subagent(
     run_id = f"{parent_thread}::sub::{agent_id}::{spawns_used + 1}-{uuid.uuid4().hex[:12]}"
     if isinstance(cfg.get("subagent_run_id"), str):
         run_id = cfg["subagent_run_id"]
+    elif isinstance(cfg.get("_spawn_call_id"), str):
+        token = hashlib.sha256(cfg["_spawn_call_id"].encode()).hexdigest()[:12]
+        run_id = f"{parent_thread}::sub::{agent_id}::{spawns_used + 1}-{token}"
     # A routed parent's checked pair binds a child that picks no route: policy allowed that pair,
     # not the instance's other tiers (#223).
     route = route or cfg.get("route")
@@ -1151,6 +1154,7 @@ async def await_with_wait_clock(bg: BackgroundSubagent, timeout_s: float) -> boo
 # Process-lifetime registry: {thread_id: {handle: BackgroundSubagent}}.
 _SUB_BG: dict[str, dict[str, BackgroundSubagent]] = {}
 _SUB_SEQ: dict[str, int] = {}
+_RUN_FUTURES: dict[str, asyncio.Future[SubagentRunResult]] = {}
 
 # Per-thread fan-out semaphore for detached dispatch, plus the size it was built
 # with. Sized from max_parallel on first use; cleared with the thread's runs in
@@ -1232,6 +1236,19 @@ def start_background_subagent(
         f"{thread_id}::sub::{agent_id}::{len(snapshot.get('subagent_runs', []) or []) + 1}-"
         f"{uuid.uuid4().hex[:12]}"
     )
+    call_id = configurable.get("_spawn_call_id")
+    if isinstance(call_id, str):
+        configurable["subagent_run_id"] = (
+            f"{thread_id}::sub::{agent_id}::{len(snapshot.get('subagent_runs', []) or []) + 1}-"
+            f"{hashlib.sha256(call_id.encode()).hexdigest()[:12]}"
+        )
+    run_id = str(configurable["subagent_run_id"])
+    existing = next(
+        (handle for handle, item in _SUB_BG.get(thread_id, {}).items() if item.run_id == run_id),
+        None,
+    )
+    if existing is not None:
+        return existing
     ask = configurable.get("ask_human")
     approval_queue = getattr(ask, "_queue", None)
     holder: list[BackgroundSubagent] = []
@@ -1264,6 +1281,7 @@ def start_background_subagent(
         wait_clock=wait_clock,
         approval_queue=approval_queue,
     )
+    _RUN_FUTURES[bg.run_id] = bg._task
     holder.append(bg)
     _SUB_BG.setdefault(thread_id, {})[handle] = bg
     return handle
