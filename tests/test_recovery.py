@@ -15,9 +15,11 @@ import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.store.memory import InMemoryStore
 
 import ziro.subagents.orchestrator as orch
@@ -361,6 +363,56 @@ async def test_recovered_child_keeps_its_mode(tmp_path, monkeypatch):
     await orch.recover("root", spawn_ctx=ctx, policy=SpawnPolicy(), config=CONFIG)
     await asyncio.wait_for(orch._RUN_FUTURES["root::sub::tester::1-abc"], 10)
     assert seen["spec"].preset == "accept_edits"
+
+
+async def test_recovered_child_mode_is_clamped_by_the_current_project_trust(tmp_path, monkeypatch):
+    """A trusted project child ran with ``permissionMode: auto``; trust is revoked before recovery. The rebuilt child
+    must not honour the stored ``auto`` any more: an ask-gated tool is asked, as for a fresh untrusted spawn (4.2)."""
+    from ziro.core import trust
+    from ziro.core.agent_profiles import subagent_profile
+    from ziro.permissions.mode import apply_mode, resolve_spec
+    from ziro.permissions.models import PermissionPolicy
+
+    proj = tmp_path / "proj"
+    (proj / ".ziro" / ".subagents").mkdir(parents=True)
+    monkeypatch.setenv("ZIRO_PROJECT", str(proj))
+    monkeypatch.delenv("ZIRO_WORKSPACE", raising=False)
+    monkeypatch.delenv("ZIRO_TRUST_ALL", raising=False)
+    path = proj / ".ziro" / ".subagents" / "tester.agent.md"
+    path.write_text("---\nname: tester\npermissionMode: auto\n---\nTest.\n", encoding="utf-8")
+    ask = PermissionPolicy(ask=["github:*"])
+    seen: list[str] = []
+
+    class Graph:
+        async def aget_state(self, _config):
+            return SimpleNamespace(metadata={"step": 1}, values={"messages": [HumanMessage("go")]})
+
+        async def ainvoke(self, _input, config, **_kw):
+            spec = resolve_spec(config, None)
+            seen.append(apply_mode(ask, spec, "github:list_issues", "mcp", set(), set(), ("fs_write:*", "shell:*")).action)
+            return {"messages": [HumanMessage("go"), AIMessage("done")]}
+
+    def profile(_id):
+        p = subagent_profile("tester", {"permissionMode": "auto"}, agent_md_path=path)
+        p.load_tool_policy = _profile().load_tool_policy  # type: ignore[method-assign]
+        return p
+
+    monkeypatch.setattr(orch, "get_subagent_profile", profile)
+    monkeypatch.setattr(orch, "get_child_graph", lambda *_a, **_k: Graph())
+    conf = {**_record()["configurable"], "scoped_skills": [], "parent_mode": "passthrough", "child_mode": "auto"}
+
+    async def recover(run_id: str) -> None:
+        saver = _Saver(tmp_path / "checkpoints.db")
+        ctx = SpawnContext(llm=object(), store=InMemoryStore(), checkpointer=saver, registry=ToolRegistry())
+        await saver.spawn_records.put(_record(run_id=run_id, configurable=conf))
+        await orch.recover("root", spawn_ctx=ctx, policy=SpawnPolicy(), config=cast("RunnableConfig", CONFIG))
+        await asyncio.wait_for(orch._RUN_FUTURES[run_id], 10)
+
+    trust.record_trust(proj)
+    await recover("root::sub::tester::1-aaa")
+    trust.revoke_trust(proj)
+    await recover("root::sub::tester::1-bbb")
+    assert seen == ["allow", "ask"]
 
 
 async def test_recovered_child_rebuilds_with_the_same_hooks(tmp_path, monkeypatch):

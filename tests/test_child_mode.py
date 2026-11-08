@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from langchain_core.runnables import RunnableConfig
 
 from ziro.permissions.mode import apply_mode, child_mode_token, resolve_spec
 from ziro.permissions.models import PermissionPolicy
@@ -141,3 +142,63 @@ async def test_child_config_carries_the_parent_mode(monkeypatch):
     await run_subagent("shelly", "go", state={}, config=cfg, spawn_ctx=ctx(_ceil(modes=modes), lib), policy=SpawnPolicy())
     assert confs[-1]["parent_mode"] == "readonly" and "child_mode" not in confs[-1]
     assert resolve_spec({"configurable": confs[-1]}, None).preset == "readonly"
+
+
+# --- fix round 1: a child inherits the parent's RESOLVED mode, rules included -------------------------------
+
+
+def _custom_parent():
+    from ziro.modes.models import ModeSpec, ModesConfig
+
+    return ModesConfig(enabled=True, modes=[ModeSpec(
+        name="careful", preset="passthrough", deny=["mcp:billing_refund"], ask=["fs:read_file"], plan_gate=True,
+        allow=["shell:run_shell"])])
+
+
+async def _run_child(monkeypatch, cfg_extra: dict, md_extra: str = "", modes=None) -> dict:
+    from ziro.sources import MappingSource, SubagentLibrary
+    from ziro.subagents import orchestrator
+    from tests.test_spawn_ceiling import CHILD_MD
+
+    confs: list = []
+
+    class Recording(_FakeChildGraph):
+        async def ainvoke(self, state, config, **kw):
+            confs.append(config["configurable"])
+            return await super().ainvoke(state, config, **kw)
+
+    monkeypatch.setattr(orchestrator, "get_child_graph", lambda a, r, **kw: Recording())
+    lib = SubagentLibrary([MappingSource({"agents/shelly.agent.md": CHILD_MD.replace(
+        "name: shelly\n", "name: shelly\n" + md_extra)})])
+    cfg: RunnableConfig = {"configurable": {
+        "thread_id": "t", "user_id": "u1", "agent_id": "default", "mode": "careful", **cfg_extra}}
+    await run_subagent("shelly", "go", state={}, config=cfg, spawn_ctx=ctx(_ceil(modes=modes or _custom_parent()), lib),
+                       policy=SpawnPolicy())
+    return confs[-1]
+
+
+async def test_child_inherits_the_parents_custom_mode_rules(monkeypatch):
+    conf = await _run_child(monkeypatch, {})
+    spec = resolve_spec({"configurable": conf}, None)
+    assert spec.preset == "passthrough" and spec.deny == ["mcp:billing_refund"] and spec.ask == ["fs:read_file"]
+    assert spec.allow == ["shell:run_shell"] and not spec.plan_gate  # a child has no exit_plan_mode
+    assert _verdict({"configurable": conf}, "mcp:billing_refund", PermissionPolicy(allow=["mcp:*"]), "mcp") == "deny"
+    assert _verdict({"configurable": conf}, "fs:read_file", PermissionPolicy(allow=["fs:*"])) == "ask"
+
+
+async def test_the_parents_deny_and_ask_still_bind_a_child_with_its_own_mode(monkeypatch):
+    conf = await _run_child(monkeypatch, {}, "permissionMode: acceptEdits\n")
+    spec = resolve_spec({"configurable": conf}, None)
+    assert spec.preset == "accept_edits" and spec.deny == ["mcp:billing_refund"] and spec.ask == ["fs:read_file"]
+    assert spec.allow == []  # the parent's allow list is its own mode's, not the child's
+    assert _verdict({"configurable": conf}, "mcp:billing_refund", PermissionPolicy(allow=["mcp:*"]), "mcp") == "deny"
+
+
+async def test_a_grandchild_inherits_the_rules_through_its_parent_child(monkeypatch):
+    conf = await _run_child(monkeypatch, {})
+    # the child, as a parent: its resolved spec is what a grandchild inherits
+    from ziro.permissions.mode import child_mode_keys
+
+    grand = child_mode_keys(resolve_spec({"configurable": conf}, None), None, untrusted=False)
+    assert _verdict({"configurable": {"scoped_skills": [], **grand}}, "mcp:billing_refund",
+                    PermissionPolicy(allow=["mcp:*"]), "mcp") == "deny"

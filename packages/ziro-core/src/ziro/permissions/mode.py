@@ -47,6 +47,35 @@ def mode_token(spec: ModeSpec) -> str:
     return "dont_ask" if spec.ask_denies else spec.preset
 
 
+def child_mode_keys(parent: ModeSpec, own: str | None, *, untrusted: bool) -> dict[str, object]:
+    """The child-config keys ``resolve_spec`` reads (plain JSON, so a spawn record keeps them). ``parent`` is the
+    parent's RESOLVED spec: its token, and its custom ``deny``/``ask`` rules, which bind the child whatever mode
+    the child runs in. Its ``allow`` list (and name) travel only when the child inherits the parent's token."""
+    keys: dict[str, object] = {
+        "parent_mode": mode_token(parent),
+        "parent_mode_rules": {"name": parent.name, "deny": list(parent.deny), "ask": list(parent.ask),
+                              "allow": list(parent.allow)}}
+    if own:
+        keys["child_mode"] = own
+        if untrusted:
+            keys["child_mode_untrusted"] = True
+    return keys
+
+
+def _child_spec(conf: Mapping[str, Any]) -> ModeSpec:
+    parent = str(conf.get("parent_mode") or "passthrough")
+    token = child_mode_token(parent, conf.get("child_mode"), trusted=not conf.get("child_mode_untrusted"))
+    spec = _CHILD_SPECS[token]
+    rules = conf.get("parent_mode_rules")
+    if not isinstance(rules, Mapping):  # a child recorded before the rules were carried
+        return spec
+    inherits = token == (parent if parent in _CHILD_SPECS else "passthrough")
+    return spec.model_copy(update={
+        "deny": [*spec.deny, *rules.get("deny", ())], "ask": [*spec.ask, *rules.get("ask", ())],
+        **({"name": str(rules.get("name") or spec.name), "allow": [*spec.allow, *rules.get("allow", ())]}
+           if inherits else {})})
+
+
 def child_mode_token(parent: str, own: str | None, *, trusted: bool = True) -> str:
     """The mode a child runs in. The parent's ``readonly`` pins it and the parent's ``auto`` gives it ``auto``;
     otherwise the file's ``permissionMode`` applies (an untrusted project's only when stricter), else the
@@ -132,9 +161,7 @@ def resolve_mode(config: Mapping[str, Any] | None) -> str:
 def resolve_spec(config: Mapping[str, Any] | None, modes_config: "ModesConfig | None") -> ModeSpec:
     conf = (config or {}).get("configurable", {}) or {}
     if "scoped_skills" in conf:                          # a subagent: its own mode, never the thread's
-        return _CHILD_SPECS[child_mode_token(
-            str(conf.get("parent_mode") or "passthrough"), conf.get("child_mode"),
-            trusted=not conf.get("child_mode_untrusted"))]
+        return _child_spec(conf)
     if modes_config is None or not modes_config.enabled:
         return _PASSTHROUGH
     return modes_config.by_name(resolve_mode(config)) or _PASSTHROUGH

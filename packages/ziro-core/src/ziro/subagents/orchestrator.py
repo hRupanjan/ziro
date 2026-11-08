@@ -1113,14 +1113,12 @@ async def run_subagent(
     code_hooks = getattr(spawn_ctx.runner, "code_hooks", ())
     active_ids = frozenset(_parent_active_ids(cfg))
     file_stop = _file_stop_runner(child_profile)
-    from ziro.permissions.mode import mode_token, resolve_spec
+    from ziro.permissions.mode import child_mode_keys, resolve_spec
 
-    # 8.1: the child's mode is the parent's unless its file says otherwise (resolve_spec reads these three keys)
-    child_modes: dict[str, object] = {"parent_mode": mode_token(resolve_spec(config, spawn_ctx.ceiling.modes_config))}
-    if file_mode := getattr(child_profile, "permission_mode", None):
-        child_modes["child_mode"] = file_mode
-        if getattr(child_profile, "untrusted_project", False):
-            child_modes["child_mode_untrusted"] = True
+    # 8.1: the child's mode is the parent's RESOLVED one (custom rules included) unless its file says otherwise
+    child_modes = child_mode_keys(
+        resolve_spec(config, spawn_ctx.ceiling.modes_config), getattr(child_profile, "permission_mode", None),
+        untrusted=bool(getattr(child_profile, "untrusted_project", False)))
     if spawn_ctx.runner is not None:
         try:
             from ziro.context.render import escape_context
@@ -1349,6 +1347,7 @@ async def _run_recovered(
 
     provider, model = str(record["provider"]), str(record["model"])
     effort = conf.get("reasoning_effort")
+    # The rebuilt child uses the CURRENT profile's file hooks and the recovering host's code hooks, not the first run's.
     graph = get_child_graph(
         agent_id, rights, store=spawn_ctx.store, checkpointer=spawn_ctx.checkpointer, registry=spawn_ctx.registry,
         provider=provider, model=model, reasoning_effort=effort if isinstance(effort, str) else None,
@@ -1370,6 +1369,8 @@ async def _run_recovered(
                               model_capabilities(route_row["model"], route_row["instance"]))
     tool_ran = threading.Event()
     skill_lib = _child_skill_library(root_cfg, spawn_ctx, profile)
+    if getattr(profile, "untrusted_project", False) and conf.get("child_mode"):
+        conf["child_mode_untrusted"] = True  # the project's trust NOW decides, not what it was when the child started
     conf.update({
         "memory_write_kinds": kinds_from(conf.get("memory_write_kinds")), "skill_library": skill_lib,
         "_wait_clock": wait_clock, CHILD_TOOL_RAN_KEY: tool_ran, OWNS_KEY: durable.owns,
