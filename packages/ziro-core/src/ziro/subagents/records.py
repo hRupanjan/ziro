@@ -48,6 +48,7 @@ class SpawnRecordStore(Protocol):
     async def set_result(self, run_id: str, owner: str, status: str, result: object) -> bool: ...
     async def running_for_root(self, root_thread: str, data_dir: str, user_id: str) -> list[dict[str, object]]: ...
     async def delete_root(self, root_thread: str) -> None: ...
+    async def running_child_threads(self) -> set[str]: ...
 
 
 class SqliteSpawnRecords:
@@ -108,6 +109,13 @@ class SqliteSpawnRecords:
         async with self._connect() as db:
             await db.execute("DELETE FROM spawn_record WHERE root_thread=?", (root_thread,))
             await db.commit()
+
+    async def running_child_threads(self) -> set[str]:
+        async with self._connect() as db:
+            async with db.execute("SELECT configurable FROM spawn_record WHERE status='running'") as cur:
+                rows = await cur.fetchall()
+        return {str(value["thread_id"]) for (raw,) in rows
+                if isinstance(raw, str) and (value := json.loads(raw)).get("thread_id")}
 
     def renew_lease(self, run_id: str, owner: str) -> bool:
         import sqlite3
@@ -185,6 +193,14 @@ class PostgresSpawnRecords:
         async with await self._connect() as db:
             await db.execute("DELETE FROM spawn_record WHERE root_thread=%s", (root_thread,))
             await db.commit()
+
+    async def running_child_threads(self) -> set[str]:
+        async with await self._connect() as db:
+            async with db.cursor() as cur:
+                await cur.execute("SELECT configurable FROM spawn_record WHERE status='running'")
+                rows = await cur.fetchall()
+        return {str(value["thread_id"]) for (raw,) in rows
+                if isinstance((value := raw), dict) and value.get("thread_id")}
 
     def renew_lease(self, run_id: str, owner: str) -> bool:
         import psycopg

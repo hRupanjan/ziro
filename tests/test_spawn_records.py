@@ -54,6 +54,13 @@ async def test_delete_root_removes_records_before_checkpoints(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_running_child_threads_lists_threads_to_preserve(tmp_path):
+    store = SqliteSpawnRecords(tmp_path / "checkpoints.db")
+    await store.put(_record())
+    assert await store.running_child_threads() == {"child"}
+
+
+@pytest.mark.asyncio
 async def test_postgres_retaining_saver_deletes_sub_threads():
     if not os.getenv("DATABASE_URL"):
         pytest.skip("requires DATABASE_URL")

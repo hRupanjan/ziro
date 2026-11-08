@@ -986,7 +986,14 @@ async def _drop_child_thread(checkpointer: object, child_config: "RunnableConfig
     """Delete a finished child attempt's checkpoints (and its own children's): the transcript and
     the parent's ledger hold its result. Best-effort: a kept thread is a leak, never a failed run."""
     try:
-        await checkpointer.adelete_thread(child_config["configurable"]["thread_id"])  # type: ignore[attr-defined]
+        thread_id = str(child_config["configurable"]["thread_id"])
+        records = getattr(checkpointer, "spawn_records", None)
+        if records is not None:
+            run_id = thread_id.rsplit("::m", 1)[0]
+            record = await records.get(run_id)
+            if record is not None and record.get("status") == "running":
+                return
+        await checkpointer.adelete_thread(thread_id)  # type: ignore[attr-defined]
     except Exception:  # noqa: BLE001
         pass
 

@@ -143,6 +143,22 @@ class RetainingSqliteSaver(AsyncSqliteSaver):
 
     async def _sweep(self) -> None:
         """Apply turn retention to every thread, and drop subagent children whose parent is gone."""
+        running_children: set[str] = set()
+        async with self.conn.execute(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='spawn_record'"
+        ) as cur:
+            has_records = await cur.fetchone() != (0,)
+        if has_records:
+            async with self.conn.execute(
+                "SELECT configurable FROM spawn_record WHERE status='running'"
+            ) as cur:
+                for (raw,) in await cur.fetchall():
+                    try:
+                        thread_id = json.loads(raw or "{}").get("thread_id")
+                        if isinstance(thread_id, str):
+                            running_children.add(thread_id)
+                    except (TypeError, ValueError):
+                        continue
         rows: dict[str, dict[str, tuple[str | None, str | None]]] = {}
         async with self.conn.execute(
             "SELECT thread_id, checkpoint_id, parent_checkpoint_id, metadata FROM checkpoints "
@@ -158,7 +174,7 @@ class RetainingSqliteSaver(AsyncSqliteSaver):
             async with self.conn.execute("SELECT DISTINCT thread_id FROM checkpoints") as cur:
                 saved = {r[0] for r in await cur.fetchall()}
             for tid in saved:
-                if "::sub::" in tid and tid.split("::sub::", 1)[0] not in saved:
+                if tid not in running_children and "::sub::" in tid and tid.split("::sub::", 1)[0] not in saved:
                     for table in ("checkpoints", "writes"):
                         await self.conn.execute(f"DELETE FROM {table} WHERE thread_id = ?", (tid,))
                     await self.conn.commit()
