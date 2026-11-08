@@ -17,6 +17,7 @@ from langgraph.errors import GraphBubbleUp
 from langgraph.store.base import BaseStore
 
 # STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
+from ziro.graph.approvals import OWNS_KEY
 from ziro.graph.interrupts import CURRENT_CALL, MisroutedAnswer, ToolCall
 from ziro.graph.journal import INTERRUPTED, PROMPT_TOOLS, REATTACH_TOOLS, CallJournal
 from ziro.graph.journal import replay as journal_replay
@@ -1317,7 +1318,7 @@ def make_dynamic_tool_node(
             if run_key and journal is not None:
                 run_entry = journal.entry(run_key)
                 if run_entry is not None:
-                    if run_entry["state"] == "started" and name not in REATTACH_TOOLS:
+                    if run_entry["state"] == "started" and qname not in REATTACH_TOOLS:
                         plans.append(ToolMessage(INTERRUPTED, tool_call_id=call_id, status="error"))
                     else:
                         plans.append((name, call_id, qname, tool_source, args, None, None))
@@ -1620,9 +1621,11 @@ def make_dynamic_tool_node(
                 "ask_user_question", "request_handoff", "exit_plan_mode"}
             jkey = journal.key(call_id, name) if journal is not None else ""
             saved = journal.entry(jkey) if journal is not None else None
-            if saved is not None and saved["state"] == "started" and name not in REATTACH_TOOLS:
-                out_messages.append(ToolMessage(INTERRUPTED, tool_call_id=call_id, status="error"))
-                continue
+            if saved is not None and saved["state"] == "started":
+                if qname not in REATTACH_TOOLS:
+                    out_messages.append(ToolMessage(INTERRUPTED, tool_call_id=call_id, status="error"))
+                    continue
+                saved = None  # a cut-off spawn runs again and attaches to its child (6.3)
             if git_check is not None and (ran_any or call_id in revalidate_git) and saved is None:
                 # The prompt showed the tree before this round's earlier calls ran; if they changed it, the
                 # approval no longer matches what the call would commit.
@@ -1634,6 +1637,10 @@ def make_dynamic_tool_node(
                     out_messages.append(ToolMessage(_GIT_CHANGED.format(qname), tool_call_id=call_id, status="error"))
                     continue
             ran_any = True
+            if not prompt_tool and callable(owns := (config.get("configurable") or {}).get(OWNS_KEY)) and not owns():
+                from ziro.subagents.leases import LeaseLost
+
+                raise LeaseLost(call_id)  # a recovered child whose lease was taken runs no more calls
 
             # Full ToolCall format: InjectedToolCallId reads from 'id'; InjectedState
             # reads 'state' from args for local tools that declare it. MCP tools receive

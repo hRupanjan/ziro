@@ -57,6 +57,7 @@ from ziro.subagents.structured import FALLBACK_SUFFIX, SUBMIT_INSTRUCTION, accep
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
     from ziro.graph.approvals import ApprovalQueue
+    from ziro.subagents.records import SpawnRecordStore
 
     from ziro.core.agent_models import ToolPolicy
     from langgraph.store.base import BaseStore
@@ -585,6 +586,270 @@ def resolve_subagent_run_config(
 
 
 # ---------------------------------------------------------------------------
+# Durable runs (F45 phase 2): one spawn record per child, fenced by this process's lease
+# ---------------------------------------------------------------------------
+
+# run_id -> the task driving that child in this process (the first run, or recovery). A spawn call that
+# runs again attaches to it instead of starting a second child.
+_RUN_FUTURES: dict[str, "asyncio.Future[SubagentRunResult]"] = {}
+
+
+def _records(spawn_ctx: "SpawnContext | None") -> "SpawnRecordStore | None":
+    return getattr(getattr(spawn_ctx, "checkpointer", None), "spawn_records", None)
+
+
+def _track(run_id: str, task: "asyncio.Future[SubagentRunResult]") -> None:
+    """Register ``task`` as ``run_id``'s driver until it ends."""
+    _RUN_FUTURES[run_id] = task
+
+    def _forget(done: "asyncio.Future[SubagentRunResult]") -> None:
+        if _RUN_FUTURES.get(run_id) is done:
+            del _RUN_FUTURES[run_id]
+
+    task.add_done_callback(_forget)
+
+
+class SpawnCall(TypedDict):
+    """The spawn call a child belongs to: its AI message, the call's place in it, the task's index, and
+    whether the child detached. Rides in ``configurable["_spawn_call"]``; the tools set it."""
+
+    ai: str
+    pos: int
+    index: int
+    background: bool
+
+
+def spawn_run_id(parent_thread: str, agent_id: str, used: int, call: SpawnCall) -> str:
+    """The same run id every time the call runs (the ledger count alone repeats; the call's token does not)."""
+    token = hashlib.sha256(f"{call['ai']}|{call['pos']}|{call['index']}".encode()).hexdigest()[:12]
+    return f"{parent_thread}::sub::{agent_id}::{used + 1}-{token}"
+
+
+async def _find_run(records: "SpawnRecordStore", parent_thread: str, call: SpawnCall) -> dict[str, object] | None:
+    try:
+        return await records.find_by_call(parent_thread, call["ai"], call["pos"], call["index"])
+    except Exception as exc:  # noqa: BLE001 - a broken store means a first run, not a failed spawn
+        logger.warning("spawn record lookup failed: {}", type(exc).__name__)
+        return None
+
+
+async def _reattach(
+    record: dict[str, object], *, spawn_ctx: "SpawnContext", policy: SpawnPolicy, config: "RunnableConfig",
+) -> SubagentRunResult:
+    """A spawn call that already has a child: its saved result, the run this process drives, or (when no
+    process drives it and its lease is free) a recovery of it here."""
+    run_id, agent_id = str(record["run_id"]), str(record["agent_id"])
+    if record["status"] != "running" and record.get("result") is not None:
+        return SubagentRunResult.model_validate(record["result"])
+    driver = _RUN_FUTURES.get(run_id)
+    if driver is not None and not driver.done():
+        try:
+            return await asyncio.shield(driver)
+        except asyncio.CancelledError:
+            if driver.cancelled():  # the child was killed, not this call
+                return SubagentRunResult(run_id=run_id, agent_id=agent_id, status="error", summary="Cancelled.")
+            raise
+    records = cast("SpawnRecordStore", _records(spawn_ctx))
+    if not await _take(records, record):
+        return SubagentRunResult(
+            run_id=run_id, agent_id=agent_id, status="error",
+            summary="Another process is running this child, so it was not started again.", error="owned elsewhere",
+        )
+    task = asyncio.ensure_future(_run_recovered(record, spawn_ctx=spawn_ctx, policy=policy, config=config, ask=None))
+    _track(run_id, task)
+    return await asyncio.shield(task)
+
+
+async def _take(records: "SpawnRecordStore", record: dict[str, object]) -> bool:
+    """Take the child's lease: only when it expired or its owner is provably dead."""
+    from ziro.subagents.leases import OwnerId, keeper_for
+
+    previous: OwnerId | None = None
+    try:
+        previous = OwnerId.decode(str(record["owner"])) if record.get("owner") else None
+    except (TypeError, ValueError):
+        pass
+    return await asyncio.to_thread(keeper_for(records).try_take, str(record["run_id"]), previous)
+
+
+def _record_fields(
+    call: SpawnCall, *, run_id: str, cfg: Mapping[str, object], parent_thread: str, agent_id: str, task: str,
+    depth: int, attempt: int, model: str, provider: str, route: "Route | None", effort: str | None,
+    fmt: dict[str, object] | None, child_config: "RunnableConfig", ceiling_rights: set[str], session_id: str | None,
+) -> dict[str, object]:
+    from ziro.core.paths import resolve_workspace_data_dir
+
+    conf = cast("dict[str, object]", child_config["configurable"])
+    return {
+        "data_dir": str(resolve_workspace_data_dir()), "user_id": str(cfg.get("user_id", "default")),
+        "session_id": session_id, "root_thread": str(cfg.get("root_thread", parent_thread)),
+        "parent_thread": parent_thread, "parent_ai_message_id": call["ai"], "parent_position": call["pos"],
+        "task_index": call["index"], "parent_agent_id": cfg.get("agent_id"), "agent_id": agent_id, "task": task,
+        "depth": depth, "attempt": attempt, "model": model, "provider": provider,
+        "route": {"instance": route.instance, "tier": route.tier, "model": route.model} if route is not None else None,
+        "effort": effort, "response_format": fmt,
+        # the route is its own column (rebuilt with its capabilities); live objects are dropped by the store
+        "configurable": {k: v for k, v in conf.items() if k != "route"},
+        "ceiling_rights": sorted(ceiling_rights), "background": call["background"], "continuation_step": 0,
+    }
+
+
+class _Durable:
+    """One child run's spawn record. A store that fails costs the durability, never the run."""
+
+    def __init__(self, records: "SpawnRecordStore", run_id: str) -> None:
+        from ziro.subagents.leases import keeper_for
+
+        self.records, self.run_id = records, run_id
+        self.keeper = keeper_for(records)
+        self.owner = self.keeper.owner_key
+
+    async def start(self, fields: Mapping[str, object]) -> None:
+        """Write the record (running, leased) before the child starts, and keep its lease."""
+        from ziro.subagents.leases import LEASE_SECONDS
+
+        try:
+            await self.records.put({**fields, "run_id": self.run_id, "status": "running", "owner": self.owner,
+                                    "lease_until": time.time() + LEASE_SECONDS})
+            await asyncio.to_thread(self.keeper.hold, self.run_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("spawn record for {} not written: {}", self.run_id, type(exc).__name__)
+
+    async def step(self, value: int) -> None:
+        try:
+            await self.records.set_continuation(self.run_id, self.owner, value)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("continuation step for {} not saved: {}", self.run_id, type(exc).__name__)
+
+    async def finish(self, result: SubagentRunResult) -> bool:
+        """Save the result; False only when another process took the lease (this one must stop)."""
+        try:
+            return await self.records.set_result(
+                self.run_id, self.owner, "done" if result.status == "completed" else "error", result.model_dump())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("spawn result for {} not saved: {}", self.run_id, type(exc).__name__)
+            return True
+        finally:
+            self.keeper.release(self.run_id)
+
+
+def _lost(run_id: str, agent_id: str) -> SubagentRunResult:
+    return SubagentRunResult(
+        run_id=run_id, agent_id=agent_id, status="error",
+        summary="Another process took over this child, so this one stopped.", error="lease lost",
+    )
+
+
+@dataclass
+class _Drive:
+    """What a child's drive loop saw, for the failover and result rules."""
+
+    waited: bool = False
+    raw_actions: set[str] = field(default_factory=set)
+
+
+async def _invoke_child(
+    graph, config: "RunnableConfig", first_input: object, *, agent_id: str, run_id: str, depth: int,
+    child_ask, durability: Literal["sync"] | None, checkpointer: object, drive: _Drive,
+):
+    """Run the child's graph and answer its raw interrupts until it finishes (the one copy for a first
+    run and a recovered one)."""
+    final = await graph.ainvoke(first_input, config, durability=durability)
+    while isinstance(final, dict) and final.get("__interrupt__"):
+        from ziro.graph.approvals import label_request
+        from ziro.graph.interrupts import InterruptRequest, InterruptResponse, resume_value
+
+        intr = final["__interrupt__"][0]
+        req = InterruptRequest.model_validate(intr.value)
+        labelled = label_request(req, agent_id, run_id, depth)
+        if checkpointer is None:
+            drive.raw_actions.add("deny")
+            break
+        if child_ask is not None:
+            drive.waited = True
+            response = await asyncio.wrap_future(child_ask.push(req))
+        else:
+            response = InterruptResponse(action="deny", source="policy")
+            drive.raw_actions.add(response.action)
+        final = await graph.ainvoke(
+            Command(resume={intr.id: resume_value(labelled, response)}), config, durability=durability,
+        )
+    return final
+
+
+async def _state_of(graph, config: "RunnableConfig") -> tuple[int, bool]:
+    """The child thread's checkpoint ``step`` and whether it holds any messages (False when unreadable)."""
+    try:
+        snapshot = await graph.aget_state(config)
+        return int((snapshot.metadata or {}).get("step", 0)), bool((snapshot.values or {}).get("messages"))
+    except Exception:  # noqa: BLE001
+        return 0, False
+
+
+async def _stop_continuations(
+    messages: list, *, spawn_ctx: SpawnContext, config: "RunnableConfig", state: dict, agent_id: str, run_id: str,
+    graph, child_config: "RunnableConfig", durability: Literal["sync"] | None, durable: _Durable | None,
+) -> list:
+    """Let a ``SubagentStop`` hook send the child back to work; each continuation notes its start step."""
+    if spawn_ctx.runner is None:
+        return messages
+    from ziro.graph.nodes import _stop_continue_message
+
+    for round_no in range(MAX_SUBAGENT_STOP_CONTINUATIONS + 1):
+        try:
+            from ziro.hooks.models import HookEvent, hook_context
+
+            # arun: off the loop, killed on a user abort
+            stop = await spawn_ctx.runner.arun(HookEvent.subagent_stop, hook_context(
+                HookEvent.subagent_stop, config, state=state, tool_name=agent_id,
+                tool_result={"run_id": run_id, "status": "completed"},
+                event_data={"agent_id": run_id, "agent_type": agent_id, "stop_hook_active": round_no > 0}))
+        except Exception:  # noqa: BLE001 - a hook must never break a subagent run
+            break
+        for note in stop.notices:
+            logger.info("SubagentStop hook notice: {}", printable_ascii(note))
+        if stop.verb != "deny" or round_no >= MAX_SUBAGENT_STOP_CONTINUATIONS:
+            break
+        if durable is not None:  # a restart gives the child what is left of THIS continuation (6.4)
+            await durable.step((await _state_of(graph, child_config))[0])
+        try:  # the same child graph and config: the child continues its own thread
+            final = await graph.ainvoke(
+                {"messages": [_stop_continue_message(stop.reason, stop.context_text, "SubagentStop")]}, child_config,
+                durability=durability)
+        except GraphBubbleUp:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the reply the child already gave stands
+            logger.warning("subagent run {} stop continuation failed: {}", run_id, type(exc).__name__)
+            break
+        messages = final.get("messages", []) if isinstance(final, dict) else messages
+    return messages
+
+
+def _completed_result(
+    messages: list, *, spawn_ctx: SpawnContext, parent_thread: str, run_id: str, agent_id: str,
+    fmt: dict[str, object] | None, child_ask, drive: _Drive, reported: list[str], model: str, shown: "_Shown",
+) -> SubagentRunResult:
+    summary, artifacts = _extract_handoff(messages)
+    if child_ask is not None:
+        summary += child_ask.automatic_note
+    if drive.raw_actions:
+        summary += "\n" + "\n".join(
+            f"[An approval request from this subagent was answered automatically with '{action}'; "
+            "no one was asked.]"
+            for action in sorted(drive.raw_actions)
+        )
+    structured = accepted_result(messages) if fmt is not None else None
+    if fmt is not None and structured is None:
+        summary = f"{summary}\n{FALLBACK_SUFFIX}"
+    _persist_transcript(spawn_ctx.store, parent_thread, run_id, agent_id, messages)
+    return SubagentRunResult(
+        run_id=run_id, agent_id=agent_id, status="completed",
+        summary=summary, artifacts=artifacts, withheld=reported,
+        model=model, structured=structured, **shown,
+    )
+
+
+# ---------------------------------------------------------------------------
 # The core: run a single child
 # ---------------------------------------------------------------------------
 
@@ -643,9 +908,19 @@ async def run_subagent(
     run_id = f"{parent_thread}::sub::{agent_id}::{spawns_used + 1}-{uuid.uuid4().hex[:12]}"
     if isinstance(cfg.get("subagent_run_id"), str):
         run_id = cfg["subagent_run_id"]
-    elif isinstance(cfg.get("_spawn_call_id"), str):
-        token = hashlib.sha256(cfg["_spawn_call_id"].encode()).hexdigest()[:12]
-        run_id = f"{parent_thread}::sub::{agent_id}::{spawns_used + 1}-{token}"
+    call: SpawnCall | None = cfg.get("_spawn_call")
+    records = _records(spawn_ctx)
+    durable: _Durable | None = None
+    if call is not None:
+        run_id = spawn_run_id(parent_thread, agent_id, spawns_used, call)
+        if records is not None:
+            existing = await _find_run(records, parent_thread, call)
+            if existing is not None:
+                return await _reattach(existing, spawn_ctx=spawn_ctx, policy=policy, config=config)
+            durable = _Durable(records, run_id)
+        current = asyncio.current_task()
+        if current is not None:
+            _track(run_id, current)
     # A routed parent's checked pair binds a child that picks no route: policy allowed that pair,
     # not the instance's other tiers (#223).
     route = route or cfg.get("route")
@@ -853,6 +1128,7 @@ async def run_subagent(
                 # recover it). active_ids_from_configurable reads this first.
                 "plugin_active_ids": sorted(_parent_active_ids(cfg)),
                 "parent_thread_id": parent_thread,
+                "root_thread": cfg.get("root_thread", parent_thread),
                 "child_tool_ran": tool_ran,
                 **({"_wait_clock": wait_clock} if wait_clock is not None else {}),
                 **({ASK_HUMAN_KEY: child_ask} if child_ask is not None else {}),
@@ -870,109 +1146,60 @@ async def run_subagent(
             },
         }
 
+        if durable is not None and call is not None:
+            await durable.start(_record_fields(
+                call, run_id=run_id, cfg=cfg, parent_thread=parent_thread, agent_id=agent_id, task=task, depth=depth + 1,
+                attempt=i, model=model, provider=active_provider, route=route, effort=reasoning_effort, fmt=fmt,
+                child_config=child_config, ceiling_rights=ceiling_rights, session_id=session_id))
+
+        async def finish(result: SubagentRunResult) -> SubagentRunResult:
+            """Save the result before the thread goes (the cleanup skips a running child); a taken lease stops us."""
+            if durable is not None and not await durable.finish(result):
+                return _lost(run_id, agent_id)
+            await _drop_child_thread(spawn_ctx.checkpointer, child_config)
+            return result
+
         # LangGraph warns on stderr when there is no checkpointer to apply it to
         durability: Literal["sync"] | None = "sync" if spawn_ctx.checkpointer is not None else None
-        waited = False
-        raw_interrupt_actions: set[str] = set()
+        drive = _Drive()
         try:
             # Fresh, EMPTY child state — parent history never crosses the boundary. One checkpoint per
             # run (an interrupt still saves); nothing reads the thread once the run ends (#241).
-            final = await child_graph.ainvoke({"messages": [HumanMessage(content=first_message)]}, child_config,
-                                              durability=durability)
-            while isinstance(final, dict) and final.get("__interrupt__"):
-                from ziro.graph.approvals import label_request
-                from ziro.graph.interrupts import InterruptRequest, InterruptResponse, resume_value
-
-                interrupted = final["__interrupt__"]
-                intr = interrupted[0]
-                req = InterruptRequest.model_validate(intr.value)
-                labelled = label_request(req, agent_id, run_id, depth + 1)
-                if spawn_ctx.checkpointer is None:
-                    response = InterruptResponse(action="deny", source="policy")
-                    raw_interrupt_actions.add(response.action)
-                    break
-                elif child_ask is not None:
-                    waited = True
-                    response = await asyncio.wrap_future(child_ask.push(req))
-                else:
-                    response = InterruptResponse(action="deny", source="policy")
-                    raw_interrupt_actions.add(response.action)
-                final = await child_graph.ainvoke(
-                    Command(resume={intr.id: resume_value(labelled, response)}), child_config,
-                    durability=durability,
-                )
+            final = await _invoke_child(
+                child_graph, child_config, {"messages": [HumanMessage(content=first_message)]},
+                agent_id=agent_id, run_id=run_id, depth=depth + 1, child_ask=child_ask,
+                durability=durability, checkpointer=spawn_ctx.checkpointer, drive=drive)
         except asyncio.CancelledError:
-            await _drop_child_thread(spawn_ctx.checkpointer, child_config)
+            await finish(SubagentRunResult(run_id=run_id, agent_id=agent_id, status="error", summary="Cancelled."))
             raise
         except GraphRecursionError:
-            await _drop_child_thread(spawn_ctx.checkpointer, child_config)
-            return SubagentRunResult(
+            return await finish(SubagentRunResult(
                 run_id=run_id, agent_id=agent_id, status="recursion",
                 summary="Child hit its step limit before finishing.", withheld=reported,
                 model=model, **shown,
-            )
+            ))
         except GraphBubbleUp:
             raise   # HITL interrupt / command — propagate, never fail over
         except Exception as exc:  # noqa: BLE001 — a provider/model error → try the next candidate
             last_error = exc
             logger.warning("subagent run {} on model {} failed: {}; failing over", run_id, model, exc)
-            await _drop_child_thread(spawn_ctx.checkpointer, child_config)
-            if waited or (child_ask is not None and child_ask.requested) or tool_ran.is_set():
-                return SubagentRunResult(
-                    run_id=run_id, agent_id=agent_id, status="error",
-                    summary="Child failed after running a tool or waiting for approval; it was not restarted.",
-                    error=str(exc), withheld=reported, model=model, **shown,
-                )
+            ended = SubagentRunResult(
+                run_id=run_id, agent_id=agent_id, status="error",
+                summary="Child failed after running a tool or waiting for approval; it was not restarted.",
+                error=str(exc), withheld=reported, model=model, **shown,
+            )
+            if drive.waited or (child_ask is not None and child_ask.requested) or tool_ran.is_set():
+                return await finish(ended)
+            await finish(ended)  # this attempt is over; the next one writes its own record
             continue
 
         messages = final.get("messages", []) if isinstance(final, dict) else []
-        if spawn_ctx.runner is not None:
-            from ziro.graph.nodes import _stop_continue_message
-
-            for round_no in range(MAX_SUBAGENT_STOP_CONTINUATIONS + 1):
-                try:
-                    from ziro.hooks.models import HookEvent, hook_context
-
-                    # arun: off the loop, killed on a user abort
-                    stop = await spawn_ctx.runner.arun(HookEvent.subagent_stop, hook_context(
-                        HookEvent.subagent_stop, config, state=state, tool_name=agent_id,
-                        tool_result={"run_id": run_id, "status": "completed"},
-                        event_data={"agent_id": run_id, "agent_type": agent_id, "stop_hook_active": round_no > 0}))
-                except Exception:  # noqa: BLE001 - a hook must never break a subagent run
-                    break
-                for note in stop.notices:
-                    logger.info("SubagentStop hook notice: {}", printable_ascii(note))
-                if stop.verb != "deny" or round_no >= MAX_SUBAGENT_STOP_CONTINUATIONS:
-                    break
-                try:  # the same child graph and config: the child continues its own thread
-                    final = await child_graph.ainvoke(
-                        {"messages": [_stop_continue_message(stop.reason, stop.context_text, "SubagentStop")]}, child_config,
-                        durability=durability)
-                except GraphBubbleUp:
-                    raise
-                except Exception as exc:  # noqa: BLE001 - the reply the child already gave stands
-                    logger.warning("subagent run {} stop continuation failed: {}", run_id, type(exc).__name__)
-                    break
-                messages = final.get("messages", []) if isinstance(final, dict) else messages
-        summary, artifacts = _extract_handoff(messages)
-        if child_ask is not None:
-            summary += child_ask.automatic_note
-        if raw_interrupt_actions:
-            summary += "\n" + "\n".join(
-                f"[An approval request from this subagent was answered automatically with '{action}'; "
-                "no one was asked.]"
-                for action in sorted(raw_interrupt_actions)
-            )
-        structured = accepted_result(messages) if fmt is not None else None
-        if fmt is not None and structured is None:
-            summary = f"{summary}\n{FALLBACK_SUFFIX}"
-        _persist_transcript(spawn_ctx.store, parent_thread, run_id, agent_id, messages)
-        await _drop_child_thread(spawn_ctx.checkpointer, child_config)
-        return SubagentRunResult(
-            run_id=run_id, agent_id=agent_id, status="completed",
-            summary=summary, artifacts=artifacts, withheld=reported,
-            model=model, structured=structured, **shown,
-        )
+        messages = await _stop_continuations(
+            messages, spawn_ctx=spawn_ctx, config=config, state=state, agent_id=agent_id, run_id=run_id,
+            graph=child_graph, child_config=child_config, durability=durability, durable=durable)
+        return await finish(_completed_result(
+            messages, spawn_ctx=spawn_ctx, parent_thread=parent_thread, run_id=run_id, agent_id=agent_id,
+            fmt=fmt, child_ask=child_ask, drive=drive, reported=reported, model=model, shown=shown))
 
     return SubagentRunResult(
         run_id=run_id, agent_id=agent_id, status="error",
@@ -996,6 +1223,206 @@ async def _drop_child_thread(checkpointer: object, child_config: "RunnableConfig
         await checkpointer.adelete_thread(thread_id)  # type: ignore[attr-defined]
     except Exception:  # noqa: BLE001
         pass
+
+
+async def _run_recovered(
+    record: dict[str, object], *, spawn_ctx: SpawnContext, policy: SpawnPolicy, config: "RunnableConfig", ask,
+) -> SubagentRunResult:
+    """Drive a child whose process died, from its spawn record (6.4). The lease is already ours.
+
+    The child graph is rebuilt for the record's provider and model: the ceiling is evaluated again against
+    its stored rights (they only narrow) and an untrusted project or a headless run keeps a plugin agent
+    toolless. It continues its own checkpointed thread with ``ainvoke(None)``: the journal stops re-runs
+    and a pending gate asks again through the queue."""
+    from ziro.graph.approvals import ASK_HUMAN_KEY, CHILD_TOOL_RAN_KEY
+    from ziro.subagents.leases import LeaseLost
+    from ziro.subagents.routes import Route
+
+    records = cast("SpawnRecordStore", _records(spawn_ctx))
+    durable = _Durable(records, str(record["run_id"]))
+    run_id, agent_id = durable.run_id, str(record["agent_id"])
+    root_cfg = config.get("configurable") or {}
+    conf = dict(cast("dict[str, object]", record["configurable"] or {}))
+    child_config: "RunnableConfig" = {"configurable": conf}
+    shown = _Shown(route=None, effort=cast("str | None", record.get("effort")), chosen_by="default")
+
+    async def stop(summary: str, status: Literal["error", "recursion"] = "error") -> SubagentRunResult:
+        result = SubagentRunResult(run_id=run_id, agent_id=agent_id, status=status, summary=summary, **shown)
+        if not await durable.finish(result):
+            return _lost(run_id, agent_id)
+        await _drop_child_thread(spawn_ctx.checkpointer, child_config)
+        return result
+
+    try:
+        profile = _child_profile(agent_id, spawn_ctx.subagents)
+        if not _is_allowed_child(agent_id, policy, spawn_ctx.subagents):
+            raise LookupError(agent_id)
+    except Exception:  # noqa: BLE001 - a profile that is gone or no longer allowed cannot be rebuilt
+        return await stop(f"'{agent_id}' no longer exists or may no longer be spawned, so its run was not continued.")
+
+    from ziro.permissions.store import load_session_grants
+    from ziro.subagents.ceiling import ceiling_withheld, load_parent_durable_grants
+
+    session_id = cast("str | None", record.get("session_id"))
+    stored = set(cast("list[str]", record["ceiling_rights"] or []))
+    withheld = ceiling_withheld(
+        spawn_ctx.ceiling, stored, config=config, source_of=spawn_ctx.registry.source_of,
+        thread_grants=set(),  # the parent's thread grants are not at hand: fewer grants only narrow
+        durable_grants=load_parent_durable_grants(spawn_ctx.store, config, spawn_ctx.ceiling),
+        session_grants=frozenset(load_session_grants(spawn_ctx.store, session_id) if session_id else ()),
+    )
+    rights = stored - withheld
+    headless = conf.get("plugins_headless", True) is not False
+    trusted_kw: dict[str, bool] = {}
+    trusted_fn = getattr(profile, "plugin_trusted", None)
+    owner = getattr(profile, "plugin_owner", None)
+    if owner and callable(trusted_fn):
+        trusted_kw["trusted"] = await asyncio.to_thread(trusted_fn)
+    from ziro.plugins.agents import agent_shell_allowed
+
+    provider, model = str(record["provider"]), str(record["model"])
+    effort = conf.get("reasoning_effort")
+    graph = get_child_graph(
+        agent_id, rights, store=spawn_ctx.store, checkpointer=spawn_ctx.checkpointer, registry=spawn_ctx.registry,
+        provider=provider, model=model, reasoning_effort=effort if isinstance(effort, str) else None,
+        subagents=spawn_ctx.subagents, headless=headless,
+        agent_shell=agent_shell_allowed(owner, root_cfg.get("plugin_gate")) if owner else False, **trusted_kw,
+    )
+    depth = int(cast("int", record["depth"]) or 1)
+    wait_clock = WaitClock()
+    root_ask = ask if ask is not None else root_cfg.get(ASK_HUMAN_KEY)
+    child_ask = root_ask.child(agent_id, run_id, depth, max_requests=policy.max_child_requests, clock=wait_clock) \
+        if root_ask is not None and callable(getattr(root_ask, "child", None)) else None
+    route_row = cast("dict[str, str] | None", record.get("route"))
+    if route_row:
+        from ziro.llm.capabilities import model_capabilities
+
+        conf["route"] = Route(route_row["instance"], route_row["tier"], route_row["model"],
+                              model_capabilities(route_row["model"], route_row["instance"]))
+    tool_ran = threading.Event()
+    skill_lib = _child_skill_library(root_cfg, spawn_ctx, profile)
+    conf.update({
+        "memory_write_kinds": kinds_from(conf.get("memory_write_kinds")), "skill_library": skill_lib,
+        "_wait_clock": wait_clock, CHILD_TOOL_RAN_KEY: tool_ran, "lease_owns": lambda: durable.keeper.owns(run_id),
+        **({ASK_HUMAN_KEY: child_ask} if child_ask is not None else {}),
+        **({"event_channel": root_cfg["event_channel"]} if root_cfg.get("event_channel") is not None else {}),
+    })
+    step, has_messages = await _state_of(graph, child_config)
+    # what is left of the current continuation (a Stop hook gives each one a fresh budget)
+    used = max(0, step - int(cast("int", record.get("continuation_step")) or 0))
+    child_config["recursion_limit"] = max(1, policy.child_recursion_count_default - used)
+    child_config["callbacks"] = config.get("callbacks", [])
+    child_config["metadata"] = {**config.get("metadata", {}), "subagent_run_id": run_id, "subagent_depth": depth,
+                                "subagent_model": model, "recovered": True}
+    fmt = cast("dict[str, object] | None", record.get("response_format"))
+    first_input: object = None
+    if not has_messages:  # it died before its first checkpoint: start it over, as the spawn would have
+        first = _preloaded_task(str(record["task"]), profile, skill_lib)
+        first_input = {"messages": [HumanMessage(content=first + ("\n\n" + SUBMIT_INSTRUCTION if fmt is not None else ""))]}
+    durability: Literal["sync"] | None = "sync" if spawn_ctx.checkpointer is not None else None
+    drive = _Drive()
+    try:
+        final = await _invoke_child(
+            graph, child_config, first_input, agent_id=agent_id, run_id=run_id, depth=depth, child_ask=child_ask,
+            durability=durability, checkpointer=spawn_ctx.checkpointer, drive=drive)
+        messages = final.get("messages", []) if isinstance(final, dict) else []
+        messages = await _stop_continuations(
+            messages, spawn_ctx=spawn_ctx, config=config, state={}, agent_id=agent_id, run_id=run_id, graph=graph,
+            child_config=child_config, durability=durability, durable=durable)
+    except LeaseLost:
+        return _lost(run_id, agent_id)
+    except asyncio.CancelledError:
+        await stop("Cancelled.")
+        raise
+    except GraphRecursionError:
+        return await stop("Child hit its step limit before finishing.", "recursion")
+    except GraphBubbleUp:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a recovered run is not failed over to another model
+        logger.warning("recovered subagent run {} failed: {}", run_id, exc)
+        return await stop(f"The recovered child failed: {type(exc).__name__}.")
+    result = _completed_result(
+        messages, spawn_ctx=spawn_ctx, parent_thread=str(record["parent_thread"]), run_id=run_id, agent_id=agent_id,
+        fmt=fmt, child_ask=child_ask, drive=drive, reported=[], model=model, shown=shown)
+    if not await durable.finish(result):
+        return _lost(run_id, agent_id)
+    await _drop_child_thread(spawn_ctx.checkpointer, child_config)
+    return result
+
+
+def _user_of(config: "RunnableConfig") -> str:
+    return str((config.get("configurable") or {}).get("user_id", "default"))
+
+
+async def orphaned_children(spawn_ctx: SpawnContext, root_thread: str, user_id: str) -> list[dict[str, object]]:
+    """The root's ``running`` children that no live process holds: lease expired or owner provably dead
+    (never this process's own), deepest first. Scoped to this workspace and user."""
+    from ziro.core.paths import resolve_workspace_data_dir
+    from ziro.subagents.leases import OwnerId, keeper_for, owner_is_dead
+
+    records = _records(spawn_ctx)
+    if records is None:
+        return []
+    keeper = keeper_for(records)
+    now = time.time()
+    orphans = []
+    for row in await records.running_for_root(root_thread, str(resolve_workspace_data_dir()), user_id):
+        if row["owner"] == keeper.owner_key:
+            continue
+        try:
+            dead = bool(row["owner"]) and owner_is_dead(OwnerId.decode(str(row["owner"])))
+        except (TypeError, ValueError):
+            dead = False
+        if dead or float(cast("float", row["lease_until"]) or 0) < now:
+            orphans.append(row)
+    return sorted(orphans, key=lambda r: -int(cast("int", r["depth"]) or 0))
+
+
+async def recover(root_thread: str, *, spawn_ctx: SpawnContext, policy: SpawnPolicy, config: "RunnableConfig",
+                  ask=None) -> list[str]:
+    """Start driving every orphaned child of ``root_thread``, deepest first; return their run ids.
+
+    Foreground children register in the run registry, so the parent's step that runs its spawn call again
+    attaches to them. A background child gets a handle in the thread's registry and reports through
+    ``on_subagent_done`` as it would have."""
+    records = _records(spawn_ctx)
+    driven: list[str] = []
+    for row in await orphaned_children(spawn_ctx, root_thread, _user_of(config)):
+        if records is None or not await _take(records, row):
+            continue  # another process took it first
+        run_id = str(row["run_id"])
+        coro = _run_recovered(row, spawn_ctx=spawn_ctx, policy=policy, config=config, ask=ask)
+        if row["background"]:
+            parent = str(row["parent_thread"])
+            n = _SUB_SEQ.get(parent, 0) + 1
+            _SUB_SEQ[parent] = n
+            bg = BackgroundSubagent(coro, run_id, on_done=spawn_ctx.on_subagent_done, detached=True,
+                                    approval_queue=getattr(ask, "_queue", None))
+            _SUB_BG.setdefault(parent, {})[f"sub_{n}"] = bg
+            _track(run_id, bg._task)
+        else:
+            _track(run_id, asyncio.ensure_future(coro))
+        driven.append(run_id)
+    return driven
+
+
+async def abandon(root_thread: str, *, spawn_ctx: SpawnContext, config: "RunnableConfig") -> list[str]:
+    """"Leave it": every orphaned child of the root becomes ``error`` and is not driven. Their threads are
+    left to the cleanup of 6.5 (the record is no longer ``running``)."""
+    records = _records(spawn_ctx)
+    left: list[str] = []
+    for row in await orphaned_children(spawn_ctx, root_thread, _user_of(config)):
+        if records is None or not await _take(records, row):
+            continue
+        run_id = str(row["run_id"])
+        if (driver := _RUN_FUTURES.get(run_id)) is not None:
+            driver.cancel()
+        result = SubagentRunResult(
+            run_id=run_id, agent_id=str(row["agent_id"]), status="error",
+            summary="This subagent was running when ziro stopped, and was left unfinished.")
+        await _Durable(records, run_id).finish(result)
+        left.append(run_id)
+    return left
 
 
 async def run_subagents(
@@ -1026,8 +1453,11 @@ async def run_subagents(
                 {"run_id": f"__pending_{j}", "agent_id": "?", "status": "pending", "summary": ""}
                 for j in range(i)
             ]
+            base = (config.get("configurable") or {}).get("_spawn_call")
+            task_config = config if base is None else cast("RunnableConfig", {**config, "configurable": {
+                **(config.get("configurable") or {}), "_spawn_call": {**base, "index": i}}})
             return await run_subagent(
-                t["agent_id"], t["task"], state=local_state, config=config,
+                t["agent_id"], t["task"], state=local_state, config=task_config,
                 spawn_ctx=spawn_ctx, policy=policy,
                 **_route_kw(t.get("route"), t.get("effort"), t.get("response_format")),
             )
@@ -1161,7 +1591,6 @@ async def await_with_wait_clock(bg: BackgroundSubagent, timeout_s: float) -> boo
 # Process-lifetime registry: {thread_id: {handle: BackgroundSubagent}}.
 _SUB_BG: dict[str, dict[str, BackgroundSubagent]] = {}
 _SUB_SEQ: dict[str, int] = {}
-_RUN_FUTURES: dict[str, asyncio.Future[SubagentRunResult]] = {}
 
 # Per-thread fan-out semaphore for detached dispatch, plus the size it was built
 # with. Sized from max_parallel on first use; cleared with the thread's runs in
@@ -1243,12 +1672,10 @@ def start_background_subagent(
         f"{thread_id}::sub::{agent_id}::{len(snapshot.get('subagent_runs', []) or []) + 1}-"
         f"{uuid.uuid4().hex[:12]}"
     )
-    call_id = configurable.get("_spawn_call_id")
-    if isinstance(call_id, str):
-        configurable["subagent_run_id"] = (
-            f"{thread_id}::sub::{agent_id}::{len(snapshot.get('subagent_runs', []) or []) + 1}-"
-            f"{hashlib.sha256(call_id.encode()).hexdigest()[:12]}"
-        )
+    spawn_call: SpawnCall | None = configurable.get("_spawn_call")
+    if spawn_call is not None:
+        configurable["subagent_run_id"] = spawn_run_id(
+            thread_id, agent_id, len(snapshot.get("subagent_runs", []) or []), spawn_call)
     run_id = str(configurable["subagent_run_id"])
     existing = next(
         (handle for handle, item in _SUB_BG.get(thread_id, {}).items() if item.run_id == run_id),
@@ -1288,7 +1715,6 @@ def start_background_subagent(
         wait_clock=wait_clock,
         approval_queue=approval_queue,
     )
-    _RUN_FUTURES[bg.run_id] = bg._task
     holder.append(bg)
     _SUB_BG.setdefault(thread_id, {})[handle] = bg
     return handle

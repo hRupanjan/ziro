@@ -42,6 +42,18 @@ def _source(metadata: bytes | None) -> str | None:
         return None
 
 
+async def _running_children(saver: object, thread_id: str) -> set[str]:
+    """The ``running`` child threads a delete of ``thread_id`` must keep: none when it is a root thread
+    (deleting the root deletes its records first, and everything under it goes)."""
+    records = getattr(saver, "spawn_records", None)
+    if records is None:
+        return set()
+    if "::sub::" not in thread_id:
+        await records.delete_root(thread_id)
+        return set()
+    return await records.running_child_threads()
+
+
 class RetainingSqliteSaver(AsyncSqliteSaver):
     """The SQLite saver, minus the checkpoints nothing reads (#241).
 
@@ -100,15 +112,18 @@ class RetainingSqliteSaver(AsyncSqliteSaver):
             pass
 
     async def adelete_thread(self, thread_id: str) -> None:
-        records = getattr(self, "spawn_records", None)
-        if records is not None:
-            await records.delete_root(thread_id)
+        running = await _running_children(self, thread_id)
+        if thread_id in running:  # a running child's checkpoints are its recovery (6.5)
+            return
         await super().adelete_thread(thread_id)
         prefix = f"{thread_id}::sub::"
         bounds = (prefix, prefix[:-1] + ";")  # every id starting with the prefix (";" follows ":")
+        keep = ", ".join("?" for _ in running)
         async with self.lock:
             for table in ("checkpoints", "writes"):
-                await self.conn.execute(f"DELETE FROM {table} WHERE thread_id >= ? AND thread_id < ?", bounds)
+                await self.conn.execute(
+                    f"DELETE FROM {table} WHERE thread_id >= ? AND thread_id < ?"
+                    + (f" AND thread_id NOT IN ({keep})" if running else ""), (*bounds, *running))
             await self.conn.commit()
         await self._reclaim()
 
@@ -201,16 +216,15 @@ class RetainingPostgresSaver:
         return getattr(self._saver, name)
 
     async def adelete_thread(self, thread_id: str) -> None:
-        records = getattr(self, "spawn_records", None)
-        if records is not None:
-            await records.delete_root(thread_id)
+        running = await _running_children(self, thread_id)
+        if thread_id in running:
+            return
         await self._saver.adelete_thread(thread_id)
-        await self._saver.conn.execute(
-            "DELETE FROM checkpoints WHERE thread_id LIKE %s", (f"{thread_id}::sub::%",)
-        )
-        await self._saver.conn.execute(
-            "DELETE FROM checkpoint_writes WHERE thread_id LIKE %s", (f"{thread_id}::sub::%",)
-        )
+        keep = list(running)
+        for table in ("checkpoints", "checkpoint_writes"):
+            await self._saver.conn.execute(
+                f"DELETE FROM {table} WHERE thread_id LIKE %s AND NOT (thread_id = ANY(%s))",
+                (f"{thread_id}::sub::%", keep))
         await self._saver.conn.commit()
 
 

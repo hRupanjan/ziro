@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import json
 import time
 from contextlib import asynccontextmanager
@@ -18,6 +20,36 @@ _FIELDS = (
     "result status owner lease_until created_at"
 ).split()
 _JSON_FIELDS = {"route", "effort", "response_format", "configurable", "ceiling_rights", "result"}
+_TEXT = {"run_id", "data_dir", "user_id", "session_id", "root_thread", "parent_thread", "parent_ai_message_id",
+         "parent_agent_id", "agent_id", "task", "model", "provider", "status", "owner"}
+_PG_COLUMNS = ", ".join(
+    f'"{n}" ' + ("JSONB" if n in _JSON_FIELDS else "DOUBLE PRECISION" if n in {"lease_until", "created_at"} else
+                 "BIGINT" if n in {"parent_position", "task_index", "depth", "attempt", "continuation_step"} else
+                 "BOOLEAN" if n == "background" else "TEXT") for n in _FIELDS)
+LEASE = 30.0  # seconds a lease lasts past its last renewal (leases.LEASE_SECONDS)
+_ROOT_FIELDS = ("run_id", "root_thread", "data_dir", "user_id", "session_id", "status", "owner",
+                "lease_until", "created_at", "depth", "background", "continuation_step")
+_SQLITE_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS spawn_record (" + ", ".join(
+        f"{name} " + ("TEXT" if name in _JSON_FIELDS or name in _TEXT else
+                      "REAL" if name in {"lease_until", "created_at"} else "INTEGER")
+        for name in _FIELDS) + ", PRIMARY KEY(run_id))",
+    "CREATE INDEX IF NOT EXISTS spawn_record_call ON spawn_record"
+    "(parent_thread,parent_ai_message_id,parent_position,task_index)",
+)
+
+
+def _jsonable(value: object) -> object:
+    """JSON for what a child's config carries beyond plain values (kind sets, a route's dataclasses)."""
+    if isinstance(value, (set, frozenset)):
+        return sorted(value, key=str)
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return dataclasses.asdict(value)
+    raise TypeError(f"{type(value).__name__} is not stored in a spawn record")
+
+
+def _dumps(value: object) -> str:
+    return json.dumps(value, separators=(",", ":"), default=_jsonable)
 
 
 def _encode(record: Mapping[str, object]) -> dict[str, object]:
@@ -28,7 +60,7 @@ def _encode(record: Mapping[str, object]) -> dict[str, object]:
     value.setdefault("created_at", time.time())
     for key in _JSON_FIELDS:
         if value.get(key) is not None:
-            value[key] = json.dumps(value[key], separators=(",", ":"))
+            value[key] = _dumps(value[key])
     return value
 
 
@@ -49,6 +81,11 @@ class SpawnRecordStore(Protocol):
     async def running_for_root(self, root_thread: str, data_dir: str, user_id: str) -> list[dict[str, object]]: ...
     async def delete_root(self, root_thread: str) -> None: ...
     async def running_child_threads(self) -> set[str]: ...
+    async def set_continuation(self, run_id: str, owner: str, step: int) -> bool: ...
+    def claim_root(self, run_id: str, owner: str, root: Mapping[str, object]) -> bool: ...
+    def finish_root(self, run_id: str, owner: str) -> bool: ...
+    def renew_lease(self, run_id: str, owner: str) -> bool: ...
+    def try_take(self, run_id: str, owner: str, dead_owner: str | None = None) -> bool: ...
 
 
 class SqliteSpawnRecords:
@@ -62,13 +99,20 @@ class SqliteSpawnRecords:
         async with aiosqlite.connect(self.path, timeout=30) as db:
             await db.execute("PRAGMA journal_mode=WAL")
             await db.execute("PRAGMA busy_timeout=30000")
-            await db.execute("CREATE TABLE IF NOT EXISTS spawn_record (" + ", ".join(
-                f"{name} {'TEXT' if name in _JSON_FIELDS or name in {'run_id','data_dir','user_id','session_id','root_thread','parent_thread','parent_ai_message_id','parent_agent_id','agent_id','task','model','provider','status','owner'} else 'REAL' if name in {'lease_until','created_at'} else 'INTEGER'}"
-                for name in _FIELDS
-            ) + ", PRIMARY KEY(run_id))")
-            await db.execute("CREATE INDEX IF NOT EXISTS spawn_record_call ON spawn_record(parent_thread,parent_ai_message_id,parent_position,task_index)")
+            for statement in _SQLITE_SCHEMA:
+                await db.execute(statement)
             await db.commit()
             yield db
+
+    def _sync(self):
+        """A short-lived blocking connection for the lease thread and the turn marker."""
+        import sqlite3
+
+        db = sqlite3.connect(self.path, timeout=30)
+        db.execute("PRAGMA busy_timeout=30000")
+        for statement in _SQLITE_SCHEMA:
+            db.execute(statement)
+        return db
 
     async def put(self, record: Mapping[str, object]) -> None:
         value = _encode(record)
@@ -94,13 +138,13 @@ class SqliteSpawnRecords:
     async def set_result(self, run_id: str, owner: str, status: str, result: object) -> bool:
         async with self._connect() as db:
             cur = await db.execute("UPDATE spawn_record SET status=?,result=? WHERE run_id=? AND owner=?",
-                                   (status, json.dumps(result), run_id, owner))
+                                   (status, _dumps(result), run_id, owner))
             await db.commit()
             return cur.rowcount == 1
 
     async def running_for_root(self, root_thread: str, data_dir: str, user_id: str) -> list[dict[str, object]]:
         async with self._connect() as db:
-            async with db.execute(f"SELECT {','.join(_FIELDS)} FROM spawn_record WHERE root_thread=? AND data_dir=? AND user_id=? AND status='running'",
+            async with db.execute(f"SELECT {','.join(_FIELDS)} FROM spawn_record WHERE root_thread=? AND data_dir=? AND user_id=? AND status='running' AND run_id<>root_thread",
                                   (root_thread, data_dir, user_id)) as cur:
                 rows = await cur.fetchall()
         return [_decode(row) for row in rows]
@@ -117,23 +161,46 @@ class SqliteSpawnRecords:
         return {str(value["thread_id"]) for (raw,) in rows
                 if isinstance(raw, str) and (value := json.loads(raw)).get("thread_id")}
 
-    def renew_lease(self, run_id: str, owner: str) -> bool:
-        import sqlite3
+    async def set_continuation(self, run_id: str, owner: str, step: int) -> bool:
+        async with self._connect() as db:
+            cur = await db.execute("UPDATE spawn_record SET continuation_step=? WHERE run_id=? AND owner=?",
+                                   (step, run_id, owner))
+            await db.commit()
+            return cur.rowcount == 1
 
-        with sqlite3.connect(self.path, timeout=30) as db:
-            db.execute("PRAGMA busy_timeout=30000")
+    def renew_lease(self, run_id: str, owner: str) -> bool:
+        with contextlib.closing(self._sync()) as db:
             cur = db.execute("UPDATE spawn_record SET lease_until=? WHERE run_id=? AND owner=?",
-                             (time.time() + 30, run_id, owner))
+                             (time.time() + LEASE, run_id, owner))
+            db.commit()
             return cur.rowcount == 1
 
     def try_take(self, run_id: str, owner: str, dead_owner: str | None = None) -> bool:
-        import sqlite3
-
-        with sqlite3.connect(self.path, timeout=30) as db:
-            db.execute("PRAGMA busy_timeout=30000")
+        with contextlib.closing(self._sync()) as db:
             now = time.time()
             cur = db.execute("UPDATE spawn_record SET owner=?,lease_until=? WHERE run_id=? AND (lease_until < ? OR owner=?)",
-                             (owner, now + 30, run_id, now, dead_owner))
+                             (owner, now + LEASE, run_id, now, dead_owner))
+            db.commit()
+            return cur.rowcount == 1
+
+    def claim_root(self, run_id: str, owner: str, root: Mapping[str, object]) -> bool:
+        """Lease the root thread for an open turn: new, ours already, finished, or expired."""
+        now = time.time()
+        row = {"run_id": run_id, "root_thread": run_id, "status": "running", "owner": owner, "lease_until": now + LEASE,
+               "created_at": now, "depth": 0, "background": 0, "continuation_step": 0, **root}
+        with contextlib.closing(self._sync()) as db:
+            cur = db.execute(
+                f"INSERT INTO spawn_record ({','.join(_ROOT_FIELDS)}) VALUES ({','.join('?' for _ in _ROOT_FIELDS)}) "
+                "ON CONFLICT(run_id) DO UPDATE SET status='running', owner=excluded.owner, lease_until=excluded.lease_until "
+                "WHERE spawn_record.owner=excluded.owner OR spawn_record.lease_until < ? OR spawn_record.status<>'running'",
+                [*(row.get(k) for k in _ROOT_FIELDS), now])
+            db.commit()
+            return cur.rowcount == 1
+
+    def finish_root(self, run_id: str, owner: str) -> bool:
+        with contextlib.closing(self._sync()) as db:
+            cur = db.execute("UPDATE spawn_record SET status='done' WHERE run_id=? AND owner=?", (run_id, owner))
+            db.commit()
             return cur.rowcount == 1
 
 
@@ -151,8 +218,7 @@ class PostgresSpawnRecords:
         import psycopg
 
         db = await psycopg.AsyncConnection.connect(self.connection_string)
-        columns = ", ".join(f'"{n}" ' + ("JSONB" if n in _JSON_FIELDS else "DOUBLE PRECISION" if n in {"lease_until", "created_at"} else "BIGINT" if n in {"parent_position", "task_index", "depth", "attempt", "continuation_step"} else "TEXT") for n in _FIELDS)
-        await db.execute(f"CREATE TABLE IF NOT EXISTS spawn_record ({columns}, PRIMARY KEY(run_id))")
+        await db.execute(f"CREATE TABLE IF NOT EXISTS spawn_record ({_PG_COLUMNS}, PRIMARY KEY(run_id))")
         await db.execute("CREATE INDEX IF NOT EXISTS spawn_record_call ON spawn_record(parent_thread,parent_ai_message_id,parent_position,task_index)")
         await db.commit()
         return db
@@ -182,12 +248,12 @@ class PostgresSpawnRecords:
 
     async def set_result(self, run_id: str, owner: str, status: str, result: object) -> bool:
         async with await self._connect() as db:
-            cur = await db.execute("UPDATE spawn_record SET status=%s,result=%s WHERE run_id=%s AND owner=%s", (status, json.dumps(result), run_id, owner))
+            cur = await db.execute("UPDATE spawn_record SET status=%s,result=%s WHERE run_id=%s AND owner=%s", (status, _dumps(result), run_id, owner))
             await db.commit()
             return cur.rowcount == 1
 
     async def running_for_root(self, root_thread: str, data_dir: str, user_id: str) -> list[dict[str, object]]:
-        return await self._query(f"SELECT {','.join(_FIELDS)} FROM spawn_record WHERE root_thread=%s AND data_dir=%s AND user_id=%s AND status='running'", (root_thread, data_dir, user_id))
+        return await self._query(f"SELECT {','.join(_FIELDS)} FROM spawn_record WHERE root_thread=%s AND data_dir=%s AND user_id=%s AND status='running' AND run_id<>root_thread", (root_thread, data_dir, user_id))
 
     async def delete_root(self, root_thread: str) -> None:
         async with await self._connect() as db:
@@ -202,16 +268,44 @@ class PostgresSpawnRecords:
         return {str(value["thread_id"]) for (raw,) in rows
                 if isinstance((value := raw), dict) and value.get("thread_id")}
 
+    async def set_continuation(self, run_id: str, owner: str, step: int) -> bool:
+        async with await self._connect() as db:
+            cur = await db.execute("UPDATE spawn_record SET continuation_step=%s WHERE run_id=%s AND owner=%s", (step, run_id, owner))
+            await db.commit()
+            return cur.rowcount == 1
+
     def renew_lease(self, run_id: str, owner: str) -> bool:
         import psycopg
 
         with psycopg.connect(self.connection_string) as db:
-            cur = db.execute("UPDATE spawn_record SET lease_until=now() + interval '30 seconds' WHERE run_id=%s AND owner=%s", (run_id, owner))
+            cur = db.execute("UPDATE spawn_record SET lease_until=extract(epoch from now()) + 30 WHERE run_id=%s AND owner=%s", (run_id, owner))
             return cur.rowcount == 1
 
     def try_take(self, run_id: str, owner: str, dead_owner: str | None = None) -> bool:
         import psycopg
 
         with psycopg.connect(self.connection_string) as db:
-            cur = db.execute("UPDATE spawn_record SET owner=%s,lease_until=now() + interval '30 seconds' WHERE run_id=%s AND (lease_until < now() OR owner=%s)", (owner, run_id, dead_owner))
+            cur = db.execute("UPDATE spawn_record SET owner=%s,lease_until=extract(epoch from now()) + 30 WHERE run_id=%s AND (lease_until < extract(epoch from now()) OR owner=%s)", (owner, run_id, dead_owner))
+            return cur.rowcount == 1
+
+    def claim_root(self, run_id: str, owner: str, root: Mapping[str, object]) -> bool:
+        import psycopg
+
+        row = {"run_id": run_id, "root_thread": run_id, "status": "running", "owner": owner,
+               "created_at": time.time(), "depth": 0, "background": False, "continuation_step": 0, **root}
+        columns = [k for k in _ROOT_FIELDS if k != "lease_until"]
+        with psycopg.connect(self.connection_string) as db:
+            db.execute(f"CREATE TABLE IF NOT EXISTS spawn_record ({_PG_COLUMNS}, PRIMARY KEY(run_id))")
+            cur = db.execute(
+                f"INSERT INTO spawn_record ({','.join(columns)},lease_until) VALUES ({','.join('%s' for _ in columns)}, extract(epoch from now()) + 30) "
+                "ON CONFLICT(run_id) DO UPDATE SET status='running', owner=excluded.owner, lease_until=excluded.lease_until "
+                "WHERE spawn_record.owner=excluded.owner OR spawn_record.lease_until < extract(epoch from now()) OR spawn_record.status<>'running'",
+                [row.get(k) for k in columns])
+            return cur.rowcount == 1
+
+    def finish_root(self, run_id: str, owner: str) -> bool:
+        import psycopg
+
+        with psycopg.connect(self.connection_string) as db:
+            cur = db.execute("UPDATE spawn_record SET status='done' WHERE run_id=%s AND owner=%s", (run_id, owner))
             return cur.rowcount == 1

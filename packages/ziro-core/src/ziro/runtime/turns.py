@@ -35,6 +35,8 @@ if TYPE_CHECKING:
     from langgraph.graph.state import CompiledStateGraph
     from langgraph.store.base import BaseStore
 
+    from ziro.subagents.records import SpawnRecordStore
+
 
 class MarkerStore(Protocol):
     """Where a turn's open marker lives."""
@@ -47,16 +49,41 @@ class MarkerStore(Protocol):
 
 
 class IndexMarker:
-    """Root threads: the marker lives in the threads index (``threads.json``) under its file lock."""
+    """Root threads: the marker lives in the threads index (``threads.json``) under its file lock.
 
-    def __init__(self, thread_id: str) -> None:
-        self.thread_id = thread_id
+    With a spawn-record store the open turn also holds the root thread's lease (6.2): the marker says a
+    turn was open, the lease says whether its owner is still there."""
+
+    def __init__(self, thread_id: str, records: "SpawnRecordStore | None" = None, user_id: str = "default") -> None:
+        self.thread_id, self.records, self.user_id = thread_id, records, user_id
 
     def open(self, marker: TurnMarker) -> None:
+        if self.records is not None:
+            from ziro.core.paths import resolve_workspace_data_dir
+            from ziro.subagents.leases import keeper_for
+
+            keeper = keeper_for(self.records)
+            root = {"data_dir": str(resolve_workspace_data_dir()), "user_id": self.user_id, "session_id": self.thread_id}
+            if self.records.claim_root(self.thread_id, keeper.owner_key, root):
+                keeper.hold(self.thread_id)
+            else:  # another live process holds the thread: this turn runs without the lease
+                logger.warning("root lease for thread {} is held elsewhere", self.thread_id)
         open_turn(self.thread_id, marker)
 
     def close(self, turn_id: str) -> None:
         close_turn(self.thread_id, turn_id)
+        _release_root(self.records, self.thread_id)
+
+
+def _release_root(records: "SpawnRecordStore | None", thread_id: str) -> None:
+    """The turn is over: the root lease is finished, so no later open reads it as a crash."""
+    if records is None:
+        return
+    from ziro.subagents.leases import keeper_for
+
+    keeper = keeper_for(records)
+    records.finish_root(thread_id, keeper.owner_key)
+    keeper.release(thread_id)
 
 
 class JobMarker:
@@ -156,39 +183,77 @@ class TurnScope:
         return False
 
 
+class Children(Protocol):
+    """A root thread's orphaned children (``subagents.recovery.ChildRecovery``)."""
+
+    async def pending(self) -> int: ...
+    async def recover(self) -> None: ...
+    async def abandon(self) -> None: ...
+
+
+async def _owner_gone(graph: "CompiledStateGraph", thread_id: str, marker: TurnMarker) -> bool:
+    """Whether the process that opened ``marker``'s turn is gone, and the thread's lease is now ours.
+
+    The root lease decides when the thread has one (a live owner renews it, so only the owner offers); a
+    marker with no lease behind it, such as one an older version wrote, falls back to its pid."""
+    records = getattr(getattr(graph, "checkpointer", None), "spawn_records", None)
+    row = await records.get(thread_id) if records is not None else None
+    if records is None or row is None or row["status"] != "running":
+        return owner_is_dead(marker)
+    from ziro.subagents.leases import OwnerId, keeper_for
+
+    try:
+        previous = OwnerId.decode(str(row["owner"])) if row["owner"] else None
+    except (TypeError, ValueError):
+        previous = None
+    return await asyncio.to_thread(keeper_for(records).try_take, thread_id, previous)
+
+
 async def offer_cut_off(
     queue: ApprovalQueue, graph: "CompiledStateGraph", config: "RunnableConfig",
-    store: "BaseStore | None", thread_id: str,
-) -> Literal["none", "left", "continue"]:
-    """Offer a dead owner's cut-off turn (4.5): the one copy of detection, takeover, prompt and leave.
+    store: "BaseStore | None", thread_id: str, *, children: Children | None = None,
+) -> Literal["none", "left", "continue", "recovered"]:
+    """Offer what a dead process left on this thread (4.5, 6.4): the one copy of detection, takeover,
+    prompt and leave, for a cut-off turn, for orphaned children, or both in one prompt.
 
-    The marker is taken over before asking, so of two processes opening the thread only one offers.
-    ``continue`` keeps the takeover marker for the caller's ``TurnScope`` to replace; ``left`` has
-    closed the round and the marker."""
+    The root lease is taken before asking (the marker too), so of two processes opening the thread only
+    one offers. ``continue`` recovers the children first and keeps the takeover marker for the caller's
+    ``TurnScope`` to replace; ``recovered`` means only children were offered and are driving. ``left``
+    abandons the children, closes the round and the marker."""
     from ziro.graph.interrupts import InterruptKind, InterruptRequest
     from ziro.graph.journal import close_round, finished_calls
     from ziro.state.threads_index import take_over, turn_marker
 
     marker = turn_marker(thread_id)
-    if marker is None or not owner_is_dead(marker):
-        return "none"
-    claimed = _this_process_marker(uuid.uuid4().hex)
-    if not take_over(thread_id, marker.turn_id, claimed):
+    claimed: TurnMarker | None = None
+    if marker is not None and await _owner_gone(graph, thread_id, marker):
+        taken = _this_process_marker(uuid.uuid4().hex)
+        if take_over(thread_id, marker.turn_id, taken):
+            claimed = taken
+    orphaned = children is not None and await children.pending() > 0
+    if claimed is None and not orphaned:
         return "none"
     proceed = False
     try:
         request = InterruptRequest(
             kind=InterruptKind.RESUME_TURN,
-            reason="The last turn on this thread was cut off. Continue it?",
-            payload={"finished_calls": await finished_calls(graph, config, store)},
+            reason=("The last turn on this thread was cut off. Continue it?" if claimed is not None
+                    else "Subagents were still running when ziro stopped. Continue them?"),
+            payload={"finished_calls": await finished_calls(graph, config, store) if claimed is not None else []},
             options=["continue", "leave"], default_action="leave",
         )
         response = await asyncio.wrap_future(queue.push(request, scope="session"))
         if response.action == "continue":
-            proceed = True
-            return "continue"
-        await close_round(graph, config, store)
+            if children is not None:
+                await children.recover()
+            proceed = claimed is not None
+            return "continue" if claimed is not None else "recovered"
+        if children is not None:
+            await children.abandon()
+        if claimed is not None:
+            await close_round(graph, config, store)
         return "left"
     finally:
-        if not proceed:
+        if claimed is not None and not proceed:
             close_turn(thread_id, claimed.turn_id)
+            _release_root(getattr(getattr(graph, "checkpointer", None), "spawn_records", None), thread_id)

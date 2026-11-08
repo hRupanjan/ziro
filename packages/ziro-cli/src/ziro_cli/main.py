@@ -456,7 +456,7 @@ async def chat(
 
                 async with TurnScope(
                     session.approval_queue, session.thread_id,
-                    marker=IndexMarker(session.thread_id),
+                    marker=IndexMarker(session.thread_id, getattr(getattr(session, "checkpointer", None), "spawn_records", None), session.user_id),
                     on_close=_close_repl_round,
                 ) as turn_scope:
                     from ziro.graph.approvals import make_ask_human

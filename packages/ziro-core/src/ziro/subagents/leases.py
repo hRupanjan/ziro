@@ -48,6 +48,10 @@ def owner_is_dead(owner: OwnerId) -> bool:
     return not is_alive(owner.pid, {"create_time": owner.create_time}, access_denied_alive=True)
 
 
+class LeaseLost(Exception):
+    """This process no longer owns the run it was driving: it stops, and writes nothing more."""
+
+
 class LeaseStore(Protocol):
     def renew_lease(self, run_id: str, owner: str) -> bool: ...
     def try_take(self, run_id: str, owner: str, dead_owner: str | None = None) -> bool: ...
@@ -131,3 +135,12 @@ class LeaseKeeper:
 
     def __exit__(self, *_: object) -> None:
         self.close()
+
+
+def keeper_for(store: LeaseStore) -> LeaseKeeper:
+    """The process's one keeper for this store (one owner id, one renewal thread)."""
+    keeper = getattr(store, "_keeper", None)
+    if keeper is None:
+        keeper = LeaseKeeper(store)
+        setattr(store, "_keeper", keeper)
+    return keeper
