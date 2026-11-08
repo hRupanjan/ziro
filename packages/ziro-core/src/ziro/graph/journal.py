@@ -23,6 +23,7 @@ from loguru import logger
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
+    from langgraph.graph.state import CompiledStateGraph
     from langgraph.store.base import BaseStore
 
 NAMESPACE = "tool_journal"
@@ -170,3 +171,38 @@ def replay(entry: Mapping) -> object:
         raise JournaledFailure(entry["error"])
     body = _serde().loads_typed((entry["type"], base64.b64decode(entry["data"])))
     return Command(update=body) if entry["kind"] == "command" else body
+
+
+async def close_round(graph: "CompiledStateGraph", config: "RunnableConfig", store: "BaseStore | None") -> int:
+    """Finish the latest tool-call round so the next user turn can proceed normally."""
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    snapshot = await graph.aget_state(config)
+    messages = list((snapshot.values or {}).get("messages", [])) if snapshot else []
+    if not messages or not isinstance(messages[-1], AIMessage) or not messages[-1].tool_calls:
+        return 0
+    journal = CallJournal.open(store, config, messages)
+    existing = {
+        message.tool_call_id
+        for message in messages
+        if isinstance(message, ToolMessage)
+    }
+    closed: list[ToolMessage] = []
+    for call in messages[-1].tool_calls:
+        call_id, name = str(call["id"]), str(call["name"])
+        if call_id in existing:
+            continue
+        entry = journal.entry(journal.key(call_id, name)) if journal is not None else None
+        if entry is None:
+            content: str | list[str | dict] = "Not run: the turn ended before this call ran"
+        elif entry["state"] == "started":
+            content = INTERRUPTED
+        elif entry["state"] == "failed":
+            content = f"Error: {entry['error']}"
+        else:
+            result = replay(entry)
+            content = result.content if isinstance(result, ToolMessage) else str(result)
+        closed.append(ToolMessage(content=content, tool_call_id=call_id))
+    if closed:
+        await graph.aupdate_state(config, {"messages": closed}, as_node="tools")
+    return len(closed)

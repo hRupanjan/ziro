@@ -316,6 +316,16 @@ class Agent:
     ) -> "TurnResult":
         return self._submit(self.aturn(message, attach=attach, user=user))
 
+    async def aresume_cut_off(self, *, user: Optional[str] = None) -> "TurnResult | None":
+        """Explicitly offer to continue a turn left open by a dead process."""
+        self._bind_user(user)
+        await self._aopen()
+        self._check_loop()
+        return await self._ensure_runner().resume_pending(self._renderer())
+
+    def resume_cut_off(self, *, user: Optional[str] = None) -> "TurnResult | None":
+        return self._submit(self.aresume_cut_off(user=user))
+
     async def astream(
         self, message: str, *, attach: Optional[list[str]] = None, user: Optional[str] = None
     ) -> AsyncIterator[StreamEvent]:

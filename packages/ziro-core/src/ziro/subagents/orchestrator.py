@@ -802,12 +802,15 @@ async def run_subagent(
         }
 
         # LangGraph warns on stderr when there is no checkpointer to apply it to
-        durability: Literal["exit"] | None = "exit" if spawn_ctx.checkpointer is not None else None
+        durability: Literal["sync"] | None = "sync" if spawn_ctx.checkpointer is not None else None
         try:
             # Fresh, EMPTY child state — parent history never crosses the boundary. One checkpoint per
             # run (an interrupt still saves); nothing reads the thread once the run ends (#241).
             final = await child_graph.ainvoke({"messages": [HumanMessage(content=first_message)]}, child_config,
                                               durability=durability)
+        except asyncio.CancelledError:
+            await _drop_child_thread(spawn_ctx.checkpointer, child_config)
+            raise
         except GraphRecursionError:
             await _drop_child_thread(spawn_ctx.checkpointer, child_config)
             return SubagentRunResult(

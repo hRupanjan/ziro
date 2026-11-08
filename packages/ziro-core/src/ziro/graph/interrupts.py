@@ -144,6 +144,7 @@ class InterruptKind(str, Enum):
     VALIDATION = "validation"             # generic re-prompt / collect-missing-data
     ASK_USER_QUESTION = "ask_user_question"  # LLM-initiated clarifying questions
     PLAN_APPROVAL = "plan_approval"       # modes: exit_plan_mode gate
+    RESUME_TURN = "resume_turn"
 
 
 class InterruptRequest(BaseModel):
@@ -374,6 +375,14 @@ def render_interactive(
     ``console`` is a ``rich.Console`` (optional); falls back to builtin ``input()``.
     """
     line_reader = read_line or (console.input if console is not None else input)
+    if req.kind == InterruptKind.RESUME_TURN and console is not None:
+        console.print("The last turn on this thread was cut off.")
+        for call in req.payload.get("finished_calls", []):
+            console.print(f"  {call}")
+    elif req.kind == InterruptKind.RESUME_TURN:
+        print("The last turn on this thread was cut off.")
+        for call in req.payload.get("finished_calls", []):
+            print(f"  {call}")
     if req.kind == InterruptKind.ASK_USER_QUESTION:
         return _render_ask_user_question(req, console, read_line=line_reader)
     if req.kind == InterruptKind.PLAN_APPROVAL:
@@ -457,6 +466,9 @@ def render_non_interactive(req: InterruptRequest) -> InterruptResponse:
     Configurable via ``CHAT_ONCE_INTERRUPT_DEFAULT`` for callers that prefer
     auto-allow in trusted automation.
     """
+    if req.kind == InterruptKind.RESUME_TURN:
+        print("The last turn on this thread was cut off and was not continued")
+        return InterruptResponse(action="leave", source="policy")
     forced = os.getenv("CHAT_ONCE_INTERRUPT_DEFAULT")  # e.g. "allow" | "deny" | "queue"
     action = forced or req.default_action or "deny"
     source: Literal["human", "auto_deny", "timeout", "policy"] = (

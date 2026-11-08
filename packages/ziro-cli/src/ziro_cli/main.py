@@ -340,6 +340,8 @@ async def chat(
             # starting over. A no-op on an empty/unknown thread.
             if resumed:
                 await _print_resume_history(session, console)
+            if hasattr(session, "resume_pending"):
+                await session.resume_pending()
 
             # ---- F13 level (a): inflight buffer ----
             # A producer task reads the console WITHOUT blocking the event loop and
@@ -446,10 +448,16 @@ async def chat(
                 invoke_input: "dict | Command" = {"messages": [human], "turn_notices": []}
                 assert session.graph is not None  # built by rebuild_for_agent at startup
                 from ziro.graph.state import TURN_OVERRIDES_KEY
+                from ziro.graph.journal import close_round
+
+                async def _close_repl_round(_thread_id: str) -> None:
+                    assert session.graph is not None
+                    await close_round(session.graph, session.config, session.store)
 
                 async with TurnScope(
                     session.approval_queue, session.thread_id,
                     marker=IndexMarker(session.thread_id),
+                    on_close=_close_repl_round,
                 ) as turn_scope:
                     from ziro.graph.approvals import make_ask_human
 
@@ -472,7 +480,9 @@ async def chat(
                                 # F27: stuck loop hit the super-step bound — surface partial
                                 # work + a readable notice instead of an opaque traceback.
                                 from langchain_core.messages import AIMessage
+                                from ziro.graph.journal import close_round
 
+                                await close_round(session.graph, session.config, session.store)
                                 snap = await session.graph.aget_state(session.config)
                                 partial = list((snap.values or {}).get("messages", []))
                                 result = {
@@ -604,6 +614,10 @@ async def chat(
                     session.current_turn.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await session.current_turn
+                from ziro.state.threads_index import close_turn, turn_marker
+
+                if (marker := turn_marker(session.thread_id)) is not None:
+                    close_turn(session.thread_id, marker.turn_id)
                 session.approval_queue.close()
                 unsubscribe_approval()
                 approval_consumer.cancel()

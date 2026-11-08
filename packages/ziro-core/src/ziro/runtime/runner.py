@@ -23,6 +23,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Literal, Optional, cast
 
+from langchain_core.messages import ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
@@ -53,6 +54,7 @@ if TYPE_CHECKING:
     from ziro.tools.registry import ToolRegistry
 
 from ziro.graph.graph import build_graph
+from ziro.graph.journal import close_round
 from ziro.graph.interrupts import (
     MAX_INTERRUPT_ROUNDS,
     InterruptRequest,
@@ -902,6 +904,10 @@ class TurnRunner:
             try:
                 yield self
             finally:
+                from ziro.state.threads_index import close_turn, turn_marker
+
+                if (marker := turn_marker(self.thread_id)) is not None:
+                    close_turn(self.thread_id, marker.turn_id)
                 self.queue.close()
                 # D56: the plugin monitors stop FIRST, before any long await: a
                 # slow teardown (an extraction drain, a session_end hook) must
@@ -1128,6 +1134,10 @@ class TurnRunner:
         prev = (self.active_provider, self.active_model)
         self._close_bash_session()  # must precede the reassign — it reads thread_id
         old_thread = getattr(self, "thread_id", "")
+        from ziro.state.threads_index import close_turn, turn_marker
+
+        if (marker := turn_marker(old_thread)) is not None:
+            close_turn(old_thread, marker.turn_id)
         self.thread_id = thread_id
         self.pending_macro = None  # a queued macro belongs to the thread it was typed in
         self.pending_plugin_trust = None
@@ -1521,7 +1531,9 @@ class TurnRunner:
         from ziro.graph.approvals import consume, make_ask_human
         from ziro.runtime.turns import IndexMarker, TurnScope
 
-        async with TurnScope(self.queue, self.thread_id, marker=IndexMarker(self.thread_id)) as scope:
+        async with TurnScope(
+            self.queue, self.thread_id, marker=IndexMarker(self.thread_id), on_close=self._close_round,
+        ) as scope:
             self._config["configurable"].update({
                 "ask_human": make_ask_human(self.queue, scope=scope.scope, depth=0, lineage=()),
                 "session_id": self.thread_id,
@@ -1549,20 +1561,21 @@ class TurnRunner:
                 self.queue.drop_turn_log(scope.turn_id)
 
     async def _run_turn(
-        self, human: "HumanMessage", *, renderer: Renderer, on_event: EventSink | None = None
+        self, human: "HumanMessage | None", *, renderer: Renderer, on_event: EventSink | None = None
     ) -> TurnResult:
         """Drive a turn inside the queue scope established by ``run_turn``."""
-        invoke_input: "dict | Command" = {"messages": [human], "turn_notices": []}
+        invoke_input: "dict | Command | None" = None if human is None else {"messages": [human], "turn_notices": []}
         interrupt_log: list[dict] = []
         result: dict = {}
         await self._await_mcp()
         async with self._turn_overrides(getattr(human, "additional_kwargs", {}).get(TURN_OVERRIDES_KEY)):
             for _ in range(MAX_INTERRUPT_ROUNDS):
                 try:
-                    result = await self._invoke(invoke_input, on_event)
+                    result = await self._invoke(cast("dict | Command", invoke_input), on_event)
                 except GraphRecursionError:
                     # F27: the graph hit the super-step bound (a stuck loop). Surface the
                     # partial work + a readable notice instead of an opaque crash.
+                    await self._close_round(self.thread_id)
                     result = await self._recursion_limited_result()
                     break
                 interrupts = result.get("__interrupt__")
@@ -1602,10 +1615,11 @@ class TurnRunner:
         try:
             from ziro.state.threads_index import record_turn
 
-            record_turn(
-                self.thread_id, self.user_id, self.profile.agent_id, human,
-                flavour=self.flavour,
-            )
+            if human is not None:
+                record_turn(
+                    self.thread_id, self.user_id, self.profile.agent_id, human,
+                    flavour=self.flavour,
+                )
         except Exception:  # noqa: BLE001 — metadata write must never break a turn
             pass
         # Plugin auto-update (D25): interactive sessions only, once per process, on its own
@@ -1624,7 +1638,7 @@ class TurnRunner:
                 from ziro.state.threads_index import title_from_content
 
                 task = asyncio.get_running_loop().create_task(maybe_title_thread(
-                    self.thread_id, self.profile, title_from_content(human), reply,
+                    self.thread_id, self.profile, title_from_content(human) if human is not None else "Recovered turn", reply,
                     provider=self.active_provider, model=self.active_model,
                 ))
                 _TITLE_TASKS.add(task)
@@ -1644,6 +1658,63 @@ class TurnRunner:
             recursion_limited=bool(result.get("recursion_limited")),
             notices=list(result.get("turn_notices") or []),
         )
+
+    async def _close_round(self, _thread_id: str) -> None:
+        if self.graph is not None:
+            await close_round(self.graph, self._config, self._store)
+
+    async def resume_pending(self, renderer: Renderer | None = None) -> TurnResult | None:
+        """Offer a dead owner's unfinished turn and continue only after consent."""
+        from ziro.graph.approvals import consume, make_ask_human
+        from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
+        from ziro.runtime.turns import IndexMarker, TurnScope, _this_process_marker, owner_is_dead
+        from ziro.state.threads_index import close_turn, take_over, turn_marker
+
+        marker = turn_marker(self.thread_id)
+        if marker is None or not owner_is_dead(marker):
+            return None
+        assert self.graph is not None
+        new_marker = _this_process_marker(uuid.uuid4().hex)
+        if not take_over(self.thread_id, marker.turn_id, new_marker):
+            return None
+        snapshot = await self.graph.aget_state(self._config)
+        messages = list((snapshot.values or {}).get("messages", [])) if snapshot else []
+        calls = [
+            f"{getattr(m, 'name', 'tool')}: {getattr(m, 'content', '')}"
+            for m in messages if isinstance(m, ToolMessage)
+        ]
+        req = InterruptRequest(
+            kind=InterruptKind.RESUME_TURN,
+            reason="The last turn on this thread was cut off. Continue it?",
+            payload={"finished_calls": calls},
+            options=["continue", "leave"], default_action="leave",
+        )
+        consumer = None
+        if self.queue.consumers == 0:
+            consumer = asyncio.create_task(consume(self.queue, renderer or render_non_interactive))
+            while self.queue.consumers == 0:
+                await asyncio.sleep(0)
+        try:
+            response = await asyncio.wrap_future(self.queue.push(req, scope="session"))
+            if response.action != "continue":
+                await close_round(self.graph, self._config, self._store)
+                close_turn(self.thread_id, new_marker.turn_id)
+                return None
+            async with TurnScope(
+                self.queue, self.thread_id, marker=IndexMarker(self.thread_id),
+                on_close=self._close_round,
+            ) as scope:
+                self._config["configurable"].update({
+                    "ask_human": make_ask_human(self.queue, scope=scope.scope, depth=0, lineage=()),
+                    "session_id": self.thread_id, "turn_id": scope.turn_id,
+                })
+                return await self._run_turn(None, renderer=renderer or render_non_interactive)
+        finally:
+            close_turn(self.thread_id, new_marker.turn_id)
+            if consumer is not None:
+                consumer.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await consumer
 
     async def _recursion_limited_result(self) -> dict:
         """F27: build a graceful turn result after a GraphRecursionError — the last
@@ -1851,6 +1922,8 @@ async def print_once(
             await open_session(render_non_interactive) if open_session is not None else None
         )
         try:
+            if hasattr(runner, "resume_pending"):
+                await runner.resume_pending(render_non_interactive)
             res = await runner.run_turn(human, renderer=render_non_interactive)
         finally:
             if approval_consumer is not None:

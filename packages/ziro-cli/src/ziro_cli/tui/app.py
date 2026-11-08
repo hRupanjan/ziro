@@ -65,7 +65,7 @@ from ziro_cli.tui.messages import (
     ThemeChanged,
     UsageChanged,
 )
-from ziro_cli.tui.modals import ApprovalModal, PlanApprovalModal, QuestionModal, QueueModal
+from ziro_cli.tui.modals import ApprovalModal, PlanApprovalModal, QuestionModal, QueueModal, ResumeTurnModal
 from ziro_cli.tui.store import UIStore
 from ziro_cli.tui.theme import apply_theme
 from ziro.io.turn_stream import StreamEvent, TurnStream  # torch/config-free
@@ -234,6 +234,8 @@ class ZiroTUI(App):
         # and an orphaned ModalScreen disables EVERY nav/scroll binding (check_action).
         # _drive's finally pops whatever is tracked here on any turn end.
         self._approval_modal: "QueueModal | None" = None
+        self._resume_ready = asyncio.Event()
+        self._resume_ready.set()
         # F45: the TUI is the session queue's one consumer. The worker below is the only
         # place a modal opens; `_opening` keeps a second notification from starting another.
         self._opening = False
@@ -357,6 +359,9 @@ class ZiroTUI(App):
         is a no-op (nothing is written)."""
         self.runner = runner
         self._attach_queue()
+        if hasattr(runner, "resume_pending") and self._resume_ready.is_set():
+            self._resume_ready.clear()
+            self.run_worker(self._resume_pending(runner), group="startup", exclusive=False)
         self._path_index = None  # @ picker: rebuild under this runner's fs policy
         # Phase 2: receive background-subagent completions. The detached run's
         # done-callback runs on THIS event loop, so a direct post_message is
@@ -625,6 +630,9 @@ class ZiroTUI(App):
     def on_mount(self) -> None:
         self._ui_loop = asyncio.get_event_loop()
         self._attach_queue()
+        if self.runner is not None and hasattr(self.runner, "resume_pending") and self._resume_ready.is_set():
+            self._resume_ready.clear()
+            self.run_worker(self._resume_pending(self.runner), group="startup", exclusive=False)
         # named ⇒ that palette; None ⇒ current active (ziro default). Safe on failure.
         apply_theme(self, self._initial_theme)
         self._refresh_footer()
@@ -1152,6 +1160,13 @@ class ZiroTUI(App):
             return await asyncio.wrap_future(fut)
         finally:
             self._turn_future = None
+
+    async def _resume_pending(self, runner: "TurnRunner") -> None:
+        """Resume prompt is queued only after the UI subscribed to the approval queue."""
+        try:
+            await self._submit(runner.resume_pending(self._approve_cross))
+        finally:
+            self._resume_ready.set()
 
     def _on_event_cross(self, ev: dict) -> None:
         """Stream sink fired on the graph thread → marshal onto the UI loop
@@ -1958,6 +1973,7 @@ class ZiroTUI(App):
         """Run one input line: a slash-command, or a model turn. ``await_turn=False``
         schedules the turn in the exclusive worker (live input, non-blocking);
         ``await_turn=True`` awaits it to completion (so a queued drain runs in order)."""
+        await self._resume_ready.wait()
         if text[:1] in ("/", "#") and await self._handle_command(text, await_turn=await_turn):
             return  # command consumed it; no model turn
         if self.runner is None:  # safety — only reached when build_ready (runner set)
@@ -2207,6 +2223,9 @@ class ZiroTUI(App):
                         self.runner.switch_thread(tid)
                         await self.runner._resync_plugin_mcp()
                         self._refresh_plugin_sidebar()
+                        if hasattr(self.runner, "resume_pending"):
+                            self._resume_ready.clear()
+                            await self._resume_pending(self.runner)
 
                     if self._defer_or_run(
                         f"[dim]{notice} queued, applies when this turn finishes[/dim]",
@@ -3647,6 +3666,8 @@ class ZiroTUI(App):
                     modal_cls = QuestionModal
                 elif req.kind == InterruptKind.PLAN_APPROVAL:
                     modal_cls = PlanApprovalModal
+                elif req.kind == InterruptKind.RESUME_TURN:
+                    modal_cls = ResumeTurnModal
                 else:
                     modal_cls = ApprovalModal
                 try:

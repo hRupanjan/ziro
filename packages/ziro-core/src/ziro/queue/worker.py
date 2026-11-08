@@ -216,6 +216,7 @@ class WorkerPool:
                 job, JobStatus.ERROR, error="host sources unavailable after restart"
             )
             return
+        recovered = job.started_at is not None
         await self._reg.mark(job, JobStatus.RUNNING)
         mcp_manager: McpManager | None = None
         try:
@@ -303,17 +304,28 @@ class WorkerPool:
                     headless=True,  # F33.5: background jobs keep plugin shell hooks inert
                 )
 
-            human, _ = build_turn(
-                job.message, None, profile.load_attachment_config(),
-                profile.load_fs_config(), job.thread_id,
-            )
+            checkpoint = await graph.aget_state(cfg) if recovered else None
+            recovering = bool(checkpoint and checkpoint.next and checkpoint.values.get("messages"))
+            human = None
+            if not recovering:
+                human, _ = build_turn(
+                    job.message, None, profile.load_attachment_config(),
+                    profile.load_fs_config(), job.thread_id,
+                )
 
             # Headless interrupt resume — fail-closed, exactly like chat_once.run.
-            invoke_input: "dict | Command" = {"messages": [human], "turn_notices": []}
+            invoke_input: "dict | Command | None" = None if human is None else {"messages": [human], "turn_notices": []}
             log: list[dict] = []
             result: dict = {}
             approval_queue = ApprovalQueue()
-            async with TurnScope(approval_queue, job.thread_id, marker=JobMarker()) as turn:
+            from ziro.graph.journal import close_round
+
+            async def _close_job_round(_thread_id: str) -> None:
+                await close_round(graph, cfg, self._store)
+
+            async with TurnScope(
+                approval_queue, job.thread_id, marker=JobMarker(), on_close=_close_job_round
+            ) as turn:
                 cfg["configurable"].update({
                     "ask_human": make_ask_human(approval_queue, scope=turn.scope, depth=0, lineage=()),
                     "session_id": job.thread_id,

@@ -424,3 +424,24 @@ class PlanApprovalModal(QueueModal):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         action = (event.button.id or "").removeprefix("opt-")
         self.finish(InterruptResponse(action=action, source="human"))
+
+
+class ResumeTurnModal(QueueModal):
+    """Ask whether to continue a thread left unfinished by a crashed process."""
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="modal"):
+            yield Static("⏸  Continue unfinished turn?", id="title", classes="modal-title")
+            yield self.counter()
+            yield Static(markup_escape(self.req.reason), id="reason")
+            for call in self.req.payload.get("finished_calls", []):
+                yield Static(markup_escape(str(call)), classes="resume-call")
+            with Horizontal(classes="modal-actions"):
+                yield Button("Leave it", id="opt-leave", variant="default")
+                yield Button("Continue", id="opt-continue", variant="primary")
+
+    def on_mount(self) -> None:
+        self.query_one("#opt-leave" if self.unsolicited else "#opt-continue", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.finish(InterruptResponse(action=(event.button.id or "").removeprefix("opt-"), source="human"))
