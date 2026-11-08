@@ -106,6 +106,44 @@ def test_repl_ctrl_d_during_prompt_stops_turn():
     assert isinstance(result[0], EOFError)
 
 
+def test_repl_eof_between_turns_exits_with_session_prompt_open():
+    from ziro.graph.approvals import ApprovalQueue
+    from ziro.graph.interrupts import InterruptKind, InterruptRequest
+    from ziro_cli.repl_input import ReplInput
+
+    class Console:
+        def __init__(self): self.reads = 0
+        def print(self, *args, **kwargs): pass
+        def input(self, *args, **kwargs):
+            self.reads += 1
+            raise EOFError()
+
+    console = Console()
+    inp = ReplInput(console)
+    stopped = threading.Event()
+    inp.on_stop = lambda: (stopped.set() or False)
+    queue = ApprovalQueue()
+    future = queue.push(
+        InterruptRequest(kind=InterruptKind.TOOL_PERMISSION, reason="session approval"),
+        scope="session",
+    )
+    result: list[object] = []
+    thread = threading.Thread(target=lambda: result.append(_ask_or_error(inp)))
+    thread.start()
+    while not inp.has_request(): time.sleep(.001)
+    try:
+        with pytest.raises(EOFError):
+            inp.read_line()
+    finally:
+        inp.cancel_request()
+    thread.join(1)
+    assert not thread.is_alive()
+    assert stopped.is_set()
+    assert console.reads == 1
+    assert isinstance(result[0], EOFError)
+    assert future.done()
+
+
 def test_repl_stop_cancels_turn_items_and_wakes_prompt_tool():
     from ziro.graph.approvals import ApprovalQueue
     from ziro.graph.interrupts import InterruptKind, InterruptRequest

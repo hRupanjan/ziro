@@ -187,11 +187,10 @@ class ReplInput:
                 line = self._read(request.question, secret=request.secret, armed=request.armed)
             except (EOFError, KeyboardInterrupt) as exc:
                 self._finish()
-                stopped = self.on_stop() if self.on_stop is not None else True
-                if stopped:
-                    self._fail(request, exc)
-                    raise
-                return None
+                if self.on_stop is not None:
+                    self.on_stop()
+                self._fail(request, exc)
+                raise
             except BaseException as exc:  # noqa: BLE001 - the waiter reports it
                 self._finish()
                 self._fail(request, exc)
