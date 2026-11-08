@@ -19,13 +19,19 @@ async def get_checkpointer():
     data_dir.mkdir(parents=True, exist_ok=True)
     if config.use_production():
         from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+        from ziro.subagents.records import PostgresSpawnRecords
 
-        async with AsyncPostgresSaver.from_conn_string(config.get_database_url()) as cp:
+        async with RetainingPostgresSaver.from_conn_string(config.get_database_url()) as cp:
             await cp.setup()
+            cp.spawn_records = PostgresSpawnRecords(config.get_database_url())
+            await cp.spawn_records.setup()
             yield cp
     else:
+        from ziro.subagents.records import SqliteSpawnRecords
+
         async with RetainingSqliteSaver.from_conn_string(str(data_dir / "checkpoints.db")) as cp:
             await cp.maintain(data_dir)
+            cp.spawn_records = SqliteSpawnRecords(data_dir / "checkpoints.db")
             yield cp
 
 
@@ -94,6 +100,9 @@ class RetainingSqliteSaver(AsyncSqliteSaver):
             pass
 
     async def adelete_thread(self, thread_id: str) -> None:
+        records = getattr(self, "spawn_records", None)
+        if records is not None:
+            await records.delete_root(thread_id)
         await super().adelete_thread(thread_id)
         prefix = f"{thread_id}::sub::"
         bounds = (prefix, prefix[:-1] + ";")  # every id starting with the prefix (";" follows ":")
@@ -153,6 +162,40 @@ class RetainingSqliteSaver(AsyncSqliteSaver):
                     for table in ("checkpoints", "writes"):
                         await self.conn.execute(f"DELETE FROM {table} WHERE thread_id = ?", (tid,))
                     await self.conn.commit()
+
+
+class RetainingPostgresSaver:
+    """Postgres saver that also removes namespaced child checkpoints."""
+
+    def __init__(self, saver) -> None:
+        self._saver = saver
+
+    @classmethod
+    @asynccontextmanager
+    async def from_conn_string(cls, connection_string: str):
+        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+        async with AsyncPostgresSaver.from_conn_string(connection_string) as saver:
+            yield cls(saver)
+
+    async def setup(self) -> None:
+        await self._saver.setup()
+
+    def __getattr__(self, name: str):
+        return getattr(self._saver, name)
+
+    async def adelete_thread(self, thread_id: str) -> None:
+        records = getattr(self, "spawn_records", None)
+        if records is not None:
+            await records.delete_root(thread_id)
+        await self._saver.adelete_thread(thread_id)
+        await self._saver.conn.execute(
+            "DELETE FROM checkpoints WHERE thread_id LIKE %s", (f"{thread_id}::sub::%",)
+        )
+        await self._saver.conn.execute(
+            "DELETE FROM checkpoint_writes WHERE thread_id LIKE %s", (f"{thread_id}::sub::%",)
+        )
+        await self._saver.conn.commit()
 
 
 async def purge_thread(thread_id: str) -> None:
