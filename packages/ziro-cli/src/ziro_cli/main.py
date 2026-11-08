@@ -244,9 +244,28 @@ async def chat(
             if not hasattr(session, "approval_queue"):
                 session.approval_queue = ApprovalQueue()
 
+            bind_approval_queue = getattr(repl_input, "bind_approval_queue", None)
+            unsubscribe_approval = (
+                bind_approval_queue(session.approval_queue)
+                if bind_approval_queue is not None else lambda: None
+            )
+            set_active_approval = getattr(repl_input, "set_active_approval", lambda _seq: None)
+
+            def render_approval(req):
+                pending = session.approval_queue.current()
+                set_active_approval(pending.seq if pending is not None else None)
+                try:
+                    return render_interactive(req, read_line=repl_input.ask)
+                except (EOFError, KeyboardInterrupt):
+                    if pending is not None and pending.scope.startswith("turn:"):
+                        session.approval_queue.cancel_scope(pending.scope)
+                    raise
+                finally:
+                    set_active_approval(None)
+
             approval_consumer = asyncio.create_task(consume(
                 session.approval_queue,
-                lambda req: render_interactive(req, read_line=repl_input.ask),
+                render_approval,
             ))
             # Build llm / tool-registry / graph / config for the chosen agent.
             # rebuild_for_agent starts a fresh thread; honour an explicit --thread
@@ -586,6 +605,7 @@ async def chat(
                     with contextlib.suppress(asyncio.CancelledError):
                         await session.current_turn
                 session.approval_queue.close()
+                unsubscribe_approval()
                 approval_consumer.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await approval_consumer

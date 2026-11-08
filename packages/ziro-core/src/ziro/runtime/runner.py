@@ -1521,14 +1521,6 @@ class TurnRunner:
         from ziro.graph.approvals import consume, make_ask_human
         from ziro.runtime.turns import IndexMarker, TurnScope
 
-        if not hasattr(self, "queue"):
-            from ziro.graph.approvals import ApprovalQueue
-
-            self.queue = ApprovalQueue()
-        if not hasattr(self, "_config"):
-            self._config = {"configurable": {}}
-        self._config.setdefault("configurable", {})
-
         async with TurnScope(self.queue, self.thread_id, marker=IndexMarker(self.thread_id)) as scope:
             self._config["configurable"].update({
                 "ask_human": make_ask_human(self.queue, scope=scope.scope, depth=0, lineage=()),

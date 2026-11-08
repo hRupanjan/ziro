@@ -258,8 +258,6 @@ class ChatSession:
         cancelled, False if nothing was running. Safe to call from any task."""
         turn = self.current_turn
         if turn is not None and not turn.done():
-            if self.repl_input is not None:
-                self.repl_input.cancel_request()
             turn.cancel()
             return True
         return False

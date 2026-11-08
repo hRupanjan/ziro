@@ -328,7 +328,7 @@ class WorkerPool:
                     for intr in interrupts:
                         req = InterruptRequest(**intr.value)
                         fut = approval_queue.push(req, scope=turn.scope)
-                        resp = fut.result()
+                        resp = await asyncio.wrap_future(fut)
                         log.append({"kind": req.kind.value, "action": resp.action})
                         resume[intr.id] = resume_value(req, resp)
                     invoke_input = Command(resume=resume)

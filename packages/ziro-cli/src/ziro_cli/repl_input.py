@@ -39,6 +39,7 @@ from rich.markup import escape
 
 if TYPE_CHECKING:
     from rich.console import Console
+    from ziro.graph.approvals import ApprovalQueue
 
     # the shape termios.tcgetattr returns (typeshed's union of the three layouts)
     _Attrs = list[int | list[bytes | int]] | list[int | list[bytes]] | list[int | list[int]]
@@ -149,6 +150,21 @@ class ReplInput:
         self._request: _Request | None = None
         self._reading = False  # a read is in flight (the reader thread)
         self.on_stop: Callable[[], object] | None = None
+        self._active_approval_seq: int | None = None
+
+    def bind_approval_queue(self, queue: "ApprovalQueue") -> Callable[[], None]:
+        """Release a terminal ask when its queue item is cancelled or answered elsewhere."""
+        def changed() -> None:
+            active = self._active_approval_seq
+            current = queue.current()
+            if active is not None and (current is None or current.seq != active):
+                self.cancel_request()
+
+        return queue.subscribe(changed)
+
+    def set_active_approval(self, seq: int | None) -> None:
+        """Mark which queue item the current renderer is asking the terminal about."""
+        self._active_approval_seq = seq
 
     # --- reader side (the producer's worker thread) --------------------------
 
@@ -171,19 +187,21 @@ class ReplInput:
                 line = self._read(request.question, secret=request.secret, armed=request.armed)
             except (EOFError, KeyboardInterrupt) as exc:
                 self._finish()
-                self._fail(request, exc)
-                if self.on_stop is not None:
-                    self.on_stop()
-                raise
+                stopped = self.on_stop() if self.on_stop is not None else True
+                if stopped:
+                    self._fail(request, exc)
+                    raise
+                return None
             except BaseException as exc:  # noqa: BLE001 - the waiter reports it
                 self._finish()
                 self._fail(request, exc)
                 return None
             self._finish()
             if line.strip() == "/stop":
-                if self.on_stop is not None:
-                    self.on_stop()
-                self._fail(request, EOFError())
+                if self.on_stop is None:
+                    self._fail(request, EOFError())
+                elif self.on_stop():
+                    self.cancel_request()
                 return None
             self._deliver(request, line)
             return None
@@ -285,10 +303,10 @@ class ReplInput:
         # The echo goes off BEFORE the request is published: the user must not see
         # a secret while typing it, and the read that is already blocked on the
         # tty is covered by the device attribute.
-        saved = _echo_off() if secret else None
         with self._available:
             while self._request is not None:
                 self._available.wait()
+            saved = _echo_off() if secret else None
             self._request = request
             request.armed = saved is not None
             reading = self._reading
