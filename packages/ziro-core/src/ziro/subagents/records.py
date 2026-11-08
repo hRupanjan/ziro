@@ -17,7 +17,7 @@ _FIELDS = (
     "route effort response_format configurable ceiling_rights background continuation_step "
     "result status owner lease_until created_at"
 ).split()
-_JSON_FIELDS = {"route", "effort", "response_format", "configurable", "ceiling_rights", "result", "owner"}
+_JSON_FIELDS = {"route", "effort", "response_format", "configurable", "ceiling_rights", "result"}
 
 
 def _encode(record: Mapping[str, object]) -> dict[str, object]:
@@ -109,6 +109,25 @@ class SqliteSpawnRecords:
             await db.execute("DELETE FROM spawn_record WHERE root_thread=?", (root_thread,))
             await db.commit()
 
+    def renew_lease(self, run_id: str, owner: str) -> bool:
+        import sqlite3
+
+        with sqlite3.connect(self.path, timeout=30) as db:
+            db.execute("PRAGMA busy_timeout=30000")
+            cur = db.execute("UPDATE spawn_record SET lease_until=? WHERE run_id=? AND owner=?",
+                             (time.time() + 30, run_id, owner))
+            return cur.rowcount == 1
+
+    def try_take(self, run_id: str, owner: str, dead_owner: str | None = None) -> bool:
+        import sqlite3
+
+        with sqlite3.connect(self.path, timeout=30) as db:
+            db.execute("PRAGMA busy_timeout=30000")
+            now = time.time()
+            cur = db.execute("UPDATE spawn_record SET owner=?,lease_until=? WHERE run_id=? AND (lease_until < ? OR owner=?)",
+                             (owner, now + 30, run_id, now, dead_owner))
+            return cur.rowcount == 1
+
 
 class PostgresSpawnRecords:
     """Postgres implementation; setup creates the phase-2 migration table."""
@@ -166,3 +185,17 @@ class PostgresSpawnRecords:
         async with await self._connect() as db:
             await db.execute("DELETE FROM spawn_record WHERE root_thread=%s", (root_thread,))
             await db.commit()
+
+    def renew_lease(self, run_id: str, owner: str) -> bool:
+        import psycopg
+
+        with psycopg.connect(self.connection_string) as db:
+            cur = db.execute("UPDATE spawn_record SET lease_until=now() + interval '30 seconds' WHERE run_id=%s AND owner=%s", (run_id, owner))
+            return cur.rowcount == 1
+
+    def try_take(self, run_id: str, owner: str, dead_owner: str | None = None) -> bool:
+        import psycopg
+
+        with psycopg.connect(self.connection_string) as db:
+            cur = db.execute("UPDATE spawn_record SET owner=%s,lease_until=now() + interval '30 seconds' WHERE run_id=%s AND (lease_until < now() OR owner=%s)", (owner, run_id, dead_owner))
+            return cur.rowcount == 1
