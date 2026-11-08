@@ -762,3 +762,37 @@ async def test_run_one_mcp_includes_catalog_servers(monkeypatch):
     await pool.drain()
 
     assert "cat" in calls["cfg"]["servers"]
+
+
+async def test_a_recovered_job_whose_turn_finished_is_finalized_without_running_again(monkeypatch):
+    """The turn reached its terminal checkpoint, then the process died before DONE: recovery must not append the message again."""
+    import ziro.graph.graph as graph_mod
+    from langchain_core.messages import AIMessage
+
+    _patch_run_one_pipeline(monkeypatch, lambda aid: _GateProfile(aid, None))
+    state: dict = {"messages": []}
+    calls: list[int] = []
+
+    class _Graph:
+        async def aget_state(self, cfg):
+            return type("S", (), {"next": (), "values": state})()
+
+        async def ainvoke(self, invoke_input, cfg, durability=None):
+            calls.append(1)  # stands in for the tool call side effect
+            state["messages"] = [*state["messages"], *invoke_input["messages"], AIMessage(content="reply")]
+            return state
+
+    monkeypatch.setattr(graph_mod, "build_graph", lambda *a, **k: _Graph())
+    store = FakeStore()
+    reg = JobRegistry(store)
+    pool = WorkerPool(QueueConfig(enabled=True, workers=1), reg, store=store, checkpointer=None)
+    job = _mk_job()
+    await reg.create(job)
+    await pool._run_one(job)
+    assert calls == [1] and reg.get("u1", "j1").status is JobStatus.DONE
+
+    await reg.mark(job, JobStatus.RUNNING)  # the crash: terminal checkpoint saved, DONE never written
+    await pool._run_one(job)
+    assert calls == [1]
+    done = reg.get("u1", "j1")
+    assert done.status is JobStatus.DONE and done.result == "reply"

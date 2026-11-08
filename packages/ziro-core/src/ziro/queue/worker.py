@@ -33,6 +33,14 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _last_human_job(messages: list | None) -> str | None:
+    """The job id the newest human message was tagged with, if any."""
+    for m in reversed(messages or []):
+        if getattr(m, "type", None) == "human":
+            return m.additional_kwargs.get("queue_job_id")
+    return None
+
+
 class JobRegistry:
     """Single-writer status registry mirrored to the store ``("jobs", user_id)``.
 
@@ -307,16 +315,21 @@ class WorkerPool:
             checkpoint = await graph.aget_state(cfg) if recovered else None
             recovering = bool(checkpoint and checkpoint.next and checkpoint.values.get("messages"))
             human = None
-            if not recovering:
+            # A turn that reached its terminal checkpoint before the crash is finalized, never run again.
+            finished = bool(
+                checkpoint and not checkpoint.next and _last_human_job(checkpoint.values.get("messages")) == job.job_id
+            )
+            if not recovering and not finished:
                 human, _ = build_turn(
                     job.message, None, profile.load_attachment_config(),
                     profile.load_fs_config(), job.thread_id,
                 )
+                human.additional_kwargs["queue_job_id"] = job.job_id  # recovery tells its own finished turn apart
 
             # Headless interrupt resume — fail-closed, exactly like chat_once.run.
             invoke_input: "dict | Command | None" = None if human is None else {"messages": [human], "turn_notices": []}
             log: list[dict] = []
-            result: dict = {}
+            result: dict = dict(checkpoint.values) if finished and checkpoint else {}
             approval_queue = ApprovalQueue()
             from ziro.graph.journal import close_round
 
@@ -331,7 +344,7 @@ class WorkerPool:
                     "session_id": job.thread_id,
                     "turn_id": turn.turn_id,
                 })
-                for _ in range(MAX_INTERRUPT_ROUNDS):
+                for _ in range(0 if finished else MAX_INTERRUPT_ROUNDS):
                     result = await graph.ainvoke(invoke_input, cfg, durability="sync")
                     interrupts = result.get("__interrupt__")
                     if not interrupts:

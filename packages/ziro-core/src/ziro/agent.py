@@ -118,6 +118,7 @@ class Agent:
         self._user = user
         self._runner: "TurnRunner | None" = None
         self._approval_consumer: asyncio.Task[None] | None = None
+        self._turns: set[asyncio.Future[Any]] = set()  # running turns: aclose settles them first
         from ziro.hooks.events import EventChannel  # light: no torch
 
         self._events = EventChannel()
@@ -238,7 +239,16 @@ class Agent:
                 self._approval_consumer = await open_session(self._renderer())
         return self
 
+    def _track(self, turn: "asyncio.Future[Any]") -> "asyncio.Future[Any]":
+        self._turns.add(turn)
+        turn.add_done_callback(self._turns.discard)
+        return turn
+
     async def _aclose(self) -> None:
+        turns = list(self._turns)
+        for turn in turns:  # a prompt still open: its TurnScope must unwind before the stores close
+            turn.cancel()
+        await asyncio.gather(*turns, return_exceptions=True)
         queue = getattr(self._runner, "queue", None)
         if queue is not None:
             queue.close()
@@ -309,7 +319,7 @@ class Agent:
         self._check_loop()
         runner = self._ensure_runner()
         human, _ = runner.make_human(message, attach)
-        return await runner.run_turn(human, renderer=self._renderer())
+        return await self._track(asyncio.ensure_future(runner.run_turn(human, renderer=self._renderer())))
 
     def turn(
         self, message: str, *, attach: Optional[list[str]] = None, user: Optional[str] = None
@@ -321,7 +331,8 @@ class Agent:
         self._bind_user(user)
         await self._aopen()
         self._check_loop()
-        return await self._ensure_runner().resume_pending(self._renderer())
+        runner = self._ensure_runner()
+        return await self._track(asyncio.ensure_future(runner.resume_pending(self._renderer())))
 
     def resume_cut_off(self, *, user: Optional[str] = None) -> "TurnResult | None":
         return self._submit(self.aresume_cut_off(user=user))
@@ -346,7 +357,7 @@ class Agent:
             finally:
                 queue.put_nowait(None)  # sentinel: turn done
 
-        task = asyncio.ensure_future(_drive())
+        task = self._track(asyncio.ensure_future(_drive()))
         try:
             while True:
                 event = await queue.get()

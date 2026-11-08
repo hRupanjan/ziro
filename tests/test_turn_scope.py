@@ -159,3 +159,53 @@ def test_access_denied_counts_as_alive_when_asked(monkeypatch):
     assert procinfo.is_alive(4321, {"create_time": 1.0}, access_denied_alive=True) is True
     # the marker owner check asks for the access-denied-is-alive reading (4.5)
     assert turns.owner_is_dead(_marker("turn-x")) is False
+
+
+def test_an_unknown_start_time_reads_a_live_pid_as_alive(ws, monkeypatch):
+    """proc_identity unavailable: the marker keeps no start time, round-trips, and its live owner is not dead."""
+    from ziro.runtime.turns import owner_is_dead
+
+    monkeypatch.setattr(turns, "proc_identity", lambda pid: None)
+    marker = turns._this_process_marker("t")
+    assert marker.create_time is None
+    ti.open_turn("unknown-start", marker)
+    assert ti.turn_marker("unknown-start") == marker
+    assert not owner_is_dead(marker)
+
+
+async def test_agent_aclose_lets_an_open_turn_clean_up_before_the_store_closes(ws):
+    """A turn waiting on a prompt is cancelled and awaited by aclose, so its marker is cleared first."""
+    from contextlib import asynccontextmanager
+
+    from ziro.agent import Agent
+
+    order: list[str] = []
+    queue = ApprovalQueue()
+
+    class _Marker:
+        def open(self, marker): ...
+        def close(self, turn_id): order.append("turn closed")
+
+    class _Runner:
+        def __init__(self): self.queue = queue
+        def make_human(self, message, attach): return message, []
+        @asynccontextmanager
+        async def session(self):
+            try:
+                yield self
+            finally:
+                order.append("store closed")
+        async def run_turn(self, human, *, renderer, on_event=None):
+            async with turns.TurnScope(queue, "t", marker=_Marker()):
+                started.set()
+                await asyncio.Event().wait()
+
+    started = asyncio.Event()
+    agent = Agent(user="u")
+    agent._runner = _Runner()  # type: ignore[assignment]
+    turn = asyncio.ensure_future(agent.aturn("hi"))
+    await started.wait()
+    await asyncio.wait_for(agent.__aexit__(None, None, None), 5)
+    assert order == ["turn closed", "store closed"]
+    with pytest.raises(asyncio.CancelledError):
+        await turn

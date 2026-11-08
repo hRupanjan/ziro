@@ -652,3 +652,57 @@ def test_cancelled_wait_is_not_a_failed_row():
         consumer.cancel()
         await asyncio.gather(consumer, return_exceptions=True)
     asyncio.run(scenario())
+
+
+def test_an_automatic_allow_always_runs_its_call_but_grants_nothing(monkeypatch):
+    """No consumer, so the default answers (source "policy"): the call runs, no grant is kept, the next call asks again."""
+    from ziro.graph.interrupts import render_non_interactive
+    from ziro.permissions.store import load_durable_grants
+
+    monkeypatch.setenv("CHAT_ONCE_INTERRUPT_DEFAULT", "allow_always")
+    ran: list[str] = []
+    asked: list[str] = []
+
+    @tool
+    def deploy(target: str) -> str:
+        """Deploy."""
+        ran.append(target)
+        return target
+
+    def default(req):
+        asked.append(req.payload["tool"])
+        return render_non_interactive(req)
+
+    async def scenario():
+        queue = ApprovalQueue(default=default)
+        graph, store = _graph(PermissionPolicy(ask=["custom:*"]),
+                              ((deploy, {"target": "a"}, "c1"), (deploy, {"target": "b"}, "c2")))
+        out = await graph.ainvoke({"messages": [HumanMessage("go")]}, _config(queue))
+        assert not out.get("__interrupt__")
+        assert ran == ["a", "b"] and len(asked) == 2
+        assert load_durable_grants(store, "u", "test") == set()
+    asyncio.run(scenario())
+
+
+def test_a_saved_automatic_answer_grants_nothing_on_replay():
+    from ziro.graph.journal import CallJournal
+    from ziro.permissions.store import load_durable_grants
+
+    ran: list[str] = []
+
+    @tool
+    def deploy(target: str) -> str:
+        """Deploy."""
+        ran.append(target)
+        return target
+
+    async def scenario():
+        graph, store = _graph(PermissionPolicy(ask=["custom:*"]), ((deploy, {"target": "prod"}, "c1"),))
+        cfg = _config(ApprovalQueue())
+        journal = CallJournal.open(store, cfg, [HumanMessage("go"), AIMessage("", id="ai-round")])
+        assert journal is not None
+        journal.asked(journal.gate_key("c1", "deploy"),
+                      InterruptResponse(action="allow_always", source="policy").model_dump())
+        await graph.ainvoke({"messages": [HumanMessage("go")]}, cfg)
+        assert ran == ["prod"] and load_durable_grants(store, "u", "test") == set()
+    asyncio.run(scenario())

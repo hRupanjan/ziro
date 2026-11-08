@@ -84,9 +84,8 @@ def owner_is_dead(marker: TurnMarker) -> bool:
 
 def _this_process_marker(turn_id: str) -> TurnMarker:
     identity = proc_identity(os.getpid())
-    # 0.0 only when the OS denied our own identity: the owner check then reads the
-    # start time as unknown rather than pretending to know it.
-    create_time = float(identity["create_time"]) if identity is not None else 0.0
+    # None when the OS denied our own identity: the owner check then goes by the pid alone.
+    create_time = float(identity["create_time"]) if identity is not None else None
     return TurnMarker(turn_id=turn_id, pid=os.getpid(), create_time=create_time)
 
 

@@ -368,3 +368,21 @@ def test_consume_survives_a_raising_render():
     response = asyncio.run(main())
     assert response.action == "deny" and response.source == "policy"
     assert response.payload[AUTO_NOTE_KEY] is True
+
+
+def test_consume_awaits_a_renderer_object_with_an_async_call():
+    queue = ApprovalQueue()
+
+    class Render:
+        async def __call__(self, req: InterruptRequest) -> InterruptResponse:
+            return InterruptResponse(action="deny", source="human")
+
+    async def main() -> None:
+        task = asyncio.ensure_future(consume(queue, Render()))
+        await asyncio.sleep(0)
+        resp = await asyncio.wait_for(asyncio.wrap_future(queue.push(_req(), scope="turn:t1")), 2)
+        assert resp.action == "deny" and resp.source == "human"
+        queue.close()
+        await asyncio.wait_for(task, 2)
+
+    asyncio.run(main())

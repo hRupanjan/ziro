@@ -35,7 +35,7 @@ class TurnMarker:
 
     turn_id: str
     pid: int
-    create_time: float
+    create_time: float | None  # None: the owner's start time was unreadable, so a live pid counts as the owner
 
 
 def index_path() -> Path:
@@ -82,9 +82,9 @@ def _as_marker(raw: object) -> TurnMarker | None:
         return None
     if not isinstance(pid, int) or isinstance(pid, bool):
         return None
-    if not isinstance(create_time, (int, float)) or isinstance(create_time, bool):
+    if create_time is not None and (not isinstance(create_time, (int, float)) or isinstance(create_time, bool)):
         return None
-    return TurnMarker(turn_id=turn_id, pid=pid, create_time=float(create_time))
+    return TurnMarker(turn_id=turn_id, pid=pid, create_time=None if create_time is None else float(create_time))
 
 
 def open_turn(thread_id: str, marker: TurnMarker) -> None:

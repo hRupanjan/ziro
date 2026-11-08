@@ -428,6 +428,8 @@ async def consume(
                 else:
                     sync_render = cast("Callable[[InterruptRequest], InterruptResponse]", render)
                     resp = await asyncio.to_thread(sync_render, pending.req)
+                    if inspect.isawaitable(resp):  # an object whose ``async def __call__`` is the renderer
+                        resp = await cast("Awaitable[InterruptResponse]", resp)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - the queue records the deny itself

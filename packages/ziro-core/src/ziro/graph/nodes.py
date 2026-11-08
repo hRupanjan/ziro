@@ -1369,13 +1369,15 @@ def make_dynamic_tool_node(
                         await asyncio.to_thread(journal.denied, gate_key, message)
                     plans.append(ToolMessage(message, tool_call_id=call_id, status="error"))
                     continue
-                if gate.git_kind != "destructive" and saved_answer.action == "allow_always" and _perm_store is not None:
+                if gate.git_kind == "destructive" or saved_answer.source != "human":
+                    pass  # an answer no person gave runs its own call but grants nothing
+                elif saved_answer.action == "allow_always" and _perm_store is not None:
                     from ziro.permissions.store import save_durable_grant
 
                     await asyncio.to_thread(save_durable_grant, _perm_store, perm_user, perm_agent, gate.grant_key)
                     durable_grants = await asyncio.to_thread(
                         load_durable_grants, _perm_store, perm_user, perm_agent)
-                elif gate.git_kind != "destructive" and decision.scope == "thread":
+                elif decision.scope == "thread":
                     state_update.setdefault("tool_permissions", [])
                     if gate.grant_key not in state_update["tool_permissions"]:
                         state_update["tool_permissions"].append(gate.grant_key)
@@ -1499,8 +1501,8 @@ def make_dynamic_tool_node(
                         # durable store; otherwise honor the policy's default thread
                         # scope so the rest of the thread skips the prompt.
                         # A destructive git approval is for this one call, never kept.
-                        if git_kind == "destructive":
-                            pass
+                        if git_kind == "destructive" or (queue_path and resp.source != "human"):
+                            pass  # an answer no person gave runs its own call but grants nothing
                         elif resp.action == "allow_always" and _perm_store is not None:
                             if not queue_path:
                                 new_durable.append(grant_key)
