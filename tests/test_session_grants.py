@@ -41,6 +41,30 @@ def test_session_grant_store_lifecycle():
     assert load_session_grants(store, "root") == set()
 
 
+def test_session_grants_cleared_with_root_thread(tmp_path, monkeypatch):
+    import asyncio
+
+    from ziro.memory.checkpointer import delete_thread
+    from ziro.permissions.store import load_session_grants, save_session_grant
+    from ziro.state.threads_index import record_turn
+
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    thread_id = "u_default_f45grant"
+    record_turn(thread_id, "u", "default", "root")
+
+    class Checkpointer:
+        async def adelete_thread(self, _thread_id):
+            pass
+
+    store = InMemoryStore()
+    save_session_grant(store, thread_id, "custom:deploy", "human")
+    assert load_session_grants(store, thread_id) == {"custom:deploy"}
+
+    assert asyncio.run(delete_thread(thread_id, checkpointer=Checkpointer(), store=store))
+    assert load_session_grants(store, thread_id) == set()
+
+
 def test_child_allow_session_lifts_root_and_sibling_ask():
     import asyncio
 
