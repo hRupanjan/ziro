@@ -2551,6 +2551,11 @@
           "title": "Max Background",
           "type": "integer"
         },
+        "max_child_requests": {
+          "default": 50,
+          "title": "Max Child Requests",
+          "type": "integer"
+        },
         "max_depth": {
           "default": 1,
           "title": "Max Depth",

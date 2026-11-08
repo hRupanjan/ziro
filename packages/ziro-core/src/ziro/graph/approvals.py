@@ -464,6 +464,11 @@ class LabelledAskHuman:
             for action in actions
         )
 
+    @property
+    def requested(self) -> bool:
+        with self._lock:
+            return self._count > 0
+
 
 def make_ask_human(
     queue: ApprovalQueue, *, scope: Scope, depth: int, lineage: tuple[str, ...]

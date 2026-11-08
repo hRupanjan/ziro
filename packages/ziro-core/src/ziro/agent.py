@@ -85,7 +85,9 @@ class Agent:
         provider: reserved (set the provider in the agent's meta.yaml for now).
         reasoning_effort: high|medium|low|off (None → env / meta default).
         on_interrupt: called for a mid-turn HITL interrupt (permission ``ask`` /
-            handoff / clarify). Default = fail-closed deny (the ``chat_once`` posture).
+            handoff / clarify). If a handler answers automatically rather than from a
+            person, return ``InterruptResponse(source="policy")`` so session grants
+            cannot be written. Default = fail-closed deny (the ``chat_once`` posture).
     """
 
     def __init__(

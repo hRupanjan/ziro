@@ -730,6 +730,11 @@ async def run_subagent(
     # with a broken store yields no grants (more withholding), never no ceiling.
     from ziro.subagents.ceiling import ceiling_withheld, load_parent_durable_grants
 
+    from ziro.permissions.store import load_session_grants, session_of
+
+    session_id = session_of(cfg)
+    session_grants = load_session_grants(spawn_ctx.store, session_id) if session_id else set()
+
     withheld_rights = ceiling_withheld(
         spawn_ctx.ceiling,
         parent_rights,
@@ -737,6 +742,7 @@ async def run_subagent(
         source_of=spawn_ctx.registry.source_of,
         thread_grants=set(state.get("tool_permissions") or []),
         durable_grants=load_parent_durable_grants(spawn_ctx.store, config, spawn_ctx.ceiling),
+        session_grants=frozenset(session_grants),
     )
     ceiling_rights = parent_rights - withheld_rights
     # D87: a `#` run's disallowed-tools bind spawned children (and their descendants) too.
@@ -906,7 +912,7 @@ async def run_subagent(
             last_error = exc
             logger.warning("subagent run {} on model {} failed: {}; failing over", run_id, model, exc)
             await _drop_child_thread(spawn_ctx.checkpointer, child_config)
-            if waited:
+            if waited or (child_ask is not None and child_ask.requested):
                 return SubagentRunResult(
                     run_id=run_id, agent_id=agent_id, status="error",
                     summary="Child failed after an approval wait; it was not restarted.",

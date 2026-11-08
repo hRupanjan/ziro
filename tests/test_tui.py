@@ -1057,6 +1057,33 @@ async def test_approval_modal_escape_denies():
         assert result["value"] == InterruptResponse(action="deny", source="human")
 
 
+async def test_approval_modal_labels_session_grant():
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        req = InterruptRequest(
+            kind=InterruptKind.TOOL_PERMISSION,
+            reason="Approve tool call: custom:deploy",
+            options=["allow", "allow_session", "deny"],
+            default_action="deny",
+        )
+        result: dict = {}
+
+        async def push_and_wait():
+            result["value"] = await app.push_screen_wait(_shown(ApprovalModal, req))
+
+        app.run_worker(push_and_wait())
+        await pilot.pause()
+        from textual.widgets import Button, Static
+
+        button = app.screen.query_one("#opt-allow_session", Button)
+        assert str(button.label) == "Allow for this session, all agents"
+        assert any("Lasts until this thread is deleted." in str(widget.render())
+                   for widget in app.screen.query(Static))
+        app.screen.action_cancel()
+        await pilot.pause()
+
+
 async def test_working_indicator_toggles_display():
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:

@@ -30,9 +30,10 @@ def check_permission(
     source: str,
     thread_grants: set[str],
     durable_grants: set[str],
+    session_grants: frozenset[str] = frozenset(),
 ) -> PermissionDecision:
     """Thin wrapper over :func:`evaluate` (kept for a stable node-side import)."""
-    return evaluate(policy, qname, source, thread_grants, durable_grants)
+    return evaluate(policy, qname, source, thread_grants, durable_grants, session_grants=session_grants)
 
 
 def redact_args(args: dict) -> dict:

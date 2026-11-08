@@ -34,15 +34,16 @@ _STRICTNESS = {"allow": 0, "ask": 1, "deny": 2}
 
 def apply_mode(policy: PermissionPolicy, mode: ModeSpec, qname: str, source: str,
                thread_grants: set[str], durable_grants: set[str],
-               mutating_globs: tuple[str, ...]) -> PermissionDecision:
+               mutating_globs: tuple[str, ...],
+               session_grants: frozenset[str] = frozenset()) -> PermissionDecision:
     """The mode-overlaid F06 verdict. An ``lsp:*`` call is the stricter of its own
     verdict and ``fs:read_file``'s, so denying file reads also denies the language
     server's view of them (every front-end, mode and subagent goes through here)."""
-    own = _apply_mode(policy, mode, qname, source, thread_grants, durable_grants, mutating_globs)
+    own = _apply_mode(policy, mode, qname, source, thread_grants, durable_grants, mutating_globs, session_grants)
     if not qname.startswith("lsp:") or own.action == "deny":
         return own
-    read = _apply_mode(policy, mode, _READ_QNAME, "local", thread_grants, durable_grants, mutating_globs)
-    if read.action == "ask" and (qname in thread_grants or qname in durable_grants):
+    read = _apply_mode(policy, mode, _READ_QNAME, "local", thread_grants, durable_grants, mutating_globs, session_grants)
+    if read.action == "ask" and (qname in thread_grants or qname in durable_grants or qname in session_grants):
         return own  # the user already approved this very tool
     if _STRICTNESS[read.action] > _STRICTNESS[own.action]:
         return PermissionDecision(action=read.action, reason=f"{read.reason} (file reads: {_READ_QNAME})",
@@ -52,7 +53,8 @@ def apply_mode(policy: PermissionPolicy, mode: ModeSpec, qname: str, source: str
 
 def _apply_mode(policy: PermissionPolicy, mode: ModeSpec, qname: str, source: str,
                 thread_grants: set[str], durable_grants: set[str],
-                mutating_globs: tuple[str, ...]) -> PermissionDecision:
+                mutating_globs: tuple[str, ...],
+                session_grants: frozenset[str] = frozenset()) -> PermissionDecision:
     mutating = any(fnmatch.fnmatchcase(qname, g) for g in mutating_globs)
 
     if _matches(qname, mode.deny):
@@ -61,7 +63,7 @@ def _apply_mode(policy: PermissionPolicy, mode: ModeSpec, qname: str, source: st
         return PermissionDecision(action="deny",
             reason=f"read-only in {mode.name} mode: use exit_plan_mode")
 
-    d = evaluate(policy, qname, source, thread_grants, durable_grants)
+    d = evaluate(policy, qname, source, thread_grants, durable_grants, session_grants=session_grants)
 
     if _matches(qname, mode.ask) and d.action != "deny":
         return PermissionDecision(action="ask", reason=f"mode '{mode.name}' asks",

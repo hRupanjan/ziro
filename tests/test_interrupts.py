@@ -125,7 +125,7 @@ def test_request_permission_builds_correct_request(monkeypatch):
     out = request_permission("demo_tool", {"q": "hi"})
     assert captured["kind"] == "tool_permission"
     assert captured["payload"] == {"tool": "demo_tool", "args": {"q": "hi"}}
-    assert captured["options"] == ["allow", "deny", "allow_always"]
+    assert captured["options"] == ["allow", "allow_session", "deny", "allow_always"]
     assert captured["default_action"] == "deny"
     assert out.action == "allow"
 

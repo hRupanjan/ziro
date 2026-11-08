@@ -17,6 +17,10 @@ code-first agent runs through the identical graph as a YAML one. Chatting is
 folder into an `AgentSpec`, and is tested for equivalence against the shipped
 agents.
 
+An `on_interrupt` handler that answers automatically must return an
+`InterruptResponse` with `source="policy"`. Only responses marked
+`source="human"` can create a session permission grant.
+
 The defaults are deliberately hermetic, so the same script behaves the same on two
 machines. A spec-driven agent reads **no** project config layers (only spec fields
 and library defaults), runs **outside** flavours, and surfaces **zero** plugins.
