@@ -47,7 +47,8 @@ Scope = str
 ASK_HUMAN_KEY = "ask_human"
 """The ``configurable`` key carrying the queue's push side (``AskHuman``)."""
 
-LIVE_KEYS = frozenset({"lsp_manager", "skill_library", "event_channel", ASK_HUMAN_KEY})
+CHILD_TOOL_RAN_KEY = "child_tool_ran"
+LIVE_KEYS = frozenset({"lsp_manager", "skill_library", "event_channel", ASK_HUMAN_KEY, CHILD_TOOL_RAN_KEY})
 """``configurable`` keys that are live objects: never checkpointed, never stored with a spawn record."""
 
 AUTO_NOTE_KEY = "auto_note"

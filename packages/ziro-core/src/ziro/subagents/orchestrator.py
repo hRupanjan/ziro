@@ -822,6 +822,7 @@ async def run_subagent(
             provider=active_provider, model=model, reasoning_effort=reasoning_effort,
             subagents=spawn_ctx.subagents, headless=headless, agent_shell=shell_ok, **trusted_kw,
         )
+        tool_ran = threading.Event()
         child_config: "RunnableConfig" = {
             "configurable": {
                 "thread_id": f"{run_id}::m{i}",   # FRESH thread per attempt — no cross-attempt resume
@@ -845,6 +846,7 @@ async def run_subagent(
                 # recover it). active_ids_from_configurable reads this first.
                 "plugin_active_ids": sorted(_parent_active_ids(cfg)),
                 "parent_thread_id": parent_thread,
+                "child_tool_ran": tool_ran,
                 **({ASK_HUMAN_KEY: child_ask} if child_ask is not None else {}),
                 **({"session_id": cfg["session_id"]} if cfg.get("session_id") else {}),
                 **({"event_channel": cfg["event_channel"]} if cfg.get("event_channel") is not None else {}),
@@ -912,10 +914,10 @@ async def run_subagent(
             last_error = exc
             logger.warning("subagent run {} on model {} failed: {}; failing over", run_id, model, exc)
             await _drop_child_thread(spawn_ctx.checkpointer, child_config)
-            if waited or (child_ask is not None and child_ask.requested):
+            if waited or (child_ask is not None and child_ask.requested) or tool_ran.is_set():
                 return SubagentRunResult(
                     run_id=run_id, agent_id=agent_id, status="error",
-                    summary="Child failed after an approval wait; it was not restarted.",
+                    summary="Child failed after running a tool or waiting for approval; it was not restarted.",
                     error=str(exc), withheld=reported, model=model, **shown,
                 )
             continue

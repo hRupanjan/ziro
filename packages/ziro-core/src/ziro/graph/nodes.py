@@ -4,6 +4,7 @@ import asyncio
 import copy
 import json
 import random
+import threading
 import time
 import weakref
 from collections.abc import Mapping, Sequence
@@ -1659,8 +1660,14 @@ def make_dynamic_tool_node(
                             },
                             config,
                         )
-                        if journal is not None:
-                            await asyncio.to_thread(journal.finished, jkey, result)
+                    if not prompt_tool:
+                        from ziro.graph.approvals import CHILD_TOOL_RAN_KEY
+
+                        marker = (config.get("configurable") or {}).get(CHILD_TOOL_RAN_KEY)
+                        if isinstance(marker, threading.Event):
+                            marker.set()
+                    if journal is not None and saved is None:
+                        await asyncio.to_thread(journal.finished, jkey, result)
                 finally:
                     CURRENT_CALL.reset(current)
             except GraphBubbleUp:
