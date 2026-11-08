@@ -206,3 +206,22 @@ async def close_round(graph: "CompiledStateGraph", config: "RunnableConfig", sto
     if closed:
         await graph.aupdate_state(config, {"messages": closed}, as_node="tools")
     return len(closed)
+
+
+async def finished_calls(graph: "CompiledStateGraph", config: "RunnableConfig", store: "BaseStore | None") -> list[str]:
+    """Names of the cut-off round's calls that already finished (a ToolMessage, or a ``done`` journal row)."""
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    snapshot = await graph.aget_state(config)
+    messages = list((snapshot.values or {}).get("messages", [])) if snapshot else []
+    index = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], AIMessage)), None)
+    if index is None:
+        return []
+    answered = {m.tool_call_id for m in messages[index + 1:] if isinstance(m, ToolMessage)}
+    journal = CallJournal.open(store, config, messages[: index + 1])
+    names = []
+    for call in messages[index].tool_calls:
+        entry = journal.entry(journal.key(str(call["id"]), str(call["name"]))) if journal is not None else None
+        if call["id"] in answered or (entry is not None and entry["state"] == "done"):
+            names.append(str(call["name"]))
+    return names

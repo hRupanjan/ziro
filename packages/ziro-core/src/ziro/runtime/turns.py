@@ -22,13 +22,18 @@ import os
 import uuid
 from collections.abc import Awaitable, Callable
 from types import TracebackType
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from loguru import logger
 
 from ziro.graph.approvals import ApprovalQueue
 from ziro.state.threads_index import TurnMarker, close_turn, open_turn
 from ziro.tools.procinfo import is_alive, proc_identity
+
+if TYPE_CHECKING:
+    from langchain_core.runnables import RunnableConfig
+    from langgraph.graph.state import CompiledStateGraph
+    from langgraph.store.base import BaseStore
 
 
 class MarkerStore(Protocol):
@@ -150,3 +155,41 @@ class TurnScope:
                 "turn marker not cleared for thread {}", self.thread_id
             )
         return False
+
+
+async def offer_cut_off(
+    queue: ApprovalQueue, graph: "CompiledStateGraph", config: "RunnableConfig",
+    store: "BaseStore | None", thread_id: str,
+) -> Literal["none", "left", "continue"]:
+    """Offer a dead owner's cut-off turn (4.5): the one copy of detection, takeover, prompt and leave.
+
+    The marker is taken over before asking, so of two processes opening the thread only one offers.
+    ``continue`` keeps the takeover marker for the caller's ``TurnScope`` to replace; ``left`` has
+    closed the round and the marker."""
+    from ziro.graph.interrupts import InterruptKind, InterruptRequest
+    from ziro.graph.journal import close_round, finished_calls
+    from ziro.state.threads_index import take_over, turn_marker
+
+    marker = turn_marker(thread_id)
+    if marker is None or not owner_is_dead(marker):
+        return "none"
+    claimed = _this_process_marker(uuid.uuid4().hex)
+    if not take_over(thread_id, marker.turn_id, claimed):
+        return "none"
+    proceed = False
+    try:
+        request = InterruptRequest(
+            kind=InterruptKind.RESUME_TURN,
+            reason="The last turn on this thread was cut off. Continue it?",
+            payload={"finished_calls": await finished_calls(graph, config, store)},
+            options=["continue", "leave"], default_action="leave",
+        )
+        response = await asyncio.wrap_future(queue.push(request, scope="session"))
+        if response.action == "continue":
+            proceed = True
+            return "continue"
+        await close_round(graph, config, store)
+        return "left"
+    finally:
+        if not proceed:
+            close_turn(thread_id, claimed.turn_id)

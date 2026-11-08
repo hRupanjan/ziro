@@ -467,7 +467,6 @@ def render_non_interactive(req: InterruptRequest) -> InterruptResponse:
     auto-allow in trusted automation.
     """
     if req.kind == InterruptKind.RESUME_TURN:
-        print("The last turn on this thread was cut off and was not continued")
         return InterruptResponse(action="leave", source="policy")
     forced = os.getenv("CHAT_ONCE_INTERRUPT_DEFAULT")  # e.g. "allow" | "deny" | "queue"
     action = forced or req.default_action or "deny"

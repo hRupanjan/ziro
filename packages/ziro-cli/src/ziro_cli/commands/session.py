@@ -714,57 +714,36 @@ class ChatSession:
     async def resume_pending(self) -> None:
         """Offer and, when requested, continue a turn left by a dead process."""
         from ziro.graph.approvals import make_ask_human
-        from ziro.graph.interrupts import MAX_INTERRUPT_ROUNDS, InterruptKind, InterruptRequest, resume_value
+        from ziro.graph.interrupts import MAX_INTERRUPT_ROUNDS, InterruptRequest, resume_value
         from ziro.graph.journal import close_round
-        from ziro.runtime.turns import IndexMarker, TurnScope, _this_process_marker, owner_is_dead
-        from ziro.state.threads_index import close_turn, take_over, turn_marker
-        from langchain_core.messages import ToolMessage
+        from ziro.runtime.turns import IndexMarker, TurnScope, offer_cut_off
 
-        marker = turn_marker(self.thread_id)
-        if marker is None or not owner_is_dead(marker):
-            return
         assert self.graph is not None
-        claimed = _this_process_marker("resume")
-        if not take_over(self.thread_id, marker.turn_id, claimed):
+        if await offer_cut_off(self.approval_queue, self.graph, self.config, self.store, self.thread_id) != "continue":
             return
-        snapshot = await self.graph.aget_state(self.config)
-        messages = list((snapshot.values or {}).get("messages", [])) if snapshot else []
-        finished = [str(m.content) for m in messages if isinstance(m, ToolMessage)]
-        req = InterruptRequest(
-            kind=InterruptKind.RESUME_TURN,
-            reason="The last turn on this thread was cut off. Continue it?",
-            payload={"finished_calls": finished}, options=["continue", "leave"], default_action="leave",
-        )
-        try:
-            response = await asyncio.wrap_future(self.approval_queue.push(req, scope="session"))
-            if response.action != "continue":
-                await close_round(self.graph, self.config, self.store)
-                return
 
-            async def close(_thread_id: str) -> None:
-                assert self.graph is not None
-                await close_round(self.graph, self.config, self.store)
+        async def close(_thread_id: str) -> None:
+            assert self.graph is not None
+            await close_round(self.graph, self.config, self.store)
 
-            async with TurnScope(self.approval_queue, self.thread_id, marker=IndexMarker(self.thread_id), on_close=close) as scope:
-                self.config["configurable"].update({
-                    "ask_human": make_ask_human(self.approval_queue, scope=scope.scope, depth=0, lineage=()),
-                    "session_id": self.thread_id, "turn_id": scope.turn_id,
-                })
-                from langgraph.types import Command
+        async with TurnScope(self.approval_queue, self.thread_id, marker=IndexMarker(self.thread_id), on_close=close) as scope:
+            self.config["configurable"].update({
+                "ask_human": make_ask_human(self.approval_queue, scope=scope.scope, depth=0, lineage=()),
+                "session_id": self.thread_id, "turn_id": scope.turn_id,
+            })
+            from langgraph.types import Command
 
-                invoke_input: dict | Command | None = None
-                for _ in range(MAX_INTERRUPT_ROUNDS):
-                    result = await self.graph.ainvoke(invoke_input, config=self.config, durability="sync")
-                    if not (interrupts := result.get("__interrupt__")):
-                        break
-                    resumes = {}
-                    for interrupt in interrupts:
-                        request = InterruptRequest(**interrupt.value)
-                        answer = await asyncio.wrap_future(self.approval_queue.push(request, scope=scope.scope))
-                        resumes[interrupt.id] = resume_value(request, answer)
-                    invoke_input = Command(resume=resumes)
-        finally:
-            close_turn(self.thread_id, claimed.turn_id)
+            invoke_input: dict | Command | None = None
+            for _ in range(MAX_INTERRUPT_ROUNDS):
+                result = await self.graph.ainvoke(invoke_input, config=self.config, durability="sync")
+                if not (interrupts := result.get("__interrupt__")):
+                    break
+                resumes = {}
+                for interrupt in interrupts:
+                    request = InterruptRequest(**interrupt.value)
+                    answer = await asyncio.wrap_future(self.approval_queue.push(request, scope=scope.scope))
+                    resumes[interrupt.id] = resume_value(request, answer)
+                invoke_input = Command(resume=resumes)
 
     async def fork(self, *, at_message_id: str | None = None, name: str | None = None) -> str:
         """/fork (F44): copy this thread at an agent reply to a new thread and switch to it.

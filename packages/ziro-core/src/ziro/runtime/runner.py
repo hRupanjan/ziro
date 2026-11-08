@@ -23,7 +23,6 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Literal, Optional, cast
 
-from langchain_core.messages import ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
@@ -405,6 +404,7 @@ class TurnRunner:
             register_preapproved(self.plugin_gate)
         except Exception:  # noqa: BLE001 — never break a build on a marketplace
             pass
+        self.left_cut_off = False  # set by resume_pending when it found a cut-off turn and left it
         self.graph: "CompiledStateGraph | None" = None
         self._store: "BaseStore | None" = None
         self._checkpointer: "BaseCheckpointSaver | None" = None
@@ -1664,41 +1664,24 @@ class TurnRunner:
             await close_round(self.graph, self._config, self._store)
 
     async def resume_pending(self, renderer: Renderer | None = None) -> TurnResult | None:
-        """Offer a dead owner's unfinished turn and continue only after consent."""
-        from ziro.graph.approvals import consume, make_ask_human
-        from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
-        from ziro.runtime.turns import IndexMarker, TurnScope, _this_process_marker, owner_is_dead
-        from ziro.state.threads_index import close_turn, take_over, turn_marker
+        """Offer a dead owner's unfinished turn and continue only after consent.
 
-        marker = turn_marker(self.thread_id)
-        if marker is None or not owner_is_dead(marker):
-            return None
+        ``left_cut_off`` tells the caller a cut-off turn was found and left (``print_once`` says so
+        itself: this runs on the queue's thread and must not print)."""
+        from ziro.graph.approvals import consume, make_ask_human
+        from ziro.runtime.turns import IndexMarker, TurnScope, offer_cut_off
+
         assert self.graph is not None
-        new_marker = _this_process_marker(uuid.uuid4().hex)
-        if not take_over(self.thread_id, marker.turn_id, new_marker):
-            return None
-        snapshot = await self.graph.aget_state(self._config)
-        messages = list((snapshot.values or {}).get("messages", [])) if snapshot else []
-        calls = [
-            f"{getattr(m, 'name', 'tool')}: {getattr(m, 'content', '')}"
-            for m in messages if isinstance(m, ToolMessage)
-        ]
-        req = InterruptRequest(
-            kind=InterruptKind.RESUME_TURN,
-            reason="The last turn on this thread was cut off. Continue it?",
-            payload={"finished_calls": calls},
-            options=["continue", "leave"], default_action="leave",
-        )
+        self.left_cut_off = False
         consumer = None
         if self.queue.consumers == 0:
             consumer = asyncio.create_task(consume(self.queue, renderer or render_non_interactive))
             while self.queue.consumers == 0:
                 await asyncio.sleep(0)
         try:
-            response = await asyncio.wrap_future(self.queue.push(req, scope="session"))
-            if response.action != "continue":
-                await close_round(self.graph, self._config, self._store)
-                close_turn(self.thread_id, new_marker.turn_id)
+            outcome = await offer_cut_off(self.queue, self.graph, self._config, self._store, self.thread_id)
+            self.left_cut_off = outcome == "left"
+            if outcome != "continue":
                 return None
             async with TurnScope(
                 self.queue, self.thread_id, marker=IndexMarker(self.thread_id),
@@ -1710,7 +1693,6 @@ class TurnRunner:
                 })
                 return await self._run_turn(None, renderer=renderer or render_non_interactive)
         finally:
-            close_turn(self.thread_id, new_marker.turn_id)
             if consumer is not None:
                 consumer.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -1924,6 +1906,8 @@ async def print_once(
         try:
             if hasattr(runner, "resume_pending"):
                 await runner.resume_pending(render_non_interactive)
+                if getattr(runner, "left_cut_off", False):
+                    print("[ziro] The last turn on this thread was cut off and was not continued", file=sys.stderr)
             res = await runner.run_turn(human, renderer=render_non_interactive)
         finally:
             if approval_consumer is not None:
