@@ -148,14 +148,14 @@ def _apply_mode(policy: PermissionPolicy, mode: ModeSpec, qname: str, source: st
     return d
 
 
-def resolve_mode(config: Mapping[str, Any] | None) -> str:
+def resolve_mode(config: Mapping[str, Any] | None, default: str = "normal") -> str:
     from ziro.state.threads_index import thread_mode
     conf = (config or {}).get("configurable", {}) or {}
     explicit = conf.get("mode")
     if isinstance(explicit, str) and explicit:
         return explicit
     tid = conf.get("thread_id")
-    return thread_mode(tid) if tid else "normal"
+    return thread_mode(tid, default) if tid else default
 
 
 def resolve_spec(config: Mapping[str, Any] | None, modes_config: "ModesConfig | None") -> ModeSpec:
@@ -164,4 +164,4 @@ def resolve_spec(config: Mapping[str, Any] | None, modes_config: "ModesConfig | 
         return _child_spec(conf)
     if modes_config is None or not modes_config.enabled:
         return _PASSTHROUGH
-    return modes_config.by_name(resolve_mode(config)) or _PASSTHROUGH
+    return modes_config.by_name(resolve_mode(config, modes_config.start_name())) or _PASSTHROUGH

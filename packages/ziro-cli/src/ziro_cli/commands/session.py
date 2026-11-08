@@ -234,7 +234,7 @@ class ChatSession:
         from ziro.state.threads_index import thread_mode
 
         self.modes_config = self._load_modes_config()
-        self.mode = thread_mode(self.thread_id)
+        self.mode = thread_mode(self.thread_id, self.modes_config.start_name())
         # plugin-config: register any preapproved marketplaces as fetch origins,
         # mirroring TurnRunner.__init__ (the driver-mirror convention this class
         # already documents above) so a REPL-only user — no TurnRunner ever
@@ -301,7 +301,7 @@ class ChatSession:
         from ziro.state.threads_index import set_thread_mode, thread_mode
 
         self.modes_config = self._load_modes_config()
-        self.mode = thread_mode(self.thread_id)
+        self.mode = thread_mode(self.thread_id, self.modes_config.start_name())
         if (
             self.modes_config.enabled
             and self.modes_config.modes

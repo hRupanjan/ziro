@@ -145,3 +145,17 @@ async def test_make_agent_node_subagent_config_never_gets_mode_note():
     cfg = ModesConfig(enabled=True, modes=[ModeSpec(name="plan", preset="readonly", note="PLAN MODE: read-only.")])
     turn = TurnContext(config={"configurable": {"mode": "plan", "subagent_depth": 1}}, profile=object(), user_message="hello", todos=[])
     assert await ModeProvider(cfg).snapshot(turn) is None
+
+
+def test_unset_thread_resolves_to_the_agents_default_mode(tmp_path, monkeypatch):
+    import ziro.state.threads_index as ti
+    monkeypatch.setattr(ti, "index_path", lambda: tmp_path / "threads.json")
+    cfg = ModesConfig(enabled=True, default="live",
+                      modes=[ModeSpec(name="live", preset="readonly"), ModeSpec(name="normal")])
+    conf = {"configurable": {"thread_id": "fresh"}}
+    assert resolve_spec(conf, cfg).name == "live"
+    ti.set_thread_mode("fresh", "normal")  # a stored mode still wins
+    assert resolve_spec(conf, cfg).name == "normal"
+    # no modes / disabled: still "normal", no behaviour change
+    assert resolve_mode({"configurable": {"thread_id": "other"}}) == "normal"
+    assert cfg.model_copy(update={"enabled": False}).start_name() == "normal"

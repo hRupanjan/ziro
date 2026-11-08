@@ -391,7 +391,7 @@ class TurnRunner:
         self.modes_config = self._load_modes_config()
         from ziro.state.threads_index import thread_mode
 
-        self.mode = mode or thread_mode(self.thread_id)
+        self.mode = mode or thread_mode(self.thread_id, self.modes_config.start_name())
         self.active_provider, self.active_model = self._resolve_provider_model()
         self.attach_cfg = self.profile.load_attachment_config()
         # plugin-config: the plugin policy ceiling for this agent, resolved ONCE
@@ -559,7 +559,7 @@ class TurnRunner:
         from ziro.state.threads_index import set_thread_mode, thread_mode
 
         self.modes_config = self._load_modes_config()
-        self.mode = thread_mode(self.thread_id)
+        self.mode = thread_mode(self.thread_id, self.modes_config.start_name())
         if (
             self.modes_config.enabled
             and self.modes_config.modes
@@ -618,7 +618,7 @@ class TurnRunner:
         (one ``threads.json`` read); the caller repaints the badge on ``True``."""
         from ziro.state.threads_index import thread_mode
 
-        new = thread_mode(self.thread_id)
+        new = thread_mode(self.thread_id, self.modes_config.start_name())
         if new and new != self.mode:
             self.mode = new
             return True
