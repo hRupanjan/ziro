@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Collection, Sequence
 from typing import TYPE_CHECKING
 
 from langchain_core.messages import AIMessage, HumanMessage
@@ -36,6 +37,7 @@ _REPROMPT_TEXT = (
 _FALLBACK_TEXT = (
     "I wasn't able to produce a response this time. Could you rephrase or try again?"
 )
+from ziro.hooks.models import HookEvent
 from ziro.guardrails import (
     GuardrailEvaluator,
     make_input_guard_node,
@@ -49,11 +51,13 @@ if TYPE_CHECKING:
     from langchain_core.tools import BaseTool
 
     from ziro.hooks import HookRunner
+    from ziro.hooks.models import Hook, HooksConfig, HookSpec
     from ziro.llm.adapter import LLMAdapter
     from ziro.memory.extract import ExtractFn, GraphNode
     from ziro.memory.models import MemoryConfig
     from ziro.modes.models import ModesConfig
     from ziro.permissions.models import PermissionPolicy
+    from ziro.spec import PluginConfig
     from ziro.sources import ProfileLike
 
 
@@ -314,7 +318,7 @@ def make_reply_fallback_node():
     return reply_fallback_node
 
 
-def _fold_plugin_hooks(hooks_cfg, gate, *, headless: bool):
+def _fold_plugin_hooks(hooks_cfg, gate, *, headless: bool, keep: "Callable[[HookSpec], bool] | None" = None):
     """Fold enabled plugins' CC hooks into ``hooks_cfg``, filtered by the plugin
     policy ``gate``.
 
@@ -339,7 +343,7 @@ def _fold_plugin_hooks(hooks_cfg, gate, *, headless: bool):
             return hooks_cfg
         ids = {h.plugin_id for h in plugin_hooks if h.plugin_id}
         permitted = apply_plugin_gate(ids, gate)
-        plugin_hooks = [h for h in plugin_hooks if h.plugin_id in permitted]
+        plugin_hooks = [h for h in plugin_hooks if h.plugin_id in permitted and (keep is None or keep(h))]
         if not plugin_hooks:
             return hooks_cfg
         return hooks_cfg.model_copy(update={"hooks": [*hooks_cfg.hooks, *plugin_hooks]})
@@ -399,10 +403,23 @@ def mcp_hook_access(registry: ToolRegistry, policy: PermissionPolicy, modes_conf
     return lookup, allowed
 
 
-def build_hook_runner(profile: ProfileLike, *, headless: bool, top_level: bool) -> "HookRunner":
-    """The one runner a session shares: native hooks always; plugin hooks and code hooks only for a
-    top-level build (a child never inherits third-party or host hooks). Plugin hooks are trust-gated and
-    headless-inert inside the surfacer."""
+CHILD_HOOK_EVENTS = frozenset({
+    HookEvent.pre_tool, HookEvent.permission_request, HookEvent.permission_denied, HookEvent.post_tool,
+    HookEvent.post_tool_batch, HookEvent.task_created, HookEvent.task_completed})
+"""The only events a plugin or code hook fires for inside a child (8.2); session-level events stay with the root."""
+
+
+def build_hook_runner(
+    profile: ProfileLike, *, headless: bool, top_level: bool, child_hooks: "HooksConfig | None" = None,
+    plugin_gate: "PluginConfig | None" = None, code_hooks: "Sequence[Hook]" = (),
+    active_ids: "Collection[str] | None" = None,
+) -> "HookRunner":
+    """The runner a session shares (top level), or a child's own.
+
+    Top level: native hooks, then trust-gated plugin hooks and the profile's code hooks. A child (8.2) gets
+    its profile's native hooks (every event, as before), the root's plugin hooks and code hooks (``plugin_gate``,
+    ``active_ids`` and ``code_hooks`` are the root's) limited to ``CHILD_HOOK_EVENTS``, and ``child_hooks``, its
+    file's own block. Plugin hooks are headless-inert inside the surfacer either way."""
     from ziro.hooks import HookRegistry, HookRunner
     from ziro.hooks.models import HooksConfig
 
@@ -412,8 +429,16 @@ def build_hook_runner(profile: ProfileLike, *, headless: bool, top_level: bool) 
         from ziro.plugins.discovery import _resolve_plugin_gate
 
         hooks_cfg = _fold_plugin_hooks(hooks_cfg, _resolve_plugin_gate(profile), headless=headless)
+        code = tuple(getattr(profile, "code_hooks", ()))
+    else:
+        hooks_cfg = _fold_plugin_hooks(
+            hooks_cfg, plugin_gate, headless=headless,
+            keep=lambda h: h.event in CHILD_HOOK_EVENTS and (active_ids is None or h.plugin_id in active_ids))
+        if child_hooks is not None:
+            hooks_cfg = hooks_cfg.model_copy(update={"hooks": [*hooks_cfg.hooks, *child_hooks.hooks]})
+        code = tuple(h for h in code_hooks if h.event in CHILD_HOOK_EVENTS)
     return HookRunner(
-        HookRegistry.from_config(hooks_cfg), code_hooks=getattr(profile, "code_hooks", ()) if top_level else (),
+        HookRegistry.from_config(hooks_cfg), code_hooks=code,
         max_context_chars=hooks_cfg.max_context_chars_per_hook, headless=headless, top_level=top_level)
 
 

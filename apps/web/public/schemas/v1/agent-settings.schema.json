@@ -1450,7 +1450,8 @@
             "passthrough",
             "readonly",
             "confirm",
-            "auto"
+            "auto",
+            "accept_edits"
           ],
           "title": "Preset",
           "type": "string"

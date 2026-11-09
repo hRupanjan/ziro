@@ -390,7 +390,7 @@ mutating_globs: ["fs_write:*", "shell:*"]   # what the PRESETS treat as "mutatin
 modes:
   - name: normal
     label: null                # optional badge text (else NAME upper-cased)
-    preset: passthrough        # passthrough | readonly | confirm | auto
+    preset: passthrough        # passthrough | readonly | confirm | auto | accept_edits
     deny:  []                  # per-mode EXTRA deny globs (layered on the preset)
     ask:   []                  # per-mode EXTRA ask globs
     allow: []                  # per-mode EXTRA allow globs
@@ -416,6 +416,7 @@ modes:
 - `readonly` — block the mutating globs (read-only agent).
 - `confirm` — `ask` (human approval) on the mutating globs.
 - `auto` — allow the mutating globs to run without confirmation.
+- `accept_edits` — allow local `fs_write:*` calls without confirmation; shell stays gated.
 
 **Per-mode `deny`/`ask`/`allow`** layer on top of the preset (F06 precedence:
 deny > ask > allow), so you can start from a preset and carve exceptions —
