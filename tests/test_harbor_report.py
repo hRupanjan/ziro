@@ -28,3 +28,16 @@ def test_a_trial_that_never_delegated_is_visible_in_the_summary():
             {"task": "t", "reward": 0.0, "exit": "3", "error": None, "tokens": 3, "spawns": 2}]
     s = report.summarize(rows)
     assert (s["delegated_trials"], s["step_limit"], s["pass@k"], s["pass^k"]) == (1, 1, 1.0, 0.0)
+
+
+def test_child_runs_come_from_spawn_record(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "checkpoints.db"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE spawn_record (depth INTEGER, status TEXT)")
+    con.executemany("INSERT INTO spawn_record VALUES (?, ?)", [(0, "done"), (1, "error"), (1, "done")])
+    con.commit()
+    con.close()
+    assert sorted(report.child_runs(db)) == ["done", "error"]  # the depth-0 root turn is not a child
+    assert report.child_runs(tmp_path / "missing.db") == []

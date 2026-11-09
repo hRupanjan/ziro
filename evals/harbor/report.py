@@ -3,15 +3,18 @@
     uv run python evals/harbor/report.py jobs/<on> jobs/<off>
 
 Per trial: reward, ziro's exit code (3 = step limit), agent wall time, and from
-the ziro home that synced back with the trial, the spawn tool calls made, the
-subagent threads that ran, and the tokens the parent and children used (``usage_metadata`` on AI messages).
+the ziro home that synced back with the trial: the spawn tool calls made, each
+subagent run and how it ended (``spawn_record``), and the parent's tokens
+(``usage_metadata`` on AI messages). Child threads are not checkpointed, so
+their tokens are not counted.
 """
 
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -40,6 +43,18 @@ def thread_stats(db: Path) -> dict[str, tuple[int, int]]:
     return seen
 
 
+def child_runs(db: Path) -> list[str]:
+    """Status of every subagent run (``spawn_record`` depth >= 1). Child threads
+    are not checkpointed, so this table, not the thread list, says what ran."""
+    con = sqlite3.connect(db)
+    try:
+        return [r[0] for r in con.execute("SELECT status FROM spawn_record WHERE depth >= 1")]
+    except sqlite3.OperationalError:  # no spawn_record table: nothing was spawned
+        return []
+    finally:
+        con.close()
+
+
 def _seconds(span: dict[str, Any] | None) -> float | None:
     if not span or not span.get("started_at") or not span.get("finished_at"):
         return None
@@ -53,10 +68,10 @@ def trial_row(trial: Path) -> dict[str, Any]:
     agent = trial / "agent"
     exit_file = agent / "exit_code"
     stats: dict[str, tuple[int, int]] = {}
+    children: list[str] = []
     for db in (agent / "ziro-home").rglob("checkpoints.db"):
         stats.update(thread_stats(db))
-    tokens = {t: v[0] for t, v in stats.items()}
-    children = [t for t in tokens if "::sub::" in t]
+        children += child_runs(db)
     return {
         "task": result.get("task_name"),
         "reward": rewards.get("reward"),
@@ -67,8 +82,9 @@ def trial_row(trial: Path) -> dict[str, Any]:
         # and one dispatch_subagents call starts several children.
         "spawn_calls": sum(v[1] for v in stats.values()),
         "spawns": len(children),
-        "tokens": sum(tokens.values()),
-        "child_tokens": sum(tokens[t] for t in children),
+        "child_status": dict(Counter(children)),
+        # parent thread only: child threads are not checkpointed, so their tokens are missing
+        "tokens": sum(v[0] for v in stats.values()),
     }
 
 
