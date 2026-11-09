@@ -252,6 +252,52 @@ def test_repl_prompt_shown_mid_turn_without_enter():
     assert answers == ["allow"]
 
 
+def test_repl_child_request_shown_mid_turn_without_enter():
+    from ziro.graph.approvals import ApprovalQueue
+    from ziro.graph.interrupts import InterruptKind, InterruptRequest
+    from ziro_cli.repl_input import ReplInput
+
+    entered, release = threading.Event(), threading.Event()
+    class Console:
+        def print(self, value, **kwargs): pass
+        def input(self, *args, **kwargs):
+            entered.set()
+            release.wait(1)
+            return "allow"
+
+    queue = ApprovalQueue()
+    detach = queue.attach_consumer()
+    pending = queue.push(
+        InterruptRequest(kind=InterruptKind.TOOL_PERMISSION, reason="[tester, depth 1] approve"),
+        scope="run:child-run",
+        depth=1,
+        lineage=("child-run",),
+    )
+    item = queue.next()
+    assert item is not None
+    inp = ReplInput(Console())
+    inp.bind_approval_queue(queue)
+    inp.set_active_approval(item.seq)
+    read_lines: list[str | None] = []
+    reader = threading.Thread(target=lambda: read_lines.append(inp.read_line()), name="repl-input")
+    reader.start()
+    assert entered.wait(1)
+    answers: list[str] = []
+    asker = threading.Thread(target=lambda: answers.append(inp.ask(item.req.reason)))
+    asker.start()
+    deadline = time.monotonic() + 1
+    while not inp.has_request() and time.monotonic() < deadline: time.sleep(.001)
+    release.set()
+    reader.join(1)
+    asker.join(1)
+    assert answers == ["allow"]
+    assert read_lines == [None]
+    from ziro.graph.interrupts import InterruptResponse
+    assert queue.answer(item.seq, InterruptResponse(action=answers[0], source="human"))
+    assert pending.result().action == "allow"
+    detach()
+
+
 def test_only_repl_input_thread_reads_terminal():
     from ziro_cli.repl_input import ReplInput
     from ziro.graph.approvals import ApprovalQueue, consume

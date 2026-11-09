@@ -65,6 +65,7 @@ class SpawnPolicy(BaseModel):
     # alive and its handle is returned instead (interactive), or killed (headless
     # or background: never).
     timeout_s: float = 300.0
+    max_child_requests: int = 50
     max_background: int = 4              # cap on concurrent DETACHED children/thread
     # Phase 2 completion push (TUI). notify_on_completion off ⇒ poll-only (no
     # notice). On ⇒ a finished bg subagent writes a transcript notice. auto_reinvoke

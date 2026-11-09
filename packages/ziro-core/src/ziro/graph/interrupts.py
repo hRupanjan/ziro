@@ -300,7 +300,7 @@ def request_permission(
             kind=InterruptKind.TOOL_PERMISSION,
             reason=reason or f"Approve tool call: {tool_name}",
             payload={"tool": tool_name, "args": args, **({"call_id": call_id, "request_id": f"{stage}:{call_id}"} if call_id else {})},
-            options=options or ["allow", "deny", "allow_always"],
+            options=options or ["allow", "allow_session", "deny", "allow_always"],
             default_action=default,
         ), config
     )
@@ -315,7 +315,7 @@ async def arequest_permission(
         kind=InterruptKind.TOOL_PERMISSION, reason=reason or f"Approve tool call: {tool_name}",
         payload={"tool": tool_name, "args": args,
                  **({"call_id": call_id, "request_id": f"{stage}:{call_id}"} if call_id else {})},
-        options=options or ["allow", "deny", "allow_always"], default_action=default,
+        options=options or ["allow", "allow_session", "deny", "allow_always"], default_action=default,
     ), config)
 
 
@@ -387,6 +387,11 @@ def render_interactive(
         return _render_ask_user_question(req, console, read_line=line_reader)
     if req.kind == InterruptKind.PLAN_APPROVAL:
         return _render_plan_approval(req, console, read_line=line_reader)
+
+    if "allow_session" in req.options:
+        say = console.print if console is not None else print
+        say("allow_session: Allow every call of this tool for this session, all agents. "
+            "Lasts until this thread is deleted.")
 
     prompt = _format_prompt(req)
     if console is not None:

@@ -87,6 +87,7 @@ def ceiling_withheld(
     source_of: Callable[[str], str],
     thread_grants: set[str],
     durable_grants: set[str],
+    session_grants: frozenset[str] = frozenset(),
 ) -> set[str]:
     """The tools the ceiling strips from a spawn's inherited rights.
 
@@ -113,6 +114,7 @@ def ceiling_withheld(
             set(thread_grants),
             set(durable_grants),
             ceiling.mutating_globs,
+            session_grants,
         )
         if decision.action in ("ask", "deny"):
             withheld.add(qname)

@@ -30,7 +30,7 @@ import time
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Future, InvalidStateError
 from dataclasses import dataclass
-from typing import cast
+from typing import Protocol, cast
 
 from loguru import logger
 
@@ -47,7 +47,9 @@ Scope = str
 ASK_HUMAN_KEY = "ask_human"
 """The ``configurable`` key carrying the queue's push side (``AskHuman``)."""
 
-LIVE_KEYS = frozenset({"lsp_manager", "skill_library", "event_channel", ASK_HUMAN_KEY})
+CHILD_TOOL_RAN_KEY = "child_tool_ran"
+LIVE_KEYS = frozenset({"lsp_manager", "skill_library", "event_channel", ASK_HUMAN_KEY,
+                       CHILD_TOOL_RAN_KEY, "_wait_clock"})
 """``configurable`` keys that are live objects: never checkpointed, never stored with a spawn record."""
 
 AUTO_NOTE_KEY = "auto_note"
@@ -68,6 +70,20 @@ class Pending:
     seq: int
     created_at: float  # UTC epoch seconds
     future: Future[InterruptResponse]
+
+
+class _AskParent(Protocol):
+    @property
+    def _queue(self) -> ApprovalQueue: ...
+
+    @property
+    def _lineage(self) -> tuple[str, ...]: ...
+
+
+class ApprovalWaitClock(Protocol):
+    def open(self) -> None: ...
+
+    def close(self) -> None: ...
 
 
 def _key(pending: Pending) -> tuple[bool, int]:
@@ -386,6 +402,88 @@ class AskHuman:
 
     def push(self, req: InterruptRequest) -> Future[InterruptResponse]:
         return self._queue.push(req, scope=self._scope, depth=self._depth, lineage=self._lineage)
+
+    def child(self, agent_id: str, run_id: str, depth: int, *, max_requests: int = 50,
+              clock: ApprovalWaitClock | None = None) -> "LabelledAskHuman":
+        return LabelledAskHuman(self, agent_id, run_id, depth, max_requests, clock)
+
+
+def label_request(req: InterruptRequest, agent_id: str, run_id: str, depth: int) -> InterruptRequest:
+    """Label a child's prompt while preserving the innermost existing child label."""
+    payload = dict(req.payload)
+    payload.setdefault("child", {"agent_id": agent_id, "run_id": run_id, "depth": depth})
+    return req.model_copy(update={"reason": f"[{agent_id}, depth {depth}] {req.reason}", "payload": payload})
+
+
+class LabelledAskHuman:
+    """A child's queue push; children can request approval but cannot answer it."""
+
+    def __init__(self, parent: _AskParent, agent_id: str, run_id: str, depth: int,
+                 max_requests: int, clock: ApprovalWaitClock | None) -> None:
+        self.parent, self.agent_id, self.run_id, self.depth = parent, agent_id, run_id, depth
+        self.max_requests, self.clock = max_requests, clock
+        self._count = 0
+        self._lock = threading.Lock()
+        self._automatic: set[str] = set()
+
+    @property
+    def _queue(self) -> ApprovalQueue:
+        return self.parent._queue
+
+    @property
+    def _lineage(self) -> tuple[str, ...]:
+        return (*self.parent._lineage, self.run_id)
+
+    def child(self, agent_id: str, run_id: str, depth: int, *, max_requests: int = 50,
+              clock: ApprovalWaitClock | None = None) -> "LabelledAskHuman":
+        return LabelledAskHuman(self, agent_id, run_id, depth, max_requests, clock)
+
+    def push(self, req: InterruptRequest) -> Future[InterruptResponse]:
+        from ziro.graph.interrupts import InterruptResponse
+
+        with self._lock:
+            self._count += 1
+            limited = self._count > self.max_requests
+        labelled = label_request(req, self.agent_id, self.run_id, self.depth)
+        if limited:
+            future: Future[InterruptResponse] = Future()
+            future.set_result(_with_note(InterruptResponse(action="deny", source="policy")))
+        else:
+            future = self.parent._queue.push(
+                labelled, scope=f"run:{self.run_id}", depth=self.depth,
+                lineage=self._lineage,
+            )
+            if self.clock is not None:
+                self.clock.open()
+        def finished(done: Future[InterruptResponse]) -> None:
+            if self.clock is not None and not limited:
+                self.clock.close()
+            if done.done() and not done.cancelled():
+                try:
+                    response = done.result()
+                except Exception:
+                    return
+                if response.source != "human":
+                    with self._lock:
+                        self._automatic.add(response.action)
+        future.add_done_callback(finished)
+        return future
+
+    @property
+    def automatic_note(self) -> str:
+        with self._lock:
+            actions = sorted(self._automatic)
+        if not actions:
+            return ""
+        return "\n" + "\n".join(
+            f"[An approval request from this subagent was answered automatically with '{action}'; no one was asked.]"
+            for action in actions
+        )
+
+    @property
+    def requested(self) -> bool:
+        with self._lock:
+            return self._count > 0
 
 
 def make_ask_human(

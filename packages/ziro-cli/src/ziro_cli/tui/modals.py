@@ -48,7 +48,7 @@ ButtonVariant = Literal["default", "primary", "success", "warning", "error"]
 
 # Colour the choice by what it does: green-ish accent for "go ahead", error red for
 # "stop", neutral for anything custom — so the safe/affirmative action reads at a glance.
-_AFFIRMATIVE = {"allow", "approve", "accept", "yes", "continue", "proceed"}
+_AFFIRMATIVE = {"allow", "allow_session", "approve", "accept", "yes", "continue", "proceed"}
 _DESTRUCTIVE = {"deny", "reject", "no", "cancel", "stop", "block"}
 
 UNSOLICITED_GUARD_SECONDS = 0.5
@@ -172,7 +172,14 @@ class ApprovalModal(QueueModal):
                             else "error" if low in _DESTRUCTIVE
                             else "default"
                         )
-                        yield Button(opt, id=f"opt-{opt}", variant=variant)
+                        label = "Allow for this session, all agents" if low == "allow_session" else opt
+                        yield Button(label, id=f"opt-{opt}", variant=variant)
+                if "allow_session" in self.req.options:
+                    yield Static(
+                        "Allow every call of this tool for this session, all agents. "
+                        "Lasts until this thread is deleted.",
+                        classes="modal-hint",
+                    )
 
     def on_mount(self) -> None:
         # Focus the first option button so the arrow/Enter keys work immediately

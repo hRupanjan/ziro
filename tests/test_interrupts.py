@@ -125,7 +125,7 @@ def test_request_permission_builds_correct_request(monkeypatch):
     out = request_permission("demo_tool", {"q": "hi"})
     assert captured["kind"] == "tool_permission"
     assert captured["payload"] == {"tool": "demo_tool", "args": {"q": "hi"}}
-    assert captured["options"] == ["allow", "deny", "allow_always"]
+    assert captured["options"] == ["allow", "allow_session", "deny", "allow_always"]
     assert captured["default_action"] == "deny"
     assert out.action == "allow"
 
@@ -301,6 +301,24 @@ def test_driver_loop_deny_path():
     resp = render_non_interactive(InterruptRequest(**intr.value))
     final = graph.invoke(Command(resume={intr.id: resp.model_dump()}), config=config)
     assert final["decision"] == "deny"
+
+
+def test_repl_permission_prompt_labels_session_allow_option():
+    class Console:
+        def __init__(self):
+            self.lines: list[str] = []
+
+        def print(self, value, **_kwargs):
+            self.lines.append(str(value))
+
+    console = Console()
+    response = render_interactive(InterruptRequest(
+        kind=InterruptKind.TOOL_PERMISSION, reason="Approve deploy",
+        options=["allow", "allow_session", "deny"], default_action="deny",
+    ), console, read_line=lambda _prompt: "allow_session")
+    assert response.action == "allow_session"
+    assert any("Allow every call of this tool for this session, all agents" in line
+               for line in console.lines)
 
 
 # --------------------------------------------------------------------------- #

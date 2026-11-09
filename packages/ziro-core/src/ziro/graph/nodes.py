@@ -4,6 +4,7 @@ import asyncio
 import copy
 import json
 import random
+import threading
 import time
 import weakref
 from collections.abc import Mapping, Sequence
@@ -1027,7 +1028,8 @@ class _Gate(NamedTuple):
 
 
 def _f06_verdict(policy, modes_config, config: RunnableConfig, state: AgentState, qname: str, source: str,
-                 args: dict, local_grants: set[str], durable_grants: set[str], *, recheck: bool = False) -> _Gate:
+                 args: dict, local_grants: set[str], durable_grants: set[str],
+                 session_grants: frozenset[str] = frozenset(), *, recheck: bool = False) -> _Gate:
     """Allow, deny or ask for a call. Blocking (git subprocesses): off the event loop. ``recheck`` also counts
     ``local_grants`` (granted earlier in this node run) as thread grants, for a hook-modified call."""
     from ziro.permissions.mode import apply_mode, resolve_spec
@@ -1035,7 +1037,7 @@ def _f06_verdict(policy, modes_config, config: RunnableConfig, state: AgentState
     spec = resolve_spec(config, modes_config)
     mut = modes_config.mutating_globs if modes_config else ("fs_write:*", "shell:*")
     thread_grants = set(state.get("tool_permissions", [])) | (local_grants if recheck else set())
-    decision = apply_mode(policy, spec, qname, source, thread_grants, durable_grants, tuple(mut))
+    decision = apply_mode(policy, spec, qname, source, thread_grants, durable_grants, tuple(mut), session_grants)
     # Git overlay: a shell that may run git may also lose work with it.
     # Destructive git asks every time; a commit asks once per thread.
     # `auto` mode (no confirmation) skips it in every front-end.
@@ -1066,7 +1068,7 @@ def _f06_verdict(policy, modes_config, config: RunnableConfig, state: AgentState
         )
         if git_kind == "commit":
             grant_key = qname + COMMIT_GRANT_SUFFIX
-            if grant_key not in set(state.get("tool_permissions", [])) | local_grants | durable_grants:
+            if grant_key not in set(state.get("tool_permissions", [])) | local_grants | durable_grants | set(session_grants):
                 decision = PermissionDecision(action="ask", reason="git commit", scope="thread")
                 ask_reason = ("Approve git commit (remembered for this "
                               f"thread): {qname}")
@@ -1205,13 +1207,17 @@ def make_dynamic_tool_node(
         perm_user = cfg.get("user_id", "default")
         perm_agent = cfg.get("agent_id", "default")
         durable_grants: set[str] = set()
+        session_grants: set[str] = set()
         if _perm_policy is not None and _perm_store is not None:
-            from ziro.permissions.store import load_durable_grants
+            from ziro.permissions.store import load_durable_grants, load_session_grants, session_of
 
             try:
                 durable_grants = load_durable_grants(_perm_store, perm_user, perm_agent)
             except Exception:
                 durable_grants = set()
+            session_id = session_of(cfg)
+            if session_id:
+                session_grants = load_session_grants(_perm_store, session_id)
 
         # F06: idempotent across resume — a tool_call already answered by a
         # ToolMessage (from a pre-interrupt partial batch) must not re-dispatch.
@@ -1255,7 +1261,8 @@ def make_dynamic_tool_node(
             refuses an `ask`, since nobody approved the changed call."""
             def check(hctx: HookContext) -> str | None:
                 g = _f06_verdict(_perm_policy, _modes_config, config, state, qname, tool_source,
-                                 dict(hctx.tool_args or {}), grants_now, durable_grants, recheck=True)
+                                 dict(hctx.tool_args or {}), grants_now, durable_grants,
+                                 frozenset(session_grants), recheck=True)
                 if g.decision.action == "deny":
                     return f"A hook changed this call and policy does not permit it ({g.decision.reason})."
                 if strict and g.decision.action == "ask":
@@ -1268,6 +1275,7 @@ def make_dynamic_tool_node(
         # each replayed answer lands on the call it was given for, and no call of the round runs twice.
         plans: list = []  # per call, in order: a finished ToolMessage, or a tuple for the run pass
         new_durable: list[str] = []
+        new_session: dict[str, str] = {}
         journal = CallJournal.open(_perm_store, config, state["messages"]) if queue_path else None
         revalidate_git: set[str] = set()
         for tc in last.tool_calls:
@@ -1330,7 +1338,8 @@ def make_dynamic_tool_node(
                     if _perm_policy is not None:
                         current_gate = await asyncio.to_thread(
                             _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source,
-                            args, set(state_update.get("tool_permissions", [])), durable_grants, recheck=True)
+                            args, set(state_update.get("tool_permissions", [])), durable_grants,
+                            frozenset(session_grants), recheck=True)
                         if current_gate.decision.action == "deny":
                             message = await _policy_denial(current_gate.decision.reason, args)
                             await asyncio.to_thread(journal.denied, gate_key, message)
@@ -1359,9 +1368,9 @@ def make_dynamic_tool_node(
             if saved_answer is not None and _perm_policy is not None:
                 gate = await asyncio.to_thread(
                     _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source,
-                    args, grants_now, durable_grants, recheck=True)
+                    args, grants_now, durable_grants, frozenset(session_grants), recheck=True)
                 decision = gate.decision
-                approved = saved_answer.action in ("allow", "allow_always")
+                approved = saved_answer.action in ("allow", "allow_always", "allow_session")
                 if decision.action == "deny" or not approved:
                     message = (await _policy_denial(decision.reason, args) if decision.action == "deny"
                                else _not_approved_message(qname, saved_answer.action))
@@ -1377,6 +1386,9 @@ def make_dynamic_tool_node(
                     await asyncio.to_thread(save_durable_grant, _perm_store, perm_user, perm_agent, gate.grant_key)
                     durable_grants = await asyncio.to_thread(
                         load_durable_grants, _perm_store, perm_user, perm_agent)
+                elif saved_answer.action == "allow_session" and saved_answer.source == "human" and gate.git_kind != "destructive":
+                    session_grants.add(gate.grant_key)
+                    new_session[gate.grant_key] = perm_agent
                 elif decision.scope == "thread":
                     state_update.setdefault("tool_permissions", [])
                     if gate.grant_key not in state_update["tool_permissions"]:
@@ -1386,7 +1398,7 @@ def make_dynamic_tool_node(
 
                 gate = await asyncio.to_thread(
                     _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source,
-                    args, grants_now, durable_grants)
+                    args, grants_now, durable_grants, frozenset(session_grants))
                 decision = gate.decision
                 if decision.action == "deny":
                     if gate_key and journal is not None:
@@ -1427,7 +1439,7 @@ def make_dynamic_tool_node(
                         args = pr.context.tool_args
                         gate = await asyncio.to_thread(
                             _f06_verdict, _perm_policy, _modes_config, config, state, qname, tool_source,
-                            args, grants_now, durable_grants)
+                            args, grants_now, durable_grants, frozenset(session_grants))
                         decision = gate.decision
                         if decision.action == "deny":
                             if gate_key and journal is not None:
@@ -1485,7 +1497,7 @@ def make_dynamic_tool_node(
                                         load_durable_grants, _perm_store, perm_user, perm_agent)
                                 except Exception:
                                     durable_grants = set()
-                        approved = resp.action in ("allow", "allow_always")
+                        approved = resp.action in ("allow", "allow_always", "allow_session")
                         if not approved:
                             if gate_key and journal is not None:
                                 await asyncio.to_thread(journal.denied, gate_key, _not_approved_message(qname, resp.action))
@@ -1501,8 +1513,11 @@ def make_dynamic_tool_node(
                         # durable store; otherwise honor the policy's default thread
                         # scope so the rest of the thread skips the prompt.
                         # A destructive git approval is for this one call, never kept.
-                        if git_kind == "destructive" or (queue_path and resp.source != "human"):
+                        if git_kind == "destructive" or resp.source != "human":
                             pass  # an answer no person gave runs its own call but grants nothing
+                        elif resp.action == "allow_session" and _perm_store is not None:
+                            session_grants.add(grant_key)
+                            new_session[grant_key] = perm_agent
                         elif resp.action == "allow_always" and _perm_store is not None:
                             if not queue_path:
                                 new_durable.append(grant_key)
@@ -1631,6 +1646,12 @@ def make_dynamic_tool_node(
                 invoke_name = invoke_name_map.get(name, name)
                 current = CURRENT_CALL.set(ToolCall(call_id))  # an interrupt inside the tool names its call
                 try:
+                    if not prompt_tool:
+                        from ziro.graph.approvals import CHILD_TOOL_RAN_KEY
+
+                        marker = (config.get("configurable") or {}).get(CHILD_TOOL_RAN_KEY)
+                        if isinstance(marker, threading.Event):
+                            marker.set()
                     if saved is not None:
                         result = journal_replay(saved)
                     else:
@@ -1645,8 +1666,8 @@ def make_dynamic_tool_node(
                             },
                             config,
                         )
-                        if journal is not None:
-                            await asyncio.to_thread(journal.finished, jkey, result)
+                    if journal is not None and saved is None:
+                        await asyncio.to_thread(journal.finished, jkey, result)
                 finally:
                     CURRENT_CALL.reset(current)
             except GraphBubbleUp:
@@ -1757,6 +1778,13 @@ def make_dynamic_tool_node(
 
             for grant_key in new_durable:
                 save_durable_grant(_perm_store, perm_user, perm_agent, grant_key)
+        if new_session and _perm_store is not None:
+            from ziro.permissions.store import save_session_grant, session_of
+
+            session_id = session_of(cfg)
+            if session_id:
+                for grant_key, granted_by in new_session.items():
+                    await asyncio.to_thread(save_session_grant, _perm_store, session_id, grant_key, granted_by)
 
         # PostToolBatch: once per round, after every call of it has an answer.
         stopped = ""

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from ziro.permissions.gate import redact_args
 from ziro.permissions.models import PermissionRequest
-from ziro.permissions.store import load_durable_grants
+from ziro.permissions.store import load_durable_grants, load_session_grants, session_of
 
 
 def make_permission_pre_tool_hook(policy, store):
@@ -37,6 +37,8 @@ def make_permission_pre_tool_hook(policy, store):
         agent_id = cfg.get("agent_id") or "default"
         thread = set((ctx.state or {}).get("tool_permissions", []))
         durable = load_durable_grants(store, user_id, agent_id) if store is not None else set()
+        session_id = session_of(cfg)
+        session = load_session_grants(store, session_id) if store is not None and session_id else set()
 
         from ziro.permissions.mode import apply_mode, resolve_spec
 
@@ -49,7 +51,8 @@ def make_permission_pre_tool_hook(policy, store):
         # passthrough spec re-denies/re-asks exactly what the node's auto/plan mode
         # just lifted, silently breaking auto and plan modes.
         spec = resolve_spec({"configurable": cfg}, None)
-        d = apply_mode(policy, spec, qname, source, thread, durable, ("fs_write:*", "shell:*"))
+        d = apply_mode(policy, spec, qname, source, thread, durable, ("fs_write:*", "shell:*"),
+                       frozenset(session))
         if d.action == "allow":
             return HookDecision(verb="allow", reason=d.reason)
         if d.action == "deny":

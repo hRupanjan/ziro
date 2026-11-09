@@ -4,15 +4,15 @@ The 8-step precedence (the safety core):
 
   1. ``enabled is False``                                 → allow (feature bypassed)
   2. dangerous_default_deny match AND not in ``allow``    → deny (deny-unless-allowlisted)
-  3. qname in durable or thread grants                    → allow (remembered approval)
-  4. ``deny`` glob match                                  → deny
+  3. ``deny`` glob match                                  → deny
+  4. qname in durable, thread, or session grants           → allow (remembered approval)
   5. ``ask`` glob match                                   → ask
   6. ``allow`` glob match                                 → allow
   7. source is ``mcp`` AND ``mcp_default_ask``            → ask (untrusted third-party server)
   8. otherwise                                            → ``default_action``
 
 ``deny > ask > allow`` so a broad ``ask`` can't be silently overridden by a narrow
-``allow``. Step 2 is *above* the remembered-grant check so a dangerous tool can
+``allow``. Deny rules are *above* remembered grants. Step 2 is *above* the grant check so a dangerous tool can
 never be permanently allow-always'd unless it is **also** explicitly allow-listed.
 Step 7 keeps a freshly-connected MCP server's tools out of the silent-``allow``
 default: an explicit ``allow`` glob (step 6) opts a specific MCP tool back in.
@@ -38,6 +38,8 @@ def evaluate(
     source: str,  # "local" | "mcp"
     thread_grants: set[str],
     durable_grants: set[str],
+    *,
+    session_grants: frozenset[str] = frozenset(),
 ) -> PermissionDecision:
     # (1) feature fully bypassed
     if not policy.enabled:
@@ -52,15 +54,19 @@ def evaluate(
             matched_pattern=dpat,
         )
 
-    # (3) remembered grants short-circuit the prompt
+    # (3) deny rules cannot be lifted by any grant
+    if (p := _matches(qname, policy.deny)):
+        return PermissionDecision(action="deny", reason=f"denied by rule '{p}'", matched_pattern=p)
+
+    # (4) remembered grants short-circuit the ask
     if qname in durable_grants:
         return PermissionDecision(action="allow", reason="allow-always (durable grant)")
     if qname in thread_grants:
         return PermissionDecision(action="allow", reason="allow-this-thread (thread grant)")
+    if qname in session_grants:
+        return PermissionDecision(action="allow", reason="allow-this-session (session grant)")
 
-    # (4) deny > (5) ask > (6) allow
-    if (p := _matches(qname, policy.deny)):
-        return PermissionDecision(action="deny", reason=f"denied by rule '{p}'", matched_pattern=p)
+    # (5) ask > (6) allow
     if (p := _matches(qname, policy.ask)):
         return PermissionDecision(
             action="ask",

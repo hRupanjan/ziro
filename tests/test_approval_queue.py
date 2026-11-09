@@ -314,7 +314,8 @@ def test_child_request_of_another_kind_is_rejected():
 
 def test_live_config_keys_and_ask_human_factory():
     assert ASK_HUMAN_KEY == "ask_human"
-    assert LIVE_KEYS == frozenset({"lsp_manager", "skill_library", "event_channel", "ask_human"})
+    assert LIVE_KEYS == frozenset({"lsp_manager", "skill_library", "event_channel", "ask_human",
+                                   "child_tool_ran", "_wait_clock"})
     assert ApprovalQueue().default is render_non_interactive
 
     queue = _attached()

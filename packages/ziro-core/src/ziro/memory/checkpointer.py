@@ -185,6 +185,13 @@ async def delete_thread(thread_id: str, *, checkpointer=None, store=None) -> boo
     from ziro.state.threads_index import delete_entry, fork_ancestors, fork_sources, load_index
 
     lineage = fork_ancestors(thread_id)  # read before the entry goes
+    if store is not None:
+        from ziro.permissions.store import clear_session_grants
+
+        try:
+            clear_session_grants(store, thread_id)
+        except Exception:  # noqa: BLE001 - deletion remains best-effort
+            pass
     # a fork's copied messages still point at its ancestors' media (F44)
     sources = fork_sources()
     if thread_id not in sources:

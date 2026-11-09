@@ -43,6 +43,7 @@ from ziro.subagents.routes import (
 )
 from ziro.subagents.orchestrator import (
     SpawnContext,
+    await_with_wait_clock,
     count_background_subagents,
     count_thread_spawns,
     drop_background_subagent,
@@ -97,6 +98,8 @@ def _enumerate_children(
                 if ":" not in entry and registry is not None and entry not in registry.namespaces():
                     # A bare concrete tool name: judge its qualified form, as a namespace token is.
                     qname = registry.resolve_qualified_name(entry) or qname
+                # This build-time menu hint is conservative; run_subagent loads session grants
+                # for the authoritative runtime spawn check.
                 if ceiling_withheld(
                     ceiling,
                     [qname],
@@ -303,8 +306,18 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         bg = get_background_subagent(thread_id, handle)
         assert bg is not None  # just registered
         try:
-            await asyncio.wait_for(bg.wait(), policy.timeout_s)
-        except asyncio.TimeoutError:
+            timed_out = await await_with_wait_clock(bg, policy.timeout_s)
+            if not timed_out:
+                await bg.wait()
+        except asyncio.CancelledError:
+            # The turn itself was cancelled while we awaited inline. The child is
+            # stopped with its exact queue scope so no approval is stranded.
+            if bg.status == "running":
+                kill_background_subagent(thread_id, handle)
+            else:
+                drop_background_subagent(thread_id, handle)
+            raise
+        if timed_out:
             # Headless cannot poll a handle, and `never` opted out of detaching,
             # so both cancel instead of escalating.
             if not interactive or policy.background == "never":
@@ -329,18 +342,6 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
                 f"kill_subagent({handle!r}).]",
                 tool_call_id=tool_call_id,
             )]})
-        except asyncio.CancelledError:
-            # The turn itself was cancelled while we awaited inline. bg.wait()
-            # shields the child's task, so it keeps running; without this the
-            # registry entry would strand forever with detached=False, never
-            # tripping the cap and never leaving _SUB_BG. Reclaim it: kill a
-            # still-running child, drop one that finished in the meantime.
-            if bg.status == "running":
-                kill_background_subagent(thread_id, handle)
-            else:
-                drop_background_subagent(thread_id, handle)
-            raise
-
         result = bg.result
         drop_background_subagent(thread_id, handle)
         if result is None:

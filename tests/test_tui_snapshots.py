@@ -162,7 +162,7 @@ def test_approval_modal(snap_compare):
         req = InterruptRequest(
             kind=InterruptKind.TOOL_PERMISSION,
             reason="Approve tool call: shell:run_shell",
-            options=["allow", "deny", "allow_always"], default_action="deny")
+            options=["allow", "allow_session", "deny", "allow_always"], default_action="deny")
         pilot.app.run_worker(pilot.app._approve(req))
         for _ in range(20):
             from ziro_cli.tui.modals import ApprovalModal
@@ -186,7 +186,7 @@ def test_approval_modal_queue(snap_compare):
         for reason in ("Approve tool call: shell:run_shell", "Approve tool call: files:write_file"):
             req = InterruptRequest(
                 kind=InterruptKind.TOOL_PERMISSION, reason=reason,
-                options=["allow", "deny", "allow_always"], default_action="deny")
+                options=["allow", "allow_session", "deny", "allow_always"], default_action="deny")
             pilot.app.runner.queue.push(req, scope="turn:t1")
         for _ in range(20):
             if isinstance(pilot.app.screen, ApprovalModal):
