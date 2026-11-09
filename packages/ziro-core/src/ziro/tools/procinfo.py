@@ -43,8 +43,8 @@ def is_alive(pid: int, identity: dict | None = None, *, access_denied_alive: boo
         return False
     except psutil.AccessDenied:
         return access_denied_alive
-    except Exception:  # noqa: BLE001 — any psutil oddity ⇒ treat as unknown/dead
-        return False
+    except Exception:  # noqa: BLE001 — callers may conservatively treat unknown owners as alive
+        return access_denied_alive
     if identity is None:
         return True
     # create_time is the reliable discriminator (cmdline can be stripped/altered);

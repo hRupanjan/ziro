@@ -15,14 +15,15 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from typing import TYPE_CHECKING, Annotated
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Annotated, cast
 
 if TYPE_CHECKING:
     from ziro.sources import SubagentLibrary
     from ziro.subagents.ceiling import SpawnCeiling
     from ziro.tools.registry import ToolRegistry
 
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import BaseMessage, ToolMessage
 from loguru import logger
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, InjectedToolCallId, tool
@@ -42,6 +43,7 @@ from ziro.subagents.routes import (
     validate_route,
 )
 from ziro.subagents.orchestrator import (
+    SpawnCall,
     SpawnContext,
     await_with_wait_clock,
     count_background_subagents,
@@ -50,6 +52,7 @@ from ziro.subagents.orchestrator import (
     get_background_subagent,
     kill_background_subagent,
     load_transcript,
+    mark_detached,
     read_background_subagent,
     run_subagents,
     start_background_subagent,
@@ -211,6 +214,19 @@ def _check_route(
     return out
 
 
+def spawn_call(state: Mapping[str, object], tool_call_id: str, index: int, background: bool) -> SpawnCall:
+    """Name the spawn call by its AI message and its place in it, so the same call is the same child after a restart."""
+    for message in reversed(list(cast("Sequence[BaseMessage]", state.get("messages") or []))):
+        for pos, call in enumerate(getattr(message, "tool_calls", None) or []):
+            if call.get("id") == tool_call_id:
+                return SpawnCall(ai=str(message.id or tool_call_id), pos=pos, index=index, background=background)
+    return SpawnCall(ai=tool_call_id, pos=0, index=index, background=background)
+
+
+def _with_call(config: RunnableConfig, call: SpawnCall) -> RunnableConfig:
+    return cast(RunnableConfig, {**config, "configurable": {**(config.get("configurable") or {}), "_spawn_call": call}})
+
+
 def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
     child_menu = _enumerate_children(
         policy,
@@ -290,7 +306,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
             )]})
 
         handle = start_background_subagent(
-            agent_id, task, state=state, config=config,
+            agent_id, task, state=state, config=_with_call(config, spawn_call(state, tool_call_id, 0, detach)),
             spawn_ctx=spawn_ctx, policy=policy,
             on_done=getattr(spawn_ctx, "on_subagent_done", None),
             detached=detach, route=chosen, effort=effort, response_format=response_format,
@@ -336,6 +352,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
                     tool_call_id=tool_call_id,
                 )]})
             bg.detached = True
+            await mark_detached(spawn_ctx, bg.run_id)  # a restart then recovers it as a background child
             return Command(update={"messages": [ToolMessage(
                 f"[subagent {agent_id} exceeded {policy.timeout_s:g}s; still running "
                 f"as {handle!r}. Wait for it with read_subagent({handle!r}, wait_s=60); stop with "
@@ -403,7 +420,8 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         if not interactive:
             # Headless: no loop survives turn end, so gather inline as before.
             results = await run_subagents(
-                tasks, state=state, config=config, spawn_ctx=spawn_ctx, policy=policy
+                tasks, state=state, config=_with_call(config, spawn_call(state, tool_call_id, 0, False)),
+                spawn_ctx=spawn_ctx, policy=policy,
             )
             return Command(update={
                 "messages": [ToolMessage(_render_many(results, policy.transcript_max_chars), tool_call_id=tool_call_id)],
@@ -452,7 +470,8 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
                 for j in range(i)
             ]
             handles.append(start_background_subagent(
-                str(t["agent_id"]), str(t["task"]), state=local_state, config=config,
+                str(t["agent_id"]), str(t["task"]), state=local_state,
+                config=_with_call(config, spawn_call(state, tool_call_id, i, True)),
                 spawn_ctx=spawn_ctx, policy=policy,
                 on_done=getattr(spawn_ctx, "on_subagent_done", None),
                 detached=True, gate_parallel=True, route=t.get("route"), effort=t.get("effort"),

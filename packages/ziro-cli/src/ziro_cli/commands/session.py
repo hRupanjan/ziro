@@ -675,10 +675,9 @@ class ChatSession:
         prev = (self.active_provider, self.active_model)
         self._close_bash_session()
         old_thread = getattr(self, "thread_id", "")
-        from ziro.state.threads_index import close_turn, turn_marker
+        from ziro.runtime.turns import release_own_turn
 
-        if (marker := turn_marker(old_thread)) is not None:
-            close_turn(old_thread, marker.turn_id)
+        release_own_turn(old_thread, getattr(getattr(self, "checkpointer", None), "spawn_records", None))
         self.thread_id = thread_id
         self.pending_macro = None  # a queued macro belongs to the thread it was typed in
         self.pending_plugin_trust = None
@@ -719,14 +718,19 @@ class ChatSession:
         from ziro.runtime.turns import IndexMarker, TurnScope, offer_cut_off
 
         assert self.graph is not None
-        if await offer_cut_off(self.approval_queue, self.graph, self.config, self.store, self.thread_id) != "continue":
+        from ziro.subagents.recovery import child_recovery
+
+        children = child_recovery(self.spawn_ctx, self.profile, self.config, self.approval_queue, self.thread_id)
+        if await offer_cut_off(self.approval_queue, self.graph, self.config, self.store, self.thread_id,
+                               children=children) != "continue":
             return
 
         async def close(_thread_id: str) -> None:
             assert self.graph is not None
             await close_round(self.graph, self.config, self.store)
 
-        async with TurnScope(self.approval_queue, self.thread_id, marker=IndexMarker(self.thread_id), on_close=close) as scope:
+        marker = IndexMarker(self.thread_id, getattr(getattr(self, "checkpointer", None), "spawn_records", None), self.user_id)
+        async with TurnScope(self.approval_queue, self.thread_id, marker=marker, on_close=close) as scope:
             self.config["configurable"].update({
                 "ask_human": make_ask_human(self.approval_queue, scope=scope.scope, depth=0, lineage=()),
                 "session_id": self.thread_id, "turn_id": scope.turn_id,

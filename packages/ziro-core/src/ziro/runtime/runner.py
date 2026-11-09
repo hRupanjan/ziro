@@ -31,6 +31,8 @@ from loguru import logger
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from ziro.runtime.turns import IndexMarker
+
     from langchain_core.callbacks import BaseCallbackHandler
     from langchain_core.language_models import BaseChatModel
     from langchain_core.messages import HumanMessage
@@ -904,10 +906,9 @@ class TurnRunner:
             try:
                 yield self
             finally:
-                from ziro.state.threads_index import close_turn, turn_marker
+                from ziro.runtime.turns import release_own_turn
 
-                if (marker := turn_marker(self.thread_id)) is not None:
-                    close_turn(self.thread_id, marker.turn_id)
+                release_own_turn(self.thread_id, getattr(getattr(self, "_checkpointer", None), "spawn_records", None))
                 self.queue.close()
                 # D56: the plugin monitors stop FIRST, before any long await: a
                 # slow teardown (an extraction drain, a session_end hook) must
@@ -1134,10 +1135,9 @@ class TurnRunner:
         prev = (self.active_provider, self.active_model)
         self._close_bash_session()  # must precede the reassign — it reads thread_id
         old_thread = getattr(self, "thread_id", "")
-        from ziro.state.threads_index import close_turn, turn_marker
+        from ziro.runtime.turns import release_own_turn
 
-        if (marker := turn_marker(old_thread)) is not None:
-            close_turn(old_thread, marker.turn_id)
+        release_own_turn(old_thread, getattr(getattr(self, "_checkpointer", None), "spawn_records", None))
         self.thread_id = thread_id
         self.pending_macro = None  # a queued macro belongs to the thread it was typed in
         self.pending_plugin_trust = None
@@ -1529,10 +1529,10 @@ class TurnRunner:
         """THE single copy of the interrupt-aware resume loop. Bounded for safety
         (it was unbounded in main.py — the TUI inherits the chat_once bound)."""
         from ziro.graph.approvals import consume, make_ask_human
-        from ziro.runtime.turns import IndexMarker, TurnScope
+        from ziro.runtime.turns import TurnScope
 
         async with TurnScope(
-            self.queue, self.thread_id, marker=IndexMarker(self.thread_id), on_close=self._close_round,
+            self.queue, self.thread_id, marker=self._marker(), on_close=self._close_round,
         ) as scope:
             self._config["configurable"].update({
                 "ask_human": make_ask_human(self.queue, scope=scope.scope, depth=0, lineage=()),
@@ -1659,6 +1659,12 @@ class TurnRunner:
             notices=list(result.get("turn_notices") or []),
         )
 
+    def _marker(self) -> "IndexMarker":
+        """The turn-open marker; with spawn records it also holds this thread's lease (F45 6.2)."""
+        from ziro.runtime.turns import IndexMarker
+
+        return IndexMarker(self.thread_id, getattr(getattr(self, "_checkpointer", None), "spawn_records", None), self.user_id)
+
     async def _close_round(self, _thread_id: str) -> None:
         if self.graph is not None:
             await close_round(self.graph, self._config, self._store)
@@ -1669,7 +1675,8 @@ class TurnRunner:
         ``left_cut_off`` tells the caller a cut-off turn was found and left (``print_once`` says so
         itself: this runs on the queue's thread and must not print)."""
         from ziro.graph.approvals import consume, make_ask_human
-        from ziro.runtime.turns import IndexMarker, TurnScope, offer_cut_off
+        from ziro.runtime.turns import TurnScope, offer_cut_off
+        from ziro.subagents.recovery import child_recovery
 
         assert self.graph is not None
         self.left_cut_off = False
@@ -1679,12 +1686,14 @@ class TurnRunner:
             while self.queue.consumers == 0:
                 await asyncio.sleep(0)
         try:
-            outcome = await offer_cut_off(self.queue, self.graph, self._config, self._store, self.thread_id)
+            outcome = await offer_cut_off(
+                self.queue, self.graph, self._config, self._store, self.thread_id,
+                children=child_recovery(self.spawn_ctx, self.profile, self._config, self.queue, self.thread_id))
             self.left_cut_off = outcome == "left"
             if outcome != "continue":
                 return None
             async with TurnScope(
-                self.queue, self.thread_id, marker=IndexMarker(self.thread_id),
+                self.queue, self.thread_id, marker=self._marker(),
                 on_close=self._close_round,
             ) as scope:
                 self._config["configurable"].update({

@@ -270,6 +270,27 @@ def test_the_lsp_thread_never_writes_stderr_in_the_repl(tmp_path):
     assert "from the lsp thread" in next((tmp_path / "ws").rglob("lsp.log")).read_text(encoding="utf-8")
 
 
+def test_the_lease_keeper_thread_never_writes_stderr_in_the_repl(tmp_path):
+    """A failed lease renewal is logged from the keeper's own thread: to a file, never the console (F45 6.2)."""
+    code = (
+        "import threading\n"
+        "from loguru import logger\n"
+        "from ziro_cli.main import _route_autoupdate_logging\n"
+        "from ziro.subagents.leases import LEASE_THREAD_NAME\n"
+        "_route_autoupdate_logging()\n"
+        "t = threading.Thread(target=lambda: logger.warning('lease renewal failed'), name=LEASE_THREAD_NAME)\n"
+        "t.start(); t.join()\n"
+        "logger.warning('from anywhere else')\n"
+    )
+    import os
+    env = {**os.environ, "ZIRO_WORKSPACE": str(tmp_path / "ws"), "ZIRO_HOME": str(tmp_path / "home")}
+    (tmp_path / "ws").mkdir()
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert "lease renewal failed" not in done.stderr and "from anywhere else" in done.stderr
+    assert "lease renewal failed" in next((tmp_path / "ws").rglob("leases.log")).read_text(encoding="utf-8")
+
+
 def test_an_lsp_module_never_writes_stderr_from_any_worker_thread_in_the_repl(tmp_path):
     """The manager also logs from `asyncio.to_thread` workers (`asyncio_N`): filtered by module, not thread name."""
     code = (

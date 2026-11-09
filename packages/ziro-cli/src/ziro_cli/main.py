@@ -239,7 +239,7 @@ async def chat(
             repl_input.on_stop = session.request_stop
             from ziro.graph.approvals import ApprovalQueue, consume
             from ziro.graph.interrupts import render_interactive
-            from ziro.runtime.turns import IndexMarker, TurnScope
+            from ziro.runtime.turns import IndexMarker, TurnBusy, TurnScope
 
             if not hasattr(session, "approval_queue"):
                 session.approval_queue = ApprovalQueue()
@@ -456,7 +456,7 @@ async def chat(
 
                 async with TurnScope(
                     session.approval_queue, session.thread_id,
-                    marker=IndexMarker(session.thread_id),
+                    marker=IndexMarker(session.thread_id, getattr(getattr(session, "checkpointer", None), "spawn_records", None), session.user_id),
                     on_close=_close_repl_round,
                 ) as turn_scope:
                     from ziro.graph.approvals import make_ask_human
@@ -596,6 +596,9 @@ async def chat(
                     session.current_turn = turn
                     try:
                         should_quit = await turn
+                    except TurnBusy as exc:  # another process runs this thread: one line, the prompt returns
+                        console.print(str(exc), style="yellow", markup=False, soft_wrap=True)
+                        should_quit = False
                     except asyncio.CancelledError:
                         console.print("[meta]■ stopped[/meta]\n")
                         should_quit = False
@@ -614,10 +617,9 @@ async def chat(
                     session.current_turn.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await session.current_turn
-                from ziro.state.threads_index import close_turn, turn_marker
+                from ziro.runtime.turns import release_own_turn
 
-                if (marker := turn_marker(session.thread_id)) is not None:
-                    close_turn(session.thread_id, marker.turn_id)
+                release_own_turn(session.thread_id, getattr(getattr(session, "checkpointer", None), "spawn_records", None))
                 session.approval_queue.close()
                 unsubscribe_approval()
                 approval_consumer.cancel()
@@ -786,7 +788,7 @@ def _install_lsp_process_hooks() -> None:
 
 
 def _route_autoupdate_logging() -> None:
-    """Keep the plugin auto-update and LSP log lines off the REPL's (and a ``-p`` run's) console.
+    """Keep the plugin auto-update, LSP and lease-renewal log lines off the REPL's (and a ``-p`` run's) console.
 
     Those threads log through loguru (they never write stderr themselves), and loguru's default
     sink would print their lines in the middle of a prompt. Only those threads' records are
@@ -799,6 +801,7 @@ def _route_autoupdate_logging() -> None:
     from ziro.core.paths import resolve_workspace_data_dir
     from ziro.lsp import LSP_THREAD_NAME
     from ziro.plugins.autoupdate import THREAD_NAME
+    from ziro.subagents.leases import LEASE_THREAD_NAME
 
     try:
         logger.remove(0)  # loguru's default stderr sink
@@ -809,13 +812,18 @@ def _route_autoupdate_logging() -> None:
         return str(r["name"]).startswith("ziro.lsp") or r["thread"].name == LSP_THREAD_NAME
 
     # diagnose=False: a traceback must not print the values of local variables (a plugin secret, a key)
-    logger.add(sys.stderr, diagnose=False, filter=lambda r: r["thread"].name != THREAD_NAME and not _lsp(r))
+    def _lease(r) -> bool:
+        return r["thread"].name == LEASE_THREAD_NAME
+
+    logger.add(sys.stderr, diagnose=False,
+               filter=lambda r: r["thread"].name != THREAD_NAME and not _lsp(r) and not _lease(r))
     log_dir = resolve_workspace_data_dir() / "logs"
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
         logger.add(str(log_dir / "plugin-autoupdate.log"), level="INFO", diagnose=False,
                    filter=lambda r: r["thread"].name == THREAD_NAME)
         logger.add(str(log_dir / "lsp.log"), level="INFO", diagnose=False, filter=_lsp)
+        logger.add(str(log_dir / "leases.log"), level="INFO", diagnose=False, filter=_lease)
     except OSError:
         pass  # no log file: the threads' lines are dropped, never printed
 
@@ -1298,6 +1306,7 @@ def main() -> None:
             OutputStyleUnavailable,
             print_once,
         )
+        from ziro.runtime.turns import TurnBusy
         from ziro.state.env_store import load_env_layers
         from ziro.state.users import last_user
 
@@ -1340,6 +1349,9 @@ def main() -> None:
             ))
         except OutputStyleUnavailable:
             # The stderr warning was already printed by the engine.
+            sys.exit(1)
+        except TurnBusy as exc:  # plain text on stderr: stdout stays empty (and clean JSON with --json)
+            print(str(exc), file=sys.stderr)
             sys.exit(1)
         except Exception as exc:  # noqa: BLE001 — match chat_once's error contract
             print(json.dumps({"error": str(exc)}), file=sys.stderr)

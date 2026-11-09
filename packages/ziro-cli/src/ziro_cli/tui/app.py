@@ -3401,6 +3401,8 @@ class ZiroTUI(App):
         self._answer_committed = False
         self.query_one(WorkingIndicator).start("Agent working…  ·  Ctrl+S to stop")
         self.post_message(BusyChanged(busy=True, turn_active=True))
+        from ziro.runtime.turns import TurnBusy  # local: the turn runtime is already loaded by now
+
         try:
             res = await self._submit_turn(human)
             shown = await self.runner.display_reply(res) if self.runner is not None else None
@@ -3428,6 +3430,8 @@ class ZiroTUI(App):
             # handler so later turns trace cleanly (see TurnRunner.reset_langfuse).
             if self.runner is not None:
                 self.runner.reset_langfuse()
+        except TurnBusy as exc:  # another process runs this thread: say so, keep the input usable
+            self.query_one(TranscriptLog).write(f"[yellow]{markup_escape(str(exc))}[/yellow]")
         except Exception as exc:  # surface, never wedge the UI
             self.query_one(TranscriptLog).write(f"[bold red]error:[/bold red] {exc}")
         finally:
