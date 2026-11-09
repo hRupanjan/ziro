@@ -94,6 +94,11 @@ explicit_package_bases = true
 exclude = ['^packages/ziro-core/src/ziro/skills/(docx|pptx|xlsx|pdf)/scripts/', '^tmp/']
 
 [[tool.mypy.overrides]]
+# harbor (the eval harness, evals/harbor/) lives in its own venv, not the repo one.
+module = ["harbor", "harbor.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
 # reportlab ships no type information; pdf-report's template imports it.
 module = ["reportlab", "reportlab.*"]
 ignore_missing_imports = true

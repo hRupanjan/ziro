@@ -87,6 +87,8 @@ docker compose up -d [searxng|pdf-sandbox] # PostgreSQL+pgvector (prod); optiona
 
 ## Evals
 
+**Harness benchmarks** (SWE-bench Verified, Terminal-Bench) run through Harbor: `evals/harbor/ziro_agent.py` is a Harbor installed agent that installs wheels of the checkout in the task container and runs `ziro -p` with one model pinned across every tier and a fresh `ZIRO_HOME` under `/logs/agent`; `--ak subagents=false` is the no-subagents arm; `evals/harbor/report.py` summarizes job dirs. Harbor lives in its own venv (Python 3.12/3.13), so `harbor` imports are ignored by mypy. Usage: `evals/harbor/README.md`.
+
 `./scripts/eval-smoke.ps1 tui` (`./scripts/eval-smoke.sh tui` on Linux/macOS; both are thin wrappers, the tiers live in `tests/evals/smoke.py`) drives the real TUI path with actual permission gating, recovers the trace from the checkpointer by pinned thread id, and scores deterministic cases first with the judge only on the residual. Three cheaper tiers (`tier0`/`tier1`/`tier2`) run offline re-scoring, sliced agent tests, or full sweep respectively. Multi-turn goldens live in `.dataset_multiturn.json` and carry a `harness_turns[]` list (not `turns[]`, which is a real `ConversationalGolden` field the `-p` simulator seeds from). Set `ZIRO_EVAL_DATASET` to point the TUI tier at that dataset; the loader renames `harness_turns` to `turns`, drops the prose-only scenarios (no `input`, no turns) that only the `-p` path can drive, and the tier drives each turn on one resumed thread scoring per turn, so a HITL approval in turn 1 can gate an effect that turn 2 depends on.
 
 ## Repo layout — two workspaces, never cross-import
