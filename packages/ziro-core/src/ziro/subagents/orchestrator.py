@@ -1234,6 +1234,7 @@ async def run_subagent(
 
         async def finish(result: SubagentRunResult) -> SubagentRunResult:
             """Save the result before the thread goes (the cleanup skips a running child); a taken lease stops us."""
+            result.tokens = await _thread_tokens(saver, child_config)
             if durable is not None and not await durable.finish(result):
                 return _lost(run_id, agent_id)
             await _drop_child_thread(saver, child_config)
@@ -1290,6 +1291,19 @@ async def run_subagent(
         error=str(last_error) if last_error else "unknown",
         withheld=reported, **shown,
     )
+
+
+async def _thread_tokens(checkpointer: object, child_config: "RunnableConfig") -> int | None:
+    """Total tokens over a child thread's model replies; None without a readable checkpoint.
+    Read at the end of an attempt, so it covers every Stop-hook continuation of that attempt."""
+    try:
+        snapshot = await checkpointer.aget_tuple(child_config)  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001 - usage is a measurement, never a reason to fail a run
+        return None
+    if snapshot is None:
+        return None
+    messages = snapshot.checkpoint.get("channel_values", {}).get("messages", [])
+    return sum(int((getattr(m, "usage_metadata", None) or {}).get("total_tokens", 0)) for m in messages)
 
 
 async def _drop_child_thread(checkpointer: object, child_config: "RunnableConfig") -> None:

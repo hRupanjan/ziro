@@ -145,6 +145,10 @@ class SubagentRunResult(BaseModel):
     chosen_by: Literal["parent", "default"] = "default"
     # F44: the accepted submit_result arguments when a response_format was in effect.
     structured: dict[str, object] | None = None
+    # Total tokens the child's model calls reported (usage_metadata), read from its thread
+    # before the thread is dropped; None when there was no checkpoint to read. Kept in the
+    # spawn record only: to_ref never shows it to the parent.
+    tokens: int | None = None
 
     def to_ref(self, max_chars: int | None = None) -> SubagentRunRef:
         structured = self.structured

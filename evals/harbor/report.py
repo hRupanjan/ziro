@@ -4,9 +4,9 @@
 
 Per trial: reward, ziro's exit code (3 = step limit), agent wall time, and from
 the ziro home that synced back with the trial: the spawn tool calls made, each
-subagent run and how it ended (``spawn_record``), and the parent's tokens
-(``usage_metadata`` on AI messages). Child threads are not checkpointed, so
-their tokens are not counted.
+subagent run and how it ended (``spawn_record``), and tokens (``usage_metadata``
+on AI messages): the parent's from its checkpointed thread, each child's from the
+``tokens`` its spawn record saved before the child thread was dropped.
 """
 
 from __future__ import annotations
@@ -43,16 +43,22 @@ def thread_stats(db: Path) -> dict[str, tuple[int, int]]:
     return seen
 
 
-def child_runs(db: Path) -> list[str]:
-    """Status of every subagent run (``spawn_record`` depth >= 1). Child threads
-    are not checkpointed, so this table, not the thread list, says what ran."""
+def child_runs(db: Path) -> list[tuple[str, int | None]]:
+    """(status, tokens) of every subagent run (``spawn_record`` depth >= 1). Child threads
+    are dropped when they finish, so this table, not the thread list, says what ran.
+    ``tokens`` is None for a ziro build that did not record it."""
     con = sqlite3.connect(db)
     try:
-        return [r[0] for r in con.execute("SELECT status FROM spawn_record WHERE depth >= 1")]
+        rows = con.execute("SELECT status, result FROM spawn_record WHERE depth >= 1").fetchall()
     except sqlite3.OperationalError:  # no spawn_record table: nothing was spawned
         return []
     finally:
         con.close()
+    out: list[tuple[str, int | None]] = []
+    for status, result in rows:
+        tokens = json.loads(result).get("tokens") if result else None
+        out.append((status, tokens if isinstance(tokens, int) else None))
+    return out
 
 
 def _seconds(span: dict[str, Any] | None) -> float | None:
@@ -68,10 +74,12 @@ def trial_row(trial: Path) -> dict[str, Any]:
     agent = trial / "agent"
     exit_file = agent / "exit_code"
     stats: dict[str, tuple[int, int]] = {}
-    children: list[str] = []
+    children: list[tuple[str, int | None]] = []
     for db in (agent / "ziro-home").rglob("checkpoints.db"):
         stats.update(thread_stats(db))
         children += child_runs(db)
+    parent_tokens = sum(v[0] for v in stats.values())
+    known = [t for _, t in children if t is not None]
     return {
         "task": result.get("task_name"),
         "reward": rewards.get("reward"),
@@ -82,9 +90,11 @@ def trial_row(trial: Path) -> dict[str, Any]:
         # and one dispatch_subagents call starts several children.
         "spawn_calls": sum(v[1] for v in stats.values()),
         "spawns": len(children),
-        "child_status": dict(Counter(children)),
-        # parent thread only: child threads are not checkpointed, so their tokens are missing
-        "tokens": sum(v[0] for v in stats.values()),
+        "child_status": dict(Counter(status for status, _ in children)),
+        "parent_tokens": parent_tokens,
+        # None when a child ran on a build that did not record its tokens
+        "child_tokens": sum(known) if len(known) == len(children) else None,
+        "tokens": parent_tokens + sum(known),
     }
 
 

@@ -54,9 +54,14 @@ interpreter ziro runs on.
 
 ## Report
 
-`report.py` prints one row per trial (reward, exit code, agent seconds, subagent
-spawns, total and child tokens) and a summary per job: mean reward, pass@k and pass^k
-over the trials of each task, step-limit hits, errors, mean tokens and spawns.
+`report.py` prints one row per trial (reward, exit code, agent seconds, spawn calls,
+subagent runs and how each ended, parent, child and total tokens) and a summary per
+job: mean reward, pass@k and pass^k over the trials of each task, step-limit hits,
+errors, mean tokens and spawns, and how many trials delegated at all.
+
+Child threads are deleted when a child finishes, so a child's tokens come from the
+`tokens` field ziro saves in its `spawn_record` result first. A run on a ziro build
+without that field shows `child_tokens: null`.
 
 ## Known limits
 

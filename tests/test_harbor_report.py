@@ -35,9 +35,14 @@ def test_child_runs_come_from_spawn_record(tmp_path):
 
     db = tmp_path / "checkpoints.db"
     con = sqlite3.connect(db)
-    con.execute("CREATE TABLE spawn_record (depth INTEGER, status TEXT)")
-    con.executemany("INSERT INTO spawn_record VALUES (?, ?)", [(0, "done"), (1, "error"), (1, "done")])
+    con.execute("CREATE TABLE spawn_record (depth INTEGER, status TEXT, result TEXT)")
+    con.executemany("INSERT INTO spawn_record VALUES (?, ?, ?)", [
+        (0, "done", None),
+        (1, "error", '{"status": "recursion", "tokens": 900}'),
+        (1, "done", '{"status": "completed"}'),  # a build that did not record tokens
+    ])
     con.commit()
     con.close()
-    assert sorted(report.child_runs(db)) == ["done", "error"]  # the depth-0 root turn is not a child
+    # the depth-0 root turn is not a child
+    assert sorted(report.child_runs(db), key=str) == [("done", None), ("error", 900)]
     assert report.child_runs(tmp_path / "missing.db") == []
