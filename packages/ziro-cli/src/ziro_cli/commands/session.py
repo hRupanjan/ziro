@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
     from ziro.graph.interrupts import InterruptRequest, InterruptResponse
+    from ziro.graph.approvals import ApprovalQueue
     from ziro.hooks.runner import HookRunner
     from ziro.fs.models import FsConfig
     from ziro.io.attachments import AttachmentConfig
@@ -123,6 +124,7 @@ class ChatSession:
     # flavour-core (Phase B): the flavour selected at launch (None ⇒ no flavour
     # scoping — backward-compatible). Activated once in __post_init__.
     flavour: str | None = None
+    approval_queue: "ApprovalQueue" = field(init=False, repr=False)
 
     # the slash-command dispatch table (handlers reach it via session.commands)
     commands: "CommandRegistry | None" = None
@@ -212,6 +214,9 @@ class ChatSession:
         right overlay from turn one. Authoritative either way — a None flavour
         clears any leftover active flavour rather than silently inheriting one."""
         from ziro.runtime.runner import _activate_flavour
+        from ziro.graph.approvals import ApprovalQueue
+
+        self.approval_queue = ApprovalQueue()
 
         _activate_flavour(self.flavour)
         # plugin-config: resolve the plugin policy gate AFTER the flavour is
@@ -338,6 +343,7 @@ class ChatSession:
             "recursion_limit": _foreground_recursion_limit(self.profile),
             "configurable": {
                 "thread_id": self.thread_id,
+                "session_id": self.thread_id,
                 "user_id": self.user_id,
                 "agent_id": self.profile.agent_id,
                 # Gateway seam: memory/scratch resolvers read this instead of
@@ -669,6 +675,10 @@ class ChatSession:
         prev = (self.active_provider, self.active_model)
         self._close_bash_session()
         old_thread = getattr(self, "thread_id", "")
+        from ziro.state.threads_index import close_turn, turn_marker
+
+        if (marker := turn_marker(old_thread)) is not None:
+            close_turn(old_thread, marker.turn_id)
         self.thread_id = thread_id
         self.pending_macro = None  # a queued macro belongs to the thread it was typed in
         self.pending_plugin_trust = None
@@ -700,6 +710,40 @@ class ChatSession:
         # Thread-scoped plugins: reconcile MCP + refresh the sidebar for the new
         # thread's active set at the next turn-end boundary.
         self.pending_coro = self._resync_plugin_mcp()
+
+    async def resume_pending(self) -> None:
+        """Offer and, when requested, continue a turn left by a dead process."""
+        from ziro.graph.approvals import make_ask_human
+        from ziro.graph.interrupts import MAX_INTERRUPT_ROUNDS, InterruptRequest, resume_value
+        from ziro.graph.journal import close_round
+        from ziro.runtime.turns import IndexMarker, TurnScope, offer_cut_off
+
+        assert self.graph is not None
+        if await offer_cut_off(self.approval_queue, self.graph, self.config, self.store, self.thread_id) != "continue":
+            return
+
+        async def close(_thread_id: str) -> None:
+            assert self.graph is not None
+            await close_round(self.graph, self.config, self.store)
+
+        async with TurnScope(self.approval_queue, self.thread_id, marker=IndexMarker(self.thread_id), on_close=close) as scope:
+            self.config["configurable"].update({
+                "ask_human": make_ask_human(self.approval_queue, scope=scope.scope, depth=0, lineage=()),
+                "session_id": self.thread_id, "turn_id": scope.turn_id,
+            })
+            from langgraph.types import Command
+
+            invoke_input: dict | Command | None = None
+            for _ in range(MAX_INTERRUPT_ROUNDS):
+                result = await self.graph.ainvoke(invoke_input, config=self.config, durability="sync")
+                if not (interrupts := result.get("__interrupt__")):
+                    break
+                resumes = {}
+                for interrupt in interrupts:
+                    request = InterruptRequest(**interrupt.value)
+                    answer = await asyncio.wrap_future(self.approval_queue.push(request, scope=scope.scope))
+                    resumes[interrupt.id] = resume_value(request, answer)
+                invoke_input = Command(resume=resumes)
 
     async def fork(self, *, at_message_id: str | None = None, name: str | None = None) -> str:
         """/fork (F44): copy this thread at an agent reply to a new thread and switch to it.

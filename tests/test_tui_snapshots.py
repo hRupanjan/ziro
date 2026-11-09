@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from ziro.graph.approvals import ApprovalQueue
 from ziro_cli.tui.app import ZiroTUI
 
 if TYPE_CHECKING:
@@ -70,6 +71,7 @@ class _FakeProfile:
 @dataclass
 class _SnapRunner:
     profile: _FakeProfile = field(default_factory=_FakeProfile)
+    queue: ApprovalQueue = field(default_factory=ApprovalQueue)
     thread_id: str = "t1"
     active_model: str = "anthropic/claude-x"
     active_provider: str | None = None
@@ -169,6 +171,27 @@ def test_approval_modal(snap_compare):
             await pilot.pause()
         # One extra pause after the modal is detected to let its layout pass complete
         # before snapshotting (robustness against capturing mid-render).
+        await pilot.pause()
+
+    assert snap_compare(snap_app_factory(), terminal_size=(100, 30),
+                        run_before=run_before)
+
+
+def test_approval_modal_queue(snap_compare):
+    """Two requests queued: one modal with the "1 of 2" counter, "deny" focused (it opened on its own)."""
+    from ziro.graph.interrupts import InterruptKind, InterruptRequest
+
+    async def run_before(pilot):
+        from ziro_cli.tui.modals import ApprovalModal
+        for reason in ("Approve tool call: shell:run_shell", "Approve tool call: files:write_file"):
+            req = InterruptRequest(
+                kind=InterruptKind.TOOL_PERMISSION, reason=reason,
+                options=["allow", "deny", "allow_always"], default_action="deny")
+            pilot.app.runner.queue.push(req, scope="turn:t1")
+        for _ in range(20):
+            if isinstance(pilot.app.screen, ApprovalModal):
+                break
+            await pilot.pause()
         await pilot.pause()
 
     assert snap_compare(snap_app_factory(), terminal_size=(100, 30),

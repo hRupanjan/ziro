@@ -111,9 +111,11 @@ def test_run_turn_spawns_titling_interactive_only(ws, monkeypatch):
     async def drive(interactive):
         r = TurnRunner.__new__(TurnRunner)
         r.user_id, r.thread_id = "u1", "u1_default_deadbeef"
+        from ziro.graph.approvals import ApprovalQueue
+        r.queue = ApprovalQueue()
         r.profile = _FakeProfile(agent_id="default")
         r.interactive = interactive
-        r._config = {}
+        r._config = {"configurable": {}}
         r.flavour = None
         r.active_provider, r.active_model = "openai", "gpt-4o-mini"
         await r.run_turn(HumanMessage(content="hello"),

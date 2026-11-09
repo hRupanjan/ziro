@@ -13,6 +13,10 @@ option rather than blocking automation.
 
 from __future__ import annotations
 
+from typing import Annotated
+
+from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import InjectedToolArg
 from langchain_core.tools import tool
 
 from ziro.clarify.models import ClarifyConfig, Question
@@ -31,7 +35,7 @@ def make_clarify_tools(cfg: ClarifyConfig | None = None) -> list:
     ccfg = cfg or ClarifyConfig()
 
     @tool
-    def ask_user_question(questions: list[Question]) -> str:
+    def ask_user_question(questions: list[Question], config: Annotated[RunnableConfig, InjectedToolArg]) -> str:
         """Ask the user 1-4 clarifying questions with 2-4 options each when a
         task is ambiguous or underspecified. Use this before proceeding on
         unclear requirements — not for things you can infer from context.
@@ -56,7 +60,7 @@ def make_clarify_tools(cfg: ClarifyConfig | None = None) -> list:
         # monkeypatch) and the F02 contract stay the single source of truth.
         from ziro.graph.interrupts import request_ask_user_question as raise_ask
 
-        resp = raise_ask([q.model_dump() for q in questions])
+        resp = raise_ask([q.model_dump() for q in questions], config)
         action = (resp.action or "").strip()
 
         if not action or action == "__best_effort__":

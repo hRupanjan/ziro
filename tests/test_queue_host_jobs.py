@@ -70,7 +70,7 @@ class _FakeGraph:
         self.boom = boom
         self.reply = reply
 
-    async def ainvoke(self, invoke_input, cfg):
+    async def ainvoke(self, invoke_input, cfg, durability=None):
         self.invoked_cfgs.append(cfg)
         if self.boom:
             raise RuntimeError("boom")
