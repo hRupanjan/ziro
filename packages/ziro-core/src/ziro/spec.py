@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 
     from langchain_core.tools import BaseTool
     from langgraph.checkpoint.base import BaseCheckpointSaver
+    from langgraph.graph.state import CompiledStateGraph
     from langgraph.store.base import BaseStore
 
     from ziro.compaction.models import CompactionConfig
@@ -168,6 +169,13 @@ class AgentSpec:
     guardrail_policy: "PolicyConfig | None" = None
     memory: Union["BaseStore", "MemoryConfig", "MemoryProvider", None] = None
     checkpointer: "BaseCheckpointSaver | None" = None
+    # A prebuilt LangGraph graph an SDK host supplies, run as a child in place of a
+    # ziro-compiled graph (F45 phase 5). The orchestrator passes it the
+    # ceiling-filtered registry view in ``configurable["registry"]`` (the graph must
+    # use that view) and the labelled ``ask_human``; a raw ``interrupt()`` takes the
+    # 5.1 fallback. A compiled graph cannot be rebuilt from a spawn record, so
+    # recovery of one fails closed.
+    compiled: "CompiledStateGraph | None" = None
     compaction: "CompactionConfig | None" = None
     permissions: "PermissionPolicy | None" = None
     subagents: "SpawnPolicy | None" = None
