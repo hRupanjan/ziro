@@ -4165,9 +4165,17 @@ def _shell_macro_app(monkeypatch):
 async def _press_option(app, pilot, option: str = "allow"):
     """Press an approval modal option once it is laid out: a coordinate click on a fresh modal
     misses under load (the macro then never runs)."""
+    from textual.css.query import NoMatches
     from textual.widgets import Button
 
-    button = app.screen.query_one(f"#opt-{option}", Button)
+    button = None
+    for _ in range(100):  # the modal is the active screen before its buttons are composed
+        try:
+            button = app.screen.query_one(f"#opt-{option}", Button)
+            break
+        except NoMatches:
+            await pilot.pause()
+    assert button is not None, f"approval option {option!r} never appeared on {app.screen!r}"
     for _ in range(100):
         if button.region:
             break
