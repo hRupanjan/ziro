@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 import pytest
 
 import ziro.runtime.runner as runner_mod
+from ziro.graph.approvals import ApprovalQueue
 from ziro.runtime.runner import TurnResult
 
 
@@ -44,6 +45,7 @@ class _FakeRunner:
         self.model = model
         self.reasoning_effort = reasoning_effort
         self.graph = _FakeGraph()  # sentinel "compiled graph"
+        self.queue = ApprovalQueue()
         self.opened = 0
         self.closed = 0
         self._store = object()
@@ -178,3 +180,55 @@ def test_session_opens_once(Z) -> None:
     a.close()
     assert runner.opened == 1
     assert runner.closed == 1
+
+
+def test_sdk_requests_include_root_prompt(Z) -> None:
+    from ziro import Agent
+    from ziro.graph.interrupts import InterruptKind, InterruptRequest
+
+    a = Agent(user="t")
+    try:
+        runner = a._runner
+        assert runner is not None
+        queue = runner.queue
+        detach = queue.attach_consumer()
+        queue.push(
+            InterruptRequest(kind=InterruptKind.PLAN_APPROVAL, reason="root prompt"),
+            scope="turn:t1",
+        )
+        reqs = a.requests()
+        assert len(reqs) == 1
+        assert reqs[0].seq == 1
+        assert reqs[0].depth == 0
+        assert reqs[0].lineage == ()
+        assert reqs[0].req.reason == "root prompt"
+        detach()
+    finally:
+        a.close()
+
+
+def test_sdk_poll_and_answer(Z) -> None:
+    from ziro import Agent
+    from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
+
+    a = Agent(user="t")
+    try:
+        runner = a._runner
+        assert runner is not None
+        queue = runner.queue
+        detach = queue.attach_consumer()
+        future = queue.push(
+            InterruptRequest(
+                kind=InterruptKind.PLAN_APPROVAL, reason="p",
+                options=["approve", "reject"], default_action="deny",
+            ),
+            scope="turn:t1",
+        )
+        reqs = a.requests()
+        assert len(reqs) == 1
+        assert a.answer(reqs[0].seq, InterruptResponse(action="approve", source="human")) is True
+        assert future.result().action == "approve"
+        assert a.requests() == []
+        detach()
+    finally:
+        a.close()

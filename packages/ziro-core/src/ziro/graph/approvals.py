@@ -73,6 +73,20 @@ class Pending:
     future: Future[InterruptResponse]
 
 
+@dataclass(frozen=True)
+class PendingRequest:
+    """A frozen public view of one queued request, for hosts that poll the queue.
+
+    The SDK ``Agent.requests()`` surface: a poller answers by ``seq`` and labels the
+    request by ``depth``/``lineage``. It deliberately omits the ``Future`` and
+    ``scope``, so nothing outside the queue can resolve or cancel the item."""
+
+    seq: int
+    req: InterruptRequest
+    depth: int
+    lineage: tuple[str, ...]
+
+
 class _AskParent(Protocol):
     @property
     def _queue(self) -> ApprovalQueue: ...
@@ -336,6 +350,11 @@ class ApprovalQueue:
     def __len__(self) -> int:
         with self._lock:
             return len(self._items)
+
+    def items(self) -> list[Pending]:
+        """A snapshot of the queued items (the shown one included), in consume order."""
+        with self._lock:
+            return sorted(self._items, key=_key)
 
     # ---- internals (the caller holds the lock) ----
 

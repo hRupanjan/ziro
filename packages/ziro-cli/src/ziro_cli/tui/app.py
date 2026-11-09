@@ -164,7 +164,9 @@ class ZiroTUI(App):
         Binding("tab", "complete_command", "Complete", show=False, priority=True),
         Binding("down", "suggest_move(1)", show=False, priority=True),
         Binding("up", "suggest_move(-1)", show=False, priority=True),
-        Binding("ctrl+r", "record", "Record (voice)", show=False),
+        # F45: with approval requests queued, Ctrl+R opens the modal (the typing
+        # badge's key); otherwise it falls back to the F11 push-to-talk record.
+        Binding("ctrl+r", "open_approvals", "Approvals", show=False),
         Binding("escape", "cancel_record", show=False),
         # F15: cycle reasoning effort off → low → medium → high → off.
         Binding("ctrl+t", "cycle_think", "Reasoning effort", show=False),
@@ -3653,9 +3655,53 @@ class ZiroTUI(App):
                 self._close_approval_modal()  # cancelled: no key press needed
             else:
                 modal.set_count(len(queue))
-        elif not self._opening and len(queue):
+            return
+        n = len(queue)
+        if not n:
+            self._set_request_badge("")
+            return
+        if self._opening:  # a worker is about to show the modal
+            return
+        if self._input_busy() and not self._next_is_direct(queue):
+            # The user is mid-sentence and the request is unsolicited: badge the
+            # count instead of stealing focus. A request the user just triggered
+            # (a model switch / macro approval) still opens the modal at once.
+            self._set_request_badge(f"{n} requests (ctrl+r)")
+            return
+        self._opening = True
+        self._set_request_badge("")
+        self.run_worker(self._show_approvals(queue), group="approvals", exclusive=False)
+
+    def _input_busy(self) -> bool:
+        """The ChatInput has focus AND holds text (the user is typing, not idling)."""
+        try:
+            inp = self.query_one(ChatInput)
+        except Exception:  # noqa: BLE001 - input not mounted yet
+            return False
+        return bool(inp.value) and inp.has_focus
+
+    def _next_is_direct(self, queue: "ApprovalQueue") -> bool:
+        """The next item to show was raised in direct reply to a key the user pressed."""
+        items = queue.items()
+        return bool(items) and id(items[0].req) in self._direct
+
+    def _set_request_badge(self, text: str) -> None:
+        """Show or clear the footer's ``N requests (ctrl+r)`` badge. Never raises."""
+        try:
+            self.query_one(StatusFooter).set_request_badge(text)
+        except Exception:  # noqa: BLE001 - footer not mounted / shutting down
+            pass
+
+    def action_open_approvals(self) -> None:
+        """Ctrl+R: open the queued approvals modal; with none queued, fall back to voice record."""
+        queue = getattr(self.runner, "queue", None) if self.runner is not None else None
+        if (queue is not None and len(queue) and self._approval_modal is None
+                and not self._opening):
             self._opening = True
+            self._set_request_badge("")
             self.run_worker(self._show_approvals(queue), group="approvals", exclusive=False)
+        else:
+            self.action_record()
 
     async def _show_approvals(self, queue: "ApprovalQueue") -> None:
         """Show ``queue.next()`` in a modal, then the next one; the modal answers its own item."""

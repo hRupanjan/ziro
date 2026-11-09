@@ -198,6 +198,31 @@ def test_approval_modal_queue(snap_compare):
                         run_before=run_before)
 
 
+def test_request_badge(snap_compare):
+    """Requests queued while the user is typing: a footer badge, no modal."""
+    from ziro.graph.interrupts import InterruptKind, InterruptRequest
+    from ziro_cli.tui.widgets import ChatInput, StatusFooter
+
+    async def run_before(pilot):
+        inp = pilot.app.query_one(ChatInput)
+        inp.value = "drafting a reply"
+        inp.focus()
+        for reason in ("Approve tool call: shell:run_shell", "Approve tool call: files:write_file"):
+            req = InterruptRequest(
+                kind=InterruptKind.TOOL_PERMISSION, reason=reason,
+                options=["allow", "allow_session", "deny", "allow_always"], default_action="deny")
+            pilot.app.runner.queue.push(req, scope="turn:t1")
+        footer = pilot.app.query_one(StatusFooter)
+        for _ in range(20):
+            if "requests (ctrl+r)" in footer.last_text:
+                break
+            await pilot.pause()
+        await pilot.pause()
+
+    assert snap_compare(snap_app_factory(), terminal_size=(100, 30),
+                        run_before=run_before)
+
+
 def test_question_modal(snap_compare):
     from ziro.graph.interrupts import InterruptKind, InterruptRequest
 
