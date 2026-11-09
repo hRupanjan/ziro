@@ -3,8 +3,8 @@
     uv run python evals/harbor/report.py jobs/<on> jobs/<off>
 
 Per trial: reward, ziro's exit code (3 = step limit), agent wall time, and from
-the ziro home that synced back with the trial, the subagent threads spawned and
-the tokens the parent and children used (``usage_metadata`` on AI messages).
+the ziro home that synced back with the trial, the spawn tool calls made, the
+subagent threads that ran, and the tokens the parent and children used (``usage_metadata`` on AI messages).
 """
 
 from __future__ import annotations
@@ -19,16 +19,24 @@ from typing import Any
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 
-def thread_tokens(db: Path) -> dict[str, int]:
-    """Total tokens per thread id, read from each thread's latest checkpoint."""
-    seen: dict[str, int] = {}
+SPAWN_TOOLS = {"spawn_subagent", "dispatch_subagents"}  # ziro/subagents/tool.py
+
+
+def message_stats(msgs: list[Any]) -> tuple[int, int]:
+    """(total tokens, spawn tool calls) over one thread's messages."""
+    tokens = sum((getattr(m, "usage_metadata", None) or {}).get("total_tokens", 0) for m in msgs)
+    spawns = sum(tc.get("name") in SPAWN_TOOLS for m in msgs for tc in (getattr(m, "tool_calls", None) or []))
+    return tokens, spawns
+
+
+def thread_stats(db: Path) -> dict[str, tuple[int, int]]:
+    """(tokens, spawn calls) per thread id, read from each thread's latest checkpoint."""
+    seen: dict[str, tuple[int, int]] = {}
     with SqliteSaver.from_conn_string(str(db)) as saver:
         for cp in saver.list(None):  # newest first per thread
             tid = cp.config["configurable"]["thread_id"]
-            if tid in seen:
-                continue
-            msgs = cp.checkpoint.get("channel_values", {}).get("messages", [])
-            seen[tid] = sum((getattr(m, "usage_metadata", None) or {}).get("total_tokens", 0) for m in msgs)
+            if tid not in seen:
+                seen[tid] = message_stats(cp.checkpoint.get("channel_values", {}).get("messages", []))
     return seen
 
 
@@ -44,9 +52,10 @@ def trial_row(trial: Path) -> dict[str, Any]:
     rewards = (result.get("verifier_result") or {}).get("rewards") or {}
     agent = trial / "agent"
     exit_file = agent / "exit_code"
-    tokens: dict[str, int] = {}
+    stats: dict[str, tuple[int, int]] = {}
     for db in (agent / "ziro-home").rglob("checkpoints.db"):
-        tokens.update(thread_tokens(db))
+        stats.update(thread_stats(db))
+    tokens = {t: v[0] for t, v in stats.items()}
     children = [t for t in tokens if "::sub::" in t]
     return {
         "task": result.get("task_name"),
@@ -54,6 +63,9 @@ def trial_row(trial: Path) -> dict[str, Any]:
         "exit": exit_file.read_text().strip() if exit_file.exists() else None,
         "error": (result.get("exception_info") or {}).get("exception_type"),
         "agent_s": _seconds(result.get("agent_execution")),
+        # spawn tool calls made vs child threads that ran: a call can be refused,
+        # and one dispatch_subagents call starts several children.
+        "spawn_calls": sum(v[1] for v in stats.values()),
         "spawns": len(children),
         "tokens": sum(tokens.values()),
         "child_tokens": sum(tokens[t] for t in children),
@@ -75,6 +87,8 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "errors": sum(r["error"] is not None for r in rows),
         "mean_tokens": sum(r["tokens"] for r in rows) / n if n else 0.0,
         "mean_spawns": sum(r["spawns"] for r in rows) / n if n else 0.0,
+        # trials where the parent delegated at all; 0 means the arm never used subagents
+        "delegated_trials": sum(r["spawns"] > 0 for r in rows),
     }
 
 
