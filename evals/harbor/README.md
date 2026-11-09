@@ -38,7 +38,7 @@ PYTHONPATH=. $H run -d swebench-verified -i django__django-11099 \
 for arm in true false; do
   PYTHONPATH=. $H run -d swebench-verified -i '<glob>' \
     -a evals.harbor.ziro_agent:ZiroAgent -m anthropic/<model> \
-    --ak subagents=$arm -k 3 -n 2 --env-file .env \
+    --ak subagents=$arm -k 3 -n 1 --env-file .env \
     -o jobs --job-name subagents-$arm -y
 done
 uv run python evals/harbor/report.py jobs/subagents-true jobs/subagents-false
@@ -63,6 +63,8 @@ over the trials of each task, step-limit hits, errors, mean tokens and spawns.
 - Every trial installs ziro's dependencies from PyPI (about 20 s on
   django__django-11099, after a 50 s image setup). shortcut: no cached image layer,
   add one if install time starts to matter.
+- SWE-bench tasks cap each container at 1 CPU and 4 GB (`task.toml`), so `-n 1` on a
+  host with under 8 GB free. Both arms then also run on the same resources.
 - The container needs network access for PyPI and the model API.
 - A local SWE-bench image is several GB. A full Verified run needs far more disk
   than a laptop has; use `--env daytona` or another cloud environment for that.
