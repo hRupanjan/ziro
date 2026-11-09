@@ -101,8 +101,12 @@ class ChildModel(_Model):
             for i, x in enumerate(labels)])
 
 
-def install(patch=None) -> None:
-    """The child's model and the interactive extras, for this process (the test passes ``monkeypatch.setattr``)."""
+def install(patch=None, setenv=None) -> None:
+    """The child's model and the interactive extras, for this process.
+
+    Pytest callers pass ``monkeypatch.setattr`` and a restorable ``setenv`` so the fakes do not leak
+    into later tests in the same worker; the subprocess ``__main__`` path uses the bare defaults.
+    """
     import ziro.core.config as config
     import ziro.plugins.autoupdate as autoupdate
     import ziro.runtime.runner as runner
@@ -114,7 +118,7 @@ def install(patch=None) -> None:
     patch(config, "get_llm", lambda *_a, **_k: ChildModel())
     patch(autoupdate, "schedule_auto_update", lambda **_k: None)
     patch(runner, "maybe_title_thread", no_title)
-    os.environ.setdefault("OPENROUTER_API_KEY", "sk-test")
+    (setenv or os.environ.setdefault)("OPENROUTER_API_KEY", "sk-test")
 
 
 def runner_for(case: str) -> TurnRunner:

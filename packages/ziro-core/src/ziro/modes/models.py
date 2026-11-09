@@ -42,6 +42,10 @@ class ModesConfig(BaseModel):
             return self.default
         return self.modes[0].name if self.modes else "normal"
 
+    def start_name(self) -> str:
+        """The mode of a thread with none stored."""
+        return self.default_name() if self.enabled else "normal"
+
     def next_name(self, current: str) -> str:
         names = [m.name for m in self.modes]
         if current not in names:

@@ -1151,11 +1151,14 @@ class ZiroTUI(App):
             return await self.runner.run_turn(
                 human, renderer=self._approve, on_event=self._on_event
             )
-        coro = self.runner.run_turn(
-            human, renderer=self._approve_cross, on_event=self._on_event_cross
+        return await self._run_stoppable(
+            self.runner.run_turn(human, renderer=self._approve_cross, on_event=self._on_event_cross)
         )
-        # Keep the concurrent future so action_stop_turn can cancel it (cancelling
-        # cascades to the graph task on the background loop). Cleared when the turn ends.
+
+    async def _run_stoppable(self, coro: "Coroutine[Any, Any, T]") -> T:
+        """Run a turn coroutine on the graph loop. Keeps the concurrent future so action_stop_turn
+        can cancel it (cancelling cascades to the graph task); cleared when the turn ends."""
+        assert self._graph_loop is not None
         fut = asyncio.run_coroutine_threadsafe(coro, self._graph_loop)
         self._turn_future = fut
         try:
@@ -1163,11 +1166,35 @@ class ZiroTUI(App):
         finally:
             self._turn_future = None
 
+    async def _begin_turn_cross(self) -> None:
+        """``on_continue`` of a resumed turn, awaited on the graph loop: start the UI's turn state."""
+        assert self._ui_loop is not None
+        await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(self._begin_turn(), self._ui_loop))
+
     async def _resume_pending(self, runner: "TurnRunner") -> None:
-        """Resume prompt is queued only after the UI subscribed to the approval queue."""
+        """Resume prompt is queued only after the UI subscribed to the approval queue.
+
+        A continued turn renders like a typed one: busy from the moment the user chooses to
+        continue, streamed events, the final reply, and Ctrl+S / /stop."""
+        coro = runner.resume_pending(
+            self._approve_cross, on_event=self._on_event_cross, on_continue=self._begin_turn_cross
+        )
         try:
-            await self._submit(runner.resume_pending(self._approve_cross))
+            res = await (coro if self._graph_loop is None else self._run_stoppable(coro))
+            if res is not None:
+                self._finalize_turn(res, shown=await runner.display_reply(res))
+        except asyncio.CancelledError:
+            if self._turn_active:
+                self._report_stopped()
+                runner.reset_langfuse()
+        except Exception as exc:  # surface, never wedge the UI
+            self.query_one(TranscriptLog).write(f"[bold red]error:[/bold red] {exc}")
         finally:
+            if self._turn_active:
+                self._end_turn()
+                # Lines typed while the continued turn ran, replayed as after a typed turn.
+                if self._build_ready and (self._pending_input or self._pending_wakes or self._pending_reinvokes):
+                    self.call_after_refresh(self._drain_pending)
             self._resume_ready.set()
 
     def _on_event_cross(self, ev: dict) -> None:
@@ -3388,7 +3415,7 @@ class ZiroTUI(App):
             )
         )
 
-    async def _drive(self, human: "HumanMessage") -> None:
+    async def _begin_turn(self) -> None:
         # F26: busy/indicator set HERE (not in _start_turn) so the awaited drain path
         # manages them too.
         self._busy = True
@@ -3403,6 +3430,34 @@ class ZiroTUI(App):
         self._answer_committed = False
         self.query_one(WorkingIndicator).start("Agent working…  ·  Ctrl+S to stop")
         self.post_message(BusyChanged(busy=True, turn_active=True))
+
+    def _end_turn(self) -> None:
+        self._busy = False
+        self._turn_active = False
+        self.post_message(BusyChanged(busy=False, turn_active=False))
+        try:
+            self.query_one(LiveTurn).clear()   # never leave a stale tail
+        except Exception:  # noqa: BLE001
+            pass
+        self._stream = None
+
+    def _report_stopped(self) -> None:
+        """/stop or Ctrl+S cancelled the turn — keep any partial streamed work, then report.
+        A shutdown-time cancellation arrives after the widgets are gone, so this is best-effort."""
+        try:
+            live = self.query_one(LiveTurn)
+            log = self.query_one(TranscriptLog)
+            if live.has_answer:
+                log.add_agent(live.take_answer())
+            else:
+                self._commit_reasoning_if_open(log, live)
+            live.clear()
+            log.write("[dim]■ stopped[/dim]")
+        except Exception:  # noqa: BLE001 — app tearing down; nothing to report to
+            pass
+
+    async def _drive(self, human: "HumanMessage") -> None:
+        await self._begin_turn()
         from ziro.runtime.turns import TurnBusy  # local: the turn runtime is already loaded by now
 
         try:
@@ -3413,21 +3468,7 @@ class ZiroTUI(App):
             if self._voice_on and self._voice_session is not None:
                 await asyncio.to_thread(self._voice_session.speak, res.reply)
         except asyncio.CancelledError:
-            # /stop or Ctrl+S cancelled the turn — keep any partial streamed work,
-            # then report. (reset_langfuse as before.)
-            # A shutdown-time cancellation arrives after the widgets are gone, so the
-            # reporting is best-effort: raising here would surface as a worker error.
-            try:
-                live = self.query_one(LiveTurn)
-                log = self.query_one(TranscriptLog)
-                if live.has_answer:
-                    log.add_agent(live.take_answer())
-                else:
-                    self._commit_reasoning_if_open(log, live)
-                live.clear()
-                log.write("[dim]■ stopped[/dim]")
-            except Exception:  # noqa: BLE001 — app tearing down; nothing to report to
-                pass
+            self._report_stopped()
             # The cancelled run left the langfuse tracer mid-span; swap in a fresh
             # handler so later turns trace cleanly (see TurnRunner.reset_langfuse).
             if self.runner is not None:
@@ -3437,14 +3478,7 @@ class ZiroTUI(App):
         except Exception as exc:  # surface, never wedge the UI
             self.query_one(TranscriptLog).write(f"[bold red]error:[/bold red] {exc}")
         finally:
-            self._busy = False
-            self._turn_active = False
-            self.post_message(BusyChanged(busy=False, turn_active=False))
-            try:
-                self.query_one(LiveTurn).clear()   # never leave a stale tail
-            except Exception:  # noqa: BLE001
-                pass
-            self._stream = None
+            self._end_turn()
             # Spinner visibility is now owned by the busy watcher (BusyChanged above
             # flips store.busy → WorkingIndicator.stop()), so no direct stop() here.
             # A modal (e.g. an approval prompt) may have taken focus during the turn —

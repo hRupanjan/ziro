@@ -334,10 +334,10 @@ def set_thread_mode(thread_id: str, mode: str) -> None:
         entry["mode"] = mode
 
 
-def thread_mode(thread_id: str) -> str:
-    """A thread's stored execution-mode name, or ``"normal"`` when unset/legacy."""
+def thread_mode(thread_id: str, default: str = "normal") -> str:
+    """A thread's stored execution-mode name, or ``default`` (the agent's start mode) when unset/legacy."""
     entry = load_index().get(thread_id)
-    return entry.get("mode", "normal") if isinstance(entry, dict) else "normal"
+    return entry.get("mode", default) if isinstance(entry, dict) else default
 
 
 def set_thread_plugin(thread_id: str, plugin_id: str, active: bool) -> None:

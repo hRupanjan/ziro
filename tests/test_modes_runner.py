@@ -261,3 +261,16 @@ def test_session_clear_thread_resets_mode_to_normal(monkeypatch, tmp_path):
     s.set_mode("plan")
     s.clear_thread()
     assert s.mode == "normal"
+
+
+def test_new_thread_starts_in_the_agents_default_mode(monkeypatch, tmp_path):
+    import ziro.state.threads_index as ti
+
+    cfg = _modes(["livecheck", "normal"], default="livecheck")
+    r = _make_runner(monkeypatch, tmp_path, profile=_FakeProfile(_modes_config=cfg))
+    assert r.mode == "livecheck"
+    r._refresh_mode()
+    assert r.mode == "livecheck"
+    r.set_mode("normal")  # a stored mode is never overridden by the default
+    r._refresh_mode()
+    assert r.mode == "normal" and ti.thread_mode("t1") == "normal"

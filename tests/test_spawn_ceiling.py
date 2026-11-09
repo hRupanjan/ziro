@@ -409,7 +409,9 @@ async def test_differently_gated_spawns_get_different_rights(monkeypatch):
     seen: list = []
     monkeypatch.setattr(orchestrator, "get_child_graph", _recording_child(seen))
     c = ctx(_ceil(HITL, AUTO), _shelly_lib())
-    await run_subagent("shelly", "go", state={}, config=CFG, spawn_ctx=c, policy=SpawnPolicy())
+    # An unset thread starts in the agent's default mode (here "auto"), so pin a mode AUTO does not define.
+    plain = {"configurable": {**CFG["configurable"], "mode": "normal"}}
+    await run_subagent("shelly", "go", state={}, config=plain, spawn_ctx=c, policy=SpawnPolicy())
     cfg = {"configurable": {**CFG["configurable"], "mode": "auto"}}
     await run_subagent("shelly", "go", state={}, config=cfg, spawn_ctx=c, policy=SpawnPolicy())
     assert "shell:run_shell" not in seen[0]

@@ -172,7 +172,7 @@ class ApprovalModal(QueueModal):
                             else "error" if low in _DESTRUCTIVE
                             else "default"
                         )
-                        label = "Allow for this session, all agents" if low == "allow_session" else opt
+                        label = "Allow for session" if low == "allow_session" else opt
                         yield Button(label, id=f"opt-{opt}", variant=variant)
                 if "allow_session" in self.req.options:
                     yield Static(

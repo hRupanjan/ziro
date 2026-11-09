@@ -128,7 +128,7 @@ def _relaunch(case: str, answer_to_offer: str, monkeypatch, *, then: str | None 
     async def scenario():
         import ziro.subagents.recovery as recovery
 
-        driver.install(lambda obj, name, value: setattr(obj, name, value))
+        driver.install(monkeypatch.setattr, lambda k, v: os.environ.get(k) or monkeypatch.setenv(k, v))
         driven: list[list[str]] = []
         real_recover = recovery.recover
 
