@@ -15,8 +15,10 @@ LOGS = "/logs/agent"
 ZIRO_HOME = f"{LOGS}/ziro-home"
 WHEELS = "/installed-agent/wheels"
 TIERS = ("PLANNING", "EXECUTION", "FAST_EXECUTION")
-# Providers whose key and model env vars follow <STEM>_API_KEY / <STEM>_MODEL.
-PROVIDERS = ("anthropic", "openai", "openrouter")
+# Providers whose key and model env vars follow <STEM>_API_KEY / <STEM>_MODEL, and the
+# one host each needs during the agent phase (restrict_network.py allows only that).
+API_HOSTS = {"anthropic": "api.anthropic.com", "openai": "api.openai.com", "openrouter": "openrouter.ai"}
+PROVIDERS = tuple(API_HOSTS)
 
 
 def split_model(model_name: str) -> tuple[str, str]:

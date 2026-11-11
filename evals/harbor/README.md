@@ -29,20 +29,33 @@ Harbor needs Python 3.12 or 3.13 (a dependency does not build on 3.15) and Docke
 uv venv ~/.venvs/harbor -p 3.13 && uv pip install -p ~/.venvs/harbor harbor
 H=~/.venvs/harbor/bin/harbor
 
+# export the tasks once and cut the agent phase off from everything but the model API
+$H download swebench-verified -o jobs/datasets
+uv run python -m evals.harbor.restrict_network jobs/datasets/swebench-verified --provider anthropic
+D=jobs/datasets/swebench-verified
+
 # install check only: no model calls, no key needed
-PYTHONPATH=. $H run -d swebench-verified -i django__django-11099 \
+PYTHONPATH=. $H run -p $D -i django__django-11099 \
   -a evals.harbor.ziro_agent:ZiroAgent -m anthropic/<model> \
   --install-only --skip-credential-checks -n 1 -y
 
 # subagents on vs off, same model, same tasks, 3 trials each
 for arm in true false; do
-  PYTHONPATH=. $H run -d swebench-verified -i '<glob>' \
+  PYTHONPATH=. $H run -p $D -i '<glob>' \
     -a evals.harbor.ziro_agent:ZiroAgent -m anthropic/<model> \
     --ak subagents=$arm -k 3 -n 1 --env-file .env \
     -o jobs --job-name subagents-$arm -y
 done
 uv run python evals/harbor/report.py jobs/subagents-true jobs/subagents-false
 ```
+
+**Always run from the restricted export, never `-d swebench-verified`.** SWE-bench tasks
+leave the network public, and with it the agent downloads the upstream fix instead of
+writing it: in the first 30-trial run, 28 trials fetched newer Django releases or the
+fix commit from GitHub, and the only 2 that did not were the 2 failures.
+`restrict_network` sets the agent phase to an allowlist holding only the provider's API
+host; image setup, the ziro install and the verifier keep their network. Pass the same
+`--provider` as `-m`.
 
 Run from the repo root (`PYTHONPATH=.` makes `evals.harbor` importable). `-m` takes
 `anthropic/`, `openai/` or `openrouter/` followed by the model id, and the matching
