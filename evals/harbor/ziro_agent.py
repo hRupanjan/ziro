@@ -1,6 +1,6 @@
 """Harbor installed agent that runs ziro headless in a task container.
 
-    harbor run -d swebench-verified -a evals.harbor.ziro_agent:ZiroAgent \\
+    harbor run -p jobs/datasets/swebench-verified -a evals.harbor.ziro_agent:ZiroAgent \\
         -m anthropic/<model> --ak subagents=false
 
 See evals/harbor/README.md.
@@ -40,6 +40,9 @@ def _build_wheels() -> Path:
 class ZiroOptions(InstalledAgentOptions):
     subagents: bool = True  # false: the coder runs with subagents disabled
     python: str = "3.12"  # uv-managed interpreter ziro runs on in the container
+    # true: skip the closed-network check, for a benchmark whose tasks need the network
+    # (some Terminal-Bench tasks install packages). Never for SWE-bench.
+    open_network: bool = False
 
 
 class ZiroAgent(BaseInstalledAgent):
@@ -70,5 +73,15 @@ class ZiroAgent(BaseInstalledAgent):
         if not self.model_name:
             raise ValueError("pass -m <provider>/<model>")
         env = ziro_run.ziro_env(self.model_name, os.environ)
+        if not self._opts.open_network:
+            # Probed inside the agent phase, so it sees the policy ziro will run under.
+            probe = await self.exec_as_agent(environment, command=ziro_run.probe_command())
+            if leaks := ziro_run.reachable_leak_hosts(probe.stdout or ""):
+                raise RuntimeError(
+                    f"network is open during the agent phase ({', '.join(leaks)} reachable), so "
+                    "the agent could download the answer. Run from a dataset restricted with "
+                    "`python -m evals.harbor.restrict_network`, or pass --ak open_network=true "
+                    "for a benchmark that needs the network."
+                )
         env["ZIRO_INSTRUCTION"] = instruction
         await self.exec_as_agent(environment, command=ziro_run.run_command(self._opts.subagents), env=env)

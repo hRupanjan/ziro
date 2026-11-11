@@ -59,3 +59,24 @@ def test_run_command_writes_the_overlay_only_when_subagents_are_off(tmp_path, su
     assert overlay.exists() is (not subagents)
     if not subagents:
         assert overlay.read_text() == "subagents:\n  enabled: false\n"
+
+
+def test_only_a_fully_closed_probe_passes():
+    closed = "\n".join(f"{u} 000" for u in zr.LEAK_HOSTS)
+    assert zr.reachable_leak_hosts(closed) == []
+    one_open = closed.replace(f"{zr.LEAK_HOSTS[2]} 000", f"{zr.LEAK_HOSTS[2]} 200")
+    assert zr.reachable_leak_hosts(one_open) == [zr.LEAK_HOSTS[2]]
+
+
+@pytest.mark.parametrize("output", ["", "garbage", "\n".join(f"{u} nocurl" for u in zr.LEAK_HOSTS)])
+def test_a_probe_that_proves_nothing_counts_as_open(output):
+    assert zr.reachable_leak_hosts(output) == list(zr.LEAK_HOSTS)
+
+
+def test_probe_command_reports_every_host(tmp_path):
+    """Run the real command with a stub curl that cannot connect (exit 7, prints 000)."""
+    (tmp_path / "curl").write_text('#!/bin/sh\nprintf 000; exit 7\n')
+    (tmp_path / "curl").chmod(0o755)
+    out = subprocess.run(["bash", "-c", zr.probe_command()], capture_output=True, text=True,
+                         env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, check=True).stdout
+    assert zr.reachable_leak_hosts(out) == []

@@ -56,6 +56,36 @@ def ziro_env(model_name: str, host_env: Mapping[str, str]) -> dict[str, str]:
     return env
 
 
+# Hosts an agent must not reach during an eval: where SWE-bench answers live (newer
+# releases on PyPI, fix commits on GitHub). Any of them answering means the task's
+# network is open, so the run measures search, not the harness.
+LEAK_HOSTS = ("https://pypi.org", "https://files.pythonhosted.org", "https://github.com",
+              "https://raw.githubusercontent.com")
+
+
+def probe_command() -> str:
+    """One line per leak host: ``<url> <http code>``; ``000`` means unreachable.
+    curl is installed by the adapter; without it every host prints ``nocurl`` and so
+    counts as reachable: the probe fails closed."""
+    urls = " ".join(shlex.quote(u) for u in LEAK_HOSTS)
+    return (
+        f"for u in {urls}; do "
+        'if command -v curl >/dev/null; then c=$(curl -s -o /dev/null -m 8 -w "%{http_code}" "$u"); '
+        'else c=nocurl; fi; echo "$u ${c:-000}"; done; true'
+    )
+
+
+def reachable_leak_hosts(probe_output: str) -> list[str]:
+    """The leak hosts that answered (any HTTP code but 000). An unparsable line
+    counts as reachable: if the probe cannot prove the network is closed, refuse."""
+    seen: dict[str, str] = {}
+    for line in probe_output.splitlines():
+        url, _, code = line.strip().rpartition(" ")
+        if url in LEAK_HOSTS:
+            seen[url] = code
+    return [u for u in LEAK_HOSTS if seen.get(u, "?") != "000"]
+
+
 def settings_overlay(subagents: bool) -> str:
     """User-layer ``agents/coder/settings.yaml``; deep-merged over the bundled one."""
     return "" if subagents else "subagents:\n  enabled: false\n"

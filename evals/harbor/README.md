@@ -57,13 +57,20 @@ fix commit from GitHub, and the only 2 that did not were the 2 failures.
 host; image setup, the ziro install and the verifier keep their network. Pass the same
 `--provider` as `-m`.
 
+The adapter enforces this. Before ziro starts, it probes PyPI and GitHub from inside the
+container during the agent phase; if any of them answers, the trial fails with "network
+is open during the agent phase" and ziro never runs. A probe that proves nothing (no
+curl, unreadable output) counts as open.
+
 Run from the repo root (`PYTHONPATH=.` makes `evals.harbor` importable). `-m` takes
 `anthropic/`, `openai/` or `openrouter/` followed by the model id, and the matching
 `<P>_API_KEY` must be in the environment or the `--env-file`.
 
 Agent options (`--ak`): `subagents=false` writes a user-layer
 `agents/coder/settings.yaml` with `subagents.enabled: false`; `python=3.12` picks the
-interpreter ziro runs on.
+interpreter ziro runs on; `open_network=true` skips the closed-network check, for a
+benchmark whose tasks need the network (some Terminal-Bench tasks install packages),
+never for SWE-bench.
 
 ## Report
 
