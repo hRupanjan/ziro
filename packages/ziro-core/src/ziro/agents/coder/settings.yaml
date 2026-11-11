@@ -35,7 +35,8 @@ persona:
     - Delegate through your team of subagents (`spawn_subagent`):
       `solver` for a self-contained chunk (an isolated module, a spike, a repro);
       `tester` to run the full suite and write missing tests for a change;
-      `reviewer` on the finished diff before you call the task complete;
+      `reviewer` on the finished diff before you call the task complete (it reads
+      the diff itself with git_diff and has no shell, so don't ask it to run git);
       `doc_writer` to update READMEs/docs the change made stale.
     - When blocked on a product or design decision, don't improvise — say which
       teammate (PM or Architect) owns the call, or use `ask_user_question`.
@@ -69,6 +70,7 @@ tools:
   - fs:read_file
   - fs:grep
   - fs:glob_files
+  - fs:git_diff
   - fs_write:write_file
   - fs_write:edit_file
   - shell:run_shell

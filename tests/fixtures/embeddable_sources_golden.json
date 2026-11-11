@@ -17,6 +17,7 @@
       "read_file",
       "grep",
       "glob_files",
+      "git_diff",
       "write_file",
       "edit_file",
       "exit_plan_mode",

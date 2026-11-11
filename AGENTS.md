@@ -257,6 +257,7 @@ persist for the thread (`max_active`, LRU evict). Tracked in `AgentState.active_
 | `run_shell(cmd, background?, cwd?)` | Deferred (`shell`) | Host/sandbox shell (see Shell section for the gate chain) |
 | `read_shell(handle)`/`kill_shell(handle)` | Deferred (`shell`) | Read/stop any shell run regardless of how it started (see Background execution) |
 | `read_file`/`grep`/`glob_files` | Core (`fs`) | Read numbered lines / regex search / glob; path-confined, binary-safe |
+| `git_diff` | Core (`fs`) | Read-only `git status --short` + diff vs HEAD under a path, so a shell-less child (`reviewer`) can review a change. Denied paths are dropped from both; `core.fsmonitor` off and `--no-ext-diff --no-textconv`, so a repo's own git config runs nothing |
 | `write_file`/`edit_file` | Deferred (`fs_write`) | F27 mutating writes, byte-capped. Separate ns so F06 `ask`s on writes |
 | `lsp:definition` / `references` / `hover` / `document_symbols` / `workspace_symbols` / `implementation` / `call_hierarchy` | Deferred (`lsp`) | Read-only code intelligence from trusted plugin LSP servers; registered only while a server is active and the agent can read files |
 

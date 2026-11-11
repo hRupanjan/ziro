@@ -67,6 +67,7 @@ tools:
   - fs:read_file
   - fs:grep
   - fs:glob_files
+  - fs:git_diff
   - webfetch:web_fetch
   search_k: 8
   max_active: 25

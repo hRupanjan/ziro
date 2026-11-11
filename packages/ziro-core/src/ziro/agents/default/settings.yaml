@@ -147,6 +147,7 @@ tools:
   - fs:read_file
   - fs:grep
   - fs:glob_files
+  - fs:git_diff
   - fs_write:write_file
   - fs_write:edit_file
   search_k: 5
