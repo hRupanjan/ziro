@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import json
+import re
 import random
 import threading
 import time
@@ -305,6 +306,17 @@ def _is_bad_request(exc: Exception) -> bool:
     return code in (400, 422)
 
 
+_SUBAGENT_BLOCK = re.compile(r"[ \t]*<!-- if subagents -->\n(.*?)[ \t]*<!-- end if -->\n?", re.S)
+
+
+def gate_subagent_blocks(prompt: str, enabled: bool) -> str:
+    """Keep the text between ``<!-- if subagents -->`` and ``<!-- end if -->`` lines only
+    when the subagent tools are registered (``subagent_policy.enabled``), so an agent
+    with subagents off is never told to delegate: in evals it went searching for
+    spawn_subagent instead. The markers themselves never reach the model."""
+    return _SUBAGENT_BLOCK.sub(lambda m: m.group(1) if enabled else "", prompt)
+
+
 def render_system_prompt(
     profile: "ProfileLike",
     registry: ToolRegistry,
@@ -339,6 +351,7 @@ def render_system_prompt(
     custom = agent_cfg.system_prompt
     if custom:
         prompt = prompt + "\n\n## Additional Instructions\n" + custom
+    prompt = gate_subagent_blocks(prompt, "subagent" in namespaces)
 
     # D54: the selected (or plugin-forced) output style. output_style_section
     # returns "" for subagents, with no plugin styles, and on any error.

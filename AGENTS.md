@@ -306,6 +306,12 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
   `tester` (shell+fs_write), `doc_writer` (fs_write), `fact_checker` (read+web), `summarizer` (read-only).
 - **Permission inheritance** = **intersection** of child's tool policy and parent's current rights (never
   widens). Enforced by `ToolRegistry.view(allowed)` + an `allow=` predicate in the meta-tools.
+- **Surface follows `enabled`**: `coder` and `default` list `spawn_subagent`/`dispatch_subagents` in
+  `core_tools`; with `enabled: false` they are never registered, so `registry.get` drops them. Prompt text
+  about delegating sits between `<!-- if subagents -->` and `<!-- end if -->` lines, which
+  `graph/nodes.py::gate_subagent_blocks` keeps only when the `subagent` namespace is registered (agent
+  prompt and the compaction token count). Wrap any new delegation text the same way: an eval's
+  no-subagents arm went searching for `spawn_subagent` because the prompt still said to delegate.
 - **Per-parent policy** `subagent_policy.yaml`: `enabled`, `allowed_children`/`denylist`, `max_depth`
   (default 1), `max_spawns_per_thread`, `enable_parallel`/`max_parallel`, `background`/`timeout_s`/
   `max_background`, `notify_on_completion`/`auto_reinvoke`, `model_defaults[agent][provider]`.
