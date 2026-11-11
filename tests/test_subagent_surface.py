@@ -68,14 +68,37 @@ def test_spawn_tools_are_core_and_the_prompt_says_so(home, agent_id):
     assert "spawn_subagent" in prompt and "<!--" not in prompt
 
 
-@pytest.mark.parametrize("agent_id", ["coder", "default"])
+# Every shipped agent whose prompt talks about delegating. A new one belongs here.
+DELEGATING = ["coder", "default", "architect", "product_manager", "analyst", "researcher", "writer"]
+# Child ids as the prompts name them (backticked).
+CHILDREN = ("scout", "reviewer", "fact_checker", "summarizer", "solver", "tester", "doc_writer", "reflector")
+
+
+def test_every_agent_that_mentions_children_is_covered():
+    """A prompt that names a child in backticks must be in DELEGATING, so its text is gated."""
+    from ziro.core.agent_profiles import list_agent_profiles
+
+    for profile in list_agent_profiles():
+        cfg = profile.load_agent_config()
+        text = f"{cfg.system_prompt or ''}\n{cfg.soul_prompt or ''}"
+        if any(f"`{c}`" in text for c in CHILDREN):
+            assert profile.agent_id in DELEGATING, profile.agent_id
+
+
+@pytest.mark.parametrize("agent_id", DELEGATING)
+def test_enabled_subagents_keep_the_delegation_text(home, agent_id):
+    _bound, prompt = _surface(agent_id)
+    assert any(f"`{c}`" in prompt for c in CHILDREN) and "<!--" not in prompt
+
+
+@pytest.mark.parametrize("agent_id", DELEGATING)
 def test_disabled_subagents_leave_no_tool_and_no_mention(home, agent_id):
     (home / "agents" / agent_id).mkdir(parents=True)
     (home / "agents" / agent_id / "settings.yaml").write_text("subagents:\n  enabled: false\n")
     bound, prompt = _surface(agent_id)
-    assert not bound & SPAWN
-    assert not any(n.endswith("_subagent") or n.endswith("_subagents") for n in bound)
+    assert not any("subagent" in n for n in bound)
     assert "spawn_subagent" not in prompt and "dispatch_subagents" not in prompt and "<!--" not in prompt
+    assert not [c for c in CHILDREN if f"`{c}`" in prompt]
 
 
 def test_gate_keeps_or_drops_only_the_marked_block():

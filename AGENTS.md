@@ -310,8 +310,11 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
   `core_tools`; with `enabled: false` they are never registered, so `registry.get` drops them. Prompt text
   about delegating sits between `<!-- if subagents -->` and `<!-- end if -->` lines, which
   `graph/nodes.py::gate_subagent_blocks` keeps only when the `subagent` namespace is registered (agent
-  prompt and the compaction token count). Wrap any new delegation text the same way: an eval's
-  no-subagents arm went searching for `spawn_subagent` because the prompt still said to delegate.
+  prompt and the compaction token count). Every shipped agent that delegates is wrapped (`coder`, `default`,
+  `architect`, `product_manager`, `analyst`, `researcher`, `writer`); a bullet that mixes delegation with a
+  rule that must survive is split. Wrap any new delegation text the same way, and add the agent to
+  `DELEGATING` in `tests/test_subagent_surface.py` (it fails on an agent whose prompt names a child but is
+  not listed): an eval's no-subagents arm went searching for `spawn_subagent` because the prompt still said to delegate.
 - **Per-parent policy** `subagent_policy.yaml`: `enabled`, `allowed_children`/`denylist`, `max_depth`
   (default 1), `max_spawns_per_thread`, `enable_parallel`/`max_parallel`, `background`/`timeout_s`/
   `max_background`, `notify_on_completion`/`auto_reinvoke`, `model_defaults[agent][provider]`.
