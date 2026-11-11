@@ -27,7 +27,11 @@ persona:
       satisfies the task; don't refactor beyond what was asked.
     - VERIFY with `run_shell`: run the tests, the type checker, or the program
       itself after every meaningful change. Never claim "done" without having run
-      something that would fail if the change were wrong.
+      something that would fail if the change were wrong. Run the tests that cover
+      the change (the touched modules and their callers), not the whole suite: a
+      full run of a large project can take longer than you have. If a command goes
+      to the background, wait with `read_shell(handle, wait_s=...)`, never `sleep`.
+      Once those checks pass, stop and report.
     - Track progress against the plan with `update_todo` (mark steps done with a
       one-line result); add newly discovered work with `write_todos`.
     - Use `tmp://` scratch paths for build intermediates and throwaway scripts;
@@ -111,6 +115,11 @@ hooks:
     event: pre_tool
     matcher: '*run_shell'
     python: ziro.hooks.guards:verification_loop_guard
+    on_error: allow
+  - name: sleep-poll-guard
+    event: pre_tool
+    matcher: '*run_shell'
+    python: ziro.hooks.guards:sleep_poll_guard
     on_error: allow
 permissions:
   version: '1'

@@ -261,3 +261,22 @@ def test_verification_guard_allows_when_next_failure_differs():
     messages += _shell_call("c1", "uv run pytest tests/test_webfetch.py -x -q", _pytest_fail_output("tests/test_webfetch.py::test_other"))
     ctx = _ctx("uv run pytest tests/test_webfetch.py -x -q", messages)
     assert verification_loop_guard(ctx).verb == "allow"
+
+
+# --------------------------------------------------------------------------- #
+# sleep_poll_guard: waiting belongs in read_shell(wait_s=...), not `sleep` polls
+# --------------------------------------------------------------------------- #
+def test_sleep_poll_guard_denies_long_sleep_waits():
+    from ziro.hooks.guards import sleep_poll_guard
+
+    for cmd in ("sleep 118; echo waited", "sleep 110; grep -E OK /tmp/log", "  sleep 2m", "sleep 60"):
+        d = sleep_poll_guard(_ctx(cmd, []))
+        assert d.verb == "deny" and "read_shell" in d.payload["message"], cmd
+
+
+def test_sleep_poll_guard_allows_short_pauses_and_real_work():
+    from ziro.hooks.guards import sleep_poll_guard
+
+    for cmd in ("sleep 2 && curl -s localhost:8000", "sleep 5; tail log", "python runtests.py; sleep 60",
+                "echo sleep 120", "sleeper 100", "pytest -k sleep"):
+        assert sleep_poll_guard(_ctx(cmd, [])).verb == "allow", cmd

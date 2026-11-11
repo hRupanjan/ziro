@@ -255,7 +255,7 @@ persist for the thread (`max_active`, LRU evict). Tracked in `AgentState.active_
 | `web_fetch(url)` | Deferred (`webfetch`) | Fetch http/https, cleaned text, SSRF-guarded |
 | `web_search(q, max?)` | Deferred (`websearch`) | Ranked results; backend `duckduckgo` (keyless) or `searxng` |
 | `run_shell(cmd, background?, cwd?)` | Deferred (`shell`) | Host/sandbox shell (see Shell section for the gate chain) |
-| `read_shell(handle)`/`kill_shell(handle)` | Deferred (`shell`) | Read/stop any shell run regardless of how it started (see Background execution) |
+| `read_shell(handle, wait_s=0)`/`kill_shell(handle)` | Deferred (`shell`) | Read/stop any shell run regardless of how it started (see Background execution); `wait_s` (cap `MAX_READ_WAIT_S`, 600) blocks until it finishes, the one way to wait (no `sleep` polls) |
 | `read_file`/`grep`/`glob_files` | Core (`fs`) | Read numbered lines / regex search / glob; path-confined, binary-safe |
 | `git_diff` | Core (`fs`) | Read-only `git status --short` + diff vs HEAD under a path, so a shell-less child (`reviewer`) can review a change. Denied paths are dropped from both; `core.fsmonitor` off and `--no-ext-diff --no-textconv`, so a repo's own git config runs nothing |
 | `write_file`/`edit_file` | Deferred (`fs_write`) | F27 mutating writes, byte-capped. Separate ns so F06 `ask`s on writes |
@@ -573,7 +573,8 @@ the D80 ones are not supported and surface an import note). Seams: `graph/nodes.
 (`message_display`), `hooks/setup.py::fire_setup(plugin_id, trigger)` (`setup`; `init` fires on first load, PR 5
 calls it with `maintenance` after `ziro plugin update <id>`). Modules: `models.py`, `registry.py`, `runner.py` (short-circuit on deny/interrupt, fold `modify`),
 `callables.py`, `guards.py` (`shell_loop_guard` + `verification_loop_guard` = same-failure-signature
-thrash detection across textually-different commands). No-hook registry = zero per-turn cost.
+thrash detection across textually-different commands; `sleep_poll_guard` denies a run_shell that starts with
+`sleep` >= 30 s and steers to `read_shell(wait_s=...)`: in evals, sleep polls ate most of every timed-out run). No-hook registry = zero per-turn cost.
 A `post_tool` `modify` on `read_file` keeps the tool's own media artifact (the follow-up reads it from the
 pre-hook answer, #127); a hook cannot drop it.
 

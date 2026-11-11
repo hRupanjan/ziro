@@ -146,6 +146,35 @@ def shell_loop_guard(ctx: HookContext) -> HookDecision:
 
 
 # --------------------------------------------------------------------------- #
+# Sleep-poll guard
+# --------------------------------------------------------------------------- #
+
+# A run_shell whose first command is a sleep at least this long is a wait, not work.
+SLEEP_POLL_MIN_S = 30
+_SLEEP_HEAD = re.compile(r"^\s*sleep\s+(\d+(?:\.\d+)?)\s*([smh]?)(?:\s*(?:;|&&|\|\||$))")
+_SLEEP_STEER = (
+    "Sleep guard: do not wait with `sleep` in run_shell. Each poll re-sends the whole "
+    "conversation. To wait for a background command, call read_shell(<handle>, "
+    "wait_s=300): it returns as soon as the command finishes. If a command is too slow "
+    "to wait for, run a narrower one (the tests that cover your change, not the whole "
+    "suite)."
+)
+
+
+def sleep_poll_guard(ctx: HookContext) -> HookDecision:
+    """Deny a run_shell that starts with ``sleep N`` (N >= ``SLEEP_POLL_MIN_S``):
+    waiting belongs in ``read_shell(wait_s=...)``. A short sleep (a server's start-up
+    pause, ``sleep 2 && curl``) is allowed."""
+    m = _SLEEP_HEAD.match(str((ctx.tool_args or {}).get("command", "")))
+    if m is None:
+        return HookDecision.allow()
+    seconds = float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[m.group(2)]
+    if seconds < SLEEP_POLL_MIN_S:
+        return HookDecision.allow()
+    return HookDecision(verb="deny", reason="run_shell sleep-poll guard tripped", payload={"message": _SLEEP_STEER})
+
+
+# --------------------------------------------------------------------------- #
 # Verification loop guard
 # --------------------------------------------------------------------------- #
 # Motivated by Langfuse session `test-104`: an agent iterating on a caching

@@ -102,6 +102,11 @@ hooks:
     matcher: '*run_shell'
     python: ziro.hooks.guards:verification_loop_guard
     on_error: allow
+  - name: sleep-poll-guard
+    event: pre_tool
+    matcher: '*run_shell'
+    python: ziro.hooks.guards:sleep_poll_guard
+    on_error: allow
 permissions:
   version: '1'
   enabled: true

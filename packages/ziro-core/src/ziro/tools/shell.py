@@ -408,6 +408,27 @@ class PersistentBashSession:
 _SESSIONS: dict[str, PersistentBashSession] = {}
 
 
+# read_shell(wait_s=...) blocks the turn at most this long per call. One wait instead
+# of a sleep-and-poll loop, which re-sends the whole conversation on every poll.
+MAX_READ_WAIT_S = 600.0
+
+
+async def _wait_finished(bg: "BackgroundShell | ReattachedBackgroundShell", wait_s: float) -> None:
+    """Return when ``bg`` has finished or ``wait_s`` has passed. Never kills it: the
+    wait is shielded inside ``BackgroundShell.wait``; a reattached shell (no
+    process handle) is polled."""
+    if isinstance(bg, BackgroundShell):
+        try:
+            await asyncio.wait_for(bg.wait(), wait_s)
+        except asyncio.TimeoutError:
+            pass
+        return
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + wait_s
+    while bg.running and loop.time() < deadline:
+        await asyncio.sleep(min(1.0, deadline - loop.time()))
+
+
 class BackgroundShell:
     """A detached command whose output is drained live into a buffer (Claude-Code
     ``run_in_background`` + ``BashOutput`` parity).
@@ -1191,8 +1212,8 @@ def make_shell_tool(cfg: ShellConfig):
 
     def _handle_notice(handle: str, prefix: str) -> str:
         return (
-            f"{prefix}\nPoll it with read_shell({handle!r}); "
-            f"stop it with kill_shell({handle!r})."
+            f"{prefix}\nWait for it with read_shell({handle!r}, wait_s=300) (do not "
+            f"sleep in run_shell); stop it with kill_shell({handle!r})."
         )
 
     @tool
@@ -1375,14 +1396,19 @@ def make_shell_tool(cfg: ShellConfig):
     async def read_shell(
         handle: str,
         config: Annotated[RunnableConfig, InjectedToolArg],
+        wait_s: float = 0,
     ) -> str:
         """Read output produced by a running command SINCE THE LAST read (or since
         it started, on the first read). Returns its running/finished status and,
-        once finished, its exit code. Call repeatedly to follow a long command."""
+        once finished, its exit code. Pass wait_s (seconds, up to
+        ``MAX_READ_WAIT_S``) to block until the command finishes or the wait runs
+        out, instead of polling or sleeping in run_shell."""
         tid = (config.get("configurable") or {}).get("thread_id") or "_default"
         bg = _BG.get(tid, {}).get(handle)
         if bg is None:
             return f"[no such shell: {handle!r}]"
+        if wait_s > 0:
+            await _wait_finished(bg, min(float(wait_s), MAX_READ_WAIT_S))
         out_s, err_s, running, code = await bg.read_new(cfg.max_output_bytes)
         status = "running" if running else f"finished (exit_code={code})"
         parts = [f"status: {status}"]
