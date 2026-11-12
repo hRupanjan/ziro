@@ -65,6 +65,8 @@ def ziro_env(model_name: str, host_env: Mapping[str, str]) -> dict[str, str]:
         f"{stem}_MODEL": model,
     }
     env.update({f"{stem}_{tier}_MODEL": model for tier in TIERS})
+    if provider == "openrouter" and host_env.get("OPENROUTER_PROVIDER"):
+        env["OPENROUTER_PROVIDER"] = host_env["OPENROUTER_PROVIDER"]  # host routing, see the README
     if langfuse_host(host_env):
         env.update({k: host_env[k] for k in LANGFUSE_VARS if host_env.get(k)})
     return env

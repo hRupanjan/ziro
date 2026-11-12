@@ -57,6 +57,12 @@ fix commit from GitHub, and the only 2 that did not were the 2 failures.
 host; image setup, the ziro install and the verifier keep their network. Pass the same
 `--provider` as `-m`.
 
+Host routing: OpenRouter serves one model from many hosts, and they behave differently
+(in a 48-call probe of DeepSeek V4.1 Flash, every runaway reasoning trace and the one
+error came from Cohere). Set `OPENROUTER_PROVIDER` on the host, a JSON object such as
+`{"ignore": ["Cohere"]}`, and the adapter passes it into the container. Record it with
+the results: trials routed differently are not comparable.
+
 Traces: when `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are in the env file, the
 adapter passes them (and `LANGFUSE_HOST`) into the container and `restrict_network` also
 allows the Langfuse host, so each trial uploads its trace live. Run `restrict_network` with

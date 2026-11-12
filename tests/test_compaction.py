@@ -187,6 +187,19 @@ def test_output_budget_auto_small_model_below_ceiling(monkeypatch):
     assert resolve_output_budget("small", cfg) == 4096
 
 
+def test_output_budget_default_ceiling_leaves_a_reasoning_model_room(monkeypatch):
+    _seed_catalog(monkeypatch, r={"max_completion_tokens": 393216, "context_length": 1048576})
+    # 8192 left DeepSeek V4.1 Flash nothing to answer with after it reasoned
+    assert resolve_output_budget("r", CompactionConfig()) == 32768
+
+
+def test_output_budget_auto_never_takes_more_than_a_quarter_of_the_window(monkeypatch):
+    _seed_catalog(monkeypatch, small={"max_completion_tokens": 65535, "context_length": 32768})
+    assert resolve_output_budget("small", CompactionConfig()) == 8192
+    explicit = CompactionConfig(reserved_output_tokens=20000)  # an explicit value is the user's call
+    assert resolve_output_budget("small", explicit) == 20000
+
+
 def test_output_budget_auto_unknown_model_falls_back():
     cfg = CompactionConfig(reserved_output_tokens=None)
     assert resolve_output_budget("ghost", cfg) == DEFAULT_RESERVED_OUTPUT

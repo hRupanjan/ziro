@@ -147,6 +147,32 @@ def build_adapter(
     return adapter
 
 
+def raise_max_tokens_adapter(adapter: LLMAdapter) -> LLMAdapter | None:
+    """The same adapter with ``max_tokens`` doubled, up to the model's own cap.
+
+    For a reply cut off at the limit (``finish_reason`` "length") with nothing in it:
+    a reasoning model spent the whole budget thinking, so resending it unchanged
+    fails the same way. None when there is no build record, no budget was set, or
+    the budget is already at the model's cap."""
+    build = getattr(adapter, "_ziro_build", None)
+    if not isinstance(build, AdapterBuild) or not build.max_tokens:
+        return None
+    from ziro.llm.capabilities import get_max_completion_tokens
+
+    cap = get_max_completion_tokens(build.model, build.provider)
+    doubled = build.max_tokens * 2 if cap is None else min(build.max_tokens * 2, cap)
+    if doubled <= build.max_tokens:
+        return None
+    return build_adapter(
+        build.provider,
+        model=build.model,
+        max_tokens=doubled,
+        reasoning_effort=build.reasoning_effort,
+        temperature=build.temperature,
+        retry_cfg=build.retry_cfg,
+    )
+
+
 def lower_effort_adapter(adapter: LLMAdapter, thread: str | None = None) -> LLMAdapter | None:
     """Record the current effort rejection and rebuild one level lower."""
     build = getattr(adapter, "_ziro_build", None)

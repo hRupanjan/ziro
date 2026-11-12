@@ -192,7 +192,7 @@
           "title": "Absolute Trigger Cap"
         },
         "auto_output_ceiling": {
-          "default": 8192,
+          "default": 32768,
           "title": "Auto Output Ceiling",
           "type": "integer"
         },

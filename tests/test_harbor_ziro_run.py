@@ -91,3 +91,9 @@ def test_langfuse_keys_go_in_only_when_tracing_is_on():
     half = {"OPENROUTER_API_KEY": "k", "LANGFUSE_PUBLIC_KEY": "pk"}
     assert "LANGFUSE_PUBLIC_KEY" not in zr.ziro_env("openrouter/x/y", half)
     assert zr.langfuse_host(half) is None
+
+
+def test_openrouter_host_routing_goes_in_only_for_openrouter():
+    host = {"OPENROUTER_API_KEY": "k", "ANTHROPIC_API_KEY": "k", "OPENROUTER_PROVIDER": '{"ignore": ["Cohere"]}'}
+    assert zr.ziro_env("openrouter/x/y", host)["OPENROUTER_PROVIDER"] == '{"ignore": ["Cohere"]}'
+    assert "OPENROUTER_PROVIDER" not in zr.ziro_env("anthropic/claude-x", host)

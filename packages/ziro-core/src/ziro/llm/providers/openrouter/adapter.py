@@ -3,6 +3,8 @@ ChatOpenAI."""
 
 from __future__ import annotations
 
+import json
+import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
 
@@ -22,6 +24,22 @@ from ziro.llm.adapter import (
     split_session_headers,
 )
 from ziro.llm.models import Connection, GenParams
+
+
+def provider_routing() -> dict | None:
+    """OpenRouter's ``provider`` request field, from ``OPENROUTER_PROVIDER`` (a JSON object,
+    e.g. ``{"ignore": ["Cohere"]}``), sent as is. Unset or blank: OpenRouter routes freely.
+    A model served by many hosts behaves differently per host, so an eval pins or excludes some."""
+    raw = os.getenv("OPENROUTER_PROVIDER", "").strip()
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"OPENROUTER_PROVIDER is not valid JSON: {exc}") from exc
+    if not isinstance(value, dict):
+        raise ValueError("OPENROUTER_PROVIDER must be a JSON object, e.g. {\"ignore\": [\"Cohere\"]}")
+    return value
 
 
 class OpenrouterAdapter(LLMAdapter):
@@ -84,6 +102,8 @@ class OpenrouterAdapter(LLMAdapter):
             effort = ""
         if effort and supports_parameter(model, "reasoning") is not False:
             kwargs["extra_body"] = {"reasoning": {"effort": effort}}
+        if routing := provider_routing():
+            kwargs.setdefault("extra_body", {})["provider"] = routing
         if params.temperature is not None:
             kwargs["temperature"] = params.temperature
 

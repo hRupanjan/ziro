@@ -292,7 +292,7 @@ compaction:
   trigger_pct: 0.75
   target_pct: 0.5
   reserved_output_tokens: null
-  auto_output_ceiling: 8192
+  auto_output_ceiling: 32768
   schema_headroom_pct: 0.05
   model_context_window: null
   default_context_window: 32000

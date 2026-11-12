@@ -308,7 +308,7 @@ target_pct: 0.50               # compress down toward this fraction (hysteresis)
 keep_recent_min: 6             # newest N messages always kept verbatim
 # --- budget resolution (model-aware; usually leave as-is) ---
 reserved_output_tokens: null   # explicit output reservation; null → auto-derive
-auto_output_ceiling: 8192      # ceiling when auto-deriving the output budget
+auto_output_ceiling: 32768     # ceiling when auto-deriving the output budget (also <= window / 4)
 schema_headroom_pct: 0.05      # cushion for system prompt + bound tool schemas
 model_context_window: null     # explicit window override; null → resolve from catalog
 default_context_window: 32000  # fallback when catalog resolution fails
