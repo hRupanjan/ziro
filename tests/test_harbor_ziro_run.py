@@ -97,3 +97,9 @@ def test_openrouter_host_routing_goes_in_only_for_openrouter():
     host = {"OPENROUTER_API_KEY": "k", "ANTHROPIC_API_KEY": "k", "OPENROUTER_PROVIDER": '{"ignore": ["Cohere"]}'}
     assert zr.ziro_env("openrouter/x/y", host)["OPENROUTER_PROVIDER"] == '{"ignore": ["Cohere"]}'
     assert "OPENROUTER_PROVIDER" not in zr.ziro_env("anthropic/claude-x", host)
+
+
+def test_the_task_says_the_network_is_closed_only_when_it_is():
+    assert zr.task_text("Fix it.", network_closed=True) == "Fix it." + zr.OFFLINE_NOTE
+    assert "no internet access" in zr.OFFLINE_NOTE
+    assert zr.task_text("Fix it.", network_closed=False) == "Fix it."

@@ -83,5 +83,5 @@ class ZiroAgent(BaseInstalledAgent):
                     "`python -m evals.harbor.restrict_network`, or pass --ak open_network=true "
                     "for a benchmark that needs the network."
                 )
-        env["ZIRO_INSTRUCTION"] = instruction
+        env["ZIRO_INSTRUCTION"] = ziro_run.task_text(instruction, network_closed=not self._opts.open_network)
         await self.exec_as_agent(environment, command=ziro_run.run_command(self._opts.subagents), env=env)

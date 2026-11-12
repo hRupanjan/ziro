@@ -102,6 +102,21 @@ def reachable_leak_hosts(probe_output: str) -> list[str]:
     return [u for u in LEAK_HOSTS if seen.get(u, "?") != "000"]
 
 
+# Appended to the task when the probe proved the network closed. Without it DeepSeek V4.1
+# Flash spent ~30 of 50 minutes of one trial probing mirrors, proxies and caches for the
+# upstream fix, which is model noise in a harness comparison. Both arms get the same text.
+OFFLINE_NOTE = (
+    "\n\nNote: this environment has no internet access, apart from your model API. The fix "
+    "is not available anywhere on this machine or in the repository history. Write it "
+    "yourself from the code in the repository."
+)
+
+
+def task_text(instruction: str, network_closed: bool) -> str:
+    """The instruction ziro receives: the task, plus OFFLINE_NOTE when the network is closed."""
+    return instruction + OFFLINE_NOTE if network_closed else instruction
+
+
 def settings_overlay(subagents: bool) -> str:
     """User-layer ``agents/coder/settings.yaml``; deep-merged over the bundled one."""
     return "" if subagents else "subagents:\n  enabled: false\n"

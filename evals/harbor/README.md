@@ -57,6 +57,13 @@ fix commit from GitHub, and the only 2 that did not were the 2 failures.
 host; image setup, the ziro install and the verifier keep their network. Pass the same
 `--provider` as `-m`.
 
+Offline note: when the probe proves the network closed, the adapter appends
+`ziro_run.OFFLINE_NOTE` to the task, saying there is no internet access and the fix must
+come from the repository. Without it, DeepSeek V4.1 Flash spent about 30 of 50 minutes of
+one trial probing mirrors, proxies and local caches for the upstream fix. That is model
+behaviour, not harness behaviour, and it buries the difference between arms. Runs before
+this note are not comparable with runs after it.
+
 Host routing: OpenRouter serves one model from many hosts, and they behave differently
 (in a 48-call probe of DeepSeek V4.1 Flash, every runaway reasoning trace and the one
 error came from Cohere). Set `OPENROUTER_PROVIDER` on the host, a JSON object such as
