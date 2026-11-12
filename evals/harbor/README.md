@@ -31,7 +31,7 @@ H=~/.venvs/harbor/bin/harbor
 
 # export the tasks once and cut the agent phase off from everything but the model API
 $H download swebench-verified -o jobs/datasets
-uv run python -m evals.harbor.restrict_network jobs/datasets/swebench-verified --provider anthropic
+uv run --env-file .env python -m evals.harbor.restrict_network jobs/datasets/swebench-verified --provider anthropic
 D=jobs/datasets/swebench-verified
 
 # install check only: no model calls, no key needed
@@ -56,6 +56,12 @@ fix commit from GitHub, and the only 2 that did not were the 2 failures.
 `restrict_network` sets the agent phase to an allowlist holding only the provider's API
 host; image setup, the ziro install and the verifier keep their network. Pass the same
 `--provider` as `-m`.
+
+Traces: when `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are in the env file, the
+adapter passes them (and `LANGFUSE_HOST`) into the container and `restrict_network` also
+allows the Langfuse host, so each trial uploads its trace live. Run `restrict_network` with
+the same env file as `harbor run`; re-running it on an export it restricted before updates
+the allowlist in place.
 
 The adapter enforces this. Before ziro starts, it probes PyPI and GitHub from inside the
 container during the agent phase; if any of them answers, the trial fails with "network

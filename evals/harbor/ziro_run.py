@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import shlex
 from collections.abc import Mapping
+from urllib.parse import urlsplit
 
 # Inside the container. /logs/agent is synced back to the host trial dir, so the
 # whole ziro home (checkpoints of the parent and every child thread) comes back
@@ -19,6 +20,17 @@ TIERS = ("PLANNING", "EXECUTION", "FAST_EXECUTION")
 # one host each needs during the agent phase (restrict_network.py allows only that).
 API_HOSTS = {"anthropic": "api.anthropic.com", "openai": "api.openai.com", "openrouter": "openrouter.ai"}
 PROVIDERS = tuple(API_HOSTS)
+# Tracing: ziro uploads to Langfuse only when both keys are set; the host defaults as in
+# ziro.core.config. Passed through so trials trace, and allowlisted by restrict_network.py.
+LANGFUSE_VARS = ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST")
+LANGFUSE_DEFAULT_HOST = "https://cloud.langfuse.com"
+
+
+def langfuse_host(host_env: Mapping[str, str]) -> str | None:
+    """Hostname ziro would send traces to, or None when tracing is off."""
+    if not (host_env.get("LANGFUSE_PUBLIC_KEY") and host_env.get("LANGFUSE_SECRET_KEY")):
+        return None
+    return urlsplit(host_env.get("LANGFUSE_HOST") or LANGFUSE_DEFAULT_HOST).hostname
 
 
 def split_model(model_name: str) -> tuple[str, str]:
@@ -53,6 +65,8 @@ def ziro_env(model_name: str, host_env: Mapping[str, str]) -> dict[str, str]:
         f"{stem}_MODEL": model,
     }
     env.update({f"{stem}_{tier}_MODEL": model for tier in TIERS})
+    if langfuse_host(host_env):
+        env.update({k: host_env[k] for k in LANGFUSE_VARS if host_env.get(k)})
     return env
 
 

@@ -80,3 +80,14 @@ def test_probe_command_reports_every_host(tmp_path):
     out = subprocess.run(["bash", "-c", zr.probe_command()], capture_output=True, text=True,
                          env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, check=True).stdout
     assert zr.reachable_leak_hosts(out) == []
+
+
+def test_langfuse_keys_go_in_only_when_tracing_is_on():
+    on = {"OPENROUTER_API_KEY": "k", "LANGFUSE_PUBLIC_KEY": "pk", "LANGFUSE_SECRET_KEY": "sk"}
+    env = zr.ziro_env("openrouter/x/y", on)
+    assert (env["LANGFUSE_PUBLIC_KEY"], env["LANGFUSE_SECRET_KEY"]) == ("pk", "sk")
+    assert zr.langfuse_host(on) == "cloud.langfuse.com"  # ziro's default host
+    assert zr.langfuse_host({**on, "LANGFUSE_HOST": "https://lf.example:3000/"}) == "lf.example"
+    half = {"OPENROUTER_API_KEY": "k", "LANGFUSE_PUBLIC_KEY": "pk"}
+    assert "LANGFUSE_PUBLIC_KEY" not in zr.ziro_env("openrouter/x/y", half)
+    assert zr.langfuse_host(half) is None
