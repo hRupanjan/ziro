@@ -99,7 +99,9 @@ Agent options (`--ak`): `subagents=false` writes a user-layer
 `agents/coder/settings.yaml` with `subagents.enabled: false`; `python=3.12` picks the
 interpreter ziro runs on; `open_network=true` skips the closed-network check, for a
 benchmark whose tasks need the network (some Terminal-Bench tasks install packages),
-never for SWE-bench.
+never for SWE-bench. `workflow=true` (needs subagents on) appends a note telling the agent
+to plan with the `planner` subagent, implement, have `reviewer` check the diff, and fix
+what it finds; compare it against a plain `subagents=true` arm.
 
 ## Report
 

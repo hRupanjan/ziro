@@ -71,7 +71,7 @@ def test_spawn_tools_are_core_and_the_prompt_says_so(home, agent_id):
 # Every shipped agent whose prompt talks about delegating. A new one belongs here.
 DELEGATING = ["coder", "default", "architect", "product_manager", "analyst", "researcher", "writer"]
 # Child ids as the prompts name them (backticked).
-CHILDREN = ("scout", "reviewer", "fact_checker", "summarizer", "solver", "tester", "doc_writer", "reflector")
+CHILDREN = ("planner", "scout", "reviewer", "fact_checker", "summarizer", "solver", "tester", "doc_writer", "reflector")
 
 
 def test_every_agent_that_mentions_children_is_covered():

@@ -272,7 +272,7 @@ python -m ziro_cli.cli.manage_agents remove-subagent my-scout
 
 **Let a parent use it:** add the child id to the parent's
 `subagent_policy.yaml` → `allowed_children`. Shipped children: `scout`,
-`fact_checker`, `reflector`, `reviewer`, `summarizer` (read-only) and `solver`,
+`fact_checker`, `reflector`, `reviewer`, `planner`, `summarizer` (read-only) and `solver`,
 `tester`, `doc_writer` (they hold `shell:run_shell` / `fs_write:*`).
 **Only allowlist a write/shell-capable child on a parent that already holds those
 rights** — a child evaluates its own permission policy, so an HITL-gated parent

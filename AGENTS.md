@@ -302,7 +302,7 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
 - **Single-file defs** `ziro/agents/.subagents/<id>.agent.md` (frontmatter + Markdown body = system_prompt;
   parsed by `ziro/core/agent_md.py`). Frontmatter: `name`/`description`/`enabled`/`model`/`soul`, tool
   surface (`tools:` qualified + `ns:*`, `namespaces:` bare), scoped `skills:` allowlist. Dot-prefixed dir
-  → **spawn-only, never in the picker**. Shipped: `scout`, `solver`, `reflector`, `reviewer` (read-only),
+  → **spawn-only, never in the picker**. Shipped: `scout`, `solver`, `reflector`, `reviewer`, `planner` (read-only),
   `tester` (shell+fs_write), `doc_writer` (fs_write), `fact_checker` (read+web), `summarizer` (read-only).
 - **Permission inheritance** = **intersection** of child's tool policy and parent's current rights (never
   widens). Enforced by `ToolRegistry.view(allowed)` + an `allow=` predicate in the meta-tools.

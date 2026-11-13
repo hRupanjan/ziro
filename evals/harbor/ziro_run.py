@@ -154,9 +154,27 @@ OFFLINE_NOTE = (
 )
 
 
-def task_text(instruction: str, network_closed: bool) -> str:
-    """The instruction ziro receives: the task, plus OFFLINE_NOTE when the network is closed."""
-    return instruction + OFFLINE_NOTE if network_closed else instruction
+# Appended with `--ak workflow=true`: plan, code, review, fix, driven by the prompt alone.
+# In hard5 v2/v3 django__django-16263 failed twice on a wrong reading of the issue that
+# the agent's own tests confirmed; this arm checks whether a planner that pins the
+# expected behaviour from existing tests, and a reviewer pass, change that.
+WORKFLOW_NOTE = (
+    "\n\nWork in this order:\n"
+    "1. Spawn the `planner` subagent with the task. It reads the code and the existing "
+    "tests and returns a plan and the expected behaviour. Follow it, unless the code "
+    "shows it is wrong.\n"
+    "2. Implement the plan yourself and run the tests that cover the change.\n"
+    "3. Spawn the `reviewer` subagent on the finished diff. Give it the task and the "
+    "planner's expected behaviour.\n"
+    "4. If the reviewer says fix-first, fix each finding that holds, run the tests "
+    "again, and finish. Do not ask for a second review."
+)
+
+
+def task_text(instruction: str, network_closed: bool, workflow: bool = False) -> str:
+    """The instruction ziro receives: the task, plus OFFLINE_NOTE when the network is
+    closed, plus WORKFLOW_NOTE for the plan-code-review arm."""
+    return instruction + (OFFLINE_NOTE if network_closed else "") + (WORKFLOW_NOTE if workflow else "")
 
 
 def settings_overlay(subagents: bool) -> str:
