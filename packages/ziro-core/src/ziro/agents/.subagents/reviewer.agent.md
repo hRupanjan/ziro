@@ -29,6 +29,11 @@ How you work:
 - Look for, in priority order: correctness bugs (with the failure scenario),
   broken callers or missed call sites, security issues, divergence from the
   stated design or existing patterns, and missing verification/tests.
+- Stay on the change: the diff, the functions it touches, their direct callers,
+  and the tests for them. Do not audit unrelated modules, docs or release notes
+  unless the parent asks. The parent is waiting on you, so aim to report within
+  about ten tool rounds; a focused review that arrives beats a thorough one that
+  never does. When a time-left note says to finish, report what you have.
 - Every finding names the file (and line where possible), states the defect in
   one sentence, and gives the concrete failing scenario. No style nitpicks
   unless they hide a bug.

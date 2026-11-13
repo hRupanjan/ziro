@@ -587,7 +587,7 @@ def make_agent_node(
             state["messages"], model=model, provider=provider, thread_id=thread_id
         )
         # Request-only, never persisted: last in the request so the cached prefix holds.
-        notes = [n for n in (repeat_note(state["messages"]), time_left_note()) if n]
+        notes = [n for n in (repeat_note(state["messages"]), time_left_note(window=cfg.get("time_window"))) if n]
         tail = [HumanMessage("\n".join(notes))] if notes else []
         media_notices: list[str] = []
         seen = set(state.get("turn_notices") or [])
