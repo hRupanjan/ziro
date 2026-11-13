@@ -22,6 +22,7 @@ from ziro.graph.approvals import OWNS_KEY
 from ziro.graph.interrupts import CURRENT_CALL, MisroutedAnswer, ToolCall
 from ziro.graph.journal import INTERRUPTED, PROMPT_TOOLS, REATTACH_TOOLS, CallJournal
 from ziro.graph.journal import replay as journal_replay
+from ziro.graph.time_budget import time_left_note
 from ziro.graph.state import HOOK_BLOCK_TAG, MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, STOP_CONTINUE_TAG, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
 from ziro.io.media import is_media_block
 from ziro.io.media_filter import merge_context_messages, prepare_for_model
@@ -555,6 +556,9 @@ def make_agent_node(
         raw_messages, clean_messages, sent_kinds, stubbed = model_input(
             state["messages"], model=model, provider=provider, thread_id=thread_id
         )
+        # Request-only, never persisted: last in the request so the cached prefix holds.
+        time_note = time_left_note()
+        tail = [HumanMessage(time_note)] if time_note else []
         media_notices: list[str] = []
         seen = set(state.get("turn_notices") or [])
         if stubbed:
@@ -584,7 +588,7 @@ def make_agent_node(
                     time.sleep(_RETURNED_FAILURE_BACKOFF_S[attempt - 1])
                 runner.run(HookEvent.pre_model, _hook_ctx(HookEvent.pre_model))
                 try:
-                    response = llm_with_tools.invoke([system] + clean_messages, config)
+                    response = llm_with_tools.invoke([system] + clean_messages + tail, config)
                 except Exception as exc:
                     lowered = None
                     if _is_bad_request(exc) and "effort" in str(exc).lower():
@@ -596,7 +600,7 @@ def make_agent_node(
                     if lowered is not None:
                         _llm_box[0] = lowered
                         llm_with_tools = _llm_box[0].bind_tools(tools)
-                        response = llm_with_tools.invoke([system] + clean_messages, config)
+                        response = llm_with_tools.invoke([system] + clean_messages + tail, config)
                     else:
                         # Unknown capability was permissive; the provider said no. Remember
                         # it for this thread and resend the same turn with media stubbed.
@@ -616,7 +620,7 @@ def make_agent_node(
                         if rejected_note not in seen:
                             seen.add(rejected_note)
                             media_notices.append(rejected_note)
-                        response = llm_with_tools.invoke([system] + clean_messages, config)
+                        response = llm_with_tools.invoke([system] + clean_messages + tail, config)
                 runner.run(
                     HookEvent.post_model, _hook_ctx(HookEvent.post_model, tool_result=response)
                 )

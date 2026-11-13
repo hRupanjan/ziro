@@ -43,7 +43,7 @@ PYTHONPATH=. $H run -p $D -i django__django-11099 \
 for arm in true false; do
   PYTHONPATH=. $H run -p $D -i '<glob>' \
     -a evals.harbor.ziro_agent:ZiroAgent -m anthropic/<model> \
-    --ak subagents=$arm -k 3 -n 1 --env-file .env \
+    --ak subagents=$arm --ak time_budget=2700 -k 3 -n 1 --env-file .env \
     -o jobs --job-name subagents-$arm -y
 done
 uv run python evals/harbor/report.py jobs/subagents-true jobs/subagents-false
@@ -56,6 +56,11 @@ fix commit from GitHub, and the only 2 that did not were the 2 failures.
 `restrict_network` sets the agent phase to an allowlist holding only the provider's API
 host; image setup, the ziro install and the verifier keep their network. Pass the same
 `--provider` as `-m`.
+
+Time budget: `--ak time_budget=<seconds>` sets `ZIRO_TIME_BUDGET`, so every model call
+ends with the time left and, in the last 20%, a note to finish. Set it a few minutes under the
+task's agent timeout (2700 for SWE-bench's 50 minutes). In the 30-trial hard5 run, 7 trials
+had a passing fix and kept checking it until the kill.
 
 Offline note: when the probe proves the network closed, the adapter appends
 `ziro_run.OFFLINE_NOTE` to the task, saying there is no internet access and the fix must
