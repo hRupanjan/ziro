@@ -62,6 +62,11 @@ ends with the time left and, in the last 20%, a note to finish. Set it a few min
 task's agent timeout (2700 for SWE-bench's 50 minutes). In the 30-trial hard5 run, 7 trials
 had a passing fix and kept checking it until the kill.
 
+Local models: ziro's embedding model and search reranker (about 175 MB) are copied into the
+container from the host's Hugging Face cache, because the agent phase cannot reach
+huggingface.co. Without them memory search failed in every trial. Run ziro once on the host
+so both are cached; the adapter refuses to start otherwise.
+
 Offline note: when the probe proves the network closed, the adapter appends
 `ziro_run.OFFLINE_NOTE` to the task, saying there is no internet access and the fix must
 come from the repository. Without it, DeepSeek V4.1 Flash spent about 30 of 50 minutes of

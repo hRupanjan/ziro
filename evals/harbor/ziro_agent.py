@@ -9,6 +9,7 @@ See evals/harbor/README.md.
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import tempfile
 from pathlib import Path
@@ -70,6 +71,13 @@ class ZiroAgent(BaseInstalledAgent):
         for name in names:
             await self._upload_agent_owned_file(environment, wheels / name, f"{ziro_run.WHEELS}/{name}")
         await self.exec_as_agent(environment, command=ziro_run.install_command(names, self._opts.python))
+        uploads = ziro_run.model_uploads(ziro_run.host_hub_cache(os.environ))
+        dirs = " ".join(shlex.quote(d) for d in sorted({t.rsplit("/", 1)[0] for _, t in uploads}))
+        await self.exec_as_root(environment, command=f"mkdir -p {dirs}")
+        for src, target in uploads:
+            await self._upload_agent_owned_file(environment, src, target)
+        # fails the install if a file did not land, rather than a run without memory
+        await self.exec_as_agent(environment, command=" && ".join(f"test -s {shlex.quote(t)}" for _, t in uploads))
 
     @with_prompt_template
     async def run(self, instruction: str, environment: BaseEnvironment, context: AgentContext) -> None:
