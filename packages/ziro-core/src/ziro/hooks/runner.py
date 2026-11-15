@@ -242,6 +242,11 @@ class HookRunner:
         self.session_text: dict[str, str] = {}
         self.pending_session: dict[str, tuple[str, str]] = {}  # (source, text) of a refused turn
 
+    @property
+    def code_hooks(self) -> tuple[Hook, ...]:
+        """The host's own hooks; a child's runner is built from the root's (8.2)."""
+        return self._code_hooks
+
     def adopt_session(self, prev: "HookRunner | None") -> None:
         """Carry the thread SessionStart state over from the runner this one replaces (a graph rebuild)."""
         if prev is not None:

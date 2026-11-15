@@ -322,8 +322,8 @@ async def test_run_subagent_returns_child_summary(monkeypatch):
     assert result.agent_id == "researcher"
 
 
-async def test_a_finished_child_runs_on_exit_durability_and_its_thread_is_deleted(monkeypatch):
-    """#241: nothing reads a child's checkpoints once its transcript is saved."""
+async def test_a_finished_child_runs_on_sync_durability_and_its_thread_is_deleted(monkeypatch):
+    """F45: each child step is durable so a cut-off parent can continue it."""
     import dataclasses
 
     from ziro.subagents import orchestrator
@@ -346,7 +346,7 @@ async def test_a_finished_child_runs_on_exit_durability_and_its_thread_is_delete
         spawn_ctx=dataclasses.replace(_spawn_ctx(), checkpointer=saver), policy=_policy(),
     )
     assert result.status == "completed"
-    assert fake.kw == {"durability": "exit"}
+    assert fake.kw == {"durability": "sync"}
     assert saver.deleted == [fake.calls[0][1]["configurable"]["thread_id"]]
 
 

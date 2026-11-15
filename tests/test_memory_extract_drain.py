@@ -159,7 +159,7 @@ async def test_worker_run_one_drains_its_job(monkeypatch):
             pass
 
     class _FakeGraph:
-        async def ainvoke(self, invoke_input, cfg):
+        async def ainvoke(self, invoke_input, cfg, durability=None):
             slow.schedule(cfg["configurable"]["thread_id"])
             schedule_extraction("another-job", asyncio.sleep(30))
             return {"messages": [AIMessage(content="ok")]}

@@ -81,7 +81,7 @@ def make_mode_tools(modes_config: ModesConfig | None = None) -> list[BaseTool]:
         # monkeypatch) stays the single source of truth.
         from ziro.graph.interrupts import request_plan_approval
 
-        resp = request_plan_approval(plan)
+        resp = request_plan_approval(plan, config)
         if (resp.action or "").strip().lower() != "approve":
             return "Plan rejected. Keep refining the plan in Plan mode."
 

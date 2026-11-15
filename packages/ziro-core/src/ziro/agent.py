@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import warnings
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from ziro.queue.worker import JobRegistry, WorkerPool
     from ziro.runtime.runner import TurnResult, TurnRunner
     from ziro.graph.interrupts import InterruptRequest, InterruptResponse
+    from ziro.graph.approvals import PendingRequest
     from ziro.sources import SkillDiscovery, Source
     from ziro.subagents.models import SpawnPolicy
 
@@ -85,7 +86,9 @@ class Agent:
         provider: reserved (set the provider in the agent's meta.yaml for now).
         reasoning_effort: high|medium|low|off (None → env / meta default).
         on_interrupt: called for a mid-turn HITL interrupt (permission ``ask`` /
-            handoff / clarify). Default = fail-closed deny (the ``chat_once`` posture).
+            handoff / clarify). If a handler answers automatically rather than from a
+            person, return ``InterruptResponse(source="policy")`` so session grants
+            cannot be written. Default = fail-closed deny (the ``chat_once`` posture).
     """
 
     def __init__(
@@ -117,6 +120,8 @@ class Agent:
         self._thread_arg = thread
         self._user = user
         self._runner: "TurnRunner | None" = None
+        self._approval_consumer: asyncio.Task[None] | None = None
+        self._turns: set[asyncio.Future[Any]] = set()  # running turns: aclose settles them first
         from ziro.hooks.events import EventChannel  # light: no torch
 
         self._events = EventChannel()
@@ -203,6 +208,25 @@ class Agent:
 
         return render_non_interactive
 
+    # ---- approval polling (F45 phase 3) -------------------------------------
+
+    def requests(self) -> "list[PendingRequest]":
+        """List the approval queue's pending requests, a frozen view each
+        (``seq``, ``req``, ``depth``, ``lineage``). For hosts that poll instead of
+        passing ``on_interrupt``; answer one with :meth:`answer`."""
+        from ziro.graph.approvals import PendingRequest
+
+        queue = self._ensure_runner().queue
+        return [
+            PendingRequest(seq=p.seq, req=p.req, depth=p.depth, lineage=p.lineage)
+            for p in queue.items()
+        ]
+
+    def answer(self, seq: int, resp: "InterruptResponse") -> bool:
+        """Answer the queued request with sequence ``seq``; ``False`` when it is
+        already gone (answered or cancelled)."""
+        return self._ensure_runner().queue.answer(seq, resp)
+
     # ---- lifecycle ---------------------------------------------------------
 
     def _submit(self, coro: Any) -> Any:
@@ -232,9 +256,29 @@ class Agent:
             self._stack = AsyncExitStack()
             await self._stack.enter_async_context(runner.session())
             self._opened = True
+            open_session = getattr(runner, "open_session", None)
+            if open_session is not None:
+                self._approval_consumer = await open_session(self._renderer())
         return self
 
+    def _track(self, turn: "asyncio.Future[Any]") -> "asyncio.Future[Any]":
+        self._turns.add(turn)
+        turn.add_done_callback(self._turns.discard)
+        return turn
+
     async def _aclose(self) -> None:
+        turns = list(self._turns)
+        for turn in turns:  # a prompt still open: its TurnScope must unwind before the stores close
+            turn.cancel()
+        await asyncio.gather(*turns, return_exceptions=True)
+        queue = getattr(self._runner, "queue", None)
+        if queue is not None:
+            queue.close()
+        if self._approval_consumer is not None:
+            self._approval_consumer.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._approval_consumer
+            self._approval_consumer = None
         if self._pool is not None:
             await self._pool.stop()
             self._pool = None
@@ -291,18 +335,34 @@ class Agent:
         self, message: str, *, attach: Optional[list[str]] = None, user: Optional[str] = None
     ) -> "TurnResult":
         """Full ``TurnResult`` (guardrail flags, interrupts, raw state).
-        ``to_json()`` is the exact chat_once contract."""
+        ``to_json()`` is the exact chat_once contract.
+
+        Raises ``ziro.runtime.turns.TurnBusy`` when another ziro process is running a turn on this
+        thread (it holds the thread's lease): nothing ran and the other turn is untouched. Wait and
+        retry, or use another thread."""
         self._bind_user(user)
         await self._aopen()
         self._check_loop()
         runner = self._ensure_runner()
         human, _ = runner.make_human(message, attach)
-        return await runner.run_turn(human, renderer=self._renderer())
+        return await self._track(asyncio.ensure_future(runner.run_turn(human, renderer=self._renderer())))
 
     def turn(
         self, message: str, *, attach: Optional[list[str]] = None, user: Optional[str] = None
     ) -> "TurnResult":
+        """Blocking ``aturn``; raises ``ziro.runtime.turns.TurnBusy`` under the same condition."""
         return self._submit(self.aturn(message, attach=attach, user=user))
+
+    async def aresume_cut_off(self, *, user: Optional[str] = None) -> "TurnResult | None":
+        """Explicitly offer to continue a turn left open by a dead process."""
+        self._bind_user(user)
+        await self._aopen()
+        self._check_loop()
+        runner = self._ensure_runner()
+        return await self._track(asyncio.ensure_future(runner.resume_pending(self._renderer())))
+
+    def resume_cut_off(self, *, user: Optional[str] = None) -> "TurnResult | None":
+        return self._submit(self.aresume_cut_off(user=user))
 
     async def astream(
         self, message: str, *, attach: Optional[list[str]] = None, user: Optional[str] = None
@@ -324,7 +384,7 @@ class Agent:
             finally:
                 queue.put_nowait(None)  # sentinel: turn done
 
-        task = asyncio.ensure_future(_drive())
+        task = self._track(asyncio.ensure_future(_drive()))
         try:
             while True:
                 event = await queue.get()

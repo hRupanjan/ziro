@@ -1450,7 +1450,8 @@
             "passthrough",
             "readonly",
             "confirm",
-            "auto"
+            "auto",
+            "accept_edits"
           ],
           "title": "Preset",
           "type": "string"
@@ -2549,6 +2550,11 @@
         "max_background": {
           "default": 4,
           "title": "Max Background",
+          "type": "integer"
+        },
+        "max_child_requests": {
+          "default": 50,
+          "title": "Max Child Requests",
           "type": "integer"
         },
         "max_depth": {

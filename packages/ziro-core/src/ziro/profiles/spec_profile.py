@@ -96,6 +96,9 @@ class SpecProfile:
     def __init__(self, spec: AgentSpec) -> None:
         self.spec = spec
         self.agent_id = _slug(spec.name)
+        # F45 phase 5: a spec may register a prebuilt graph the orchestrator runs as
+        # a child instead of compiling one. Exposed for the ``ProfileLike`` duck-type.
+        self.compiled = spec.compiled
         from ziro.memory.scopes import check_reserved
 
         check_reserved(self.agent_id, "agent id")

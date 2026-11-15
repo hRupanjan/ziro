@@ -288,6 +288,8 @@ def hook_context(
     """Build a HookContext from a run config; the one place call sites share."""
     conf = c if isinstance(c := (config or {}).get("configurable"), Mapping) else {}
     ident: dict[str, Any] = {k: conf.get(k) for k in ("user_id", "agent_id", "thread_id")}
+    if conf.get("session_id"):
+        ident["session_id"] = conf["session_id"]
     for k in ("workspace", "subagent_depth"):
         if conf.get(k):
             ident[k] = conf[k]

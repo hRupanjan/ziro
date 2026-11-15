@@ -23,6 +23,7 @@ from loguru import logger
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
+    from langgraph.graph.state import CompiledStateGraph
     from langgraph.store.base import BaseStore
 
 NAMESPACE = "tool_journal"
@@ -30,6 +31,8 @@ INTERRUPTED = (
     "This call was running when ziro stopped, so it was not run again. Its effects may be partial: "
     "check the current state before retrying."
 )
+PROMPT_TOOLS = frozenset({"clarify:ask_user_question", "handoff:request_handoff", "mode:exit_plan_mode"})
+REATTACH_TOOLS = frozenset({"subagent:spawn_subagent", "subagent:dispatch_subagents"})
 
 
 class JournaledFailure(Exception):
@@ -96,8 +99,27 @@ class CallJournal:
         blob = json.dumps([self._round, call_id, name])
         return hashlib.sha256(blob.encode()).hexdigest()[:40]
 
+    def gate_key(self, call_id: str, name: str) -> str:
+        blob = json.dumps(["gate", self._round, call_id, name])
+        return hashlib.sha256(blob.encode()).hexdigest()[:40]
+
     def entry(self, key: str) -> dict | None:
         return self._rows.get(key)
+
+    def gate_entry(self, key: str) -> dict | None:
+        return self._rows.get(key)
+
+    def asked(self, key: str, answer: object) -> None:
+        self._put(key, {"state": "asked", "answer": answer})
+
+    def planned(self, key: str, args: dict, pre_context: str | None, git_check: object) -> None:
+        if isinstance(git_check, tuple) and len(git_check) == 2:
+            git_check = (str(git_check[0]), git_check[1])
+        self._put(key, {"state": "planned", "args": args, "pre_context": pre_context,
+                        "git_check": git_check})
+
+    def denied(self, key: str, message: str) -> None:
+        self._put(key, {"state": "denied", "message": message})
 
     def _put(self, key: str, value: dict) -> None:
         value = {"round": self._round, **value}
@@ -150,3 +172,57 @@ def replay(entry: Mapping) -> object:
         raise JournaledFailure(entry["error"])
     body = _serde().loads_typed((entry["type"], base64.b64decode(entry["data"])))
     return Command(update=body) if entry["kind"] == "command" else body
+
+
+async def close_round(graph: "CompiledStateGraph", config: "RunnableConfig", store: "BaseStore | None") -> int:
+    """Finish the latest tool-call round so the next user turn can proceed normally."""
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    snapshot = await graph.aget_state(config)
+    messages = list((snapshot.values or {}).get("messages", [])) if snapshot else []
+    if not messages or not isinstance(messages[-1], AIMessage) or not messages[-1].tool_calls:
+        return 0
+    journal = CallJournal.open(store, config, messages)
+    existing = {
+        message.tool_call_id
+        for message in messages
+        if isinstance(message, ToolMessage)
+    }
+    closed: list[ToolMessage] = []
+    for call in messages[-1].tool_calls:
+        call_id, name = str(call["id"]), str(call["name"])
+        if call_id in existing:
+            continue
+        entry = journal.entry(journal.key(call_id, name)) if journal is not None else None
+        if entry is None:
+            content: str | list[str | dict] = "Not run: the turn ended before this call ran"
+        elif entry["state"] == "started":
+            content = INTERRUPTED
+        elif entry["state"] == "failed":
+            content = f"Error: {entry['error']}"
+        else:
+            result = replay(entry)
+            content = result.content if isinstance(result, ToolMessage) else str(result)
+        closed.append(ToolMessage(content=content, tool_call_id=call_id))
+    if closed:
+        await graph.aupdate_state(config, {"messages": closed}, as_node="tools")
+    return len(closed)
+
+
+async def finished_calls(graph: "CompiledStateGraph", config: "RunnableConfig", store: "BaseStore | None") -> list[str]:
+    """Names of the cut-off round's calls that already finished (a ToolMessage, or a ``done`` journal row)."""
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    snapshot = await graph.aget_state(config)
+    messages = list((snapshot.values or {}).get("messages", [])) if snapshot else []
+    index = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], AIMessage)), None)
+    if index is None:
+        return []
+    answered = {m.tool_call_id for m in messages[index + 1:] if isinstance(m, ToolMessage)}
+    journal = CallJournal.open(store, config, messages[: index + 1])
+    names = []
+    for call in messages[index].tool_calls:
+        entry = journal.entry(journal.key(str(call["id"]), str(call["name"]))) if journal is not None else None
+        if call["id"] in answered or (entry is not None and entry["state"] == "done"):
+            names.append(str(call["name"]))
+    return names

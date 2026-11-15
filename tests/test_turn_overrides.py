@@ -7,8 +7,11 @@ from langchain_core.tools import tool
 
 def _runner():
     from ziro.runtime.runner import TurnRunner
+    from ziro.graph.approvals import ApprovalQueue
 
     r = object.__new__(TurnRunner)
+    r.user_id, r.thread_id = "u", "t"
+    r.queue = ApprovalQueue()
     r.model_override, r.provider_override, r.reasoning_effort = None, None, "low"
     r.active_provider = "openrouter"
     r._config = {"configurable": {"thread_id": "t"}}

@@ -33,6 +33,14 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _last_human_job(messages: list | None) -> str | None:
+    """The job id the newest human message was tagged with, if any."""
+    for m in reversed(messages or []):
+        if getattr(m, "type", None) == "human":
+            return m.additional_kwargs.get("queue_job_id")
+    return None
+
+
 class JobRegistry:
     """Single-writer status registry mirrored to the store ``("jobs", user_id)``.
 
@@ -201,6 +209,8 @@ class WorkerPool:
             render_non_interactive,
             resume_value,
         )
+        from ziro.graph.approvals import ApprovalQueue, make_ask_human
+        from ziro.runtime.turns import JobMarker, TurnScope
         from ziro.graph.state import collect_turn_reply
         from ziro.io.attachments import build_turn
         from ziro.tools.bootstrap import build_local_registry
@@ -214,6 +224,7 @@ class WorkerPool:
                 job, JobStatus.ERROR, error="host sources unavailable after restart"
             )
             return
+        recovered = job.started_at is not None
         await self._reg.mark(job, JobStatus.RUNNING)
         mcp_manager: McpManager | None = None
         try:
@@ -301,27 +312,53 @@ class WorkerPool:
                     headless=True,  # F33.5: background jobs keep plugin shell hooks inert
                 )
 
-            human, _ = build_turn(
-                job.message, None, profile.load_attachment_config(),
-                profile.load_fs_config(), job.thread_id,
+            checkpoint = await graph.aget_state(cfg) if recovered else None
+            recovering = bool(checkpoint and checkpoint.next and checkpoint.values.get("messages"))
+            human = None
+            # A turn that reached its terminal checkpoint before the crash is finalized, never run again.
+            finished = bool(
+                checkpoint and not checkpoint.next and _last_human_job(checkpoint.values.get("messages")) == job.job_id
             )
+            if not recovering and not finished:
+                human, _ = build_turn(
+                    job.message, None, profile.load_attachment_config(),
+                    profile.load_fs_config(), job.thread_id,
+                )
+                human.additional_kwargs["queue_job_id"] = job.job_id  # recovery tells its own finished turn apart
 
             # Headless interrupt resume — fail-closed, exactly like chat_once.run.
-            invoke_input: "dict | Command" = {"messages": [human], "turn_notices": []}
+            invoke_input: "dict | Command | None" = None if human is None else {"messages": [human], "turn_notices": []}
             log: list[dict] = []
-            result: dict = {}
-            for _ in range(MAX_INTERRUPT_ROUNDS):
-                result = await graph.ainvoke(invoke_input, cfg)
-                interrupts = result.get("__interrupt__")
-                if not interrupts:
-                    break
-                resume = {}
-                for intr in interrupts:
-                    req = InterruptRequest(**intr.value)
-                    resp = render_non_interactive(req)
-                    log.append({"kind": req.kind.value, "action": resp.action})
-                    resume[intr.id] = resume_value(req, resp)
-                invoke_input = Command(resume=resume)
+            result: dict = dict(checkpoint.values) if finished and checkpoint else {}
+            approval_queue = ApprovalQueue()
+            from ziro.graph.journal import close_round
+
+            async def _close_job_round(_thread_id: str) -> None:
+                await close_round(graph, cfg, self._store)
+
+            async with TurnScope(
+                approval_queue, job.thread_id, marker=JobMarker(), on_close=_close_job_round
+            ) as turn:
+                cfg["configurable"].update({
+                    "ask_human": make_ask_human(approval_queue, scope=turn.scope, depth=0, lineage=()),
+                    "session_id": job.thread_id,
+                    "turn_id": turn.turn_id,
+                })
+                for _ in range(0 if finished else MAX_INTERRUPT_ROUNDS):
+                    result = await graph.ainvoke(invoke_input, cfg, durability="sync")
+                    interrupts = result.get("__interrupt__")
+                    if not interrupts:
+                        break
+                    resume = {}
+                    for intr in interrupts:
+                        req = InterruptRequest(**intr.value)
+                        fut = approval_queue.push(req, scope=turn.scope)
+                        resp = await asyncio.wrap_future(fut)
+                        log.append({"kind": req.kind.value, "action": resp.action})
+                        resume[intr.id] = resume_value(req, resp)
+                    invoke_input = Command(resume=resume)
+                log = [{"kind": req.kind.value, "action": resp.action}
+                       for req, resp in approval_queue.turn_log(turn.turn_id)]
 
             await self._reg.mark(
                 job,

@@ -192,6 +192,10 @@ class AgentProfile:
     agent_shell: bool = False
     auto_compact_window: int | None = None
     agent_memory: "AgentMemory | None" = None
+    # F45 4.1: a native child file's ``permissionMode`` and ``hooks:`` (a plugin agent sets neither).
+    permission_mode: str | None = None
+    child_hooks: "HooksConfig | None" = None
+    untrusted_project: bool = False  # the file is in a project that is not trusted: its mode only tightens
     _trusted: bool | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -815,6 +819,8 @@ _REQUIRES_WARNED: set[tuple[str, str]] = set()
 # (agent_id, key) pairs already warned about as an untrusted project's ignored pin.
 _PIN_WARNED: set[tuple[str, str]] = set()
 
+_MODE_WARNED: set[tuple[str, str]] = set()  # (agent_id, what) pairs already warned about: an unknown permissionMode, skipped hooks
+
 # ``.agent.md`` frontmatter an untrusted project's subagent may not set.
 UNTRUSTED_SUBAGENT_PINS = ("model", "provider", "reasoning_effort")
 
@@ -845,7 +851,8 @@ def subagent_profile(
     if unwarned:
         _REQUIRES_WARNED.update((agent_id, u) for u in unwarned)
         _config_log.warning("subagent %s: ignoring unknown requires: %s", agent_id, ", ".join(unwarned))
-    if agent_md_path is not None and _is_within(agent_md_path, _untrusted_project_ziro()):
+    untrusted = agent_md_path is not None and _is_within(agent_md_path, _untrusted_project_ziro())
+    if untrusted:
         # The pins outrank the user's ``model_defaults``, so they wait for trust (#222).
         pinned = [k for k in UNTRUSTED_SUBAGENT_PINS
                   if frontmatter.get(k) is not None and (agent_id, k) not in _PIN_WARNED]
@@ -853,6 +860,20 @@ def subagent_profile(
             _PIN_WARNED.update((agent_id, k) for k in pinned)
             _config_log.warning("subagent %s in an untrusted project: ignoring %s", agent_id, ", ".join(pinned))
         frontmatter = {k: v for k, v in frontmatter.items() if k not in UNTRUSTED_SUBAGENT_PINS}
+    from ziro.hooks.cc import cc_hooks_config
+    from ziro.skills.frontmatter import parse_agent_frontmatter
+
+    agent_fm = parse_agent_frontmatter(frontmatter)
+    child_hooks = cc_hooks_config(agent_fm.hooks, owner=agent_id)
+    if untrusted and child_hooks is not None:  # the file's shell commands wait for trust, like an untrusted hooks.yaml
+        child_hooks = None
+        if (agent_id, "hooks") not in _MODE_WARNED:
+            _MODE_WARNED.add((agent_id, "hooks"))
+            _config_log.warning("subagent %s in an untrusted project: running without its hooks", agent_id)
+    raw_mode = frontmatter.get("permissionMode")
+    if raw_mode is not None and agent_fm.permission_mode is None and (agent_id, str(raw_mode)) not in _MODE_WARNED:
+        _MODE_WARNED.add((agent_id, str(raw_mode)))
+        _config_log.warning("subagent %s: ignoring unknown permissionMode: %s", agent_id, raw_mode)
     return AgentProfile(
         agent_id=agent_id,
         name=_fm_str(frontmatter, "name") or agent_id,
@@ -868,6 +889,9 @@ def subagent_profile(
         omit_agents_md=_fm_bool(frontmatter, "omit_agents_md") or _fm_bool(frontmatter, "omitClaudeMd"),
         definition=definition,
         requires=requires,
+        permission_mode=agent_fm.permission_mode,
+        child_hooks=child_hooks,
+        untrusted_project=untrusted,
     )
 
 

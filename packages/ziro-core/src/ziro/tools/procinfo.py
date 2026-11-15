@@ -28,22 +28,32 @@ def proc_identity(pid: int) -> dict | None:
         return None
 
 
-def is_alive(pid: int, identity: dict | None = None) -> bool:
+def is_alive(pid: int, identity: dict | None = None, *, access_denied_alive: bool = False) -> bool:
     """True if ``pid`` is live AND (when ``identity`` is given) still the SAME
     process. A start-time mismatch ⇒ False: the PID was reused, so the shell we
-    recorded is gone. Never raises."""
-    cur = proc_identity(pid)
-    if cur is None:
+    recorded is gone. Never raises.
+
+    ``access_denied_alive``: a process we may not inspect counts as ALIVE. The
+    turn-open marker asks for it (f45 4.5): "cannot look" must never read as
+    "crashed", since that would offer to resume a turn a live process is running.
+    ``proc_identity`` keeps its own reading (denied ⇒ unknown/dead)."""
+    try:
+        create_time = psutil.Process(pid).create_time()
+    except (psutil.NoSuchProcess, psutil.ZombieProcess):
         return False
+    except psutil.AccessDenied:
+        return access_denied_alive
+    except Exception:  # noqa: BLE001 — callers may conservatively treat unknown owners as alive
+        return access_denied_alive
     if identity is None:
         return True
     # create_time is the reliable discriminator (cmdline can be stripped/altered);
     # compare it with a small epsilon for float/clock jitter across a serialize
-    # round-trip. cmdline is a secondary sanity check when both are present.
+    # round-trip.
     want = identity.get("create_time")
     if want is None:
         return True
-    if abs(float(cur["create_time"]) - float(want)) > 1.0:
+    if abs(float(create_time) - float(want)) > 1.0:
         return False
     return True
 

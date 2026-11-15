@@ -15,6 +15,7 @@ by a *different* process reading the shared Postgres checkpoint).
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -22,19 +23,22 @@ import threading
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Literal, Optional
+from typing import TYPE_CHECKING, Any, Callable, Literal, Optional
 
 from loguru import logger
 from pydantic import BaseModel, Field
+from langchain_core.runnables import RunnableConfig
 
 if TYPE_CHECKING:
     from rich.console import Console
 
+    from ziro.graph.approvals import AskHuman
     from ziro.hooks.models import HookContext
 
 # Bound on the non-interactive resume loop so a node that re-interrupts on a
 # denied action can never wedge automation in an infinite loop.
 MAX_INTERRUPT_ROUNDS = 8
+_EMPTY_CONFIG: RunnableConfig = {}
 
 # ---- F30: notification fire on HITL interrupt ----
 #
@@ -69,7 +73,7 @@ def set_interrupt_hook_runner(runner: object | None) -> None:
     _notified_var.set(set())
 
 
-def _fire_notification(req: "InterruptRequest") -> None:
+def _fire_notification(req: "InterruptRequest", *, dedupe: bool = True) -> None:
     """Fire HookEvent.notification once per unique InterruptRequest.
 
     LangGraph re-runs the code *before* interrupt() on every resume (see
@@ -99,9 +103,10 @@ def _fire_notification(req: "InterruptRequest") -> None:
         sig = f"{kind}|{req.reason}|{payload_key}"
     except Exception:  # noqa: BLE001 — never let payload serialization skip the pause
         sig = f"{kind}|{req.reason}"
-    if sig in seen:  # resume re-runs the pre-interrupt code — fire once per request
+    if dedupe and sig in seen:  # resume re-runs the pre-interrupt code — fire once per request
         return
-    seen.add(sig)
+    if dedupe:
+        seen.add(sig)
     try:
         from ziro.hooks.models import HookEvent, hook_context
 
@@ -139,6 +144,7 @@ class InterruptKind(str, Enum):
     VALIDATION = "validation"             # generic re-prompt / collect-missing-data
     ASK_USER_QUESTION = "ask_user_question"  # LLM-initiated clarifying questions
     PLAN_APPROVAL = "plan_approval"       # modes: exit_plan_mode gate
+    RESUME_TURN = "resume_turn"
 
 
 class InterruptRequest(BaseModel):
@@ -233,6 +239,43 @@ def raise_interrupt(req: InterruptRequest) -> InterruptResponse:
     return InterruptResponse(action=str(resume_value), source="human")
 
 
+def _ask_human(config: RunnableConfig) -> AskHuman | None:
+    configurable = config.get("configurable") or {}
+    return configurable.get("ask_human")
+
+
+def ask(req: InterruptRequest, config: RunnableConfig) -> InterruptResponse:
+    """Ask the configured host in place, or use LangGraph's interrupt fallback."""
+    ask_human = _ask_human(config)
+    if ask_human is None:
+        return raise_interrupt(req)
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        raise RuntimeError("ask() cannot block a thread running an event loop; use aask()")
+    _fire_notification(req, dedupe=False)
+    future = ask_human.push(req)
+    try:
+        return future.result()
+    except concurrent.futures.CancelledError as exc:
+        raise asyncio.CancelledError() from exc
+
+
+async def aask(req: InterruptRequest, config: RunnableConfig) -> InterruptResponse:
+    """Async counterpart to :func:`ask`."""
+    ask_human = _ask_human(config)
+    if ask_human is None:
+        return raise_interrupt(req)
+    _fire_notification(req, dedupe=False)
+    future = ask_human.push(req)
+    try:
+        return await asyncio.wrap_future(future)
+    except concurrent.futures.CancelledError as exc:
+        raise asyncio.CancelledError() from exc
+
+
 # ---- Convenience builders (plan 06 / 07 call these, never interrupt() directly) ----
 
 def request_permission(
@@ -244,6 +287,7 @@ def request_permission(
     options: list[str] | None = None,
     call_id: str | None = None,
     stage: str = "permission",
+    config: RunnableConfig = _EMPTY_CONFIG,
 ) -> InterruptResponse:
     """Plan 06 entry point. Returns the operator's allow/deny/allow_always decision.
     ``reason``/``options`` let an overlay (the git guard) explain the ask and drop
@@ -251,80 +295,111 @@ def request_permission(
     (``permission``, or ``hook`` for a plugin hook's confirmation of the same call) make the
     request id a driver echoes back through ``resume_value``; a replayed answer for any other
     request raises ``MisroutedAnswer``."""
-    return raise_interrupt(
+    return ask(
         InterruptRequest(
             kind=InterruptKind.TOOL_PERMISSION,
             reason=reason or f"Approve tool call: {tool_name}",
             payload={"tool": tool_name, "args": args, **({"call_id": call_id, "request_id": f"{stage}:{call_id}"} if call_id else {})},
-            options=options or ["allow", "deny", "allow_always"],
+            options=options or ["allow", "allow_session", "deny", "allow_always"],
             default_action=default,
-        )
+        ), config
     )
 
 
-def request_handoff(reason: str, context: Optional[dict[str, Any]] = None) -> InterruptResponse:
+async def arequest_permission(
+    tool_name: str, args: dict[str, Any], *, config: RunnableConfig,
+    default: str = "deny", reason: str | None = None, options: list[str] | None = None,
+    call_id: str | None = None, stage: str = "permission",
+) -> InterruptResponse:
+    return await aask(InterruptRequest(
+        kind=InterruptKind.TOOL_PERMISSION, reason=reason or f"Approve tool call: {tool_name}",
+        payload={"tool": tool_name, "args": args,
+                 **({"call_id": call_id, "request_id": f"{stage}:{call_id}"} if call_id else {})},
+        options=options or ["allow", "allow_session", "deny", "allow_always"], default_action=default,
+    ), config)
+
+
+def request_handoff(reason: str, context: Optional[dict[str, Any]] = None, *, config: RunnableConfig = _EMPTY_CONFIG) -> InterruptResponse:
     """Plan 07 entry point. Returns the human operator's authored reply."""
-    return raise_interrupt(
+    return ask(
         InterruptRequest(
             kind=InterruptKind.HANDOFF,
             reason=reason,
             payload=context or {},
             options=[],                  # free-text reply, no fixed options
             default_action="__queue__",  # non-interactive: park for an operator
-        )
+        ), config
     )
 
 
 def request_ask_user_question(
-    questions: list[dict[str, Any]], *, default: str = "__best_effort__"
+    questions: list[dict[str, Any]], config: RunnableConfig = _EMPTY_CONFIG, *, default: str = "__best_effort__"
 ) -> InterruptResponse:
     """Ask-user-question entry point. Returns the human's structured answers
     (``resp.payload["answers"]``) or the best-effort sentinel when no human
     is present (headless drivers)."""
-    return raise_interrupt(
+    return ask(
         InterruptRequest(
             kind=InterruptKind.ASK_USER_QUESTION,
             reason="Agent needs clarification",
             payload={"questions": questions},
             options=[],                 # structured per-question answers, not a flat option list
             default_action=default,
-        )
+        ), config
     )
 
 
-def request_plan_approval(plan: str, *, default: str = "reject") -> InterruptResponse:
+def request_plan_approval(plan: str, config: RunnableConfig = _EMPTY_CONFIG, *, default: str = "reject") -> InterruptResponse:
     """Modes entry point (exit_plan_mode). Returns the human's approve/reject
     decision on a proposed plan before the thread leaves a plan-gate mode."""
-    return raise_interrupt(
+    return ask(
         InterruptRequest(
             kind=InterruptKind.PLAN_APPROVAL,
             reason="Approve plan before execution",
             payload={"plan": plan},
             options=["approve", "reject"],
             default_action=default,
-        )
+        ), config
     )
 
 
 # ---- Driver-side rendering (used by main.py / chat_once.py) ----
 
-def render_interactive(req: InterruptRequest, console: "Console | None" = None) -> InterruptResponse:
+def render_interactive(
+    req: InterruptRequest,
+    console: "Console | None" = None,
+    read_line: "Callable[[str], str] | None" = None,
+) -> InterruptResponse:
     """Render an interrupt request at an interactive terminal and collect a decision.
 
     ``console`` is a ``rich.Console`` (optional); falls back to builtin ``input()``.
     """
+    line_reader = read_line or (console.input if console is not None else input)
+    if req.kind == InterruptKind.RESUME_TURN and console is not None:
+        console.print("The last turn on this thread was cut off.")
+        for call in req.payload.get("finished_calls", []):
+            console.print(f"  {call}")
+    elif req.kind == InterruptKind.RESUME_TURN:
+        print("The last turn on this thread was cut off.")
+        for call in req.payload.get("finished_calls", []):
+            print(f"  {call}")
     if req.kind == InterruptKind.ASK_USER_QUESTION:
-        return _render_ask_user_question(req, console)
+        return _render_ask_user_question(req, console, read_line=line_reader)
     if req.kind == InterruptKind.PLAN_APPROVAL:
-        return _render_plan_approval(req, console)
+        return _render_plan_approval(req, console, read_line=line_reader)
+
+    if "allow_session" in req.options:
+        say = console.print if console is not None else print
+        say("allow_session: Allow every call of this tool for this session, all agents. "
+            "Lasts until this thread is deleted.")
 
     prompt = _format_prompt(req)
     if console is not None:
         console.print(prompt)
-        raw = console.input("[bold yellow]Decision:[/bold yellow] ").strip()
+        raw = line_reader("[bold yellow]Decision:[/bold yellow] ").strip()
     else:
         print(prompt)
-        raw = input("Decision: ").strip()
+        raw = line_reader("Decision: ").strip()
 
     if req.kind == InterruptKind.HANDOFF:
         # Handoff: the whole line is the operator's authored reply.
@@ -333,17 +408,22 @@ def render_interactive(req: InterruptRequest, console: "Console | None" = None) 
     # Permission/validation: map the typed answer to an option, default on blank.
     choice = raw.lower() or (req.default_action or "deny")
     if req.options and choice not in req.options:
-        choice = req.default_action or req.options[-1]
+        say = console.print if console is not None else print
+        while choice not in req.options:
+            say(f"{raw} was not sent to chat; choose one of: {', '.join(req.options)}")
+            raw = line_reader("Decision: ").strip()
+            choice = raw.lower() or (req.default_action or "deny")
     return InterruptResponse(action=choice, source="human")
 
 
 def _render_ask_user_question(
-    req: InterruptRequest, console: "Console | None" = None
+    req: InterruptRequest, console: "Console | None" = None,
+    *, read_line: "Callable[[str], str] | None" = None,
 ) -> InterruptResponse:
     """One question at a time: numbered options, comma-separated for multi-select,
     blank defaults to the first option, any non-numeric line is free-text "Other"."""
     say = console.print if console is not None else print
-    ask = (lambda p: console.input(p)) if console is not None else input
+    ask = read_line or (console.input if console is not None else input)
 
     answers: dict[str, list[str] | str] = {}
     for q in req.payload.get("questions", []):
@@ -369,13 +449,14 @@ def _render_ask_user_question(
 
 
 def _render_plan_approval(
-    req: InterruptRequest, console: "Console | None" = None
+    req: InterruptRequest, console: "Console | None" = None,
+    *, read_line: "Callable[[str], str] | None" = None,
 ) -> InterruptResponse:
     """Print the plan, read one line: y/yes/approve → approve, anything else
     (including blank) → reject (fail-closed, mirrors the non-interactive default)."""
     plan = req.payload.get("plan", "")
     say = console.print if console is not None else print
-    ask = (lambda p: console.input(p)) if console is not None else input
+    ask = read_line or (console.input if console is not None else input)
 
     say(f"\n[bold yellow]Plan:[/bold yellow]\n{plan}" if console else f"\nPlan:\n{plan}")
     raw = ask("Approve this plan? [y/N]: ").strip().lower()
@@ -390,6 +471,8 @@ def render_non_interactive(req: InterruptRequest) -> InterruptResponse:
     Configurable via ``CHAT_ONCE_INTERRUPT_DEFAULT`` for callers that prefer
     auto-allow in trusted automation.
     """
+    if req.kind == InterruptKind.RESUME_TURN:
+        return InterruptResponse(action="leave", source="policy")
     forced = os.getenv("CHAT_ONCE_INTERRUPT_DEFAULT")  # e.g. "allow" | "deny" | "queue"
     action = forced or req.default_action or "deny"
     source: Literal["human", "auto_deny", "timeout", "policy"] = (

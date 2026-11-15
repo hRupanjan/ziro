@@ -1,3 +1,4 @@
+import functools
 import json
 import shutil
 from contextlib import asynccontextmanager
@@ -18,14 +19,19 @@ async def get_checkpointer():
     data_dir = resolve_workspace_data_dir()
     data_dir.mkdir(parents=True, exist_ok=True)
     if config.use_production():
-        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+        from ziro.subagents.records import PostgresSpawnRecords
 
-        async with AsyncPostgresSaver.from_conn_string(config.get_database_url()) as cp:
+        async with _postgres_saver_class().from_conn_string(config.get_database_url()) as cp:
             await cp.setup()
+            cp.spawn_records = PostgresSpawnRecords(config.get_database_url())
+            await cp.spawn_records.setup()
             yield cp
     else:
+        from ziro.subagents.records import SqliteSpawnRecords
+
         async with RetainingSqliteSaver.from_conn_string(str(data_dir / "checkpoints.db")) as cp:
             await cp.maintain(data_dir)
+            cp.spawn_records = SqliteSpawnRecords(data_dir / "checkpoints.db")
             yield cp
 
 
@@ -34,6 +40,21 @@ def _source(metadata: bytes | None) -> str | None:
         return json.loads(metadata or b"{}").get("source")
     except ValueError:
         return None
+
+
+async def _running_children(saver: object, thread_id: str) -> set[str]:
+    """The ``running`` child threads a delete of ``thread_id`` must keep: none when it is a root thread
+    (deleting the root deletes its records first, and everything under it goes)."""
+    records = getattr(saver, "spawn_records", None)
+    if records is None:
+        return set()
+    if "::sub::" not in thread_id:
+        from ziro.state.threads_index import load_index
+
+        user = (load_index().get(thread_id) or {}).get("user")  # the records of this workspace and user only
+        await records.delete_root(thread_id, str(resolve_workspace_data_dir()), user if isinstance(user, str) else None)
+        return set()
+    return await records.running_child_threads()
 
 
 class RetainingSqliteSaver(AsyncSqliteSaver):
@@ -94,12 +115,18 @@ class RetainingSqliteSaver(AsyncSqliteSaver):
             pass
 
     async def adelete_thread(self, thread_id: str) -> None:
+        running = await _running_children(self, thread_id)
+        if thread_id in running:  # a running child's checkpoints are its recovery (6.5)
+            return
         await super().adelete_thread(thread_id)
         prefix = f"{thread_id}::sub::"
         bounds = (prefix, prefix[:-1] + ";")  # every id starting with the prefix (";" follows ":")
+        keep = ", ".join("?" for _ in running)
         async with self.lock:
             for table in ("checkpoints", "writes"):
-                await self.conn.execute(f"DELETE FROM {table} WHERE thread_id >= ? AND thread_id < ?", bounds)
+                await self.conn.execute(
+                    f"DELETE FROM {table} WHERE thread_id >= ? AND thread_id < ?"
+                    + (f" AND thread_id NOT IN ({keep})" if running else ""), (*bounds, *running))
             await self.conn.commit()
         await self._reclaim()
 
@@ -134,6 +161,22 @@ class RetainingSqliteSaver(AsyncSqliteSaver):
 
     async def _sweep(self) -> None:
         """Apply turn retention to every thread, and drop subagent children whose parent is gone."""
+        running_children: set[str] = set()
+        async with self.conn.execute(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='spawn_record'"
+        ) as cur:
+            has_records = await cur.fetchone() != (0,)
+        if has_records:
+            async with self.conn.execute(
+                "SELECT configurable FROM spawn_record WHERE status='running'"
+            ) as cur:
+                for (raw,) in await cur.fetchall():
+                    try:
+                        thread_id = json.loads(raw or "{}").get("thread_id")
+                        if isinstance(thread_id, str):
+                            running_children.add(thread_id)
+                    except (TypeError, ValueError):
+                        continue
         rows: dict[str, dict[str, tuple[str | None, str | None]]] = {}
         async with self.conn.execute(
             "SELECT thread_id, checkpoint_id, parent_checkpoint_id, metadata FROM checkpoints "
@@ -149,10 +192,33 @@ class RetainingSqliteSaver(AsyncSqliteSaver):
             async with self.conn.execute("SELECT DISTINCT thread_id FROM checkpoints") as cur:
                 saved = {r[0] for r in await cur.fetchall()}
             for tid in saved:
-                if "::sub::" in tid and tid.split("::sub::", 1)[0] not in saved:
+                if tid not in running_children and "::sub::" in tid and tid.split("::sub::", 1)[0] not in saved:
                     for table in ("checkpoints", "writes"):
                         await self.conn.execute(f"DELETE FROM {table} WHERE thread_id = ?", (tid,))
                     await self.conn.commit()
+
+
+@functools.cache
+def _postgres_saver_class():
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+    class RetainingPostgresSaver(AsyncPostgresSaver):
+        """Postgres saver that also removes namespaced child checkpoints (a saver, so ``build_graph`` takes it)."""
+
+        async def adelete_thread(self, thread_id: str) -> None:
+            running = await _running_children(self, thread_id)
+            if thread_id in running:
+                return
+            await super().adelete_thread(thread_id)
+            keep = list(running)
+            async with self._cursor(pipeline=True) as cur:
+                for table in ("checkpoints", "checkpoint_blobs", "checkpoint_writes"):
+                    # starts_with is a literal prefix: "_" and "%" in a thread id are not wildcards
+                    await cur.execute(
+                        f"DELETE FROM {table} WHERE starts_with(thread_id, %s) AND NOT (thread_id = ANY(%s))",
+                        (f"{thread_id}::sub::", keep))
+
+    return RetainingPostgresSaver
 
 
 async def purge_thread(thread_id: str) -> None:
@@ -185,6 +251,13 @@ async def delete_thread(thread_id: str, *, checkpointer=None, store=None) -> boo
     from ziro.state.threads_index import delete_entry, fork_ancestors, fork_sources, load_index
 
     lineage = fork_ancestors(thread_id)  # read before the entry goes
+    if store is not None:
+        from ziro.permissions.store import clear_session_grants
+
+        try:
+            clear_session_grants(store, thread_id)
+        except Exception:  # noqa: BLE001 - deletion remains best-effort
+            pass
     # a fork's copied messages still point at its ancestors' media (F44)
     sources = fork_sources()
     if thread_id not in sources:

@@ -20,7 +20,6 @@ from ziro.plugins.text import printable_ascii
 from ziro_cli.commands.registry import Command, CommandRegistry, CommandResult
 from ziro_cli.commands.session import ChatSession
 from ziro.core.agent_profiles import list_agent_profiles
-from ziro.graph.interrupts import render_interactive
 from ziro.graph.state import extract_text, is_synthetic_human
 
 if TYPE_CHECKING:
@@ -650,7 +649,9 @@ def _model(session: ChatSession, arg: str, console: Console) -> CommandResult:
         try:
             await session.rebuild_for_model(
                 arg, source="command",
-                approve=lambda req: asyncio.to_thread(render_interactive, req, console))
+                approve=lambda req: asyncio.wrap_future(
+                    session.approval_queue.push(req, scope="session")
+                ))
         except ModelSwitchRefused as exc:
             console.print(f"[yellow]Model switch refused: {escape(str(exc))}[/yellow]")
             return

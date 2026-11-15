@@ -15,10 +15,11 @@ path, and the single-shot ``chat_once`` all funnel their turn through
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sys
 import uuid
 from collections.abc import Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Literal, Optional, cast
 
@@ -29,6 +30,8 @@ from loguru import logger
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+    from ziro.runtime.turns import IndexMarker
 
     from langchain_core.callbacks import BaseCallbackHandler
     from langchain_core.language_models import BaseChatModel
@@ -52,6 +55,7 @@ if TYPE_CHECKING:
     from ziro.tools.registry import ToolRegistry
 
 from ziro.graph.graph import build_graph
+from ziro.graph.journal import close_round
 from ziro.graph.interrupts import (
     MAX_INTERRUPT_ROUNDS,
     InterruptRequest,
@@ -84,8 +88,8 @@ _TITLE_TASKS: set = set()
 
 # An interrupt renderer maps a request → a response. Sync (render_interactive /
 # render_non_interactive) or async (the TUI modal awaits a human button press).
-Renderer = Callable[
-    [InterruptRequest], "InterruptResponse | Awaitable[InterruptResponse]"
+Renderer = Callable[[InterruptRequest], "InterruptResponse"] | Callable[
+    [InterruptRequest], "Awaitable[InterruptResponse]"
 ]
 EventSink = Callable[[dict], None]  # TUI-only: incremental stream/state events
 
@@ -353,6 +357,9 @@ class TurnRunner:
         # nothing to clear. Captured before the fallback below overwrites it.
         resuming_thread = thread_id is not None
         self.thread_id = thread_id or uuid.uuid4().hex
+        from ziro.graph.approvals import ApprovalQueue
+
+        self.queue = ApprovalQueue()
         # fs_policy.yaml: loaded once here (mirrors attach_cfg/plugin_gate below) so
         # both the clear-on-resume check right below and the launch GC sweep in
         # session() can read it without a second profile round-trip.
@@ -384,7 +391,7 @@ class TurnRunner:
         self.modes_config = self._load_modes_config()
         from ziro.state.threads_index import thread_mode
 
-        self.mode = mode or thread_mode(self.thread_id)
+        self.mode = mode or thread_mode(self.thread_id, self.modes_config.start_name())
         self.active_provider, self.active_model = self._resolve_provider_model()
         self.attach_cfg = self.profile.load_attachment_config()
         # plugin-config: the plugin policy ceiling for this agent, resolved ONCE
@@ -399,6 +406,7 @@ class TurnRunner:
             register_preapproved(self.plugin_gate)
         except Exception:  # noqa: BLE001 — never break a build on a marketplace
             pass
+        self.left_cut_off = False  # set by resume_pending when it found a cut-off turn and left it
         self.graph: "CompiledStateGraph | None" = None
         self._store: "BaseStore | None" = None
         self._checkpointer: "BaseCheckpointSaver | None" = None
@@ -456,6 +464,7 @@ class TurnRunner:
             "recursion_limit": _foreground_recursion_limit(getattr(self, "profile", None)),
             "configurable": {
                 "thread_id": self.thread_id,
+                "session_id": self.thread_id,
                 "user_id": self.user_id,
                 "agent_id": self.profile.agent_id,
                 # Gateway seam: memory/scratch resolvers read this instead of
@@ -550,7 +559,7 @@ class TurnRunner:
         from ziro.state.threads_index import set_thread_mode, thread_mode
 
         self.modes_config = self._load_modes_config()
-        self.mode = thread_mode(self.thread_id)
+        self.mode = thread_mode(self.thread_id, self.modes_config.start_name())
         if (
             self.modes_config.enabled
             and self.modes_config.modes
@@ -609,7 +618,7 @@ class TurnRunner:
         (one ``threads.json`` read); the caller repaints the badge on ``True``."""
         from ziro.state.threads_index import thread_mode
 
-        new = thread_mode(self.thread_id)
+        new = thread_mode(self.thread_id, self.modes_config.start_name())
         if new and new != self.mode:
             self.mode = new
             return True
@@ -897,6 +906,10 @@ class TurnRunner:
             try:
                 yield self
             finally:
+                from ziro.runtime.turns import release_own_turn
+
+                release_own_turn(self.thread_id, getattr(getattr(self, "_checkpointer", None), "spawn_records", None))
+                self.queue.close()
                 # D56: the plugin monitors stop FIRST, before any long await: a
                 # slow teardown (an extraction drain, a session_end hook) must
                 # never leave a monitor process alive, and a monitor leads its
@@ -933,6 +946,15 @@ class TurnRunner:
         Must never raise: a broken/misconfigured hook must not break cleanup."""
         await afire_session_end(self.profile, getattr(self, "thread_id", None), reason=reason,
                                 runner=getattr(self, "_hook_runner", None), channel=getattr(self, "events", None))
+
+    async def open_session(self, render: Renderer) -> asyncio.Task[None]:
+        """Start the queue consumer for headless and SDK style session hosts."""
+        from ziro.graph.approvals import consume
+
+        task = asyncio.create_task(consume(self.queue, render))
+        while self.queue.consumers == 0:
+            await asyncio.sleep(0)
+        return task
 
     def _stop_monitors(self) -> None:
         """D56: plugin monitors stop at session end. Never raises.
@@ -1113,6 +1135,9 @@ class TurnRunner:
         prev = (self.active_provider, self.active_model)
         self._close_bash_session()  # must precede the reassign — it reads thread_id
         old_thread = getattr(self, "thread_id", "")
+        from ziro.runtime.turns import release_own_turn
+
+        release_own_turn(old_thread, getattr(getattr(self, "_checkpointer", None), "spawn_records", None))
         self.thread_id = thread_id
         self.pending_macro = None  # a queued macro belongs to the thread it was typed in
         self.pending_plugin_trust = None
@@ -1503,17 +1528,54 @@ class TurnRunner:
     ) -> TurnResult:
         """THE single copy of the interrupt-aware resume loop. Bounded for safety
         (it was unbounded in main.py — the TUI inherits the chat_once bound)."""
-        invoke_input: "dict | Command" = {"messages": [human], "turn_notices": []}
+        from ziro.graph.approvals import consume, make_ask_human
+        from ziro.runtime.turns import TurnScope
+
+        async with TurnScope(
+            self.queue, self.thread_id, marker=self._marker(), on_close=self._close_round,
+        ) as scope:
+            self._config["configurable"].update({
+                "ask_human": make_ask_human(self.queue, scope=scope.scope, depth=0, lineage=()),
+                "session_id": self.thread_id,
+                "turn_id": scope.turn_id,
+            })
+            consumer: asyncio.Task[None] | None = None
+            if self.queue.consumers == 0:
+                consumer = asyncio.create_task(consume(self.queue, renderer))
+                while self.queue.consumers == 0:
+                    await asyncio.sleep(0)
+            try:
+                result = await self._run_turn(human, renderer=renderer, on_event=on_event)
+                result.interrupts = [
+                    {"kind": req.kind.value, "reason": req.reason, "action": resp.action,
+                     "source": resp.source}
+                    for req, resp in self.queue.turn_log(scope.turn_id)
+                ]
+                result.interrupted = bool(result.interrupts)
+                return result
+            finally:
+                if consumer is not None:
+                    consumer.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await consumer
+                self.queue.drop_turn_log(scope.turn_id)
+
+    async def _run_turn(
+        self, human: "HumanMessage | None", *, renderer: Renderer, on_event: EventSink | None = None
+    ) -> TurnResult:
+        """Drive a turn inside the queue scope established by ``run_turn``."""
+        invoke_input: "dict | Command | None" = None if human is None else {"messages": [human], "turn_notices": []}
         interrupt_log: list[dict] = []
         result: dict = {}
         await self._await_mcp()
         async with self._turn_overrides(getattr(human, "additional_kwargs", {}).get(TURN_OVERRIDES_KEY)):
             for _ in range(MAX_INTERRUPT_ROUNDS):
                 try:
-                    result = await self._invoke(invoke_input, on_event)
+                    result = await self._invoke(cast("dict | Command", invoke_input), on_event)
                 except GraphRecursionError:
                     # F27: the graph hit the super-step bound (a stuck loop). Surface the
                     # partial work + a readable notice instead of an opaque crash.
+                    await self._close_round(self.thread_id)
                     result = await self._recursion_limited_result()
                     break
                 interrupts = result.get("__interrupt__")
@@ -1522,9 +1584,15 @@ class TurnRunner:
                 resume_map = {}
                 for intr in interrupts:
                     req = InterruptRequest(**intr.value)
-                    resp = renderer(req)
-                    if hasattr(resp, "__await__"):  # async TUI modal
-                        resp = await resp  # type: ignore[misc]
+                    responder = self._config.get("configurable", {}).get("ask_human")
+                    if responder is None:
+                        resp = renderer(req)
+                        if not isinstance(resp, InterruptResponse):
+                            resp = await cast(Awaitable[InterruptResponse], resp)
+                    else:
+                        from ziro.graph.approvals import AskHuman
+
+                        resp = await asyncio.wrap_future(cast(AskHuman, responder).push(req))
                     interrupt_log.append(
                         {
                             "kind": req.kind.value,
@@ -1547,10 +1615,11 @@ class TurnRunner:
         try:
             from ziro.state.threads_index import record_turn
 
-            record_turn(
-                self.thread_id, self.user_id, self.profile.agent_id, human,
-                flavour=self.flavour,
-            )
+            if human is not None:
+                record_turn(
+                    self.thread_id, self.user_id, self.profile.agent_id, human,
+                    flavour=self.flavour,
+                )
         except Exception:  # noqa: BLE001 — metadata write must never break a turn
             pass
         # Plugin auto-update (D25): interactive sessions only, once per process, on its own
@@ -1569,7 +1638,7 @@ class TurnRunner:
                 from ziro.state.threads_index import title_from_content
 
                 task = asyncio.get_running_loop().create_task(maybe_title_thread(
-                    self.thread_id, self.profile, title_from_content(human), reply,
+                    self.thread_id, self.profile, title_from_content(human) if human is not None else "Recovered turn", reply,
                     provider=self.active_provider, model=self.active_model,
                 ))
                 _TITLE_TASKS.add(task)
@@ -1589,6 +1658,64 @@ class TurnRunner:
             recursion_limited=bool(result.get("recursion_limited")),
             notices=list(result.get("turn_notices") or []),
         )
+
+    def _marker(self) -> "IndexMarker":
+        """The turn-open marker; with spawn records it also holds this thread's lease (F45 6.2)."""
+        from ziro.runtime.turns import IndexMarker
+
+        return IndexMarker(self.thread_id, getattr(getattr(self, "_checkpointer", None), "spawn_records", None), self.user_id)
+
+    async def _close_round(self, _thread_id: str) -> None:
+        if self.graph is not None:
+            await close_round(self.graph, self._config, self._store)
+
+    async def resume_pending(
+        self,
+        renderer: Renderer | None = None,
+        on_event: EventSink | None = None,
+        on_continue: Callable[[], Awaitable[None]] | None = None,
+    ) -> TurnResult | None:
+        """Offer a dead owner's unfinished turn and continue only after consent.
+
+        ``on_event`` streams the continued turn like ``run_turn``'s; ``on_continue`` is awaited once the
+        user has chosen to continue, so a front-end can show the turn as running only then.
+
+        ``left_cut_off`` tells the caller a cut-off turn was found and left (``print_once`` says so
+        itself: this runs on the queue's thread and must not print)."""
+        from ziro.graph.approvals import consume, make_ask_human
+        from ziro.runtime.turns import TurnScope, offer_cut_off
+        from ziro.subagents.recovery import child_recovery
+
+        assert self.graph is not None
+        self.left_cut_off = False
+        consumer = None
+        if self.queue.consumers == 0:
+            consumer = asyncio.create_task(consume(self.queue, renderer or render_non_interactive))
+            while self.queue.consumers == 0:
+                await asyncio.sleep(0)
+        try:
+            outcome = await offer_cut_off(
+                self.queue, self.graph, self._config, self._store, self.thread_id,
+                children=child_recovery(self.spawn_ctx, self.profile, self._config, self.queue, self.thread_id))
+            self.left_cut_off = outcome == "left"
+            if outcome != "continue":
+                return None
+            if on_continue is not None:
+                await on_continue()
+            async with TurnScope(
+                self.queue, self.thread_id, marker=self._marker(),
+                on_close=self._close_round,
+            ) as scope:
+                self._config["configurable"].update({
+                    "ask_human": make_ask_human(self.queue, scope=scope.scope, depth=0, lineage=()),
+                    "session_id": self.thread_id, "turn_id": scope.turn_id,
+                })
+                return await self._run_turn(None, renderer=renderer or render_non_interactive, on_event=on_event)
+        finally:
+            if consumer is not None:
+                consumer.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await consumer
 
     async def _recursion_limited_result(self) -> dict:
         """F27: build a graceful turn result after a GraphRecursionError — the last
@@ -1645,10 +1772,10 @@ class TurnRunner:
         """ainvoke when no sink; astream (incremental) when the TUI wants events."""
         assert self.graph is not None  # only invoked inside an open session()
         if on_event is None:
-            return await self.graph.ainvoke(invoke_input, config=self._config)
+            return await self.graph.ainvoke(invoke_input, config=self._config, durability="sync")
         final: dict = {}
         async for mode, chunk in self.graph.astream(
-            invoke_input, config=self._config, stream_mode=["messages", "values"]
+            invoke_input, config=self._config, stream_mode=["messages", "values"], durability="sync"
         ):
             if mode == "values":
                 # values-mode chunk is the full state dict (astream's union return
@@ -1791,7 +1918,21 @@ async def print_once(
         done: list[tuple[str, str, str]] = []
         runner._subagent_done_sink = lambda rid, aid, st: done.append((rid, aid, st))
         human, _ = runner.make_human(message, attach, outside_media=typed)
-        res = await runner.run_turn(human, renderer=render_non_interactive)
+        open_session = getattr(runner, "open_session", None)
+        approval_consumer = (
+            await open_session(render_non_interactive) if open_session is not None else None
+        )
+        try:
+            if hasattr(runner, "resume_pending"):
+                await runner.resume_pending(render_non_interactive)
+                if getattr(runner, "left_cut_off", False):
+                    print("[ziro] The last turn on this thread was cut off and was not continued", file=sys.stderr)
+            res = await runner.run_turn(human, renderer=render_non_interactive)
+        finally:
+            if approval_consumer is not None:
+                approval_consumer.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await approval_consumer
         turns = [res, *await _drain_background(runner, done)]
         shown = [await runner.display_reply(t) for t in turns]
     # One -p call may run follow-up turns; the JSON describes all of them, so a

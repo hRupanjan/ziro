@@ -113,6 +113,19 @@ async def test_grant_load_failure_means_no_grants():
     assert (await sb.block_verdict(s, "echo")).action == "deny"
 
 
+async def test_session_grant_applies_to_plugin_shell_block():
+    from langgraph.store.memory import InMemoryStore
+    from ziro.permissions.store import save_session_grant
+
+    s, _ = _session(PermissionPolicy(allow=["shell:run_shell"], ask=["shell:*"]))
+    store = InMemoryStore()
+    s.store = store
+    s.config["configurable"]["session_id"] = "root"
+    save_session_grant(store, "root", "shell:run_shell", "human")
+
+    assert (await sb.block_verdict(s, "echo hi")).action == "allow"
+
+
 def test_shell_request_sanitizes_plugin_text():
     req = sb.shell_request("ev\x1bil/mp‮", "echo a\x1b[31m\tb\r\nc\u00e9")
     assert "\x1b" not in req.reason and "‮" not in req.reason

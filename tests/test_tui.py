@@ -17,6 +17,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+import pytest
+
+from ziro.graph.approvals import ApprovalQueue
 from ziro.runtime.runner import TurnResult
 from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 from ziro.modes.models import ModeSpec, ModesConfig
@@ -107,11 +110,22 @@ class _FakeCapabilityManager:
         return self.add_result if self.add_result is not None else _FakeAddResult()
 
 
+def _shown(cls, req, **kw):
+    """A modal built the way the app builds one: from a queued Pending and its queue."""
+    q = ApprovalQueue()
+    q.attach_consumer()
+    q.push(req, scope="session")
+    pending = q.next()
+    assert pending is not None
+    return cls(pending, q, **kw)
+
+
 @dataclass
 class _FakeRunner:
     """Minimal stand-in exposing the surface ``ZiroTUI`` reads."""
 
     profile: _FakeProfile = field(default_factory=_FakeProfile)
+    queue: ApprovalQueue = field(default_factory=ApprovalQueue)
     thread_id: str = "t1"
     user_id: str = "u1"
     active_model: str = "fake-model"
@@ -940,7 +954,7 @@ async def test_approval_modal_button_dismisses_with_response():
         result: dict = {}
 
         async def push_and_wait():
-            result["value"] = await app.push_screen_wait(ApprovalModal(req))
+            result["value"] = await app.push_screen_wait(_shown(ApprovalModal, req))
 
         app.run_worker(push_and_wait())
         await pilot.pause()
@@ -972,15 +986,15 @@ async def test_approval_modal_shows_plugin_command_chip():
                 payload={"tool": "shell:run_shell", **extra},
                 options=["allow", "deny"], default_action="deny")
 
-        app.run_worker(app.push_screen_wait(ApprovalModal(
-            _req(chip="plugin [b]command", plugin_id="local/mp", args={"command": "echo [/oops]"}))))
+        app.run_worker(app.push_screen_wait(_shown(
+            ApprovalModal, _req(chip="plugin [b]command", plugin_id="local/mp", args={"command": "echo [/oops]"}))))
         await pilot.pause()
         assert "[/oops]" in str(app.screen.query_one("#detail").render())
         assert "PLUGIN [B]COMMAND" in str(app.screen.query_one("#chip").render())
         app.screen.action_cancel()
         await pilot.pause()
 
-        app.run_worker(app.push_screen_wait(ApprovalModal(_req())))
+        app.run_worker(app.push_screen_wait(_shown(ApprovalModal, _req())))
         await pilot.pause()
         assert len(app.screen.query("#chip")) == 0
 
@@ -1002,7 +1016,7 @@ async def test_approval_modal_arrow_keys_reach_other_options():
         result: dict = {}
 
         async def push_and_wait():
-            result["value"] = await app.push_screen_wait(ApprovalModal(req))
+            result["value"] = await app.push_screen_wait(_shown(ApprovalModal, req))
 
         app.run_worker(push_and_wait())
         from textual.widgets import Button
@@ -1036,13 +1050,40 @@ async def test_approval_modal_escape_denies():
         result: dict = {}
 
         async def push_and_wait():
-            result["value"] = await app.push_screen_wait(ApprovalModal(req))
+            result["value"] = await app.push_screen_wait(_shown(ApprovalModal, req))
 
         app.run_worker(push_and_wait())
         await pilot.pause()
         await pilot.press("escape")
         await pilot.pause()
         assert result["value"] == InterruptResponse(action="deny", source="human")
+
+
+async def test_approval_modal_labels_session_grant():
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        req = InterruptRequest(
+            kind=InterruptKind.TOOL_PERMISSION,
+            reason="Approve tool call: custom:deploy",
+            options=["allow", "allow_session", "deny"],
+            default_action="deny",
+        )
+        result: dict = {}
+
+        async def push_and_wait():
+            result["value"] = await app.push_screen_wait(_shown(ApprovalModal, req))
+
+        app.run_worker(push_and_wait())
+        await pilot.pause()
+        from textual.widgets import Button, Static
+
+        button = app.screen.query_one("#opt-allow_session", Button)
+        assert str(button.label) == "Allow for session"
+        assert any("Lasts until this thread is deleted." in str(widget.render())
+                   for widget in app.screen.query(Static))
+        app.screen.action_cancel()
+        await pilot.pause()
 
 
 async def test_working_indicator_toggles_display():
@@ -1663,7 +1704,7 @@ async def test_handoff_send_button_dismisses_with_text():
         result: dict = {}
 
         async def push_and_wait():
-            result["value"] = await app.push_screen_wait(ApprovalModal(req))
+            result["value"] = await app.push_screen_wait(_shown(ApprovalModal, req))
 
         app.run_worker(push_and_wait())
         await pilot.pause()
@@ -3123,7 +3164,7 @@ async def test_approval_modal_handoff_input_dismisses_with_text():
         result: dict = {}
 
         async def push_and_wait():
-            result["value"] = await app.push_screen_wait(ApprovalModal(req))
+            result["value"] = await app.push_screen_wait(_shown(ApprovalModal, req))
 
         app.run_worker(push_and_wait())
         await pilot.pause()
@@ -3226,19 +3267,20 @@ class _ErroringWhileModalOpenRunner(_FakeRunner):
             options=["allow", "deny"],
             default_action="deny",
         )
-        resp = renderer(req)
-        if hasattr(resp, "__await__"):
-            asyncio.ensure_future(resp)   # show the modal, don't await the human
+        # Like TurnRunner.run_turn: the prompt is a turn-scope queue item, cancelled when the turn ends.
+        self.queue.push(req, scope="turn:t1")
+        try:
             deadline = time.monotonic() + 5.0
             while not self.modal_seen.is_set() and time.monotonic() < deadline:
                 await asyncio.sleep(0.01)  # bounded: still errors if the modal never shows
             raise RuntimeError("boom while modal open")
-        return TurnResult(thread_id=self.thread_id, agent_id="fake", reply="x")
+        finally:
+            self.queue.cancel_scope("turn:t1")
 
 
 async def test_turn_error_while_modal_open_is_cleaned_up_automatically():
     """A turn that errors while an approval modal is open must not orphan it — the
-    _drive finally pops a still-open approval modal so nav recovers with no keypress."""
+    turn scope cancels its approval items, which closes the modal so nav recovers with no keypress."""
     loop = asyncio.new_event_loop()
     t = threading.Thread(target=loop.run_forever, daemon=True)
     t.start()
@@ -3265,7 +3307,7 @@ async def test_turn_error_while_modal_open_is_cleaned_up_automatically():
                 "approval modal never shown"
             runner.modal_seen.set()  # observed → let the turn error underneath it
 
-            # Then the turn errors (mid-modal) and _drive's finally must pop the modal.
+            # Then the turn errors (mid-modal) and its scope's cancellation must close the modal.
             await _wait_until(
                 lambda: not app._turn_active and not isinstance(app.screen, ApprovalModal)
             )
@@ -3307,7 +3349,7 @@ async def test_question_modal_single_select_submit_dismisses_with_answer():
         result: dict = {}
 
         async def push_and_wait():
-            result["value"] = await app.push_screen_wait(QuestionModal(req))
+            result["value"] = await app.push_screen_wait(_shown(QuestionModal, req))
 
         app.run_worker(push_and_wait())
         await pilot.pause()
@@ -3358,7 +3400,7 @@ async def test_question_modal_single_select_toggling_second_option_deselects_fir
         await pilot.pause()
 
         async def push_and_wait():
-            await app.push_screen_wait(QuestionModal(req))
+            await app.push_screen_wait(_shown(QuestionModal, req))
 
         app.run_worker(push_and_wait())
         await pilot.pause()
@@ -3401,7 +3443,7 @@ async def test_question_modal_escape_answers_with_first_options():
         result: dict = {}
 
         async def push_and_wait():
-            result["value"] = await app.push_screen_wait(QuestionModal(req))
+            result["value"] = await app.push_screen_wait(_shown(QuestionModal, req))
 
         app.run_worker(push_and_wait())
         await pilot.pause()
@@ -4123,9 +4165,17 @@ def _shell_macro_app(monkeypatch):
 async def _press_option(app, pilot, option: str = "allow"):
     """Press an approval modal option once it is laid out: a coordinate click on a fresh modal
     misses under load (the macro then never runs)."""
+    from textual.css.query import NoMatches
     from textual.widgets import Button
 
-    button = app.screen.query_one(f"#opt-{option}", Button)
+    button = None
+    for _ in range(100):  # the modal is the active screen before its buttons are composed
+        try:
+            button = app.screen.query_one(f"#opt-{option}", Button)
+            break
+        except NoMatches:
+            await pilot.pause()
+    assert button is not None, f"approval option {option!r} never appeared on {app.screen!r}"
     for _ in range(100):
         if button.region:
             break
@@ -4367,3 +4417,384 @@ async def test_a_line_typed_during_a_utility_command_runs_when_it_ends_and_the_p
         assert [r.content for r in runner.runs] == ["typed during the commit"]
         assert app._pending_input == []
         assert refreshed == [True]
+
+
+# ---- F45 task 0.5: one approval modal fed by the queue ----
+
+
+def _perm(reason: str = "Approve tool call: run_shell") -> InterruptRequest:
+    return InterruptRequest(
+        kind=InterruptKind.TOOL_PERMISSION, reason=reason, payload={"tool": "run_shell"},
+        options=["allow", "deny"], default_action="deny",
+    )
+
+
+def _stepping_clock():
+    """Advances 1s per call: the unsolicited-Enter guard (0.5s) is always past."""
+    ticks = iter(range(10**6))
+    return lambda: float(next(ticks))
+
+
+def _push_from_thread(queue, req, *, scope="turn:t1", depth=0, lineage=()):
+    box: dict = {}
+
+    def run():
+        box["fut"] = queue.push(req, scope=scope, depth=depth, lineage=lineage)
+
+    t = threading.Thread(target=run)
+    t.start()
+    t.join(5)
+    return box["fut"]
+
+
+async def _until(pilot, pred, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        await pilot.pause()
+        if pred():
+            return True
+        await asyncio.sleep(0.02)
+    return False
+
+
+def _on_modal(app):
+    return isinstance(app.screen, ApprovalModal)
+
+
+async def test_root_prompt_through_queue_modal():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    app._modal_clock = _stepping_clock()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        fut = _push_from_thread(runner.queue, _perm())
+        assert await _until(pilot, lambda: _on_modal(app))
+        await _press_option(app, pilot, "allow")
+        assert await _until(pilot, lambda: fut.done())
+        assert fut.result() == InterruptResponse(action="allow", source="human")
+        assert await _until(pilot, lambda: not _on_modal(app))
+        assert len(runner.queue) == 0
+
+
+async def test_modal_counter_updates_while_open():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        _push_from_thread(runner.queue, _perm("first"))
+        assert await _until(pilot, lambda: _on_modal(app))
+        counter = app.screen.query_one("#queue-count")
+        assert counter.display is False  # a lone request shows no counter
+        _push_from_thread(runner.queue, _perm("second"))
+        assert await _until(pilot, lambda: counter.display and "1 of 2" in str(counter.content))
+        assert "first" in str(app.screen.query_one("#reason").content)  # never replaced
+
+
+async def test_new_request_waits_until_shown_one_is_answered():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    app._modal_clock = _stepping_clock()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        _push_from_thread(runner.queue, _perm("first"))
+        assert await _until(pilot, lambda: _on_modal(app))
+        fut2 = _push_from_thread(runner.queue, _perm("second"), scope="run:r1", depth=1, lineage=("r1",))
+        await pilot.pause()
+        assert "first" in str(app.screen.query_one("#reason").content) and not fut2.done()
+        await _press_option(app, pilot, "allow")
+        assert await _until(pilot, lambda: _on_modal(app) and "second" in str(app.screen.query_one("#reason").content))
+        await _press_option(app, pilot, "deny")
+        assert await _until(pilot, lambda: fut2.done())
+        assert fut2.result().action == "deny"
+
+
+async def test_typed_answer_kept_when_request_arrives():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        inp = app.query_one(ChatInput)
+        inp.value = "half a sentence"
+        inp.focus()
+        _push_from_thread(runner.queue, _perm())
+        # While typing, the unsolicited request badges the footer instead of
+        # stealing focus, so the typed answer is untouched.
+        footer = app.query_one(StatusFooter)
+        assert await _until(pilot, lambda: "requests (ctrl+r)" in footer.last_text)
+        assert not _on_modal(app)
+        await pilot.press("ctrl+r")
+        assert await _until(pilot, lambda: _on_modal(app))
+        await _press_option(app, pilot, "deny")
+        assert await _until(pilot, lambda: not _on_modal(app))
+        assert app.query_one(ChatInput).value == "half a sentence"
+
+
+async def test_push_from_graph_thread_does_not_block():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        done = threading.Event()
+
+        def graph():
+            runner.queue.push(_perm(), scope="turn:t1")
+            done.set()
+
+        t = threading.Thread(target=graph)
+        t.start()
+        # the UI loop is not pumped here: a call_from_thread subscriber would block the push forever
+        assert done.wait(2), "push blocked on the UI loop"
+        t.join(2)
+        assert await _until(pilot, lambda: _on_modal(app))
+
+
+async def test_stop_closes_modal_of_cancelled_item_without_key_press():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        fut = _push_from_thread(runner.queue, _perm())
+        assert await _until(pilot, lambda: _on_modal(app))
+        runner.queue.cancel_scope("turn:t1")  # what a stopped turn's scope does
+        assert await _until(pilot, lambda: not _on_modal(app))
+        assert fut.cancelled()
+
+
+async def test_two_notifications_open_one_modal():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        for i in range(2):
+            _push_from_thread(runner.queue, _perm(f"r{i}"))
+        app._on_queue_change()
+        app._on_queue_change()
+        assert await _until(pilot, lambda: _on_modal(app))
+        await pilot.pause()
+        assert sum(isinstance(sc, ApprovalModal) for sc in app.screen_stack) == 1
+        assert len([w for w in app.workers if w.group == "approvals"]) == 1
+
+
+async def test_cancelled_modal_worker_clears_opening_flag():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        _push_from_thread(runner.queue, _perm("first"))
+        assert await _until(pilot, lambda: _on_modal(app))
+        app.workers.cancel_group(app, "approvals")
+        # the item is still queued, so a fresh worker shows it again: the flag did not stick
+        assert await _until(pilot, lambda: _on_modal(app))
+        assert sum(isinstance(sc, ApprovalModal) for sc in app.screen_stack) == 1
+        _push_from_thread(runner.queue, _perm("second"))
+        assert await _until(pilot, lambda: "1 of 2" in str(app.screen.query_one("#queue-count").content))
+
+
+async def test_unsolicited_modal_focuses_deny_and_ignores_early_enter():
+    from textual.widgets import Button
+
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    now = [100.0]
+    app._modal_clock = lambda: now[0]
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        fut = _push_from_thread(runner.queue, _perm())
+        assert await _until(pilot, lambda: _on_modal(app))
+        assert isinstance(app.focused, Button) and app.focused.id == "opt-deny"
+        await pilot.press("enter")  # early: ignored
+        await pilot.pause()
+        assert not fut.done() and _on_modal(app)
+        now[0] += 0.6
+        await pilot.press("enter")
+        assert await _until(pilot, lambda: fut.done())
+        assert fut.result().action == "deny"
+
+
+def _macro_fake_approver(app, req):
+    """What a model switch / macro does: a direct reply to the user's own key."""
+    out: dict = {}
+
+    async def go():
+        out["resp"] = await app._approve(req)
+
+    return out, go
+
+
+async def test_model_switch_approval_waits_behind_shown_request():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    app._modal_clock = _stepping_clock()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        _push_from_thread(runner.queue, _perm("first"))
+        assert await _until(pilot, lambda: _on_modal(app))
+        out, go = _macro_fake_approver(app, _perm("switch model"))
+        app.run_worker(go())
+        await pilot.pause()
+        assert "first" in str(app.screen.query_one("#reason").content)  # not replaced
+        await _press_option(app, pilot, "allow")
+        assert await _until(pilot, lambda: _on_modal(app) and "switch model" in str(app.screen.query_one("#reason").content))
+        await _press_option(app, pilot, "allow")
+        assert await _until(pilot, lambda: "resp" in out)
+        assert out["resp"].action == "allow"
+
+
+async def test_macro_approval_goes_through_queue(monkeypatch):
+    cmd = _shell_macro_app(monkeypatch)
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.commands.register(cmd)
+        seen: list = []
+        unsub = runner.queue.subscribe(lambda: seen.append(runner.queue.current()))
+        await _type_macro(app, pilot)
+        assert any(p is not None and p.scope == "session" for p in seen)
+        unsub()
+        await _press_option(app, pilot)
+        await app.workers.wait_for_complete()
+        assert len(runner.runs) == 1
+
+
+async def test_stop_during_macro_approval_keeps_modal_worker_usable(monkeypatch):
+    cmd = _shell_macro_app(monkeypatch)
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.commands.register(cmd)
+        await _type_macro(app, pilot)
+        app.action_stop_turn()  # a macro run has no turn future: cancels the default group only
+        assert await _until(pilot, lambda: not _on_modal(app) and not app._turn_active)
+        assert await _until(pilot, lambda: not app._opening)
+        fut = _push_from_thread(runner.queue, _perm("later"))
+        assert await _until(pilot, lambda: _on_modal(app))
+        await _press_option(app, pilot, "deny")
+        assert await _until(pilot, lambda: fut.done())
+
+
+# ---- F45 task 3.1: typing badge ----
+
+async def test_badge_while_typing():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        inp = app.query_one(ChatInput)
+        inp.value = "drafting a reply"
+        inp.focus()
+        footer = app.query_one(StatusFooter)
+        _push_from_thread(runner.queue, _perm())
+        assert await _until(pilot, lambda: "requests (ctrl+r)" in footer.last_text)
+        await pilot.pause()
+        assert not _on_modal(app)  # the badge, not the modal, while the user is typing
+        assert "1 requests (ctrl+r)" in footer.last_text
+
+
+async def test_ctrl_r_opens_modal():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    app._modal_clock = _stepping_clock()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        inp = app.query_one(ChatInput)
+        inp.value = "drafting a reply"
+        inp.focus()
+        footer = app.query_one(StatusFooter)
+        fut = _push_from_thread(runner.queue, _perm())
+        assert await _until(pilot, lambda: "requests (ctrl+r)" in footer.last_text)
+        assert not _on_modal(app)
+        await pilot.press("ctrl+r")
+        assert await _until(pilot, lambda: _on_modal(app))
+        assert "requests (ctrl+r)" not in footer.last_text  # the badge cleared once shown
+        await _press_option(app, pilot, "allow")
+        assert await _until(pilot, lambda: fut.done())
+        assert fut.result() == InterruptResponse(action="allow", source="human")
+
+
+@pytest.mark.parametrize("cross", [False, True], ids=["inline", "graph-loop"])
+async def test_continued_turn_streams_and_shows_its_reply(cross):
+    """"Continue" on the cut-off-turn offer runs a turn that renders like any other: busy while it
+    runs, streamed tool call, final reply in the transcript."""
+    from types import SimpleNamespace
+
+    from ziro_cli.tui.widgets import TranscriptLog
+
+    seen: dict = {}
+
+    @dataclass
+    class _ResumingRunner(_FakeRunner):
+        async def resume_pending(self, renderer=None, on_event=None, on_continue=None):
+            assert on_event is not None and on_continue is not None
+            await on_continue()
+            ai = SimpleNamespace(type="ai", id="m1", tool_calls=[{"id": "c1", "name": "spawn_fetcher", "args": {}}])
+            on_event({"type": "state", "values": {"messages": [ai], "todos": [], "active_tools": []}})
+            await asyncio.sleep(0.05)  # let the UI loop paint the event
+            seen["busy"] = app._busy
+            return TurnResult(thread_id=self.thread_id, agent_id="fake", reply="continued reply")
+
+    import threading
+
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    try:
+        app = ZiroTUI(_ResumingRunner(), graph_loop=loop if cross else None)
+        async with app.run_test() as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            text = " ".join(str(line) for line in app.query_one(TranscriptLog).lines)
+            assert "spawn_fetcher" in text and "continued reply" in text
+            assert seen["busy"] is True and app._busy is False
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("options", [["allow", "allow_session", "deny"], ["allow", "allow_session", "deny", "allow_always"]])
+@pytest.mark.parametrize("width", [80, 140])
+async def test_approval_modal_shows_every_option_button_whole(width, options):
+    from textual.widgets import Button
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test(size=(width, 30)) as pilot:
+        await pilot.pause()
+        req = InterruptRequest(
+            kind=InterruptKind.TOOL_PERMISSION,
+            reason="Approve tool call: web_fetch",
+            options=options,
+            default_action="deny",
+        )
+        app.run_worker(app.push_screen_wait(_shown(ApprovalModal, req)))
+        await pilot.pause()
+        inner = app.screen.query_one("#modal").content_region
+        buttons = list(app.screen.query(Button))
+        assert len(buttons) == len(options)
+        for button in buttons:
+            assert inner.contains_region(button.region), (button.id, button.region, inner)
+            assert button.region.width >= len(str(button.label)) + 2  # not clipped to a stub
+        app.screen.action_cancel()
+        await pilot.pause()
+
+
+async def test_resume_modal_is_centered_on_the_screen():
+    from ziro_cli.tui.modals import ResumeTurnModal
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        req = InterruptRequest(
+            kind=InterruptKind.RESUME_TURN,
+            reason="The last turn on this thread was cut off. Continue it?",
+            payload={"finished_calls": []},
+            options=["continue", "leave"],
+            default_action="leave",
+        )
+        app.run_worker(app.push_screen_wait(_shown(ResumeTurnModal, req)))
+        await pilot.pause()
+        box, screen = app.screen.query_one("#modal").region, app.screen.region
+        assert abs((box.x - screen.x) - (screen.right - box.right)) <= 1
+        assert abs((box.y - screen.y) - (screen.bottom - box.bottom)) <= 1
+        app.screen.finish(InterruptResponse(action="leave", source="human"))
+        await pilot.pause()

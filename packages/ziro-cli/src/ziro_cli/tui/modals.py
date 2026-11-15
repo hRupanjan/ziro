@@ -27,6 +27,8 @@ plus Approve/Reject buttons, dismissing with
 from __future__ import annotations
 
 import re
+import time
+from collections.abc import Callable
 from typing import Literal
 
 from textual.app import ComposeResult
@@ -39,17 +41,81 @@ from ziro_cli.tui.widgets import escape_markup as markup_escape
 from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Input, RadioButton, Static
 
+from ziro.graph.approvals import ApprovalQueue, Pending
 from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 
 ButtonVariant = Literal["default", "primary", "success", "warning", "error"]
 
 # Colour the choice by what it does: green-ish accent for "go ahead", error red for
 # "stop", neutral for anything custom — so the safe/affirmative action reads at a glance.
-_AFFIRMATIVE = {"allow", "approve", "accept", "yes", "continue", "proceed"}
+_AFFIRMATIVE = {"allow", "allow_session", "approve", "accept", "yes", "continue", "proceed"}
 _DESTRUCTIVE = {"deny", "reject", "no", "cancel", "stop", "block"}
 
+UNSOLICITED_GUARD_SECONDS = 0.5
+"""A modal that opened on its own ignores Enter for this long, so a keystroke meant for the input cannot answer it."""
 
-class ApprovalModal(ModalScreen[InterruptResponse]):
+
+class QueueModal(ModalScreen[InterruptResponse]):
+    """A modal that shows one queued :class:`Pending` and answers it through the queue.
+
+    The app's modal worker is the only place one opens. ``unsolicited`` is True unless it opened
+    in direct reply to a key the user pressed; such a modal ignores Enter until
+    ``clock() - opened_at >= UNSOLICITED_GUARD_SECONDS`` (``clock`` is injectable for tests).
+    ``count`` is the live queue length, shown as "1 of N" when above one.
+    """
+
+    BINDINGS = [Binding("enter", "guard_enter", show=False, priority=True)]
+
+    def __init__(
+        self,
+        pending: Pending,
+        queue: ApprovalQueue,
+        *,
+        unsolicited: bool = False,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        super().__init__()
+        self.pending = pending
+        self.queue = queue
+        self.req = pending.req
+        self.unsolicited = unsolicited
+        self._clock = clock
+        self._opened_at = clock()
+
+    def _guarded(self) -> bool:
+        return self.unsolicited and self._clock() - self._opened_at < UNSOLICITED_GUARD_SECONDS
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        # The priority Enter binding only exists to swallow the key: off once the guard has passed.
+        if action == "guard_enter":
+            return self._guarded()
+        return True
+
+    def action_guard_enter(self) -> None:
+        """Swallow an early Enter."""
+
+    def counter(self) -> Static:
+        return Static("", id="queue-count", classes="modal-hint")
+
+    def set_count(self, count: int) -> None:
+        for widget in self.query("#queue-count").results(Static):  # none until composed: on_mount sets it
+            widget.display = count > 1
+            widget.update(f"1 of {count}")
+
+    def on_mount(self) -> None:
+        self.set_count(len(self.queue))
+
+    def finish(self, resp: InterruptResponse) -> None:
+        """Answer the item (a no-op when it is gone) and close."""
+        self.queue.answer(self.pending.seq, resp)
+        self.dismiss(resp)
+
+    def close_unanswered(self) -> None:
+        """The item left the queue (cancelled): close without answering."""
+        self.dismiss(InterruptResponse(action="deny", source="auto_deny"))
+
+
+class ApprovalModal(QueueModal):
     """Render an :class:`InterruptRequest`; dismiss with an :class:`InterruptResponse`.
 
     This is a *decision* dialog, not a menu: it must return a response, so there is no
@@ -72,16 +138,13 @@ class ApprovalModal(ModalScreen[InterruptResponse]):
         Binding("down", "modal_focus(1)", show=False),
     ]
 
-    def __init__(self, req: InterruptRequest) -> None:
-        super().__init__()
-        self.req = req
-
     def compose(self) -> ComposeResult:
         with Vertical(id="modal"):
             yield Static(
                 f"⏸  {self.req.kind.value}: action required",
                 id="title", classes="modal-title",
             )
+            yield self.counter()
             chip = self.req.payload.get("chip") if isinstance(self.req.payload, dict) else None
             if chip:
                 yield Static(markup_escape(str(chip).upper()), id="chip", classes="approval-chip")
@@ -109,14 +172,25 @@ class ApprovalModal(ModalScreen[InterruptResponse]):
                             else "error" if low in _DESTRUCTIVE
                             else "default"
                         )
-                        yield Button(opt, id=f"opt-{opt}", variant=variant)
+                        label = "Allow for session" if low == "allow_session" else opt
+                        yield Button(label, id=f"opt-{opt}", variant=variant)
+                if "allow_session" in self.req.options:
+                    yield Static(
+                        "Allow every call of this tool for this session, all agents. "
+                        "Lasts until this thread is deleted.",
+                        classes="modal-hint",
+                    )
 
     def on_mount(self) -> None:
         # Focus the first option button so the arrow/Enter keys work immediately
         # (the handoff modal auto-focuses its Input, which is what we want there).
+        # A modal that opened on its own focuses "deny" instead.
         if self.req.kind != InterruptKind.HANDOFF:
             buttons = self.query(Button)
-            if buttons:
+            deny = self.query("#opt-deny") if self.unsolicited else ()
+            if deny:
+                deny.first().focus()
+            elif buttons:
                 buttons.first().focus()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
@@ -124,7 +198,7 @@ class ApprovalModal(ModalScreen[InterruptResponse]):
         # button modals navigate with arrows. Esc/Enter always work.
         if action == "modal_focus" and self.req.kind == InterruptKind.HANDOFF:
             return False
-        return True
+        return super().check_action(action, parameters)
 
     def action_modal_focus(self, delta: int) -> None:
         """Left/Up → previous button, Right/Down → next button."""
@@ -138,18 +212,18 @@ class ApprovalModal(ModalScreen[InterruptResponse]):
         declared default action (which is fail-closed for permission prompts)."""
         opts = {o.lower(): o for o in (self.req.options or [])}
         safe = opts.get("deny") or self.req.default_action or "deny"
-        self.dismiss(InterruptResponse(action=safe, source="human"))
+        self.finish(InterruptResponse(action=safe, source="human"))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if (event.button.id or "") == "handoff-send":
             reply = self.query_one("#handoff-reply", Input).value
-            self.dismiss(InterruptResponse(action=reply, source="human"))
+            self.finish(InterruptResponse(action=reply, source="human"))
             return
         action = (event.button.id or "").removeprefix("opt-")
-        self.dismiss(InterruptResponse(action=action, source="human"))
+        self.finish(InterruptResponse(action=action, source="human"))
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        self.dismiss(InterruptResponse(action=event.value, source="human"))
+        self.finish(InterruptResponse(action=event.value, source="human"))
 
 
 _MD_CODE = re.compile(r"`([^`]+)`")
@@ -201,7 +275,7 @@ def _slug(text: str) -> str:
     return slug
 
 
-class QuestionModal(ModalScreen[InterruptResponse]):
+class QuestionModal(QueueModal):
     """Render an ``ASK_USER_QUESTION`` :class:`InterruptRequest` as N questions,
     each option as its own toggle (:class:`RadioButton` for single-select,
     :class:`Checkbox` for multi-select) with its description — if any — as a
@@ -227,14 +301,14 @@ class QuestionModal(ModalScreen[InterruptResponse]):
         Binding("escape", "cancel", "Use defaults", show=False),
     ]
 
-    def __init__(self, req: InterruptRequest) -> None:
-        super().__init__()
-        self.req = req
-        self.questions: list[dict] = list(req.payload.get("questions", []))
+    @property
+    def questions(self) -> list[dict]:
+        return list(self.req.payload.get("questions", []))
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="modal", classes="question-modal"):
             yield Static("⏸  Clarifying question(s)", id="title", classes="modal-title")
+            yield self.counter()
             for q in self.questions:
                 header_slug = _slug(q["header"])
                 with Vertical(classes="question-block"):
@@ -309,16 +383,16 @@ class QuestionModal(ModalScreen[InterruptResponse]):
 
     def action_cancel(self) -> None:
         answers = {q["header"]: [q["options"][0]["label"]] for q in self.questions}
-        self.dismiss(InterruptResponse(action="answered", payload={"answers": answers}, source="human"))
+        self.finish(InterruptResponse(action="answered", payload={"answers": answers}, source="human"))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if (event.button.id or "") == "question-submit":
-            self.dismiss(
+            self.finish(
                 InterruptResponse(action="answered", payload={"answers": self._collect_answers()}, source="human")
             )
 
 
-class PlanApprovalModal(ModalScreen[InterruptResponse]):
+class PlanApprovalModal(QueueModal):
     """Render a ``PLAN_APPROVAL`` :class:`InterruptRequest` (the modes plan
     gate's ``exit_plan_mode`` tool, ``ziro/modes/tools.py``): the proposed
     plan rendered as Markdown in a scrollable body, plus Approve/Reject
@@ -334,14 +408,14 @@ class PlanApprovalModal(ModalScreen[InterruptResponse]):
         Binding("escape", "cancel", "Reject", show=False),
     ]
 
-    def __init__(self, req: InterruptRequest) -> None:
-        super().__init__()
-        self.req = req
-        self.plan = str(req.payload.get("plan", ""))
+    @property
+    def plan(self) -> str:
+        return str(self.req.payload.get("plan", ""))
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="modal", classes="plan-modal"):
             yield Static("⏸  Review plan", id="title", classes="modal-title")
+            yield self.counter()
             yield Static(ThemedMarkdown(self.plan), id="plan-body")
             yield Static("Enter/click Approve · Esc rejects", classes="modal-hint")
             with Horizontal(classes="modal-actions"):
@@ -349,11 +423,32 @@ class PlanApprovalModal(ModalScreen[InterruptResponse]):
                 yield Button("Approve", id="opt-approve", variant="primary")
 
     def on_mount(self) -> None:
-        self.query_one("#opt-approve", Button).focus()
+        self.query_one("#opt-reject" if self.unsolicited else "#opt-approve", Button).focus()
 
     def action_cancel(self) -> None:
-        self.dismiss(InterruptResponse(action="reject", source="human"))
+        self.finish(InterruptResponse(action="reject", source="human"))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         action = (event.button.id or "").removeprefix("opt-")
-        self.dismiss(InterruptResponse(action=action, source="human"))
+        self.finish(InterruptResponse(action=action, source="human"))
+
+
+class ResumeTurnModal(QueueModal):
+    """Ask whether to continue a thread left unfinished by a crashed process."""
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="modal"):
+            yield Static("⏸  Continue unfinished turn?", id="title", classes="modal-title")
+            yield self.counter()
+            yield Static(markup_escape(self.req.reason), id="reason")
+            for call in self.req.payload.get("finished_calls", []):
+                yield Static(markup_escape(str(call)), classes="resume-call")
+            with Horizontal(classes="modal-actions"):
+                yield Button("Leave it", id="opt-leave", variant="default")
+                yield Button("Continue", id="opt-continue", variant="primary")
+
+    def on_mount(self) -> None:
+        self.query_one("#opt-leave" if self.unsolicited else "#opt-continue", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.finish(InterruptResponse(action=(event.button.id or "").removeprefix("opt-"), source="human"))

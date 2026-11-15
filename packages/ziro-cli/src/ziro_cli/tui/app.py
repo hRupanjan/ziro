@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from textual.timer import Timer
     from textual.worker import Worker
 
+    from ziro.graph.approvals import ApprovalQueue
     from ziro.plugins.invocables import PendingMacro
     from ziro.runtime.runner import TurnResult, TurnRunner
     from ziro_cli.commands.registry import Command, CommandRegistry
@@ -64,7 +65,7 @@ from ziro_cli.tui.messages import (
     ThemeChanged,
     UsageChanged,
 )
-from ziro_cli.tui.modals import ApprovalModal, PlanApprovalModal, QuestionModal
+from ziro_cli.tui.modals import ApprovalModal, PlanApprovalModal, QuestionModal, QueueModal, ResumeTurnModal
 from ziro_cli.tui.store import UIStore
 from ziro_cli.tui.theme import apply_theme
 from ziro.io.turn_stream import StreamEvent, TurnStream  # torch/config-free
@@ -163,7 +164,9 @@ class ZiroTUI(App):
         Binding("tab", "complete_command", "Complete", show=False, priority=True),
         Binding("down", "suggest_move(1)", show=False, priority=True),
         Binding("up", "suggest_move(-1)", show=False, priority=True),
-        Binding("ctrl+r", "record", "Record (voice)", show=False),
+        # F45: with approval requests queued, Ctrl+R opens the modal (the typing
+        # badge's key); otherwise it falls back to the F11 push-to-talk record.
+        Binding("ctrl+r", "open_approvals", "Approvals", show=False),
         Binding("escape", "cancel_record", show=False),
         # F15: cycle reasoning effort off → low → medium → high → off.
         Binding("ctrl+t", "cycle_think", "Reasoning effort", show=False),
@@ -232,7 +235,16 @@ class ZiroTUI(App):
         # stopped/errored turn would otherwise leave it orphaned on the screen stack —
         # and an orphaned ModalScreen disables EVERY nav/scroll binding (check_action).
         # _drive's finally pops whatever is tracked here on any turn end.
-        self._approval_modal: "ApprovalModal | QuestionModal | PlanApprovalModal | None" = None
+        self._approval_modal: "QueueModal | None" = None
+        self._resume_ready = asyncio.Event()
+        self._resume_ready.set()
+        # F45: the TUI is the session queue's one consumer. The worker below is the only
+        # place a modal opens; `_opening` keeps a second notification from starting another.
+        self._opening = False
+        self._direct: set[int] = set()  # id() of requests raised in direct reply to a key press
+        self._modal_clock: Callable[[], float] = time.monotonic
+        self._queue_off: list[Callable[[], None]] = []
+        self._queue_attached: "ApprovalQueue | None" = None
         # F26: a provided runner ⇒ already built (tests / back-compat). None ⇒ BOOT
         # mode — the shell paints and accepts input while the engine builds on a
         # background thread; the built runner arrives via attach_runner(). Input typed
@@ -348,6 +360,10 @@ class ZiroTUI(App):
         group so it never blocks the attach itself. An empty/new thread's replay
         is a no-op (nothing is written)."""
         self.runner = runner
+        self._attach_queue()
+        if hasattr(runner, "resume_pending") and self._resume_ready.is_set():
+            self._resume_ready.clear()
+            self.run_worker(self._resume_pending(runner), group="startup", exclusive=False)
         self._path_index = None  # @ picker: rebuild under this runner's fs policy
         # Phase 2: receive background-subagent completions. The detached run's
         # done-callback runs on THIS event loop, so a direct post_message is
@@ -615,6 +631,10 @@ class ZiroTUI(App):
 
     def on_mount(self) -> None:
         self._ui_loop = asyncio.get_event_loop()
+        self._attach_queue()
+        if self.runner is not None and hasattr(self.runner, "resume_pending") and self._resume_ready.is_set():
+            self._resume_ready.clear()
+            self.run_worker(self._resume_pending(self.runner), group="startup", exclusive=False)
         # named ⇒ that palette; None ⇒ current active (ziro default). Safe on failure.
         apply_theme(self, self._initial_theme)
         self._refresh_footer()
@@ -664,6 +684,10 @@ class ZiroTUI(App):
             except Exception:  # noqa: BLE001 - a teardown never raises
                 pass
         self._monitor_wake_timers.clear()
+        self._queue_attached = None  # later queue notifications are inert
+        for off in self._queue_off:
+            off()
+        self._queue_off.clear()
 
     # ---- reactive store message handlers ----
 
@@ -1127,17 +1151,51 @@ class ZiroTUI(App):
             return await self.runner.run_turn(
                 human, renderer=self._approve, on_event=self._on_event
             )
-        coro = self.runner.run_turn(
-            human, renderer=self._approve_cross, on_event=self._on_event_cross
+        return await self._run_stoppable(
+            self.runner.run_turn(human, renderer=self._approve_cross, on_event=self._on_event_cross)
         )
-        # Keep the concurrent future so action_stop_turn can cancel it (cancelling
-        # cascades to the graph task on the background loop). Cleared when the turn ends.
+
+    async def _run_stoppable(self, coro: "Coroutine[Any, Any, T]") -> T:
+        """Run a turn coroutine on the graph loop. Keeps the concurrent future so action_stop_turn
+        can cancel it (cancelling cascades to the graph task); cleared when the turn ends."""
+        assert self._graph_loop is not None
         fut = asyncio.run_coroutine_threadsafe(coro, self._graph_loop)
         self._turn_future = fut
         try:
             return await asyncio.wrap_future(fut)
         finally:
             self._turn_future = None
+
+    async def _begin_turn_cross(self) -> None:
+        """``on_continue`` of a resumed turn, awaited on the graph loop: start the UI's turn state."""
+        assert self._ui_loop is not None
+        await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(self._begin_turn(), self._ui_loop))
+
+    async def _resume_pending(self, runner: "TurnRunner") -> None:
+        """Resume prompt is queued only after the UI subscribed to the approval queue.
+
+        A continued turn renders like a typed one: busy from the moment the user chooses to
+        continue, streamed events, the final reply, and Ctrl+S / /stop."""
+        coro = runner.resume_pending(
+            self._approve_cross, on_event=self._on_event_cross, on_continue=self._begin_turn_cross
+        )
+        try:
+            res = await (coro if self._graph_loop is None else self._run_stoppable(coro))
+            if res is not None:
+                self._finalize_turn(res, shown=await runner.display_reply(res))
+        except asyncio.CancelledError:
+            if self._turn_active:
+                self._report_stopped()
+                runner.reset_langfuse()
+        except Exception as exc:  # surface, never wedge the UI
+            self.query_one(TranscriptLog).write(f"[bold red]error:[/bold red] {exc}")
+        finally:
+            if self._turn_active:
+                self._end_turn()
+                # Lines typed while the continued turn ran, replayed as after a typed turn.
+                if self._build_ready and (self._pending_input or self._pending_wakes or self._pending_reinvokes):
+                    self.call_after_refresh(self._drain_pending)
+            self._resume_ready.set()
 
     def _on_event_cross(self, ev: dict) -> None:
         """Stream sink fired on the graph thread → marshal onto the UI loop
@@ -1368,17 +1426,15 @@ class ZiroTUI(App):
             except Exception:  # noqa: BLE001 — transcript not mounted yet
                 pass
             return
-        # A turn paused on an approval modal is BLOCKED inside push_screen_wait, whose
-        # asyncio.shield swallows the cancellation — so cancelling alone leaves the turn
-        # running AND the modal up (dead-locking every nav/scroll binding). Dismiss the
-        # modal first (deny = the safe default): that unblocks the renderer so the
-        # cancellation can land, and clears the ModalScreen so nav works again.
-        self._close_approval_modal()
+        # Cancelling the turn cancels its approval items (the turn scope, or the cancelled
+        # waiter of a session item); the queue notification then closes the modal.
         fut = self._turn_future
         if fut is not None:
             fut.cancel()
         else:
-            self.workers.cancel_all()
+            # A macro run has no turn future. Only the default group: the modal worker, voice
+            # setup, memory and side-question workers have their own groups and keep running.
+            self.workers.cancel_group(self, "default")
 
     def action_cycle_think(self) -> None:
         """Ctrl+T: cycle reasoning effort off → low → medium → high → off and rebuild
@@ -1946,6 +2002,7 @@ class ZiroTUI(App):
         """Run one input line: a slash-command, or a model turn. ``await_turn=False``
         schedules the turn in the exclusive worker (live input, non-blocking);
         ``await_turn=True`` awaits it to completion (so a queued drain runs in order)."""
+        await self._resume_ready.wait()
         if text[:1] in ("/", "#") and await self._handle_command(text, await_turn=await_turn):
             return  # command consumed it; no model turn
         if self.runner is None:  # safety — only reached when build_ready (runner set)
@@ -2195,6 +2252,9 @@ class ZiroTUI(App):
                         self.runner.switch_thread(tid)
                         await self.runner._resync_plugin_mcp()
                         self._refresh_plugin_sidebar()
+                        if hasattr(self.runner, "resume_pending"):
+                            self._resume_ready.clear()
+                            await self._resume_pending(self.runner)
 
                     if self._defer_or_run(
                         f"[dim]{notice} queued, applies when this turn finishes[/dim]",
@@ -2719,7 +2779,6 @@ class ZiroTUI(App):
             self._busy = False
             self._turn_active = False
             self.post_message(BusyChanged(busy=False, turn_active=False))
-            self._close_approval_modal()
         if human is not None:
             await self._drive(human)
         else:  # no turn follows, so replay what arrived meanwhile here
@@ -3356,7 +3415,7 @@ class ZiroTUI(App):
             )
         )
 
-    async def _drive(self, human: "HumanMessage") -> None:
+    async def _begin_turn(self) -> None:
         # F26: busy/indicator set HERE (not in _start_turn) so the awaited drain path
         # manages them too.
         self._busy = True
@@ -3371,6 +3430,36 @@ class ZiroTUI(App):
         self._answer_committed = False
         self.query_one(WorkingIndicator).start("Agent working…  ·  Ctrl+S to stop")
         self.post_message(BusyChanged(busy=True, turn_active=True))
+
+    def _end_turn(self) -> None:
+        self._busy = False
+        self._turn_active = False
+        self.post_message(BusyChanged(busy=False, turn_active=False))
+        try:
+            self.query_one(LiveTurn).clear()   # never leave a stale tail
+        except Exception:  # noqa: BLE001
+            pass
+        self._stream = None
+
+    def _report_stopped(self) -> None:
+        """/stop or Ctrl+S cancelled the turn — keep any partial streamed work, then report.
+        A shutdown-time cancellation arrives after the widgets are gone, so this is best-effort."""
+        try:
+            live = self.query_one(LiveTurn)
+            log = self.query_one(TranscriptLog)
+            if live.has_answer:
+                log.add_agent(live.take_answer())
+            else:
+                self._commit_reasoning_if_open(log, live)
+            live.clear()
+            log.write("[dim]■ stopped[/dim]")
+        except Exception:  # noqa: BLE001 — app tearing down; nothing to report to
+            pass
+
+    async def _drive(self, human: "HumanMessage") -> None:
+        await self._begin_turn()
+        from ziro.runtime.turns import TurnBusy  # local: the turn runtime is already loaded by now
+
         try:
             res = await self._submit_turn(human)
             shown = await self.runner.display_reply(res) if self.runner is not None else None
@@ -3379,41 +3468,17 @@ class ZiroTUI(App):
             if self._voice_on and self._voice_session is not None:
                 await asyncio.to_thread(self._voice_session.speak, res.reply)
         except asyncio.CancelledError:
-            # /stop or Ctrl+S cancelled the turn — keep any partial streamed work,
-            # then report. (reset_langfuse as before.)
-            # A shutdown-time cancellation arrives after the widgets are gone, so the
-            # reporting is best-effort: raising here would surface as a worker error.
-            try:
-                live = self.query_one(LiveTurn)
-                log = self.query_one(TranscriptLog)
-                if live.has_answer:
-                    log.add_agent(live.take_answer())
-                else:
-                    self._commit_reasoning_if_open(log, live)
-                live.clear()
-                log.write("[dim]■ stopped[/dim]")
-            except Exception:  # noqa: BLE001 — app tearing down; nothing to report to
-                pass
+            self._report_stopped()
             # The cancelled run left the langfuse tracer mid-span; swap in a fresh
             # handler so later turns trace cleanly (see TurnRunner.reset_langfuse).
             if self.runner is not None:
                 self.runner.reset_langfuse()
+        except TurnBusy as exc:  # another process runs this thread: say so, keep the input usable
+            self.query_one(TranscriptLog).write(f"[yellow]{markup_escape(str(exc))}[/yellow]")
         except Exception as exc:  # surface, never wedge the UI
             self.query_one(TranscriptLog).write(f"[bold red]error:[/bold red] {exc}")
         finally:
-            self._busy = False
-            self._turn_active = False
-            self.post_message(BusyChanged(busy=False, turn_active=False))
-            # A turn stopped/errored while an approval modal was open leaves it orphaned
-            # (push_screen_wait shields it from the cancellation). Pop it FIRST so the
-            # active screen is the base again — otherwise every nav/scroll binding stays
-            # disabled (check_action) even though the turn is over.
-            self._close_approval_modal()
-            try:
-                self.query_one(LiveTurn).clear()   # never leave a stale tail
-            except Exception:  # noqa: BLE001
-                pass
-            self._stream = None
+            self._end_turn()
             # Spinner visibility is now owned by the busy watcher (BusyChanged above
             # flips store.busy → WorkingIndicator.stop()), so no direct stop() here.
             # A modal (e.g. an approval prompt) may have taken focus during the turn —
@@ -3588,50 +3653,137 @@ class ZiroTUI(App):
             pass
 
     async def _approve(self, req: InterruptRequest) -> InterruptResponse:
-        """The interrupt renderer: push a modal, await the human's choice, then return
-        focus to the input so Up/Down + scroll work again immediately after (and
-        between approvals in a multi-step turn)."""
-        # Don't leave the slash-command popup open behind the modal — it would capture
-        # Up/Down after the modal closes (the user-reported "popup + modal" freeze).
-        self._hide_suggestions()
-        if req.kind == InterruptKind.ASK_USER_QUESTION:
-            modal_cls: type[ApprovalModal] | type[QuestionModal] | type[PlanApprovalModal] = QuestionModal
-        elif req.kind == InterruptKind.PLAN_APPROVAL:
-            modal_cls = PlanApprovalModal
-        else:
-            modal_cls = ApprovalModal
-        modal = modal_cls(req)
-        # Track it so a stopped/errored turn can pop it: push_screen_wait shields the
-        # modal from this turn's cancellation, so without cleanup it would orphan on the
-        # stack and disable every nav/scroll binding (check_action gates on ModalScreen).
-        self._approval_modal = modal
+        """Approval raised in direct reply to a key the user pressed (model switch, macro): a
+        ``session`` item in the queue, so it waits behind a request already shown."""
+        assert self.runner is not None
+        self._direct.add(id(req))
         try:
-            result = await self.push_screen_wait(modal)
-            # Dismissed normally (button/Esc) → already popped, nothing to clean up.
-            self._approval_modal = None
-            return result
+            return await asyncio.wrap_future(self.runner.queue.push(req, scope="session"))
         finally:
+            self._direct.discard(id(req))
+
+    def _attach_queue(self) -> None:
+        """Become the session queue's consumer for the life of the app (idempotent per queue)."""
+        loop, queue = self._ui_loop, getattr(self.runner, "queue", None)
+        if loop is None or queue is None or queue is self._queue_attached:
+            return
+        for off in self._queue_off:
+            off()
+        self._queue_attached = queue
+        # call_soon_threadsafe, never call_from_thread: that blocks the graph thread on the UI loop.
+        self._queue_off = [
+            queue.attach_consumer(),
+            queue.subscribe(lambda: loop.call_soon_threadsafe(self._on_queue_change)),
+        ]
+        self._on_queue_change()
+
+    def _on_queue_change(self) -> None:
+        """UI loop: keep the one modal in step with the queue; the worker opens the next."""
+        if self.runner is None or self._queue_attached is None:
+            return
+        queue = self._queue_attached
+        modal = self._approval_modal
+        if modal is not None:
+            shown = queue.current()
+            if shown is None or shown.seq != modal.pending.seq:
+                self._close_approval_modal()  # cancelled: no key press needed
+            else:
+                modal.set_count(len(queue))
+            return
+        n = len(queue)
+        if not n:
+            self._set_request_badge("")
+            return
+        if self._opening:  # a worker is about to show the modal
+            return
+        if self._input_busy() and not self._next_is_direct(queue):
+            # The user is mid-sentence and the request is unsolicited: badge the
+            # count instead of stealing focus. A request the user just triggered
+            # (a model switch / macro approval) still opens the modal at once.
+            self._set_request_badge(f"{n} requests (ctrl+r)")
+            return
+        self._opening = True
+        self._set_request_badge("")
+        self.run_worker(self._show_approvals(queue), group="approvals", exclusive=False)
+
+    def _input_busy(self) -> bool:
+        """The ChatInput has focus AND holds text (the user is typing, not idling)."""
+        try:
+            inp = self.query_one(ChatInput)
+        except Exception:  # noqa: BLE001 - input not mounted yet
+            return False
+        return bool(inp.value) and inp.has_focus
+
+    def _next_is_direct(self, queue: "ApprovalQueue") -> bool:
+        """The next item to show was raised in direct reply to a key the user pressed."""
+        items = queue.items()
+        return bool(items) and id(items[0].req) in self._direct
+
+    def _set_request_badge(self, text: str) -> None:
+        """Show or clear the footer's ``N requests (ctrl+r)`` badge. Never raises."""
+        try:
+            self.query_one(StatusFooter).set_request_badge(text)
+        except Exception:  # noqa: BLE001 - footer not mounted / shutting down
+            pass
+
+    def action_open_approvals(self) -> None:
+        """Ctrl+R: open the queued approvals modal; with none queued, fall back to voice record."""
+        queue = getattr(self.runner, "queue", None) if self.runner is not None else None
+        if (queue is not None and len(queue) and self._approval_modal is None
+                and not self._opening):
+            self._opening = True
+            self._set_request_badge("")
+            self.run_worker(self._show_approvals(queue), group="approvals", exclusive=False)
+        else:
+            self.action_record()
+
+    async def _show_approvals(self, queue: "ApprovalQueue") -> None:
+        """Show ``queue.next()`` in a modal, then the next one; the modal answers its own item."""
+        try:
+            while (pending := queue.next()) is not None:
+                # Don't leave the slash-command popup open behind the modal: it would capture
+                # Up/Down after the modal closes.
+                self._hide_suggestions()
+                req = pending.req
+                modal_cls: type[QueueModal]
+                if req.kind == InterruptKind.ASK_USER_QUESTION:
+                    modal_cls = QuestionModal
+                elif req.kind == InterruptKind.PLAN_APPROVAL:
+                    modal_cls = PlanApprovalModal
+                elif req.kind == InterruptKind.RESUME_TURN:
+                    modal_cls = ResumeTurnModal
+                else:
+                    modal_cls = ApprovalModal
+                try:
+                    modal = modal_cls(
+                        pending, queue, unsolicited=id(req) not in self._direct, clock=self._modal_clock
+                    )
+                    self._approval_modal = modal
+                    await self.push_screen_wait(modal)
+                    self._approval_modal = None
+                except Exception as exc:  # noqa: BLE001 - a modal that cannot render must not hang the turn
+                    self._close_approval_modal()
+                    queue.fail(pending.seq, exc)
+        finally:
+            # A cancelled worker leaves its modal shielded on the stack: pop it (the item stays
+            # queued and is shown again), then let the queue start a fresh worker if needed.
+            self._close_approval_modal()
             try:
                 self.query_one(ChatInput).focus()
-            except Exception:  # noqa: BLE001 — input not mounted / shutting down
+            except Exception:  # noqa: BLE001 - input not mounted / shutting down
                 pass
+            self._opening = False
+            self._on_queue_change()
 
     def _close_approval_modal(self) -> None:
-        """Pop an approval modal left open when the turn ended (stop/error). On a clean
-        dismissal ``_approve`` already cleared the tracker, so this is a no-op; on a
-        cancelled/errored turn the shielded modal is still on the stack — dismiss it so
-        ``self.screen`` is no longer a ModalScreen (which would dead-lock Up/Down +
-        PageUp/PageDown via check_action). Idempotent and never raises."""
+        """Pop the tracked modal without answering its item. Idempotent and never raises."""
         modal, self._approval_modal = self._approval_modal, None
         if modal is None:
             return
         try:
             if modal in self.screen_stack:
-                # auto_deny = fail-closed, the safe default; any consumer still awaiting
-                # the modal resolves cleanly. The turn is being torn down, so the value
-                # itself is moot — what matters is the screen leaving the stack.
-                modal.dismiss(InterruptResponse(action="deny", source="auto_deny"))
-        except Exception:  # noqa: BLE001 — already popped / stack mid-mutation
+                modal.close_unanswered()
+        except Exception:  # noqa: BLE001 - already popped / stack mid-mutation
             pass
 
 

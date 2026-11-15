@@ -42,6 +42,7 @@ def make_handoff_tools(cfg: HandoffConfig | None = None) -> list:
         resp = raise_handoff(
             reason,
             {"category": "agent_request", "thread_id": thread_id},
+            config=config,
         )
         action = (resp.action or "").strip()
         # Non-interactive auto-resolve parks with the "__queue__" sentinel; blank

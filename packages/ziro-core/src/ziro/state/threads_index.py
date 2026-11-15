@@ -12,6 +12,7 @@ import re
 import sqlite3
 import sys
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 from ziro.state.fileio import atomic_write_json, file_lock, load_json, monotonic_now
@@ -20,6 +21,21 @@ _TITLE_MAX = 60
 # {user}_{agent}_{8 hex} — user/agent may themselves contain '_', so backfill
 # matches the agent segment against the KNOWN agent ids instead of guessing.
 _SUFFIX_RE = re.compile(r"^(?P<base>.+)_(?P<hex>[0-9a-f]{8})$")
+
+_TURN_MARKER_KEY = "turn_marker"
+
+
+@dataclass(frozen=True)
+class TurnMarker:
+    """A turn that is still open (f45 4.5): written when it starts, cleared however it ends.
+
+    ``pid``/``create_time`` are the OWNER's identity, so a marker left behind by a
+    crashed process reads as cut off only when that process is gone; a turn the user
+    stopped, that errored or hit the step limit has no marker left at all."""
+
+    turn_id: str
+    pid: int
+    create_time: float | None  # None: the owner's start time was unreadable, so a live pid counts as the owner
 
 
 def index_path() -> Path:
@@ -41,6 +57,77 @@ def _edit() -> Iterator[dict[str, dict]]:
         idx = load_json(path)
         yield idx
         atomic_write_json(path, idx)
+
+
+def _minimal_entry() -> dict:
+    """A flavour-aware placeholder entry: a pre-turn write must not read as legacy data."""
+    return {
+        "user": "", "agent": "", "title": "", "created_at": monotonic_now(),
+        "last_at": monotonic_now(), "title_source": "fallback", "flavour": None,
+    }
+
+
+def _marker_value(marker: TurnMarker) -> dict[str, object]:
+    return {"turn_id": marker.turn_id, "pid": marker.pid, "create_time": marker.create_time}
+
+
+def _as_marker(raw: object) -> TurnMarker | None:
+    """A stored marker, or None when it is missing/corrupt (a hand-edited index is tolerated)."""
+    if not isinstance(raw, dict):
+        return None
+    turn_id = raw.get("turn_id")
+    pid = raw.get("pid")
+    create_time = raw.get("create_time")
+    if not isinstance(turn_id, str) or not turn_id:
+        return None
+    if not isinstance(pid, int) or isinstance(pid, bool):
+        return None
+    if create_time is not None and (not isinstance(create_time, (int, float)) or isinstance(create_time, bool)):
+        return None
+    return TurnMarker(turn_id=turn_id, pid=pid, create_time=None if create_time is None else float(create_time))
+
+
+def open_turn(thread_id: str, marker: TurnMarker) -> None:
+    """Record the turn starting on ``thread_id`` (creates the entry for a new thread).
+    Namespaced ids (subagent/job threads) are never indexed: a job's ``RUNNING`` status is its marker."""
+    if "::" in thread_id:
+        return
+    with _edit() as idx:
+        idx.setdefault(thread_id, _minimal_entry())[_TURN_MARKER_KEY] = _marker_value(marker)
+
+
+def close_turn(thread_id: str, turn_id: str) -> bool:
+    """Clear the marker of exactly ``turn_id`` (a later turn's marker stays). True when cleared."""
+    with _edit() as idx:
+        entry = idx.get(thread_id)
+        if not isinstance(entry, dict):
+            return False
+        marker = _as_marker(entry.get(_TURN_MARKER_KEY))
+        if marker is None or marker.turn_id != turn_id:
+            return False
+        del entry[_TURN_MARKER_KEY]
+        return True
+
+
+def turn_marker(thread_id: str) -> TurnMarker | None:
+    """The turn still marked open on ``thread_id``, or None (never marked, or closed)."""
+    entry = load_index().get(thread_id)
+    return _as_marker(entry.get(_TURN_MARKER_KEY)) if isinstance(entry, dict) else None
+
+
+def take_over(thread_id: str, old_turn_id: str, new: TurnMarker) -> bool:
+    """Compare-and-swap the open turn: install ``new`` only while the marker is still
+    ``old_turn_id``'s. Runs inside ``_edit()``'s cross-process file lock, so of two
+    processes offering to continue the same cut-off turn exactly one wins (f45 4.5)."""
+    with _edit() as idx:
+        entry = idx.get(thread_id)
+        if not isinstance(entry, dict):
+            return False
+        marker = _as_marker(entry.get(_TURN_MARKER_KEY))
+        if marker is None or marker.turn_id != old_turn_id:
+            return False
+        entry[_TURN_MARKER_KEY] = _marker_value(new)
+        return True
 
 
 def fork_root(thread_id: str) -> str:
@@ -133,10 +220,7 @@ def set_thread_llm(thread_id: str, provider: str | None, model: str | None) -> N
     if "::" in thread_id:
         return
     with _edit() as idx:
-        entry = idx.setdefault(thread_id, {
-            "user": "", "agent": "", "title": "", "created_at": monotonic_now(),
-            "last_at": monotonic_now(), "title_source": "fallback", "flavour": None,
-        })
+        entry = idx.setdefault(thread_id, _minimal_entry())
         entry["provider"] = provider
         entry["model"] = model
 
@@ -160,6 +244,7 @@ def fork_entry(
         origin = entry.get("forked_from")
         root = origin.get("root") if isinstance(origin, dict) else None
         chain = origin.get("ancestors") if isinstance(origin, dict) else None
+        entry.pop(_TURN_MARKER_KEY, None)  # a fork never inherits a turn in flight (f45 4.5)
         entry["title"] = title or f"{entry.get('title') or source} (fork)"
         entry["title_source"] = "fork"
         entry["created_at"] = entry["last_at"] = monotonic_now()
@@ -245,17 +330,14 @@ def set_thread_mode(thread_id: str, mode: str) -> None:
     if "::" in thread_id:
         return
     with _edit() as idx:
-        entry = idx.setdefault(thread_id, {
-            "user": "", "agent": "", "title": "", "created_at": monotonic_now(),
-            "last_at": monotonic_now(), "title_source": "fallback", "flavour": None,
-        })
+        entry = idx.setdefault(thread_id, _minimal_entry())
         entry["mode"] = mode
 
 
-def thread_mode(thread_id: str) -> str:
-    """A thread's stored execution-mode name, or ``"normal"`` when unset/legacy."""
+def thread_mode(thread_id: str, default: str = "normal") -> str:
+    """A thread's stored execution-mode name, or ``default`` (the agent's start mode) when unset/legacy."""
     entry = load_index().get(thread_id)
-    return entry.get("mode", "normal") if isinstance(entry, dict) else "normal"
+    return entry.get("mode", default) if isinstance(entry, dict) else default
 
 
 def set_thread_plugin(thread_id: str, plugin_id: str, active: bool) -> None:
@@ -267,10 +349,7 @@ def set_thread_plugin(thread_id: str, plugin_id: str, active: bool) -> None:
     if "::" in thread_id:
         return
     with _edit() as idx:
-        entry = idx.setdefault(thread_id, {
-            "user": "", "agent": "", "title": "", "created_at": monotonic_now(),
-            "last_at": monotonic_now(), "title_source": "fallback", "flavour": None,
-        })
+        entry = idx.setdefault(thread_id, _minimal_entry())
         plugins = entry.setdefault("plugins", {})
         if not isinstance(plugins, dict):
             plugins = {}

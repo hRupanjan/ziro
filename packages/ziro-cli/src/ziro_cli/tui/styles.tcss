@@ -158,7 +158,7 @@ ModalScreen Button:focus { text-style: bold reverse; }
    box never centered on the SCREEN. Same idiom as WizardScreen/the F28
    pickers' DEFAULT_CSS; added here (not per-class DEFAULT_CSS) since these
    classes' box CSS already lives in this shared sheet. */
-ApprovalModal, QuestionModal, PlanApprovalModal, SkillsModal, McpPanel, McpToolsModal,
+ApprovalModal, QuestionModal, PlanApprovalModal, ResumeTurnModal, SkillsModal, McpPanel, McpToolsModal,
 OAuthPromptModal, PluginPanel, PluginInfoModal, PluginConfigModal {
     align: center middle;
 }
@@ -171,6 +171,9 @@ OAuthPromptModal, PluginPanel, PluginInfoModal, PluginConfigModal {
     background: $surface;
     padding: 1 2;
 }
+
+/* Four option buttons (allow, session, deny, always) need 61 columns of the box. */
+ApprovalModal #modal { width: 68; }
 
 #reason {
     color: $foreground;

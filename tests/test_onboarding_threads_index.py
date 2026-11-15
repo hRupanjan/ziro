@@ -236,10 +236,12 @@ def test_run_turn_records_thread(ws, monkeypatch):
     runner = TurnRunner.__new__(TurnRunner)  # no engine build — stub what run_turn touches
     runner.user_id = "u1"
     runner.thread_id = "u1_default_deadbeef"
+    from ziro.graph.approvals import ApprovalQueue
+    runner.queue = ApprovalQueue()
     from tests.test_tui_snapshots import _FakeProfile
 
     runner.profile = _FakeProfile(agent_id="default")
-    runner._config = {}
+    runner._config = {"configurable": {}}
     runner.interactive = False  # this test only checks record_turn, not §6 titling
     runner.flavour = "chat"  # flavour-core (Phase C): threaded into record_turn
 

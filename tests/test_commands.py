@@ -415,6 +415,7 @@ def test_make_config_shape():
     cfg = s._make_config()
     assert cfg["configurable"] == {
         "thread_id": "u1_researcher_abc123",
+        "session_id": "u1_researcher_abc123",
         "user_id": "u1",
         "agent_id": "researcher",
         # project-memory/scratch (2026-07-15): the turn config now carries an

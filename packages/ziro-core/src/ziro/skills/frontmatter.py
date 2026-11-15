@@ -22,6 +22,9 @@ from ziro.core.safe_yaml import safe_load
 ShellKind = Literal["bash", "powershell"]
 CC_COLORS: frozenset[str] = frozenset({"red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan"})
 UNSUPPORTED_AGENT_KEYS: tuple[str, ...] = ("isolation", "experimental")
+# Claude Code's agent ``permissionMode`` values; ``resolve_child_mode`` maps them to ziro presets.
+PERMISSION_MODES: frozenset[str] = frozenset(
+    {"default", "manual", "plan", "dontAsk", "acceptEdits", "auto", "bypassPermissions"})
 OPEN_STANDARD_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
 
@@ -187,6 +190,8 @@ class AgentFrontmatter(BaseModel):
     omit_claude_md: bool = False
     auto_compact_window: int | None = None
     memory: Literal["user", "project", "local"] | None = None
+    permission_mode: str | None = None
+    hooks: dict[str, list[dict[str, object]]] = {}
     unsupported: tuple[str, ...] = ()
 
 
@@ -226,6 +231,7 @@ def parse_agent_frontmatter(fm: Mapping[str, object]) -> AgentFrontmatter:
     memory = _text(fm.get("memory")).lower()
     memory_value = cast(Literal["user", "project", "local"] | None,
                         memory if memory in ("user", "project", "local") else None)
+    mode = fm.get("permissionMode")
     return AgentFrontmatter(
         name=_optional_text(fm.get("name")),
         description=_text(fm.get("description")),
@@ -240,6 +246,8 @@ def parse_agent_frontmatter(fm: Mapping[str, object]) -> AgentFrontmatter:
         omit_claude_md=_bool(fm.get("omitClaudeMd"), False),
         auto_compact_window=window if window is not None and window >= MIN_COMPACT_WINDOW else None,
         memory=memory_value,
+        permission_mode=mode if isinstance(mode, str) and mode in PERMISSION_MODES else None,
+        hooks=_hooks(fm.get("hooks")),
         unsupported=tuple(key for key in UNSUPPORTED_AGENT_KEYS if key in fm),
     )
 
