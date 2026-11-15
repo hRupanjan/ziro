@@ -47,7 +47,7 @@ class ZiroOptions(InstalledAgentOptions):
     # seconds the agent is told it has (ZIRO_TIME_BUDGET); 0 = off. Set it a few
     # minutes under the task's agent timeout so it can wrap up before the kill.
     time_budget: float = 0
-    # true: tell the agent to plan with `planner`, code, then review with `reviewer`
+    # true: tell the agent to plan with `planner` when the task is unclear, code, then review with `reviewer`
     # and fix its findings (ziro_run.WORKFLOW_NOTE). Needs subagents on.
     workflow: bool = False
 

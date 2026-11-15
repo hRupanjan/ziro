@@ -100,8 +100,8 @@ Agent options (`--ak`): `subagents=false` writes a user-layer
 interpreter ziro runs on; `open_network=true` skips the closed-network check, for a
 benchmark whose tasks need the network (some Terminal-Bench tasks install packages),
 never for SWE-bench. `workflow=true` (needs subagents on) appends a note telling the agent
-to plan with the `planner` subagent, implement, have `reviewer` check the diff, and fix
-what it finds; compare it against a plain `subagents=true` arm.
+to plan with the `planner` subagent when the task is unclear (it may skip that), implement,
+have `reviewer` check the diff, and fix what it finds; compare it against a plain `subagents=true` arm.
 
 ## Report
 

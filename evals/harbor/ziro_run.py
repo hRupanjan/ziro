@@ -154,18 +154,21 @@ OFFLINE_NOTE = (
 )
 
 
-# Appended with `--ak workflow=true`: plan, code, review, fix, driven by the prompt alone.
+# Appended with `--ak workflow=true`: plan (optional, the agent decides), code, review, fix,
+# driven by the prompt alone. The planner is optional because on 16263 it cost ~3 min and
+# changed nothing (it wrote down the same misreading); no A/B has shown it helps.
 # In hard5 v2/v3 django__django-16263 failed twice on a wrong reading of the issue that
 # the agent's own tests confirmed; this arm checks whether a planner that pins the
 # expected behaviour from existing tests, and a reviewer pass, change that.
 WORKFLOW_NOTE = (
     "\n\nWork in this order:\n"
-    "1. Spawn the `planner` subagent with the task. It reads the code and the existing "
-    "tests and returns a plan and the expected behaviour. Follow it, unless the code "
-    "shows it is wrong.\n"
+    "1. If the right behaviour or approach is not clear from the task, spawn the "
+    "`planner` subagent with it. It reads the code and the existing tests and returns a "
+    "plan and the expected behaviour. Follow it, unless the code shows it is wrong. If "
+    "the task is clear, skip this step and start on it directly.\n"
     "2. Implement the plan yourself and run the tests that cover the change.\n"
-    "3. Spawn the `reviewer` subagent on the finished diff. Give it the task and the "
-    "planner's expected behaviour.\n"
+    "3. Spawn the `reviewer` subagent on the finished diff. Give it the task, and the "
+    "planner's expected behaviour if you used it.\n"
     "4. If the reviewer says fix-first, fix each finding that holds, run the tests "
     "again, and finish. Do not ask for a second review."
 )
