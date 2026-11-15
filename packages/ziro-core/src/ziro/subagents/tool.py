@@ -314,7 +314,8 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         if detach:
             return Command(update={"messages": [ToolMessage(
                 f"Started subagent '{agent_id}' in the background as {handle!r} "
-                f"(still running). Wait for it with read_subagent({handle!r}, wait_s=60); "
+                f"(still running). Keep working on what does not need its result; read it "
+                f"with read_subagent({handle!r}, wait_s=60) when you do; "
                 f"stop with kill_subagent({handle!r}).",
                 tool_call_id=tool_call_id,
             )]})
@@ -355,7 +356,8 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
             await mark_detached(spawn_ctx, bg.run_id)  # a restart then recovers it as a background child
             return Command(update={"messages": [ToolMessage(
                 f"[subagent {agent_id} exceeded {policy.timeout_s:g}s; still running "
-                f"as {handle!r}. Wait for it with read_subagent({handle!r}, wait_s=60); stop with "
+                f"as {handle!r}. Keep working on what does not need its result; read it with "
+                f"read_subagent({handle!r}, wait_s=60) when you do; stop with "
                 f"kill_subagent({handle!r}).]",
                 tool_call_id=tool_call_id,
             )]})
@@ -524,8 +526,9 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
                 break
             await asyncio.sleep(0.5)
         return (
-            f"[subagent {handle} {status}] Call read_subagent({handle!r}, wait_s=60) "
-            "to wait for it instead of polling repeatedly."
+            f"[subagent {handle} {status}] Still running. Keep working on what does not "
+            f"need its result and read it again later with read_subagent({handle!r}, wait_s=60), "
+            "instead of polling repeatedly."
         )
 
     @tool

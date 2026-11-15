@@ -274,6 +274,36 @@ def _pair_tool_calls(messages: list) -> list:
     return out
 
 
+_REPEAT_AT = 3  # the same call this many times in one user turn earns a note
+
+
+def repeat_note(msgs) -> str | None:
+    """A request-only note when the latest tool calls are the same call, back to back.
+
+    Same name and same arguments, within the current user turn, so a
+    plain chat turn (no tool calls) never triggers it. Fires while the repetition
+    lasts and goes away once the model changes course.
+    """
+    calls: list[str] = []
+    for m in reversed(msgs):
+        if getattr(m, "type", None) == "human" and not is_synthetic_human(m):
+            break
+        if getattr(m, "type", None) == "ai":
+            for tc in reversed(getattr(m, "tool_calls", None) or []):
+                calls.append(f"{tc.get('name')}({json.dumps(tc.get('args') or {}, sort_keys=True)})")
+    if not calls:
+        return None
+    # back-to-back only: re-running the same test after each edit is normal work
+    n = next((i for i, c in enumerate(calls) if c != calls[0]), len(calls))
+    if n < _REPEAT_AT:
+        return None
+    shown = calls[0] if len(calls[0]) <= 200 else calls[0][:200] + "...)"
+    return (
+        f"[You have made the same call {n} times in a row: {shown}. If it is not "
+        "getting you closer, step back and try a different approach.]"
+    )
+
+
 def tool_round_count(msgs) -> int:
     """Count AI messages carrying tool_calls since the last real user message.
 
@@ -557,8 +587,8 @@ def make_agent_node(
             state["messages"], model=model, provider=provider, thread_id=thread_id
         )
         # Request-only, never persisted: last in the request so the cached prefix holds.
-        time_note = time_left_note()
-        tail = [HumanMessage(time_note)] if time_note else []
+        notes = [n for n in (repeat_note(state["messages"]), time_left_note()) if n]
+        tail = [HumanMessage("\n".join(notes))] if notes else []
         media_notices: list[str] = []
         seen = set(state.get("turn_notices") or [])
         if stubbed:
