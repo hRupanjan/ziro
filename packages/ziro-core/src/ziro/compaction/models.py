@@ -26,7 +26,9 @@ class CompactionConfig(BaseModel):
     # This single value also becomes the ``max_tokens`` we send the LLM, so the
     # budget we reserve and the budget the model may actually use never diverge.
     reserved_output_tokens: int | None = None
-    auto_output_ceiling: int = 8192      # ceiling applied when auto-deriving the output budget
+    # Reasoning models spend most of it thinking: DeepSeek V4.1 Flash used 6.5K-8K per
+    # coding turn, so 8192 left no room to answer. Also clamped to a quarter of the window.
+    auto_output_ceiling: int = 32768     # ceiling applied when auto-deriving the output budget
     schema_headroom_pct: float = 0.05    # cushion for system prompt + bound tool schemas
 
     # --- Window resolution ---

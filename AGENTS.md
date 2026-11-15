@@ -87,6 +87,8 @@ docker compose up -d [searxng|pdf-sandbox] # PostgreSQL+pgvector (prod); optiona
 
 ## Evals
 
+**Harness benchmarks** (SWE-bench Verified, Terminal-Bench) run through Harbor: `evals/harbor/ziro_agent.py` is a Harbor installed agent that installs wheels of the checkout in the task container and runs `ziro -p` with one model pinned across every tier and a fresh `ZIRO_HOME` under `/logs/agent`; `--ak subagents=false` is the no-subagents arm; `evals/harbor/report.py` summarizes job dirs. Harbor lives in its own venv (Python 3.12/3.13), so `harbor` imports are ignored by mypy. Usage: `evals/harbor/README.md`.
+
 `./scripts/eval-smoke.ps1 tui` (`./scripts/eval-smoke.sh tui` on Linux/macOS; both are thin wrappers, the tiers live in `tests/evals/smoke.py`) drives the real TUI path with actual permission gating, recovers the trace from the checkpointer by pinned thread id, and scores deterministic cases first with the judge only on the residual. Three cheaper tiers (`tier0`/`tier1`/`tier2`) run offline re-scoring, sliced agent tests, or full sweep respectively. Multi-turn goldens live in `.dataset_multiturn.json` and carry a `harness_turns[]` list (not `turns[]`, which is a real `ConversationalGolden` field the `-p` simulator seeds from). Set `ZIRO_EVAL_DATASET` to point the TUI tier at that dataset; the loader renames `harness_turns` to `turns`, drops the prose-only scenarios (no `input`, no turns) that only the `-p` path can drive, and the tier drives each turn on one resumed thread scoring per turn, so a HITL approval in turn 1 can gate an effect that turn 2 depends on.
 
 ## Repo layout — two workspaces, never cross-import
@@ -253,8 +255,9 @@ persist for the thread (`max_active`, LRU evict). Tracked in `AgentState.active_
 | `web_fetch(url)` | Deferred (`webfetch`) | Fetch http/https, cleaned text, SSRF-guarded |
 | `web_search(q, max?)` | Deferred (`websearch`) | Ranked results; backend `duckduckgo` (keyless) or `searxng` |
 | `run_shell(cmd, background?, cwd?)` | Deferred (`shell`) | Host/sandbox shell (see Shell section for the gate chain) |
-| `read_shell(handle)`/`kill_shell(handle)` | Deferred (`shell`) | Read/stop any shell run regardless of how it started (see Background execution) |
+| `read_shell(handle, wait_s=0)`/`kill_shell(handle)` | Deferred (`shell`) | Read/stop any shell run regardless of how it started (see Background execution); `wait_s` (cap `MAX_READ_WAIT_S`, 600) blocks until it finishes, the one way to wait (no `sleep` polls) |
 | `read_file`/`grep`/`glob_files` | Core (`fs`) | Read numbered lines / regex search / glob; path-confined, binary-safe |
+| `git_diff` | Core (`fs`) | Read-only `git status --short` + diff vs HEAD under a path, so a shell-less child (`reviewer`) can review a change. Denied paths are dropped from both; `core.fsmonitor` off and `--no-ext-diff --no-textconv`, so a repo's own git config runs nothing |
 | `write_file`/`edit_file` | Deferred (`fs_write`) | F27 mutating writes, byte-capped. Separate ns so F06 `ask`s on writes |
 | `lsp:definition` / `references` / `hover` / `document_symbols` / `workspace_symbols` / `implementation` / `call_hierarchy` | Deferred (`lsp`) | Read-only code intelligence from trusted plugin LSP servers; registered only while a server is active and the agent can read files |
 
@@ -303,6 +306,15 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)` plus the
   `tester` (shell+fs_write), `doc_writer` (fs_write), `fact_checker` (read+web), `summarizer` (read-only).
 - **Permission inheritance** = **intersection** of child's tool policy and parent's current rights (never
   widens). Enforced by `ToolRegistry.view(allowed)` + an `allow=` predicate in the meta-tools.
+- **Surface follows `enabled`**: `coder` and `default` list `spawn_subagent`/`dispatch_subagents` in
+  `core_tools`; with `enabled: false` they are never registered, so `registry.get` drops them. Prompt text
+  about delegating sits between `<!-- if subagents -->` and `<!-- end if -->` lines, which
+  `graph/nodes.py::gate_subagent_blocks` keeps only when the `subagent` namespace is registered (agent
+  prompt and the compaction token count). Every shipped agent that delegates is wrapped (`coder`, `default`,
+  `architect`, `product_manager`, `analyst`, `researcher`, `writer`); a bullet that mixes delegation with a
+  rule that must survive is split. Wrap any new delegation text the same way, and add the agent to
+  `DELEGATING` in `tests/test_subagent_surface.py` (it fails on an agent whose prompt names a child but is
+  not listed): an eval's no-subagents arm went searching for `spawn_subagent` because the prompt still said to delegate.
 - **Per-parent policy** `subagent_policy.yaml`: `enabled`, `allowed_children`/`denylist`, `max_depth`
   (default 1), `max_spawns_per_thread`, `enable_parallel`/`max_parallel`, `background`/`timeout_s`/
   `max_background`, `notify_on_completion`/`auto_reinvoke`, `model_defaults[agent][provider]`.
@@ -570,7 +582,8 @@ the D80 ones are not supported and surface an import note). Seams: `graph/nodes.
 (`message_display`), `hooks/setup.py::fire_setup(plugin_id, trigger)` (`setup`; `init` fires on first load, PR 5
 calls it with `maintenance` after `ziro plugin update <id>`). Modules: `models.py`, `registry.py`, `runner.py` (short-circuit on deny/interrupt, fold `modify`),
 `callables.py`, `guards.py` (`shell_loop_guard` + `verification_loop_guard` = same-failure-signature
-thrash detection across textually-different commands). No-hook registry = zero per-turn cost.
+thrash detection across textually-different commands; `sleep_poll_guard` denies a run_shell that starts with
+`sleep` >= 30 s and steers to `read_shell(wait_s=...)`: in evals, sleep polls ate most of every timed-out run). No-hook registry = zero per-turn cost.
 A `post_tool` `modify` on `read_file` keeps the tool's own media artifact (the follow-up reads it from the
 pre-hook answer, #127); a hook cannot drop it.
 

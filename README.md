@@ -165,6 +165,7 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | No | Key for the `anthropic` / `openai` provider (with `ANTHROPIC_MODEL` / `OPENAI_MODEL`) |
 | `<LABEL>_API_KEY` | No | Key for a custom provider named `<label>` in `custom_providers.json` under your home (`~/.ziro`, or `$ZIRO_HOME` when set) |
 | `ZIRO_LLM_PROVIDER` | No | Global default provider when an agent pins no `provider:` (default: `openrouter`) |
+| `OPENROUTER_PROVIDER` | No | OpenRouter host routing, a JSON object sent as the request's `provider` field (e.g. `{"ignore": ["Cohere"]}`) |
 | `ZIRO_REASONING_EFFORT` | No | Extended reasoning: `low` / `medium` / `high` (empty disables) |
 | `DATABASE_URL` | No | Enables the production PostgreSQL + pgvector backends |
 | `ZIRO_STRICT_SECURITY` | No | Force-inert all dangerous plugin components, fail-closed |

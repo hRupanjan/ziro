@@ -72,3 +72,6 @@ tests/evals/.tui_run.json
 tests/evals/.tui_score_*.json
 /.eval_workspace/
 /hitl_probe.txt
+
+# Harbor eval job output (evals/harbor/README.md): run logs and full ziro transcripts
+/jobs/

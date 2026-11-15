@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import json
+import re
 import random
 import threading
 import time
@@ -305,6 +306,17 @@ def _is_bad_request(exc: Exception) -> bool:
     return code in (400, 422)
 
 
+_SUBAGENT_BLOCK = re.compile(r"[ \t]*<!-- if subagents -->\n(.*?)[ \t]*<!-- end if -->\n?", re.S)
+
+
+def gate_subagent_blocks(prompt: str, enabled: bool) -> str:
+    """Keep the text between ``<!-- if subagents -->`` and ``<!-- end if -->`` lines only
+    when the subagent tools are registered (``subagent_policy.enabled``), so an agent
+    with subagents off is never told to delegate: in evals it went searching for
+    spawn_subagent instead. The markers themselves never reach the model."""
+    return _SUBAGENT_BLOCK.sub(lambda m: m.group(1) if enabled else "", prompt)
+
+
 def render_system_prompt(
     profile: "ProfileLike",
     registry: ToolRegistry,
@@ -339,6 +351,7 @@ def render_system_prompt(
     custom = agent_cfg.system_prompt
     if custom:
         prompt = prompt + "\n\n## Additional Instructions\n" + custom
+    prompt = gate_subagent_blocks(prompt, "subagent" in namespaces)
 
     # D54: the selected (or plugin-forced) output style. output_style_section
     # returns "" for subagents, with no plugin styles, and on any error.
@@ -564,6 +577,7 @@ def make_agent_node(
         # backoff pause before the fallback net below. Only an empty failure is
         # re-called: a partial answer was already streamed, and a second call would
         # show the user a full reply stacked under the truncated one.
+        budget_llm = _llm_box[0]  # a length retry rebuilds this one only, not the thread's model
         try:
             for attempt in range(len(_RETURNED_FAILURE_BACKOFF_S) + 1):
                 if attempt:
@@ -615,6 +629,18 @@ def make_agent_node(
                 streamed = response.content or getattr(response, "tool_calls", None)
                 if not failed or streamed or attempt == len(_RETURNED_FAILURE_BACKOFF_S):
                     break
+                if finish_reason == "length":
+                    # The budget ran out before any answer: resending it unchanged fails again.
+                    from ziro.llm import registry as _llm_registry
+
+                    bigger = _llm_registry.raise_max_tokens_adapter(budget_llm)
+                    if bigger is not None:
+                        budget_llm = bigger
+                        llm_with_tools = bigger.bind_tools(tools)
+                        logger.warning(
+                            "agent_turn reply cut off at the output limit; retrying with max_tokens={}",
+                            getattr(bigger, "_ziro_build").max_tokens,
+                        )
                 logger.warning(
                     "agent_turn LLM returned empty/error response finish_reason={}; retrying in {}s",
                     finish_reason, _RETURNED_FAILURE_BACKOFF_S[attempt],

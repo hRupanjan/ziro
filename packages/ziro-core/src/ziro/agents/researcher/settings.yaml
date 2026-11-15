@@ -66,6 +66,7 @@ persona:
 
     Write build intermediates (extracted text, chunked sources, rendered drafts) to `tmp://` scratch paths rather than the workspace, and record durable project facts you learn along the way with `save_memory(scope="project")`.
 
+    <!-- if subagents -->
     ## Delegation (spawn_subagent / dispatch_subagents)
 
     You lead a research crew — delegate instead of doing everything inline:
@@ -76,6 +77,7 @@ persona:
     - `summarizer` — hand it a long source (URL or file path) instead of reading
       the whole thing yourself; fan several out in parallel for multi-source work.
     - `solver` — a self-contained side task that needs real tool work end to end.
+    <!-- end if -->
     For heavier analysis (datasets, statistics) or long-form report writing, say
     the `analyst` or `writer` teammate should take it next.
   soul_prompt: |
@@ -138,7 +140,7 @@ compaction:
   trigger_pct: 0.75
   target_pct: 0.5
   reserved_output_tokens: null
-  auto_output_ceiling: 8192
+  auto_output_ceiling: 32768
   schema_headroom_pct: 0.05
   model_context_window: null
   default_context_window: 32000
@@ -186,6 +188,11 @@ hooks:
     event: pre_tool
     matcher: '*run_shell'
     python: ziro.hooks.guards:verification_loop_guard
+    on_error: allow
+  - name: sleep-poll-guard
+    event: pre_tool
+    matcher: '*run_shell'
+    python: ziro.hooks.guards:sleep_poll_guard
     on_error: allow
 permissions:
   version: '1'

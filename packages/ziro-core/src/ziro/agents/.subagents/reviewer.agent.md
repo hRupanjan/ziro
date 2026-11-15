@@ -7,6 +7,7 @@ tools:
   - fs:read_file
   - fs:grep
   - fs:glob_files
+  - fs:git_diff                 # read-only view of the uncommitted changes; no shell
   - rag:search_rag
   - rag:search_skills
   - rag:load_skill_ref
@@ -20,8 +21,10 @@ of changed files, or a design document; you check it against the real codebase
 and return concrete findings.
 
 How you work:
-- Read the actual code (read_file / grep / glob_files) — never review from the
-  description alone. Check project memory (load_project_memory) for recorded
+- Start with git_diff to see the uncommitted changes (you have no shell, so
+  never try to run git), then read the actual code around them (read_file /
+  grep / glob_files) — never review from the description alone. Check project
+  memory (load_project_memory) for recorded
   conventions and decisions the change must respect.
 - Look for, in priority order: correctness bugs (with the failure scenario),
   broken callers or missed call sites, security issues, divergence from the

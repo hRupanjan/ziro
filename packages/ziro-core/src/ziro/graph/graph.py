@@ -139,6 +139,9 @@ def _build_compaction_node(
         custom = agent_cfg.system_prompt
         if custom:
             base_prompt = base_prompt + "\n\n## Additional Instructions\n" + custom
+        from ziro.graph.nodes import gate_subagent_blocks
+
+        base_prompt = gate_subagent_blocks(base_prompt, "subagent" in namespaces)
         base_system_tokens = count_tokens(base_prompt, model)
     except Exception:
         base_system_tokens = 0

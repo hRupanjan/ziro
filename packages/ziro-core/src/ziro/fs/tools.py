@@ -572,7 +572,65 @@ def make_fs_tools(cfg: FsConfig, attach_cfg: AttachmentConfig | None = None) -> 
             body += f"\n[...truncated at {cfg.max_glob_results} of {len(matches)} results...]"
         return body
 
-    return [read_file, grep, glob_files]
+    @tool
+    def git_diff(
+        path: str = ".",
+        config: Annotated[RunnableConfig, InjectedToolArg] = None,  # type: ignore[assignment]  # langchain injects RunnableConfig only when annotated exactly RunnableConfig (not Optional); None default for direct .invoke() calls
+    ) -> str:
+        """Show the uncommitted changes under ``path`` (relative to the project
+        root): ``git status --short``, then the unified diff of tracked files
+        against HEAD (staged and unstaged). Read-only. New untracked files appear
+        in the status only; read them with read_file."""
+        tid, ws = _turn_ctx(config)
+        base, reason = _resolve(path, cfg, tid, ws)
+        if base is None:
+            return reason
+        return _git_diff(base, cfg)
+
+    return [read_file, grep, glob_files, git_diff]
+
+
+# A repo's own .git/config must not run anything: an fsmonitor hook runs on status,
+# and external diff drivers / textconv filters run on diff.
+_GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.quotepath=false"]
+
+
+def _git_diff(base: Path, cfg: FsConfig) -> str:
+    """Status and diff for ``base`` with every section about a denied path dropped,
+    so a change to ``.env`` or a policy file is never shown (read_file refuses those)."""
+    import subprocess
+
+    root = WORKSPACE_ROOT.resolve()
+    rel = base.relative_to(root).as_posix() if base != root else "."
+
+    def git(*args: str) -> str:
+        proc = subprocess.run(["git", *_GIT_SAFE, *args, "--", rel], cwd=root, capture_output=True,
+                              text=True, errors="replace", timeout=60, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip() or f"git exited {proc.returncode}")
+        return proc.stdout
+
+    try:
+        status = git("status", "--short")
+        diff = git("diff", "HEAD", "--no-color", "--no-ext-diff", "--no-textconv")
+    except FileNotFoundError:
+        return "[error: git is not installed]"
+    except (RuntimeError, subprocess.TimeoutExpired) as exc:
+        return f"[error: git failed: {exc}]"
+
+    def shown(p: str) -> bool:
+        return _denied_component((root / p).resolve(), cfg) is None
+
+    lines = [ln for ln in status.splitlines() if shown(ln[3:].split(" -> ")[-1].strip('"'))]
+    sections = [s for s in re.split(r"(?m)^(?=diff --git )", diff) if s]
+    kept = [s for s in sections if not s.startswith("diff --git ")
+            or shown(s.split("\n", 1)[0].rsplit(" b/", 1)[-1].strip('"'))]
+    out = "\n".join(lines) + ("\n\n" + "".join(kept) if kept else "")
+    if not out.strip():
+        return f"[no uncommitted changes under {rel}]"
+    if len(out) > cfg.max_read_bytes:
+        out = out[: cfg.max_read_bytes] + f"\n[...truncated at {cfg.max_read_bytes} bytes; narrow `path`...]"
+    return out
 
 
 def make_fs_write_tools(cfg: FsConfig) -> list:

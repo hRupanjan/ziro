@@ -1264,3 +1264,30 @@ async def test_a_closed_background_shell_is_not_running_before_the_loop_turns():
     assert bg.running
     bg.close()
     assert not bg.running                      # no await between close() and the check
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_read_shell_wait_s_returns_when_the_command_finishes(tmp_path):
+    """read_shell(wait_s=...) blocks until the command exits (not the full wait), so a
+    model waits with one call instead of a sleep-and-poll loop; a short wait on a
+    still-running command returns 'running' and leaves it alive."""
+    cfg = ShellConfig(enabled=True, interpreter="bash", workdir=str(tmp_path))
+    run_bg, read_bg, kill_bg = _bg_tools(cfg)
+    tid = "bg-wait-1"
+
+    async def _go():
+        loop = asyncio.get_running_loop()
+        h = (await _invoke(run_bg, {"command": "sleep 1; echo DONE", "background": True}, tid)).split("'")[1]
+        t0 = loop.time()
+        done = await _invoke(read_bg, {"handle": h, "wait_s": 30}, tid)
+        waited = loop.time() - t0
+        h2 = (await _invoke(run_bg, {"command": "sleep 30", "background": True}, tid)).split("'")[1]
+        short = await _invoke(read_bg, {"handle": h2, "wait_s": 0.2}, tid)
+        await _invoke(kill_bg, {"handle": h2}, tid)
+        close_bash_session(tid)
+        return done, waited, short
+
+    done, waited, short = asyncio.run(_go())
+    assert "finished (exit_code=0)" in done and "DONE" in done
+    assert waited < 10  # returned at exit, not after the 30 s wait
+    assert "status: running" in short

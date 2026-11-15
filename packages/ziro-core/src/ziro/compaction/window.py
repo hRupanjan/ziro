@@ -73,9 +73,9 @@ def resolve_output_budget(
       model's hard ``max_completion_tokens`` ceiling (an over-large request is
       the dangerous case — it gets rejected or silently truncated).
     - **Auto** (``reserved_output_tokens`` is null): derive from the model's
-      ``max_completion_tokens``, clamped down to ``auto_output_ceiling`` so a
-      model with a huge cap (e.g. 65k) doesn't starve the input budget on small
-      windows or over-provision every turn.
+      ``max_completion_tokens``, clamped down to ``auto_output_ceiling`` and to a
+      quarter of the context window, so a model with a huge cap doesn't starve
+      the input budget on a small window.
     - **Unknown model** (catalog miss / offline): explicit value as-is, else the
       conservative ``DEFAULT_RESERVED_OUTPUT``.
     """
@@ -89,7 +89,12 @@ def resolve_output_budget(
         return cfg.reserved_output_tokens
 
     if model_max:
-        return min(model_max, cfg.auto_output_ceiling)
+        # A known window only: the fallback default is a guess, too small to clamp by.
+        window = cfg.model_context_window or (_lookup_openrouter_window(model, provider) if model else None)
+        if window and cfg.window_cap is not None:
+            window = min(window, cfg.window_cap)
+        budget = min(model_max, cfg.auto_output_ceiling)
+        return min(budget, window // 4) if window else budget
     return DEFAULT_RESERVED_OUTPUT
 
 

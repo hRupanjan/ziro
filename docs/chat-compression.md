@@ -115,7 +115,7 @@ The lookup is centralized in `app/core/model_specs.py`, which fetches the whole 
 
 `reserved_output_tokens` is **auto-derived** from the model's OpenRouter `max_completion_tokens` rather than guessed:
 
-- **`reserved_output_tokens: null`** (default) → reserve `min(max_completion_tokens, auto_output_ceiling)`. The ceiling (default 8192) stops a model with a huge cap (e.g. Gemini's 65535) from starving the input budget or over-provisioning every turn.
+- **`reserved_output_tokens: null`** (default) → reserve `min(max_completion_tokens, auto_output_ceiling, window / 4)`. The ceiling (default 32768) leaves a reasoning model room to think and still answer; the quarter-window clamp stops a model with a huge cap from starving the input budget on a small window. A reply that comes back empty because it hit the limit (`finish_reason: length`) is retried with the budget doubled, up to the model's cap.
 - **`reserved_output_tokens: <int>`** → honored, but still clamped down to the model's hard ceiling (an over-large request is the dangerous case — it gets rejected or silently truncated).
 - **Unknown model** (catalog miss / offline) → explicit value as-is, else a conservative `DEFAULT_RESERVED_OUTPUT` (4096).
 
@@ -204,7 +204,7 @@ class CompactionConfig(BaseModel):
     trigger_pct: float = 0.75            # compact when request > this fraction of usable budget
     target_pct: float = 0.50             # compact down toward this fraction (hysteresis)
     reserved_output_tokens: int | None = None  # null → auto from model max_completion_tokens; int overrides (clamped to model cap)
-    auto_output_ceiling: int = 8192      # ceiling applied when auto-deriving the output budget
+    auto_output_ceiling: int = 32768     # ceiling applied when auto-deriving the output budget
     schema_headroom_pct: float = 0.05    # cushion for system prompt + bound tool schemas
 
     # Window resolution
