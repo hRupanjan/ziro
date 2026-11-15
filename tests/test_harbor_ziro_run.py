@@ -105,6 +105,15 @@ def test_the_task_says_the_network_is_closed_only_when_it_is():
     assert zr.task_text("Fix it.", network_closed=False) == "Fix it."
 
 
+def test_workflow_note_follows_the_offline_note_only_when_asked():
+    assert zr.task_text("Fix it.", network_closed=True, workflow=True) == (
+        "Fix it." + zr.OFFLINE_NOTE + zr.WORKFLOW_NOTE
+    )
+    assert zr.task_text("Fix it.", network_closed=False, workflow=True) == "Fix it." + zr.WORKFLOW_NOTE
+    assert "`planner`" in zr.WORKFLOW_NOTE and "`reviewer`" in zr.WORKFLOW_NOTE
+    assert "skip this step" in zr.WORKFLOW_NOTE  # the planner is the agent's call
+
+
 def _fake_model(hub, model, rev="abc123"):
     folder = hub / ("models--" + model.replace("/", "--"))
     (folder / "refs").mkdir(parents=True)

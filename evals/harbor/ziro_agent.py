@@ -47,6 +47,9 @@ class ZiroOptions(InstalledAgentOptions):
     # seconds the agent is told it has (ZIRO_TIME_BUDGET); 0 = off. Set it a few
     # minutes under the task's agent timeout so it can wrap up before the kill.
     time_budget: float = 0
+    # true: tell the agent to plan with `planner` when the task is unclear, code, then review with `reviewer`
+    # and fix its findings (ziro_run.WORKFLOW_NOTE). Needs subagents on.
+    workflow: bool = False
 
 
 class ZiroAgent(BaseInstalledAgent):
@@ -94,7 +97,11 @@ class ZiroAgent(BaseInstalledAgent):
                     "`python -m evals.harbor.restrict_network`, or pass --ak open_network=true "
                     "for a benchmark that needs the network."
                 )
+        if self._opts.workflow and not self._opts.subagents:
+            raise ValueError("workflow=true needs subagents on")
         if self._opts.time_budget > 0:
             env["ZIRO_TIME_BUDGET"] = f"{self._opts.time_budget:g}"
-        env["ZIRO_INSTRUCTION"] = ziro_run.task_text(instruction, network_closed=not self._opts.open_network)
+        env["ZIRO_INSTRUCTION"] = ziro_run.task_text(
+            instruction, network_closed=not self._opts.open_network, workflow=self._opts.workflow
+        )
         await self.exec_as_agent(environment, command=ziro_run.run_command(self._opts.subagents), env=env)

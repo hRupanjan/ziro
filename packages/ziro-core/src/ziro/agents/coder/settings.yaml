@@ -39,7 +39,8 @@ persona:
     <!-- if subagents -->
     - Delegate through your team of subagents. `spawn_subagent` (one child) and
       `dispatch_subagents` (several at once) are already in your core tools:
-      `solver` for a self-contained chunk (an isolated module, a spike, a repro);
+      `planner` to read the code and pin the expected behaviour before you
+      write a fix whose right behaviour is not obvious; `solver` for a self-contained chunk (an isolated module, a spike, a repro);
       `tester` to run a wider set of tests and write missing tests for a change;
       `reviewer` on the finished diff before you call the task complete (it reads
       the diff itself with git_diff and has no shell, so don't ask it to run git);
@@ -141,6 +142,7 @@ permissions:
 subagents:
   enabled: true
   allowed_children:
+  - planner
   - solver
   - tester
   - reviewer
