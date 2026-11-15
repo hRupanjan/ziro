@@ -248,3 +248,11 @@ def test_preload_falls_back_to_the_merged_library(tmp_path, monkeypatch):
 
     profile, lib = _preload_env(tmp_path, monkeypatch, own=False)
     assert "MERGED LINT" in _preloaded_task("task", profile, lib)
+
+
+async def test_child_gets_its_own_time_window_only_under_a_budget(tmp_path, monkeypatch):
+    monkeypatch.delenv("ZIRO_TIME_BUDGET", raising=False)
+    assert "time_window" not in await _spawn_depth2(tmp_path, monkeypatch, "fd:plain", CFG)
+    monkeypatch.setenv("ZIRO_TIME_BUDGET", "3000")
+    conf = await _spawn_depth2(tmp_path, monkeypatch, "fd:plain", CFG)
+    assert conf["time_window"][1] == SpawnPolicy().timeout_s

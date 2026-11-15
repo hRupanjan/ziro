@@ -49,6 +49,7 @@ from ziro.core.agent_profiles import AgentProfile, get_subagent_profile, list_su
 from ziro.plugins.text import printable_ascii
 from ziro.graph.graph import build_graph, build_hook_runner
 from ziro.graph.state import collect_turn_reply, extract_text, is_synthetic_human
+from ziro.graph.time_budget import child_window
 from ziro.memory.models import MemoryConfig
 from ziro.memory.write_scopes import ALL_KINDS, child_write_kinds, kinds_from
 from ziro.subagents.ceiling import SpawnCeiling, default_spawn_ceiling
@@ -710,8 +711,9 @@ def _record_fields(
         "depth": depth, "attempt": attempt, "model": model, "provider": provider,
         "route": {"instance": route.instance, "tier": route.tier, "model": route.model} if route is not None else None,
         "effort": effort, "response_format": fmt,
-        # the route is its own column (rebuilt with its capabilities); live objects are dropped by the store
-        "configurable": {k: v for k, v in conf.items() if k != "route"},
+        # the route is its own column (rebuilt with its capabilities); live objects are dropped by the store;
+        # a monotonic time window means nothing to another process, so a recovered child uses the run clock
+        "configurable": {k: v for k, v in conf.items() if k not in ("route", "time_window")},
         "ceiling_rights": sorted(ceiling_rights), "background": call["background"], "continuation_step": 0,
     }
 
@@ -1153,6 +1155,9 @@ async def run_subagent(
     if fmt is not None:
         first_message += "\n\n" + SUBMIT_INSTRUCTION
     last_error: Exception | None = None
+    # Under a run budget the child counts down the parent's wait, not the run's clock;
+    # shortcut: a background child gets the same window, though nobody waits on it.
+    time_window = child_window(policy.timeout_s)
     for i, model in enumerate(candidates):
         if i > 0 and spawn_ctx.runner is not None:
             # failover is the one `auto` switch: tell PostModelSwitch hooks (own guard, so a hook
@@ -1184,6 +1189,7 @@ async def run_subagent(
                 **({"workspace": cfg["workspace"]} if cfg.get("workspace") else {}),
                 **({"lsp_manager": lsp_manager} if lsp_manager is not None else {}),
                 "subagent_depth": depth + 1,
+                **({"time_window": time_window} if time_window is not None else {}),
                 "provider": active_provider,          # its own children resolve on this provider, not the root's
                 **({"route": route} if route is not None else {}),   # and on this checked pair, unless they route
                 "omit_agents_md": getattr(child_profile, "omit_agents_md", False),
