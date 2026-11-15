@@ -103,3 +103,37 @@ def test_the_task_says_the_network_is_closed_only_when_it_is():
     assert zr.task_text("Fix it.", network_closed=True) == "Fix it." + zr.OFFLINE_NOTE
     assert "no internet access" in zr.OFFLINE_NOTE
     assert zr.task_text("Fix it.", network_closed=False) == "Fix it."
+
+
+def _fake_model(hub, model, rev="abc123"):
+    folder = hub / ("models--" + model.replace("/", "--"))
+    (folder / "refs").mkdir(parents=True)
+    (folder / "refs" / "main").write_text(rev)
+    for name in zr.HF_FILES:
+        blob = folder / "blobs" / name.replace("/", "_")
+        blob.parent.mkdir(parents=True, exist_ok=True)
+        blob.write_text(name)
+        link = folder / "snapshots" / rev / name
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(blob)
+
+
+def test_model_uploads_copy_resolved_files_in_hub_layout(tmp_path):
+    for model in zr.HF_MODELS:
+        _fake_model(tmp_path, model)
+    uploads = zr.model_uploads(tmp_path)
+    assert len(uploads) == len(zr.HF_MODELS) * (1 + len(zr.HF_FILES))
+    assert all(not src.is_symlink() for src, _ in uploads)
+    targets = {t for _, t in uploads}
+    assert f"{zr.HF_HOME}/hub/models--sentence-transformers--all-MiniLM-L6-v2/snapshots/abc123/onnx/model.onnx" in targets
+    assert f"{zr.HF_HOME}/hub/models--cross-encoder--ms-marco-MiniLM-L-6-v2/refs/main" in targets
+
+
+def test_a_missing_model_is_refused_before_the_container_runs(tmp_path):
+    _fake_model(tmp_path, zr.HF_MODELS[0])
+    with pytest.raises(FileNotFoundError, match="ms-marco"):
+        zr.model_uploads(tmp_path)
+
+
+def test_container_points_ziro_at_the_copied_models():
+    assert zr.ziro_env("openrouter/x/y", {"OPENROUTER_API_KEY": "k"})["HF_HOME"] == zr.HF_HOME

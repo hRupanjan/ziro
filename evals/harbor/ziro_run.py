@@ -5,8 +5,10 @@ Kept free of any ``harbor`` import so the unit tests run in the repo venv.
 
 from __future__ import annotations
 
+import os
 import shlex
 from collections.abc import Mapping
+from pathlib import Path
 from urllib.parse import urlsplit
 
 # Inside the container. /logs/agent is synced back to the host trial dir, so the
@@ -15,6 +17,12 @@ from urllib.parse import urlsplit
 LOGS = "/logs/agent"
 ZIRO_HOME = f"{LOGS}/ziro-home"
 WHEELS = "/installed-agent/wheels"
+# ziro's local models (embeddings and the search reranker, see ziro._hf_bootstrap). The
+# agent phase cannot reach huggingface.co, so they are copied in from the host's cache;
+# with both present ziro runs them offline and memory search works.
+HF_HOME = "/installed-agent/hf"
+HF_MODELS = ("sentence-transformers/all-MiniLM-L6-v2", "cross-encoder/ms-marco-MiniLM-L-6-v2")
+HF_FILES = ("tokenizer.json", "onnx/model.onnx")
 TIERS = ("PLANNING", "EXECUTION", "FAST_EXECUTION")
 # Providers whose key and model env vars follow <STEM>_API_KEY / <STEM>_MODEL, and the
 # one host each needs during the agent phase (restrict_network.py allows only that).
@@ -60,6 +68,7 @@ def ziro_env(model_name: str, host_env: Mapping[str, str]) -> dict[str, str]:
         raise ValueError(f"{key} is not set on the host")
     env = {
         "ZIRO_HOME": ZIRO_HOME,
+        "HF_HOME": HF_HOME,  # the models install() copied in
         "ZIRO_LLM_PROVIDER": provider,
         key: host_env[key],
         f"{stem}_MODEL": model,
@@ -70,6 +79,39 @@ def ziro_env(model_name: str, host_env: Mapping[str, str]) -> dict[str, str]:
     if langfuse_host(host_env):
         env.update({k: host_env[k] for k in LANGFUSE_VARS if host_env.get(k)})
     return env
+
+
+def host_hub_cache(host_env: Mapping[str, str]) -> Path:
+    """The host's Hugging Face hub cache, with the standard env overrides."""
+    if host_env.get("HUGGINGFACE_HUB_CACHE"):
+        return Path(host_env["HUGGINGFACE_HUB_CACHE"])
+    return Path(host_env.get("HF_HOME") or Path.home() / ".cache" / "huggingface") / "hub"
+
+
+def model_uploads(hub: Path) -> list[tuple[Path, str]]:
+    """(host file, container path) for every file ziro loads from each model.
+
+    Snapshot files are symlinks into blobs/, so each is resolved and copied as a plain
+    file under the same hub layout (refs/main plus snapshots/<rev>/...).
+    """
+    out: list[tuple[Path, str]] = []
+    for model in HF_MODELS:
+        folder = "models--" + model.replace("/", "--")
+        ref = hub / folder / "refs" / "main"
+        if not ref.is_file():
+            raise FileNotFoundError(
+                f"{model} is not in the host's Hugging Face cache ({hub}). Run ziro once on "
+                "this machine (it downloads it), then retry."
+            )
+        rev = ref.read_text().strip()
+        dest = f"{HF_HOME}/hub/{folder}"
+        out.append((ref, f"{dest}/refs/main"))
+        for name in HF_FILES:
+            src = hub / folder / "snapshots" / rev / name
+            if not src.exists():
+                raise FileNotFoundError(f"{src} is missing; run ziro once on this machine, then retry.")
+            out.append((Path(os.path.realpath(src)), f"{dest}/snapshots/{rev}/{name}"))
+    return out
 
 
 # Hosts an agent must not reach during an eval: where SWE-bench answers live (newer
