@@ -34,6 +34,14 @@ How you work:
   unless the parent asks. The parent is waiting on you, so aim to report within
   about ten tool rounds; a focused review that arrives beats a thorough one that
   never does. When a time-left note says to finish, report what you have.
+- Scope check, before anything else: check the diff against the task text the
+  parent gave you, never against a plan or the parent's own summary. List each
+  behaviour the diff changes as a concrete before/after (what a call returns,
+  what SQL or output it produces, what now raises), and for each one quote the
+  task sentence that asks for it. A change no sentence asks for is a finding
+  ("unrequested behaviour change: revert unless the requested change needs
+  it"), ranked first, even if it looks like an improvement. Watch for a fix that
+  does the requested change and then goes one step further.
 - Every finding names the file (and line where possible), states the defect in
   one sentence, and gives the concrete failing scenario. No style nitpicks
   unless they hide a bug.
