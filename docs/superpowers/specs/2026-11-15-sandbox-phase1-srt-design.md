@@ -1,7 +1,8 @@
 # Sandbox phase 1: backend interface and `srt` for `run_shell` (F53): design
 
 Status: scope approved in conversation 2026-11-15; revised after an
-independent builder review the same day; pending the user's review.
+independent builder review the same day; revised again 2026-11-16 after review of the implementation plan (section 12
+replaces the points it names).
 Issue: [#202](https://github.com/hRupanjan/ziro/issues/202) (F53, wave 17).
 Later stages: [2026-11-15-sandbox-followups-design.md](2026-11-15-sandbox-followups-design.md).
 Related: F54 [#192](https://github.com/hRupanjan/ziro/issues/192)
@@ -354,3 +355,37 @@ spawn seam takes only a `ShellConfig`; an untrusted layer must not widen the
 policy; the audit log is a hook; `template` must not report a network policy.
 Not verified by anyone yet: that `srt --version` exists, and how `srt` treats a
 write to a read-denied file (the escape suite decides).
+
+## 12. Revisions after the plan review (2026-11-16)
+
+An independent review (Claude Fable 5.2) of the implementation plan
+(`docs/superpowers/plans/2026-11-16-f53-sandbox-phase1-srt.md`) found these.
+They replace the points named:
+
+1. **Trust covers `shell:` too** (4.2 Trust). An untrusted project layer could
+   otherwise turn the sandbox off with `shell.mode: host`, swap in a launcher
+   (`sandbox_launcher`, `sandbox_image`), or move the write root
+   (`shell.workdir: /`). Those four keys join `DANGEROUS_KEYS["shell"]`. A
+   `sandbox` key nested under `shell:` or in a flavour override is ignored;
+   the `sandbox:` section is the only source.
+2. **A config that fails to load fails closed** (4.4). Plugin monitors used to
+   fall back to `ShellConfig(enabled=True)`; in sandbox mode that is now a
+   refusal.
+3. **Only policy-independent readiness is cached** (4.3 live probe). The static
+   checks and the probe are cached per process; the containment checks and the
+   `network: on` refusal run per command, since agents, children and monitors
+   have different policies. Version checks and the probe have timeouts.
+4. **The user root is not read-denied as a whole** (4.2, 4.3 settings file).
+   Installed releases and bundled skill scripts live under
+   `~/.ziro/versions/<v>`. Read-denied inside it: `.env`, `sandbox/`,
+   `trusted.json`, `custom_providers.json`, `cache_salt`, `data/`, `agents/`,
+   `settings.yaml`. The whole user root stays outside every write root.
+5. **A refused command is audited as `sandbox_unavailable`** (4.4), not `ran`,
+   and the shell returns the exact error text, not a generic `[error: ...]`.
+6. **No scratch means no scratch write root** (4.2): a missing scratch
+   directory must not resolve to the cwd.
+7. **Escape suite additions** (6): deny-write targets that do not exist yet,
+   with no stray files left on the host, and `.git/modules/*/hooks`.
+8. **New limit for the doctor** (4.2): in a git worktree `.git` is a file, so
+   the `.git/` deny entries do not apply and commits from inside the sandbox
+   fail (the real git dir is outside the write roots).

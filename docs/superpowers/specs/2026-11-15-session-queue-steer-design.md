@@ -1,7 +1,8 @@
 # One session queue and `/steer` (F58): design
 
 Status: approach approved in conversation 2026-11-15; revised after an
-independent builder review the same day; pending the user's review.
+independent builder review the same day; revised again 2026-11-16 after review of the implementation plan (section 11
+replaces the points it names).
 Issue: [#197](https://github.com/hRupanjan/ziro/issues/197) (F58, wave 14).
 Related: F47 [#194](https://github.com/hRupanjan/ziro/issues/194) (steering a
 running child, planned in
@@ -365,3 +366,36 @@ use the runner; the drain is a snapshot; the synthetic tag would have dropped
 steers from compaction and memory; callbacks must not fire on the graph
 thread; the REPL must not run the TUI's busy allowlist; the cut-off resume
 path; the SDK's late steer; clearing on a thread switch.
+
+## 11. Revisions after the plan review (2026-11-16)
+
+An independent review (Claude Fable 5.2) of the implementation plan
+(`docs/superpowers/plans/2026-11-16-f58-session-queue-steer.md`) found that
+two delivery rules above lose or duplicate steers. These replace them:
+
+1. **The seam is `steer_source`, not `take_steers`** (4.3 item 2, 4.7 item 1).
+   It is an object with `take() -> list[Steer]` and `drop(id)`. `drop` lets
+   the node discard a steer the guard blocked, so it is not restored and sent
+   again. A `Steer` has `id` (display), `token` (uuid), `text` and `source`
+   (`user`, `parent` or `peer`).
+2. **One handle per turn** (4.1 `take_steers`, 4.3 item 5). The front-end
+   calls `queue.begin_turn()` and passes the handle as `steer_source`. At turn
+   end it calls `close_turn(handle)` first, so an `agent_node` that outlives
+   `/stop` on its executor thread cannot take a steer afterwards.
+3. **Delivery is a state channel, not a message scan** (4.3 item 5, 4.7
+   item 4). The node writes the tokens it delivered to `steers_delivered` in
+   the same update as the steer messages; the channel resets at turn start
+   like `turn_notices`. `settle(handle, tokens)` removes those and restores the
+   rest. Scanning the thread for ids matched old steers after a resume and
+   missed steers compacted mid-turn. The message tag holds the token.
+4. **`collect_turn_reply` is a turn-boundary scan** (4.3), so the reply text
+   before a steer is kept.
+5. **A failed queued item stops the drain** and leaves the rest queued (4.2);
+   the next drain runs them.
+6. **The TUI gains the message cap** (4.1 `put`): a full queue shows
+   `queue full (<n>), line not queued` and keeps the text in the input.
+7. **`deliver_when: all_idle` in the REPL polls** once a second (4.5); the
+   REPL has no subagent-done push.
+8. **`Agent.steer` also works during `astream`** (4.6).
+9. **Settle runs before any deferred thread or agent switch**, and the clear
+   on a switch is one call where the thread id changes (4.2).

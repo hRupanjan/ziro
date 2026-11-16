@@ -299,3 +299,17 @@ These are small, and the F58 spec states them:
 Not verified: this document was not put through an independent review, and
 its claims about `run_subagent` internals come from reading
 `orchestrator.py` around the spawn, failover and stop-continuation code only.
+
+## Revisions after the F58 plan review (2026-11-16)
+
+F58's seam changed (F58 spec section 11); this design follows it:
+
+- The child config carries `steer_source`, not `take_steers`. `SteerInbox`
+  implements `take() -> list[Steer]` and `drop(id)`, and opens one handle per
+  attempt, closed before the attempt's steers are settled.
+- Delivery is confirmed from the child's `steers_delivered` state channel
+  (tokens), not by scanning its messages for ids. `settle(delivered_tokens:
+  set[str])` replaces `settle(delivered_ids: set[int])`, and re-delivery on
+  failover uses the same tokens.
+- `Steer.source` already includes `parent` and `peer`; F47 adds the `parent`
+  note text to `STEER_NOTES`.
