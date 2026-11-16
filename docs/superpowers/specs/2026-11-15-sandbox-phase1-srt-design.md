@@ -399,10 +399,13 @@ They replace the points named:
      policy, so policy-specific failures refuse before the command runs.
      Only successes are cached, by the file's content hash.
    - Item 4: every child of the user root is read-denied except `versions/`,
-     `bin/`, `skills/` and `plugins/` (minus `plugins/config.json`), since
+     `bin/`, `skills/` and `plugins/` (minus `plugins/data` and
+     `plugins/config.json*`), since
      user skills and plugin scripts run through `run_shell`.
    - With no thread scratch, sandbox mode uses a per-process scratch
      directory made with `mkdtemp` under `scratch_root()`, so `TMPDIR` is
      always inside a write root and the name cannot be pre-created.
    - A cached probe success skips the availability check; the probe runs
      with `cwd=root` and the wrapped environment.
+   - `ready()` takes the command's `root`, `scratch` and `env`, which the
+     probe needs.
