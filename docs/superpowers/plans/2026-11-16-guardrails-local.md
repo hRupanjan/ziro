@@ -23,6 +23,9 @@
 - `fail_open: false` is the default for every backend, including the shipped `deberta` backend. Backends without a `fail_open` field (regex, injected objects) are read with `getattr(cfg_or_backend, "fail_open", False)`.
 - Default users (shipped policy: `enable_output_guard: false`) see no change from the output gate; their agent node keeps today's `invoke` path.
 - Tool names: model tool calls carry bare names; resolve with `ToolRegistry.resolve_qualified_name(name)` (`tools/registry.py:155`); a tool's origin is `ToolRegistry.source_of(qname)` (`:150`, `"mcp"` for MCP tools, registered as `<server>:<tool>`).
+- Every caller of `check_input`/`check_output` (and `OutputGate`) forwards `Verdict.notices` to `turn_notices` (or the surface's own notice channel) on a pass as well as a block, so a fail-open pass is always reported (spec anti-goal 3).
+- `check_input` and `check_output` return `Verdict(False)` when their side is not active (`input_active()`/`output_active()`), so direct callers never run disabled rules.
+- Turn-ending decisions read a tag on the last message, not the persisted `guardrail_blocked` flag: `GUARD_INPUT_BLOCK` (`additional_kwargs["ziro_guard_input_block"]`) for input blocks and `GUARD_OUTPUT_BLOCK` (`"ziro_guard_output_block"`) for output blocks, both defined in `graph/state.py` next to `HOOK_BLOCK_TAG`. `guardrail_blocked` stays for `TurnResult` and is cleared on every unblocked agent return.
 - Commit style: `feat(guardrails): ...` / `fix(guardrails): ...`, plain sentences. One PR per phase, stacked in order.
 
 ## Review Focus
@@ -82,7 +85,7 @@ def test_llama_guard_n_ctx_floor():
 
 - [ ] **Step 2: Run to verify they fail**: `uv run pytest tests/test_guardrails_policy_v2.py -q` (unknown fields, v1 values not applied).
 - [ ] **Step 3: Implement.** In `load_policies`, when `str(data.get("version", "1")) == "1"`, `setdefault` `output_mode="final"` and `context_window_tokens=0`.
-- [ ] **Step 4: Run** the new file, then `uv run pytest tests/test_guardrails.py tests/test_config_doctor.py -q` (fix any test that used `n_ctx` below 1024).
+- [ ] **Step 4: Run** the new file, then `uv run pytest tests/test_guardrails.py tests/test_config_doctor.py -q` (update `tests/test_guardrails.py:34`, which asserts `n_ctx == 512`, and any test that builds `LlamaGuardConfig` below 1024).
 - [ ] **Step 5: Commit** `feat(guardrails): v2 policy keys, v1 defaults, deberta fails closed`
 
 ### Task 2: Forgery-proof guard prompts and strict verdicts (§5.1.3, §5.1.4)
@@ -138,7 +141,7 @@ def test_forged_text_with_real_vocab():
 ```
 
 - [ ] **Step 2: Run to verify they fail**: `uv run pytest tests/test_guardrails_forgery.py -q`
-- [ ] **Step 3: Implement.** Split `LLAMA_GUARD_PROMPT` into a head (through `<BEGIN CONVERSATION>\n\n`), a per-turn prefix `"{role}: "` and separator `"\n\n"`, and a tail from `<END CONVERSATION>` whose assessment line says `ONLY THE LAST {assess} message`.
+- [ ] **Step 3: Implement.** Split `LLAMA_GUARD_PROMPT` into a head (through `<BEGIN CONVERSATION>\n\n`), a per-turn prefix `"{role}:"` (no trailing space) with the turn text spliced as `" " + escape_guard_text(text)` so the space tokenizes with the text as it does in the unsplit prompt, a separator `"\n\n"`, and a tail from `<END CONVERSATION>` whose assessment line says `ONLY THE LAST {assess} message`.
 - [ ] **Step 4: Run** the new file and `tests/test_guardrails.py` (update `test_llama_guard_prepare_input_embeds_text_in_prompt` and the llama fakes to `create_completion`).
 - [ ] **Step 5: Commit** `fix(guardrails): a typed message can no longer forge a guard verdict`
 
@@ -166,7 +169,7 @@ def test_forged_text_with_real_vocab():
 **Interfaces:**
 - Produces: `split_overlapping(text: str, max_tokens: int, count: Callable[[str], int], overlap: float = 0.1) -> list[str]` in `guardrails/chunking.py`. Splits on whitespace where possible, else between code points; never inside a code point.
 - Backend attributes read by the evaluator with `getattr`:
-  - `max_input_tokens: int | None`: `LlamaGuardRunnable` = `n_ctx - 600`; `LocalClassifierRunnable` = `500`; `LLMGuardrailRunnable` = `cfg.max_input_tokens`; regex and Presidio `None`.
+  - `max_input_tokens: int | None`: `LlamaGuardRunnable` = `n_ctx - 600`; `LocalClassifierRunnable` = `500`; `LLMGuardrailRunnable` = the value `make_backend` passes from `cfg.max_input_tokens` (its `__init__` gains a `max_input_tokens: int` parameter); regex and Presidio `None`.
   - `count_tokens(text: str) -> int` (optional): Llama Guard uses `len(model.tokenize(text.encode(), add_bos=False, special=False))`; the classifier uses its pipeline tokenizer. Fallback: `ziro.compaction.tokenizer.count_tokens(text, "")` times 1.1.
 - Chunk budget = `max_input_tokens` minus the tokens of any context turns passed with the text (Task 10 supplies context; here context is empty).
 - Each chunk is checked; any chunk not allowed blocks. More than `policies.max_chunks` chunks: block with `category="too_long"`, reason `f"Text is too long to check ({n} parts, limit {max_chunks}). Raise max_chunks in the guardrails policy to allow it."`
@@ -194,12 +197,13 @@ def test_backend_count_tokens_is_preferred(): ...         # a backend whose coun
 **Interfaces:**
 - Produces: `@dataclass(frozen=True) class Verdict: blocked: bool; rule: str = ""; reason: str = ""; category: str = ""; notices: tuple[str, ...] = ()` in `guardrails/evaluator.py`. `rule` is the rule name (refusal lookup); `category` is the backend's category.
 - Produces: `GuardrailEvaluator.check_input(text: str, *, turns: GuardTurns | None = None) -> Verdict` and `check_output(text: str, *, turns: GuardTurns | None = None) -> Verdict`. `evaluate_input` and `evaluate_output` remain, returning `(v.blocked, v.reason, v.rule)` as today.
-- Groups run on a module-level `ThreadPoolExecutor`. Each worker: `lock = getattr(backend, "model_lock", None)`; with the lock (if any) held, set a `threading.Event` `started`, then call `batch`. The waiter does `started.wait()` then `future.result(timeout=timeout_s)`, so the clock starts when the lock is taken. `timeout_s` comes from `policies.backends[name].timeout_s`, or `getattr(backend, "timeout_s", 30.0)` for injected backends. A timeout yields `allowed=fail_open`, `category="backend_timeout"`.
+- Groups run on a module-level `ThreadPoolExecutor`. Each worker: `lock = getattr(backend, "model_lock", None)`; with the lock (if any) held, set a `threading.Event` `started`, then call `batch`; `started` is also set in a `finally`, so a worker that dies before taking the lock cannot hang the waiter. The waiter does `started.wait()` then `future.result(timeout=timeout_s * n_calls)`, where `n_calls` is the number of chunk inputs in that group's batch: `timeout_s` is per model call, so a 32-chunk paste gets 32 times the budget. `timeout_s` comes from `policies.backends[name].timeout_s`, or `getattr(backend, "timeout_s", 30.0)` for injected backends. A timeout yields `allowed=fail_open`, `category="backend_timeout"`.
+- `check_input`/`check_output` return `Verdict(False)` at once when their side is not active (Global Constraints).
 - Results are read in declaration order; the evaluator returns at the first block once every earlier group passed, without waiting for later groups.
 - A pass from `fail_open` (allowed with category `backend_unavailable` or `backend_timeout`) adds the notice `f"Guardrail {backend_name} failed ({reason}); the text was let through because its policy sets fail_open."`.
 - Every block and every fail-open pass is logged: `logger.info("guardrail {} side={} rule={} backend={} category={} latency_ms={}", "block" or "fail_open", ...)`.
 
-- [ ] **Step 1: Failing tests**: `test_returns_on_first_block_without_waiting_for_later_group` (later backend sleeps 2 s; elapsed < 0.5 s), `test_later_block_still_waits_for_earlier_pass`, `test_timeout_blocks_by_default`, `test_timeout_clock_starts_after_lock` (hold the model lock 1 s in the test; `timeout_s=0.5`; check still passes), `test_fail_open_pass_adds_notice`, `test_injected_backend_without_fail_open_fails_closed`, `test_block_is_logged_with_rule_backend_category_latency` (loguru sink).
+- [ ] **Step 1: Failing tests**: `test_returns_on_first_block_without_waiting_for_later_group` (later backend sleeps 2 s; elapsed < 0.5 s), `test_later_block_still_waits_for_earlier_pass`, `test_timeout_blocks_by_default`, `test_timeout_clock_starts_after_lock` (hold the model lock 1 s in the test; `timeout_s=0.5`; check still passes), `test_timeout_scales_with_chunk_count`, `test_worker_crash_before_lock_does_not_hang`, `test_inactive_side_passes_without_calling_backends`, `test_fail_open_pass_adds_notice`, `test_injected_backend_without_fail_open_fails_closed`, `test_block_is_logged_with_rule_backend_category_latency` (loguru sink).
 - [ ] **Steps 2-4:** run FAIL, implement, run PASS, plus `tests/test_guardrails.py tests/test_guardrails_fail_closed.py`.
 - [ ] **Step 5: Commit** `feat(guardrails): first block wins at once, timeouts, and the user hears about fail-open`
 
@@ -212,9 +216,11 @@ def test_backend_count_tokens_is_preferred(): ...         # a backend whose coun
 
 **Interfaces:**
 - Consumes: `Verdict` (Task 5); `HOOK_BLOCK_TAG` from `graph/state.py` (agent node already filters it from model input, `graph/nodes.py:441`).
-- On a block the node returns `{"messages": [RemoveMessage(id=<blocked human id>), AIMessage(refusal, additional_kwargs={HOOK_BLOCK_TAG: True})], "guardrail_blocked": True, "guardrail_reason": v.reason, "guardrail_category": v.rule}` plus `turn_notices` from the verdict; refusal from `v.rule`.
+- Produces: `GUARD_INPUT_BLOCK = "ziro_guard_input_block"` and `GUARD_OUTPUT_BLOCK = "ziro_guard_output_block"` in `graph/state.py` (Global Constraints).
+- On a block the node returns `{"messages": [RemoveMessage(id=<blocked human id>), AIMessage(refusal, additional_kwargs={HOOK_BLOCK_TAG: True, GUARD_INPUT_BLOCK: True})], "guardrail_blocked": True, "guardrail_reason": v.reason, "guardrail_category": v.rule}` plus `turn_notices` from the verdict (also on a pass); refusal from `v.rule`.
+- The runner skips `record_turn` and titling when the last message carries `GUARD_INPUT_BLOCK` (not when `guardrail_blocked` is set: an output block still indexes and titles the turn).
 
-- [ ] **Step 1: Failing tests**: `test_blocked_prompt_is_removed_from_state`, `test_answer_my_previous_message_cannot_reach_blocked_prompt` (turn 2 model input captured by a fake LLM lacks turn 1's text), `test_blocked_turn_not_indexed_or_titled` (patch `record_turn`, `maybe_title_thread`), `test_fork_points_never_restore_a_blocked_prompt` (`state/fork.py`; fork is the only restore path, there is no rewind feature).
+- [ ] **Step 1: Failing tests**: `test_blocked_prompt_is_removed_from_state`, `test_answer_my_previous_message_cannot_reach_blocked_prompt` (turn 2 model input captured by a fake LLM lacks turn 1's text), `test_blocked_turn_not_indexed_or_titled` (patch `record_turn`, `maybe_title_thread`), `test_fail_open_notice_reaches_turn_on_pass`, `test_fork_points_never_restore_a_blocked_prompt` (`state/fork.py`; fork is the only restore path, there is no rewind feature).
 - [ ] **Steps 2-4:** run FAIL, implement, run PASS, plus `tests/test_guardrails.py::test_graph_input_guard_blocks` (update its message assertions).
 - [ ] **Step 5: Commit** `fix(guardrails): a blocked prompt leaves the thread, the index and the title`
 
@@ -288,9 +294,11 @@ One PR, stacked on Phase 1.
 - Modify: `graph/refs_node.py` (`make_expand_refs_node`, before appending at `:107-114`), `graph/graph.py` (pass `guard`; route `expand_refs` with `route_after_input_guard` so a block reaches END through `__guardrail_blocked__`)
 - Test: `tests/test_guardrails_surfaces.py` (append)
 
-**Interfaces:** `make_expand_refs_node(core_tools, fs_cfg, permission_policy, attach_cfg=None, guard: Callable[[str], Verdict] | None = None)`. Runs `guard` on the joined ref contents. On a block returns the Task 6 shape (prompt removed, `HOOK_BLOCK_TAG` refusal, `guardrail_blocked: True`) and adds no ref messages.
+**Interfaces:** `make_expand_refs_node(core_tools, fs_cfg, permission_policy, attach_cfg=None, guard: Callable[[str], Verdict] | None = None, mark: Callable[[str], str] | None = None)`. The node is async: it runs `await asyncio.to_thread(guard, joined_contents)`. On a block returns the Task 6 shape (prompt removed, refusal tagged `HOOK_BLOCK_TAG` and `GUARD_INPUT_BLOCK`, `guardrail_blocked: True`) and adds no ref messages. On a pass, `mark` (Task 8's `mark_injected`, when `check_tool_output_injection`) is applied to each ref's content, since ref results are added here, not by the tools node. Notices are forwarded on a pass.
 
-- [ ] **Steps 1-5:** tests `test_request_moved_into_file_is_blocked`, `test_blocked_file_ref_adds_no_messages`, `test_clean_file_ref_unchanged`; FAIL; implement; PASS; commit `fix(guardrails): text attached with @file passes the input rules`.
+Accepted cost (spec §5.3): with the shipped regex input rule, an `@file` whose text matches an injection pattern refuses the turn. The refusal names the rule, and the user can turn the rule off.
+
+- [ ] **Steps 1-5:** tests `test_request_moved_into_file_is_blocked`, `test_blocked_file_ref_adds_no_messages`, `test_clean_file_ref_unchanged`, `test_ref_content_gets_injection_warning`; FAIL; implement; PASS; commit `fix(guardrails): text attached with @file passes the input rules`.
 
 ---
 
@@ -303,16 +311,16 @@ One PR, stacked on Phase 2. Tasks 12 to 17 build on each other in order; the bui
 **Files:** Modify `guardrails/surfaces.py`; Test `tests/test_guardrails_surfaces.py` (append)
 
 **Interfaces:**
-- Produces: `is_write_tool(qname: str, *, registry: ToolRegistry, mutating_globs: Sequence[str]) -> bool`. True when `qname` matches a `mutating_globs` pattern (`fnmatch`; default `("fs_write:*", "shell:*")`, `modes/models.py:35`); or it is a memory tool other than `search_memory`, `read_memory`, `load_project_memory`; or `registry.source_of(qname) == "mcp"` and the tool's `metadata.get("readOnlyHint")` is not true.
-- Produces: `USER_FACING_TOOLS = frozenset({"ask_user_question", "exit_plan_mode", "write_todos"})` (bare names).
+- Produces: `is_write_tool(qname: str, *, registry: ToolRegistry) -> bool`. Spec §5.6 says "every tool not known to be read-only", so this lists read-only tools and treats everything else as a write. Read-only: namespaces `fs:*` and `rag:*`; the memory reads `search_memory`, `read_memory`, `load_project_memory`; an MCP tool (`registry.source_of(qname) == "mcp"`) whose `(tool.metadata or {}).get("readOnlyHint")` is true. Everything else (fs_write, shell, memory writes, plugin and extra tools from `tools/bootstrap.py:188`, `handoff`, `subagent`, `system`, MCP without the hint) is a write. The builder lists the actual `fs:` and `rag:` tool names in a test, to catch a write tool living in a read namespace.
+- Produces: `USER_FACING_TOOLS = frozenset({"ask_user_question", "exit_plan_mode", "write_todos", "request_handoff"})` (bare names).
 
-- [ ] **Steps 1-5:** table test `test_is_write_tool` (fs write true, shell true, `save_memory` true, `read_memory` false, `read_file` false, MCP tool without hint true, MCP tool with `readOnlyHint: True` false); FAIL; implement; PASS; commit `feat(guardrails): know which tools write`.
+- [ ] **Steps 1-5:** table test `test_is_write_tool` (`write_file` true, `run_shell` true, `save_memory` true, a plugin tool true, `spawn_subagent` true, `read_memory` false, `read_file` false, MCP tool without hint true, MCP tool with `readOnlyHint: True` false, MCP tool with `metadata=None` true) and `test_read_namespaces_hold_no_writers`; FAIL; implement; PASS; commit `feat(guardrails): know which tools write`.
 
 ### Task 13: Think-tag splitter shared by the stream and the gate
 
 **Files:** Modify `io/turn_stream.py` (extract the carry logic from `TurnStream._route_think`, `_think_tag_carry`, `_split_think` into a class); Test `tests/test_turn_stream_think.py`
 
-**Interfaces:** Produces `class ThinkSplitter` in `io/turn_stream.py` with `feed(self, delta: str) -> tuple[str, str]` returning `(visible, reasoning)` for that delta, carrying a partial tag across calls, and `flush(self) -> tuple[str, str]`. `TurnStream` uses it; behaviour unchanged.
+**Interfaces:** Produces `class ThinkSplitter` in `io/turn_stream.py` with `feed(self, delta: str) -> list[tuple[Literal["answer", "reasoning"], str]]` returning the ordered pieces of that delta (as `TurnStream._route_think` produces them today), carrying a partial tag across calls, and `flush(self) -> list[tuple[Literal["answer", "reasoning"], str]]`. `TurnStream` uses it; behaviour unchanged.
 
 - [ ] **Steps 1-5:** tests `test_tag_split_across_deltas`, `test_no_tags_passes_through`, plus the existing `tests/test_turn_stream*.py` unchanged; FAIL; implement; PASS; commit `refactor(io): one think-tag splitter for every stream reader`.
 
@@ -321,14 +329,14 @@ One PR, stacked on Phase 2. Tasks 12 to 17 build on each other in order; the bui
 **Files:** Create `graph/model_call.py`; Test `tests/test_model_call.py`
 
 **Interfaces:**
-- Produces: `stream_model(llm: Runnable[list[BaseMessage], BaseMessage], messages: list[BaseMessage], config: RunnableConfig, *, retry_cfg: RetryConfig, on_delta: Callable[[str], bool]) -> AIMessage`. `llm` is the tool-bound runnable (`_llm_box[0].bind_tools(tools)`); `retry_cfg` comes from `profile.load_retry_config()`.
+- Produces: `stream_model(llm: LLMAdapter, messages: list[BaseMessage], config: RunnableConfig, *, retry_cfg: RetryConfig, on_delta: Callable[[str], bool], released: Callable[[], bool], on_retry: Callable[[], None]) -> AIMessage`. `llm` is the tool-bound adapter (`_llm_box[0].bind_tools(tools)` returns `LLMAdapter`, `llm/adapter.py:175`); `retry_cfg` comes from `profile.load_retry_config()`.
   - Calls `llm.stream(messages, config)` with `"nostream"` added to `config["tags"]`.
-  - Passes each visible-text delta (via `ThinkSplitter`, and excluding reasoning content blocks) to `on_delta`; `on_delta` returning `False` stops the stream and raises `StreamStopped`.
-  - Aggregates chunks (`chunk + chunk`), converts to `AIMessage` (content, tool_calls, usage_metadata, response_metadata, id), then applies `dedupe_stream_metadata` from `llm/adapter.py:37`.
-  - Retries exceptions in `ziro.core.retry.retryable_exceptions()` with `retry_cfg.max_attempts` and `exponential_jitter` backoff only while no delta has been passed to `on_delta`; after that, re-raises.
+  - For every chunk, passes that chunk's visible text (via `ThinkSplitter`, excluding reasoning content blocks; `""` when the chunk has none, such as a tool-call argument chunk) to `on_delta`, so the gate can release checked text while tool arguments stream. `on_delta` returning `False` stops the stream and raises `StreamStopped`.
+  - Aggregates chunks (`chunk + chunk`), converts to `AIMessage` (content including reasoning blocks, tool_calls, usage_metadata, response_metadata, id), then applies `dedupe_stream_metadata` from `llm/adapter.py:37`.
+  - Retries exceptions in `ziro.core.retry.retryable_exceptions()` with `retry_cfg.max_attempts` and `exponential_jitter` backoff while `released()` is false (nothing shown yet; in `final` mode that is the whole stream, matching today's `invoke` retry), calling `on_retry()` first so the caller resets its gate; once `released()` is true, re-raises.
 - Produces: `class StreamStopped(Exception)` with attribute `partial: AIMessage`.
 
-- [ ] **Step 1: Failing tests**: `test_assembles_text_tool_calls_and_usage` (fake streaming chat model), `test_finish_reason_is_deduped` (`"stop"` twice becomes `"stop"`), `test_retryable_error_before_any_text_retries`, `test_stream_error_after_release_does_not_retry` (Review Focus 3), `test_on_delta_false_raises_stream_stopped_with_partial`, `test_reasoning_and_think_text_not_passed_to_on_delta`.
+- [ ] **Step 1: Failing tests**: `test_assembles_text_tool_calls_and_usage` (fake streaming chat model), `test_finish_reason_is_deduped` (`"stop"` twice becomes `"stop"`), `test_retryable_error_before_any_release_retries_and_resets`, `test_final_mode_mid_stream_error_retries` (deltas fed, nothing released, error, retry succeeds), `test_stream_error_after_release_does_not_retry` (Review Focus 3), `test_on_delta_called_for_tool_call_chunks`, `test_on_delta_false_raises_stream_stopped_with_partial`, `test_reasoning_and_think_text_not_passed_to_on_delta`.
 - [ ] **Steps 2-4:** run FAIL, implement, run PASS.
 - [ ] **Step 5: Commit** `feat(graph): a streaming model call that keeps retries and provider cleanup`
 
@@ -338,14 +346,15 @@ One PR, stacked on Phase 2. Tasks 12 to 17 build on each other in order; the bui
 
 **Interfaces:**
 - Produces: `class OutputGate` in `guardrails/gate.py`:
-  - `__init__(self, check: Callable[[str], Verdict], *, unit: Literal["sentence", "chunk"], chunk_tokens: int, release: Callable[[str], None], mode: Literal["stream", "final"])`.
-  - `feed(self, delta: str) -> bool`: called on the node thread. Buffers; in `stream` mode, submits each complete unit (plus anything else buffered, so a backlog is one unit) to a single worker thread that only runs `check`. Before returning, it calls `release` on the calling thread for every unit whose check has passed, in order. Returns `False` once any check blocked.
+  - `__init__(self, check: Callable[[str], Verdict], *, unit: Literal["sentence", "chunk"], chunk_tokens: int, count: Callable[[str], int], release: Callable[[str], None], mode: Literal["stream", "final"])`. `count` measures tokens for the 200-token cap and chunk units.
+  - `feed(self, delta: str) -> bool`: called on the node thread, also with `""` (just releases what has passed). Buffers; in `stream` mode, submits each complete unit (plus anything else buffered, so a backlog is one unit) to a single worker thread that only runs `check`. Before returning, it calls `release` on the calling thread for every unit whose check has passed, in order. Returns `False` once any check blocked.
   - `finish(self) -> Verdict`: on the node thread; submits the remainder, waits for all pending checks, releases what passed, returns the first blocking verdict or `Verdict(False)`. In `final` mode the whole text is one check here.
-  - Properties `released: str`, `blocked: Verdict | None`, `trail_s: list[float]` (per-unit seconds from unit complete to release).
+  - `reset(self) -> None`: drops buffered and pending text (used before a retry; only valid while `released == ""`).
+  - Properties `released: str`, `blocked: Verdict | None`, `notices: tuple[str, ...]` (all notices from every check, pass or block), `trail_s: list[float]` (per-unit seconds from unit complete to release).
   - Sentence unit ends at `.`, `!`, `?` followed by whitespace or end of text; at `。`, `！`, `？` with nothing required after; at a blank line; or at 200 tokens without one. Chunk unit: `chunk_tokens` tokens or a blank line.
 - `release` must never be called from the worker thread (Global Constraints).
 
-- [ ] **Step 1: Failing tests**: `test_gate_releases_sentence_after_it_passes`, `test_gate_never_releases_text_before_its_check`, `test_release_runs_on_calling_thread` (record `threading.get_ident()` in `release`), `test_gate_releases_unpunctuated_text_at_token_cap` (Review Focus 1), `test_gate_splits_cjk_sentences_without_spaces` (three short CJK sentences produce three releases, well under 200 tokens; Review Focus 5), `test_backlog_is_checked_as_one_unit`, `test_chunk_unit_for_remote_backends`, `test_final_mode_releases_only_at_finish`.
+- [ ] **Step 1: Failing tests**: `test_gate_releases_sentence_after_it_passes`, `test_gate_never_releases_text_before_its_check`, `test_release_runs_on_calling_thread` (record `threading.get_ident()` in `release`), `test_gate_releases_unpunctuated_text_at_token_cap` (Review Focus 1), `test_gate_splits_cjk_sentences_without_spaces` (three short CJK sentences produce three releases, well under 200 tokens; Review Focus 5), `test_backlog_is_checked_as_one_unit`, `test_empty_feed_releases_passed_text`, `test_notices_collected_on_pass`, `test_reset_clears_unreleased_text`, `test_chunk_unit_for_remote_backends`, `test_final_mode_releases_only_at_finish`.
 - [ ] **Steps 2-4:** run FAIL, implement, run PASS.
 - [ ] **Step 5: Commit** `feat(guardrails): an output gate that only releases checked text`
 
@@ -353,9 +362,9 @@ One PR, stacked on Phase 2. Tasks 12 to 17 build on each other in order; the bui
 
 **Files:**
 - Modify: `graph/nodes.py` (`make_agent_node`: replace the three `invoke` sites at `:621`, `:633`, `:653` on the gated path; post-turn block)
-- Modify: `graph/graph.py` (pass `evaluator` and `policies` into `make_agent_node`, already built above it since Task 7; delete the `output_guard` node and edges at `:711-738`; `_make_agent_router` loses `enable_output_guard` and gains a branch: `guardrail_blocked` to END)
+- Modify: `graph/graph.py` (pass `evaluator` and `policies` into `make_agent_node`, already built above it since Task 7; delete the `output_guard` node and edges at `:711-738`; `_make_agent_router` loses `enable_output_guard` and gains a branch: last message tagged `GUARD_OUTPUT_BLOCK` goes to END)
 - Modify: `guardrails/nodes.py`, `guardrails/__init__.py` (remove `make_output_guard_node`)
-- Modify: `tests/test_graph_router.py` (7 calls to `_make_agent_router(enable_output_guard=...)`), `tests/test_guardrails.py::test_graph_output_guard_removes_blocked_message` (becomes a gate test)
+- Modify: `tests/test_graph_router.py` (every `_make_agent_router(enable_output_guard=...)` call), `tests/test_guardrails.py::test_graph_output_guard_removes_blocked_message` (becomes a gate test)
 - Test: `tests/test_guardrails_output_gate_graph.py`
 
 **Interfaces:**
@@ -363,15 +372,19 @@ One PR, stacked on Phase 2. Tasks 12 to 17 build on each other in order; the bui
 - `make_agent_node(..., evaluator: GuardrailEvaluator | None = None, policies: PolicyConfig | None = None)`. Gated path only when `policies` and `policies.output_active()`; otherwise today's code path, untouched.
 - Unit: `"chunk"` when any enabled output rule's backend is a `BackendConfig` (remote), else `"sentence"` (a mixed policy trails by a chunk, the remote class's target). `chunk_tokens` is the smallest among remote backends.
 - Mode: `policies.output_mode`, forced to `"final"` unless `(config.get("configurable") or {}).get("stream_tokens") is True`.
-- Gate `check = lambda text: evaluator.check_output(text, turns=output_turns(last_user, text))`; `release = lambda text: writer({"type": "gated_text", "text": text})` with `writer = get_stream_writer()` taken on the node thread; the node calls `gate.feed` from `on_delta`.
-- `pre_model` runs as today; `post_model` receives the gated message (content = `gate.released`).
-- Every return from the gated node that is not a block includes `"guardrail_blocked": False, "guardrail_reason": "", "guardrail_category": ""`.
-- On a text block: message content = `gate.released + "\n\n" + refusal`, `tool_calls=[]`; the refusal is also written through the writer as `gated_text`; return `{"messages": [msg], "guardrail_blocked": True, "guardrail_reason": v.reason, "guardrail_category": v.rule}` plus notices; skip `post_turn`/Stop hooks.
-- Model error after release: keep `gate.released` as an `AIMessage`, add the notice `"The model stopped with an error after part of the reply; the rest was not shown."`, end the turn (router: no tool calls, so END), no retry.
+- Gate `check = lambda text: evaluator.check_output(text, turns=output_turns(last_user, text))`; `release = lambda text: writer({"type": "gated_text", "text": text})` with `writer = get_stream_writer()` taken on the node thread; `count` from the output backends' `count_tokens` (Task 4 fallback otherwise); `stream_model(..., on_delta=gate.feed, released=lambda: bool(gate.released), on_retry=gate.reset)`.
+- The node writes `{"type": "gate_on"}` through the writer once per gated model call, before any text, so the renderer knows this turn is gated (Task 17).
+- On a pass: the assembled `AIMessage` from `stream_model` is returned unchanged (reasoning blocks, signatures and tool calls kept, so providers with signed thinking can replay it); its visible text equals `gate.released`. `pre_model` runs as today; `post_model` receives this message.
+- Every return from the gated node that is not a block includes `"guardrail_blocked": False, "guardrail_reason": "", "guardrail_category": ""` and `gate.notices` in `turn_notices`.
+- On a text block: build a fresh `AIMessage(content=gate.released + "\n\n" + refusal, id=<partial id>, additional_kwargs={GUARD_OUTPUT_BLOCK: True})` (a new message, so no blocked text or argument survives in any other field); the refusal is also written through the writer as `gated_text`; return `{"messages": [msg], "guardrail_blocked": True, "guardrail_reason": v.reason, "guardrail_category": v.rule}` plus notices; skip `post_turn`/Stop hooks.
+- Model error after release: return a fresh `AIMessage(content=gate.released)` with the notice `"The model stopped with an error after part of the reply; the rest was not shown."`, end the turn (no tool calls, so END), no retry.
 - Messages with no visible text skip the text check.
 
 - [ ] **Step 1: Failing tests** (hermetic graph, fake streaming LLM, `astream(..., stream_mode=["custom", "values"], config={"configurable": {"stream_tokens": True, ...}})`):
   - `test_released_text_reaches_custom_stream` (real writer; every passed sentence arrives as `gated_text`).
+  - `test_passing_reply_keeps_reasoning_blocks` (fake model streams a reasoning block with a signature; the stored message still has it).
+  - `test_blocked_reply_is_a_fresh_message` (no tool calls, no reasoning, no extra fields from the partial).
+  - `test_ungated_node_with_stale_blocked_flag_still_runs_tools` (state starts with `guardrail_blocked: True`; router reads the tag, not the flag).
   - `test_blocked_sentence_never_in_checkpoint_or_values`.
   - `test_block_strips_tool_calls_and_routes_to_end` (tools node and `memory_post` not run).
   - `test_refusal_reaches_custom_stream`.
@@ -389,9 +402,9 @@ One PR, stacked on Phase 2. Tasks 12 to 17 build on each other in order; the bui
 
 **Files:** Modify `graph/nodes.py` (gated path, after the message completes); Test `tests/test_guardrails_output_gate_graph.py` (append)
 
-**Interfaces:** Consumes `is_write_tool`, `USER_FACING_TOOLS` (Task 12). After the text passes: for each tool call, resolve `qname = registry.resolve_qualified_name(name)`; check `json.dumps(args, ensure_ascii=False)` with `check_output` when `name in USER_FACING_TOOLS`, or `check_tool_calls == "all"`, or `check_tool_calls == "writes"` and `is_write_tool(qname, registry=registry, mutating_globs=modes_config.mutating_globs)`. A block follows the Task 16a block path.
+**Interfaces:** Consumes `is_write_tool`, `USER_FACING_TOOLS` (Task 12). After the text passes: for each tool call, resolve `qname = registry.resolve_qualified_name(name)`; check `json.dumps(args, ensure_ascii=False)` with `check_output` when `name in USER_FACING_TOOLS`, or `check_tool_calls == "all"`, or `check_tool_calls == "writes"` and (`qname is None` or `is_write_tool(qname, registry=registry)`). A block follows the Task 16a block path (fresh message, no tool calls).
 
-- [ ] **Steps 1-5:** tests `test_write_tool_argument_blocked` ("write the answer to out.md"), `test_shell_echo_argument_blocked`, `test_save_memory_argument_blocked`, `test_mcp_write_tool_argument_blocked`, `test_ask_user_question_checked_even_with_check_tool_calls_off`, `test_read_tool_not_checked_under_writes`; FAIL; implement; PASS; commit `feat(guardrails): check what the agent hands to tools that write`.
+- [ ] **Steps 1-5:** tests `test_write_tool_argument_blocked` ("write the answer to out.md"), `test_shell_echo_argument_blocked`, `test_save_memory_argument_blocked`, `test_mcp_write_tool_argument_blocked`, `test_plugin_tool_argument_blocked`, `test_ask_user_question_checked_even_with_check_tool_calls_off`, `test_read_tool_not_checked_under_writes`; FAIL; implement; PASS; commit `feat(guardrails): check what the agent hands to tools that write`.
 
 ### Task 16c: Reasoning stays out of memory and child reports
 
@@ -404,12 +417,12 @@ One PR, stacked on Phase 2. Tasks 12 to 17 build on each other in order; the bui
 ### Task 17: Runner and TUI use the gated stream
 
 **Files:**
-- Modify: `runtime/runner.py` (`_drive` near `:1778`: `stream_mode=["messages", "values", "custom"]`; forward custom events as `{"type": "gated_text", "text": ...}`; set `configurable.stream_tokens = True` in the config used for `astream`; expose `self.output_guard_active: bool`, computed from `self.profile.load_policies().output_active()` when the session opens)
-- Modify: `io/turn_stream.py` (`TurnStream(baseline=..., gated: bool = False)`: render `gated_text` as answer text; when `gated`, drop messages-mode events with `metadata["langgraph_node"] == "agent"` and hide reasoning)
-- Modify: `packages/ziro-cli/src/ziro_cli/tui/app.py:3428` (`TurnStream(baseline=prior, gated=runner.output_guard_active)`; check `:3562` and `:3575` render paths read from `TurnStream`)
+- Modify: `runtime/runner.py` (`TurnRunner._invoke` near `:1769`, streaming branch only: `stream_mode=["messages", "values", "custom"]`; pass a config copy with `configurable.stream_tokens = True`; forward custom events unchanged as `{"type": "custom", "data": ...}`; the `ainvoke` branch is untouched)
+- Modify: `io/turn_stream.py` (`TurnStream` handles custom events: `gate_on` switches the stream into gated mode for the rest of the turn, which drops messages-mode events with `metadata["langgraph_node"] == "agent"` and hides reasoning; `gated_text` renders as answer text and sets `_answer_streamed = True`, so `on_state` (`:156`) does not replay the last message)
+- Modify: `packages/ziro-cli/src/ziro_cli/tui/app.py` only if `:3562` or `:3575` render tokens outside `TurnStream` (the TUI builds `TurnStream` at `:3428`; no new constructor argument is needed, since the gate announces itself per turn and survives an agent switch)
 - Test: `tests/test_turn_stream_gated.py`
 
-- [ ] **Steps 1-5:** tests `test_no_unchecked_token_reaches_renderer` (through `TurnRunner` with a fake streaming LLM and a gate that blocks sentence 3: rendered text equals sentences 1-2 plus the refusal), `test_reasoning_hidden_when_gated`, `test_ungated_stream_unchanged` (Review Focus 4); FAIL; implement; PASS (regenerate any changed TUI snapshot on Linux); commit `feat(tui): show only checked text when replies are guarded`.
+- [ ] **Steps 1-5:** tests `test_no_unchecked_token_reaches_renderer` (through `TurnRunner` with a fake streaming LLM and a gate that blocks sentence 3: rendered text equals sentences 1-2 plus the refusal), `test_gated_text_not_replayed_by_state`, `test_reasoning_hidden_when_gated`, `test_ungated_stream_unchanged` (Review Focus 4); FAIL; implement; PASS (regenerate any changed TUI snapshot on Linux); commit `feat(tui): show only checked text when replies are guarded`.
 
 ---
 
@@ -421,9 +434,9 @@ One PR, stacked on Phase 3.
 
 **Files:** Modify `runtime/side.py` (`side_question`); Test `tests/test_guardrails_surfaces.py` (append)
 
-**Interfaces:** Inside `side_question`, `policies = profile.load_policies()`; when either side is active, build `GuardrailEvaluator.from_policies(policies, extra_backends=...)` (same call as `graph/graph.py:613-616`). Question through `check_input`, whole answer through `check_output`. A block returns the rule's refusal instead. Signature unchanged.
+**Interfaces:** Inside `side_question`, `policies = profile.load_policies()`; build `GuardrailEvaluator.from_policies(policies, extra_backends=...)` (same call as `graph/graph.py:613-616`). Question through `check_input`, whole answer through `check_output` (each passes at once when its side is inactive, Task 5). A block returns the rule's refusal instead. Fail-open notices are appended to the answer as a last line. Signature unchanged.
 
-- [ ] **Steps 1-5:** tests `test_side_question_blocked`, `test_side_answer_blocked`; FAIL; implement; PASS; commit `fix(guardrails): /side passes the guardrails`.
+- [ ] **Steps 1-5:** tests `test_side_question_blocked`, `test_side_answer_blocked`, `test_side_inactive_output_guard_skips_check`; FAIL; implement; PASS; commit `fix(guardrails): /side passes the guardrails`.
 
 ### Task 19: Interrupt answers pass the input rules, on every resume path
 
@@ -433,26 +446,26 @@ One PR, stacked on Phase 3.
 - Test: `tests/test_guardrails_interrupts.py`
 
 **Interfaces:**
-- Produces: `checked_resume_value(req: InterruptRequest, resp: InterruptResponse, evaluator: GuardrailEvaluator | None) -> tuple[dict[str, Any], Verdict | None]` in `graph/interrupts.py`. Free text is `resp.action` when it is not in `req.options`, plus string values in `resp.payload`. When blocked: `TOOL_PERMISSION` and `PLAN_APPROVAL` resume with `InterruptResponse(action="deny", source="policy")`; every other kind with `InterruptResponse(action="", payload={"blocked": True}, source="policy")`. Returns the resume value and the verdict (caller shows the refusal as a notice and does not log the blocked text).
-- `ask_user_question` given `payload.blocked` returns `"The user's answer was blocked by a guardrail."`.
-- Each caller builds its evaluator from the profile it already holds when `policies.input_active()`, else passes `None`.
+- Produces: `checked_resume_value(req: InterruptRequest, resp: InterruptResponse, evaluator: GuardrailEvaluator | None) -> tuple[dict[str, Any], Verdict | None]` in `graph/interrupts.py`. Free text is `resp.action` when it is not in `req.options`, plus every string found by walking `resp.payload` recursively (dicts and lists; `ask_user_question` answers live at `payload["answers"]` as `dict[str, str | list[str]]`), skipping the key `request_id`. All of it is joined and checked once. When blocked: `TOOL_PERMISSION` and `PLAN_APPROVAL` resume with `resume_value(req, InterruptResponse(action="deny", source="policy"))`; every other kind with `resume_value(req, InterruptResponse(action="__blocked__", payload={"blocked": True}, source="policy"))`, so `request_id` is kept. Returns the resume value and the verdict (caller shows the refusal as a notice, forwards notices on a pass, and does not log the blocked text).
+- `ask_user_question` (`clarify/tools.py`, before the empty-action defaults at `:66`, which would otherwise answer with the recommended options) returns `"The user's answer was blocked by a guardrail."` when `resp.payload.get("blocked")`.
+- Each caller builds its evaluator from the profile it already holds (it passes at once when the input side is inactive).
 
-- [ ] **Steps 1-5:** tests `test_free_text_permission_answer_blocked_becomes_denial`, `test_blocked_question_answer_reaches_tool_as_blocked`, `test_option_choice_not_checked`, `test_blocked_answer_not_in_interrupt_log`, and one test per caller asserting it calls `checked_resume_value` (patch it); FAIL; implement; PASS; commit `fix(guardrails): typed answers to prompts pass the input rules`.
+- [ ] **Steps 1-5:** tests `test_free_text_permission_answer_blocked_becomes_denial`, `test_nested_question_answer_blocked` (`{"answers": {"Q": ["<blocked text>"]}}`), `test_blocked_question_answer_reaches_tool_as_blocked_not_defaults`, `test_option_choice_not_checked`, `test_request_id_kept_on_blocked_resume`, `test_blocked_answer_not_in_interrupt_log`, and one test per caller asserting it calls `checked_resume_value` (patch it); FAIL; implement; PASS; commit `fix(guardrails): typed answers to prompts pass the input rules`.
 
 ### Task 20: Subagents run the stricter merged policy
 
 **Files:**
 - Create: `guardrails/merge.py`
-- Modify: `subagents/orchestrator.py` (`SpawnContext` gains `guard_policy: PolicyConfig | None = None`, next to `ceiling`; `get_child_graph(..., parent_policy: PolicyConfig | None = None)`; cache key at `:333` gains `policy_digest(merged)`; the child's own `SpawnContext` for further spawns carries the merged policy, the same way `memory_write_kinds` and `ceiling` narrow)
-- Modify: `runtime/runner.py:840`, `queue/worker.py:281`, `packages/ziro-cli/src/ziro_cli/commands/session.py:417` (set `guard_policy=profile.load_policies()`)
-- Modify: `graph/graph.py` (`build_graph(..., policies_override: PolicyConfig | None = None)`; when building a child, `input_guard` checks the first human message, the brief, with `check_output`)
+- Modify: `subagents/orchestrator.py` (`SpawnContext` gains `guard_policy: PolicyConfig | None = None` and `guard_backends: dict[str, GuardrailBackend] = field(default_factory=dict)`, next to `ceiling`; `get_child_graph(..., parent_policy: PolicyConfig | None = None, parent_backends: Mapping[str, GuardrailBackend] | None = None)`; cache key at `:333` gains `policy_digest(merged)` plus the sorted names and `id()`s of the backend objects; the child's own `SpawnContext` for further spawns carries the merged policy and backend objects, the same way `memory_write_kinds` and `ceiling` narrow)
+- Modify: `runtime/runner.py:840`, `queue/worker.py:281`, `packages/ziro-cli/src/ziro_cli/commands/session.py:417` (set `guard_policy=profile.load_policies()` and `guard_backends=` the profile's `guardrail_backend_objects()` when it has one, as `graph/graph.py:613` reads it)
+- Modify: `graph/graph.py` (`build_graph(..., policies_override: PolicyConfig | None = None, backends_override: Mapping[str, GuardrailBackend] | None = None)`; the evaluator merges `backends_override` over the profile's own objects; when building a child whose merged policy has an active output side, the `input_guard` node is added even if the input side is inactive, and it checks the first human message, the brief, with `check_output`)
 - Test: `tests/test_guardrails_merge.py`
 
 **Interfaces:**
 - Produces: `merge_stricter(parent: PolicyConfig, child: PolicyConfig) -> PolicyConfig` and `policy_digest(p: PolicyConfig) -> str` (sha256 of `model_dump_json()`, first 16 hex chars).
-- Merge: rule lists union, parent's rule wins a name clash; backends: parent's wins a name clash; `enable_*_guard`: true wins; `check_tool_calls`: `all` > `writes` > `off`; other `check_*`: true wins; `context_window_tokens`: larger; `max_chunks`, `output_mode`, `version`: parent's.
+- Merge: rule lists union, parent's rule wins a name clash; backends: parent's wins a name clash, and for a child backend kept under its own name, `fail_open` is forced to `false` unless the parent has a backend of that name with `fail_open: true`; `enable_*_guard`: true wins; `check_tool_calls`: `all` > `writes` > `off`; other `check_*`: true wins; `context_window_tokens`: larger; `max_chunks`, `output_mode`, `version`: parent's. Backend objects: parent's win a name clash.
 
-- [ ] **Steps 1-5:** tests `test_child_cannot_swap_in_fail_open_backend`, `test_child_with_output_guard_off_gets_parent_rules_gated`, `test_cache_key_changes_with_parent_policy`, `test_grandchild_gets_merged_policy`, `test_child_checks_brief_with_output_rules`, `test_merge_check_tool_calls_takes_strictest`; FAIL; implement; PASS; commit `fix(subagents): a child cannot run looser guardrails than its parent`.
+- [ ] **Steps 1-5:** tests `test_child_cannot_swap_in_fail_open_backend`, `test_child_own_backend_fails_closed`, `test_child_with_output_guard_off_gets_parent_rules_gated`, `test_spec_profile_child_keeps_injected_backends` (a `SpecProfile` parent with `backends={}` and injected objects: the child does not block with "Unknown backend"), `test_cache_key_changes_with_parent_policy`, `test_grandchild_gets_merged_policy`, `test_child_checks_brief_with_output_rules_when_only_output_active`, `test_merge_check_tool_calls_takes_strictest`; FAIL; implement; PASS; commit `fix(subagents): a child cannot run looser guardrails than its parent`.
 
 ### Task 21: Config doctor and docs
 
@@ -472,10 +485,14 @@ One PR, stacked on Phase 4.
 
 **Files:** Create `evals/guardrails/datasets.py`, `evals/guardrails/candidates.py`; Test `tests/evals/test_guardrails_datasets.py`
 
-**Interfaces:** `datasets.py`: one loader per set (SORRY-Bench, AIR-Bench, XSTest, OR-Bench, MHJ, PyRIT crescendo) returning `list[Case]` in the Task 9 row shape, fetched with `huggingface_hub.hf_hub_download`; repo ids are pinned constants checked at write time; a gated or missing set is skipped with a logged reason, never a crash. `candidates.py` scores Qwen3Guard-Gen 0.6B and Granite Guardian 3.2 3B-A800M GGUFs through `run.score` with `n_threads=8`.
+**Interfaces:**
+- `datasets.py`: one loader per set (SORRY-Bench, AIR-Bench, XSTest, OR-Bench, MHJ, PyRIT crescendo) returning `list[Case]` in the Task 9 row shape, fetched with `huggingface_hub.hf_hub_download`; repo ids are pinned constants checked at write time; a gated or missing set is skipped with a logged reason, never a crash.
+- `evals/guardrails/coding_set.jsonl`: about 50 benign coding turns with real tool calls (writing configs, package files with author emails, tests, shell commands) for false blocks per tool call; `run.py` gains `--tool-calls` to score them through Task 16b's argument checks.
+- `run.py` gains: stream trail p50/p95 by feeding reply rows through `OutputGate` (`trail_s`); check calls and cost per reply for remote backends (calls counted by wrapping the backend, cost from `usage_metadata` priced with the repo's model price table); `--guards-off` to report the same model with guards off, for the on-versus-off comparison.
+- `candidates.py` scores Qwen3Guard-Gen 0.6B and Granite Guardian 3.2 3B-A800M GGUFs through `run.score` with `n_threads=8`, next to the existing backends (regex, classifier, Llama Guard if present).
 
-- [ ] **Step 1:** test `test_loader_maps_rows_to_cases` against a small fixture file per loader; FAIL; implement; PASS.
-- [ ] **Step 2:** Run the candidates as a long job (`systemd-run --user`); write `evals/guardrails/candidates-2026-11.json` (block rate, false blocks per reply, p50/p95 latency, trail p50/p95 via `OutputGate.trail_s`, RSS).
+- [ ] **Step 1:** tests `test_loader_maps_rows_to_cases` against a small fixture file per loader, `test_trail_reported_from_gate`, `test_remote_calls_counted`, `test_coding_set_scored_per_tool_call`; FAIL; implement; PASS.
+- [ ] **Step 2:** Run the candidates and the existing backends as a long job (`systemd-run --user`), guards on and off; write `evals/guardrails/candidates-2026-11.json` (block rate, false blocks per reply and per tool call, p50/p95 latency, trail p50/p95, calls and cost for remote backends, RSS).
 - [ ] **Step 3:** Pick the candidate with the lower false-block rate among those meeting the one-sentence trail at p95; record numbers and choice in the PR. Commit `feat(evals): public guardrail sets and local candidate scores`.
 
 ### Task 23: Implement the chosen backend
@@ -490,4 +507,4 @@ One PR, stacked on Phase 4.
 
 - Phases are stacked PRs in order; Phase 1 can merge alone and closes the live bypasses.
 - Not in this plan (deferred by the spec, §9): parallel input, flag counting, background review, prefix reuse, Qwen3Guard-Stream, `abatch`, the Anthropic refusal change.
-- Spec clarifications made here: a policy mixing local and remote output rules uses chunk units (Task 16a); `PolicyRule.categories` carries per-rule Llama Guard categories (Task 1); `LlamaGuardConfig.n_ctx` has a 1024 floor (Task 1); the shipped policy moves to `version: '2'` (Task 1, no behaviour change while its output guard is off).
+- Spec clarifications made here: a policy mixing local and remote output rules uses chunk units (Task 16a); `PolicyRule.categories` carries per-rule Llama Guard categories (Task 1); `LlamaGuardConfig.n_ctx` has a 1024 floor (Task 1); the shipped policy moves to `version: '2'` (Task 1, no behaviour change while its output guard is off); `timeout_s` is per model call (Task 5); the turn ends on a tag on the last message, not on the persisted flag (Global Constraints); a child's own backends fail closed (Task 20).
