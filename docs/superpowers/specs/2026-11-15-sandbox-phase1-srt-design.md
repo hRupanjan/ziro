@@ -389,3 +389,16 @@ They replace the points named:
 8. **New limit for the doctor** (4.2): in a git worktree `.git` is a file, so
    the `.git/` deny entries do not apply and commits from inside the sandbox
    fail (the real git dir is outside the write roots).
+9. **Second plan review (2026-11-16)** changed items 1, 3 and 4:
+   - Item 1: an untrusted layer may set `shell.mode` only to `sandbox` (it
+     tightens; dropping the key would silently run a project that asked for
+     a sandbox on the host). `env_passthrough` joins the dropped keys. The
+     same filter applies to flavour overrides from a flavour defined in an
+     untrusted project, which today bypass the layer filter.
+   - Item 3: the probe runs against the real rendered settings file of each
+     policy, so policy-specific failures refuse before the command runs.
+     Only successes are cached, by the file's content hash.
+   - Item 4: every child of the user root is read-denied except `versions/`
+     and `bin/`.
+   - With no thread scratch, sandbox mode uses a per-process scratch
+     directory, so `TMPDIR` is always inside a write root.

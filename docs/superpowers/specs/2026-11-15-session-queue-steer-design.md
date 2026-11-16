@@ -399,3 +399,14 @@ two delivery rules above lose or duplicate steers. These replace them:
 8. **`Agent.steer` also works during `astream`** (4.6).
 9. **Settle runs before any deferred thread or agent switch**, and the clear
    on a switch is one call where the thread id changes (4.2).
+10. **`all_idle` counts running children only** (4.5): finished runs stay in
+    `list_background_subagents` until read. A subagent finishing triggers a
+    drain even with completion notices off, and the drain reschedules only
+    when an item can run, so held messages cannot spin it.
+11. **Tokens are read after the turn has really ended** (4.3 item 5): the
+    runner reads `steers_delivered` on the graph loop once the graph task has
+    unwound, and the front-end settles after that, unconditionally. Reading
+    while a stopped turn is still unwinding could restore a steer that was
+    delivered and run it twice.
+12. **An agent switch clears steers too** (4.2): `/agent` keeps the thread
+    id, so the clear keys on thread or agent changing.

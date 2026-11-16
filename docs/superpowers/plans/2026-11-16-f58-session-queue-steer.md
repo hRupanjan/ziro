@@ -17,7 +17,7 @@
 - `uv run mypy .` stays clean; no declared `Any` where a concrete type exists.
 - `RunnableConfig` parameters are annotated exactly `RunnableConfig`.
 - UI snapshots regenerate on Linux only, and only if the queue panel is visible in one (it is hidden when the queue is empty).
-- Today's ordering behaviour is kept (spec requirement 7). Tests that only assert behaviour pass unedited. Tests that poke fields this plan removes are ported, assertion for assertion, in the task that removes the field, and only those: `tests/test_tui.py:833,839,851,886-888,916,4313,4342,4411`, `tests/test_instant_tui.py:153,180,190`, `tests/test_monitor_wake.py:209,415,641`, `tests/test_plugin_pr6_fb12_review.py:295`, `tests/test_queue.py:15`. Each ported test keeps its name and its assertion, written against `SessionQueue`.
+- Today's ordering behaviour is kept (spec requirement 7). Tests that only assert behaviour pass unedited. Tests that poke fields this plan removes are ported, assertion for assertion, in the task that removes the field, and only those: `tests/test_tui.py:833,839,851,886-888,916,917,4313,4342,4411,4418`, `tests/test_instant_tui.py:153,180,190`, `tests/test_monitor_wake.py:209,415,641`, `tests/test_plugin_pr6_fb12_review.py:295,297`, `tests/test_queue.py:15`. Each ported test keeps its name and its assertion, written against `SessionQueue`.
 - `STEER_NOTE` is exactly: `[The user sent this while you were working. Take it into account and continue the current task. Do not start over.]` followed by a blank line, then the text.
 - REPL full-queue line is exactly: `queue full (16), line not queued` (the number is `inflight_max_depth`).
 - Every task: `uv run pytest tests -q -n 8 --ignore=tests/e2e --ignore=tests/evals` and `uv run mypy .` clean.
@@ -30,7 +30,7 @@
 - `settle` always runs on the front-end's own thread. The runner only reports what was delivered; it never touches the queue.
 - **Delivery is confirmed by a per-turn state channel, not by scanning messages for ids.** Each steer carries a uuid `token`; the node writes the tokens it delivered to `steers_delivered` in the same update as the steer messages, and that channel is reset at turn start like `turn_notices`. Scanning the whole thread for small int ids would match old steers after a resume or thread switch (losing a new one) and would miss a steer compacted mid-turn (sending it twice). The int `id` is for display and `/queue` only.
 - **One steer handle per turn.** `agent_node` is a sync node on an executor thread and outlives a `/stop`. The front-end opens a `TurnSteers` handle per turn and `settle` closes it under the lock, so a late `take()` from a cancelled node returns nothing.
-- **`deliver_when: all_idle` in the REPL polls.** The REPL has no subagent-done push, so its consumer waits on the queue event with a 1 s timeout and re-checks `list_background_subagents`.
+- **`deliver_when: all_idle` in the REPL polls.** The REPL has no subagent-done push, so its consumer waits on the queue event with a 1 s timeout and re-checks for running background subagents.
 
 ## Review Focus
 
@@ -174,7 +174,7 @@ Use the real function names at each cited line; where the selection is inline, e
 
 **Interfaces:**
 - Consumes: `SteerSource`, `steer_message`, `STEER` (Tasks 1-2); `GuardrailEvaluator.evaluate_input(text) -> (blocked, reason, category)`.
-- Produces: `make_agent_node(..., input_guard: GuardrailEvaluator | None = None)`. Config key `"steer_source"` (`SteerSource`), read as `cfg.get("steer_source")`. State channel `steers_delivered: list[str]` (tokens), reset to `[]` wherever a turn's input resets `turn_notices`.
+- Produces: `make_agent_node(..., input_guard: GuardrailEvaluator | None = None)`. Config key `"steer_source"` (`SteerSource`), read as `cfg.get("steer_source")`. State channel `steers_delivered: list[str]` (tokens), reset to `[]` wherever a turn's input resets `turn_notices`. The reset is an optimisation only: the cut-off resume (`_run_turn(None)`, `runner.py:1567`) and `Command` rounds do not reset it, which is harmless because `settle` only matches tokens of the handle's own in-flight steers.
 
 Behaviour, in order, at the top of the node before the retry loop:
 1. `source = cfg.get("steer_source")`; `steers = source.take() if source else []`.
@@ -215,15 +215,15 @@ async def test_no_source_no_change(): ...                     # without steer_so
 - Produces on `TurnRunner`:
   - `steer_source: SteerSource | None = None`: the front-end sets it to a fresh `queue.begin_turn()` handle before each turn (interactive front-ends only; headless, worker jobs and `/side` leave it `None`).
   - Both `configurable.update` sites add `"steer_source": self.steer_source` when it is set, and pop the key when it is `None`.
-  - `async def delivered_steer_tokens(self) -> set[str]`: `set((await self.graph.aget_state(self._config)).values.get("steers_delivered") or [])`; `set()` on any error (logged to the file logger only).
+  - `last_delivered_tokens: set[str]`: `run_turn` and `resume_pending` fill it in their own `finally`, on the graph loop, after the graph task has fully unwound (including after cancellation): `set((await self.graph.aget_state(self._config)).values.get("steers_delivered") or [])`, `set()` on any error (file logger only). Reading it there, not from the front-end, means a checkpoint committed while a stopped turn unwinds is never missed (which would restore a delivered steer and run it twice).
   - `_run_turn`'s `invoke_input` (`runner.py:1567`) adds `"steers_delivered": []` next to `"turn_notices": []`.
-  - Turn-end order for every host: `queue.close_turn(handle)`, then read tokens, then `queue.settle(handle, tokens)`. Closing first means a node still running after `/stop` cannot take a steer that the read then misses.
+  - Turn-end order for every host: wait until the turn has really ended (the graph task is done, not only cancelled), `queue.close_turn(handle)`, read tokens, then `queue.settle(handle, tokens)`. Settle is unconditional: `try: tokens = ... except BaseException: tokens = set()`, with `settle` in a nested `finally`, so steers are never left in flight.
 
-- [ ] **Step 1: Write the failing tests:** `test_run_turn_passes_steer_source`, `test_cut_off_resume_passes_steer_source`, `test_headless_runner_has_no_steer_source`, `test_side_question_has_no_steer_source`, `test_delivered_tokens_after_failed_turn` (a turn that raises still lets `delivered_steer_tokens()` return the committed tokens), `test_tokens_reset_each_turn`.
+- [ ] **Step 1: Write the failing tests:** `test_run_turn_passes_steer_source`, `test_cut_off_resume_passes_steer_source`, `test_headless_runner_has_no_steer_source`, `test_side_question_has_no_steer_source`, `test_delivered_tokens_after_failed_turn` (a turn that raises still fills `last_delivered_tokens`), `test_tokens_read_after_cancelled_turn_unwinds`, `test_tokens_reset_each_turn`.
 - [ ] **Step 2: Run** `uv run pytest tests/test_steer_runner.py -q`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the file, the suite, mypy. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(runtime): runner passes the steer source and reports delivered steer ids`.
+- [ ] **Step 5: Commit** `feat(runtime): runner passes the steer source and reports delivered steer tokens`.
 
 ### Task 5a: TUI onto the queue (no behaviour change)
 
@@ -252,10 +252,10 @@ Land on a quiet tree: it rewrites about 30 references in `tui/app.py`.
 - Test: `tests/test_tui_session_queue.py`
 
 **Interfaces:**
-- Consumes: `SessionQueue.begin_turn/close_turn/settle`, `TurnRunner.steer_source`, `TurnRunner.delivered_steer_tokens` (Task 4).
-- Produces: before each turn, on the UI thread, `handle = self._queue.begin_turn()`; `self.runner.steer_source = handle`. In one `finally` that every turn path shares (normal, failed, stopped): `self._queue.close_turn(handle)`, then `tokens = await <graph-loop call, the helper at :1142> runner.delivered_steer_tokens()`, then `self._queue.settle(handle, tokens)`. This runs before any deferred `/thread` or `/agent` switch is applied.
+- Consumes: `SessionQueue.begin_turn/close_turn/settle`, `TurnRunner.steer_source`, `TurnRunner.last_delivered_tokens` (Task 4).
+- Produces: before each turn, on the UI thread, `handle = self._queue.begin_turn()`; `self.runner.steer_source = handle`. `_run_stoppable` (`:1158-1167`) gains a done signal that resolves when the graph-loop task has finished, cancelled or not. In one `finally` that every turn path shares (normal, failed, stopped): await that signal, `self._queue.close_turn(handle)`, read `runner.last_delivered_tokens`, `self._queue.settle(handle, tokens)`, with the unconditional-settle rule of Task 4. This runs before any deferred `/thread` or `/agent` switch is applied.
 
-- [ ] **Step 1: Write the failing tests:** `test_stop_mid_stream_restores_steer`, `test_late_steer_runs_next_as_message` (put after the last model call started: after the turn it runs first, ahead of a queued line, without the note), `test_settle_before_deferred_switch`, `test_node_after_stop_takes_nothing` (a sync node calling `handle.take()` after `/stop` returned gets `[]`; the steer stays waiting).
+- [ ] **Step 1: Write the failing tests:** `test_stop_mid_stream_restores_steer`, `test_late_steer_runs_next_as_message` (put after the last model call started: after the turn it runs first, ahead of a queued line, without the note), `test_settle_before_deferred_switch`, `test_node_after_stop_takes_nothing`, `test_stop_after_step_commits_does_not_resend` (the step's checkpoint commits while the stopped turn unwinds: the steer is settled as delivered), `test_settle_runs_when_token_read_fails` (a sync node calling `handle.take()` after `/stop` returned gets `[]`; the steer stays waiting).
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the file, the suite, mypy. Expected: PASS.
@@ -270,7 +270,7 @@ Land on a quiet tree: it rewrites about 30 references in `tui/app.py`.
 
 **Interfaces:**
 - Consumes: `SessionQueue`, `TurnSteers`.
-- Produces: the producer calls `queue.put("message", line)`; on `None` it prints `queue full (16), line not queued`. The consumer awaits an `asyncio.Event` set by `queue.on_change` (always on the REPL loop, since handle `take`/`drop` never fire it), then `pop_next(queue.begin_drain())`. A `turn_running` flag wraps the `ainvoke` loop. Before the turn `handle = queue.begin_turn()`; the `configurable.update` at `main.py:464` adds `"steer_source": handle` and the turn input adds `"steers_delivered": []`. In a `finally`: `queue.close_turn(handle)`, read `steers_delivered` from `await session.graph.aget_state(session.config)`, `queue.settle(handle, tokens)`.
+- Produces: the producer calls `queue.put("message", line)`; on `None` it prints `queue full (16), line not queued`. The consumer awaits an `asyncio.Event` set by `queue.on_change` (always on the REPL loop, since handle `take`/`drop` never fire it), then `pop_next(queue.begin_drain())`. A `turn_running` flag wraps the `ainvoke` loop. Before the turn `handle = queue.begin_turn()`; the `configurable.update` at `main.py:464` adds `"steer_source": handle` and the turn input adds `"steers_delivered": []`. In a `finally`, after the `ainvoke` task is done (a `/stop` awaits the cancelled task before this runs): `queue.close_turn(handle)`, read `steers_delivered` from `await session.graph.aget_state(session.config)`, `queue.settle(handle, tokens)`, with the unconditional-settle rule of Task 4.
 
 - [ ] **Step 1: Write the failing tests:** `test_repl_full_queue_rejects_line`, `test_repl_takes_and_settles_steers_without_stream`, `test_repl_failed_turn_restores_steer`.
 - [ ] **Step 2: Run** them. Expected: FAIL.
@@ -295,9 +295,9 @@ Land on a quiet tree: it rewrites about 30 references in `tui/app.py`.
   - `/steer <text>`: turn running, `put("steer", text)` and transcript line `steer queued: <text>`; no turn, dispatch as a normal message. Empty text answers `usage: /steer <message>`.
   - `/queue` lists `id  kind  first 60 chars` in pop order, `queue empty` when empty; `/queue drop <id|all>`, `/queue edit <id> <text>`, `/queue up <id>`; an unknown id answers `no queued item <id>`.
   - `QueuePanel(Static)`: up to 3 items and `+N more`; `display = False` when empty. Every `on_change` caller is on the UI thread (handle `take`/`drop` fire none), so the panel refreshes directly.
-  - One `clear({"steer", "reinvoke", "wake"})` in `_switch_worker` where the thread id changes (`tui/app.py:3179`), which covers `/thread`, `/new`, `/user`, `/agent`, `/fork`; the REPL calls it at its equivalent switch point. When the count is non-zero, write `dropped <n> queued steer(s)`.
+  - One `clear({"steer", "reinvoke", "wake"})` in `_switch_worker` when the thread id or the agent id changes (`tui/app.py:3179`; `switch_agent` keeps the thread, `runner.py:986-988`), which covers `/thread`, `/new`, `/user`, `/agent`, `/fork`; the REPL calls it at its equivalent switch point. When the count is non-zero, write `dropped <n> queued steer(s)`.
 
-- [ ] **Step 1: Write the failing tests:** `test_steer_mid_turn_queues_tui`, `test_steer_mid_turn_queues_repl`, `test_steer_idle_sends_message`, `test_steer_at_handle_not_supported`, `test_queue_list_drop_edit_up`, `test_queue_runs_mid_turn_both_frontends`, `test_repl_agent_command_mid_turn_is_queued` (it is a `message` item, `session.graph` unchanged), `test_thread_switch_clears_steers`, `test_panel_hidden_when_empty` (existing snapshot unchanged).
+- [ ] **Step 1: Write the failing tests:** `test_steer_mid_turn_queues_tui`, `test_steer_mid_turn_queues_repl`, `test_steer_idle_sends_message`, `test_steer_at_handle_not_supported`, `test_queue_list_drop_edit_up`, `test_queue_runs_mid_turn_both_frontends`, `test_repl_agent_command_mid_turn_is_queued` (it is a `message` item, `session.graph` unchanged), `test_thread_switch_clears_steers`, `test_agent_switch_clears_steers`, `test_panel_hidden_when_empty` (existing snapshot unchanged).
 - [ ] **Step 2: Run** `uv run pytest tests/test_queue_commands.py -q`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the file, the snapshot tests, the suite, mypy. Expected: PASS, no snapshot diff.
@@ -307,10 +307,12 @@ Land on a quiet tree: it rewrites about 30 references in `tui/app.py`.
 
 **Files:**
 - Modify: `packages/ziro-core/src/ziro/queue/models.py:68-82` (`deliver_when: Literal["turn_end", "all_idle"] = "turn_end"` on `QueueConfig`), the schema entry for `queue_policy.yaml`, `core/resources.py` job defaults if it lists keys
-- Modify: TUI `_drain_seq` and REPL consumer: `pop_next(upto, hold_messages=cfg.deliver_when == "all_idle" and bool(list_background_subagents(thread_id)))`; status line `queued: <n>, waiting for <k> subagent(s)`. The TUI drains on its existing subagent-done push. The REPL has no push (poll-only): its consumer waits on the queue event with `timeout=1.0` and re-checks.
+- Modify: `ziro/queue/session.py`: `has_ready(*, hold_messages: bool = False) -> bool` (an item `pop_next` would return).
+- Modify: TUI `_drain_seq` and REPL consumer: `hold = cfg.deliver_when == "all_idle" and running > 0`, where `running` counts only entries of `list_background_subagents(thread_id)` with status `running` or `queued` (the list also holds finished runs until they are read, `orchestrator.py:1854-1860`). `pop_next(upto, hold_messages=hold)`. The `_drain_seq` `finally` (`tui/app.py:2090-2094`) reschedules only when `has_ready(hold_messages=hold)`, not on `len()`, so held messages cannot spin the drain. Status line `queued: <n>, waiting for <k> subagent(s)`.
+- Modify: `_handle_subagent_done` (`tui/app.py:783-794`): call `_drain_pending` at its top, before the `notify_on_completion` early return, so held messages are released even with notifications off. The REPL has no push (poll-only): its consumer waits on the queue event with `timeout=1.0` and re-checks.
 - Test: `tests/test_queue_deliver_when.py`
 
-- [ ] **Step 1: Write the failing tests:** `test_all_idle_holds_messages_runs_reinvokes`, `test_subagent_finish_drains_held_messages_tui`, `test_subagent_finish_drains_held_messages_repl` (no push; delivered within 2 s of the child finishing), `test_turn_end_default_unchanged`.
+- [ ] **Step 1: Write the failing tests:** `test_all_idle_holds_messages_runs_reinvokes`, `test_subagent_finish_drains_held_messages_tui` (with `notify_on_completion` off too), `test_finished_unread_child_does_not_hold`, `test_held_messages_do_not_spin_drain`, `test_subagent_finish_drains_held_messages_repl` (no push; delivered within 2 s of the child finishing), `test_turn_end_default_unchanged`.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the file, the suite, mypy. Expected: PASS.
