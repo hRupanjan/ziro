@@ -407,6 +407,8 @@ two delivery rules above lose or duplicate steers. These replace them:
     runner reads `steers_delivered` on the graph loop once the graph task has
     unwound, and the front-end settles after that, unconditionally. Reading
     while a stopped turn is still unwinding could restore a steer that was
-    delivered and run it twice.
+    delivered and run it twice. The end is marked by the graph-loop task's
+    done callback, and the wait is bounded (5 s, then settle as undelivered)
+    so a tool that ignores cancellation cannot stall the queue.
 12. **An agent switch clears steers too** (4.2): `/agent` keeps the thread
     id, so the clear keys on thread or agent changing.
