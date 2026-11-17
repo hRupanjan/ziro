@@ -173,7 +173,8 @@ def render_srt_settings(policy: SandboxPolicy) -> dict[str, object]:
 def write_settings(settings: dict[str, object], user_root: Path) -> Path:
     """Store ``settings`` under ``<user root>/sandbox/<sha256>.json`` and return it.
 
-    Content-addressed: an existing file with the same bytes is never rewritten.
+    Content-addressed: an existing file with the same bytes is never rewritten;
+    its mtime is refreshed so a policy still in use is not swept as stale.
     Written through a private temp file and ``os.replace`` so a reader never
     sees a partial document.
     """
@@ -187,7 +188,15 @@ def write_settings(settings: dict[str, object], user_root: Path) -> Path:
         _swept = True
         _sweep_stale(directory)
 
-    if not path.exists():
+    if path.exists():
+        # Refresh the mtime: a policy still in use must not look stale to
+        # another process's one-time sweep, which would delete it between this
+        # call and the spawn that reads it.
+        try:
+            os.utime(path)
+        except OSError:
+            pass  # cosmetic: the file is there and readable either way
+    else:
         fd, tmp_name = tempfile.mkstemp(dir=directory, prefix=".settings-", suffix=".tmp")
         try:
             with os.fdopen(fd, "wb") as handle:

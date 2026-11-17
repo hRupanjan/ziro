@@ -132,19 +132,29 @@ class SrtBackend:
         self, policy: SandboxPolicy, *, root: Path, scratch: str, env: dict[str, str]
     ) -> Availability:
         # Every call: the sandbox must not be able to replace its own policy or
-        # the srt binary, and srt cannot express open network.
-        for label, raw in (("user_root", self.user_root), ("srt", shutil.which("srt"))):
-            if raw is None:
-                continue
-            path = Path(raw).resolve()
-            if any(_within(path, Path(write_root).resolve()) for write_root in policy.write_roots):
-                if label == "srt":
-                    return self._no(
-                        f"srt at {path} is inside a sandbox write root; "
-                        "install srt outside the workspace"
-                    )
+        # the srt binary, and srt cannot express open network. The whole user
+        # root must stay outside every write root in BOTH directions: srt
+        # re-binds a write root that a denyRead tmpfs wiped, so a write root
+        # under the user root would let the command replace the settings file a
+        # later command reuses.
+        srt_path = shutil.which("srt")
+        resolved_srt = Path(srt_path).resolve() if srt_path is not None else None
+        for write_root in policy.write_roots:
+            path = Path(write_root).resolve()
+            if _within(path, self.user_root):
                 return self._no(
-                    f"{path} is inside a sandbox write root; set ZIRO_HOME outside the workspace"
+                    f"sandbox write root {path} is inside the user root {self.user_root}; "
+                    "remove it from extra_write_roots"
+                )
+            if _within(self.user_root, path):
+                return self._no(
+                    f"{self.user_root} is inside a sandbox write root; "
+                    "set ZIRO_HOME outside the workspace"
+                )
+            if resolved_srt is not None and _within(resolved_srt, path):
+                return self._no(
+                    f"srt at {resolved_srt} is inside a sandbox write root; "
+                    "install srt outside the workspace"
                 )
         if policy.network == "on":
             return self._no("srt cannot run with open network; use allowlist")
@@ -198,7 +208,12 @@ class SrtBackend:
         srt = shutil.which("srt")
         if srt is None:
             raise SandboxUnavailable(f"srt is not installed; run: {SRT_INSTALL}")
-        settings_path = write_settings(render_srt_settings(policy), self.user_root)
+        try:
+            settings_path = write_settings(render_srt_settings(policy), self.user_root)
+        except OSError as exc:
+            raise SandboxUnavailable(
+                f"cannot write the srt settings file: {exc.strerror or exc}"
+            ) from exc
         return Wrapped(
             [srt, "--settings", str(settings_path), "--", *argv],
             _wrap_env(scratch, env),

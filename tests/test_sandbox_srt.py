@@ -28,7 +28,7 @@ from ziro.sandbox import policy as P
 from ziro.sandbox.backends import srt as S
 from ziro.sandbox.backends.srt import SRT_GAPS, SrtBackend
 from ziro.sandbox.config import SandboxConfig
-from ziro.sandbox.models import SandboxPolicy
+from ziro.sandbox.models import SandboxPolicy, SandboxUnavailable
 from ziro.tools.shell_models import ShellConfig
 
 
@@ -342,6 +342,30 @@ async def test_srt_inside_workspace_unavailable(
     assert toolchain.calls == []
 
 
+async def test_write_root_inside_user_root_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """srt re-binds a write root under a denyRead tmpfs, so a write root inside
+    the user root would let the command replace its own settings file."""
+    root, _, user_root, _ = _roots(tmp_path)
+    settings_dir = user_root / "sandbox"
+    settings_dir.mkdir()
+    toolchain = _Toolchain(monkeypatch)
+    backend = _backend(user_root)
+
+    availability = await backend.ready(
+        SandboxPolicy(write_roots=(str(root), str(settings_dir))),
+        root=root, scratch="", env={},
+    )
+
+    assert availability.ok is False
+    assert str(settings_dir.resolve()) in availability.reason
+    assert "user root" in availability.reason
+    assert "extra_write_roots" in availability.reason
+    assert toolchain.calls == []
+    assert list(settings_dir.iterdir()) == []  # refused before any write
+
+
 async def test_network_on_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root, _, user_root, _ = _roots(tmp_path)
     toolchain = _Toolchain(monkeypatch)
@@ -506,7 +530,29 @@ def test_settings_file_content_addressed_and_not_rewritten(tmp_path: Path) -> No
     after = second.stat()
     assert second == first
     assert after.st_ino == before.st_ino
-    assert after.st_mtime_ns == before.st_mtime_ns
+    assert second.read_bytes() == content
+
+
+def test_reused_settings_file_refreshes_mtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An in-use policy must not look stale to another process's sweep."""
+    monkeypatch.setattr(P, "_swept", True)  # isolate the reuse path from the sweep
+    user_root = tmp_path / "user-root"
+    user_root.mkdir()
+    settings = P.render_srt_settings(SandboxPolicy(write_roots=("/ws",)))
+
+    path = P.write_settings(settings, user_root)
+    before = path.stat()
+    old = 1_000_000_000
+    os.utime(path, (old, old))
+
+    again = P.write_settings(settings, user_root)
+
+    after = again.stat()
+    assert again == path
+    assert after.st_ino == before.st_ino  # reused, not rewritten
+    assert after.st_mtime > old
 
 
 def test_stale_settings_files_swept_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -721,6 +767,34 @@ def test_wrap_argv_and_tmpdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert settings_path == expected
     assert wrapped.env == {"PATH": "/usr/bin", "TMPDIR": str(scratch.resolve() / "tmp")}
     assert (scratch / "tmp").is_dir()
+
+
+def test_wrap_write_error_is_sandbox_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``wrap`` fails closed like ``ready``: a write error is a refusal, not a
+    stray ``OSError`` for the caller to interpret."""
+    root, _, user_root, _ = _roots(tmp_path)
+    _Toolchain(monkeypatch)
+    backend = _backend(user_root)
+
+    def boom(*_args: object, **_kwargs: object) -> Path:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(S, "write_settings", boom)
+
+    with pytest.raises(SandboxUnavailable) as caught:
+        backend.wrap(
+            ["bash", "-lc", "echo hi"],
+            SandboxPolicy(write_roots=(str(root),)),
+            root=root,
+            cwd=None,
+            scratch="",
+            env={},
+        )
+
+    assert "cannot write the srt settings file" in caught.value.reason
+    assert "No space left on device" in caught.value.reason
 
 
 def test_backend_cache_keyed_on_user_root(
