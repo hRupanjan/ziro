@@ -323,6 +323,53 @@ def test_doctor_warns_template_with_sandbox_keys(tmp_path: Path, monkeypatch: py
     assert not [i for i in _mine(root2) if i.path.startswith("sandbox.")]
 
 
+@pytest.mark.parametrize("files,path", [
+    ({"agents/a/settings.yaml": "shell:\n  enabled: true\n  mode: sandbox\n"
+                                "sandbox:\n  backend: template\n"}, "sandbox"),
+    ({"agents/a/shell_policy.yaml": "enabled: true\nmode: sandbox\n",
+      "agents/a/sandbox_policy.yaml": "backend: template\n"}, ""),
+])
+def test_doctor_reports_template_without_launcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str], path: str
+) -> None:
+    """The launcher rule is cross-section, so only the effective-config load sees
+    it. The doctor must report the failing config, not call it clean."""
+    from ziro.config_doctor import effects as E
+
+    root = _project(tmp_path, monkeypatch, files)
+    trust.record_trust(root)
+    (i,) = [i for i in _mine(root) if i.severity == "error"]
+    assert (i.path, i.effect) == (path, E.FAILS)
+    assert "sandbox.backend=template requires a sandbox_launcher" in i.message
+    assert i.file.endswith("sandbox_policy.yaml" if path == "" else "settings.yaml")
+
+
+def test_doctor_warns_template_split_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The template warning must also fire on the split-file route: the sandbox
+    section lives in ``sandbox_policy.yaml``, the resolved backend in its sibling."""
+    from ziro.config_doctor import effects as E
+
+    root = _project(tmp_path, monkeypatch, {
+        "agents/a/shell_policy.yaml": "sandbox_launcher: 'wsl -e bash -lc'\n",
+        "agents/a/sandbox_policy.yaml": "network: allowlist\nallowed_domains: [pypi.org]\n",
+    })
+    trust.record_trust(root)
+    got = _by_path([i for i in _mine(root) if i.severity == "warning"])
+    assert {p: (i.message, i.effect) for p, i in got.items()} == {
+        "network": ("sandbox: network has no effect with the template backend", E.IGNORED),
+        "allowed_domains": ("sandbox: allowed_domains has no effect with the template backend",
+                            E.IGNORED),
+    }
+    assert all(i.file.endswith("sandbox_policy.yaml") for i in got.values())
+
+    # An explicit srt backend applies the keys, so the split route reports nothing.
+    root2 = _project(tmp_path / "two", monkeypatch, {
+        "agents/b/sandbox_policy.yaml": "backend: srt\nnetwork: allowlist\n",
+    })
+    trust.record_trust(root2)
+    assert not [i for i in _mine(root2) if i.severity == "warning"]
+
+
 @pytest.mark.parametrize("rel,prefix", [
     ("agents/a/settings.yaml", "shell."),
     ("agents/a/shell_policy.yaml", ""),

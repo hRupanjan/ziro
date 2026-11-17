@@ -198,7 +198,7 @@ def _sandbox_template_issues(f: ConfigFile, parsed: Parsed, section: object,
         from ziro.sandbox.select import backend_kind
 
         kind = backend_kind(get_agent_profile(f.agent).load_shell_config())
-    except Exception:  # noqa: BLE001 - a broken config is reported on its own file
+    except Exception:  # noqa: BLE001 - a load failure is reported by _effective_sandbox_issue
         return []
     if kind != "template":
         return []
@@ -207,6 +207,61 @@ def _sandbox_template_issues(f: ConfigFile, parsed: Parsed, section: object,
                f"sandbox: {key} has no effect with the template backend", E.IGNORED)
         for key in keys
     ]
+
+
+def _sandbox_section_at(f: ConfigFile) -> object:
+    """The ``sandbox`` section a file defines: the whole file for a split
+    ``sandbox_policy.yaml``, else the section of an agent's ``settings.yaml``."""
+    return _read_whole(f) if f.kind == "split" else _read_section(f, "sandbox")
+
+
+def _sandbox_backend_owner(f: ConfigFile, ctx: Context) -> bool:
+    """``f`` is the file whose ``sandbox.backend`` the loader resolves: the most
+    specific layer of this agent that sets the key. An untrusted layer's section
+    never reaches the runtime, so it decides nothing."""
+    for other in ctx.files:
+        if other.agent != f.agent or other.agent is None or other.untrusted:
+            continue
+        if other.kind != "agent" and not (other.kind == "split" and other.section == "sandbox"):
+            continue
+        section = _sandbox_section_at(other)
+        if isinstance(section, dict) and "backend" in section:
+            return other == f
+    return False
+
+
+def _load_problem(exc: Exception) -> str:
+    """The loader's own message for a validation failure, on one line."""
+    from pydantic import ValidationError
+
+    if isinstance(exc, ValidationError) and exc.errors():
+        first = exc.errors()[0]
+        message = str(first.get("msg", exc)).removeprefix("Value error, ")
+        where = ".".join(str(part) for part in first.get("loc", ()))
+        return f"{where}: {message}" if where else message
+    return str(exc) or type(exc).__name__
+
+
+def _effective_sandbox_issue(f: ConfigFile, ctx: Context, parsed: Parsed,
+                             section: object) -> Issue | None:
+    """The cross-section rule (``sandbox.backend: template`` needs a
+    ``sandbox_launcher``) is only enforced when the effective ``ShellConfig`` is
+    built, which the per-section validation cannot see. Report the failing load
+    once, on the file that sets the backend, with the loader's own message."""
+    if f.agent is None or not isinstance(section, dict) or section.get("backend") != "template":
+        return None
+    if not _sandbox_backend_owner(f, ctx):  # a more specific layer sets the value
+        return None
+    from pydantic import ValidationError
+
+    from ziro.core.agent_profiles import get_agent_profile
+
+    try:
+        get_agent_profile(f.agent).load_shell_config()
+    except ValidationError as exc:
+        return _issue(f, parsed, ("sandbox",) if f.kind == "agent" else (), "error",
+                      _load_problem(exc), E.FAILS)
+    return None
 
 
 def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
@@ -233,6 +288,9 @@ def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
     issues += _untrusted_key_issues(f, ctx, parsed, "subagents", doc.get("subagents"), ("subagents",))
     issues += _untrusted_key_issues(f, ctx, parsed, "shell", doc.get("shell"), ("shell",))
     issues += _sandbox_template_issues(f, parsed, doc.get("sandbox"), ("sandbox",))
+    effective = _effective_sandbox_issue(f, ctx, parsed, doc.get("sandbox"))
+    if effective is not None:
+        issues.append(effective)
     if f.untrusted:
         for section in sorted(DANGEROUS_SECTIONS & {k for k in doc if isinstance(k, str)}):
             issues.append(_issue(f, parsed, (section,), "warning",
@@ -261,6 +319,11 @@ def check_split(f: ConfigFile, ctx: Context) -> list[Issue]:
         if f.section == "subagents":
             issues += _literal_model_issues(f, parsed, data, ())
         issues += _untrusted_key_issues(f, ctx, parsed, f.section, data, ())
+        if f.section == "sandbox":
+            issues += _sandbox_template_issues(f, parsed, data, ())
+            effective = _effective_sandbox_issue(f, ctx, parsed, data)
+            if effective is not None:
+                issues.append(effective)
     if f.shadowed:
         issues.append(Issue(str(f.path), None, f.layer, "warning", "",
                             f"settings.yaml in this folder has a {f.section} section", E.SHADOWED))
