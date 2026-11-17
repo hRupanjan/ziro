@@ -34,6 +34,8 @@ from ziro.core.paths import WORKSPACE_ROOT, resolve_scratch_dir
 from ziro.core.proctree import kill_tree as _kill_tree
 from ziro.core.rmtree import remove_file
 from ziro.core.safepath import which_on_path
+from ziro.sandbox.models import SandboxPolicy
+from ziro.sandbox.select import resolve_backend
 from ziro.tools.shell_models import GateDecision, ShellConfig
 
 if TYPE_CHECKING:
@@ -1008,23 +1010,21 @@ async def _spawn_shell(
         kwargs["creationflags"] = 0x00000200 | (0x00000004 if suspended else 0)  # NEW_PROCESS_GROUP [+ SUSPENDED]
 
     if cfg.mode == "sandbox":
-        assert cfg.sandbox_launcher is not None  # validator guarantees this
-        # posix=(os.name != "nt") so a Windows launcher / interpolated workdir
-        # with backslashes isn't mangled by POSIX escape handling.
-        launcher = shlex.split(
-            cfg.sandbox_launcher.format(
-                workdir=root,
-                cwd=cwd,
-                image=cfg.sandbox_image,
-                scratch=scratch,
-            ),
-            posix=(os.name != "nt"),
+        # F53: the backend owns the wrapper; the template backend is the launcher
+        # code that used to live here. It ignores the policy (the launcher alone
+        # defines the boundary).
+        wrapped = resolve_backend(cfg).wrap(
+            # F27: run a real bash INSIDE the sandbox so pipes/redirects/heredocs
+            # are interpreted (the argv is not split again, so shell features stay).
+            ["bash", "-lc", command],
+            SandboxPolicy(),
+            root=root,
+            cwd=cwd,
+            scratch=scratch,
+            env=env,
         )
-        # F27: run a real bash INSIDE the sandbox so pipes/redirects/heredocs are
-        # interpreted (previously the argv was split and shell features were lost).
-        return await asyncio.create_subprocess_exec(
-            *launcher, "bash", "-lc", command, **kwargs
-        )
+        kwargs["env"] = wrapped.env
+        return await asyncio.create_subprocess_exec(*wrapped.argv, **kwargs)
     if cfg.interpreter == "bash":
         # F27: hand the command verbatim to bash (Git Bash / WSL on Windows) so
         # quoting + heredocs behave identically on every OS.
