@@ -46,8 +46,21 @@ class SandboxUnavailable(RuntimeError):
         self.reason = reason
 
 
+def unavailable_message(reason: str) -> str:
+    """The exact fail-closed text a sandboxed command returns (spec 4.4).
+
+    One place for the wording: ``run_shell`` and the plugin monitors both use it,
+    and neither ever runs the command.
+    """
+    return f"Error: sandbox unavailable ({reason}). The command was not run."
+
+
 class SandboxBackend(Protocol):
     name: str
+    # Whether ``policy`` bounds the command. The ``template`` backend applies
+    # none: its launcher string alone defines the boundary (and it keeps the raw
+    # ``{scratch}``, exactly as before F53).
+    applies_policy: bool
 
     def available(self) -> Availability:
         """Static check: no probe, no side effect (the doctor and ``system_info``)."""

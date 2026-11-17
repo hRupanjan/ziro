@@ -48,3 +48,36 @@ def resolve_backend(shell_cfg: ShellConfig) -> SandboxBackend:
         backend = SrtBackend(key[0])
         _SRT_BACKENDS[key] = backend
     return backend
+
+
+def describe(shell_cfg: ShellConfig | None) -> str:
+    """What wraps a command, for ``system_info`` and the doctor.
+
+    ``none`` in host mode, ``srt (network: <mode>)`` or
+    ``template (launcher-defined)``. Config only: it never probes, so it costs
+    nothing and cannot fail for a missing tool.
+    """
+    if shell_cfg is None or shell_cfg.mode != "sandbox":
+        return "none"
+    if backend_kind(shell_cfg) == "template":
+        return "template (launcher-defined)"
+    return f"srt (network: {shell_cfg.sandbox.network})"
+
+
+def sandbox_name(agent_id: str | None) -> str | None:
+    """The backend an agent's shell runs under, or ``None`` (host mode).
+
+    The audit hook reads this per call: the hook context carries ``agent_id``,
+    not the config, and a rebuild (an ``/agent`` switch) can change it. Never
+    raises: an unusable agent or config reports ``None`` rather than breaking a
+    turn.
+    """
+    from ziro.core.agent_profiles import get_agent_profile
+
+    try:
+        shell_cfg = get_agent_profile(agent_id).load_shell_config()
+        if shell_cfg.mode != "sandbox":
+            return None
+        return resolve_backend(shell_cfg).name
+    except Exception:  # noqa: BLE001 - the audit must never break a turn
+        return None

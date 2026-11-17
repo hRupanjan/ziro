@@ -17,6 +17,7 @@ from ziro.sandbox.models import Availability, SandboxPolicy, Wrapped
 
 class TemplateBackend:
     name = "template"
+    applies_policy = False  # the launcher alone defines the boundary
 
     def __init__(self, launcher: str, image: str | None) -> None:
         self.launcher = launcher

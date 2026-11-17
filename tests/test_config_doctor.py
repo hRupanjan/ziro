@@ -447,3 +447,75 @@ def test_configured_server_with_a_colon_is_told_to_rename(tmp_path: Path, monkey
         "mcp:\n  servers:\n    'fs:x':\n      command: npx\n"})
     (i,) = [i for i in _mine(root) if i.severity == "error"]
     assert "rename the server" in i.message and "plugin" not in i.message
+
+
+def _sandbox_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A project agent whose shell runs in sandbox mode (an untrusted project may
+    only tighten to ``sandbox``, which is honoured)."""
+    return _project(tmp_path, monkeypatch, {"agents/a/settings.yaml":
+                                            "shell:\n  enabled: true\n  mode: sandbox\n"})
+
+
+def test_doctor_sandbox_check_lists_gaps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.sandbox import select
+    from ziro.sandbox.backends.srt import SRT_GAPS
+    from ziro.sandbox.models import Availability
+
+    root = _sandbox_project(tmp_path, monkeypatch)
+
+    class _Backend:
+        name = "srt"
+
+        def available(self) -> Availability:
+            return Availability(True, "", SRT_GAPS)
+
+    monkeypatch.setattr(select, "resolve_backend", lambda cfg: _Backend())
+
+    issues = [i for i in _mine(root) if i.path == "sandbox"]
+    assert len(issues) == 1, [(i.path, i.message) for i in issues]
+    got = issues[0]
+    assert (got.severity, got.effect) == ("warning", E.SANDBOX_BACKEND)
+    assert "srt (network: off)" in got.message
+    for gap in SRT_GAPS:
+        assert gap in got.message
+    # Spec 4.2's three limits.
+    assert ".git" in got.message and "git push" in got.message
+    assert "_policy.yaml" in got.message
+    assert "read-deny glob" in got.message
+
+
+def test_doctor_reports_sandbox_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.sandbox import select
+    from ziro.sandbox.models import Availability
+
+    root = _sandbox_project(tmp_path, monkeypatch)
+    reason = "srt is not installed; run: npm install -g @anthropic-ai/sandbox-runtime@0.0.83"
+
+    class _Backend:
+        name = "srt"
+
+        def available(self) -> Availability:
+            return Availability(False, reason, ())
+
+    monkeypatch.setattr(select, "resolve_backend", lambda cfg: _Backend())
+
+    (got,) = [i for i in _mine(root) if i.path == "sandbox"]
+    assert (got.severity, got.effect) == ("error", E.SANDBOX_UNAVAILABLE)
+    assert got.message == f"sandbox unavailable ({reason}); every run_shell call in sandbox mode is refused"
+
+
+def test_doctor_warns_when_srt_is_newer_than_tested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ziro.sandbox import select
+    from ziro.sandbox.backends.srt import SRT_GAPS, SrtBackend
+    from ziro.sandbox.models import Availability
+
+    root = _sandbox_project(tmp_path, monkeypatch)
+    backend = SrtBackend(tmp_path / "home")
+    backend.version = "0.1.0"
+    monkeypatch.setattr(SrtBackend, "available", lambda self: Availability(True, "", SRT_GAPS))
+    monkeypatch.setattr(select, "resolve_backend", lambda cfg: backend)
+
+    messages = [i.message for i in _mine(root)]
+    assert any("newer than tested" in message for message in messages), messages

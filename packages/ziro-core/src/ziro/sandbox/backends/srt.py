@@ -85,6 +85,7 @@ def _probe_reason(proc: subprocess.CompletedProcess[str]) -> str:
 
 class SrtBackend:
     name = "srt"
+    applies_policy = True
 
     def __init__(self, user_root: Path) -> None:
         # The settings files live here, so it must stay outside every write root.

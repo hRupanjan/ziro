@@ -41,6 +41,10 @@ TOOLS_OFF_TIER = "Routes to this tier are refused."
 LITERAL_MODEL = "Runs on this model; literal ids are deprecated, map a tier in models.yaml."
 RESPONSE_FORMAT = "Spawns of this subagent are refused until the schema is fixed."
 
+SANDBOX_UNAVAILABLE = "Every run_shell call in sandbox mode fails closed; the command does not run."
+SANDBOX_BACKEND = "run_shell runs inside this backend."
+SANDBOX_NEWER = "Runs; this backend version is newer than the one tested."
+
 LEGACY_IMAGE_CAP = "Read as max_bytes.image; move it there."
 
 # Sections whose loaders drop an invalid value instead of raising.

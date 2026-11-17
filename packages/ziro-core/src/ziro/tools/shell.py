@@ -30,11 +30,21 @@ from loguru import logger
 
 from ziro.core.background import resolve_background
 from ziro.core.cmdline import split_command
-from ziro.core.paths import WORKSPACE_ROOT, resolve_scratch_dir
+from ziro.core.paths import (
+    WORKSPACE_ROOT,
+    resolve_scratch_dir,
+    resolve_user_root,
+    resolve_workspace_data_dir,
+)
 from ziro.core.proctree import kill_tree as _kill_tree
 from ziro.core.rmtree import remove_file
 from ziro.core.safepath import which_on_path
-from ziro.sandbox.models import SandboxPolicy
+from ziro.sandbox.models import (
+    SandboxPolicy,
+    SandboxUnavailable,
+    unavailable_message,
+)
+from ziro.sandbox.policy import build_policy, process_scratch
 from ziro.sandbox.select import resolve_backend
 from ziro.tools.shell_models import GateDecision, ShellConfig
 
@@ -1010,17 +1020,41 @@ async def _spawn_shell(
         kwargs["creationflags"] = 0x00000200 | (0x00000004 if suspended else 0)  # NEW_PROCESS_GROUP [+ SUSPENDED]
 
     if cfg.mode == "sandbox":
-        # F53: the backend owns the wrapper; the template backend is the launcher
-        # code that used to live here. It ignores the policy (the launcher alone
-        # defines the boundary).
-        wrapped = resolve_backend(cfg).wrap(
+        # F53: the backend owns the wrapper, and every spawn path ends here, so a
+        # command in sandbox mode can never fall back to the host. An unavailable
+        # backend (or a policy it refuses) raises and nothing is spawned.
+        backend = resolve_backend(cfg)
+        policy = SandboxPolicy()
+        sandbox_scratch = scratch
+        if backend.applies_policy:
+            # A command with no thread has no scratch dir: it gets this
+            # process's private one, never an empty path (which resolves to the
+            # command's cwd and would become a write root). The template backend
+            # keeps the raw value, byte-identical to before F53: its launcher
+            # alone decides what ``{scratch}`` means ("" without a thread).
+            scratch_path = Path(scratch) if scratch else process_scratch()
+            sandbox_scratch = str(scratch_path)
+            policy = build_policy(
+                cfg.sandbox,
+                root=root,
+                scratch=scratch_path,
+                data_dir=resolve_workspace_data_dir(),
+                user_root=resolve_user_root(),
+                home=Path.home(),
+            )
+        availability = await backend.ready(
+            policy, root=root, scratch=sandbox_scratch, env=env
+        )
+        if not availability.ok:
+            raise SandboxUnavailable(availability.reason)
+        wrapped = backend.wrap(
             # F27: run a real bash INSIDE the sandbox so pipes/redirects/heredocs
             # are interpreted (the argv is not split again, so shell features stay).
             ["bash", "-lc", command],
-            SandboxPolicy(),
+            policy,
             root=root,
             cwd=cwd,
-            scratch=scratch,
+            scratch=sandbox_scratch,
             env=env,
         )
         kwargs["env"] = wrapped.env
@@ -1160,6 +1194,11 @@ def make_shell_tool(cfg: ShellConfig):
                 stdout=out_fh or asyncio.subprocess.PIPE,
                 stderr=err_fh or asyncio.subprocess.PIPE,
             )
+        except SandboxUnavailable as exc:
+            # Fail closed (F53): the command did not run and never falls back to
+            # the host. The reason is the one-line account; the text is exact.
+            logger.warning("run_shell sandbox unavailable: {}", exc.reason)
+            return None, handle, unavailable_message(exc.reason)
         except Exception as exc:  # spawn failure (bad executable, OS error, ...)
             logger.warning("run_shell spawn error: {}", exc)
             return None, handle, f"[error: {exc}]"

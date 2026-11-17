@@ -619,6 +619,73 @@ def check_plugin_mcp() -> list[Issue]:
     return out
 
 
+# Spec 4.2: what an srt boundary cannot express. The doctor lists each one with
+# the gaps of spec 4.4, so a sandbox user knows what it does not cover.
+SANDBOX_LIMITS = (
+    ".git stays readable, and writable except hooks and config: "
+    "git remote add and git push -u write .git/config and fail",
+    "policy files outside <root>/.ziro (*_policy.yaml, permissions.yaml, hooks.yaml) "
+    "are not write-protected",
+    "on Linux a read-deny glob covers only files that exist when the command is wrapped",
+)
+
+
+def check_sandbox(agents: set[str], files: Sequence[ConfigFile] = ()) -> list[Issue]:
+    """The sandbox an agent's ``run_shell`` resolves to: its backend, whether it
+    can start here, and what its boundary does not cover (spec 4.2, 4.4)."""
+    from ziro.core.agent_profiles import get_agent_profile
+    from ziro.sandbox.backends.srt import SRT_MIN_VERSION, SrtBackend, _parse_version
+    from ziro.sandbox.models import SandboxUnavailable
+    from ziro.sandbox.select import describe, resolve_backend
+
+    locations: dict[str, ConfigFile] = {}
+    for f in files:  # discovery order: the most specific layer first
+        if f.kind == "agent" and f.agent:
+            locations.setdefault(f.agent, f)
+    out: list[Issue] = []
+    for agent in sorted(agents):
+        try:
+            shell_cfg = get_agent_profile(agent).load_shell_config()
+        except Exception:  # noqa: BLE001 - a broken file is reported by its own check
+            continue
+        if shell_cfg.mode != "sandbox":
+            continue
+        location = locations.get(agent)
+        where = str(location.path) if location is not None else f"agents/{agent}"
+        layer = location.layer if location is not None else "bundled"
+        try:
+            backend = resolve_backend(shell_cfg)
+        except SandboxUnavailable as exc:
+            out.append(Issue(where, None, layer, "error", "sandbox",
+                             f"sandbox unavailable: {exc.reason}", E.SANDBOX_UNAVAILABLE))
+            continue
+        availability = backend.available()
+        if not availability.ok:
+            out.append(Issue(where, None, layer, "error", "sandbox",
+                             f"sandbox unavailable ({availability.reason}); every run_shell "
+                             "call in sandbox mode is refused",
+                             E.SANDBOX_UNAVAILABLE))
+            continue
+        if backend.name == "template":
+            out.append(Issue(where, None, layer, "warning", "sandbox",
+                             f"sandbox backend: {describe(shell_cfg)}; "
+                             "the launcher alone defines the boundary", E.SANDBOX_BACKEND))
+            continue
+        gaps = "; ".join((*availability.gaps, *SANDBOX_LIMITS))
+        out.append(Issue(where, None, layer, "warning", "sandbox",
+                         f"sandbox backend: {describe(shell_cfg)}; does not cover: {gaps}",
+                         E.SANDBOX_BACKEND))
+        version = getattr(backend, "version", None)
+        if isinstance(backend, SrtBackend) and isinstance(version, str):
+            parsed = _parse_version(version)
+            if parsed is not None and parsed > SRT_MIN_VERSION:
+                # A separate location: the resolved backend, not the section as a
+                # whole (two issues on "sandbox" would be de-duplicated to one).
+                out.append(Issue(where, None, layer, "warning", "sandbox.backend",
+                                 f"srt {version} is newer than tested 0.0.83", E.SANDBOX_NEWER))
+    return out
+
+
 def check_registry_default(f: ConfigFile, ctx: Context) -> list[Issue]:
     """The effective registry (the most specific one) names an existing agent."""
     from ziro.core.agent_models import RegistrySpec

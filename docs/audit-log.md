@@ -34,7 +34,7 @@ the F06 permission layer + `ShellGate`.
 
 ```json
 {"ts": "...", "phase": "intent", "tool": "run_shell",
- "command": "echo hi", "cwd": null,
+ "command": "echo hi", "cwd": null, "sandbox": "srt",
  "user_id": "u", "agent_id": "researcher", "thread_id": "t"}
 ```
 
@@ -43,13 +43,16 @@ the F06 permission layer + `ShellGate`.
 ```json
 {"ts": "...", "phase": "outcome", "tool": "run_shell",
  "command": "echo hi", "outcome": "ran", "exit_code": 0,
- "bytes_out": 18, "truncated": false,
+ "bytes_out": 18, "truncated": false, "sandbox": "srt",
  "user_id": "u", "agent_id": "researcher", "thread_id": "t"}
 ```
 
-`outcome` ∈ `ran | blocked | timeout | error`. A blocked / timed-out / errored
-command is logged with the same fidelity as a success — denied attempts are the
-most security-relevant records.
+`sandbox` is the resolved backend (`srt`, `template`) or `null` in host mode
+(F53). `outcome` ∈ `ran | blocked | timeout | error | sandbox_unavailable`. A
+blocked / timed-out / errored command is logged with the same fidelity as a
+success — denied attempts are the most security-relevant records. In sandbox
+mode a backend that cannot run the command is `sandbox_unavailable`: the
+command never ran and never fell back to the host.
 
 ## Sandbox launcher templates (F10 `mode: sandbox`)
 

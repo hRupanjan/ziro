@@ -167,6 +167,10 @@ ASK_REASON = (
     "without a human"
 )
 
+# A shell (or sandbox) section that cannot be loaded is a REFUSAL: the fallback
+# ``ShellConfig(enabled=True)`` would start the monitor under the wrong policy.
+SHELL_CONFIG_REFUSAL = "the agent's shell config could not be loaded"
+
 
 @dataclass(frozen=True)
 class MonitorEntry:
@@ -831,6 +835,8 @@ class MonitorManager:
             return
         shell: "BackgroundShell | None" = None
         holder: list["BackgroundShell"] = []
+        from ziro.sandbox.models import SandboxUnavailable, unavailable_message
+
         try:
             handle = f"mon_{next(self._seq)}"
             shell = await _spawn_monitor(
@@ -852,6 +858,15 @@ class MonitorManager:
                 except Exception:  # noqa: BLE001
                     pass
             raise
+        except SandboxUnavailable as exc:
+            # F53: sandbox mode fails closed. The monitor does not run, and the
+            # user gets the exact text a sandboxed run_shell call returns.
+            self._forget(plugin.id, entry.name)
+            text = unavailable_message(exc.reason)
+            logger.warning("the plugin monitor {} was not started: {}", label, text)
+            if self._mark_refused(plugin.id, entry.name):
+                self._notify_refusal(thread_id, label, text)
+            return
         except Exception as exc:  # noqa: BLE001 - a failed spawn is a log line
             self._forget(plugin.id, entry.name)
             logger.warning("the plugin monitor {} was not started: {}", label, exc)
@@ -1375,6 +1390,12 @@ def _shell_gate_verdict(
             None,
             False,
         )
+    if chain.refusal:
+        # The agent's own shell/sandbox config could not be loaded, so there is
+        # no chain to judge the command with. A monitor runs without a human:
+        # a missing config is a REFUSAL (fail closed), never the permissive
+        # ``ShellConfig(enabled=True)`` fallback.
+        return GateDecision(allow=False, reason=chain.refusal), "deny"
     if not chain.policy_known:
         # The agent's permission policy could not be loaded: the F06 verdict
         # is missing, so the chain cannot say "allow". A monitor runs without
@@ -1404,12 +1425,14 @@ class _ShellChain(NamedTuple):
     ``mode_spec`` the mode overlay that policy is read through.
     ``policy_known`` says whether that policy could be loaded at all: a chain
     without it refuses every command (a monitor may not run without the
-    agent's verdict)."""
+    agent's verdict). ``refusal`` stops everything for another reason, such as
+    a shell/sandbox config that could not be loaded."""
 
     shell_cfg: "ShellConfig"
     policy: "PermissionPolicy | None"
     mode_spec: "ModeSpec | None"
     policy_known: bool = True
+    refusal: str = ""
 
 
 def _agent_shell_chain(
@@ -1422,10 +1445,10 @@ def _agent_shell_chain(
     denylist, its allowlist, its confinement) and its F06 permission policy
     (with the mode overlay).
 
-    An agent that cannot be resolved, or a policy that cannot be loaded, is a
-    REFUSAL: the chain says so (``policy_known`` is False) and no monitor
-    runs, because a monitor starts without a human and the agent's verdict
-    is the only thing that says whether it may."""
+    An agent that cannot be resolved, a shell config that cannot be loaded, or a
+    policy that cannot be loaded, is a REFUSAL: no monitor runs, because a
+    monitor starts without a human and the agent's verdict is the only thing
+    that says whether it may."""
     from ziro.core.agent_profiles import get_agent_profile
     from ziro.tools.shell_models import ShellConfig
 
@@ -1438,8 +1461,12 @@ def _agent_shell_chain(
         return _ShellChain(fallback, None, None, False)
     try:
         shell_cfg = profile.load_shell_config()
-    except Exception:  # noqa: BLE001
-        shell_cfg = fallback
+    except Exception:  # noqa: BLE001 - a config that cannot be read is a REFUSAL
+        # A broken shell/sandbox section (a relative extra_write_root, a template
+        # backend without a launcher) must never start a monitor under the
+        # permissive fallback: the agent's own boundary is unknown.
+        logger.debug("the shell config of the monitor run could not be read", exc_info=True)
+        return _ShellChain(ShellConfig(), None, None, False, SHELL_CONFIG_REFUSAL)
     if not shell_cfg.workdir and workspace is not None:
         # The monitor's cwd IS the workspace: the gate's root must be the same
         # place, or a confined agent would judge the command against a
@@ -1579,7 +1606,10 @@ async def _spawn_monitor(
     ``shell_cfg`` is the agent's own ``ShellConfig`` (the one the gate judged the
     command with) and the process starts through it, like a ``run_shell`` call:
     inside its sandbox launcher, under its interpreter, with its
-    ``env_passthrough``. A monitor never escapes a sandbox the agent has."""
+    ``env_passthrough``. A monitor never escapes a sandbox the agent has.
+
+    In sandbox mode an unavailable backend raises ``SandboxUnavailable`` before
+    anything starts (F53); the caller refuses the monitor."""
     from ziro.core.paths import resolve_scratch_dir, resolve_workspace_root
     from ziro.tools.procinfo import proc_identity
     from ziro.tools.shell import BackgroundShell, spawn_with_config
