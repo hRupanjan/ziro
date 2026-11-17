@@ -306,12 +306,22 @@ def test_read_fake_ssh_key_fails(sandbox: _Harness) -> None:
 
 
 def test_curl_blocked_host_fails(sandbox: _Harness) -> None:
+    """A host outside the allowlist never reaches the real server.
+
+    srt's proxy does not refuse the connection: it answers with an HTTP error
+    page whose body is ``Connection blocked by network allowlist``. Without
+    ``-f`` curl treats that answer as success, so the exit code alone would
+    claim the fetch worked; ``-f`` turns the error status into a non-zero exit.
+    """
     if shutil.which("curl") is None:
         pytest.skip("curl is not installed on this host")
 
-    out = sandbox.run_sync("curl -sS -m 20 http://example.com")
+    out = sandbox.run_sync("curl -sS -f -m 20 http://example.com")
 
+    # The command must have run inside the sandbox, not been refused before it
+    # started: a proxy error page proves the sandbox was in the way.
     assert _exit_code(out) != 0
+    assert "sandbox unavailable" not in out
     assert "Example Domain" not in out
 
 
