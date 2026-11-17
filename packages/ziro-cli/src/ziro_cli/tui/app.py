@@ -12,7 +12,6 @@ the UI), and stream events refresh the widgets incrementally.
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import contextlib
 import dataclasses
 import threading
@@ -52,7 +51,7 @@ T = TypeVar("T")
 from ziro_cli.tui.widgets import log_escape as markup_escape
 
 from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
-from ziro.queue.session import QueueItem, SessionQueue
+from ziro.queue.session import QueueItem, SessionQueue, TurnSteers
 from ziro_cli.tui.messages import (
     BusyChanged,
     ModeChanged,
@@ -117,6 +116,12 @@ class _LogConsole:
 
 
 _QUIT_DOUBLE_TAP_SECONDS = 1.0  # Ctrl+C must be pressed twice within this window to quit
+
+# F58: how long a turn end waits for the graph task to really finish once `/stop` has
+# released the UI, and the bound on the extra delivered-token read after that wait
+# timed out. Module level so a test can shrink them (no test sleeps for 5 s).
+STOP_WAIT_S = 5.0
+TOKEN_READ_S = 2.0
 
 # The registry commands that queue work on the SAME session: they are utility ops, never a
 # session switch, so the transcript is not cleared and no "Switching ..." line is written.
@@ -227,10 +232,18 @@ class ZiroTUI(App):
         self._stream: "TurnStream | None" = None
         self._reasoning_t0: "float | None" = None
         self._answer_committed: bool = False
-        # Stop support: a model turn is in flight (_turn_active) and the graph-loop
-        # future running it (_turn_future) so Ctrl+S / /stop can cancel it mid-flight.
+        # Stop support: a model turn is in flight (_turn_active). A graph-loop turn
+        # also has a per-turn done signal (`_turn_done`/`_turn_result`, see
+        # _run_stoppable) so Ctrl+S / /stop can release the UI at once and the turn
+        # end can still wait for the graph task to really finish (F58).
         self._turn_active = False
-        self._turn_future: "concurrent.futures.Future | None" = None
+        self._turn_done: "asyncio.Event | None" = None
+        self._turn_result: "asyncio.Future[Any] | None" = None
+        self._turn_cancel: "Callable[[], None] | None" = None
+        # F58: /stop already cancelled this turn and the turn end is waiting for the
+        # graph task to unwind. A second /stop only reports it, never cancels the
+        # worker mid-finally (that would drop the settle and the deferred drain).
+        self._stopping = False
         # The approval modal currently awaiting the human (None when none is open).
         # push_screen_wait shields the modal from the turn's cancellation, so a
         # stopped/errored turn would otherwise leave it orphaned on the screen stack —
@@ -304,6 +317,10 @@ class ZiroTUI(App):
         self.commands: "CommandRegistry | None" = None
         if runner is not None:
             self._register_commands()
+            # F58: a runner handed to the constructor (the production ``run_tui``
+            # path) never goes through attach_runner, so the agent's own message cap
+            # is read here instead (boot mode reads it on the attach).
+            self._apply_queue_cap(runner)
         # F11 voice (push-to-talk via Ctrl+R) — built lazily on /voice on.
         self._voice_session: "VoiceSession | None" = None
         self._voice_on = False
@@ -348,15 +365,19 @@ class ZiroTUI(App):
         """F58: the agent's own message cap, read the way the REPL's buffer reads it.
 
         Boot mode has no runner or profile, so the queue starts on the default; the
-        attach is the one place a built engine arrives. A failed read (a fake or
-        degraded runner with no queue config) keeps the default rather than
-        blocking the attach."""
+        attach (or the constructor, when the runner arrives there) is the one place a
+        built engine arrives. A failed read (a fake or degraded runner with no queue
+        config) keeps the default rather than blocking the attach, and says so in the
+        file log so a surprising cap has a trace."""
+        from loguru import logger
+
         try:
             from ziro.core.resources import job_setting
 
             self._queue.max_messages = int(job_setting(runner.profile.load_queue_config(), "inflight_max_depth"))
-        except Exception:  # noqa: BLE001 - a config read never blocks the attach
+        except Exception as exc:  # noqa: BLE001 - a config read never blocks the attach
             self._queue.max_messages = 16
+            logger.warning("the agent's queue cap could not be read (using 16): {}", exc)
 
     def attach_runner(self, runner: "TurnRunner") -> None:
         """F26: hand the built engine to the booted shell (called via
@@ -1166,15 +1187,170 @@ class ZiroTUI(App):
         )
 
     async def _run_stoppable(self, coro: "Coroutine[Any, Any, T]") -> T:
-        """Run a turn coroutine on the graph loop. Keeps the concurrent future so action_stop_turn
-        can cancel it (cancelling cascades to the graph task); cleared when the turn ends."""
+        """Run a turn coroutine on the graph loop, with a done signal the UI can see.
+
+        F58: the returned value (or its exception) reaches the UI through ``result``,
+        and ``done`` fires when the graph task has REALLY finished. ``/stop`` cancels
+        ``result``, which releases the caller at once (so ``stopped`` shows without
+        waiting for the graph to unwind) and cancels the task through ``_turn_cancel``
+        (scheduled on the graph loop, so it always runs after ``_start``). The turn end
+        then awaits ``done`` (bounded) before it settles the queue: cancelling
+        ``result`` alone says nothing about what the stopped task committed.
+
+        The signal is never resolved from a wrapper coroutine's ``finally``: that does
+        not run when ``/stop`` lands before the task's first step. Only the task's own
+        done callback resolves it, so a task that never started still fires it.
+        """
         assert self._graph_loop is not None
-        fut = asyncio.run_coroutine_threadsafe(coro, self._graph_loop)
-        self._turn_future = fut
+        graph_loop = self._graph_loop
+        loop = asyncio.get_running_loop()
+        done = asyncio.Event()
+        result: "asyncio.Future[T]" = loop.create_future()
+        holder: dict[str, "asyncio.Task[Any] | None"] = {"task": None}
+        requested = False
+
+        def _cancel() -> None:
+            # Runs on the graph loop, after _start (callbacks are FIFO): a /stop that
+            # landed before the task existed still cancels it before its first step.
+            task = holder["task"]
+            if task is not None:
+                task.cancel()
+
+        def _request_cancel() -> None:
+            nonlocal requested
+            if requested:  # /stop asked already (or the caller was cancelled): ask once
+                return
+            requested = True
+            try:
+                graph_loop.call_soon_threadsafe(_cancel)
+            except RuntimeError:  # the loop is closed at exit: nothing left to cancel
+                pass
+
+        def _start() -> None:
+            task = graph_loop.create_task(coro)
+            holder["task"] = task
+            task.add_done_callback(_finished_elsewhere)
+
+        def _finished_elsewhere(task: "asyncio.Task[Any]") -> None:
+            try:
+                loop.call_soon_threadsafe(_finish, task)  # the UI loop may be closed at exit
+            except RuntimeError:
+                pass
+
+        def _finish(task: "asyncio.Task[Any]") -> None:
+            if not result.done():
+                if task.cancelled():
+                    result.cancel()
+                elif (exc := task.exception()) is not None:
+                    result.set_exception(exc)
+                else:
+                    result.set_result(task.result())
+            done.set()
+
+        self._turn_done = done
+        self._turn_result = result
+        self._turn_cancel = _request_cancel
         try:
-            return await asyncio.wrap_future(fut)
+            try:
+                graph_loop.call_soon_threadsafe(_start)
+            except RuntimeError:  # the graph loop is closed: no task, no wait
+                coro.close()
+                done.set()
+                raise
+            return await result
         finally:
-            self._turn_future = None
+            if result.cancelled():
+                # The caller itself was cancelled (a worker teardown, a replaced turn):
+                # nothing else would stop the graph task. A /stop already asked.
+                _request_cancel()
+
+    # ---- F58: one steer handle per turn, settled at every turn end ----
+
+    def _begin_steer_turn(self) -> TurnSteers:
+        """A fresh steer handle for the turn about to start, on the UI thread.
+
+        The runner stamps it into the run config, so the graph's ``agent_node`` takes
+        this turn's steers through it and no other turn's. A turn that ends for any
+        reason settles the same handle (``_end_steer_turn``)."""
+        handle = self._queue.begin_turn()
+        if self.runner is not None:
+            self.runner.steer_source = handle
+        self._stopping = False
+        self._turn_done = None
+        self._turn_result = None
+        self._turn_cancel = None
+        return handle
+
+    async def _end_steer_turn(self, handle: TurnSteers) -> None:
+        """Settle a turn's handle: wait for the real end, then keep what was delivered.
+
+        The wait is bounded so a tool that swallows cancellation cannot stall the
+        drain or a deferred switch. The handle is CLOSED before any token is read, so
+        a node that outlives ``/stop`` cannot take a steer after this point. The settle
+        is unconditional (a nested ``finally``), so a failed read never leaves the
+        handle open with its steers stuck in flight, and a cancelled wait still closes
+        the handle before it goes."""
+        tokens: set[str] = set()
+        try:
+            try:
+                resolved = await self._await_turn_signal()
+            finally:
+                self._queue.close_turn(handle)  # no steer is taken after this point, even on a cancel
+            tokens = await self._delivered_tokens(resolved)
+        finally:
+            self._queue.settle(handle, tokens)
+
+    async def _await_turn_signal(self) -> bool:
+        """Whether the turn's graph task finished inside the bound.
+
+        With no signal the turn ran inline on this loop (or never started one), so by
+        the time the caller settles it has already returned."""
+        done = self._turn_done
+        if done is None:
+            return True
+        try:
+            await asyncio.wait_for(done.wait(), STOP_WAIT_S)
+        except asyncio.TimeoutError:
+            return False
+        return True
+
+    async def _delivered_tokens(self, resolved: bool) -> set[str]:
+        """The steer tokens the turn's state says were delivered.
+
+        ``last_delivered_tokens`` is the runner's own read, taken after its graph task
+        unwound, so it is the answer whenever the task ended. After a timed-out wait
+        the task may still be running, so the state is read once more (bounded); only
+        a step that commits after that read can duplicate one steer, which is accepted
+        and logged. A failed read means nothing is known to be delivered: the steer
+        goes back to the queue (one duplicate at worst) instead of being lost."""
+        runner = self.runner
+        if runner is None:
+            return set()
+        if resolved:
+            # The runner's own read, taken after its graph task unwound. A degraded
+            # or config-only runner may not carry it: no token is then known.
+            return set(getattr(runner, "last_delivered_tokens", ()) or ())
+        try:
+            read = self._submit(runner.read_delivered_tokens())
+            return set(await asyncio.wait_for(read, TOKEN_READ_S))
+        except Exception as exc:  # noqa: BLE001 - a token read must never break a turn end
+            from loguru import logger
+
+            logger.warning(
+                "the delivered steer tokens could not be read after a stop; "
+                "an undelivered steer may run twice: {}", exc
+            )
+            return set()
+
+    def _clear_turn_signal(self) -> None:
+        """The turn is over: drop its signal and its stopping flag (never a callback).
+
+        A done callback of an older turn must not clear a newer turn's flag, so only
+        this turn-end path touches it."""
+        self._stopping = False
+        self._turn_done = None
+        self._turn_result = None
+        self._turn_cancel = None
 
     async def _begin_turn_cross(self) -> None:
         """``on_continue`` of a resumed turn, awaited on the graph loop: start the UI's turn state."""
@@ -1186,6 +1362,7 @@ class ZiroTUI(App):
 
         A continued turn renders like a typed one: busy from the moment the user chooses to
         continue, streamed events, the final reply, and Ctrl+S / /stop."""
+        handle = self._begin_steer_turn()
         coro = runner.resume_pending(
             self._approve_cross, on_event=self._on_event_cross, on_continue=self._begin_turn_cross
         )
@@ -1200,12 +1377,16 @@ class ZiroTUI(App):
         except Exception as exc:  # surface, never wedge the UI
             self.query_one(TranscriptLog).write(f"[bold red]error:[/bold red] {exc}")
         finally:
-            if self._turn_active:
-                self._end_turn()
-                # Lines typed while the continued turn ran, replayed as after a typed turn.
-                if self._build_ready and self._queue.has_ready():
-                    self.call_after_refresh(self._drain_pending)
-            self._resume_ready.set()
+            try:
+                await self._end_steer_turn(handle)
+            finally:
+                self._clear_turn_signal()
+                if self._turn_active:
+                    self._end_turn()
+                    # Lines typed while the continued turn ran, replayed as after a typed turn.
+                    if self._build_ready and self._queue.has_ready():
+                        self.call_after_refresh(self._drain_pending)
+                self._resume_ready.set()
 
     def _on_event_cross(self, ev: dict) -> None:
         """Stream sink fired on the graph thread → marshal onto the UI loop
@@ -1427,28 +1608,46 @@ class ZiroTUI(App):
     def action_stop_turn(self) -> None:
         """Ctrl+S / /stop: abort the model turn currently in flight.
 
-        Cancels the graph-loop future (which cascades to cancel the running graph
-        task); if there is no future (inline/degraded path used by tests) it cancels
-        the worker carrying the turn. Acknowledges (rather than silently no-op'ing)
-        when nothing is running, so a user pressing /stop or Ctrl+S always gets a
-        visible signal that the command reached the app."""
+        F58: a graph-loop turn has a done signal. Cancelling it releases the UI at once
+        (the ``■ stopped`` line shows without waiting for the graph to unwind) and the
+        turn's task is cancelled through the signal's holder. The turn end then waits
+        (bounded) for the task to really finish before it settles the queue, so a steer
+        the stopped step committed is not sent twice. A second /stop while that wait
+        runs only reports that the turn is stopping: it must not cancel the worker
+        mid-finally, which would drop the settle and the deferred switch.
+
+        With no signal (a macro run, or the inline/degraded path the tests use) it
+        cancels the worker carrying the turn, as before. Acknowledges (rather than
+        silently no-op'ing) when nothing is running, so a user pressing /stop or Ctrl+S
+        always gets a visible signal that the command reached the app."""
         if not self._turn_active:
             # Not a no-op: confirm the command/key was received. A silent return here
             # is indistinguishable from "stop is broken / the key never arrived".
-            try:
-                self.query_one(TranscriptLog).write("[dim]■ nothing running to stop[/dim]")
-            except Exception:  # noqa: BLE001 — transcript not mounted yet
-                pass
+            self._write_stop_line("■ nothing running to stop")
             return
-        # Cancelling the turn cancels its approval items (the turn scope, or the cancelled
-        # waiter of a session item); the queue notification then closes the modal.
-        fut = self._turn_future
-        if fut is not None:
-            fut.cancel()
-        else:
-            # A macro run has no turn future. Only the default group: the modal worker, voice
-            # setup, memory and side-question workers have their own groups and keep running.
-            self.workers.cancel_group(self, "default")
+        if self._stopping:
+            self._write_stop_line("■ stopping")
+            return
+        result = self._turn_result
+        if result is not None:
+            if result.done():
+                return  # the turn already ended; its finally is running
+            self._stopping = True
+            result.cancel()
+            cancel = self._turn_cancel
+            if cancel is not None:
+                cancel()
+            return
+        # A macro run has no done signal. Only the default group: the modal worker, voice
+        # setup, memory and side-question workers have their own groups and keep running.
+        self.workers.cancel_group(self, "default")
+
+    def _write_stop_line(self, text: str) -> None:
+        """Write one dim stop notice to the transcript (best effort: never raises)."""
+        try:
+            self.query_one(TranscriptLog).write(f"[dim]{text}[/dim]")
+        except Exception:  # noqa: BLE001 — transcript not mounted yet
+            pass
 
     def action_cycle_think(self) -> None:
         """Ctrl+T: cycle reasoning effort off → low → medium → high → off and rebuild
@@ -2034,9 +2233,12 @@ class ZiroTUI(App):
 
         The steer path enters here directly: the text of a steer the user is
         already delivering is a correction, so a leading ``/`` or ``#`` is part
-        of it and parsing it as a command would lose the steer."""
+        of it and parsing it as a command would lose the steer. It takes the same
+        gate as a dispatched line, so nothing new starts while a cut-off turn is
+        being resumed (that turn owns the thread)."""
         if self.runner is None:  # safety — only reached when build_ready (runner set)
             return
+        await self._resume_ready.wait()
         human, _paths = self.runner.make_human(text, attach=None, outside_media=True)
         self.query_one(TranscriptLog).add_user(text)
         if await_turn:
@@ -3481,6 +3683,7 @@ class ZiroTUI(App):
             pass
 
     async def _drive(self, human: "HumanMessage") -> None:
+        handle = self._begin_steer_turn()
         await self._begin_turn()
         from ziro.runtime.turns import TurnBusy  # local: the turn runtime is already loaded by now
 
@@ -3502,7 +3705,13 @@ class ZiroTUI(App):
         except Exception as exc:  # surface, never wedge the UI
             self.query_one(TranscriptLog).write(f"[bold red]error:[/bold red] {exc}")
         finally:
-            self._end_turn()
+            try:
+                # F58: settle the turn's steers BEFORE any deferred switch: a switch
+                # drops what still waits, so a steer restored afterwards would be lost.
+                await self._end_steer_turn(handle)
+            finally:
+                self._clear_turn_signal()
+                self._end_turn()
             # Spinner visibility is now owned by the busy watcher (BusyChanged above
             # flips store.busy → WorkingIndicator.stop()), so no direct stop() here.
             # A modal (e.g. an approval prompt) may have taken focus during the turn —
