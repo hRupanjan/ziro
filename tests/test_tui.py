@@ -830,13 +830,13 @@ async def test_input_typed_while_busy_is_queued_not_dropped():
         inp.value = "second while busy"
         await pilot.press("enter")
         await pilot.pause()
-        assert "second while busy" in app._pending_input  # captured, not discarded
+        assert [item.payload for item in app._queue.items()] == ["second while busy"]  # captured, not discarded
         assert inp.value == ""                             # input cleared (feedback)
         assert "queued" in _transcript_text(app).lower()
 
         # Clean teardown: clear the queue so the stop doesn't drain into another
         # (hanging) blocking turn, then stop the in-flight one.
-        app._pending_input.clear()
+        app._queue.clear({"message"})
         app.action_stop_turn()
         await app.workers.wait_for_complete()
         await pilot.pause()
@@ -848,7 +848,7 @@ async def test_queued_input_drains_after_turn():
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        app._pending_input.append("queued msg")  # as if typed mid-turn
+        app._queue.put("message", "queued msg")  # as if typed mid-turn
         inp = app.query_one(ChatInput)
         inp.value = "trigger turn"
         await pilot.press("enter")
@@ -883,9 +883,11 @@ async def test_a_raising_queue_item_keeps_the_items_behind_it():
     async with app.run_test() as pilot:
         await pilot.pause()
         app._dispatch_line = _dispatch  # type: ignore[method-assign]
-        await app._drain_seq(["boom", "behind"])  # the failure never leaves the worker
+        app._queue.put("message", "boom")
+        app._queue.put("message", "behind")
+        await app._drain_seq(app._queue.begin_drain())  # the failure never leaves the worker
         # the item behind the failing one is queued again, not lost
-        assert "behind" in app._pending_input
+        assert [item.payload for item in app._queue.items()] == ["behind"]
         for _ in range(10):
             await pilot.pause()
             await asyncio.sleep(0.05)
@@ -913,8 +915,8 @@ async def test_a_raising_queue_item_does_not_end_the_real_tui():
     async with app.run_test() as pilot:
         await pilot.pause()
         app._dispatch_line = _dispatch  # type: ignore[method-assign]
-        app._pending_input.append("boom")
-        app._pending_input.append("behind")
+        app._queue.put("message", "boom")
+        app._queue.put("message", "behind")
         app._drain_pending()
         for _ in range(20):
             await pilot.pause()
@@ -4310,7 +4312,7 @@ async def test_line_typed_during_a_macro_is_queued_not_cancelling_it(monkeypatch
         app.query_one(ChatInput).value = "hello"
         await pilot.press("enter")
         await pilot.pause()
-        assert app._pending_input == ["hello"]
+        assert [item.payload for item in app._queue.items()] == ["hello"]
         gate.set()
         await _until_runs(app, pilot, runner, 2)
         assert [h.content for h in runner.runs] == [r"X at \@home", "hello"]
@@ -4339,7 +4341,9 @@ async def test_queued_macro_is_awaited_by_the_drain_not_a_new_worker(monkeypatch
     async with app.run_test() as pilot:
         await pilot.pause()
         app.commands.register(cmd)
-        drain = app.run_worker(app._drain_seq(["#mp:x", "second"]), exclusive=True)
+        app._queue.put("message", "#mp:x")
+        app._queue.put("message", "second")
+        drain = app.run_worker(app._drain_seq(app._queue.begin_drain()), exclusive=True)
         for _ in range(400):  # the macro starts a shell first: seconds on Windows
             await pilot.pause(0.05)
             if isinstance(app.screen, ApprovalModal):
@@ -4408,14 +4412,14 @@ async def test_a_line_typed_during_a_utility_command_runs_when_it_ends_and_the_p
         inp.value = "typed during the commit"
         await pilot.press("enter")
         await pilot.pause()
-        assert app._pending_input == ["typed during the commit"]
+        assert [item.payload for item in app._queue.items()] == ["typed during the commit"]
         release.set()
         await app.workers.wait_for_complete()
         await pilot.pause()
         await app.workers.wait_for_complete()   # the drained turn
         await pilot.pause()
         assert [r.content for r in runner.runs] == ["typed during the commit"]
-        assert app._pending_input == []
+        assert app._queue.items() == []
         assert refreshed == [True]
 
 

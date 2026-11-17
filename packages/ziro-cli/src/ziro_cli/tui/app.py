@@ -52,6 +52,7 @@ T = TypeVar("T")
 from ziro_cli.tui.widgets import log_escape as markup_escape
 
 from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
+from ziro.queue.session import QueueItem, SessionQueue
 from ziro_cli.tui.messages import (
     BusyChanged,
     ModeChanged,
@@ -249,16 +250,20 @@ class ZiroTUI(App):
         # mode — the shell paints and accepts input while the engine builds on a
         # background thread; the built runner arrives via attach_runner(). Input typed
         # before then is queued and replayed, in order, once the engine is ready.
-        self._pending_input: list[str] = []
+        # F58: one session queue holds everything a turn boundary can run — the lines
+        # the user typed, the prepared monitor wakes (D101), the prepared subagent
+        # auto-re-invokes and steers. Built here with the default cap: boot mode has no
+        # runner or profile yet, and attach_runner() then reads the agent's cap.
+        self._queue = SessionQueue()
         # @ path picker: lazy index + single-flight background rebuild.
         self._path_index: "PathIndex | None" = None
         self._path_rebuild_running = False
         # Phase 2 (background subagents): completion events that arrived mid-turn,
-        # drained at the turn boundary (sibling of _pending_input).
+        # drained at the turn boundary (a display event, not a queued turn input).
         self._pending_subagent_events: list = []
         # D56 (plugin monitors): the lines that arrived while a turn runs, written
-        # to the transcript at the turn boundary (sibling of _pending_input). The
-        # buffer is bounded, and the lines that did not fit are counted.
+        # to the transcript at the turn boundary (a display event, not a queued turn
+        # input). The buffer is bounded, and the lines that did not fit are counted.
         self._pending_monitor_lines: list[str] = []
         self._monitor_lines_dropped: int = 0
         # D101 (the opt-in monitor wake): the labels whose monitor output
@@ -276,16 +281,6 @@ class ZiroTUI(App):
         # this flag, and the wake waits behind it (a typed line always wins).
         self._scheduled_worker: "Worker | None" = None
         self._turn_scheduled_flag = False
-        # The prepared monitor wakes, waiting for their turn (behind the lines
-        # the user typed). They run in the same drain worker as the typed
-        # lines. It is a LIST: a second wake must never drop the first one's
-        # notice.
-        self._pending_wakes: list["HumanMessage"] = []
-        # The prepared subagent auto-re-invokes, waiting for their turn (behind
-        # the lines the user typed). They run in the same drain worker too: the
-        # turn worker is EXCLUSIVE, so a re-invoke that started a worker of its
-        # own would cancel the drain and drop the lines the user typed.
-        self._pending_reinvokes: list["HumanMessage"] = []
         self._build_ready: bool = runner is not None
         # Fires the one-time MCP settle summary on the mcp_done False→True edge.
         # Init True so the boot-phase tick (which posts mcp_done: True) isn't an edge.
@@ -349,6 +344,20 @@ class ZiroTUI(App):
 
         register_plugin_prompt_commands(self.commands)
 
+    def _apply_queue_cap(self, runner: "TurnRunner") -> None:
+        """F58: the agent's own message cap, read the way the REPL's buffer reads it.
+
+        Boot mode has no runner or profile, so the queue starts on the default; the
+        attach is the one place a built engine arrives. A failed read (a fake or
+        degraded runner with no queue config) keeps the default rather than
+        blocking the attach."""
+        try:
+            from ziro.core.resources import job_setting
+
+            self._queue.max_messages = int(job_setting(runner.profile.load_queue_config(), "inflight_max_depth"))
+        except Exception:  # noqa: BLE001 - a config read never blocks the attach
+            self._queue.max_messages = 16
+
     def attach_runner(self, runner: "TurnRunner") -> None:
         """F26: hand the built engine to the booted shell (called via
         ``call_from_thread`` from the background build). Registers commands, marks the
@@ -361,6 +370,7 @@ class ZiroTUI(App):
         is a no-op (nothing is written)."""
         self.runner = runner
         self._attach_queue()
+        self._apply_queue_cap(runner)
         if hasattr(runner, "resume_pending") and self._resume_ready.is_set():
             self._resume_ready.clear()
             self.run_worker(self._resume_pending(runner), group="startup", exclusive=False)
@@ -773,7 +783,7 @@ class ZiroTUI(App):
     def on_subagent_done(self, msg: SubagentDone) -> None:
         """A background subagent finished (Phase 2). Delivered immediately when
         idle; queued to the turn boundary when a turn is running so it never
-        barges into the exclusive turn worker (mirrors _pending_input)."""
+        barges into the exclusive turn worker (mirrors the session queue)."""
         if self._busy:
             self._pending_subagent_events.append(msg)
             return
@@ -823,8 +833,8 @@ class ZiroTUI(App):
         typed). So the re-invoke is prepared into the queue and runs in the
         SAME drain worker, behind the typed lines.
         """
-        if self._turn_scheduled or self._pending_input or self._pending_reinvokes or self._pending_wakes:
-            self._pending_reinvokes.append(human)
+        if self._turn_scheduled or self._queue.has_ready():
+            self._queue.put("reinvoke", human)
             self.call_after_refresh(self._drain_pending)
             return
         self._start_turn(human)
@@ -875,13 +885,13 @@ class ZiroTUI(App):
         """Forget the monitor lines and wakes of the thread that was left.
 
         The manager drops the unread lines of a cleared or replaced conversation;
-        the UI's own copies (the buffered lines, the due wakes, the prepared wake
-        turns and their timers) would otherwise be written into the NEW
-        thread's transcript or wake it."""
+        the UI's own copies (the buffered lines, the due wakes, the queued wake
+        turns and their timers) would otherwise be written into the NEW thread's
+        transcript or wake it."""
         self._pending_monitor_lines.clear()
         self._monitor_lines_dropped = 0
         self._monitor_wake_due.clear()
-        self._pending_wakes.clear()
+        self._queue.clear({"wake"})
         for timer in self._monitor_wake_timers.values():
             try:
                 timer.stop()
@@ -1049,11 +1059,11 @@ class ZiroTUI(App):
         for label in allowed:
             self._monitor_wake_last[label] = now
             self._monitor_wake_due.discard(label)
-        if self._turn_scheduled or self._pending_input or self._pending_reinvokes or self._pending_wakes:
+        if self._turn_scheduled or self._queue.has_ready():
             # A turn is scheduled or the user has a line queued: the wake waits
             # BEHIND them (a typed line always wins). It runs in the same drain
             # worker, after the queued lines.
-            self._pending_wakes.append(human)
+            self._queue.put("wake", human)
             self.call_after_refresh(self._drain_pending)
             return
         self._start_wake_turn(human)
@@ -1193,7 +1203,7 @@ class ZiroTUI(App):
             if self._turn_active:
                 self._end_turn()
                 # Lines typed while the continued turn ran, replayed as after a typed turn.
-                if self._build_ready and (self._pending_input or self._pending_wakes or self._pending_reinvokes):
+                if self._build_ready and self._queue.has_ready():
                     self.call_after_refresh(self._drain_pending)
             self._resume_ready.set()
 
@@ -1515,7 +1525,7 @@ class ZiroTUI(App):
             self.query_one(WorkingIndicator).stop()
             if self._deferred_actions:
                 await self._drain_deferred_actions()
-            if self._build_ready and (self._pending_input or self._pending_wakes or self._pending_reinvokes):
+            if self._build_ready and self._queue.has_ready():
                 self.call_after_refresh(self._drain_pending)
 
     def action_toggle_sidebar(self) -> None:
@@ -1984,7 +1994,15 @@ class ZiroTUI(App):
         # A SCHEDULED turn (its worker has not had its first slice yet) queues the
         # line too: the turn worker is exclusive, so a new one would cancel it.
         if not self._build_ready or self._busy or self._turn_scheduled:
-            self._pending_input.append(text)
+            if self._queue.put("message", text) is None:
+                # F58: the queue is capped. The line is refused, never silently
+                # dropped: the notice names the cap and the text stays in the box,
+                # so the user can resend it once the queue drains.
+                event.input.value = text
+                self.query_one(TranscriptLog).write(
+                    f"[yellow]queue full ({self._queue.max_messages}), line not queued[/yellow]"
+                )
+                return
             why = "starting…" if not self._build_ready else "after current turn"
             self.query_one(TranscriptLog).write(f"[dim]queued ({why}): {text}[/dim]")
             return
@@ -2009,6 +2027,14 @@ class ZiroTUI(App):
         await self._resume_ready.wait()
         if text[:1] in ("/", "#") and await self._handle_command(text, await_turn=await_turn):
             return  # command consumed it; no model turn
+        await self._run_plain_line(text, await_turn=await_turn)
+
+    async def _run_plain_line(self, text: str, *, await_turn: bool) -> None:
+        """Run one line as a model turn, never as a command.
+
+        The steer path enters here directly: the text of a steer the user is
+        already delivering is a correction, so a leading ``/`` or ``#`` is part
+        of it and parsing it as a command would lose the steer."""
         if self.runner is None:  # safety — only reached when build_ready (runner set)
             return
         human, _paths = self.runner.make_human(text, attach=None, outside_media=True)
@@ -2019,11 +2045,16 @@ class ZiroTUI(App):
             self._start_turn(human)
 
     def _drain_pending(self) -> None:
-        """F26: replay input queued while booting, in order, once the engine is ready.
+        """F26: replay the queued work, in order, at the turn boundary.
 
-        The queue holds the lines the user typed AND the prepared monitor wakes
-        (D101) AND the prepared subagent auto-re-invokes. They all run BEHIND
-        the typed lines: a typed line always wins.
+        The queue holds the lines the user typed, the prepared monitor wakes
+        (D101), the prepared subagent auto-re-invokes and the steers. A typed
+        line runs behind a steer and ahead of a wake.
+
+        The snapshot (``begin_drain``) is taken HERE, on the UI thread, exactly
+        like the lists it replaced: anything queued after this point (a line
+        typed between two drained items) belongs to the NEXT drain, so it can
+        never jump the re-invokes and wakes this one already holds.
 
         The worker is exclusive, so it may only start when no turn is scheduled
         or running: it would cancel that turn (and with it the line the user
@@ -2032,12 +2063,10 @@ class ZiroTUI(App):
             # A turn is scheduled or running: the queue waits for its boundary
             # (the next turn end drains it again).
             return
-        pending, self._pending_input = self._pending_input, []
-        wakes, self._pending_wakes = self._pending_wakes, []
-        reinvokes, self._pending_reinvokes = self._pending_reinvokes, []
-        if not pending and not wakes and not reinvokes:
+        upto = self._queue.begin_drain()
+        if not self._queue.has_ready():
             return
-        self._schedule_worker(self._drain_seq(pending, wakes, reinvokes))
+        self._schedule_worker(self._drain_seq(upto))
 
     def _drain_subagent_events(self) -> None:
         """Phase 2: deliver background-subagent completions queued during a turn,
@@ -2049,53 +2078,59 @@ class ZiroTUI(App):
         for msg in events:
             self._handle_subagent_done(msg)
 
-    async def _drain_seq(
-        self,
-        pending: list[str],
-        wakes: "list[HumanMessage] | None" = None,
-        reinvokes: "list[HumanMessage] | None" = None,
-    ) -> None:
-        """Run the queued work in order: the lines the user typed, then the
-        subagent re-invokes, then the monitor wakes.
+    async def _drain_seq(self, upto: int) -> None:
+        """Run the queued work in order until ``upto``: a steer, then the lines
+        the user typed, then the subagent re-invokes, then the monitor wakes.
 
-        A queued item that raises never loses the items behind it: the
-        remainder goes back into the queue (in front of the items that
-        arrived meanwhile), so the next drain runs it.
+        The items run in ``pop_next``'s order (class, then arrival), and each
+        one leaves the queue only when it is about to run.
+
+        A queued item that raises never loses the items behind it: the failure
+        is reported and the drain returns, so the rest are STILL QUEUED and the
+        next drain runs them (spec 4.2).
 
         The failure is CAUGHT here, inside the worker: a worker that raises
-        ends the Textual application (``exit_on_error`` is the default), so
-        the requeued items would be dropped with it. The error is reported to
-        the user and the drain returns normally, so the app lives and the
-        next drain runs what is left.
+        ends the Textual application (``exit_on_error`` is the default), so the
+        queued items would be dropped with it. The error is reported to the
+        user and the drain returns normally, so the app lives and the next
+        drain runs what is left.
         """
         try:
-            for index, text in enumerate(pending):
+            while (item := self._queue.pop_next(upto)) is not None:
                 try:
-                    await self._dispatch_line(text, await_turn=True)
+                    await self._run_queue_item(item)
                 except Exception as exc:  # noqa: BLE001 - the drain never dies
-                    self._report_drain_failure(text, exc)
-                    self._requeue(pending[index + 1:], list(reinvokes or []), list(wakes or []))
-                    return
-            for index, human in enumerate(reinvokes or []):
-                try:
-                    await self._run_reinvoke_turn(human)
-                except Exception as exc:  # noqa: BLE001 - the drain never dies
-                    self._report_drain_failure("", exc)
-                    self._requeue([], list((reinvokes or [])[index + 1:]), list(wakes or []))
-                    return
-            for index, wake in enumerate(wakes or []):
-                try:
-                    await self._run_wake_turn(wake)
-                except Exception as exc:  # noqa: BLE001 - the drain never dies
-                    self._report_drain_failure("", exc)
-                    self._requeue([], [], list((wakes or [])[index + 1:]))
+                    self._report_drain_failure(self._item_text(item), exc)
                     return
         finally:
             self._turn_scheduled = False
             # Something was queued while this drain ran (a typed line, a wake,
             # a re-invoke): it is drained now, in the same worker.
-            if self._pending_input or self._pending_wakes or self._pending_reinvokes:
+            if self._queue.has_ready():
                 self.call_after_refresh(self._drain_pending)
+
+    @staticmethod
+    def _item_text(item: QueueItem) -> str:
+        """The text to show for a failed item (a prepared wake/re-invoke has none)."""
+        payload = item.payload
+        return payload if isinstance(payload, str) else ""
+
+    async def _run_queue_item(self, item: QueueItem) -> None:
+        """Run one popped queue item by kind."""
+        if item.kind in ("message", "steer"):
+            text = item.payload if isinstance(item.payload, str) else str(item.payload)
+            if item.kind == "steer":
+                # A steer is the user's correction, never a command (a leading
+                # '/' or '#' is part of the text, so parsing it would lose it).
+                await self._run_plain_line(text, await_turn=True)
+            else:
+                await self._dispatch_line(text, await_turn=True)
+            return
+        human = cast("HumanMessage", item.payload)
+        if item.kind == "reinvoke":
+            await self._run_reinvoke_turn(human)
+        else:  # wake
+            await self._run_wake_turn(human)
 
     def _report_drain_failure(self, text: str, exc: BaseException) -> None:
         """Tell the user that a queued item failed (the drain keeps going)."""
@@ -2113,24 +2148,6 @@ class ZiroTUI(App):
             )
         except Exception:  # noqa: BLE001 - a report never breaks the drain
             logger.debug("the drain failure could not be reported", exc_info=True)
-
-    def _requeue(
-        self,
-        lines: list[str],
-        reinvokes: "list[HumanMessage]",
-        wakes: "list[HumanMessage]",
-    ) -> None:
-        """Put the items a failed drain did not run back into the queue.
-
-        They go in FRONT of the items that arrived while the drain ran (the
-        queue is a FIFO), so nothing is lost and the order is kept.
-        """
-        if lines:
-            self._pending_input = list(lines) + self._pending_input
-        if reinvokes:
-            self._pending_reinvokes = list(reinvokes) + self._pending_reinvokes
-        if wakes:
-            self._pending_wakes = list(wakes) + self._pending_wakes
 
     async def _run_reinvoke_turn(self, human: "HumanMessage") -> None:
         """Run the prepared subagent re-invoke inside the drain worker.
@@ -2790,7 +2807,7 @@ class ZiroTUI(App):
             # queued BEHIND the lines the user typed (a typed line wins).
             if self._monitor_wake_due:
                 self.call_after_refresh(self._drain_monitor_wake)
-            if self._build_ready and (self._pending_input or self._pending_wakes or self._pending_reinvokes):
+            if self._build_ready and self._queue.has_ready():
                 self.call_after_refresh(self._drain_pending)
             if self._pending_subagent_events:
                 self.call_after_refresh(self._drain_subagent_events)
@@ -3069,7 +3086,7 @@ class ZiroTUI(App):
             self._open_pending_plugin_config()
             if self._deferred_actions:
                 await self._drain_deferred_actions()
-            if self._build_ready and (self._pending_input or self._pending_wakes or self._pending_reinvokes):
+            if self._build_ready and self._queue.has_ready():
                 self.call_after_refresh(self._drain_pending)  # lines typed meanwhile were queued: they run now, in order
 
     def _side_command(self, arg: str, log: "TranscriptLog") -> None:
@@ -3288,7 +3305,7 @@ class ZiroTUI(App):
 
     async def _drain_deferred_actions(self) -> None:
         """Busy-end boundary: called from ``_drive``'s ``finally`` (turn end,
-        BEFORE ``_pending_input`` replay — a queued input line may target the
+        BEFORE the queue drain — a queued input line may target the
         thread/user this drain is about to switch to) and from
         ``_switch_worker``'s ``finally`` (switch end — a mutation can be
         committed mid-/model too). Snapshot-and-clear FIRST: a drained action
@@ -3389,7 +3406,7 @@ class ZiroTUI(App):
             return  # an older worker's end: a newer turn was scheduled since
         if event.state in (WorkerState.SUCCESS, WorkerState.ERROR, WorkerState.CANCELLED):
             self._turn_scheduled = False
-            if self._pending_input or self._pending_wakes or self._pending_reinvokes:
+            if self._queue.has_ready():
                 self.call_after_refresh(self._drain_pending)
 
     def _start_turn(self, human: "HumanMessage") -> None:
@@ -3511,7 +3528,7 @@ class ZiroTUI(App):
             # Replay anything typed while the turn ran, in order, once it's done.
             # The drain also carries the prepared monitor wake, so it is
             # scheduled whenever the queue holds anything.
-            if self._build_ready and (self._pending_input or self._pending_wakes or self._pending_reinvokes):
+            if self._build_ready and self._queue.has_ready():
                 self.call_after_refresh(self._drain_pending)
             # Phase 2: deliver background-subagent completions that arrived during
             # the turn, now that it's over (after input replay — a re-invoke turn
