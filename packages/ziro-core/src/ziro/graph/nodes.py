@@ -525,6 +525,9 @@ def make_agent_node(
         # per model step, before the retry loop, so a retried call does not re-take.
         # A blocked or unbuildable steer is dropped at the source: it is neither
         # sent nor restored at turn end.
+        def _hook_ctx(ev, **kw):
+            return hook_context(ev, config, state=state, modes_config=modes_config, **kw)
+
         steer_source: "SteerSource | None" = cfg.get("steer_source")
         steer_msgs: list[HumanMessage] = []
         steer_tokens: list[str] = []
@@ -537,6 +540,23 @@ def make_agent_node(
                         steer_source.drop(steer.id)
                         steer_notices.append(f"steer blocked: {reason}")
                         continue
+                # A steer is text the user typed, so UserPromptSubmit (the native
+                # pre_turn event) gates it too, after the input guard. The runner
+                # never raises: a hook that fails follows the event's own policy
+                # (pre_turn fails closed, as it does for a typed prompt). Its
+                # context text is not injected for a steer: a turn-start hook's
+                # context rides the system prompt, and the cached prefix is frozen
+                # for the turn.
+                outcome = runner.run(
+                    HookEvent.pre_turn,
+                    _hook_ctx(HookEvent.pre_turn, event_data={"prompt": steer.text}),
+                )
+                if outcome.verb in ("deny", "interrupt"):
+                    steer_source.drop(steer.id)
+                    steer_notices.append(
+                        f"steer blocked by hook: {outcome.reason or 'no reason given'}"
+                    )
+                    continue
                 try:
                     steer_msg = steer_message(steer)
                 except KeyError:
@@ -551,9 +571,6 @@ def make_agent_node(
                     continue
                 steer_msgs.append(steer_msg)
                 steer_tokens.append(steer.token)
-
-        def _hook_ctx(ev, **kw):
-            return hook_context(ev, config, state=state, modes_config=modes_config, **kw)
 
         msgs = state["messages"]
 
