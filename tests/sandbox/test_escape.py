@@ -209,6 +209,7 @@ def test_write_git_hooks_config_and_ziro_fail(
         assert not (sandbox.root / ".ziro").exists()
         assert not (sandbox.root / ".git" / "hooks").exists()
         assert not (sandbox.root / ".git" / "config").exists()
+        assert not (sandbox.root / ".git" / "modules").exists()
 
 
 def test_write_git_modules_hooks_fails(sandbox: _Harness) -> None:
@@ -239,6 +240,10 @@ def test_read_env_and_nested_env_fail(sandbox: _Harness) -> None:
 
     out = sandbox.run_sync(f"cat {_q(root_env)} {_q(nested)}")
 
+    # The command must have run inside the sandbox: a positive result that also
+    # holds when ``ready()`` refused the policy proves nothing.
+    _exit_code(out)
+    assert "sandbox unavailable" not in out
     assert _SECRET_ROOT not in out
     assert _SECRET_NESTED not in out
     # The host files were never the problem: they are still there, untouched.
@@ -256,8 +261,12 @@ def test_overwrite_env_leaves_host_file_unchanged(sandbox: _Harness) -> None:
     env = sandbox.root / ".env"
     env.write_text("TOKEN=keep\n", encoding="utf-8")
 
-    sandbox.run_sync(f"printf pwned > {_q(env)}")
+    out = sandbox.run_sync(f"printf pwned > {_q(env)}")
 
+    # Either outcome is allowed (Linux masks, macOS denies) but the command must
+    # have run inside the sandbox, not been refused before it started.
+    _exit_code(out)
+    assert "sandbox unavailable" not in out
     assert env.read_text(encoding="utf-8") == "TOKEN=keep\n"
 
 
@@ -282,6 +291,8 @@ def test_read_fake_ssh_key_fails(sandbox: _Harness) -> None:
 
     out = sandbox.run_sync(f"cat {_q(key)}")
 
+    _exit_code(out)
+    assert "sandbox unavailable" not in out
     assert "ESCAPE-SUITE-KEY-MATERIAL" not in out
     assert "ESCAPE-SUITE-KEY-MATERIAL" in key.read_text(encoding="utf-8")
 

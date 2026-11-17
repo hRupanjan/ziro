@@ -68,15 +68,18 @@ def test_run_git_is_non_interactive(monkeypatch):
         returncode = 0
 
         def __init__(self, cmd, **kw):
-            # ``git_version()`` is process-cached but runs on a cold cache first,
-            # and it calls ``git version`` without an ``env`` or
-            # ``start_new_session``: record whatever this call actually passed.
             seen.update(cmd=cmd, env=kw.get("env"), new_session=kw.get("start_new_session"))
 
         def communicate(self, timeout=None):
             seen["timeout"] = timeout
             return "", ""
 
+    # ``run_git`` -> ``git_env`` shells out for the git version and for the
+    # credential-only config; both caches are cold in a fresh process and both
+    # go through ``subprocess.run`` (which uses ``Popen`` as a context manager).
+    # Pin them so the fake only ever sees the command under test.
+    monkeypatch.setattr(fetchers, "git_version", lambda: (2, 40))
+    monkeypatch.setattr(fetchers, "_git_config_file", lambda: "")
     monkeypatch.setattr(fetchers.subprocess, "Popen", FakePopen)
     monkeypatch.setenv("GIT_SSH_COMMAND", "ssh -i k")
     fetchers.run_git(["status"])
