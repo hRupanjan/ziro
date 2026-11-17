@@ -121,6 +121,8 @@ async def test_side_question_has_no_steer_source(monkeypatch):
     """``/side`` is not a turn: its request never carries a steer source."""
     r = _make_runner(monkeypatch)
     r.steer_source = SessionQueue().begin_turn()
+    r._stamp_steer_source()  # as an interactive turn leaves the shared config
+    assert "steer_source" in r._config["configurable"]
     r._checkpointer = object()  # side_question only needs a built session
     r.spawn_ctx = SimpleNamespace(llm=object())
     r._registry = object()

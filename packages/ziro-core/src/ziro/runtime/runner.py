@@ -1212,10 +1212,13 @@ class TurnRunner:
             raise RuntimeError("TurnRunner.side_question needs a built session (call setup() first)")
         if thread_id is not None and thread_id != self.thread_id:
             raise ValueError(THREAD_MOVED)
+        # /side is not a turn: the steer handle an interactive turn stamped on the shared
+        # config must not ride along (only agent_node may take steers).
+        conf = {k: v for k, v in self._config.get("configurable", {}).items() if k != "steer_source"}
         return await side_question(
             self.thread_id, question, prior=prior, checkpointer=self._checkpointer,
             llm=cast("BaseChatModel", self.spawn_ctx.llm), profile=self.profile, registry=self._registry,
-            config=self._config, model=self.active_model, provider=self.active_provider)
+            config={**self._config, "configurable": conf}, model=self.active_model, provider=self.active_provider)
 
     def _sync_lsp(self, registry: "ToolRegistry", specs: "list[LspServerSpec] | None" = None) -> None:
         """Reconcile the plugin LSP servers and the ``lsp:*`` tools in ``registry`` to this thread's
