@@ -483,6 +483,8 @@ def test_doctor_sandbox_check_lists_gaps(tmp_path: Path, monkeypatch: pytest.Mon
     assert "_policy.yaml" in got.message
     assert "read-deny glob" in got.message
     assert "macOS" in got.message and "certificate" in got.message
+    # CI showed `curl --cacert` still fails on macOS, so no CA-bundle remedy.
+    assert "cacert" not in got.message and "CA bundle" not in got.message
 
 
 def test_doctor_reports_sandbox_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

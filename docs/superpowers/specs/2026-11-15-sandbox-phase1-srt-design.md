@@ -191,11 +191,12 @@ Five limits follow from `srt`, and the doctor lists each:
    paths); macOS enforces it in the seatbelt profile. The built-in secret-file
    write denies therefore act on macOS, and on Linux the matching read deny's
    mask is what keeps an existing file.
-5. On macOS, tools that verify TLS through the system keychain fail certificate
-   checks: `srt` blocks the `trustd` mach service (reaching it needs
-   `enableWeakerNetworkIsolation`, an exfiltration vector). System `curl`
-   without `--cacert`, and Go programs such as `gh`, hit this; a CA bundle file
-   is readable and works.
+5. On macOS, HTTPS clients that verify certificates through the system trust
+   service (system `curl`, Go programs such as `gh`) fail certificate checks:
+   `srt` blocks that service unless its weaker network isolation
+   (`enableWeakerNetworkIsolation`, an exfiltration vector) is enabled, which
+   Ziro does not do. There is no CA-bundle workaround: a bundle file on disk is
+   readable but does not fix the check.
 
 Reads elsewhere stay allowed. That is `srt`'s model and what build tools need.
 

@@ -289,11 +289,12 @@ root). A `deny_read` entry is made absolute before `srt` sees it: `~` is
 expanded and a relative entry is resolved against the workspace, glob characters
 included. Every list above only adds to those.
 
-On macOS, tools that verify TLS through the system keychain fail certificate
-checks inside the sandbox: `srt` blocks the `trustd` mach service, and reaching
-it would need `enableWeakerNetworkIsolation`, an exfiltration vector. Pass a
-CA bundle instead (the escape suite uses `curl --cacert /etc/ssl/cert.pem`), and
-expect `gh` and other Go programs to fail TLS against an allowed domain.
+On macOS, HTTPS clients that verify certificates through the system trust
+service (system `curl`, Go programs such as `gh`) fail certificate checks inside
+the sandbox: `srt` blocks that service unless its weaker network isolation
+(`enableWeakerNetworkIsolation`, an exfiltration vector) is enabled, which Ziro
+does not do. There is no CA-bundle workaround: a bundle on disk does not help,
+so expect `gh` and other Go programs to fail TLS against an allowed domain.
 
 **Fail closed.** If a check fails or the first-use probe cannot start a sandbox,
 every `run_shell`, background shell and plugin monitor in sandbox mode returns

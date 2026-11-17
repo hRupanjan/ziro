@@ -632,9 +632,10 @@ SANDBOX_LIMITS = (
     "on Linux a read-deny glob covers only files that exist when the command is "
     "wrapped, and a write-deny glob is dropped (bwrap binds concrete paths): the "
     "read deny's mask is what keeps an existing secret file",
-    "on macOS tools that verify TLS through the system keychain (system curl "
-    "without --cacert, Go programs such as gh) fail certificate checks: srt blocks "
-    "the trustd mach service",
+    "on macOS HTTPS clients that verify certificates through the system trust "
+    "service (system curl, Go programs such as gh) fail certificate checks inside "
+    "srt: srt blocks that service unless its weaker network isolation is enabled, "
+    "which ziro does not do",
 )
 
 
