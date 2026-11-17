@@ -215,19 +215,33 @@ def _sandbox_section_at(f: ConfigFile) -> object:
     return _read_whole(f) if f.kind == "split" else _read_section(f, "sandbox")
 
 
-def _sandbox_backend_owner(f: ConfigFile, ctx: Context) -> bool:
-    """``f`` is the file whose ``sandbox.backend`` the loader resolves: the most
-    specific layer of this agent that sets the key. An untrusted layer's section
-    never reaches the runtime, so it decides nothing."""
+def _sandbox_backend_owner(agent: str, ctx: Context) -> ConfigFile | None:
+    """The file whose ``sandbox.backend`` the loader resolves for ``agent``: the
+    most specific layer that sets the key, the agent's own folder winning over
+    its layer root (``AgentProfile._section_sources`` reads the two in that
+    order). A layer-root split file applies to every agent. An untrusted layer's
+    section never reaches the runtime, so it decides nothing."""
+    rank: dict[str, int] = {}
+    for i, other in enumerate(ctx.files):
+        rank.setdefault(other.layer, i)
+    owner: ConfigFile | None = None
+    best: tuple[int, int] | None = None
     for other in ctx.files:
-        if other.agent != f.agent or other.agent is None or other.untrusted:
+        if other.untrusted:
             continue
-        if other.kind != "agent" and not (other.kind == "split" and other.section == "sandbox"):
+        if other.kind == "agent" and other.agent == agent:
+            specificity = 0
+        elif other.kind == "split" and other.section == "sandbox" and other.agent in (agent, None):
+            specificity = 0 if other.agent == agent else 1
+        else:
             continue
         section = _sandbox_section_at(other)
-        if isinstance(section, dict) and "backend" in section:
-            return other == f
-    return False
+        if not isinstance(section, dict) or "backend" not in section:
+            continue
+        key = (rank[other.layer], specificity)
+        if best is None or key < best:
+            best, owner = key, other
+    return owner
 
 
 def _load_problem(exc: Exception) -> str:
@@ -247,20 +261,26 @@ def _effective_sandbox_issue(f: ConfigFile, ctx: Context, parsed: Parsed,
     """The cross-section rule (``sandbox.backend: template`` needs a
     ``sandbox_launcher``) is only enforced when the effective ``ShellConfig`` is
     built, which the per-section validation cannot see. Report the failing load
-    once, on the file that sets the backend, with the loader's own message."""
-    if f.agent is None or not isinstance(section, dict) or section.get("backend") != "template":
-        return None
-    if not _sandbox_backend_owner(f, ctx):  # a more specific layer sets the value
+    once, on the file that sets the backend, with the loader's own message. A
+    layer-root split file is the owner for every agent that does not override the
+    value, so any failing agent makes it report."""
+    if not isinstance(section, dict) or section.get("backend") != "template":
         return None
     from pydantic import ValidationError
 
     from ziro.core.agent_profiles import get_agent_profile
 
-    try:
-        get_agent_profile(f.agent).load_shell_config()
-    except ValidationError as exc:
-        return _issue(f, parsed, ("sandbox",) if f.kind == "agent" else (), "error",
-                      _load_problem(exc), E.FAILS)
+    agents = sorted(ctx.agents) if f.agent is None else [f.agent]
+    for agent in agents:
+        if _sandbox_backend_owner(agent, ctx) != f:  # a more specific layer sets the value
+            continue
+        try:
+            get_agent_profile(agent).load_shell_config()
+        except ValidationError as exc:
+            return _issue(f, parsed, ("sandbox",) if f.kind == "agent" else (), "error",
+                          _load_problem(exc), E.FAILS)
+        except Exception:  # noqa: BLE001 - a YAML syntax error is reported on its own file
+            continue
     return None
 
 

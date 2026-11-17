@@ -370,6 +370,49 @@ def test_doctor_warns_template_split_file(tmp_path: Path, monkeypatch: pytest.Mo
     assert not [i for i in _mine(root2) if i.severity == "warning"]
 
 
+def test_doctor_reports_layer_root_template_without_launcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A layer-root ``sandbox_policy.yaml`` applies to every agent (the loader
+    reads each layer's root split files), so the doctor must report it too: it is
+    nobody's agent folder, which used to make it invisible."""
+    from ziro.config_doctor import effects as E
+
+    root = _project(tmp_path, monkeypatch, {
+        "sandbox_policy.yaml": "backend: template\n",
+        "agents/a/settings.yaml": "shell:\n  enabled: true\n  mode: sandbox\n",
+    })
+    trust.record_trust(root)
+    (i,) = [i for i in _mine(root) if i.severity == "error"]
+    assert (i.path, i.effect) == ("", E.FAILS)
+    assert i.file == str(root / ".ziro" / "sandbox_policy.yaml")
+    assert "sandbox.backend=template requires a sandbox_launcher" in i.message
+
+    # The same layer-root file with a launcher in the agent's shell config loads.
+    root2 = _project(tmp_path / "two", monkeypatch, {
+        "sandbox_policy.yaml": "backend: template\n",
+        "agents/a/settings.yaml":
+            "shell:\n  enabled: true\n  mode: sandbox\n  sandbox_launcher: 'wsl -e bash -lc'\n",
+    })
+    trust.record_trust(root2)
+    assert not [i for i in _mine(root2) if i.severity == "error"]
+
+
+def test_doctor_survives_a_broken_sibling_of_a_template_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A YAML syntax error in a sibling shell file must never escape the doctor:
+    that file reports itself, and the cross-section check skips quietly."""
+    root = _project(tmp_path, monkeypatch, {
+        "agents/a/settings.yaml": "sandbox:\n  backend: template\n",
+        "agents/a/shell_policy.yaml": "enabled: [unclosed\n",
+    })
+    trust.record_trust(root)
+    (i,) = [i for i in _mine(root) if i.severity == "error"]
+    assert i.file == str(root / ".ziro" / "agents" / "a" / "shell_policy.yaml")
+    assert "YAML syntax error" in i.message
+
+
 @pytest.mark.parametrize("rel,prefix", [
     ("agents/a/settings.yaml", "shell."),
     ("agents/a/shell_policy.yaml", ""),
