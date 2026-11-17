@@ -5,7 +5,7 @@
 (Sqlite dev / Postgres prod) unchanged, mirroring the F09 ``SubagentRunRef`` /
 ``MemoryRecord`` precedent. ``QueueConfig`` is the per-agent ``queue_policy.yaml``
 record, fail-safe-off like ``ShellConfig`` / ``WebFetchConfig`` (worker disabled
-unless an agent opts in; the inflight buffer is always available in interactive
+unless an agent opts in; the session queue is always available in interactive
 mode and only reads ``inflight_max_depth``).
 """
 
@@ -69,14 +69,14 @@ class QueueConfig(BaseModel):
     """``ziro/agents/<id>/queue_policy.yaml`` — per-agent rails (per-file fallback,
     DEFAULT OFF for the worker, like ``ShellConfig`` / ``WebFetchConfig``).
 
-    Note: the inflight buffer is a session convenience and is ALWAYS available in
+    Note: the session queue is a session convenience and is ALWAYS available in
     interactive mode; ``enabled`` here gates only the cross-thread WORKER queue.
     """
 
     enabled: bool = False  # worker queue off unless an agent opts in
     workers: int = 2  # asyncio worker-pool size (concurrency)
     max_depth: int = 32  # bound on QUEUED jobs (backpressure threshold)
-    inflight_max_depth: int = 16  # bound on the per-thread inflight buffer
+    inflight_max_depth: int = 16  # bound on a session queue's typed lines
     job_recursion_limit: int = 50  # recursion_limit passed to a job's ainvoke
     requeue_running_on_start: bool = True  # recover orphaned RUNNING jobs after a crash
     result_ttl_days: int = 7  # reap DONE/ERROR job rows older than this

@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 
     from langchain_core.messages import HumanMessage
 
+    from ziro.queue.session import QueueItem, SessionQueue, TurnSteers
     from ziro_cli.commands.session import ChatSession
 
 # F26: the rest of the app surface (commands/session/graph/memory) pulls in the graph
@@ -164,6 +165,74 @@ async def _take_pending_turn(session: "ChatSession", console: Console) -> "Human
     )
 
 
+def _queue_line(queue: "SessionQueue", console: Console, line: str) -> bool:
+    """Queue one typed line. A full queue REFUSES it and says so: the producer
+    reads the terminal on the REPL's loop, so it must never block on a full queue
+    (one rule for both front-ends). ``False`` means the line was not queued."""
+    if queue.put("message", line) is not None:
+        return True
+    console.print(f"[yellow]queue full ({queue.max_messages}), line not queued[/yellow]")
+    return False
+
+
+async def _next_queue_item(
+    queue: "SessionQueue", changed: asyncio.Event, stop: asyncio.Event,
+) -> "QueueItem | None":
+    """The next item to run, waiting for one without blocking the REPL's loop.
+
+    ``changed`` is set by ``queue.on_change``, which always runs on the thread
+    that changed the queue. The producer puts on this (the REPL's) loop and a
+    handle's ``take``/``drop`` fire no callback, so nothing here is ever set from
+    the graph thread. ``None`` means the producer asked the session to stop."""
+    while not stop.is_set():
+        if not queue.has_ready():
+            changed.clear()  # clear BEFORE the re-check, so a put in between is not lost
+            if not queue.has_ready():
+                waits = {
+                    asyncio.create_task(changed.wait()),
+                    asyncio.create_task(stop.wait()),
+                }
+                try:
+                    await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    for wait in waits:
+                        wait.cancel()
+        item = queue.pop_next(queue.begin_drain())
+        if item is not None:
+            return item
+    return None
+
+
+async def _settle_repl_turn(
+    queue: "SessionQueue", handle: "TurnSteers", session: "ChatSession",
+) -> None:
+    """Close a turn's steer handle and settle it by what the turn's state recorded.
+
+    The REPL has no stream, so turn end is the only confirmation point: the tokens
+    in ``steers_delivered`` were committed by a step, so those steers are done and
+    every other one this handle took goes back to the front of the queue - a turn
+    that failed to deliver loses nothing. The settle is unconditional (a nested
+    ``finally``): a failed read means nothing is known to be delivered, never that
+    the handle stays open with its steers stuck in flight."""
+    from loguru import logger
+
+    queue.close_turn(handle)  # no steer is taken after this point
+    tokens: set[str] = set()
+    try:
+        try:
+            assert session.graph is not None  # built by rebuild_for_agent at startup
+            snapshot = await session.graph.aget_state(session.config)
+            values = (snapshot.values if snapshot is not None else None) or {}
+            tokens = set(values.get("steers_delivered") or [])
+        except BaseException as exc:  # a token read must never break a turn end
+            logger.opt(exception=exc).warning(
+                "the delivered steer tokens could not be read at turn end; "
+                "an undelivered steer may run twice"
+            )
+    finally:
+        queue.settle(handle, tokens)
+
+
 async def chat(
     user_id: str,
     thread_id: str | None = None,
@@ -189,7 +258,7 @@ async def chat(
     from ziro.io.attachments import build_turn
     from ziro.memory.checkpointer import get_checkpointer
     from ziro.memory.store import get_store
-    from ziro.queue.inflight import InflightBuffer
+    from ziro.queue.session import SessionQueue, TurnSteers
     from langgraph.errors import GraphRecursionError
     from langgraph.types import Command
 
@@ -343,18 +412,22 @@ async def chat(
             if hasattr(session, "resume_pending"):
                 await session.resume_pending()
 
-            # ---- F13 level (a): inflight buffer ----
+            # ---- F58: the one session queue ----
             # A producer task reads the console WITHOUT blocking the event loop and
-            # parks each line in a FIFO buffer; the consumer drains ONE line per turn
-            # at the turn boundary. Input typed DURING a turn is captured, processed
-            # in order, and never jumps an open approval (the consumer only drains
-            # again after the whole turn — incl. the F02 interrupt sub-loop — returns).
+            # puts each line in the session queue; the consumer runs ONE item per turn
+            # boundary. Input typed DURING a turn is captured, processed in order, and
+            # never jumps an open approval (the consumer only drains again after the
+            # whole turn — incl. the F02 interrupt sub-loop — returns). A full queue
+            # refuses the line and says so: the producer never blocks (see _queue_line).
             qcfg = session.profile.load_queue_config()
             from ziro.core.resources import job_setting
 
-            buffer = InflightBuffer(max_depth=job_setting(qcfg, "inflight_max_depth"))
+            queue = SessionQueue(max_messages=job_setting(qcfg, "inflight_max_depth"))
+            changed = asyncio.Event()
+            unsubscribe_queue = queue.on_change(changed.set)
             stop = asyncio.Event()
-            _KEY = "interactive"  # one input stream per session, regardless of thread
+            turn_running = False  # around the ainvoke loop: /steer (F58, next task) reads it
+            turn_handle: TurnSteers | None = None  # this turn's steer handle, stamped in _process
 
             async def _producer() -> None:
                 while not stop.is_set():
@@ -391,49 +464,21 @@ async def chat(
                             else:
                                 console.print("[dim]Nothing is running.[/dim]")
                         else:
-                            await buffer.put(_KEY, line)
+                            _queue_line(queue, console, line)
 
-            async def _process(user_input: str) -> bool:
-                """Handle one input line. Returns True to quit the session."""
-                nonlocal attach
+            async def _process(user_input: str, *, plain: bool = False) -> bool:
+                """Handle one input line. Returns True to quit the session.
 
-                # ---- F14: command dispatch BEFORE the graph ----
-                try:
-                    res = commands.dispatch(user_input, session, console)
-                except Exception as exc:  # noqa: BLE001 - a bad command must not end the session
-                    from rich.markup import escape
+                ``plain`` runs the text as a message, never as a command: a popped
+                ``steer`` is the user's correction, so a leading ``/`` or ``#`` is
+                part of it and dispatching it would lose the steer."""
+                nonlocal attach, turn_running
 
-                    name = user_input[1:].split(" ", 1)[0]
-                    console.print(f"[bold red]/{escape(name)} failed:[/bold red] {escape(str(exc))}")
-                    return False
-                if res.handled:
-                    if res.quit:
-                        return True
-                    # a rebuild handler may have queued an awaitable; run it now.
-                    if session.pending_coro is not None:
-                        coro, session.pending_coro = session.pending_coro, None
-                        try:
-                            await coro
-                        except ValueError as exc:
-                            console.print(f"[red]{exc}[/red]")
-                        except Exception as exc:  # noqa: BLE001 - a failed command keeps the session
-                            from rich.markup import escape
-
-                            console.print(f"[bold red]command failed:[/bold red] {escape(str(exc))}")
-                        return False
-                    # a prompt macro queued a turn to send; fall through to invoke it.
-                    human = await _take_pending_turn(session, console)
-                    if human is None:
-                        return False
-                else:
-                    if user_input.startswith("/"):
-                        name = user_input[1:].split(" ", 1)[0]
-                        console.print(
-                            f"[yellow]Unknown command: /{name}. Type /help.[/yellow]"
-                        )
-                        return False
+                def _build_human() -> "HumanMessage | None":
+                    """The turn's human message, or ``None`` when the line carries nothing."""
+                    nonlocal attach
                     if not user_input.strip() and not attach:
-                        return False
+                        return None
                     assert session.attach_cfg is not None  # set by rebuild_for_agent
                     human, _refs = build_turn(
                         user_input, attach, session.attach_cfg,
@@ -441,6 +486,48 @@ async def chat(
                         outside_media=True,
                     )
                     attach = None  # one-shot --attach applies to the first turn only
+                    return human
+
+                human: "HumanMessage | None"
+                if plain:
+                    human = _build_human()
+                else:
+                    # ---- F14: command dispatch BEFORE the graph ----
+                    try:
+                        res = commands.dispatch(user_input, session, console)
+                    except Exception as exc:  # noqa: BLE001 - a bad command must not end the session
+                        from rich.markup import escape
+
+                        name = user_input[1:].split(" ", 1)[0]
+                        console.print(f"[bold red]/{escape(name)} failed:[/bold red] {escape(str(exc))}")
+                        return False
+                    if res.handled:
+                        if res.quit:
+                            return True
+                        # a rebuild handler may have queued an awaitable; run it now.
+                        if session.pending_coro is not None:
+                            coro, session.pending_coro = session.pending_coro, None
+                            try:
+                                await coro
+                            except ValueError as exc:
+                                console.print(f"[red]{exc}[/red]")
+                            except Exception as exc:  # noqa: BLE001 - a failed command keeps the session
+                                from rich.markup import escape
+
+                                console.print(f"[bold red]command failed:[/bold red] {escape(str(exc))}")
+                            return False
+                        # a prompt macro queued a turn to send; fall through to invoke it.
+                        human = await _take_pending_turn(session, console)
+                    else:
+                        if user_input.startswith("/"):
+                            name = user_input[1:].split(" ", 1)[0]
+                            console.print(
+                                f"[yellow]Unknown command: /{name}. Type /help.[/yellow]"
+                            )
+                            return False
+                        human = _build_human()
+                if human is None:
+                    return False
 
                 # F02: interrupt-aware resume loop — a node may call interrupt() and
                 # pause the graph (HITL — plan 06/07). Catch __interrupt__ BEFORE
@@ -461,55 +548,63 @@ async def chat(
                 ) as turn_scope:
                     from ziro.graph.approvals import make_ask_human
 
+                    assert turn_handle is not None  # the consumer created it for this turn
                     session.config["configurable"].update({
                         "ask_human": make_ask_human(
                             session.approval_queue, scope=turn_scope.scope, depth=0, lineage=()
                         ),
                         "session_id": session.thread_id,
                         "turn_id": turn_scope.turn_id,
+                        # F58: the one turn this handle's steers belong to. The consumer
+                        # created it before this turn started and settles it at turn end.
+                        "steer_source": turn_handle,
                     })
                     async with session.turn_overrides(
                         getattr(human, "additional_kwargs", {}).get(TURN_OVERRIDES_KEY)
                         ):
-                        while True:
-                            try:
-                                result = await session.graph.ainvoke(
-                                    invoke_input, config=session.config, durability="sync"
-                                )
-                            except GraphRecursionError:
-                                # F27: stuck loop hit the super-step bound — surface partial
-                                # work + a readable notice instead of an opaque traceback.
-                                from langchain_core.messages import AIMessage
-                                from ziro.graph.journal import close_round
+                        turn_running = True
+                        try:
+                            while True:
+                                try:
+                                    result = await session.graph.ainvoke(
+                                        invoke_input, config=session.config, durability="sync"
+                                    )
+                                except GraphRecursionError:
+                                    # F27: stuck loop hit the super-step bound — surface partial
+                                    # work + a readable notice instead of an opaque traceback.
+                                    from langchain_core.messages import AIMessage
+                                    from ziro.graph.journal import close_round
 
-                                await close_round(session.graph, session.config, session.store)
-                                snap = await session.graph.aget_state(session.config)
-                                partial = list((snap.values or {}).get("messages", []))
-                                result = {
-                                    "messages": [
-                                        *partial,
-                                        AIMessage(
-                                            content=(
-                                                "I stopped because I hit the step limit for "
-                                                "this turn without finishing: likely repeating "
-                                                "an approach that wasn't working. Let me know if "
-                                                "you'd like me to continue differently."
-                                            )
-                                        ),
-                                    ]
-                                }
-                                break
-                            interrupts = result.get("__interrupt__")
-                            if not interrupts:
-                                break
-                            resume_map = {}
-                            for intr in interrupts:
-                                req = InterruptRequest(**intr.value)
-                                resp = await asyncio.wrap_future(
-                                    session.approval_queue.push(req, scope=turn_scope.scope)
-                                )
-                                resume_map[intr.id] = resume_value(req, resp)
-                            invoke_input = Command(resume=resume_map)
+                                    await close_round(session.graph, session.config, session.store)
+                                    snap = await session.graph.aget_state(session.config)
+                                    partial = list((snap.values or {}).get("messages", []))
+                                    result = {
+                                        "messages": [
+                                            *partial,
+                                            AIMessage(
+                                                content=(
+                                                    "I stopped because I hit the step limit for "
+                                                    "this turn without finishing: likely repeating "
+                                                    "an approach that wasn't working. Let me know if "
+                                                    "you'd like me to continue differently."
+                                                )
+                                            ),
+                                        ]
+                                    }
+                                    break
+                                interrupts = result.get("__interrupt__")
+                                if not interrupts:
+                                    break
+                                resume_map = {}
+                                for intr in interrupts:
+                                    req = InterruptRequest(**intr.value)
+                                    resp = await asyncio.wrap_future(
+                                        session.approval_queue.push(req, scope=turn_scope.scope)
+                                    )
+                                    resume_map[intr.id] = resume_value(req, resp)
+                                invoke_input = Command(resume=resume_map)
+                        finally:
+                            turn_running = False
 
                 # On a guardrail block the last message is the sole refusal; surface
                 # it verbatim. Otherwise assemble the whole turn so answer text the
@@ -577,22 +672,25 @@ async def chat(
             producer = asyncio.create_task(_producer())
             try:
                 while not stop.is_set():
-                    # Block here between turns — drains the next buffered line, or
-                    # wakes when the producer signals stop (EOF / Ctrl-C).
-                    get_msg = asyncio.create_task(buffer.get(_KEY))
-                    stop_wait = asyncio.create_task(stop.wait())
-                    done, _pending = await asyncio.wait(
-                        {get_msg, stop_wait}, return_when=asyncio.FIRST_COMPLETED
-                    )
-                    if get_msg in done:
-                        stop_wait.cancel()
-                        user_input = get_msg.result()
-                    else:
-                        get_msg.cancel()
+                    # Wait here between turns: an item queued (a typed line, and in
+                    # later tasks a steer, a re-invoke or a wake), or the producer
+                    # signalling stop (EOF / Ctrl-C). The event is set by on_change,
+                    # on this loop.
+                    item = await _next_queue_item(queue, changed, stop)
+                    if item is None:
                         break
+                    payload = item.payload
+                    user_input = payload if isinstance(payload, str) else str(payload)
+                    # F58: the turn's steer handle is created HERE, on the consumer,
+                    # so this turn's settle runs after ``await turn`` - never inside
+                    # _process, whose early returns (a command, a refused line) are
+                    # not turns.
+                    handle = queue.begin_turn()
+                    turn_handle = handle
                     # Run the turn as a task parked on the session so a /stop line
                     # read by the producer can cancel it mid-flight (request_stop).
-                    turn = asyncio.ensure_future(_process(user_input))
+                    # A popped steer runs as a plain message: never command parsing.
+                    turn = asyncio.ensure_future(_process(user_input, plain=item.kind == "steer"))
                     session.current_turn = turn
                     try:
                         should_quit = await turn
@@ -607,11 +705,16 @@ async def chat(
                         session.reset_langfuse()
                     finally:
                         session.current_turn = None
+                        # F58: settle the turn's steers at every end (normal, failed,
+                        # stopped): delivered ones are dropped, the rest wait again.
+                        await _settle_repl_turn(queue, handle, session)
+                        turn_handle = None
                     if should_quit:
                         break
             finally:
                 stop.set()
                 producer.cancel()
+                unsubscribe_queue()
                 repl_input.close()
                 if session.current_turn is not None and not session.current_turn.done():
                     session.current_turn.cancel()

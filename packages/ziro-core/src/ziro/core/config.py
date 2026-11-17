@@ -665,8 +665,8 @@ def load_queue_config(path: str | Path | None = None, *, data: dict | None = Non
     """Load ``queue_policy.yaml`` → ``QueueConfig`` (F13 Chat Queue).
 
     Mirrors ``load_shell_config()``: a missing file yields ``QueueConfig()`` — the
-    worker queue disabled, the inflight buffer default-sized. **No file ⇒ worker
-    off** (the inflight buffer still reads ``inflight_max_depth`` in interactive
+    worker queue disabled, the session queue default-sized. **No file ⇒ worker
+    off** (the session queue still reads ``inflight_max_depth`` in interactive
     mode). Resolved per-agent (with project-root fallback) by
     ``AgentProfile.load_queue_config``.
     """

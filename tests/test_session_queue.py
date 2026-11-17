@@ -42,6 +42,18 @@ def test_fifo_within_a_class():
     assert [q.pop_next(upto).id for _ in range(3)] == ids
 
 
+def test_inflight_fifo_and_depth():
+    """The REPL's old ``InflightBuffer`` FIFO + depth case, ported to the queue."""
+    q = SessionQueue(max_messages=8)
+    assert q.count("message") == 0
+    for text in ("m1", "m2", "m3"):
+        assert q.put("message", text) is not None
+    assert q.count("message") == 3
+    pops = [q.pop_next(q.begin_drain()) for _ in range(3)]
+    assert [item.payload for item in pops if item is not None] == ["m1", "m2", "m3"]
+    assert q.count("message") == 0
+
+
 def test_line_typed_mid_drain_waits_for_next_drain():
     """A drain is a snapshot: a line typed while it runs waits for the next one,
     so it cannot jump ahead of the re-invokes and wakes that drain already held."""

@@ -12,7 +12,6 @@ import asyncio
 
 import pytest
 
-from ziro.queue.inflight import InflightBuffer
 from ziro.queue.models import JobStatus, QueueConfig, QueuedJob
 from ziro.queue.worker import JobRegistry, WorkerPool
 from ziro.tools.mcp_models import McpSelector
@@ -297,48 +296,6 @@ async def test_worker_pool_build_lock_serializes_the_window(monkeypatch):
 
     # Only ONE job is ever inside the build window at a time → the lock serializes it.
     assert in_window["max"] == 1
-
-
-# --------------------------------------------------------------------------- #
-# InflightBuffer — FIFO + depth + backpressure
-# --------------------------------------------------------------------------- #
-async def test_inflight_fifo_and_depth():
-    buf = InflightBuffer(max_depth=8)
-    tid = "t1"
-    assert buf.depth(tid) == 0
-    await buf.put(tid, "m1")
-    await buf.put(tid, "m2")
-    await buf.put(tid, "m3")
-    assert buf.depth(tid) == 3
-    assert await buf.get(tid) == "m1"
-    assert await buf.get(tid) == "m2"
-    assert await buf.get(tid) == "m3"
-    assert buf.depth(tid) == 0
-
-
-async def test_inflight_backpressure_blocks_then_unblocks():
-    buf = InflightBuffer(max_depth=2)
-    tid = "t1"
-    await buf.put(tid, "m1")
-    await buf.put(tid, "m2")  # now full
-
-    put3 = asyncio.create_task(buf.put(tid, "m3"))
-    await asyncio.sleep(0.02)
-    assert not put3.done()  # blocked on a full buffer (backpressure)
-
-    assert await buf.get(tid) == "m1"  # drain one
-    await asyncio.wait_for(put3, timeout=1.0)  # producer unblocks
-    assert buf.depth(tid) == 2
-
-
-async def test_inflight_per_thread_isolation():
-    buf = InflightBuffer(max_depth=4)
-    await buf.put("a", "a1")
-    await buf.put("b", "b1")
-    assert buf.depth("a") == 1
-    assert buf.depth("b") == 1
-    assert await buf.get("a") == "a1"
-    assert await buf.get("b") == "b1"
 
 
 # --------------------------------------------------------------------------- #
