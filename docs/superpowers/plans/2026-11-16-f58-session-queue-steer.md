@@ -37,6 +37,7 @@
 - **A queued or idle steer never goes through command parsing.** A popped `steer` item and an idle `/steer` go straight to a turn, so text starting with `/` or `#` is not lost to `Unknown command` (spec requirement 4).
 - **The TUI builds its queue before it has a profile** and sets `max_messages` in `attach_runner` (boot mode has no runner).
 - **`/steer` and `/queue` are front-end branches**, registered only for help and suggestions, because a registry handler receives only `runner`.
+- **`Agent.achat`/`chat` cannot hand back a late steer** (they return only the reply). `steer()` still returns `True` during them; a steer that arrives after the last model call is dropped with a logged warning. `aturn` and `astream` hand it back (spec 4.6 names `TurnResult.undelivered_steers`).
 
 ## Review Focus
 
