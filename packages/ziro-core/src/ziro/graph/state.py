@@ -113,7 +113,11 @@ _SYNTHETIC_HUMAN_TAGS = (
 
 def is_synthetic_human(m: object) -> bool:
     """A user-role message the graph injected, not something the user typed.
-    Every "latest real user message" scan must skip these."""
+
+    A CONTENT scan (compaction, memory extraction, export, replay, titles) uses
+    this and keeps a steer. A TURN-BOUNDARY scan ("the latest real user message",
+    a turn start, a per-turn budget, the turn reply) uses
+    ``is_turn_boundary_human`` instead, which skips these AND steers."""
     if getattr(m, "type", None) != "human":
         return False
     ak = getattr(m, "additional_kwargs", None) or {}

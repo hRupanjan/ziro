@@ -338,9 +338,10 @@ Two levels with different lifetimes.
 
 ```mermaid
 flowchart TB
-    subgraph A["Level a: InflightBuffer (in memory, per session)"]
-        typed["input typed during a turn"] --> fifo["asyncio.Queue FIFO<br/>inflight_max_depth"]
-        fifo -- "one line per turn boundary,<br/>never jumps an open approval" --> next["next turn"]
+    subgraph A["Level a: SessionQueue (in memory, per session)"]
+        typed["input typed during a turn"] --> q["one ordered queue<br/>steer, message, reinvoke, wake"]
+        q -- "a steer: the running turn, at its next safe point" --> turn["the turn"]
+        q -- "a typed line: the turn boundary<br/>(deliver_when: turn_end | all_idle)" --> next["next turn"]
     end
     subgraph B["Level b: WorkerPool (durable, opt-in)"]
         sub["ziro-once --submit<br/>Agent.submit() (SDK)"] --> pool["WorkerPool<br/>bounded worker threads"]
@@ -352,9 +353,13 @@ flowchart TB
     end
 ```
 
-The REPL uses `InflightBuffer` directly. The TUI keeps its own equivalent lists
-(`_pending_input`, `_pending_wakes` and siblings) and drains them at the turn
-boundary. Background jobs are headless: plugin subagents spawn with no tools,
+The REPL and the TUI both run on one `SessionQueue` (`ziro/queue/session.py`):
+a steer reaches the turn that is already running, a typed line waits for the
+turn boundary, and re-invokes and monitor wakes follow it. `max_messages` (from
+`inflight_max_depth`) bounds the typed lines, and `deliver_when: all_idle` holds
+a line typed mid-turn until the thread's background subagents finish. The TUI
+drains the queue from its own thread, the REPL from its consumer task.
+Background jobs are headless: plugin subagents spawn with no tools,
 and plugin hooks, stdio MCP servers and LSP servers stay off.
 
 ## 7. The plain REPL (`ziro_cli/main.py::chat`)
@@ -365,7 +370,7 @@ Textual cannot be imported.
 ```mermaid
 sequenceDiagram
     participant P as producer task
-    participant B as InflightBuffer
+    participant B as SessionQueue
     participant L as chat loop
     participant C as CommandRegistry
     participant S as ChatSession
@@ -375,7 +380,7 @@ sequenceDiagram
     loop until exit
         P->>P: repl_input.aread_chat_line() or VoiceSession.listen()
         P->>B: put(line)
-        L->>B: get() at turn boundary
+        L->>B: pop_next() at the turn boundary
         alt starts with /
             L->>C: dispatch(line, session, console)
             C-->>L: handled, or a queued prompt macro or message

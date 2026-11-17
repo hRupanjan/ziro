@@ -544,10 +544,11 @@ local models.
 ## queue_policy.yaml — background job worker  (worker default OFF)
 
 ```yaml
-enabled: false                 # worker pool off unless opted in (inflight buffer always on)
+enabled: false                 # worker pool off unless opted in (session queue always on)
 workers: 2                     # asyncio worker-pool size
 max_depth: 32                  # bound on QUEUED jobs (backpressure)
-inflight_max_depth: 16         # bound on the per-thread inflight buffer
+inflight_max_depth: 16         # bound on a session queue's typed lines
+deliver_when: turn_end         # turn_end | all_idle (hold a mid-turn line until children finish)
 job_recursion_limit: 50        # recursion_limit passed to a job's run
 requeue_running_on_start: true # recover orphaned RUNNING jobs after a crash
 result_ttl_days: 7             # reap DONE/ERROR job rows older than this

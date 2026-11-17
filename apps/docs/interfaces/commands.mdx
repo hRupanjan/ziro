@@ -202,6 +202,12 @@ The **popup** opens immediately. Any **mutation** it commits (switching thread o
 user, rebinding a key or model, installing and enabling voice) is deferred and
 applied at the next turn boundary rather than racing the running turn.
 
+Two exceptions are deliberate. `/steer <text>` lands in the turn that is already
+running, at its next safe point, so a correction reaches the model without
+waiting for the turn to end. `/queue drop`, `/queue edit` and `/queue up` change
+the waiting queue at once; a steer that is already in flight belongs to the
+running turn and is refused, so nothing the turn may still commit is lost.
+
 <Info>
 This split is deliberate: reading state mid-turn is always safe, mutating the
 session under a live graph invocation is not.

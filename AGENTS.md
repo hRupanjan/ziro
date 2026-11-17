@@ -38,9 +38,11 @@ First, because this file is size-capped at ingestion and these are the expensive
   `_PrintCapture.fileno()==-1` + mcp import-time errlog default once killed stdio spawns under Textual.
 - **Strong typing** — replace declared `Any` with the concrete inferred type; keep `mypy .` green.
 - **Synthetic user-role messages** (`reprompt_nudge`, `budget_nudge`, `ziro_media_followup`, `ziro_ref_inline`,
-  `ziro_monitor_wake`) are
-  not the user. Any scan for the latest user message or a turn boundary must use `is_synthetic_human`
-  (`ziro/graph/state.py`). A monitor wake (D101) is synthetic but IS a turn start
+  `ziro_monitor_wake`) are not the user. **Turn-boundary scans** (the latest real user message, a turn start,
+  a per-turn budget, the turn reply) use `is_turn_boundary_human` (`ziro/graph/state.py`), which skips these
+  AND steers (`ziro_steer`, F58): a steer continues the running turn, so it never starts one.
+  **Content scans** (compaction, memory extraction, export, replay, titles) use `is_synthetic_human` and keep
+  a steer, which is content, not a boundary. A monitor wake (D101) is synthetic but IS a turn start
   (`is_turn_start` returns True for it): the context must refresh so the model reads the monitor output.
 
 ## Commands
