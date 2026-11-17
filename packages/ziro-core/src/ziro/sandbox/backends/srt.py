@@ -62,14 +62,25 @@ def _within(child: Path, parent: Path) -> bool:
     return child == parent or child.is_relative_to(parent)
 
 
-def _wrap_env(scratch: str, env: dict[str, str]) -> dict[str, str]:
-    """The child environment: ``TMPDIR`` under the scratch write root."""
-    wrapped = dict(env)
-    if scratch:
-        tmp = Path(scratch).resolve() / "tmp"
-        tmp.mkdir(parents=True, exist_ok=True, mode=0o700)
-        wrapped["TMPDIR"] = str(tmp)
-    return wrapped
+def _tmpdir_prefix(scratch: str) -> list[str]:
+    """``env TMPDIR=<scratch>/tmp`` for the command INSIDE the sandbox, or ``[]``.
+
+    The directory is created first (0o700, under the scratch write root) so a
+    tool that needs a temp file inside the sandbox has one it may write to.
+
+    This must NOT go on srt's own environment: on Linux srt bakes the socat unix
+    sockets of its network bridges into ``os.tmpdir()`` of ITS process
+    (``claude-http-<16 hex>.sock`` in ``linux-sandbox-utils.js``), and a scratch
+    path (a per-user temp root plus a 36-character thread id) pushes that past
+    the 108-byte ``sun_path`` limit, so srt refuses to start with "Failed to
+    create bridge sockets after 5 attempts". Prefixing the inner argv sets
+    ``TMPDIR`` for the sandboxed command only and leaves srt on the caller's.
+    """
+    if not scratch:
+        return []
+    tmp = Path(scratch).resolve() / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return ["env", f"TMPDIR={tmp}"]
 
 
 def _probe_reason(proc: subprocess.CompletedProcess[str]) -> str:
@@ -193,9 +204,12 @@ class SrtBackend:
         try:
             proc = await asyncio.to_thread(
                 subprocess.run,
-                [srt, "--settings", str(settings_path), "--", "true"],
+                [
+                    srt, "--settings", str(settings_path), "--",
+                    *_tmpdir_prefix(scratch), "true",
+                ],
                 cwd=str(root),
-                env=_wrap_env(scratch, env),
+                env=dict(env),
                 capture_output=True,
                 text=True,
                 timeout=PROBE_TIMEOUT_S,
@@ -230,8 +244,11 @@ class SrtBackend:
                 f"cannot write the srt settings file: {exc.strerror or exc}"
             ) from exc
         return Wrapped(
-            [srt, "--settings", str(settings_path), "--", *argv],
-            _wrap_env(scratch, env),
+            [
+                srt, "--settings", str(settings_path), "--",
+                *_tmpdir_prefix(scratch), *argv,
+            ],
+            dict(env),
         )
 
     def _version(self, argv: list[str]) -> str | None:

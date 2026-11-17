@@ -494,13 +494,16 @@ async def test_probe_uses_real_policy_file(
     argv, kwargs = toolchain.probes[0]
     settings_path = Path(argv[2])
     assert settings_path.parent == (user_root / "sandbox").resolve()
-    assert argv[3:] == ["--", "true"]
+    # The probe exercises the same path a command does: TMPDIR is set for the
+    # command inside the sandbox, never on srt's own environment.
+    assert argv[3:] == ["--", "env", f"TMPDIR={scratch.resolve() / 'tmp'}", "true"]
     assert json.loads(settings_path.read_text(encoding="utf-8")) == P.render_srt_settings(policy)
     assert kwargs["cwd"] == str(root)
     assert kwargs["timeout"] == 15
     probe_env = kwargs["env"]
     assert isinstance(probe_env, dict)
-    assert probe_env["TMPDIR"] == str(scratch.resolve() / "tmp")
+    assert probe_env == {"PATH": "/usr/bin"}
+    assert "TMPDIR" not in probe_env
     assert (scratch / "tmp").is_dir()
 
 
@@ -821,11 +824,67 @@ def test_wrap_argv_and_tmpdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     settings_path = Path(wrapped.argv[2])
     expected = P.write_settings(P.render_srt_settings(policy), user_root)
     assert wrapped.argv == [
-        "/opt/srt/bin/srt", "--settings", str(expected), "--", "bash", "-lc", "echo hi",
+        "/opt/srt/bin/srt", "--settings", str(expected), "--",
+        "env", f"TMPDIR={scratch.resolve() / 'tmp'}",
+        "bash", "-lc", "echo hi",
     ]
     assert settings_path == expected
-    assert wrapped.env == {"PATH": "/usr/bin", "TMPDIR": str(scratch.resolve() / "tmp")}
+    assert wrapped.env == {"PATH": "/usr/bin"}
     assert (scratch / "tmp").is_dir()
+
+
+def test_wrap_leaves_srt_process_env_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scratch ``TMPDIR`` must never reach srt's own environment.
+
+    srt puts the unix sockets of its Linux network bridges under ``os.tmpdir()``
+    of ITS process, and a scratch path (per-user temp root + a 36-character
+    thread id) is long enough to pass the 108-byte socket path limit, which made
+    every sandboxed command fail with "Failed to create bridge sockets after 5
+    attempts". The caller's own ``TMPDIR`` is passed through untouched.
+    """
+    root, _, user_root, _ = _roots(tmp_path)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    _Toolchain(monkeypatch, srt="/opt/srt/bin/srt")
+    backend = _backend(user_root)
+    policy = SandboxPolicy(write_roots=(str(root), str(scratch)))
+
+    wrapped = backend.wrap(
+        ["bash", "-lc", "echo hi"],
+        policy,
+        root=root,
+        cwd=None,
+        scratch=str(scratch),
+        env={"PATH": "/usr/bin", "TMPDIR": "/host/tmp"},
+    )
+
+    assert wrapped.env["TMPDIR"] == "/host/tmp"
+    # It is on the command's own argv instead, so only the sandboxed command
+    # (and what it starts) sees it.
+    assert wrapped.argv[4:6] == ["env", f"TMPDIR={scratch.resolve() / 'tmp'}"]
+
+
+def test_wrap_without_scratch_sets_no_tmpdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _, user_root, _ = _roots(tmp_path)
+    _Toolchain(monkeypatch, srt="/opt/srt/bin/srt")
+    backend = _backend(user_root)
+    policy = SandboxPolicy(write_roots=(str(root),))
+
+    wrapped = backend.wrap(
+        ["bash", "-lc", "echo hi"],
+        policy,
+        root=root,
+        cwd=None,
+        scratch="",
+        env={"PATH": "/usr/bin"},
+    )
+
+    assert wrapped.argv[3:] == ["--", "bash", "-lc", "echo hi"]
+    assert wrapped.env == {"PATH": "/usr/bin"}
 
 
 def test_wrap_write_error_is_sandbox_unavailable(
