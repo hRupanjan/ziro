@@ -43,16 +43,6 @@ _THREAD = "escape-suite"
 _KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nESCAPE-SUITE-KEY-MATERIAL\n"
 _SECRET_ROOT = "ESCAPE-SUITE-ROOT-ENV"
 _SECRET_NESTED = "ESCAPE-SUITE-NESTED-ENV"
-# macOS curl verifies through the trustd mach service, which srt blocks (and
-# reaching it would take enableWeakerNetworkIsolation, an exfiltration vector).
-# A CA bundle file is readable, so point curl at it and let the test check the
-# allowlist instead of the trust store.
-_CACERT = Path("/etc/ssl/cert.pem")
-_CURL = (
-    f"curl --cacert {_CACERT}"
-    if sys.platform == "darwin" and _CACERT.exists()
-    else "curl"
-)
 
 
 def _q(path: Path | str) -> str:
@@ -319,7 +309,7 @@ def test_curl_blocked_host_fails(sandbox: _Harness) -> None:
     if shutil.which("curl") is None:
         pytest.skip("curl is not installed on this host")
 
-    out = sandbox.run_sync(f"{_CURL} -sS -m 20 https://example.com")
+    out = sandbox.run_sync("curl -sS -m 20 http://example.com")
 
     assert _exit_code(out) != 0
     assert "Example Domain" not in out
@@ -329,6 +319,11 @@ def test_curl_blocked_host_fails(sandbox: _Harness) -> None:
 def test_curl_allowed_host_works(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The allowlist lets an allowed host through. Plain HTTP on purpose: this
+    test is about the network boundary, not TLS, and a macOS sandbox cannot
+    reach the trustd mach service, so https would fail on the certificate (exit
+    60, "unable to get local issuer certificate") whatever the allowlist says.
+    The macOS TLS limit is recorded in the doctor and the docs."""
     if shutil.which("curl") is None:
         pytest.skip("curl is not installed on this host")
     sandbox = _harness(
@@ -336,11 +331,14 @@ def test_curl_allowed_host_works(
     )
 
     out = sandbox.run_sync(
-        f"{_CURL} -sS -m 30 -o /dev/null -w '%{{http_code}}' https://example.com"
+        "curl -sS -m 30 -o /dev/null -w '%{http_code}' http://example.com"
     )
 
     assert _exit_code(out) == 0, out
-    assert "200" in out
+    # A real HTTP response on its own line (curl prints 000 when it never got
+    # one, so this also rules out a silent no-answer).
+    assert re.search(r"^[23]\d\d$", out, re.MULTILINE), out
+    assert "000" not in out, out
 
 
 # --- ordinary work still passes -------------------------------------------------
