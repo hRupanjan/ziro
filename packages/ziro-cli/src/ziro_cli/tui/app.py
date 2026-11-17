@@ -2566,15 +2566,24 @@ class ZiroTUI(App):
 
             async def _apply_thread_arg() -> None:
                 assert self.runner is not None
+                thread_before = self.runner.thread_id
+                agent_before = self.runner.profile.agent_id
                 if resolved_agent and resolved_agent != self.runner.profile.agent_id:
                     await self.runner.switch_agent(resolved_agent)
                 self.runner.switch_thread(resolved_tid)
+                dropped_steers = 0
+                if (self.runner.thread_id, self.runner.profile.agent_id) != (thread_before, agent_before):
+                    # F58: this path does not go through _switch_worker; the old
+                    # thread's steers, re-invokes and wakes must not run in this one.
+                    dropped_steers = self._queue.clear({"steer", "reinvoke", "wake"})
                 await self.runner._resync_plugin_mcp()
                 self._refresh_plugin_sidebar()
                 log.clear()
                 self._refresh_footer()
                 await self._refresh_usage()  # resumed thread → show its current usage
                 log.write(f"[dim]Resumed thread: {resolved_tid}[/dim]")
+                if dropped_steers:
+                    log.write(f"[dim]{dropped_steers_notice(dropped_steers)}[/dim]")
                 await self._replay_history()  # A3: show its prior chat history
 
             if self._defer_or_run(

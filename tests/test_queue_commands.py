@@ -344,6 +344,39 @@ async def test_thread_switch_clears_steers():
     assert console.export_text(clear=False).strip() == "dropped 2 queued steer(s)"
 
 
+async def test_thread_arg_switch_clears_steers(monkeypatch):
+    """`/thread <id>` resumes through its own path (not `_switch_worker`), both at
+    once and deferred to the turn end: it drops the old thread's steers too."""
+    monkeypatch.setattr(
+        "ziro.state.threads_index.threads_for",
+        lambda user_id, flavour=None: [("t-other", {"title": "old chat", "agent": "fake"})],
+    )
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        _fill_old_thread(app._queue)
+        assert await app._handle_command("/thread t-other") is True
+        await pilot.pause()
+        assert runner.thread_id == "t-other"
+        assert [item.payload for item in app._queue.items()] == ["typed line"]
+        assert dropped_steers_notice(2) in _transcript_text(app)
+
+        # deferred: queued mid-turn, applied by the turn-end drain
+        _fill_old_thread(app._queue)
+        app._busy = True
+        monkeypatch.setattr(
+            "ziro.state.threads_index.threads_for",
+            lambda user_id, flavour=None: [("t3", {"title": "third", "agent": "fake"})],
+        )
+        assert await app._handle_command("/thread t3") is True
+        app._busy = False
+        await app._drain_deferred_actions()
+        await pilot.pause()
+        assert runner.thread_id == "t3"
+        assert [item.payload for item in app._queue.items()] == ["typed line", "typed line"]
+
+
 async def test_agent_switch_clears_steers():
     """An agent switch keeps the thread id, so the clear keys on the agent too."""
     runner = _FakeRunner(reply="ok")
