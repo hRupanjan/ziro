@@ -15,6 +15,7 @@ import tempfile
 import pytest
 
 from ziro.tools.shell import ShellGate, _cap_shell_output, _scrub_env, make_shell_tool
+from ziro.sandbox.config import SandboxConfig
 from ziro.tools.shell_models import GateDecision, ShellConfig
 
 
@@ -33,9 +34,11 @@ def test_shell_config_defaults_off():
     assert any("rm" in p for p in cfg.effective_deny)
 
 
-def test_shell_config_sandbox_requires_launcher_when_enabled():
-    with pytest.raises(ValueError):
-        ShellConfig(enabled=True, mode="sandbox")  # no sandbox_launcher
+def test_shell_config_sandbox_without_launcher_is_valid():
+    # F53: the launcher is the template backend's requirement; without one the
+    # config resolves to the srt backend, so staging it needs no launcher.
+    cfg = ShellConfig(enabled=True, mode="sandbox")  # no sandbox_launcher
+    assert cfg.mode == "sandbox" and cfg.sandbox.backend is None
 
 
 def test_shell_config_sandbox_disabled_does_not_validate_launcher():
@@ -426,9 +429,9 @@ def test_audit_log_outcome_records_blocked(monkeypatch, tmp_path):
 # --------------------------------------------------------------------------- #
 # Sandbox executor — stub launcher (Phase 4)
 # --------------------------------------------------------------------------- #
-def test_sandbox_validator_blocks_enable_without_launcher():
+def test_sandbox_validator_blocks_template_without_launcher():
     with pytest.raises(ValueError):
-        ShellConfig(enabled=True, mode="sandbox")
+        ShellConfig(enabled=True, mode="sandbox", sandbox=SandboxConfig(backend="template"))
 
 
 def test_sandbox_executor_wraps_command_in_bash(tmp_path):

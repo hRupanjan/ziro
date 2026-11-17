@@ -2322,6 +2322,73 @@
       "title": "RoutingPolicy",
       "type": "object"
     },
+    "SandboxConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed_domains": {
+          "description": "Hosts reachable with network: allowlist, e.g. pypi.org, registry.npmjs.org.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Domains",
+          "type": "array"
+        },
+        "backend": {
+          "anyOf": [
+            {
+              "enum": [
+                "srt",
+                "template"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "srt or template. null: template when shell.sandbox_launcher is set, else srt.",
+          "title": "Backend"
+        },
+        "deny_read": {
+          "description": "Absolute paths or globs, added to the built-ins.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Deny Read",
+          "type": "array"
+        },
+        "deny_write": {
+          "description": "Absolute or workspace-relative literal paths, added to the built-ins.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Deny Write",
+          "type": "array"
+        },
+        "extra_write_roots": {
+          "description": "Absolute paths outside the workspace and scratch.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Extra Write Roots",
+          "type": "array"
+        },
+        "network": {
+          "default": "off",
+          "description": "off, allowlist (allowed_domains only) or on. srt refuses on.",
+          "enum": [
+            "off",
+            "allowlist",
+            "on"
+          ],
+          "title": "Network",
+          "type": "string"
+        }
+      },
+      "title": "SandboxConfig",
+      "type": "object"
+    },
     "ShellConfig": {
       "additionalProperties": false,
       "properties": {
@@ -3740,6 +3807,17 @@
       "anyOf": [
         {
           "$ref": "#/$defs/QueueConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "sandbox": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SandboxConfig"
         },
         {
           "type": "null"

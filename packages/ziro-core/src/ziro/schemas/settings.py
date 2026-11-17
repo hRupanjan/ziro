@@ -22,6 +22,7 @@ from ziro.memory.models import MemoryConfig
 from ziro.modes.models import ModesConfig
 from ziro.permissions.models import PermissionPolicy
 from ziro.queue.models import QueueConfig
+from ziro.sandbox.config import SandboxConfig
 from ziro.spec import PluginsSection
 from ziro.subagents.models import SpawnPolicy
 from ziro.tools.mcp_models import McpCatalog, McpSelector
@@ -58,6 +59,7 @@ class AgentSettings(BaseModel):
     agents_md: AgentsMdConfig | None = None
     fs: FsConfig | None = None
     plugins: PluginsSection | None = None
+    sandbox: SandboxConfig | None = None
     shell: ShellConfig | None = None
     voice: VoiceConfig | None = None
     queue: QueueConfig | None = None

@@ -148,17 +148,64 @@ def _top_key_issue(f: ConfigFile, parsed: Parsed, loc: tuple[str | int, ...], un
 
 def _untrusted_key_issues(f: ConfigFile, ctx: Context, parsed: Parsed, section: str, data: object,
                           prefix: tuple[str | int, ...]) -> list[Issue]:
-    """A key of an untrusted project's section that is dropped (``DANGEROUS_KEYS``)
-    or may only tighten the lower layers (``NARROW_KEYS``)."""
-    from ziro.core.trust import DANGEROUS_KEYS, NARROW_KEYS
+    """A key of an untrusted project's section that is dropped (``DANGEROUS_KEYS``),
+    may only tighten the lower layers (``NARROW_KEYS``), or may only take its
+    tightening value (``TIGHTEN_ONLY_VALUES``)."""
+    from ziro.core.trust import DANGEROUS_KEYS, NARROW_KEYS, TIGHTEN_ONLY_VALUES
 
     if not f.untrusted or not isinstance(data, dict):
         return []
     dropped, narrowed = DANGEROUS_KEYS.get(section, frozenset()), NARROW_KEYS.get(section, frozenset())
+    tighten_only = TIGHTEN_ONLY_VALUES.get(section, {})
+    kept = {
+        key for key in data
+        if isinstance(key, str)
+        and (key in dropped or key in narrowed
+             or (key in tighten_only and data[key] != tighten_only[key]))
+    }
     return [
         _issue(f, parsed, (*prefix, key), "warning", f"{section}.{key} in an untrusted project",
-               E.UNTRUSTED if key in dropped else E.narrow_only(ctx.inherited_layer(f, (section, key))))
-        for key in sorted(k for k in data if isinstance(k, str) and k in dropped | narrowed)
+               E.UNTRUSTED if key in dropped or key in tighten_only
+               else E.narrow_only(ctx.inherited_layer(f, (section, key))))
+        for key in sorted(kept)
+    ]
+
+
+# Sandbox keys only the srt backend applies (the template's launcher decides).
+_SANDBOX_TEMPLATE_KEYS = ("network", "allowed_domains", "deny_read", "deny_write", "extra_write_roots")
+
+
+def _sandbox_template_issues(f: ConfigFile, parsed: Parsed, section: object,
+                             prefix: tuple[str | int, ...]) -> list[Issue]:
+    """A ``sandbox:`` key the resolved template backend does not apply: the
+    launcher alone defines that boundary. An untrusted layer's section is
+    reported as ignored instead (it never reaches the runtime)."""
+    from ziro.sandbox.config import SandboxConfig
+
+    if f.untrusted or f.agent is None or not isinstance(section, dict):
+        return []
+    try:
+        cfg = SandboxConfig.model_validate(section)  # its own errors are reported already
+    except ValueError:
+        return []
+    defaults = SandboxConfig()
+    keys = [k for k in _SANDBOX_TEMPLATE_KEYS
+            if k in section and getattr(cfg, k) != getattr(defaults, k)]
+    if not keys:
+        return []
+    try:
+        from ziro.core.agent_profiles import get_agent_profile
+        from ziro.sandbox.select import backend_kind
+
+        kind = backend_kind(get_agent_profile(f.agent).load_shell_config())
+    except Exception:  # noqa: BLE001 - a broken config is reported on its own file
+        return []
+    if kind != "template":
+        return []
+    return [
+        _issue(f, parsed, (*prefix, key), "warning",
+               f"sandbox: {key} has no effect with the template backend", E.IGNORED)
+        for key in keys
     ]
 
 
@@ -184,6 +231,8 @@ def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
         issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
     issues += _literal_model_issues(f, parsed, doc.get("subagents"), ("subagents",))
     issues += _untrusted_key_issues(f, ctx, parsed, "subagents", doc.get("subagents"), ("subagents",))
+    issues += _untrusted_key_issues(f, ctx, parsed, "shell", doc.get("shell"), ("shell",))
+    issues += _sandbox_template_issues(f, parsed, doc.get("sandbox"), ("sandbox",))
     if f.untrusted:
         for section in sorted(DANGEROUS_SECTIONS & {k for k in doc if isinstance(k, str)}):
             issues.append(_issue(f, parsed, (section,), "warning",

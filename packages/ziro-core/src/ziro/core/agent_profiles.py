@@ -98,6 +98,7 @@ _LEGACY_FILE: dict[str, str] = {
     "agents_md": "agents_md_policy.yaml",
     "fs": "fs_policy.yaml",
     "plugins": "plugin_config.yaml",
+    "sandbox": "sandbox_policy.yaml",
     "shell": "shell_policy.yaml",
     "voice": "voice_policy.yaml",
     "queue": "queue_policy.yaml",
@@ -137,6 +138,38 @@ def _untrusted_project_ziro() -> Path | None:
     if trust.is_trusted(proj_root):
         return None
     return project_config_dir()
+
+
+def _trusted_flavour_overrides(section: str, overrides: dict) -> dict:
+    """``overrides`` minus what a flavour defined in an UNTRUSTED project may not set.
+
+    ``all_flavours`` walks every layer with no trust check, and a flavour overlay
+    is merged after the sections: a cloned repo's ``.ziro/flavours/<name>/`` could
+    therefore shadow a bundled flavour and widen its shell (F53). Such an overlay
+    loses its ``DANGEROUS_KEYS`` and keeps a ``TIGHTEN_ONLY_VALUES`` key only at
+    its tightening value. A flavour built in code (``source_layer is None``), one
+    from the user or bundled layer, and every flavour while the project is TRUSTED
+    applies in full."""
+    if not overrides:
+        return overrides
+    from ziro.core.flavour_runtime import active_flavour
+    from ziro.core.trust import DANGEROUS_KEYS, TIGHTEN_ONLY_VALUES
+
+    manifest = active_flavour()
+    untrusted = _untrusted_project_ziro()
+    if manifest is None or manifest.source_layer is None or untrusted is None:
+        return overrides
+    if not _is_within(manifest.source_layer, untrusted):
+        return overrides
+    drop = DANGEROUS_KEYS.get(section, frozenset())
+    tighten_only = TIGHTEN_ONLY_VALUES.get(section, {})
+    return {
+        key: value
+        for key, value in overrides.items()
+        if key not in drop and (key not in tighten_only or value == tighten_only[key])
+    }
+
+
 # Subagents are single-file ``*.agent.md`` definitions housed here, kept separate
 # from the top-level agent folders. A dot-prefixed dir, so the agent-folder
 # enumeration (``all_agent_profiles``) skips it and subagents never appear in the
@@ -297,9 +330,11 @@ class AgentProfile:
         settings.yaml agent and a split-file agent interoperate, and a
         project-layer split file (written by e.g. the capability manager) still
         overrides a bundled ``settings.yaml`` section. A *dangerous* section
-        (permissions / mcp / hooks / plugins) is dropped from an untrusted project
-        layer, and so is a dangerous key of a safe section (``DANGEROUS_KEYS``);
-        a narrow-only key (``NARROW_KEYS``) from it is clamped to the lower layers.
+        (permissions / mcp / hooks / plugins / sandbox) is dropped from an untrusted
+        project layer, and so is a dangerous key of a safe section
+        (``DANGEROUS_KEYS``); a tighten-only key (``TIGHTEN_ONLY_VALUES``) from it
+        is kept only at its tightening value, and a narrow-only key
+        (``NARROW_KEYS``) is clamped to the lower layers.
         Returns ``None`` when no layer defines it, so the caller
         default-constructs exactly as a missing file does today.
 
@@ -307,11 +342,21 @@ class AgentProfile:
         that one layer is skipped with a ``ziro.config`` warning and the lower
         layers still apply."""
         from ziro.core.resources import _deep_merge
-        from ziro.core.trust import DANGEROUS_KEYS, DANGEROUS_SECTIONS, narrow_untrusted
+        from ziro.core.trust import (
+            DANGEROUS_KEYS,
+            DANGEROUS_SECTIONS,
+            TIGHTEN_ONLY_VALUES,
+            narrow_untrusted,
+        )
 
         legacy = _LEGACY_FILE.get(name)
         drop_keys = DANGEROUS_KEYS.get(name, frozenset())
-        untrusted = _untrusted_project_ziro() if name in DANGEROUS_SECTIONS or drop_keys else None
+        tighten_only = TIGHTEN_ONLY_VALUES.get(name, {})
+        untrusted = (
+            _untrusted_project_ziro()
+            if name in DANGEROUS_SECTIONS or drop_keys or tighten_only
+            else None
+        )
         merged: dict | None = None
         for agent_dir, allow_settings in reversed(self._section_sources()):  # bundled → project
             in_untrusted = untrusted is not None and _is_within(agent_dir, untrusted)
@@ -337,6 +382,11 @@ class AgentProfile:
             if contribution is not None:
                 if in_untrusted:
                     contribution = {k: v for k, v in contribution.items() if k not in drop_keys}
+                    contribution = {
+                        k: v
+                        for k, v in contribution.items()
+                        if k not in tighten_only or v == tighten_only[k]
+                    }
                     contribution = narrow_untrusted(name, merged or {}, contribution)
                 merged = _deep_merge(merged or {}, contribution)
         return merged
@@ -597,12 +647,18 @@ class AgentProfile:
     def load_shell_config(self) -> "ShellConfig":
         from ziro.core.config import load_shell_config
         from ziro.core.flavour_runtime import flavour_overrides
+        from ziro.sandbox.config import SandboxConfig
 
+        sec = self._section("sandbox")
+        sandbox = SandboxConfig.model_validate(sec) if sec is not None else SandboxConfig()
         return self._cfg(
             "shell",
             "shell_policy.yaml",
             load_shell_config,
-            overrides=flavour_overrides(self.agent_id, "shell_policy.yaml"),
+            overrides=_trusted_flavour_overrides(
+                "shell", flavour_overrides(self.agent_id, "shell_policy.yaml")
+            ),
+            sandbox=sandbox,
         )
 
     def load_voice_config(self) -> "VoiceConfig":

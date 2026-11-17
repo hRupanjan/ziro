@@ -41,6 +41,7 @@ SECTION_MAP: dict[str, str] = {
     "agents_md_policy.yaml": "agents_md",
     "fs_policy.yaml": "fs",
     "plugin_config.yaml": "plugins",
+    "sandbox_policy.yaml": "sandbox",
     "shell_policy.yaml": "shell",
     "voice_policy.yaml": "voice",
     "queue_policy.yaml": "queue",
