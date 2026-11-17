@@ -445,7 +445,7 @@ async def chat(
                 # F02: interrupt-aware resume loop — a node may call interrupt() and
                 # pause the graph (HITL — plan 06/07). Catch __interrupt__ BEFORE
                 # rendering the tail, render each request, and resume the SAME thread.
-                invoke_input: "dict | Command" = {"messages": [human], "turn_notices": []}
+                invoke_input: "dict | Command" = {"messages": [human], "turn_notices": [], "steers_delivered": []}
                 assert session.graph is not None  # built by rebuild_for_agent at startup
                 from ziro.graph.state import TURN_OVERRIDES_KEY
                 from ziro.graph.journal import close_round

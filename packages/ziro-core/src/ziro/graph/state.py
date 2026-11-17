@@ -251,3 +251,11 @@ class AgentState(TypedDict):
     # returning the old list plus theirs. The TUI renders new entries from
     # `values` snapshots; -p prints them to stderr.
     turn_notices: list[str]
+    # F58 (session queue): the tokens of the steers this turn's agent steps
+    # delivered. Written by `agent_node` in the same update as the steer messages
+    # and read once the turn has ended (SessionQueue.settle), so delivery is
+    # confirmed by token rather than by scanning messages that compaction or a
+    # resume could have moved. Plain overwrite, reset by each turn's invoke input
+    # alongside turn_notices; a writer appends to the old list and only when it
+    # delivered something, so a later step cannot wipe this turn's tokens.
+    steers_delivered: list[str]

@@ -283,5 +283,5 @@ async def run_manual_compaction(
         return [COMPACTION_OFF_NOTICE]
     run_config: RunnableConfig = {**config, "configurable": {**(config.get("configurable") or {}),
                                                               MANUAL_KEY: {"instructions": instructions}}}
-    out = await graph.ainvoke({"messages": [], "turn_notices": []}, run_config)
+    out = await graph.ainvoke({"messages": [], "turn_notices": [], "steers_delivered": []}, run_config)
     return list(out.get("turn_notices") or [])

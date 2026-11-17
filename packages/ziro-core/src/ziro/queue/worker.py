@@ -327,7 +327,7 @@ class WorkerPool:
                 human.additional_kwargs["queue_job_id"] = job.job_id  # recovery tells its own finished turn apart
 
             # Headless interrupt resume — fail-closed, exactly like chat_once.run.
-            invoke_input: "dict | Command | None" = None if human is None else {"messages": [human], "turn_notices": []}
+            invoke_input: "dict | Command | None" = None if human is None else {"messages": [human], "turn_notices": [], "steers_delivered": []}
             log: list[dict] = []
             result: dict = dict(checkpoint.values) if finished and checkpoint else {}
             approval_queue = ApprovalQueue()

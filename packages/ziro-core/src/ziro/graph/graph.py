@@ -582,6 +582,16 @@ def build_graph(
     else:
         _tool_cap = None
 
+    policies = profile.load_policies()
+    # Monorepo phase 3: a SpecProfile can inject GuardrailBackend OBJECTS
+    # (ziro.spec.Guardrails); plain AgentProfiles lack the hook. Built before the
+    # agent node because `agent_node` guards a mid-turn steer's text with the same
+    # input rules the turn's own input passed.
+    _backend_objs = getattr(profile, "guardrail_backend_objects", None)
+    evaluator = GuardrailEvaluator.from_policies(
+        policies, extra_backends=_backend_objs() if callable(_backend_objs) else None
+    )
+
     # modes_config resolved above (before core_tools) so the plan-gate core-tool
     # include has it available; reused here unchanged.
     agent_node = make_agent_node(
@@ -590,6 +600,7 @@ def build_graph(
         soft_budget=policy.soft_tool_round_budget,
         hard_budget=policy.hard_tool_round_budget,
         model=_model, provider=_prov,
+        input_guard=evaluator if policies.enable_input_guard else None,
     )
     # F06: per-agent permission policy built from the profile (missing file → safe
     # defaults: enabled, default allow, shell default-deny). Threaded into the
@@ -606,14 +617,6 @@ def build_graph(
         permission_policy=permission_policy,
         store=store,
         modes_config=modes_config,
-    )
-
-    policies = profile.load_policies()
-    # Monorepo phase 3: a SpecProfile can inject GuardrailBackend OBJECTS
-    # (ziro.spec.Guardrails); plain AgentProfiles lack the hook.
-    _backend_objs = getattr(profile, "guardrail_backend_objects", None)
-    evaluator = GuardrailEvaluator.from_policies(
-        policies, extra_backends=_backend_objs() if callable(_backend_objs) else None
     )
 
     # --- Compaction node (optional, gated by compaction_policy.yaml `enabled`) ---

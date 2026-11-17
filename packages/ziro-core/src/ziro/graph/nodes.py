@@ -24,6 +24,7 @@ from ziro.graph.journal import INTERRUPTED, PROMPT_TOOLS, REATTACH_TOOLS, CallJo
 from ziro.graph.journal import replay as journal_replay
 from ziro.graph.time_budget import time_left_note
 from ziro.graph.state import HOOK_BLOCK_TAG, MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, STOP_CONTINUE_TAG, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_boundary_human, is_turn_start  # noqa: F401
+from ziro.graph.steer import steer_message
 from ziro.io.media import is_media_block
 from ziro.io.media_filter import merge_context_messages, prepare_for_model
 from ziro.llm.capabilities import mark_rejected
@@ -33,6 +34,8 @@ from loguru import logger
 if TYPE_CHECKING:
     from langchain_core.tools import BaseTool
 
+    from ziro.guardrails.evaluator import GuardrailEvaluator
+    from ziro.graph.steer import SteerSource
     from ziro.lsp.manager import LspManager
     from ziro.permissions.models import PermissionDecision
     from ziro.sources import ProfileLike
@@ -483,6 +486,7 @@ def make_agent_node(
     hard_budget: int | None = None,
     model: str | None = None,
     provider: str | None = None,
+    input_guard: "GuardrailEvaluator | None" = None,
 ):
     # Lazy default to avoid a circular import (agent_profiles imports config only).
     if profile is None:
@@ -514,6 +518,39 @@ def make_agent_node(
 
     def agent_node(state: AgentState, config: RunnableConfig) -> dict:
         cfg = config["configurable"]
+
+        # F58: steers typed while the turn runs. The top of this node is the one
+        # safe point: it runs after every tool round and after compaction, and
+        # never while a tool, a stream or an approval is in progress. Taken once
+        # per model step, before the retry loop, so a retried call does not re-take.
+        # A blocked or unbuildable steer is dropped at the source: it is neither
+        # sent nor restored at turn end.
+        steer_source: "SteerSource | None" = cfg.get("steer_source")
+        steer_msgs: list[HumanMessage] = []
+        steer_tokens: list[str] = []
+        steer_notices: list[str] = []
+        if steer_source is not None:
+            for steer in steer_source.take():
+                if input_guard is not None:
+                    blocked, reason, _category = input_guard.evaluate_input(steer.text)
+                    if blocked:
+                        steer_source.drop(steer.id)
+                        steer_notices.append(f"steer blocked: {reason}")
+                        continue
+                try:
+                    steer_msg = steer_message(steer)
+                except KeyError:
+                    # No note for this source yet (F47 adds "parent"/"peer"): drop it
+                    # rather than crash the node. The file logger only; this runs on
+                    # the graph's background thread.
+                    steer_source.drop(steer.id)
+                    steer_notices.append(f"steer dropped: unsupported source {steer.source}")
+                    logger.warning(
+                        "steer {} dropped: no note for source {}", steer.id, steer.source
+                    )
+                    continue
+                steer_msgs.append(steer_msg)
+                steer_tokens.append(steer.token)
 
         def _hook_ctx(ev, **kw):
             return hook_context(ev, config, state=state, modes_config=modes_config, **kw)
@@ -629,7 +666,7 @@ def make_agent_node(
                     time.sleep(_RETURNED_FAILURE_BACKOFF_S[attempt - 1])
                 runner.run(HookEvent.pre_model, _hook_ctx(HookEvent.pre_model))
                 try:
-                    response = llm_with_tools.invoke([system] + clean_messages + tail, config)
+                    response = llm_with_tools.invoke([system] + clean_messages + steer_msgs + tail, config)
                 except Exception as exc:
                     lowered = None
                     if _is_bad_request(exc) and "effort" in str(exc).lower():
@@ -641,7 +678,7 @@ def make_agent_node(
                     if lowered is not None:
                         _llm_box[0] = lowered
                         llm_with_tools = _llm_box[0].bind_tools(tools)
-                        response = llm_with_tools.invoke([system] + clean_messages + tail, config)
+                        response = llm_with_tools.invoke([system] + clean_messages + steer_msgs + tail, config)
                     else:
                         # Unknown capability was permissive; the provider said no. Remember
                         # it for this thread and resend the same turn with media stubbed.
@@ -661,7 +698,7 @@ def make_agent_node(
                         if rejected_note not in seen:
                             seen.add(rejected_note)
                             media_notices.append(rejected_note)
-                        response = llm_with_tools.invoke([system] + clean_messages + tail, config)
+                        response = llm_with_tools.invoke([system] + clean_messages + steer_msgs + tail, config)
                 runner.run(
                     HookEvent.post_model, _hook_ctx(HookEvent.post_model, tool_result=response)
                 )
@@ -732,13 +769,22 @@ def make_agent_node(
                 details=json.dumps(why), last=fallback,
             )
             fb: dict[str, object] = {
-                "messages": [AIMessage(content=fallback, response_metadata={"ziro_fallback": why})]
+                "messages": [
+                    *steer_msgs,
+                    AIMessage(content=fallback, response_metadata={"ziro_fallback": why}),
+                ]
             }
-            if media_notices:
-                fb["turn_notices"] = list(state.get("turn_notices") or []) + media_notices
+            if steer_msgs:
+                # The steer reached the model, so it counts as delivered even though
+                # the reply is a fallback: otherwise settle would send it again.
+                fb["steers_delivered"] = [*state.get("steers_delivered", []), *steer_tokens]
+            if steer_notices or media_notices:
+                fb["turn_notices"] = list(state.get("turn_notices") or []) + steer_notices + media_notices
             return fb
 
-        update: dict[str, object] = {"messages": [response]}
+        update: dict[str, object] = {"messages": [*steer_msgs, response]}
+        if steer_msgs:
+            update["steers_delivered"] = [*state.get("steers_delivered", []), *steer_tokens]
         hook_notices: list[str] = []
         # post_turn: a final reply (no tool calls) ends the turn, unless a Stop hook denies it.
         if not getattr(response, "tool_calls", None):
@@ -753,9 +799,9 @@ def make_agent_node(
                 logger.warning("Stop hook continuation limit ({}) reached; ending the turn", MAX_STOP_CONTINUATIONS)
                 hook_notices.append(f"A Stop hook asked to continue more than {MAX_STOP_CONTINUATIONS} times; the turn ended.")
             elif outcome.verb == "deny":
-                update["messages"] = [response, _stop_continue_message(outcome.reason, outcome.context_text)]
-        if media_notices or hook_notices:
-            update["turn_notices"] = list(state.get("turn_notices") or []) + media_notices + hook_notices
+                update["messages"] = [*steer_msgs, response, _stop_continue_message(outcome.reason, outcome.context_text)]
+        if steer_notices or media_notices or hook_notices:
+            update["turn_notices"] = list(state.get("turn_notices") or []) + steer_notices + media_notices + hook_notices
         return update
 
     return agent_node
