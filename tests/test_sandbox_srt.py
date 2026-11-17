@@ -540,6 +540,7 @@ async def test_probe_failure_is_not_cached(
     assert first.ok is False
     assert "Sandbox dependencies not available" in first.reason
     assert "unprivileged_userns" in first.reason
+    assert "bwrap-userns-restrict" in first.reason
 
     toolchain.probe_rc = 0
     second = await backend.ready(policy, root=root, scratch=str(scratch), env={})

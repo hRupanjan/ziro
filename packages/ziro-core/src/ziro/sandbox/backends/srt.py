@@ -79,7 +79,9 @@ def _probe_reason(proc: subprocess.CompletedProcess[str]) -> str:
     suffix = f": {detail[:300]}" if detail else ""
     return (
         f"srt could not start the probe (exit {proc.returncode}){suffix}; "
-        "if user namespaces are refused, set kernel.apparmor_restrict_unprivileged_userns=0"
+        "if user namespaces are refused, set kernel.apparmor_restrict_unprivileged_userns=0 "
+        "and unload Ubuntu's bwrap-userns-restrict AppArmor profile "
+        "(sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict)"
     )
 
 

@@ -253,7 +253,8 @@ sandbox:
                            #   files.pythonhosted.org, registry.npmjs.org, github.com
   deny_read: []            # absolute, workspace-relative or ~ paths and globs,
                            #   ADDED to the built-ins
-  deny_write: []           # absolute or workspace-relative literal paths, ADDED
+  deny_write: []           # absolute or workspace-relative paths, ADDED; a glob
+                           #   is a pattern (macOS only, Linux drops it)
   extra_write_roots: []    # absolute paths outside the workspace and scratch
 ```
 
@@ -265,9 +266,13 @@ npm install -g @anthropic-ai/sandbox-runtime
 
 Needs Node `>= 22.12` and `srt >= 0.0.83`. On Linux also `bubblewrap`, `socat`
 and `ripgrep`; on Ubuntu 24.04+ allow user namespaces with
-`kernel.apparmor_restrict_unprivileged_userns=0`. A newer `srt` works, and the
-doctor warns that it is newer than tested. On Windows `srt` is unavailable: use
-`backend: template` or WSL.
+`kernel.apparmor_restrict_unprivileged_userns=0` and unload the
+`bwrap-userns-restrict` AppArmor profile
+(`sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict`): it attaches
+to `/usr/bin/bwrap` and strips the capabilities the nested user namespace srt's
+`apply-seccomp` creates needs. A newer `srt` works, and the doctor warns that it
+is newer than tested. On Windows `srt` is unavailable: use `backend: template`
+or WSL.
 
 Built-in write roots are the workspace and the thread's scratch (`TMPDIR` points
 at `<scratch>/tmp`); built-in write denies are `.git/hooks`, `.git/config`,
@@ -278,10 +283,17 @@ directory when it is inside a write root. Built-in read denies are `~/.ssh`,
 `~/.config/gh`, every child of the user root (`~/.ziro` or `$ZIRO_HOME`) except
 `versions/`, `bin/`, `skills/` and `plugins/`
 minus `plugins/data` and `plugins/config.json*`, and
-`.env` / `*.pem` / `*.key` / `id_rsa*` / `id_ed25519*` inside the workspace.
-A `deny_read` entry is made absolute before `srt` sees it: `~` is expanded and a
-relative entry is resolved against the workspace, glob characters included.
-Every list above only adds to those.
+`.env` / `.pem` / `.key` / `id_rsa*` / `id_ed25519*` inside the workspace, which
+are write-denied too (a seatbelt read deny does not deny a write into a write
+root). A `deny_read` entry is made absolute before `srt` sees it: `~` is
+expanded and a relative entry is resolved against the workspace, glob characters
+included. Every list above only adds to those.
+
+On macOS, tools that verify TLS through the system keychain fail certificate
+checks inside the sandbox: `srt` blocks the `trustd` mach service, and reaching
+it would need `enableWeakerNetworkIsolation`, an exfiltration vector. Pass a
+CA bundle instead (the escape suite uses `curl --cacert /etc/ssl/cert.pem`), and
+expect `gh` and other Go programs to fail TLS against an allowed domain.
 
 **Fail closed.** If a check fails or the first-use probe cannot start a sandbox,
 every `run_shell`, background shell and plugin monitor in sandbox mode returns

@@ -147,8 +147,12 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
   restart inside the sandbox on the next turn; a background shell keeps the
   boundary it started in. Needs Node 22.12+ and `srt` 0.0.83+
   (`npm install -g @anthropic-ai/sandbox-runtime`; on Linux also bubblewrap,
-  socat, ripgrep). The permission gate, `ask` approvals and the deny list stay
-  the first control.
+  socat, ripgrep; on Ubuntu 24.04+ allow user namespaces with
+  `kernel.apparmor_restrict_unprivileged_userns=0` and unload the
+  `bwrap-userns-restrict` AppArmor profile). On macOS, tools that verify TLS
+  through the system keychain (system `curl` without `--cacert`, `gh`) fail
+  certificate checks inside the sandbox. The permission gate, `ask` approvals
+  and the deny list stay the first control.
 
 **Interface**
 

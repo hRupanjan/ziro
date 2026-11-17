@@ -175,7 +175,7 @@ list (section 2 says why). All are extend-only.
   `<root>/**/*.pem`, `<root>/**/*.key`, `<root>/**/id_rsa*`,
   `<root>/**/id_ed25519*`.
 
-Three limits follow from `srt`, and the doctor lists each:
+Five limits follow from `srt`, and the doctor lists each:
 
 1. `.git` stays readable, and writable except `hooks` and `config`. Git needs
    that. `git remote add` and `git push -u` write `.git/config` and therefore
@@ -187,6 +187,15 @@ Three limits follow from `srt`, and the doctor lists each:
 3. On Linux a read-deny glob covers only files that exist when the command is
    wrapped. A `.env` created by an earlier command is covered from the next
    command on (the policy is rendered per command, section 4.3).
+4. On Linux a write-deny glob is dropped by `srt` (bubblewrap binds concrete
+   paths); macOS enforces it in the seatbelt profile. The built-in secret-file
+   write denies therefore act on macOS, and on Linux the matching read deny's
+   mask is what keeps an existing file.
+5. On macOS, tools that verify TLS through the system keychain fail certificate
+   checks: `srt` blocks the `trustd` mach service (reaching it needs
+   `enableWeakerNetworkIsolation`, an exfiltration vector). System `curl`
+   without `--cacert`, and Go programs such as `gh`, hit this; a CA bundle file
+   is readable and works.
 
 Reads elsewhere stay allowed. That is `srt`'s model and what build tools need.
 
@@ -217,8 +226,12 @@ Reads elsewhere stay allowed. That is `srt`'s model and what build tools need.
   read-denied and checked to be outside every write root, so a sandboxed
   command can neither read nor replace its own policy. All paths in the file
   are absolute (`srt` resolves relative entries against the command's cwd).
-  Write denies are literal entries (`{"path": ..., "literal": true}`), because
-  on Linux `srt` skips patterns in write rules; read denies are globs.
+  Write roots are literal entries (`{"path": ..., "literal": true}`), and so is
+  a write deny that names one path. A write deny that is a pattern (the
+  workspace's `.env`, `*.pem`, `*.key`, `id_rsa*` and `id_ed25519*`, which the
+  read list denies too) is a plain string, the only spelling `srt` reads as a
+  pattern: macOS enforces it; on Linux `srt` drops glob write patterns, where
+  the read deny's mask is what keeps an existing file. Read denies are globs.
   - `network: off` renders an empty `allowedDomains`.
   - `network: on` is not expressible in `srt` (it is allow-only). The backend
     reports it as unavailable for that policy with the reason "srt cannot run
@@ -288,9 +301,11 @@ The sandbox is a second one, not a replacement.
   - a background shell and a plugin monitor are wrapped too.
 - **CI:** a `sandbox` job in `.github/workflows/tests.yml` on `ubuntu-latest`
   and `macos-latest`. It installs Node 22, `srt` at the pinned version and, on
-  Linux, `bubblewrap socat ripgrep`, and sets
-  `kernel.apparmor_restrict_unprivileged_userns=0`. The job fails if the suite
-  is skipped.
+  Linux, `bubblewrap socat ripgrep`, sets
+  `kernel.apparmor_restrict_unprivileged_userns=0` and unloads Ubuntu's
+  `bwrap-userns-restrict` AppArmor profile (`apparmor_parser -R`), which
+  otherwise strips the capabilities the nested user namespace `apply-seccomp`
+  creates needs. The job fails if the suite is skipped.
 - `uv run pytest` and `uv run mypy .` clean.
 
 ## 7. Build order

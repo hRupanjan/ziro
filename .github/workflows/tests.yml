@@ -107,9 +107,11 @@ jobs:
   # real srt on Linux and macOS. It is skipped without a working srt, so the job
   # sets ZIRO_REQUIRE_SANDBOX=1: a skip fails it. On Linux, Ubuntu 24.04's AppArmor
   # restriction on unprivileged user namespaces makes every sandboxed command fail,
-  # so the sysctl is lowered for the runner. Deliberately not part of the `test`
-  # job: it needs Node, srt and native sandbox dependencies that the Python suite
-  # must not require.
+  # so the sysctl is lowered for the runner, and Ubuntu's bwrap-userns-restrict
+  # profile is unloaded: it attaches to /usr/bin/bwrap and strips the capabilities
+  # the nested user namespace srt's apply-seccomp creates needs. Deliberately not
+  # part of the `test` job: it needs Node, srt and native sandbox dependencies that
+  # the Python suite must not require.
   sandbox:
     name: sandbox escape suite (${{ matrix.os }})
     if: github.event_name != 'schedule'
@@ -140,7 +142,9 @@ jobs:
 
       - name: Allow unprivileged user namespaces
         if: runner.os == 'Linux'
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
