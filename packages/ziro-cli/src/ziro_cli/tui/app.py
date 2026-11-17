@@ -239,6 +239,9 @@ class ZiroTUI(App):
         self._turn_active = False
         self._turn_done: "asyncio.Event | None" = None
         self._turn_result: "asyncio.Future[Any] | None" = None
+        # True while a turn's shared finally waits for the real end and settles the
+        # queue: a /stop then must not cancel the worker (it would drop the settle).
+        self._settling = False
         self._turn_cancel: "Callable[[], None] | None" = None
         # F58: /stop already cancelled this turn and the turn end is waiting for the
         # graph task to unwind. A second /stop only reports it, never cancels the
@@ -1291,6 +1294,7 @@ class ZiroTUI(App):
         handle open with its steers stuck in flight, and a cancelled wait still closes
         the handle before it goes."""
         tokens: set[str] = set()
+        self._settling = True
         try:
             try:
                 resolved = await self._await_turn_signal()
@@ -1298,6 +1302,7 @@ class ZiroTUI(App):
                 self._queue.close_turn(handle)  # no steer is taken after this point, even on a cancel
             tokens = await self._delivered_tokens(resolved)
         finally:
+            self._settling = False
             self._queue.settle(handle, tokens)
 
     async def _await_turn_signal(self) -> bool:
@@ -1332,7 +1337,7 @@ class ZiroTUI(App):
             return set(getattr(runner, "last_delivered_tokens", ()) or ())
         try:
             read = self._submit(runner.read_delivered_tokens())
-            return set(await asyncio.wait_for(read, TOKEN_READ_S))
+            tokens = set(await asyncio.wait_for(read, TOKEN_READ_S))
         except Exception as exc:  # noqa: BLE001 - a token read must never break a turn end
             from loguru import logger
 
@@ -1341,6 +1346,14 @@ class ZiroTUI(App):
                 "an undelivered steer may run twice: {}", exc
             )
             return set()
+        from loguru import logger
+
+        logger.info(
+            "stop wait timed out after {}s; settling with {} delivered steer token(s) read "
+            "late; a step that commits after this read may send one steer twice",
+            STOP_WAIT_S, len(tokens),
+        )
+        return tokens
 
     def _clear_turn_signal(self) -> None:
         """The turn is over: drop its signal and its stopping flag (never a callback).
@@ -1629,17 +1642,19 @@ class ZiroTUI(App):
             self._write_stop_line("■ stopping")
             return
         result = self._turn_result
-        if result is not None:
-            if result.done():
-                return  # the turn already ended; its finally is running
+        if result is not None and not result.done():
             self._stopping = True
             result.cancel()
             cancel = self._turn_cancel
             if cancel is not None:
                 cancel()
             return
-        # A macro run has no done signal. Only the default group: the modal worker, voice
-        # setup, memory and side-question workers have their own groups and keep running.
+        if self._settling:
+            return  # the turn's shared finally is settling; cancelling it would drop the settle
+        # A macro run has no done signal, and a signalled turn whose graph task already
+        # returned may still be finishing in the worker (the display hook, voice
+        # read-back): cancel the worker as before. Only the default group: the modal
+        # worker, voice setup, memory and side-question workers have their own groups.
         self.workers.cancel_group(self, "default")
 
     def _write_stop_line(self, text: str) -> None:

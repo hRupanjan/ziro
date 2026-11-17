@@ -442,6 +442,36 @@ async def test_second_stop_during_wait_does_not_wedge(monkeypatch):
             await _release(pilot, runner)
 
 
+@dataclass
+class _SlowDisplayRunner(_SteerRunner):
+    """The graph part returns at once; the display hook then holds the turn open."""
+
+    displaying: threading.Event = field(default_factory=threading.Event)
+
+    async def display_reply(self, res) -> str:
+        self.displaying.set()
+        await asyncio.sleep(30)  # a slow MessageDisplay hook or voice read-back
+        return res.reply
+
+
+async def test_stop_during_display_hook_cancels_turn():
+    """/stop after the graph task returned, while the worker still finishes the turn,
+    cancels the turn and says so (it is not a silent no-op)."""
+    with _graph_loop_thread() as loop:
+        runner = _SlowDisplayRunner(reply="ok", hold_calls=0)
+        app = ZiroTUI(runner, graph_loop=loop)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            _type(app, "hello")
+            await pilot.press("enter")
+            assert await _until(pilot, runner.displaying.is_set)
+            assert app._turn_active and app._turn_result is not None and app._turn_result.done()
+            app.action_stop_turn()
+            assert await _until(pilot, lambda: not app._turn_active, timeout=3)
+            assert "stopped" in _transcript_text(app).lower()
+            assert app._stopping is False and app._settling is False
+
+
 async def test_stop_works_on_next_turn_after_timeout(monkeypatch):
     """After a timed-out stop the next turn's /stop cancels that turn."""
     monkeypatch.setattr(app_module, "STOP_WAIT_S", 0.1)
