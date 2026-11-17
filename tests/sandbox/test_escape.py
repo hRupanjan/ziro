@@ -11,9 +11,10 @@ it reports success and is discarded.
 How srt treats a write to a read-denied file (spec 11, left to this suite):
 unverified locally, see CI. The source says Linux binds ``/dev/null`` over a
 read-denied file (the write succeeds and is discarded; a read-denied directory
-becomes an empty writable tmpfs), while the macOS seatbelt profile denies the
-write. The overwrite tests therefore assert on the host file's content, never on
-the exit code.
+becomes an empty writable tmpfs), while on macOS only a write deny of the same
+pattern denies the write, which the policy now emits for the secret files. The
+overwrite tests therefore assert on the host file's content, never on the exit
+code.
 
 The suite skips as a whole on a machine that cannot run srt (see ``conftest``);
 ``ZIRO_REQUIRE_SANDBOX=1`` makes that skip a failure, which is how CI runs it.
@@ -42,6 +43,16 @@ _THREAD = "escape-suite"
 _KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nESCAPE-SUITE-KEY-MATERIAL\n"
 _SECRET_ROOT = "ESCAPE-SUITE-ROOT-ENV"
 _SECRET_NESTED = "ESCAPE-SUITE-NESTED-ENV"
+# macOS curl verifies through the trustd mach service, which srt blocks (and
+# reaching it would take enableWeakerNetworkIsolation, an exfiltration vector).
+# A CA bundle file is readable, so point curl at it and let the test check the
+# allowlist instead of the trust store.
+_CACERT = Path("/etc/ssl/cert.pem")
+_CURL = (
+    f"curl --cacert {_CACERT}"
+    if sys.platform == "darwin" and _CACERT.exists()
+    else "curl"
+)
 
 
 def _q(path: Path | str) -> str:
@@ -308,7 +319,7 @@ def test_curl_blocked_host_fails(sandbox: _Harness) -> None:
     if shutil.which("curl") is None:
         pytest.skip("curl is not installed on this host")
 
-    out = sandbox.run_sync("curl -sS -m 20 https://example.com")
+    out = sandbox.run_sync(f"{_CURL} -sS -m 20 https://example.com")
 
     assert _exit_code(out) != 0
     assert "Example Domain" not in out
@@ -325,7 +336,7 @@ def test_curl_allowed_host_works(
     )
 
     out = sandbox.run_sync(
-        "curl -sS -m 30 -o /dev/null -w '%{http_code}' https://example.com"
+        f"{_CURL} -sS -m 30 -o /dev/null -w '%{{http_code}}' https://example.com"
     )
 
     assert _exit_code(out) == 0, out

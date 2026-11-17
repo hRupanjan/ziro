@@ -478,10 +478,11 @@ def test_doctor_sandbox_check_lists_gaps(tmp_path: Path, monkeypatch: pytest.Mon
     assert "srt (network: off)" in got.message
     for gap in SRT_GAPS:
         assert gap in got.message
-    # Spec 4.2's three limits.
+    # Spec 4.2's limits.
     assert ".git" in got.message and "git push" in got.message
     assert "_policy.yaml" in got.message
     assert "read-deny glob" in got.message
+    assert "macOS" in got.message and "certificate" in got.message
 
 
 def test_doctor_reports_sandbox_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

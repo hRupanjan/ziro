@@ -629,7 +629,12 @@ SANDBOX_LIMITS = (
     "a commit made inside the sandbox fails",
     "policy files outside <root>/.ziro (*_policy.yaml, permissions.yaml, hooks.yaml) "
     "are not write-protected",
-    "on Linux a read-deny glob covers only files that exist when the command is wrapped",
+    "on Linux a read-deny glob covers only files that exist when the command is "
+    "wrapped, and a write-deny glob is dropped (bwrap binds concrete paths): the "
+    "read deny's mask is what keeps an existing secret file",
+    "on macOS tools that verify TLS through the system keychain (system curl "
+    "without --cacert, Go programs such as gh) fail certificate checks: srt blocks "
+    "the trustd mach service",
 )
 
 
