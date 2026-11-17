@@ -504,6 +504,61 @@ def test_doctor_reports_sandbox_unavailable(tmp_path: Path, monkeypatch: pytest.
     assert got.message == f"sandbox unavailable ({reason}); every run_shell call in sandbox mode is refused"
 
 
+@pytest.mark.parametrize("case", ["network-on", "user-root-inside"])
+def test_doctor_reports_a_policy_the_runtime_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """I4: a config whose every command ``ready()`` refuses is not healthy.
+
+    The doctor runs the same policy-only checks ``ready()`` applies, so the two
+    agree on ``network: on`` and on a user root inside a write root (ziro
+    started from ``$HOME`` with no project)."""
+    from ziro.core import agent_profiles, paths
+    from ziro.sandbox import select
+    from ziro.sandbox.backends.srt import SRT_GAPS, SrtBackend
+    from ziro.sandbox.config import SandboxConfig
+    from ziro.sandbox.models import Availability
+    from ziro.tools.shell_models import ShellConfig
+
+    root = _sandbox_project(tmp_path, monkeypatch)
+    workspace = tmp_path / "home"
+    workspace.mkdir()
+    user_root = tmp_path / "user-root"
+    user_root.mkdir()
+    sandbox = SandboxConfig(network="on" if case == "network-on" else "off")
+    cfg = ShellConfig(
+        enabled=True, mode="sandbox", workdir=str(workspace), sandbox=sandbox
+    )
+
+    class _Profile:
+        def load_shell_config(self) -> ShellConfig:
+            return cfg
+
+    monkeypatch.setattr(agent_profiles, "get_agent_profile", lambda agent: _Profile())
+    # ``network-on``: the user root is outside the workspace. ``user-root-inside``:
+    # ziro runs from ``$HOME``, so the workspace write root contains the user root.
+    monkeypatch.setattr(
+        paths, "resolve_workspace_root",
+        lambda: workspace if case == "network-on" else tmp_path,
+    )
+    monkeypatch.setattr(paths, "resolve_user_root", lambda: user_root)
+    backend = SrtBackend(user_root)
+    monkeypatch.setattr(SrtBackend, "available", lambda self: Availability(True, "", SRT_GAPS))
+    monkeypatch.setattr(select, "resolve_backend", lambda shell_cfg: backend)
+
+    (got,) = [i for i in _mine(root) if i.path == "sandbox"]
+    assert (got.severity, got.effect) == ("error", E.SANDBOX_UNAVAILABLE)
+    if case == "network-on":
+        assert got.message == (
+            "sandbox unavailable (srt cannot run with open network; use allowlist); "
+            "every run_shell call in sandbox mode is refused"
+        )
+    else:
+        # The reason names the path (the workspace write root contains it).
+        assert got.message.startswith("sandbox unavailable (")
+        assert "set ZIRO_HOME outside the workspace" in got.message
+
+
 def test_doctor_warns_when_srt_is_newer_than_tested(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -129,36 +129,48 @@ class SrtBackend:
                     )
         return Availability(True, "", SRT_GAPS)
 
-    async def ready(
-        self, policy: SandboxPolicy, *, root: Path, scratch: str, env: dict[str, str]
-    ) -> Availability:
-        # Every call: the sandbox must not be able to replace its own policy or
-        # the srt binary, and srt cannot express open network. The whole user
-        # root must stay outside every write root in BOTH directions: srt
-        # re-binds a write root that a denyRead tmpfs wiped, so a write root
-        # under the user root would let the command replace the settings file a
-        # later command reuses.
+    def policy_refusal(self, policy: SandboxPolicy) -> str | None:
+        """The policy-only refusals ``ready`` applies on every call, or ``None``.
+
+        Synchronous and side-effect free, so the doctor can report exactly what
+        the runtime would refuse without writing a settings file or probing.
+        """
+        # The whole user root must stay outside every write root in BOTH
+        # directions: srt re-binds a write root that a denyRead tmpfs wiped, so a
+        # write root under the user root would let the command replace the
+        # settings file a later command reuses. The settings files and the srt
+        # binary are policy too.
         srt_path = shutil.which("srt")
         resolved_srt = Path(srt_path).resolve() if srt_path is not None else None
         for write_root in policy.write_roots:
             path = Path(write_root).resolve()
             if _within(path, self.user_root):
-                return self._no(
+                return (
                     f"sandbox write root {path} is inside the user root {self.user_root}; "
                     "remove it from extra_write_roots"
                 )
             if _within(self.user_root, path):
-                return self._no(
+                return (
                     f"{self.user_root} is inside a sandbox write root; "
                     "set ZIRO_HOME outside the workspace"
                 )
             if resolved_srt is not None and _within(resolved_srt, path):
-                return self._no(
+                return (
                     f"srt at {resolved_srt} is inside a sandbox write root; "
                     "install srt outside the workspace"
                 )
         if policy.network == "on":
-            return self._no("srt cannot run with open network; use allowlist")
+            return "srt cannot run with open network; use allowlist"
+        return None
+
+    async def ready(
+        self, policy: SandboxPolicy, *, root: Path, scratch: str, env: dict[str, str]
+    ) -> Availability:
+        # Every call: the sandbox must not be able to replace its own policy or
+        # the srt binary, and srt cannot express open network.
+        refusal = self.policy_refusal(policy)
+        if refusal is not None:
+            return self._no(refusal)
 
         try:
             settings_path = write_settings(render_srt_settings(policy), self.user_root)

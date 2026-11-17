@@ -636,9 +636,17 @@ SANDBOX_LIMITS = (
 def check_sandbox(agents: set[str], files: Sequence[ConfigFile] = ()) -> list[Issue]:
     """The sandbox an agent's ``run_shell`` resolves to: its backend, whether it
     can start here, and what its boundary does not cover (spec 4.2, 4.4)."""
+    from pathlib import Path
+
     from ziro.core.agent_profiles import get_agent_profile
+    from ziro.core.paths import (
+        resolve_user_root,
+        resolve_workspace_data_dir,
+        resolve_workspace_root,
+    )
     from ziro.sandbox.backends.srt import SRT_MIN_VERSION, SrtBackend, _parse_version
     from ziro.sandbox.models import SandboxUnavailable
+    from ziro.sandbox.policy import build_policy
     from ziro.sandbox.select import describe, resolve_backend
 
     locations: dict[str, ConfigFile] = {}
@@ -669,6 +677,26 @@ def check_sandbox(agents: set[str], files: Sequence[ConfigFile] = ()) -> list[Is
                              "call in sandbox mode is refused",
                              E.SANDBOX_UNAVAILABLE))
             continue
+        if isinstance(backend, SrtBackend):
+            # A config the runtime refuses on EVERY call is not healthy: run the
+            # same policy-only checks ``ready()`` applies (the common case is
+            # ziro started from ``$HOME``, which puts the user root inside the
+            # workspace write root). Without a thread there is no scratch.
+            policy = build_policy(
+                shell_cfg.sandbox,
+                root=resolve_workspace_root(),
+                scratch=None,
+                data_dir=resolve_workspace_data_dir(),
+                user_root=resolve_user_root(),
+                home=Path.home(),
+            )
+            refusal = backend.policy_refusal(policy)
+            if refusal is not None:
+                out.append(Issue(where, None, layer, "error", "sandbox",
+                                 f"sandbox unavailable ({refusal}); every run_shell "
+                                 "call in sandbox mode is refused",
+                                 E.SANDBOX_UNAVAILABLE))
+                continue
         if backend.name == "template":
             out.append(Issue(where, None, layer, "warning", "sandbox",
                              f"sandbox backend: {describe(shell_cfg)}; "
