@@ -153,6 +153,7 @@ split file (still dual-read) — the section key is that name minus its suffix.
 | Turn on web fetching | `webfetch` | `webfetch_policy.yaml` | `enabled` |
 | Web search (native, no API key) | `websearch` | `websearch_policy.yaml` | `enabled`, `provider` (duckduckgo/searxng), `max_results` |
 | Turn on shell commands | `shell` **+** `permissions` | `shell_policy.yaml` | `enabled`, `mode`; allow+ask `shell:run_shell` |
+| Run shell commands in an OS sandbox | `sandbox` **+** `shell` | `sandbox_policy.yaml` | `backend`, `network`, `allowed_domains`; needs `srt` |
 | Let it write/edit files | `fs` **+** `permissions` | `fs_policy.yaml` | `allow_write`; ask on `fs_write:*` |
 | Select MCP servers for this agent | `mcp` | `mcp_servers.yaml` | `enable`/`deny` globs over the catalog + inline `servers:` |
 | Input/output safety filters | `guardrails` | `guardrails_policy.yaml` | `backends`, `input_rules`, `output_rules` |
@@ -248,14 +249,22 @@ built-in name; a broken file is ignored, never crashes.
 `webfetch_policy.yaml` → `enabled: true`. Done (SSRF guard stays on).
 
 ### Turn on shell — SAFELY (two files, on purpose)
-1. `shell_policy.yaml` → `enabled: true` (use `mode: host` unless Docker is set
-   up for `mode: sandbox`).
+1. `shell_policy.yaml` → `enabled: true` (use `mode: host` until a sandbox is set
+   up. `mode: sandbox` uses the OS sandbox when `srt` is installed, or a
+   `sandbox_launcher` template when one is set; with neither it refuses to run).
 2. `permissions.yaml` → keep `shell:*` under `dangerous_default_deny`, then:
    ```yaml
    ask:   ["shell:run_shell"]     # human approves EVERY command (recommended)
    allow: ["shell:run_shell"]     # lifts the default-deny (still ask-gated)
    ```
 Copy the shipped `researcher` agent's two files as a known-good template.
+> **`mode: sandbox` is fail-closed.** The default `srt` backend needs
+> `npm install -g @anthropic-ai/sandbox-runtime` (Node 22.12+; Linux also
+> bubblewrap, socat and ripgrep). Until it can start, every command returns
+> `Error: sandbox unavailable (<reason>). The command was not run.` Set the
+> boundary (`network`, `allowed_domains`, deny lists) in the `sandbox:` section;
+> the keys, the install requirements and the protects / does-not-protect table
+> are in `config-files-reference.md`.
 > `run_shell` is **deferred** — the agent discovers it (`search_tools` →
 > `load_tools`) before first use, so give it a task that needs a command. The
 > per-call approval only appears in an **interactive** session; `chat_once`

@@ -137,6 +137,16 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
 - **Containment for autonomous agents**: agents that hold shell and write access
   do not hold web tools, cannot write to the control plane (secrets, policy
   files, `.git`), and run behind always-on egress and loop guards.
+- **OS sandbox**: with the default `srt` backend, `shell.mode: sandbox` runs
+  every command, background shell and plugin monitor behind
+  [`srt`](https://github.com/anthropics/sandbox-runtime), Anthropic's
+  sandbox-runtime: writes only inside the workspace and scratch, credential
+  directories unreadable, network off unless you allowlist domains. It fails
+  closed when the backend cannot start, so a command never falls back to the
+  host. Needs Node 22.12+ and `srt` 0.0.83+
+  (`npm install -g @anthropic-ai/sandbox-runtime`; on Linux also bubblewrap,
+  socat, ripgrep). The permission gate, `ask` approvals and the deny list stay
+  the first control.
 
 **Interface**
 

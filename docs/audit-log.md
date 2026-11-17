@@ -48,17 +48,22 @@ the F06 permission layer + `ShellGate`.
 ```
 
 `sandbox` is the resolved backend (`srt`, `template`) or `null` in host mode
-(F53). `outcome` ∈ `ran | blocked | timeout | error | sandbox_unavailable`. A
-blocked / timed-out / errored command is logged with the same fidelity as a
-success — denied attempts are the most security-relevant records. In sandbox
-mode a backend that cannot run the command is `sandbox_unavailable`: the
-command never ran and never fell back to the host.
+(F53). `template` names the F10 launcher backend, which applies no `sandbox:`
+policy; `srt` applies it. `outcome` ∈
+`ran | blocked | timeout | error | sandbox_unavailable`. A blocked / timed-out /
+errored command is logged with the same fidelity as a success: denied attempts
+are the most security-relevant records. In sandbox mode a backend that cannot
+run the command is `sandbox_unavailable`: the command never ran and never fell
+back to the host.
 
 ## Sandbox launcher templates (F10 `mode: sandbox`)
 
-When `shell_policy.yaml` sets `mode: sandbox`, the executor prepends a
-`sandbox_launcher` template (with `{workdir}` / `{cwd}` / `{image}` interpolated)
-to the parsed argv and runs via `create_subprocess_exec`. Recommended templates:
+The `template` backend is today's launcher: when `shell.sandbox_launcher` is set
+(and `sandbox.backend` is `null` or `template`), the executor prepends that
+template (with `{workdir}` / `{cwd}` / `{image}` interpolated) to the parsed argv
+and runs via `create_subprocess_exec`. Any other `sandbox:` key is not applied;
+the doctor warns when one is set. The default `srt` backend replaces this
+launcher entirely (F53). Recommended templates:
 
 - **Container (strongest portable):**
   `docker run --rm --network none -v {workdir}:{workdir} -w {cwd} --read-only --pids-limit 256 --memory 512m --cpus 1 --cap-drop ALL {image}`
