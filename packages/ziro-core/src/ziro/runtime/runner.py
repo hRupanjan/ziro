@@ -214,6 +214,11 @@ class TurnResult:
     # The turn hit its step limit and stopped unfinished (resumable by "continue").
     recursion_limited: bool = False
     notices: list[str] = field(default_factory=list)  # @ref / media notices for the turn
+    # F58: steers the SDK's own queue still held at turn end (it has no consumer
+    # for a late steer), so the embedder can send them as normal messages. Only
+    # ``Agent`` fills this; the CLI front-ends settle their queue and deliver the
+    # leftovers themselves. Not part of the ``to_json`` contract.
+    undelivered_steers: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict:
         """The chat_once contract. Keys are append-only so consumers keep working."""

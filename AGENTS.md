@@ -720,6 +720,28 @@ re-registers tools through existing seams — **no graph-topology or `AgentState
   group). Turn core `ziro/runtime/runner.py` (`TurnRunner`; `TurnResult.to_json()` = the `chat_once` JSON
   contract; `ziro_cli/cli/runner.py` is a back-compat shim onto it). `/think <high|medium|low|off>` (F15)
   rebinds reasoning effort.
+- **F58 one session queue + `/steer`** `ziro/queue/session.py` (`SessionQueue`: ONE ordered per-session
+  queue of `steer`/`message`/`reinvoke`/`wake`; a steer goes first whatever its age, a wake last, arrival
+  order within a class, `up` rewrites that order; ONE `threading.Lock`, and a change callback NEVER runs
+  under it, so the graph thread never calls into the UI; `begin_turn()` -> `TurnSteers` (`take`/`drop`),
+  `close_turn`, `settle(handle, delivered_tokens)`, `items`/`drop_item`/`edit`/`up`, message cap,
+  `queue_policy.deliver_when: turn_end|all_idle`). `ziro/graph/steer.py` (`Steer` with a uuid `token`,
+  `SteerSource`, `steer_message`, `strip_steer_note`): `agent_node` takes steers only through
+  `configurable["steer_source"]` at the top of every model call, runs the input guard on the text (a
+  blocked steer is `drop`ped with a `turn_notices` line), and writes the tokens it delivered to
+  `steers_delivered` in the SAME update as the messages. The fixed note rides in the message, never the
+  system prompt, so the cached prefix holds. Turn end order is fixed: `close_turn(handle)` BEFORE any
+  token read, then `settle(handle, runner.last_delivered_tokens)` in a nested `finally` (the runner reads
+  `steers_delivered` once the graph task has unwound); an undelivered steer goes back to waiting. A
+  `STEER` message is a turn-boundary skip (`is_turn_start`, reprompt/latest-human scans) but a content-scan
+  keep (compaction, memory extraction, export, resume replay, titles). Front-ends: TUI/REPL `/steer
+  <message>` and `/queue [drop <id|all>|edit <id> <text>|up <id>]` (`ziro_cli/commands/queue_cmds.py`
+  holds the shared parsing/listing; both are `SAFE_WHILE_BUSY_COMMANDS`; idle `/steer` sends its text as a
+  plain turn, never through command parsing). SDK: `Agent.steer(text) -> bool` puts a steer on the agent's
+  OWN steers-only queue and returns `True` only while `aturn`/`achat`/`astream` is running (never sends a
+  message itself); with no consumer for a late steer, leftovers come back in
+  `TurnResult.undelivered_steers` (and, for `astream`, as one final
+  `{"type": "undelivered_steers", "steers": [...]}` event before it ends).
 
 ## Plugins — Track J (F32–F36, F39–F42; `ziro/plugins/`)
 
