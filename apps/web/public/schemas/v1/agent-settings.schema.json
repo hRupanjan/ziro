@@ -2359,7 +2359,7 @@
           "type": "array"
         },
         "deny_write": {
-          "description": "Absolute or workspace-relative literal paths, added to the built-ins.",
+          "description": "Absolute or workspace-relative paths, added to the built-ins. A glob is rendered as a pattern, which only macOS enforces: Linux drops glob write patterns.",
           "items": {
             "type": "string"
           },

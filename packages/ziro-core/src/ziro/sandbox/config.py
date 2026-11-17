@@ -49,7 +49,11 @@ class SandboxConfig(BaseModel):
     )
     deny_write: list[str] = Field(
         default_factory=list,
-        description="Absolute or workspace-relative literal paths, added to the built-ins.",
+        description=(
+            "Absolute or workspace-relative paths, added to the built-ins. A glob is "
+            "rendered as a pattern, which only macOS enforces: Linux drops glob write "
+            "patterns."
+        ),
     )
     extra_write_roots: list[str] = Field(
         default_factory=list, description="Absolute paths outside the workspace and scratch."

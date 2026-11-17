@@ -96,7 +96,7 @@ def _roots(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
 def test_render_settings_shape() -> None:
     policy = SandboxPolicy(
         write_roots=("/ws", "/scratch"),
-        deny_write=("/ws/.git/hooks", "/ws/.ziro"),
+        deny_write=("/ws/.git/hooks", "/ws/**/.env"),
         deny_read=("/home/u/.ssh", "/ws/**/.env"),
         network="allowlist",
         allowed_domains=("pypi.org", "files.pythonhosted.org"),
@@ -114,12 +114,38 @@ def test_render_settings_shape() -> None:
                 {"path": "/scratch", "literal": True},
             ],
             "denyWrite": [
+                # A path that names one thing is marked, a pattern is a string.
                 {"path": "/ws/.git/hooks", "literal": True},
-                {"path": "/ws/.ziro", "literal": True},
+                "/ws/**/.env",
             ],
             "denyRead": ["/home/u/.ssh", "/ws/**/.env"],
         },
     }
+
+
+def test_secret_file_globs_deny_write(tmp_path: Path) -> None:
+    """The read-denied secrets are write-denied too.
+
+    The workspace is a write root, and a seatbelt ``denyRead`` does not deny a
+    write to it, so the same patterns must appear in ``denyWrite`` as patterns.
+    """
+    root, home, user_root, data = _roots(tmp_path)
+    policy = P.build_policy(
+        SandboxConfig(), root=root, scratch=None, data_dir=data,
+        user_root=user_root, home=home,
+    )
+    rendered = P.render_srt_settings(policy)
+    filesystem = rendered["filesystem"]
+    assert isinstance(filesystem, dict)
+    deny_write = filesystem["denyWrite"]
+    assert isinstance(deny_write, list)
+
+    for name in (".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*"):
+        pattern = str(root.resolve() / "**" / name)
+        assert pattern in deny_write, name
+        assert pattern in policy.deny_read, name
+    # A path that names one thing keeps the marked-literal reading.
+    assert {"path": str(root.resolve() / ".ziro"), "literal": True} in deny_write
 
 
 def test_network_off_renders_empty_allowlist() -> None:
@@ -156,7 +182,17 @@ def test_rendered_paths_absolute_and_resolved(tmp_path: Path) -> None:
     assert isinstance(allow_write, list) and isinstance(deny_write, list)
     assert isinstance(deny_read, list)
 
-    for entry in [*allow_write, *deny_write]:
+    for entry in allow_write:
+        assert isinstance(entry, dict)
+        path = Path(entry["path"])
+        assert path.is_absolute()
+        assert entry["path"] == str(path.resolve())
+    for entry in deny_write:
+        if isinstance(entry, str):
+            # A pattern: srt reads a plain string as one, and a marked path is
+            # a name. Only the built-in secret files are patterns.
+            assert "*" in entry
+            continue
         assert isinstance(entry, dict)
         path = Path(entry["path"])
         assert path.is_absolute()
@@ -168,7 +204,7 @@ def test_rendered_paths_absolute_and_resolved(tmp_path: Path) -> None:
             assert entry == str(Path(entry).resolve())
 
     assert allow_write[0]["path"] == str(real.resolve())
-    deny_paths = {entry["path"] for entry in deny_write}
+    deny_paths = {entry["path"] for entry in deny_write if isinstance(entry, dict)}
     assert str((real / "sub" / "secret").resolve()) in deny_paths
     assert str(outside.resolve()) in deny_paths
     assert str(real / ".claude") in deny_paths

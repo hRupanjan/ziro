@@ -50,6 +50,21 @@ USER_ROOT_DENY = frozenset({
 # plugin scripts (plugins run through ``run_shell``) stay readable.
 USER_ROOT_READABLE = frozenset({"versions", "bin", "skills", "plugins"})
 
+# Secret files inside the workspace, relative to its root: unreadable, and
+# unwritable. A seatbelt ``denyRead`` does not deny a write into a write root,
+# so each pattern needs its own write deny. srt reads a plain-string entry as a
+# pattern and a ``{"path", "literal": true}`` entry as a name; on Linux it drops
+# a glob write pattern (bwrap binds concrete paths), where the read deny's mask
+# is what keeps the file itself.
+SECRET_FILE_GLOBS = (
+    "**/.env",
+    "**/.env.*",
+    "**/*.pem",
+    "**/*.key",
+    "**/id_rsa*",
+    "**/id_ed25519*",
+)
+
 _SETTINGS_TTL_S = 7 * 24 * 60 * 60  # stale settings files are swept after a week
 _swept = False
 _process_scratch: Path | None = None
@@ -127,31 +142,33 @@ def build_policy(
         write_roots.append(scratch_dir)
     write_roots.extend(_resolved(p) for p in cfg.extra_write_roots)
 
-    deny_write: list[Path] = [
-        workspace / ".git" / "hooks",
-        workspace / ".git" / "config",
+    deny_write: list[str] = [
+        str(workspace / ".git" / "hooks"),
+        str(workspace / ".git" / "config"),
         # A submodule keeps its own hooks under ``.git/modules/<name>/hooks``,
         # which is not beneath ``.git/hooks``; denying the modules store keeps a
         # planted hook out of the next git command that runs there (F53 task 5:
         # ``test_write_git_modules_hooks_fails``).
-        workspace / ".git" / "modules",
-        workspace / ".github",
-        workspace / ".ziro",
+        str(workspace / ".git" / "modules"),
+        str(workspace / ".github"),
+        str(workspace / ".ziro"),
         # Ziro reads ``<root>/.claude/settings.json`` and
         # ``.claude/settings.local.json`` (an ``enabledPlugins`` entry turns a
         # plugin on, and its hooks and MCP servers run on the host) and
         # ``.claude/skills``. srt's own mandatory denies cover only
         # ``.claude/commands`` and ``.claude/agents``, relative to the command's
         # cwd, so the workspace root needs its own deny.
-        workspace / ".claude",
+        str(workspace / ".claude"),
     ]
     # The data directory is per-workspace in a project and the dev checkout's
     # ``./data``, both inside a write root; the installed no-project one is
     # under the user root, which is outside every write root.
     if any(_within(data, write_root) for write_root in write_roots):
-        deny_write.append(data)
-    for entry in cfg.deny_write:
-        deny_write.append(Path(_resolved_entry(workspace, entry)))
+        deny_write.append(str(data))
+    deny_write.extend(_resolved_entry(workspace, entry) for entry in cfg.deny_write)
+    # The secret files the read list denies, denied for writing as well: the
+    # workspace is a write root, so nothing else stops an overwrite on macOS.
+    deny_write.extend(str(workspace / pattern) for pattern in SECRET_FILE_GLOBS)
 
     # ``*.tmp`` and ``*.lock`` are covered by globs below, so their creation must
     # not change the settings hash (a new temp or lock file is not a new policy).
@@ -173,29 +190,39 @@ def build_policy(
         str(user_root / "plugins" / "config.json*"),
         str(user_root / "*.tmp"),
         str(user_root / "*.lock"),
-        str(workspace / "**" / ".env"),
-        str(workspace / "**" / ".env.*"),
-        str(workspace / "**" / "*.pem"),
-        str(workspace / "**" / "*.key"),
-        str(workspace / "**" / "id_rsa*"),
-        str(workspace / "**" / "id_ed25519*"),
+        *(str(workspace / pattern) for pattern in SECRET_FILE_GLOBS),
         *(_resolved_entry(workspace, entry) for entry in cfg.deny_read),
     ]
 
     return SandboxPolicy(
         write_roots=tuple(str(path) for path in write_roots),
-        deny_write=tuple(str(path) for path in deny_write),
+        deny_write=tuple(deny_write),
         deny_read=tuple(deny_read),
         network=cfg.network,
         allowed_domains=tuple(cfg.allowed_domains),
     )
 
 
+def _write_entry(entry: str) -> dict[str, object] | str:
+    """One ``denyWrite`` entry, in the reading srt gives it.
+
+    A pattern goes as a plain string, the only spelling srt reads as one; a
+    path that names one thing is marked literal, so a name holding ``*``,
+    ``?`` or ``[`` is never taken for a pattern.
+    """
+    if any(char in entry for char in _GLOB_CHARS):
+        return entry
+    return {"path": entry, "literal": True}
+
+
 def render_srt_settings(policy: SandboxPolicy) -> dict[str, object]:
     """The srt JSON document for ``policy``.
 
-    Write rules are literal paths: on Linux a pattern in a write rule is
-    skipped by srt. Read rules stay patterns (srt expands them on both OSes).
+    Write roots are literal paths, and so is every write deny that names one
+    path. A write deny that IS a pattern stays a plain string: macOS enforces
+    it in the seatbelt profile, while Linux drops a glob write pattern (bwrap
+    binds concrete paths), where the matching read deny masks the file instead.
+    Read rules stay patterns (srt expands them on both OSes).
     ``network.deniedDomains`` is not policy-derived, but srt 0.0.83's schema
     requires it to be present and refuses the whole file without it.
     """
@@ -204,7 +231,7 @@ def render_srt_settings(policy: SandboxPolicy) -> dict[str, object]:
         "network": {"allowedDomains": domains, "deniedDomains": []},
         "filesystem": {
             "allowWrite": [{"path": path, "literal": True} for path in policy.write_roots],
-            "denyWrite": [{"path": path, "literal": True} for path in policy.deny_write],
+            "denyWrite": [_write_entry(entry) for entry in policy.deny_write],
             "denyRead": list(policy.deny_read),
         },
     }
