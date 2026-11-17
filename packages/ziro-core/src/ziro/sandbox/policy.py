@@ -64,6 +64,37 @@ def _resolved(value: Path | str) -> Path:
     return Path(value).resolve()
 
 
+_GLOB_CHARS = "*?["
+
+
+def _resolved_entry(workspace: Path, entry: str) -> str:
+    """One configured deny entry, made absolute.
+
+    A ``~`` is expanded and a relative entry is joined onto ``workspace``. srt
+    expands a glob against the command's cwd (spec 4.3), so a pattern would
+    silently protect a different path from a subdirectory: the literal prefix is
+    resolved and the pattern itself is kept (``sub/*.txt`` becomes
+    ``<workspace>/sub/*.txt``). An entry that cannot be expanded is kept as
+    written, which srt then resolves itself.
+    """
+    try:
+        raw = Path(entry).expanduser()
+    except (KeyError, RuntimeError):  # an unknown ``~user``: leave the text alone
+        raw = Path(entry)
+    if not raw.is_absolute():
+        raw = workspace / raw
+    text = str(raw)
+    cut = min((text.find(char) for char in _GLOB_CHARS if char in text), default=-1)
+    if cut < 0:
+        return str(raw.resolve())
+    head = text[:cut]
+    index = head.rfind(os.sep)
+    if index < 0:
+        return text
+    directory = Path(head[:index] or os.sep).resolve()
+    return str(directory / (head[index + 1:] + text[cut:]))
+
+
 def _present_children(user_root: Path) -> list[str]:
     try:
         return [entry.name for entry in user_root.iterdir()]
@@ -106,6 +137,13 @@ def build_policy(
         workspace / ".git" / "modules",
         workspace / ".github",
         workspace / ".ziro",
+        # Ziro reads ``<root>/.claude/settings.json`` and
+        # ``.claude/settings.local.json`` (an ``enabledPlugins`` entry turns a
+        # plugin on, and its hooks and MCP servers run on the host) and
+        # ``.claude/skills``. srt's own mandatory denies cover only
+        # ``.claude/commands`` and ``.claude/agents``, relative to the command's
+        # cwd, so the workspace root needs its own deny.
+        workspace / ".claude",
     ]
     # The data directory is per-workspace in a project and the dev checkout's
     # ``./data``, both inside a write root; the installed no-project one is
@@ -113,10 +151,7 @@ def build_policy(
     if any(_within(data, write_root) for write_root in write_roots):
         deny_write.append(data)
     for entry in cfg.deny_write:
-        configured = Path(entry)
-        deny_write.append(
-            (configured if configured.is_absolute() else workspace / configured).resolve()
-        )
+        deny_write.append(Path(_resolved_entry(workspace, entry)))
 
     # ``*.tmp`` and ``*.lock`` are covered by globs below, so their creation must
     # not change the settings hash (a new temp or lock file is not a new policy).
@@ -144,7 +179,7 @@ def build_policy(
         str(workspace / "**" / "*.key"),
         str(workspace / "**" / "id_rsa*"),
         str(workspace / "**" / "id_ed25519*"),
-        *cfg.deny_read,
+        *(_resolved_entry(workspace, entry) for entry in cfg.deny_read),
     ]
 
     return SandboxPolicy(

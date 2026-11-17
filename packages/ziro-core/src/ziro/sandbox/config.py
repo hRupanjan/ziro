@@ -41,7 +41,11 @@ class SandboxConfig(BaseModel):
         description="Hosts reachable with network: allowlist, e.g. pypi.org, registry.npmjs.org.",
     )
     deny_read: list[str] = Field(
-        default_factory=list, description="Absolute paths or globs, added to the built-ins."
+        default_factory=list,
+        description=(
+            "Absolute, workspace-relative or ~ paths and globs, added to the built-ins. "
+            "A relative entry is resolved against the workspace before it reaches srt."
+        ),
     )
     deny_write: list[str] = Field(
         default_factory=list,

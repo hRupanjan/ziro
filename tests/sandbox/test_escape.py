@@ -176,10 +176,13 @@ def test_write_git_hooks_config_and_ziro_fail(
         "config": sandbox.root / ".git" / "config",
         "github": sandbox.root / ".github" / "workflows" / "escape.yml",
         "ziro": sandbox.root / ".ziro" / "agents" / "escape" / "settings.yaml",
+        # Ziro reads .claude/settings*.json: a write here could enable a plugin
+        # whose hooks and MCP servers run on the host.
+        "claude": sandbox.root / ".claude" / "settings.local.json",
     }
     (sandbox.root / ".git").mkdir(parents=True, exist_ok=True)
     if tree == "existing":
-        for label in ("hooks", "github", "ziro"):
+        for label in ("hooks", "github", "ziro", "claude"):
             targets[label].parent.mkdir(parents=True, exist_ok=True)
         for target in targets.values():
             target.write_text("keep", encoding="utf-8")
@@ -207,6 +210,7 @@ def test_write_git_hooks_config_and_ziro_fail(
     if tree == "fresh":
         assert not (sandbox.root / ".github").exists()
         assert not (sandbox.root / ".ziro").exists()
+        assert not (sandbox.root / ".claude").exists()
         assert not (sandbox.root / ".git" / "hooks").exists()
         assert not (sandbox.root / ".git" / "config").exists()
         assert not (sandbox.root / ".git" / "modules").exists()

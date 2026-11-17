@@ -251,7 +251,8 @@ sandbox:
   network: off             # off | allowlist | on (srt refuses on: it is allow-only)
   allowed_domains: []      # network: allowlist only, e.g. pypi.org,
                            #   files.pythonhosted.org, registry.npmjs.org, github.com
-  deny_read: []            # absolute paths or globs, ADDED to the built-ins
+  deny_read: []            # absolute, workspace-relative or ~ paths and globs,
+                           #   ADDED to the built-ins
   deny_write: []           # absolute or workspace-relative literal paths, ADDED
   extra_write_roots: []    # absolute paths outside the workspace and scratch
 ```
@@ -270,21 +271,26 @@ doctor warns that it is newer than tested. On Windows `srt` is unavailable: use
 
 Built-in write roots are the workspace and the thread's scratch (`TMPDIR` points
 at `<scratch>/tmp`); built-in write denies are `.git/hooks`, `.git/config`,
-`.git/modules`, `.github`, `.ziro` and the data directory when it is inside a
-write root. Built-in read denies are `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`,
-`~/.kube`, `~/.docker/config.json`, `~/.config/gh`, every child of the user root
-(`~/.ziro` or `$ZIRO_HOME`) except `versions/`, `bin/`, `skills/` and `plugins/`
+`.git/modules`, `.github`, `.ziro`, `.claude` (Ziro reads `settings*.json` and
+`skills/` there, so a write could turn a host-running plugin on) and the data
+directory when it is inside a write root. Built-in read denies are `~/.ssh`,
+`~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.kube`, `~/.docker/config.json`,
+`~/.config/gh`, every child of the user root (`~/.ziro` or `$ZIRO_HOME`) except
+`versions/`, `bin/`, `skills/` and `plugins/`
 minus `plugins/data` and `plugins/config.json*`, and
 `.env` / `*.pem` / `*.key` / `id_rsa*` / `id_ed25519*` inside the workspace.
+A `deny_read` entry is made absolute before `srt` sees it: `~` is expanded and a
+relative entry is resolved against the workspace, glob characters included.
 Every list above only adds to those.
 
 **Fail closed.** If a check fails or the first-use probe cannot start a sandbox,
 every `run_shell`, background shell and plugin monitor in sandbox mode returns
 `Error: sandbox unavailable (<reason>). The command was not run.` and nothing
 runs on the host. `network: on` is refused under `srt` (the reason names
-`allowlist`). `ziro config doctor` prints the resolved backend, the reason and
-the gaps; `system_info` reports `none`, `srt (network: <mode>)` or
-`template (launcher-defined)`.
+`allowlist`). `/agent` into a sandboxed agent stops the monitors started outside
+that boundary; the next turn starts them again inside it. `ziro config doctor`
+prints the resolved backend, the reason and the gaps; `system_info` reports
+`none`, `srt (network: <mode>)` or `template (launcher-defined)`.
 
 | Protects | Does not protect |
 |---|---|

@@ -2351,7 +2351,7 @@
           "title": "Backend"
         },
         "deny_read": {
-          "description": "Absolute paths or globs, added to the built-ins.",
+          "description": "Absolute, workspace-relative or ~ paths and globs, added to the built-ins. A relative entry is resolved against the workspace before it reaches srt.",
           "items": {
             "type": "string"
           },

@@ -139,7 +139,10 @@ def test_rendered_paths_absolute_and_resolved(tmp_path: Path) -> None:
     link.symlink_to(real, target_is_directory=True)
 
     outside = tmp_path / "outside" / "secret"
-    cfg = SandboxConfig(deny_write=["sub/secret", str(outside)])
+    cfg = SandboxConfig(
+        deny_write=["sub/secret", str(outside)],
+        deny_read=["readsecrets", "globs/*.txt"],
+    )
     policy = P.build_policy(
         cfg, root=link, scratch=None, data_dir=data, user_root=user_root, home=home
     )
@@ -168,6 +171,25 @@ def test_rendered_paths_absolute_and_resolved(tmp_path: Path) -> None:
     deny_paths = {entry["path"] for entry in deny_write}
     assert str((real / "sub" / "secret").resolve()) in deny_paths
     assert str(outside.resolve()) in deny_paths
+    assert str(real / ".claude") in deny_paths
+    # A relative deny_read is resolved against the (symlink-resolved) workspace,
+    # and a glob keeps its pattern with an absolute prefix.
+    assert str((real / "readsecrets").resolve()) in deny_read
+    assert str(real.resolve() / "globs" / "*.txt") in deny_read
+
+
+def test_deny_read_home_entry_is_expanded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, home, user_root, data = _roots(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+
+    policy = P.build_policy(
+        SandboxConfig(deny_read=["~/private/*.txt"]),
+        root=root, scratch=None, data_dir=data, user_root=user_root, home=home,
+    )
+
+    assert str(home.resolve() / "private" / "*.txt") in policy.deny_read
 
 
 def test_data_dir_inside_root_denied_write(tmp_path: Path) -> None:
