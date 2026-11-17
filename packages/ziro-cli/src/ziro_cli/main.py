@@ -175,6 +175,84 @@ def _queue_line(queue: "SessionQueue", console: Console, line: str) -> bool:
     return False
 
 
+def _route_typed_line(
+    session: "ChatSession", queue: "SessionQueue", console: Console, line: str, *,
+    turn_running: bool,
+) -> None:
+    """Route one line the REPL producer read (F58 Task 7).
+
+    Only the queue's own commands run at once: ``/stop`` (the consumer is
+    mid-turn, so queuing it would be too late), ``/steer`` (it corrects the turn
+    in flight) and ``/queue`` (it inspects and edits the queue). Every other
+    line, every other slash command included, becomes a ``message`` item, so a
+    command typed mid-turn can never swap ``session.graph`` or the thread under
+    the in-flight turn (spec 4.2).
+
+    ``/steer`` is queued as a ``steer`` item even when no turn is running: the
+    consumer pops it at once and runs it as a PLAIN message, so text starting
+    with ``/`` (or ``#``) reaches the model instead of the command parser. It is
+    announced only mid-turn; idle, the text simply becomes the next turn.
+    """
+    from ziro_cli.commands.builtins import is_stop_command
+    from ziro_cli.commands.queue_cmds import (
+        SUBAGENT_STEER_REFUSED,
+        STEER_USAGE,
+        apply_queue,
+        parse_steer,
+        steer_queued,
+    )
+
+    if is_stop_command(line):
+        if session.request_stop():
+            console.print("[meta]■ stopping…[/meta]")
+        else:
+            console.print("[dim]Nothing is running.[/dim]")
+        return
+    name = line[1:].partition(" ")[0].strip().lower() if line.startswith("/") else ""
+    arg = line[1:].partition(" ")[2]
+    if name == "steer":
+        address, text = parse_steer(arg)
+        if address is not None:
+            console.print(SUBAGENT_STEER_REFUSED, style="yellow", markup=False)
+            return
+        if not text:
+            console.print(STEER_USAGE, style="dim", markup=False)
+            return
+        queue.put("steer", text)
+        if turn_running:
+            console.print(steer_queued(text), style="dim", markup=False)
+        return
+    if name == "queue":
+        for row in apply_queue(queue, arg):
+            console.print(row, style="dim", markup=False)
+        return
+    _queue_line(queue, console, line)
+
+
+def _clear_switched_queue(
+    queue: "SessionQueue", console: Console, session: "ChatSession", *,
+    thread_before: str | None, agent_before: str | None,
+) -> None:
+    """Drop the queued work that belonged to the thread or agent left behind (F58).
+
+    The REPL's equivalent of the TUI's clear in ``_switch_worker``: ``/thread``,
+    ``/new``, ``/user``, ``/agent`` and ``/fork`` all run inside the consumer,
+    so the switch is seen here, at the end of the item that performed it. Typed
+    messages keep their place; only steers, re-invokes and wakes are the old
+    thread's. Called AFTER the turn's settle, so an undelivered steer that went
+    back to waiting is counted and dropped too (spec revision 9).
+    """
+    from ziro_cli.commands.queue_cmds import dropped_steers_notice
+
+    thread_after = getattr(session, "thread_id", None)
+    agent_after = getattr(getattr(session, "profile", None), "agent_id", None)
+    if thread_after == thread_before and agent_after == agent_before:
+        return
+    dropped = queue.clear({"steer", "reinvoke", "wake"})
+    if dropped:
+        console.print(f"[dim]{dropped_steers_notice(dropped)}[/dim]")
+
+
 async def _next_queue_item(
     queue: "SessionQueue", changed: asyncio.Event, stop: asyncio.Event,
 ) -> "QueueItem | None":
@@ -246,7 +324,7 @@ async def chat(
 ) -> None:
     from ziro_cli.tui.theme import active, to_rich_theme
     # F26: lazy (pull the graph stack / torch) — keeps `import ziro_cli.main` torch-free.
-    from ziro_cli.commands.builtins import _print_resume_history, is_stop_command, register_builtins
+    from ziro_cli.commands.builtins import _print_resume_history, register_builtins
     from ziro_cli.commands.registry import CommandRegistry
     from ziro_cli.commands.session import ChatSession
     from ziro_cli.repl_input import ReplInput
@@ -458,13 +536,10 @@ async def chat(
                     if line:
                         # /stop must take effect mid-turn, so intercept it here (the
                         # consumer only drains between turns — too late to interrupt).
-                        if is_stop_command(line):
-                            if session.request_stop():
-                                console.print("[meta]■ stopping…[/meta]")
-                            else:
-                                console.print("[dim]Nothing is running.[/dim]")
-                        else:
-                            _queue_line(queue, console, line)
+                        # F58: /steer and /queue are the session queue's own commands,
+                        # so they run here too; every other line is a message item
+                        # (a command typed mid-turn must not swap the graph).
+                        _route_typed_line(session, queue, console, line, turn_running=turn_running)
 
             async def _process(user_input: str, *, plain: bool = False) -> bool:
                 """Handle one input line. Returns True to quit the session.
@@ -684,7 +759,10 @@ async def chat(
                     # F58: the turn's steer handle is created HERE, on the consumer,
                     # so this turn's settle runs after ``await turn`` - never inside
                     # _process, whose early returns (a command, a refused line) are
-                    # not turns.
+                    # not turns. The thread/agent are captured beside it: the item
+                    # may BE a switch (/thread, /new, /user, /agent, /fork), and the
+                    # end of that item is the REPL's switch point (see below).
+                    thread_before, agent_before = session.thread_id, session.profile.agent_id
                     handle = queue.begin_turn()
                     turn_handle = handle
                     # Run the turn as a task parked on the session so a /stop line
@@ -709,6 +787,14 @@ async def chat(
                         # stopped): delivered ones are dropped, the rest wait again.
                         await _settle_repl_turn(queue, handle, session)
                         turn_handle = None
+                        # F58: a thread or agent switch drops the steers, re-invokes
+                        # and wakes that belonged to the old one (the TUI does the
+                        # same in _switch_worker). After the settle, so an
+                        # undelivered steer is counted and dropped too.
+                        _clear_switched_queue(
+                            queue, console, session,
+                            thread_before=thread_before, agent_before=agent_before,
+                        )
                     if should_quit:
                         break
             finally:

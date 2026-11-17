@@ -110,7 +110,16 @@ class SessionQueue:
     # ---- putting work in ----
 
     def put(self, kind: Kind, payload: str | HumanMessage) -> QueueItem | None:
-        """Queue one item. ``None`` only when a ``message`` would pass ``max_messages``."""
+        """Queue one item. ``None`` only when a ``message`` would pass ``max_messages``.
+
+        A ``steer`` payload is the user's plain text: anything else would reach
+        the model as its ``repr``, so it is refused outright (a ``TypeError``,
+        never a silently mangled correction).
+        """
+        if kind == "steer" and not isinstance(payload, str):
+            raise TypeError(
+                f"a steer payload is the user's text (str), not {type(payload).__name__}"
+            )
         with self._lock:
             if kind == "message" and sum(1 for i in self._items if i.kind == "message") >= self.max_messages:
                 return None
@@ -210,10 +219,15 @@ class SessionQueue:
             return sorted(self._items, key=_key)
 
     def drop_item(self, item_id: int) -> bool:
-        """Remove one item by id, waiting or in flight."""
+        """Remove one WAITING item by id.
+
+        An in-flight steer is refused (like ``edit``/``up``): it belongs to the
+        running turn, which may still commit it, so dropping it here would lose
+        the user's correction. ``False`` means nothing was removed.
+        """
         with self._lock:
             item = next((i for i in self._items if i.id == item_id), None)
-            if item is None:
+            if item is None or item.in_flight:
                 return False
             self._items.remove(item)
             subscribers = list(self._subscribers)

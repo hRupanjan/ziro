@@ -130,7 +130,7 @@ def is_stop_command(line: str) -> bool:
 SAFE_WHILE_BUSY_COMMANDS = frozenset({
     "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
     "user", "voice", "agent", "model", "capability", "cap", "new", "sidebar",
-    "mode", "tasks", "lsp", "fork", "side",
+    "mode", "tasks", "lsp", "fork", "side", "steer", "queue",
 })
 
 
@@ -155,6 +155,25 @@ def _stop(session: ChatSession, arg: str, console: Console) -> CommandResult:
         console.print("[meta]■ stopped[/meta]")
     else:
         console.print("[dim]Nothing is running.[/dim]")
+    return CommandResult()
+
+
+# ----- the session queue (registered for help only) -----
+
+def _steer(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/steer: handled by the interactive front-ends, which own the session queue.
+
+    Registered for ``/help`` and the suggestion list only: this handler is given
+    the ``ChatSession``, which holds neither the queue nor the "a turn is
+    running" flag, so the TUI and the REPL branch on the command name before
+    dispatching it here."""
+    console.print("[dim]/steer is handled by the interactive front-end.[/dim]")
+    return CommandResult()
+
+
+def _queue(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/queue: handled by the interactive front-ends (see ``_steer``)."""
+    console.print("[dim]/queue is handled by the interactive front-end.[/dim]")
     return CommandResult()
 
 
@@ -2431,6 +2450,17 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("stop", "Stop the turn that is currently running.", _stop,
                 usage="/stop", aliases=("halt",), category="control")
+    )
+    registry.register(
+        # interactive_only: the front-ends own the queue, so a headless run has
+        # nothing to steer and nothing to list.
+        Command("steer", "Correct the running turn at its next safe point.", _steer,
+                usage="/steer <message>", interactive_only=True, category="session")
+    )
+    registry.register(
+        Command("queue", "List, drop, edit or reorder the waiting session queue.", _queue,
+                usage="/queue [drop <id|all>|edit <id> <text>|up <id>]",
+                interactive_only=True, category="session")
     )
     registry.register(
         Command("save", "Save the transcript to a file.", _save, usage="/save [path]",

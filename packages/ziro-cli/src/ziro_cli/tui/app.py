@@ -52,6 +52,14 @@ from ziro_cli.tui.widgets import log_escape as markup_escape
 
 from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 from ziro.queue.session import QueueItem, SessionQueue, TurnSteers
+from ziro_cli.commands.queue_cmds import (
+    STEER_USAGE,
+    SUBAGENT_STEER_REFUSED,
+    apply_queue,
+    dropped_steers_notice,
+    parse_steer,
+    queue_steer,
+)
 from ziro_cli.tui.messages import (
     BusyChanged,
     ModeChanged,
@@ -66,6 +74,7 @@ from ziro_cli.tui.messages import (
     UsageChanged,
 )
 from ziro_cli.tui.modals import ApprovalModal, PlanApprovalModal, QuestionModal, QueueModal, ResumeTurnModal
+from ziro_cli.tui.queue_panel import QueuePanel
 from ziro_cli.tui.store import UIStore
 from ziro_cli.tui.theme import apply_theme
 from ziro.io.turn_stream import StreamEvent, TurnStream  # torch/config-free
@@ -271,6 +280,10 @@ class ZiroTUI(App):
         # auto-re-invokes and steers. Built here with the default cap: boot mode has no
         # runner or profile yet, and attach_runner() then reads the agent's cap.
         self._queue = SessionQueue()
+        # F58 Task 7: the panel above the input follows the queue. Every
+        # ``on_change`` caller runs on the UI thread (``take``/``drop`` fire
+        # none), so the refresh is direct; it hides itself when the queue empties.
+        self._queue_panel_off = self._queue.on_change(self._refresh_queue_panel)
         # @ path picker: lazy index + single-flight background rebuild.
         self._path_index: "PathIndex | None" = None
         self._path_rebuild_running = False
@@ -381,6 +394,18 @@ class ZiroTUI(App):
         except Exception as exc:  # noqa: BLE001 - a config read never blocks the attach
             self._queue.max_messages = 16
             logger.warning("the agent's queue cap could not be read (using 16): {}", exc)
+
+    def _refresh_queue_panel(self) -> None:
+        """F58 Task 7: repaint the queue panel from the session queue.
+
+        Runs on the UI thread (every ``SessionQueue.on_change`` caller does), so
+        it touches the widget directly. Before the panel is mounted (boot mode)
+        and after the shell is gone there is nothing to paint, and the panel reads
+        the queue itself when it mounts."""
+        try:
+            self.query_one(QueuePanel).refresh_queue()
+        except Exception:  # noqa: BLE001 - no DOM yet, or a shutting-down shell
+            pass
 
     def attach_runner(self, runner: "TurnRunner") -> None:
         """F26: hand the built engine to the booted shell (called via
@@ -652,6 +677,8 @@ class ZiroTUI(App):
                     arg_providers, paths_provider=self._project_paths, id="suggestions",
                 )
                 yield WorkingIndicator(id="working")
+                # F58 Task 7: the waiting queue, hidden while it is empty.
+                yield QueuePanel(self._queue, id="queue-panel")
                 yield ChatInput(
                     placeholder="Message. Enter to send, Shift+Enter for newline "
                                 "(/ for commands, ↑↓ to pick, Tab to complete, "
@@ -722,6 +749,7 @@ class ZiroTUI(App):
         for off in self._queue_off:
             off()
         self._queue_off.clear()
+        self._queue_panel_off()
 
     # ---- reactive store message handlers ----
 
@@ -2398,6 +2426,15 @@ class ZiroTUI(App):
         # Past here every command touches the engine; _handle_command is only reached
         # via _dispatch_line when build_ready, so the runner is set.
         assert self.runner is not None
+        # F58 Task 7: the two session-queue commands are front-end branches (the
+        # queue and "a turn is running" live here, not on the registry's session).
+        if name == "steer":
+            await self._steer_command(arg, log, await_turn=await_turn)
+            return True
+        if name == "queue":
+            for row in apply_queue(self._queue, arg):
+                log.write(f"[dim]{markup_escape(row)}[/dim]")
+            return True
         # Track J: `/plugins` (or `/plugin`) with no subcommand — or `list` — opens the
         # scrollable plugin panel instead of printing into the transcript. Every other
         # subcommand (install/confirm/enable/marketplace/…) falls through to the shared
@@ -3306,6 +3343,27 @@ class ZiroTUI(App):
             if self._build_ready and self._queue.has_ready():
                 self.call_after_refresh(self._drain_pending)  # lines typed meanwhile were queued: they run now, in order
 
+    async def _steer_command(self, arg: str, log: "TranscriptLog", *, await_turn: bool) -> None:
+        """``/steer <text>`` (F58): queue a correction for the running turn.
+
+        Idle there is no turn to correct, so the text is sent straight to a turn
+        as a NORMAL message: it never goes through command parsing, so a steer
+        whose text starts with ``/`` or ``#`` reaches the model instead of the
+        command table. With a leading ``@handle`` the command only refuses
+        (F47 replaces that branch with child steering).
+        """
+        address, text = parse_steer(arg)
+        if address is not None:
+            log.write(f"[yellow]{SUBAGENT_STEER_REFUSED}[/yellow]")
+            return
+        if not text:
+            log.write(f"[dim]{STEER_USAGE}[/dim]")
+            return
+        if self._turn_running:
+            log.write(f"[dim]{markup_escape(queue_steer(self._queue, text))}[/dim]")
+            return
+        await self._run_plain_line(text, await_turn=await_turn)
+
     def _side_command(self, arg: str, log: "TranscriptLog") -> None:
         """/side [question] (F44): answer over the settled checkpoint in an overlay. Runs
         beside a turn (``side`` is safe-while-busy): never touches ``_busy``, never queues."""
@@ -3412,10 +3470,22 @@ class ZiroTUI(App):
 
         log = self.query_one(TranscriptLog)
         thread_before = getattr(self.runner, "thread_id", None)
+        # F58 Task 7: `/agent` keeps the thread id (and the flavour guard can
+        # redirect the requested agent), so the switch is detected on the id
+        # RESOLVED after the coro, not on what the command asked for.
+        agent_before = getattr(getattr(self.runner, "profile", None), "agent_id", None)
+        dropped_steers = 0
         try:
             await self._submit(coro)
-            if getattr(self.runner, "thread_id", None) != thread_before:
+            thread_after = getattr(self.runner, "thread_id", None)
+            agent_after = getattr(getattr(self.runner, "profile", None), "agent_id", None)
+            if thread_after != thread_before:
                 self._drop_monitor_ui_state()  # the old thread's lines are not this one's
+            if thread_after != thread_before or agent_after != agent_before:
+                # The steers, re-invokes and wakes belong to the thread/agent that
+                # was left; typed lines keep their place. One clear covers /thread,
+                # /new, /user, /agent and /fork (every switch funnels through here).
+                dropped_steers = self._queue.clear({"steer", "reinvoke", "wake"})
             self._path_index = None  # agent may have changed: re-read fs policy
             if clear:
                 log.clear()
@@ -3431,6 +3501,8 @@ class ZiroTUI(App):
             #                              new model's budget (denominator changed)
             assert self.runner is not None  # _switch is command-only (build_ready)
             log.write(f"[green]{notice}[/green]  [dim]({self.runner.thread_id})[/dim]")
+            if dropped_steers:
+                log.write(f"[dim]{dropped_steers_notice(dropped_steers)}[/dim]")
             if replay_history:
                 await self._replay_history()  # A3: show the resumed thread's history
         except ValueError as exc:  # ModelSwitchRefused carries a plugin hook's reason
@@ -3577,6 +3649,16 @@ class ZiroTUI(App):
         ]
         target.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
         log.write(f"[dim]Saved {len(rows)} messages → {target}[/dim]")
+
+    @property
+    def _turn_running(self) -> bool:
+        """F58: a turn is running (or its worker is scheduled) in this front-end.
+
+        The one definition ``/steer`` keys on: ``_busy`` covers a turn (and a
+        switch, which has no turn to correct, as the spec's definition says),
+        ``_turn_scheduled`` a turn whose worker has not had its first slice yet.
+        """
+        return self._busy or self._turn_scheduled
 
     @property
     def _turn_scheduled(self) -> bool:

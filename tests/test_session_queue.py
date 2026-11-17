@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 
+import pytest
 from langchain_core.messages import HumanMessage
 
 from ziro.graph.steer import Steer, SteerSource
@@ -360,6 +361,34 @@ def test_drop_item_removes_a_wake():
     q = SessionQueue()
     w = q.put("wake", HumanMessage("w"))
     assert q.drop_item(w.id) and len(q) == 0
+
+
+# --------------------------------------------------------------------------- #
+# Carried from the Task 1 review
+# --------------------------------------------------------------------------- #
+def test_drop_item_refuses_an_in_flight_steer():
+    """A steer the running turn has taken belongs to that turn: /queue cannot
+    drop it (like edit/up), so the turn's correction is never silently lost.
+    Once the turn settles it back to waiting, the drop works."""
+    q = SessionQueue()
+    s = q.put("steer", "s")
+    handle = q.begin_turn()
+    handle.take()  # in flight
+    assert q.drop_item(s.id) is False
+    assert [(i.id, i.in_flight) for i in q.items()] == [(s.id, True)]
+    q.settle(handle, set())  # undelivered: back to waiting
+    assert q.drop_item(s.id) is True and len(q) == 0
+
+
+def test_a_steer_payload_must_be_text():
+    """A steer is the user's plain text: a HumanMessage here would have been sent
+    to the model as its repr, so put() refuses the payload outright."""
+    q = SessionQueue()
+    with pytest.raises(TypeError):
+        q.put("steer", HumanMessage("fix it"))
+    assert q.items() == [] and len(q) == 0
+    # The other kinds still take a prepared HumanMessage (a wake or a re-invoke).
+    assert q.put("wake", HumanMessage("w")) is not None
 
 
 # --------------------------------------------------------------------------- #

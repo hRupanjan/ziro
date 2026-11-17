@@ -959,12 +959,15 @@ def test_both_entry_points_use_register_builtins():
     # (Task 9, Spec B) shows/switches the agent's execution mode. D91 restores
     # /theme (the UI theme list) as a dedicated command.
     # F44 adds /fork (session branch) and /side (tool-less side question).
+    # F58 Task 7 adds /steer and /queue: registered here for /help and the
+    # suggestion list only (the front-ends own the queue and the turn flag).
     assert {c.name for c in r1.all()} == {
         "help", "agent", "thread", "model", "img", "save", "quit",
         "voice", "think", "mcp", "skills", "stop",
         "capability", "user", "settings", "reload-skills",
         "plugins", "reload-plugins", "new", "memory", "scratch", "sidebar",
         "mode", "tasks", "clear", "compact", "output-style", "theme", "lsp", "fork", "side",
+        "steer", "queue",
     }
 
 
