@@ -99,6 +99,11 @@ def build_policy(
     deny_write: list[Path] = [
         workspace / ".git" / "hooks",
         workspace / ".git" / "config",
+        # A submodule keeps its own hooks under ``.git/modules/<name>/hooks``,
+        # which is not beneath ``.git/hooks``; denying the modules store keeps a
+        # planted hook out of the next git command that runs there (F53 task 5:
+        # ``test_write_git_modules_hooks_fails``).
+        workspace / ".git" / "modules",
         workspace / ".github",
         workspace / ".ziro",
     ]

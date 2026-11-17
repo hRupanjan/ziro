@@ -103,6 +103,61 @@ jobs:
           recreate: true
           path: code-coverage-results.md
 
+  # The F53 escape suite (tests/sandbox) drives the real `run_shell` through the
+  # real srt on Linux and macOS. It is skipped without a working srt, so the job
+  # sets ZIRO_REQUIRE_SANDBOX=1: a skip fails it. On Linux, Ubuntu 24.04's AppArmor
+  # restriction on unprivileged user namespaces makes every sandboxed command fail,
+  # so the sysctl is lowered for the runner. Deliberately not part of the `test`
+  # job: it needs Node, srt and native sandbox dependencies that the Python suite
+  # must not require.
+  sandbox:
+    name: sandbox escape suite (${{ matrix.os }})
+    if: github.event_name != 'schedule'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0        # hatch-vcs needs full history + tags to resolve the version
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install srt
+        run: npm install -g @anthropic-ai/sandbox-runtime@0.0.83
+
+      - name: Install bubblewrap, socat and ripgrep
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap socat ripgrep
+
+      - name: Allow unprivileged user namespaces
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --all-packages
+
+      - name: Run the escape suite
+        env:
+          ZIRO_REQUIRE_SANDBOX: '1'
+        run: uv run pytest tests/sandbox -q
+
   # The real ziro driven over a PTY against a scripted model (tests/e2e/hermetic). Slow (about 8 s per launched
   # ziro) and timing sensitive on a 2-core runner, so it never gates a PR: it runs on pushes to master, nightly and
   # on demand, without coverage. The TUI tests skip here (no tui-test CLI on the runner); the REPL and pipe ones run.

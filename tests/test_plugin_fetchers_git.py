@@ -68,7 +68,10 @@ def test_run_git_is_non_interactive(monkeypatch):
         returncode = 0
 
         def __init__(self, cmd, **kw):
-            seen.update(cmd=cmd, env=kw["env"], new_session=kw["start_new_session"])
+            # ``git_version()`` is process-cached but runs on a cold cache first,
+            # and it calls ``git version`` without an ``env`` or
+            # ``start_new_session``: record whatever this call actually passed.
+            seen.update(cmd=cmd, env=kw.get("env"), new_session=kw.get("start_new_session"))
 
         def communicate(self, timeout=None):
             seen["timeout"] = timeout

@@ -622,8 +622,11 @@ def check_plugin_mcp() -> list[Issue]:
 # Spec 4.2: what an srt boundary cannot express. The doctor lists each one with
 # the gaps of spec 4.4, so a sandbox user knows what it does not cover.
 SANDBOX_LIMITS = (
-    ".git stays readable, and writable except hooks and config: "
+    ".git stays readable, and writable except hooks, config and modules: "
     "git remote add and git push -u write .git/config and fail",
+    "in a git worktree .git is a file, so the deny entries under .git/ do not apply "
+    "and the worktree's real git dir (outside the write roots) is where git writes: "
+    "a commit made inside the sandbox fails",
     "policy files outside <root>/.ziro (*_policy.yaml, permissions.yaml, hooks.yaml) "
     "are not write-protected",
     "on Linux a read-deny glob covers only files that exist when the command is wrapped",
