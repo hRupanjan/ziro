@@ -253,8 +253,11 @@ class Agent:
         Safe from any thread (a host thread steering while the turn runs on the
         event loop is the normal case). A steer that arrives after the turn's last
         model call is handed back rather than dropped: in
-        ``TurnResult.undelivered_steers`` for ``aturn``/``achat``, and as one last
+        ``TurnResult.undelivered_steers`` for ``aturn``, and as one last
         ``{"type": "undelivered_steers", "steers": [...]}`` event for ``astream``.
+        ``achat``/``chat`` return only the reply, so a late steer there cannot be
+        handed back: it is dropped and a warning is logged. Use ``aturn`` or
+        ``astream`` when late steers matter.
         """
         with self._steer_lock:
             if not self._steer_turns:
@@ -414,6 +417,14 @@ class Agent:
         self, message: str, *, attach: Optional[list[str]] = None, user: Optional[str] = None
     ) -> str:
         result = await self.aturn(message, attach=attach, user=user)
+        if result.undelivered_steers:
+            from loguru import logger
+
+            logger.warning(
+                "{} steer(s) arrived after the turn's last model call and were dropped "
+                "(achat returns only the reply; use aturn or astream to get them back)",
+                len(result.undelivered_steers),
+            )
         return result.reply
 
     def chat(

@@ -740,8 +740,9 @@ re-registers tools through existing seams — **no graph-topology or `AgentState
   plain turn, never through command parsing). SDK: `Agent.steer(text) -> bool` puts a steer on the agent's
   OWN steers-only queue and returns `True` only while `aturn`/`achat`/`astream` is running (never sends a
   message itself); with no consumer for a late steer, leftovers come back in
-  `TurnResult.undelivered_steers` (and, for `astream`, as one final
-  `{"type": "undelivered_steers", "steers": [...]}` event before it ends).
+  `TurnResult.undelivered_steers` from `aturn` (and, for `astream`, as one final
+  `{"type": "undelivered_steers", "steers": [...]}` event before it ends). `achat`/`chat` return only
+  the reply, so a late steer there is dropped with a logged warning.
 
 ## Plugins — Track J (F32–F36, F39–F42; `ziro/plugins/`)
 

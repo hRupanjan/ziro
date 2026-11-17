@@ -243,3 +243,27 @@ def test_late_steer_in_undelivered_steers(make_agent):
     assert agent._steer_queue.count() == 0
     assert runner.steer_source is None
     assert agent.steer("between turns") is False
+
+
+def test_late_steer_in_chat_is_logged_not_silent(make_agent):
+    """`chat` returns only the reply: a late steer cannot be handed back, so the
+    drop is logged rather than silent."""
+    from loguru import logger
+
+    agent = make_agent()
+    runner = agent._runner
+    assert isinstance(runner, _FakeRunner)
+
+    async def body(runner: _FakeRunner, on_event) -> None:
+        assert agent.steer("too late") is True
+
+    runner.body = body
+    messages: list[str] = []
+    sink = logger.add(lambda m: messages.append(str(m)), level="WARNING")
+    try:
+        agent.chat("create calc.py")
+    finally:
+        logger.remove(sink)
+    assert any("1 steer(s)" in m and "dropped" in m for m in messages)
+    assert agent._steer_queue.count() == 0
+
