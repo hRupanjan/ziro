@@ -605,7 +605,10 @@ processes get an env allowlist (`hooks/cc.py::_ENV_ALLOW`: OS basics, locale, pr
 `plugins/text.strip_ansi` is THE one sanitiser of plugin text (monitor lines, LSP text, hook notices). TUI `TranscriptLog` writes go through `widgets.log_escape` (Rich: a backslash run before `[` or the end of the text is doubled; `escape_markup` stays for Textual `Static`s). `ziro -p --json` output has a `display_reply` key (the reply after MessageDisplay hooks).
 
 Hook chain and handlers (PR 3, Task 20): `session_start`/`pre_turn` fire from the `hooks` context provider
-(`HooksContextProvider`, key `hooks`, order 15); a `pre_turn` deny ends the turn via `TurnBlocked`. Chain order per
+(`HooksContextProvider`, key `hooks`, order 15); a `pre_turn` deny ends the turn via `TurnBlocked`. F58: each
+steer also fires `pre_turn` (UserPromptSubmit) from `agent_node`, with `event_data={"prompt": <steer text>,
+"steer": True}`; a deny drops only that steer, its notices reach `turn_notices`, its context is not injected,
+and lifecycle observers see one unmarked `pre_turn` per steer (a hook must read `event_data["steer"]`). Chain order per
 event: code hooks (`Hook`, `agent.events` deciding subscribers), native YAML hooks, then plugin Claude Code hooks
 concurrently with the results merged (D50). `parallel: true` on a YAML `HookSpec` or a code `Hook` runs that event's
 marked hooks as one concurrent group at the first one's position (`hooks/runner.py::parallel_plan`, `merge_parallel`:
@@ -729,8 +732,9 @@ re-registers tools through existing seams — **no graph-topology or `AgentState
   `close_turn`, `settle(handle, delivered_tokens)`, `items`/`drop_item`/`edit`/`up`, message cap,
   `queue_policy.deliver_when: turn_end|all_idle`). `ziro/graph/steer.py` (`Steer` with a uuid `token`,
   `SteerSource`, `steer_message`, `strip_steer_note`): `agent_node` takes steers only through
-  `configurable["steer_source"]` at the top of every model call, runs the input guard on the text (a
-  blocked steer is `drop`ped with a `turn_notices` line), and writes the tokens it delivered to
+  `configurable["steer_source"]` at the top of every model call, runs the input guard and then the
+  `pre_turn`/UserPromptSubmit hooks on the text (`event_data["steer"] = True`; a blocked steer is `drop`ped
+  with a `turn_notices` line), and writes the tokens it delivered to
   `steers_delivered` in the SAME update as the messages. The fixed note rides in the message, never the
   system prompt, so the cached prefix holds. Turn end order is fixed: `close_turn(handle)` BEFORE any
   token read, then `settle(handle, runner.last_delivered_tokens)` in a nested `finally` (the runner reads

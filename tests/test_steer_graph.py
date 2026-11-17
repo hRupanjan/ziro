@@ -59,12 +59,14 @@ def _block_steer_hook(ctx: HookContext) -> HookDecision:
 
 
 _steer_hook_prompts: list[str] = []
+_steer_hook_flags: list[bool] = []
 _hook_events: list[str] = []
 
 
 def _record_steer_hook(ctx: HookContext) -> HookDecision:
     _steer_hook_prompts.append(str(ctx.event_data.get("prompt") or ""))
-    return HookDecision(context="hook context")
+    _steer_hook_flags.append(ctx.event_data.get("steer") is True)
+    return HookDecision(context="hook context", notices=["checked the steer"])
 
 
 def _record_event_hook(ctx: HookContext) -> HookDecision:
@@ -282,6 +284,7 @@ def test_hook_blocked_steer_dropped_with_notice() -> None:
 def test_hook_sees_the_steer_text_and_allows_it() -> None:
     """The hook runs on the steer's own text (not the turn's prompt) and its allow delivers."""
     _steer_hook_prompts.clear()
+    _steer_hook_flags.clear()
     q = SessionQueue()
     handle = q.begin_turn()
     item = q.put("steer", "use pytest")
@@ -295,6 +298,8 @@ def test_hook_sees_the_steer_text_and_allows_it() -> None:
     update = node({"messages": [HumanMessage("go")], "active_tools": []}, _cfg(steer_source=handle))
 
     assert _steer_hook_prompts == ["use pytest"]
+    assert _steer_hook_flags == [True]  # the hook is told this is a steer, not a new turn
+    assert "checked the steer" in update["turn_notices"]  # a hook notice reaches the user
     assert _steer_texts(model.requests[0]) == ["use pytest"]
     assert update["steers_delivered"] == [item.token]
 

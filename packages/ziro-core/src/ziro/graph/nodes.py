@@ -546,11 +546,13 @@ def make_agent_node(
                 # (pre_turn fails closed, as it does for a typed prompt). Its
                 # context text is not injected for a steer: a turn-start hook's
                 # context rides the system prompt, and the cached prefix is frozen
-                # for the turn.
+                # for the turn. ``event_data["steer"]`` tells a hook this is a steer
+                # inside a running turn, not the start of a new one.
                 outcome = runner.run(
                     HookEvent.pre_turn,
-                    _hook_ctx(HookEvent.pre_turn, event_data={"prompt": steer.text}),
+                    _hook_ctx(HookEvent.pre_turn, event_data={"prompt": steer.text, "steer": True}),
                 )
+                steer_notices.extend(outcome.notices)
                 if outcome.verb in ("deny", "interrupt"):
                     steer_source.drop(steer.id)
                     steer_notices.append(
