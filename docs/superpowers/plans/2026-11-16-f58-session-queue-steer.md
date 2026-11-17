@@ -38,6 +38,7 @@
 - **The TUI builds its queue before it has a profile** and sets `max_messages` in `attach_runner` (boot mode has no runner).
 - **`/steer` and `/queue` are front-end branches**, registered only for help and suggestions, because a registry handler receives only `runner`.
 - **`Agent.achat`/`chat` cannot hand back a late steer** (they return only the reply). `steer()` still returns `True` during them; a steer that arrives after the last model call is dropped with a logged warning. `aturn` and `astream` hand it back (spec 4.6 names `TurnResult.undelivered_steers`).
+- **A steer passes `UserPromptSubmit` hooks at the seam** (user decision 2026-11-17; the spec names only the input guard). Guard first, then the hook; a block drops the steer with a `steer blocked by hook: <reason>` notice.
 
 ## Review Focus
 
