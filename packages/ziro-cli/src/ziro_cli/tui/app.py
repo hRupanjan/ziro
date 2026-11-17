@@ -1258,7 +1258,7 @@ class ZiroTUI(App):
         loop = asyncio.get_running_loop()
         done = asyncio.Event()
         result: "asyncio.Future[T]" = loop.create_future()
-        holder: dict[str, "asyncio.Task[Any] | None"] = {"task": None}
+        holder: dict[str, "asyncio.Task[T] | None"] = {"task": None}
         requested = False
 
         def _cancel() -> None:
@@ -1283,13 +1283,13 @@ class ZiroTUI(App):
             holder["task"] = task
             task.add_done_callback(_finished_elsewhere)
 
-        def _finished_elsewhere(task: "asyncio.Task[Any]") -> None:
+        def _finished_elsewhere(task: "asyncio.Task[T]") -> None:
             try:
                 loop.call_soon_threadsafe(_finish, task)  # the UI loop may be closed at exit
             except RuntimeError:
                 pass
 
-        def _finish(task: "asyncio.Task[Any]") -> None:
+        def _finish(task: "asyncio.Task[T]") -> None:
             if not result.done():
                 if task.cancelled():
                     result.cancel()
@@ -1699,7 +1699,10 @@ class ZiroTUI(App):
                 cancel()
             return
         if self._settling:
-            return  # the turn's shared finally is settling; cancelling it would drop the settle
+            # The turn itself is over and its shared finally is settling the queue;
+            # cancelling it would drop the settle. Report, never silent.
+            self._write_stop_line("■ stopping")
+            return
         # A macro run has no done signal, and a signalled turn whose graph task already
         # returned may still be finishing in the worker (the display hook, voice
         # read-back): cancel the worker as before. Only the default group: the modal

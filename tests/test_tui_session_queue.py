@@ -442,6 +442,37 @@ async def test_second_stop_during_wait_does_not_wedge(monkeypatch):
             await _release(pilot, runner)
 
 
+async def test_stop_during_settle_window_reports(monkeypatch):
+    """A /stop landing while the turn's finally settles says so, never nothing."""
+    with _graph_loop_thread() as loop:
+        runner = _SteerRunner(reply="ok", hold_calls=0)
+        app = ZiroTUI(runner, graph_loop=loop)
+        settling = asyncio.Event()
+        settle_gate = asyncio.Event()
+        original = ZiroTUI._delivered_tokens
+
+        async def slow_settle(self, resolved):
+            settling.set()
+            await settle_gate.wait()
+            return await original(self, resolved)
+
+        monkeypatch.setattr(ZiroTUI, "_delivered_tokens", slow_settle)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            _type(app, "hello")
+            await pilot.press("enter")
+            assert await _until(pilot, settling.is_set, timeout=3)
+            assert app._turn_active and app._settling and not app._stopping
+
+            app.action_stop_turn()  # inside the settle: report, do not cancel it
+            assert "stopping" in _transcript_text(app).lower()
+            assert app._stopping is False
+
+            settle_gate.set()
+            assert await _until(pilot, lambda: not app._turn_active, timeout=3)
+            assert app._settling is False
+
+
 @dataclass
 class _SlowDisplayRunner(_SteerRunner):
     """The graph part returns at once; the display hook then holds the turn open."""

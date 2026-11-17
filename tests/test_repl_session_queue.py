@@ -26,15 +26,17 @@ from ziro_cli.main import _next_queue_item, _queue_line, _settle_repl_turn
 
 
 class _Graph:
-    """A graph whose turn state is canned, or unreadable."""
+    """A graph whose turn state is canned, unreadable, or aborted."""
 
-    def __init__(self, values: dict | None = None, *, raises: bool = False) -> None:
+    def __init__(self, values: dict | None = None, *, raises: bool | BaseException = False) -> None:
         self._values = values if values is not None else {}
         self._raises = raises
         self.reads = 0
 
     async def aget_state(self, config: dict) -> SimpleNamespace:
         self.reads += 1
+        if isinstance(self._raises, BaseException):
+            raise self._raises
         if self._raises:
             raise RuntimeError("the thread's state is unreadable")
         return SimpleNamespace(values=self._values)
@@ -166,3 +168,19 @@ async def test_repl_unreadable_state_restores_steer_and_logs():
 
     assert [(item.kind, item.in_flight) for item in queue.items()] == [("steer", False)]
     assert any("steer" in record.lower() for record in records), records
+
+
+async def test_repl_settle_reraises_an_aborted_token_read_after_settling():
+    """A cancellation during the token read still settles, and then propagates."""
+    queue = SessionQueue()
+    queue.put("steer", "keep me")
+    handle = queue.begin_turn()
+    assert len(handle.take()) == 1
+
+    session = _Session(_Graph(raises=asyncio.CancelledError()))
+    with pytest.raises(asyncio.CancelledError):
+        await _settle_repl_turn(queue, handle, session)  # type: ignore[arg-type]
+
+    assert session.graph.reads == 1
+    assert [(item.kind, item.in_flight) for item in queue.items()] == [("steer", False)]
+    assert handle.take() == []  # closed: no step takes a steer after the turn

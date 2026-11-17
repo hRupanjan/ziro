@@ -338,24 +338,30 @@ async def _settle_repl_turn(
     every other one this handle took goes back to the front of the queue - a turn
     that failed to deliver loses nothing. The settle is unconditional (a nested
     ``finally``): a failed read means nothing is known to be delivered, never that
-    the handle stays open with its steers stuck in flight."""
+    the handle stays open with its steers stuck in flight. A cancellation during
+    the read still settles, then propagates: swallowing it would hide the abort."""
     from loguru import logger
 
     queue.close_turn(handle)  # no steer is taken after this point
     tokens: set[str] = set()
+    pending: BaseException | None = None
     try:
         try:
             assert session.graph is not None  # built by rebuild_for_agent at startup
             snapshot = await session.graph.aget_state(session.config)
             values = (snapshot.values if snapshot is not None else None) or {}
             tokens = set(values.get("steers_delivered") or [])
-        except BaseException as exc:  # a token read must never break a turn end
+        except Exception as exc:  # a token read must never break a turn end
             logger.opt(exception=exc).warning(
                 "the delivered steer tokens could not be read at turn end; "
                 "an undelivered steer may run twice"
             )
+        except BaseException as exc:  # CancelledError / KeyboardInterrupt: settle, then re-raise
+            pending = exc
     finally:
         queue.settle(handle, tokens)
+    if pending is not None:
+        raise pending
 
 
 async def chat(
