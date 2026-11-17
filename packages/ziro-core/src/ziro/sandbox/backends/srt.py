@@ -1,0 +1,221 @@
+"""The ``srt`` backend: Anthropic's sandbox-runtime for Linux and macOS.
+
+``available()`` is the static check (the doctor and ``system_info``): no probe,
+no side effect. ``ready()`` runs before a command and adds what only a live run
+can tell you: a policy-specific settings file is accepted by ``srt``, and the
+kernel really lets it start a sandbox. A success is cached by the settings
+file's content hash; a failure is not, so every later command retries and
+refuses again (installing ``srt`` mid-session works without a restart).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from ziro.sandbox.models import (
+    Availability,
+    SandboxPolicy,
+    SandboxUnavailable,
+    Wrapped,
+)
+from ziro.sandbox.policy import render_srt_settings, write_settings
+
+# Tested minimums (spec 4.3). A newer version passes; the doctor warns.
+SRT_MIN_VERSION = (0, 0, 83)
+NODE_MIN_VERSION = (22, 12, 0)
+TESTED_SRT = "0.0.83"
+SRT_INSTALL = f"npm install -g @anthropic-ai/sandbox-runtime@{TESTED_SRT}"
+
+VERSION_TIMEOUT_S = 5
+PROBE_TIMEOUT_S = 15
+
+# Spec 4.4, verbatim: what an srt boundary does not cover.
+SRT_GAPS = (
+    "reads outside the deny list are allowed",
+    "MCP servers, hooks and LSP servers run on the host",
+    "traffic to an allowed domain is not inspected",
+    "tools that ignore HTTP(S)_PROXY, and all UDP, have no network",
+    "nested sandboxes (rootless podman, Chromium) fail",
+)
+
+_LINUX_TOOLS = (("bwrap", "bubblewrap"), ("socat", "socat"), ("rg", "ripgrep"))
+
+
+def _platform() -> str:
+    """The platform to check (a function so tests can fake it)."""
+    return sys.platform
+
+
+def _parse_version(text: str) -> tuple[int, int, int] | None:
+    match = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", text)
+    if match is None:
+        return None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3) or 0))
+
+
+def _within(child: Path, parent: Path) -> bool:
+    return child == parent or child.is_relative_to(parent)
+
+
+def _wrap_env(scratch: str, env: dict[str, str]) -> dict[str, str]:
+    """The child environment: ``TMPDIR`` under the scratch write root."""
+    wrapped = dict(env)
+    if scratch:
+        tmp = Path(scratch).resolve() / "tmp"
+        tmp.mkdir(parents=True, exist_ok=True, mode=0o700)
+        wrapped["TMPDIR"] = str(tmp)
+    return wrapped
+
+
+def _probe_reason(proc: subprocess.CompletedProcess[str]) -> str:
+    detail = next(
+        (line.strip() for line in (proc.stderr or "").splitlines() if line.strip()), ""
+    )
+    suffix = f": {detail[:300]}" if detail else ""
+    return (
+        f"srt could not start the probe (exit {proc.returncode}){suffix}; "
+        "if user namespaces are refused, set kernel.apparmor_restrict_unprivileged_userns=0"
+    )
+
+
+class SrtBackend:
+    name = "srt"
+
+    def __init__(self, user_root: Path) -> None:
+        # The settings files live here, so it must stay outside every write root.
+        self.user_root = Path(user_root).resolve()
+        # The srt version the last ``available()`` saw, for the doctor's
+        # "newer than tested" warning.
+        self.version: str | None = None
+        self._verified: set[str] = set()
+
+    def available(self) -> Availability:
+        if _platform() == "win32":
+            return self._no("srt is not supported on Windows; use backend: template or WSL")
+
+        srt = shutil.which("srt")
+        if srt is None:
+            return self._no(f"srt is not installed; run: {SRT_INSTALL}")
+        node = shutil.which("node")
+        if node is None:
+            return self._no("node is not installed; install Node 22.12 or newer")
+
+        node_raw = self._version([node, "--version"])
+        node_version = _parse_version(node_raw) if node_raw is not None else None
+        if node_version is None:
+            return self._no("could not read the node version; install Node 22.12 or newer")
+        if node_version < NODE_MIN_VERSION:
+            return self._no(f"node {node_raw} is older than 22.12; upgrade Node")
+
+        srt_raw = self._version([srt, "--version"])
+        srt_version = _parse_version(srt_raw) if srt_raw is not None else None
+        if srt_version is None:
+            return self._no(f"could not read the srt version; run: {SRT_INSTALL}")
+        if srt_version < SRT_MIN_VERSION:
+            return self._no(f"srt {srt_raw} is older than {TESTED_SRT}; run: {SRT_INSTALL}")
+        self.version = srt_raw
+
+        if _platform().startswith("linux"):
+            for tool, package in _LINUX_TOOLS:
+                if shutil.which(tool) is None:
+                    return self._no(
+                        f"{tool} is not installed; run: sudo apt-get install {package}"
+                    )
+        return Availability(True, "", SRT_GAPS)
+
+    async def ready(
+        self, policy: SandboxPolicy, *, root: Path, scratch: str, env: dict[str, str]
+    ) -> Availability:
+        # Every call: the sandbox must not be able to replace its own policy or
+        # the srt binary, and srt cannot express open network.
+        for label, raw in (("user_root", self.user_root), ("srt", shutil.which("srt"))):
+            if raw is None:
+                continue
+            path = Path(raw).resolve()
+            if any(_within(path, Path(write_root).resolve()) for write_root in policy.write_roots):
+                if label == "srt":
+                    return self._no(
+                        f"srt at {path} is inside a sandbox write root; "
+                        "install srt outside the workspace"
+                    )
+                return self._no(
+                    f"{path} is inside a sandbox write root; set ZIRO_HOME outside the workspace"
+                )
+        if policy.network == "on":
+            return self._no("srt cannot run with open network; use allowlist")
+
+        try:
+            settings_path = write_settings(render_srt_settings(policy), self.user_root)
+        except OSError as exc:
+            return self._no(f"cannot write the srt settings file: {exc.strerror or exc}")
+
+        key = settings_path.stem
+        if key in self._verified:
+            return Availability(True, "", SRT_GAPS)
+
+        availability = await asyncio.to_thread(self.available)
+        if not availability.ok:
+            return availability
+
+        srt = shutil.which("srt")
+        if srt is None:
+            return self._no(f"srt is not installed; run: {SRT_INSTALL}")
+        try:
+            proc = await asyncio.to_thread(
+                subprocess.run,
+                [srt, "--settings", str(settings_path), "--", "true"],
+                cwd=str(root),
+                env=_wrap_env(scratch, env),
+                capture_output=True,
+                text=True,
+                timeout=PROBE_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired:
+            return self._no(f"the srt probe timed out after {PROBE_TIMEOUT_S}s")
+        except (OSError, subprocess.SubprocessError) as exc:
+            return self._no(f"the srt probe could not start: {exc}")
+        if proc.returncode != 0:
+            return self._no(_probe_reason(proc))
+
+        self._verified.add(key)
+        return Availability(True, "", SRT_GAPS)
+
+    def wrap(
+        self,
+        argv: list[str],
+        policy: SandboxPolicy,
+        *,
+        root: Path,
+        cwd: str | None,
+        scratch: str,
+        env: dict[str, str],
+    ) -> Wrapped:
+        srt = shutil.which("srt")
+        if srt is None:
+            raise SandboxUnavailable(f"srt is not installed; run: {SRT_INSTALL}")
+        settings_path = write_settings(render_srt_settings(policy), self.user_root)
+        return Wrapped(
+            [srt, "--settings", str(settings_path), "--", *argv],
+            _wrap_env(scratch, env),
+        )
+
+    def _version(self, argv: list[str]) -> str | None:
+        try:
+            proc = subprocess.run(
+                argv, capture_output=True, text=True, timeout=VERSION_TIMEOUT_S
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if proc.returncode != 0:
+            return None
+        output = (proc.stdout or "").strip()
+        return output or None
+
+    @staticmethod
+    def _no(reason: str) -> Availability:
+        return Availability(False, reason, SRT_GAPS)

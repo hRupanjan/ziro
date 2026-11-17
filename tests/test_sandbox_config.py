@@ -250,8 +250,8 @@ def test_template_requires_launcher() -> None:
 
 
 def test_old_launcher_config_resolves_template() -> None:
+    from ziro.sandbox.backends.srt import SrtBackend
     from ziro.sandbox.backends.template import TemplateBackend
-    from ziro.sandbox.models import SandboxUnavailable
     from ziro.sandbox.select import backend_kind, resolve_backend
 
     cfg = ShellConfig(enabled=True, mode="sandbox", sandbox_launcher=_LAUNCHER,
@@ -262,10 +262,10 @@ def test_old_launcher_config_resolves_template() -> None:
     assert backend.name == "template"
     assert backend.image == "ziro-pdf:latest"
 
-    # No launcher: the config means srt (task 3 builds it), never the host.
-    with pytest.raises(SandboxUnavailable) as caught:
-        resolve_backend(ShellConfig())
-    assert caught.value.reason == "srt backend not built"
+    # No launcher: the config means srt, never the host.
+    srt_cfg = ShellConfig(enabled=True, mode="sandbox")
+    assert backend_kind(srt_cfg) == "srt"
+    assert isinstance(resolve_backend(srt_cfg), SrtBackend)
 
 
 def test_relative_extra_write_root_rejected() -> None:

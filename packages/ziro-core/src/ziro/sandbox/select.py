@@ -1,14 +1,23 @@
 """Choosing the sandbox backend: the one place that decides.
 
 ``_spawn_shell`` asks here and does not branch on a backend name, so a later
-backend kind (``srt``, or a remote one) is added in this module alone.
+backend kind (a remote one) is added in this module alone.
 """
 
 from __future__ import annotations
 
+import shutil
+from pathlib import Path
+
+from ziro.core.paths import resolve_user_root
+from ziro.sandbox.backends.srt import SrtBackend
 from ziro.sandbox.backends.template import TemplateBackend
 from ziro.sandbox.models import SandboxBackend, SandboxUnavailable
 from ziro.tools.shell_models import ShellConfig
+
+# One backend per (user root, srt install): a changed ZIRO_HOME (tests run in
+# parallel with their own homes) or a newly installed srt gets a fresh one.
+_SRT_BACKENDS: dict[tuple[Path, str | None], SrtBackend] = {}
 
 
 def backend_kind(shell_cfg: ShellConfig) -> str:
@@ -33,5 +42,9 @@ def resolve_backend(shell_cfg: ShellConfig) -> SandboxBackend:
         if not launcher:
             raise SandboxUnavailable("no sandbox launcher is configured")
         return TemplateBackend(launcher, shell_cfg.sandbox_image)
-    # Task 3 builds the srt backend; no released config reaches this branch.
-    raise SandboxUnavailable("srt backend not built")
+    key = (resolve_user_root(), shutil.which("srt"))
+    backend = _SRT_BACKENDS.get(key)
+    if backend is None:
+        backend = SrtBackend(key[0])
+        _SRT_BACKENDS[key] = backend
+    return backend

@@ -14,7 +14,7 @@ import shlex
 import pytest
 
 from ziro.sandbox.backends.template import TemplateBackend
-from ziro.sandbox.models import SandboxPolicy, SandboxUnavailable
+from ziro.sandbox.models import SandboxPolicy
 from ziro.sandbox.select import resolve_backend
 from ziro.tools.shell_models import ShellConfig
 
@@ -87,12 +87,13 @@ def test_select_resolves_the_template_backend():
     assert backend.image == "ziro-pdf:latest"
 
 
-def test_select_refuses_a_sandbox_config_without_a_launcher():
-    cfg = ShellConfig()
-    with pytest.raises(SandboxUnavailable) as caught:
-        resolve_backend(cfg)
-    assert str(caught.value)
-    assert str(caught.value) == caught.value.reason
+def test_select_resolves_the_srt_backend_for_a_config_without_a_launcher():
+    from ziro.sandbox.backends.srt import SrtBackend
+
+    cfg = ShellConfig(enabled=True, mode="sandbox")
+    backend = resolve_backend(cfg)
+    assert isinstance(backend, SrtBackend)
+    assert backend.name == "srt"
 
 
 def test_policy_defaults():
