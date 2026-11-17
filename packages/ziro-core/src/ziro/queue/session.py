@@ -51,7 +51,8 @@ class QueueItem:
     prepared ``HumanMessage`` of a ``reinvoke``/``wake``. ``token`` is the uuid4
     hex ``put`` gives a steer (empty for the other kinds) and is what
     confirmation matches. ``order`` is the explicit order key ``up`` rewrites;
-    it starts equal to ``id``.
+    it starts equal to ``id``. ``hold_exempt`` marks a ``message`` typed while no
+    turn was running: it is delivered at once even under ``hold_messages``.
     """
 
     id: int
@@ -61,6 +62,7 @@ class QueueItem:
     in_flight: bool = False
     token: str = ""
     order: int = 0
+    hold_exempt: bool = False
 
 
 def _key(item: QueueItem) -> tuple[int, int, int]:
@@ -109,12 +111,18 @@ class SessionQueue:
 
     # ---- putting work in ----
 
-    def put(self, kind: Kind, payload: str | HumanMessage) -> QueueItem | None:
+    def put(
+        self, kind: Kind, payload: str | HumanMessage, *, hold_exempt: bool = False
+    ) -> QueueItem | None:
         """Queue one item. ``None`` only when a ``message`` would pass ``max_messages``.
 
         A ``steer`` payload is the user's plain text: anything else would reach
         the model as its ``repr``, so it is refused outright (a ``TypeError``,
         never a silently mangled correction).
+
+        ``hold_exempt`` marks a line typed while no turn was running, so
+        ``hold_messages`` never holds it: the hold is for lines the user typed
+        DURING a turn, not for everything the queue happens to still hold.
         """
         if kind == "steer" and not isinstance(payload, str):
             raise TypeError(
@@ -130,6 +138,7 @@ class SessionQueue:
                 created_at=time.time(),
                 token=uuid.uuid4().hex if kind == "steer" else "",
                 order=self._next_id,
+                hold_exempt=hold_exempt and kind == "message",
             )
             self._next_id += 1
             self._items.append(item)
@@ -150,7 +159,8 @@ class SessionQueue:
         A waiting steer answers whatever its id: a correction never waits behind
         a drain in progress. Otherwise it is the first item with ``id <= upto``
         in pop order. In-flight items are skipped, and so are ``message`` items
-        when ``hold_messages`` is set (a session waiting for its children).
+        when ``hold_messages`` is set (a session waiting for its children) unless
+        the line was typed while no turn ran (``hold_exempt``).
         """
         with self._lock:
             item = self._next_locked(upto, hold_messages)
@@ -300,7 +310,7 @@ class SessionQueue:
         for item in self._items:
             if item.in_flight:
                 continue
-            if hold_messages and item.kind == "message":
+            if hold_messages and item.kind == "message" and not item.hold_exempt:
                 continue
             if item.kind != "steer" and item.id > upto:
                 continue

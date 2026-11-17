@@ -288,6 +288,26 @@ def test_has_ready():
     assert only_in_flight.pop_next(only_in_flight.begin_drain()) is None
 
 
+def test_hold_exempt_skips_hold():
+    """``hold_messages`` holds a line typed mid-turn, never one typed while idle."""
+    q = SessionQueue()
+    q.put("wake", HumanMessage("w"))
+    held = q.put("message", "typed mid-turn")
+    idle = q.put("message", "typed while idle", hold_exempt=True)
+    assert held is not None and idle is not None
+    assert held.hold_exempt is False  # the default
+    assert idle.hold_exempt is True
+    assert q.has_ready() is True
+    assert q.has_ready(hold_messages=True) is True
+    # The exempt line runs; the held one stays, behind the class order's wake.
+    assert q.pop_next(q.begin_drain(), hold_messages=True) is idle
+    assert q.pop_next(q.begin_drain(), hold_messages=True).kind == "wake"  # type: ignore[union-attr]
+    assert q.pop_next(q.begin_drain(), hold_messages=True) is None
+    assert [item.payload for item in q.items()] == ["typed mid-turn"]
+    # Without the hold it is the ordinary first item again.
+    assert q.pop_next(q.begin_drain()).payload == "typed mid-turn"  # type: ignore[union-attr]
+
+
 def test_clear_by_kind_counts_steers():
     q = SessionQueue()
     q.put("steer", "s")

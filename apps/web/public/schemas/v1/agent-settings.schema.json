@@ -2087,6 +2087,15 @@
     "QueueConfig": {
       "additionalProperties": false,
       "properties": {
+        "deliver_when": {
+          "default": "turn_end",
+          "enum": [
+            "turn_end",
+            "all_idle"
+          ],
+          "title": "Deliver When",
+          "type": "string"
+        },
         "enabled": {
           "default": false,
           "title": "Enabled",

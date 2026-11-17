@@ -4,7 +4,7 @@ import contextlib
 import inspect
 import threading
 import uuid
-from collections.abc import MutableMapping
+from collections.abc import Callable, MutableMapping
 from typing import TYPE_CHECKING, Any, TextIO
 
 from rich.console import Console, Group
@@ -29,6 +29,11 @@ if TYPE_CHECKING:
 # Consolidation §6: fire-and-forget LLM titling tasks, held so they aren't GC'd
 # mid-flight (a bare create_task() ref can be collected before it completes).
 _TITLE_TASKS: set = set()
+
+#: F58 ``deliver_when: all_idle``: how often the REPL's consumer re-checks the
+#: hold while every queued line waits for a background subagent. The REPL has no
+#: subagent-done push, so a held line is released by this poll (tests shrink it).
+REPL_HOLD_POLL_S = 1.0
 
 
 # Centralized REPL palette — mirrors the ziro TUI theme so the two faces match.
@@ -165,11 +170,16 @@ async def _take_pending_turn(session: "ChatSession", console: Console) -> "Human
     )
 
 
-def _queue_line(queue: "SessionQueue", console: Console, line: str) -> bool:
+def _queue_line(
+    queue: "SessionQueue", console: Console, line: str, *, hold_exempt: bool = False,
+) -> bool:
     """Queue one typed line. A full queue REFUSES it and says so: the producer
     reads the terminal on the REPL's loop, so it must never block on a full queue
-    (one rule for both front-ends). ``False`` means the line was not queued."""
-    if queue.put("message", line) is not None:
+    (one rule for both front-ends). ``False`` means the line was not queued.
+
+    ``hold_exempt`` marks a line typed while no turn was running, so
+    ``deliver_when: all_idle`` never holds it (user decision 2026-11-17)."""
+    if queue.put("message", line, hold_exempt=hold_exempt) is not None:
         return True
     console.print(f"[yellow]queue full ({queue.max_messages}), line not queued[/yellow]")
     return False
@@ -192,6 +202,10 @@ def _route_typed_line(
     consumer pops it at once and runs it as a PLAIN message, so text starting
     with ``/`` (or ``#``) reaches the model instead of the command parser. It is
     announced only mid-turn; idle, the text simply becomes the next turn.
+
+    A ``message`` is marked ``hold_exempt`` when the producer read it while no
+    turn was running: ``deliver_when: all_idle`` holds lines typed DURING a turn,
+    and a line typed while idle is sent at once (user decision 2026-11-17).
     """
     from ziro_cli.commands.builtins import is_stop_command
     from ziro_cli.commands.queue_cmds import (
@@ -226,7 +240,7 @@ def _route_typed_line(
         for row in apply_queue(queue, arg):
             console.print(row, style="dim", markup=False)
         return
-    _queue_line(queue, console, line)
+    _queue_line(queue, console, line, hold_exempt=not turn_running)
 
 
 def _clear_switched_queue(
@@ -253,29 +267,62 @@ def _clear_switched_queue(
         console.print(f"[dim]{dropped_steers_notice(dropped)}[/dim]")
 
 
+def _repl_holds_messages(queue_cfg: object, session: "ChatSession") -> bool:
+    """F58 ``deliver_when: all_idle``: whether a typed line waits for the children.
+
+    ``running`` counts only children still ``running`` or ``queued``: the
+    registry lists a finished run until something reads it, and a finished,
+    unread child must never hold the queue (spec revision 10). A read that fails
+    releases the lines: holding them forever on a broken registry is worse than
+    delivering them."""
+    if str(getattr(queue_cfg, "deliver_when", "turn_end")) != "all_idle":
+        return False
+    try:
+        from ziro.subagents.orchestrator import list_background_subagents
+
+        runs = list_background_subagents(str(getattr(session, "thread_id", "") or ""))
+    except Exception as exc:  # noqa: BLE001 - a fleet read never holds the queue
+        from loguru import logger
+
+        logger.opt(exception=exc).warning("the background subagents could not be listed")
+        return False
+    return any(str(run.get("status") or "") in ("running", "queued") for run in runs)
+
+
 async def _next_queue_item(
     queue: "SessionQueue", changed: asyncio.Event, stop: asyncio.Event,
+    *, hold: "Callable[[], bool] | None" = None,
 ) -> "QueueItem | None":
     """The next item to run, waiting for one without blocking the REPL's loop.
 
     ``changed`` is set by ``queue.on_change``, which always runs on the thread
     that changed the queue. The producer puts on this (the REPL's) loop and a
     handle's ``take``/``drop`` fire no callback, so nothing here is ever set from
-    the graph thread. ``None`` means the producer asked the session to stop."""
+    the graph thread. ``None`` means the producer asked the session to stop.
+
+    ``hold`` is ``deliver_when``'s hold (recomputed before every pop, so a child
+    that finished meanwhile releases the line at once). The REPL has no
+    subagent-done push, so while the only queued lines are held the wait is
+    bounded by ``REPL_HOLD_POLL_S`` and re-checks (spec revision 7)."""
     while not stop.is_set():
-        if not queue.has_ready():
+        if not queue.has_ready(hold_messages=bool(hold is not None and hold())):
             changed.clear()  # clear BEFORE the re-check, so a put in between is not lost
-            if not queue.has_ready():
+            if not queue.has_ready(hold_messages=bool(hold is not None and hold())):
                 waits = {
                     asyncio.create_task(changed.wait()),
                     asyncio.create_task(stop.wait()),
                 }
                 try:
-                    await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+                    await asyncio.wait(
+                        waits, timeout=REPL_HOLD_POLL_S,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
                 finally:
                     for wait in waits:
                         wait.cancel()
-        item = queue.pop_next(queue.begin_drain())
+        item = queue.pop_next(
+            queue.begin_drain(), hold_messages=bool(hold is not None and hold())
+        )
         if item is not None:
             return item
     return None
@@ -751,7 +798,12 @@ async def chat(
                     # later tasks a steer, a re-invoke or a wake), or the producer
                     # signalling stop (EOF / Ctrl-C). The event is set by on_change,
                     # on this loop.
-                    item = await _next_queue_item(queue, changed, stop)
+                    item = await _next_queue_item(
+                        queue, changed, stop,
+                        # F58 deliver_when: recomputed before every pop, so a child
+                        # that finished during the previous turn releases the line.
+                        hold=lambda: _repl_holds_messages(qcfg, session),
+                    )
                     if item is None:
                         break
                     payload = item.payload

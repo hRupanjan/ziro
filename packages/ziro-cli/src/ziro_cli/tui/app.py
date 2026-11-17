@@ -280,6 +280,10 @@ class ZiroTUI(App):
         # auto-re-invokes and steers. Built here with the default cap: boot mode has no
         # runner or profile yet, and attach_runner() then reads the agent's cap.
         self._queue = SessionQueue()
+        # F58 Task 8: the agent's ``queue_policy.yaml deliver_when``, read with the
+        # cap below. ``turn_end`` (the default) is today's behaviour; ``all_idle``
+        # holds a line typed DURING a turn until the background subagents finish.
+        self._deliver_when: str = "turn_end"
         # F58 Task 7: the panel above the input follows the queue. Every
         # ``on_change`` caller runs on the UI thread (``take``/``drop`` fire
         # none), so the refresh is direct; it hides itself when the queue empties.
@@ -382,17 +386,21 @@ class ZiroTUI(App):
 
         Boot mode has no runner or profile, so the queue starts on the default; the
         attach (or the constructor, when the runner arrives there) is the one place a
-        built engine arrives. A failed read (a fake or degraded runner with no queue
-        config) keeps the default rather than blocking the attach, and says so in the
-        file log so a surprising cap has a trace."""
+        built engine arrives. The same read takes ``deliver_when`` (Task 8). A failed
+        read (a fake or degraded runner with no queue config) keeps the defaults
+        rather than blocking the attach, and says so in the file log so a surprising
+        cap has a trace."""
         from loguru import logger
 
         try:
             from ziro.core.resources import job_setting
 
-            self._queue.max_messages = int(job_setting(runner.profile.load_queue_config(), "inflight_max_depth"))
+            config = runner.profile.load_queue_config()
+            self._queue.max_messages = int(job_setting(config, "inflight_max_depth"))
+            self._deliver_when = str(getattr(config, "deliver_when", "turn_end"))
         except Exception as exc:  # noqa: BLE001 - a config read never blocks the attach
             self._queue.max_messages = 16
+            self._deliver_when = "turn_end"
             logger.warning("the agent's queue cap could not be read (using 16): {}", exc)
 
     def _refresh_queue_panel(self) -> None:
@@ -401,9 +409,12 @@ class ZiroTUI(App):
         Runs on the UI thread (every ``SessionQueue.on_change`` caller does), so
         it touches the widget directly. Before the panel is mounted (boot mode)
         and after the shell is gone there is nothing to paint, and the panel reads
-        the queue itself when it mounts."""
+        the queue itself when it mounts. Task 8: the panel also gets the hold
+        state, so it can say why a typed line is waiting."""
         try:
-            self.query_one(QueuePanel).refresh_queue()
+            panel = self.query_one(QueuePanel)
+            panel.set_hold(self._hold_messages(), self._running_subagents())
+            panel.refresh_queue()
         except Exception:  # noqa: BLE001 - no DOM yet, or a shutting-down shell
             pass
 
@@ -845,7 +856,17 @@ class ZiroTUI(App):
         """Surface a finished background subagent, gated by subagent_policy:
         notify_on_completion off ⇒ silent (poll-only); on ⇒ write a transcript
         notice; auto_reinvoke ⇒ also inject an event-driven turn so the model
-        acts on it now (Claude-Code parity) instead of on the user's next turn."""
+        acts on it now (Claude-Code parity) instead of on the user's next turn.
+
+        F58 Task 8: the drain runs FIRST, before the notice and before the
+        ``notify_on_completion`` early return. A child finishing is what releases
+        the lines ``deliver_when: all_idle`` holds, so that must not depend on a
+        setting about notices. It is guarded on the session queue so a host that
+        only renders the notice (a lean test double, or an embedder with no
+        queue) is untouched."""
+        if getattr(self, "_queue", None) is not None:
+            self._drain_pending()
+            self._refresh_queue_panel()
         if self.runner is None:
             return
         try:
@@ -2289,6 +2310,35 @@ class ZiroTUI(App):
         else:
             self._start_turn(human)
 
+    def _running_subagents(self) -> int:
+        """F58 ``all_idle``: how many of this thread's children are still working.
+
+        Only ``running`` and ``queued`` count: ``list_background_subagents``
+        also lists a finished run until something reads it, and a finished,
+        unread child must never hold the user's line (spec revision 10). A read
+        that fails counts as none, so a broken registry releases the lines
+        instead of holding them forever."""
+        if self.runner is None:
+            return 0
+        try:
+            from ziro.subagents.orchestrator import list_background_subagents
+
+            runs = list_background_subagents(self.runner.thread_id)
+        except Exception as exc:  # noqa: BLE001 - a fleet read never blocks a drain
+            from loguru import logger
+
+            logger.opt(exception=exc).warning("the background subagents could not be listed")
+            return 0
+        return sum(1 for run in runs if run.get("status") in ("running", "queued"))
+
+    def _hold_messages(self) -> bool:
+        """F58 ``deliver_when: all_idle``: whether a typed line waits for the children.
+
+        Recomputed before every pop and again at the drain end: a child can
+        finish during a re-invoke turn inside the same drain, and the held lines
+        are released as soon as none is left running."""
+        return self._deliver_when == "all_idle" and self._running_subagents() > 0
+
     def _drain_pending(self) -> None:
         """F26: replay the queued work, in order, at the turn boundary.
 
@@ -2303,13 +2353,16 @@ class ZiroTUI(App):
 
         The worker is exclusive, so it may only start when no turn is scheduled
         or running: it would cancel that turn (and with it the line the user
-        typed)."""
+        typed).
+
+        F58 Task 8: under ``deliver_when: all_idle`` the ready check is made with
+        the hold, so a queue of only held lines schedules nothing."""
         if self._turn_scheduled:
             # A turn is scheduled or running: the queue waits for its boundary
             # (the next turn end drains it again).
             return
         upto = self._queue.begin_drain()
-        if not self._queue.has_ready():
+        if not self._queue.has_ready(hold_messages=self._hold_messages()):
             return
         self._schedule_worker(self._drain_seq(upto))
 
@@ -2339,9 +2392,16 @@ class ZiroTUI(App):
         queued items would be dropped with it. The error is reported to the
         user and the drain returns normally, so the app lives and the next
         drain runs what is left.
+
+        F58 Task 8: the hold is recomputed before EVERY pop (a child can finish
+        during a re-invoke turn inside this same drain) and once more in the
+        ``finally``, which reschedules only when an item can actually run: a
+        queue holding nothing but held lines must not spin the drain.
         """
         try:
-            while (item := self._queue.pop_next(upto)) is not None:
+            while (
+                item := self._queue.pop_next(upto, hold_messages=self._hold_messages())
+            ) is not None:
                 try:
                     await self._run_queue_item(item)
                 except Exception as exc:  # noqa: BLE001 - the drain never dies
@@ -2350,8 +2410,9 @@ class ZiroTUI(App):
         finally:
             self._turn_scheduled = False
             # Something was queued while this drain ran (a typed line, a wake,
-            # a re-invoke): it is drained now, in the same worker.
-            if self._queue.has_ready():
+            # a re-invoke): it is drained now, in the same worker. A held line
+            # is not "ready": the child finishing re-enters the drain instead.
+            if self._queue.has_ready(hold_messages=self._hold_messages()):
                 self.call_after_refresh(self._drain_pending)
 
     @staticmethod
@@ -3714,7 +3775,7 @@ class ZiroTUI(App):
             return  # an older worker's end: a newer turn was scheduled since
         if event.state in (WorkerState.SUCCESS, WorkerState.ERROR, WorkerState.CANCELLED):
             self._turn_scheduled = False
-            if self._queue.has_ready():
+            if self._queue.has_ready(hold_messages=self._hold_messages()):
                 self.call_after_refresh(self._drain_pending)
 
     def _start_turn(self, human: "HumanMessage") -> None:
@@ -3842,8 +3903,12 @@ class ZiroTUI(App):
                 self.call_after_refresh(self._drain_monitor_wake)
             # Replay anything typed while the turn ran, in order, once it's done.
             # The drain also carries the prepared monitor wake, so it is
-            # scheduled whenever the queue holds anything.
-            if self._build_ready and self._queue.has_ready():
+            # scheduled whenever the queue holds anything that can run: F58
+            # Task 8's hold leaves a waiting typed line to the child-finish
+            # drain, so it never schedules a drain that would only return.
+            if self._build_ready and self._queue.has_ready(
+                hold_messages=self._hold_messages()
+            ):
                 self.call_after_refresh(self._drain_pending)
             # Phase 2: deliver background-subagent completions that arrived during
             # the turn, now that it's over (after input replay — a re-invoke turn

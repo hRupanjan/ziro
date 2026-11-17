@@ -12,6 +12,7 @@ mode and only reads ``inflight_max_depth``).
 from __future__ import annotations
 
 from enum import Enum
+from typing import Literal
 
 from langgraph.store.base import Item
 from pydantic import BaseModel, Field
@@ -77,6 +78,11 @@ class QueueConfig(BaseModel):
     workers: int = 2  # asyncio worker-pool size (concurrency)
     max_depth: int = 32  # bound on QUEUED jobs (backpressure threshold)
     inflight_max_depth: int = 16  # bound on a session queue's typed lines
+    # F58: when a typed line is delivered. ``turn_end`` is today's behaviour (at
+    # the next turn boundary); ``all_idle`` holds a line typed WHILE a turn ran
+    # until the thread's background subagents finish. A line typed while no turn
+    # runs is never held, in either front-end.
+    deliver_when: Literal["turn_end", "all_idle"] = "turn_end"
     job_recursion_limit: int = 50  # recursion_limit passed to a job's ainvoke
     requeue_running_on_start: bool = True  # recover orphaned RUNNING jobs after a crash
     result_ttl_days: int = 7  # reap DONE/ERROR job rows older than this
