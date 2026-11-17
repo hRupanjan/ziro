@@ -7,7 +7,8 @@ state channel so a step that did not commit loses nothing.
 
 from __future__ import annotations
 
-from typing import Any, cast
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
@@ -18,9 +19,16 @@ from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command
 
 from ziro.graph.interrupts import InterruptRequest, InterruptResponse, resume_value
-from ziro.graph.state import STEER, is_steer
+from ziro.graph.state import is_steer
 from ziro.graph.steer import Steer, steer_message
+from ziro.hooks.models import HookContext, HookDecision, HookEvent, HooksConfig, HookSpec
 from ziro.queue.session import SessionQueue
+
+if TYPE_CHECKING:
+    from ziro.guardrails.evaluator import GuardrailEvaluator
+    from ziro.guardrails.models import GuardrailBackend
+    from ziro.graph.state import AgentState
+    from ziro.hooks import HookRunner
 
 
 @pytest.fixture(autouse=True)
@@ -30,10 +38,38 @@ def _env(monkeypatch, tmp_path):
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
 
 
-def _cfg(**extra: Any) -> dict[str, Any]:
+def _cfg(**extra: Any) -> RunnableConfig:
+    """A run config for the spec agent the helpers build (thread ``t``, user ``u``)."""
     conf: dict[str, Any] = {"thread_id": "t", "user_id": "u", "agent_id": "p"}
     conf.update(extra)
     return {"configurable": conf}
+
+
+def _runner(*specs: HookSpec) -> "HookRunner":
+    """A sync hook runner over these specs, as the graph wires one."""
+    from ziro.hooks import HookRegistry, HookRunner
+
+    return HookRunner(HookRegistry.from_config(HooksConfig(hooks=list(specs))))
+
+
+def _block_steer_hook(ctx: HookContext) -> HookDecision:
+    if "secret" in str(ctx.event_data.get("prompt") or ""):
+        return HookDecision(verb="deny", reason="no secrets")
+    return HookDecision()
+
+
+_steer_hook_prompts: list[str] = []
+_hook_events: list[str] = []
+
+
+def _record_steer_hook(ctx: HookContext) -> HookDecision:
+    _steer_hook_prompts.append(str(ctx.event_data.get("prompt") or ""))
+    return HookDecision(context="hook context")
+
+
+def _record_event_hook(ctx: HookContext) -> HookDecision:
+    _hook_events.append(ctx.event.value)
+    return HookDecision()
 
 
 class ScriptedModel:
@@ -66,7 +102,12 @@ def _tool_call(name: str, call_id: str = "c1") -> AIMessage:
     return AIMessage("", tool_calls=[{"name": name, "args": {"target": "x"}, "id": call_id}])
 
 
-def _graph(model: Any, body=None, guard_backend: Any = None):
+def _graph(
+    model: "ScriptedModel",
+    body: Callable[[], object] | None = None,
+    guard_backend: "GuardrailBackend | None" = None,
+    hooks: HooksConfig | None = None,
+):
     """A spec agent whose one tool can put a steer on the queue mid-turn."""
     from ziro.graph.graph import build_graph
     from ziro.permissions.models import PermissionPolicy
@@ -85,6 +126,7 @@ def _graph(model: Any, body=None, guard_backend: Any = None):
         tools=ToolConfig(core=(do_step,)),
         permissions=PermissionPolicy(default_action="allow"),
         guardrails=Guardrails(input=(guard_backend,)) if guard_backend is not None else None,
+        hooks=hooks,
     )
     return build_graph(model, InMemoryStore(), InMemorySaver(), profile=SpecProfile(spec))
 
@@ -111,7 +153,7 @@ class _BlockingBackend:
         ]
 
 
-def _guard(word: str = "bad") -> Any:
+def _guard(word: str = "bad") -> "GuardrailEvaluator":
     from ziro.guardrails.evaluator import GuardrailEvaluator
     from ziro.guardrails.models import PolicyConfig, PolicyRule
 
@@ -121,7 +163,13 @@ def _guard(word: str = "bad") -> Any:
     return GuardrailEvaluator(PolicyConfig(input_rules=[rule]), {"only": _BlockingBackend(word)})
 
 
-def _node(model: Any, *, input_guard: Any = None, hard_budget: int | None = None):
+def _node(
+    model: "ScriptedModel",
+    *,
+    input_guard: "GuardrailEvaluator | None" = None,
+    hard_budget: int | None = None,
+    runner: "HookRunner | None" = None,
+):
     from ziro.graph.nodes import make_agent_node
     from ziro.tools.registry import ToolRegistry
 
@@ -131,6 +179,7 @@ def _node(model: Any, *, input_guard: Any = None, hard_budget: int | None = None
         [],
         [],
         InMemoryStore(),
+        runner=runner,
         input_guard=input_guard,
         hard_budget=hard_budget,
     )
@@ -210,6 +259,99 @@ async def test_the_graph_wires_its_input_guard_into_the_steer_seam() -> None:
     assert len(q) == 0
 
 
+def test_hook_blocked_steer_dropped_with_notice() -> None:
+    """A UserPromptSubmit hook that denies a steer drops it: never sent, never restored."""
+    q = SessionQueue()
+    handle = q.begin_turn()
+    q.put("steer", "please scan my secret")
+    model = ScriptedModel(AIMessage("done"))
+    node = _node(
+        model,
+        runner=_runner(HookSpec(name="b", event=HookEvent.pre_turn, python=f"{__name__}:_block_steer_hook")),
+    )
+
+    update = node({"messages": [HumanMessage("go")], "active_tools": []}, _cfg(steer_source=handle))
+
+    assert not any(is_steer(m) for m in model.requests[0])
+    assert not any(is_steer(m) for m in update["messages"])
+    assert "steers_delivered" not in update
+    assert update["turn_notices"] == ["steer blocked by hook: no secrets"]
+    assert len(q) == 0  # dropped, so settle cannot put it back
+
+
+def test_hook_sees_the_steer_text_and_allows_it() -> None:
+    """The hook runs on the steer's own text (not the turn's prompt) and its allow delivers."""
+    _steer_hook_prompts.clear()
+    q = SessionQueue()
+    handle = q.begin_turn()
+    item = q.put("steer", "use pytest")
+    assert item is not None
+    model = ScriptedModel(AIMessage("done"))
+    node = _node(
+        model,
+        runner=_runner(HookSpec(name="r", event=HookEvent.pre_turn, python=f"{__name__}:_record_steer_hook")),
+    )
+
+    update = node({"messages": [HumanMessage("go")], "active_tools": []}, _cfg(steer_source=handle))
+
+    assert _steer_hook_prompts == ["use pytest"]
+    assert _steer_texts(model.requests[0]) == ["use pytest"]
+    assert update["steers_delivered"] == [item.token]
+
+
+def test_no_prompt_hook_leaves_the_request_byte_identical() -> None:
+    """A hook set without a UserPromptSubmit hook changes nothing in the request."""
+    _hook_events.clear()
+    plain_queue = SessionQueue()
+    plain_handle = plain_queue.begin_turn()
+    plain_queue.put("steer", "use pytest")
+    plain = ScriptedModel(AIMessage("done"))
+    _node(plain)({"messages": [HumanMessage("go")], "active_tools": []}, _cfg(steer_source=plain_handle))
+
+    hooked_queue = SessionQueue()
+    hooked_handle = hooked_queue.begin_turn()
+    hooked_queue.put("steer", "use pytest")
+    hooked = ScriptedModel(AIMessage("done"))
+    node = _node(
+        hooked,
+        # bound to post_model, so no UserPromptSubmit hook exists for the steer
+        runner=_runner(HookSpec(name="r", event=HookEvent.post_model, python=f"{__name__}:_record_event_hook")),
+    )
+    node({"messages": [HumanMessage("go")], "active_tools": []}, _cfg(steer_source=hooked_handle))
+
+    assert _hook_events == ["post_model"]  # no pre_turn hook ran for the steer
+    assert [(m.type, str(m.content)) for m in hooked.requests[0]] == [
+        (m.type, str(m.content)) for m in plain.requests[0]
+    ]
+    assert _steer_texts(hooked.requests[0]) == ["use pytest"]
+
+
+async def test_the_graph_wires_its_hook_runner_into_the_steer_seam() -> None:
+    """The built graph hands `agent_node` its hook runner, so a blocking UserPromptSubmit drops a steer."""
+    q = SessionQueue()
+    handle = q.begin_turn()
+    model = ScriptedModel(_tool_call("do_step"), AIMessage("done"))
+    graph = _graph(
+        model,
+        body=lambda: q.put("steer", "please scan my secret"),
+        hooks=HooksConfig(
+            hooks=[
+                HookSpec(
+                    name="b", event=HookEvent.pre_turn, python=f"{__name__}:_block_steer_hook"
+                )
+            ]
+        ),
+    )
+
+    final = await graph.ainvoke({"messages": [HumanMessage("go")]}, _cfg(steer_source=handle))
+
+    assert not any(is_steer(m) for m in model.requests[-1])
+    assert not any(is_steer(m) for m in final["messages"])
+    assert "steer blocked by hook: no secrets" in final["turn_notices"]
+    assert "steers_delivered" not in final
+    assert len(q) == 0
+
+
 class _ParentSource:
     """A source handing out a steer whose note does not exist yet (F47)."""
 
@@ -243,6 +385,7 @@ def test_a_steer_with_no_note_is_dropped_not_crashing() -> None:
 
 
 async def test_failed_step_restores_steer() -> None:
+    """A step that raises carried the steer but committed nothing, so it waits again."""
     q = SessionQueue()
     handle = q.begin_turn()
     model = ScriptedModel(_tool_call("do_step"), RuntimeError("boom"))
@@ -251,50 +394,95 @@ async def test_failed_step_restores_steer() -> None:
     with pytest.raises(RuntimeError):
         await graph.ainvoke({"messages": [HumanMessage("go")]}, _cfg(steer_source=handle))
 
+    # The failing request DID carry the steer; it is state that never recorded it.
+    assert _steer_texts(model.requests[-1]) == ["take two"]
     state = (await graph.aget_state(_cfg())).values
     assert state.get("steers_delivered", []) == []
     q.settle(handle, set(state.get("steers_delivered", [])))
     assert q.count("steer") == 1  # back to waiting, not lost
+    assert not q.items()[0].in_flight
+    # A fresh turn's handle really does get it back.
+    assert [steer.text for steer in q.begin_turn().take()] == ["take two"]
 
 
 async def test_resume_old_steer_does_not_confirm_new() -> None:
+    """A token an earlier turn already recorded cannot confirm this turn's steer."""
     q = SessionQueue()
-    handle = q.begin_turn()
+    model = ScriptedModel(AIMessage("earlier"), RuntimeError("boom"))
+    graph = _graph(model)
+    # An earlier turn's delivered token is still in the channel (nothing reset it).
+    await graph.ainvoke(
+        {"messages": [HumanMessage("earlier")], "steers_delivered": ["old-token"]}, _cfg()
+    )
+
     new = q.put("steer", "new one")
     assert new is not None
-    model = ScriptedModel(RuntimeError("boom"))
-    graph = _graph(model)
-
-    old = steer_message(Steer(id=1, token="old-token", text="from an earlier session"))
+    handle = q.begin_turn()
     with pytest.raises(RuntimeError):
-        await graph.ainvoke({"messages": [HumanMessage("go"), old]}, _cfg(steer_source=handle))
+        await graph.ainvoke({"messages": [HumanMessage("go")]}, _cfg(steer_source=handle))
 
     state = (await graph.aget_state(_cfg())).values
-    delivered = {m.additional_kwargs[STEER] for m in state["messages"] if is_steer(m)}
-    assert delivered == {"old-token"}  # the resumed thread's old steer, not the new one
+    delivered = set(state["steers_delivered"])
+    assert delivered == {"old-token"}  # the stale token, never the new steer's
     q.settle(handle, delivered)
     assert q.count("steer") == 1
     assert q.items()[0].token == new.token
+    assert not q.items()[0].in_flight
 
 
 def test_compaction_mid_turn_does_not_resend_steer() -> None:
+    """The real compaction node can fold a delivered steer into the summary mid-turn.
+
+    The ``steers_delivered`` channel, not a message scan, then confirms delivery,
+    so settle removes the steer instead of sending it twice."""
     q = SessionQueue()
     handle = q.begin_turn()
-    item = q.put("steer", "use pytest")
+    item = q.put("steer", "use pytest " * 200)  # long enough that the cut passes it
     assert item is not None
     model = ScriptedModel(AIMessage("done"))
     node = _node(model)
 
-    update = node(
-        {"messages": [HumanMessage("go")], "active_tools": []}, _cfg(steer_source=handle)
-    )
+    history: list[BaseMessage] = [
+        HumanMessage("go", id="h1"),
+        AIMessage("", tool_calls=[{"name": "nope", "args": {}, "id": "c1"}], id="a1"),
+        ToolMessage("r", tool_call_id="c1", id="t1"),
+    ]
+    update = node({"messages": history, "active_tools": []}, _cfg(steer_source=handle))
     delivered = set(update["steers_delivered"])
     assert delivered == {item.token}
+    assert [m.type for m in update["messages"]] == ["human", "ai"]
+    steer_msg = update["messages"][0].model_copy(update={"id": "s1"})
 
-    # Compaction folded the steer into the running summary and dropped the message
-    # in the same turn: the channel, not a message scan, is what confirms delivery.
-    compacted = [m for m in update["messages"] if not is_steer(m)]
-    assert compacted  # the answer survives the fold
+    from ziro.compaction.models import CompactionConfig
+    from ziro.compaction.node import make_compaction_node
+
+    def _summarize(
+        existing_summary: str, dropped: Sequence[BaseMessage], instructions: str = ""
+    ) -> str:
+        return "folded"
+
+    compaction = make_compaction_node(
+        _summarize,
+        CompactionConfig(enabled=True, strategy="hybrid", keep_recent_min=1),
+        model="test-model",
+        window=100,
+        schema_bytes_fn=lambda active: 0,
+    )
+    state = cast(
+        "AgentState",
+        {
+            "messages": [*history, steer_msg, *update["messages"][1:]],
+            "turn_notices": [],
+            "active_tools": [],
+            "steers_delivered": update["steers_delivered"],
+        },
+    )
+    dropped = compaction(state, _cfg())
+
+    assert dropped["running_summary"] == "folded"
+    assert "s1" in {m.id for m in dropped["messages"]}  # the steer is folded away
+    assert "steers_delivered" not in dropped  # the confirmation channel survives the fold
+
     q.settle(handle, delivered)
     assert q.count("steer") == 0
     assert q.begin_turn().take() == []
@@ -408,7 +596,7 @@ async def test_child_config_has_no_steer_source(monkeypatch) -> None:
         "scout",
         "a task",
         state={"subagent_runs": []},
-        config=cast("RunnableConfig", _cfg(steer_source=handle)),
+        config=_cfg(steer_source=handle),
         spawn_ctx=SpawnContext(
             llm=object(), store=InMemoryStore(), checkpointer=None, registry=ToolRegistry()
         ),
