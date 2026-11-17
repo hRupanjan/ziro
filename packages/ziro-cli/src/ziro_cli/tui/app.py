@@ -1344,7 +1344,8 @@ class ZiroTUI(App):
             return
         from langchain_core.messages import AIMessage, HumanMessage
 
-        from ziro.graph.state import extract_text, is_synthetic_human
+        from ziro.graph.state import extract_text, is_steer, is_synthetic_human
+        from ziro.graph.steer import strip_steer_note
         from ziro.io.media import is_media_block
 
         try:
@@ -1371,6 +1372,9 @@ class ZiroTUI(App):
         for m in capped:
             if isinstance(m, HumanMessage):
                 if is_synthetic_human(m):
+                    continue
+                if is_steer(m):
+                    log.add_user(f"steer: {strip_steer_note(m)}")
                     continue
                 pname = m.additional_kwargs.get("ziro_plugin_command")
                 if pname:
@@ -3321,8 +3325,8 @@ class ZiroTUI(App):
         import json
         from pathlib import Path
 
-        from ziro.graph.state import extract_text
-        from ziro.graph.state import is_synthetic_human
+        from ziro.graph.state import extract_text, is_steer, is_synthetic_human
+        from ziro.graph.steer import strip_steer_note
         from ziro.core.paths import resolve_workspace_data_dir
 
         assert self.runner is not None  # /save command handler — reached when build_ready
@@ -3333,7 +3337,10 @@ class ZiroTUI(App):
         )
         target.parent.mkdir(parents=True, exist_ok=True)
         msgs = await self._submit(self.runner.get_state_messages())
-        rows = [{"type": m.type, "content": extract_text(m.content)} for m in msgs if not is_synthetic_human(m)]
+        rows = [
+            {"type": m.type, "content": f"steer: {strip_steer_note(m)}" if is_steer(m) else extract_text(m.content)}
+            for m in msgs if not is_synthetic_human(m)
+        ]
         target.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
         log.write(f"[dim]Saved {len(rows)} messages → {target}[/dim]")
 

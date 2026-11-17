@@ -23,7 +23,7 @@ from ziro.graph.interrupts import CURRENT_CALL, MisroutedAnswer, ToolCall
 from ziro.graph.journal import INTERRUPTED, PROMPT_TOOLS, REATTACH_TOOLS, CallJournal
 from ziro.graph.journal import replay as journal_replay
 from ziro.graph.time_budget import time_left_note
-from ziro.graph.state import HOOK_BLOCK_TAG, MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, STOP_CONTINUE_TAG, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
+from ziro.graph.state import HOOK_BLOCK_TAG, MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, STOP_CONTINUE_TAG, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_boundary_human, is_turn_start  # noqa: F401
 from ziro.io.media import is_media_block
 from ziro.io.media_filter import merge_context_messages, prepare_for_model
 from ziro.llm.capabilities import mark_rejected
@@ -282,12 +282,15 @@ def repeat_note(msgs) -> str | None:
 
     Same name and same arguments, within the current user turn, so a
     plain chat turn (no tool calls) never triggers it. Fires while the repetition
-    lasts and goes away once the model changes course.
+    lasts and goes away once the model changes course. A steer (F58) does not end
+    the turn, so the scan looks past it.
     """
     calls: list[str] = []
     for m in reversed(msgs):
-        if getattr(m, "type", None) == "human" and not is_synthetic_human(m):
-            break
+        if getattr(m, "type", None) == "human":
+            if is_turn_boundary_human(m):
+                break
+            continue  # a nudge or a steer: still inside the same turn
         if getattr(m, "type", None) == "ai":
             for tc in reversed(getattr(m, "tool_calls", None) or []):
                 calls.append(f"{tc.get('name')}({json.dumps(tc.get('args') or {}, sort_keys=True)})")
@@ -304,22 +307,34 @@ def repeat_note(msgs) -> str | None:
     )
 
 
+def turn_from_index(msgs) -> int:
+    """Index of the latest message that begins a turn, or 0 when there is none.
+
+    The @ref and media stubs of THIS turn are the ones at or after this index.
+    A steer joins the turn already running, so it never moves the mark.
+    """
+    for i in range(len(msgs) - 1, -1, -1):
+        if getattr(msgs[i], "type", None) == "human" and is_turn_boundary_human(msgs[i]):
+            return i
+    return 0
+
+
 def tool_round_count(msgs) -> int:
     """Count AI messages carrying tool_calls since the last real user message.
 
     A "round" is one AI turn that requested one or more tools (a parallel
     fan-out counts once). The count is scoped to the current user turn: a real
     HumanMessage ends the scan, but our own injected nudges
-    (``reprompt_nudge`` / ``budget_nudge``) are skipped so they don't look like
-    a new turn. No persisted counter needed — same self-resetting approach as
-    ``_empty_reply_streak``.
+    (``reprompt_nudge`` / ``budget_nudge``) and steers (F58) are skipped so they
+    don't look like a new turn. No persisted counter is needed: the same
+    self-resetting approach as ``_empty_reply_streak`` applies.
     """
     n = 0
     for m in reversed(msgs):
         if getattr(m, "type", None) == "human":
-            if is_synthetic_human(m):
-                continue
-            break
+            if is_turn_boundary_human(m):
+                break
+            continue  # a nudge or a steer: still inside the same turn
         if (
             getattr(m, "type", None) == "ai"
             and getattr(m, "tool_calls", None)
@@ -594,11 +609,7 @@ def make_agent_node(
         if stubbed:
             # Tell the user about stubs in the current turn only (history from
             # earlier turns stays quiet), once per block across agent steps.
-            turn_from = next(
-                (i for i in range(len(raw_messages) - 1, -1, -1)
-                 if raw_messages[i].type == "human" and not is_synthetic_human(raw_messages[i])),
-                0,
-            )
+            turn_from = turn_from_index(raw_messages)
             for idx, note in stubbed:
                 if idx >= turn_from and note not in seen:
                     seen.add(note)
@@ -777,12 +788,15 @@ MAX_STOP_CONTINUATIONS = 10  # Stop hook continuations per turn, as for a subage
 
 
 def _stop_continuations(messages: list) -> int:
-    """Stop-hook continuation messages since the last real human message."""
+    """Stop-hook continuation messages since the last real human message.
+
+    A steer (F58) does not end the turn, so a continuation it followed keeps
+    counting and the cap cannot be reset mid-turn."""
     n = 0
     for m in reversed(messages):
         if (getattr(m, "additional_kwargs", None) or {}).get(STOP_CONTINUE_TAG):
             n += 1
-        elif getattr(m, "type", None) == "human" and not is_synthetic_human(m):
+        elif getattr(m, "type", None) == "human" and is_turn_boundary_human(m):
             break
     return n
 

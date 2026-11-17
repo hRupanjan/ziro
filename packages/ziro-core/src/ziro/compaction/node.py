@@ -28,7 +28,7 @@ from ziro.compaction.models import CompactionConfig
 from ziro.compaction.summarizer import SummarizeFn
 from ziro.compaction.tokenizer import count_request_tokens, count_tokens
 from ziro.compaction.window import target_tokens, trigger_tokens
-from ziro.graph.state import STOP_CONTINUE_TAG, AgentState, is_synthetic_human
+from ziro.graph.state import STOP_CONTINUE_TAG, AgentState, is_turn_boundary_human
 
 if TYPE_CHECKING:
     from langgraph.graph.state import CompiledStateGraph
@@ -75,9 +75,10 @@ def _snap_boundary(msgs: Sequence[BaseMessage], split: int) -> int:
 
 
 def last_human_index(msgs: Sequence[BaseMessage]) -> int:
-    """Index of the latest human message (the request being worked on), or -1."""
+    """Index of the latest message that begins a turn (the request being worked
+    on), or -1. A steer (F58) is part of that turn, so it is not the request."""
     for i in range(len(msgs) - 1, -1, -1):
-        if getattr(msgs[i], "type", None) == "human" and not is_synthetic_human(msgs[i]):
+        if getattr(msgs[i], "type", None) == "human" and is_turn_boundary_human(msgs[i]):
             return i
     return -1
 

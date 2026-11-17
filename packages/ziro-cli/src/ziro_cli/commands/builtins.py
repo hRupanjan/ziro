@@ -20,7 +20,8 @@ from ziro.plugins.text import printable_ascii
 from ziro_cli.commands.registry import Command, CommandRegistry, CommandResult
 from ziro_cli.commands.session import ChatSession
 from ziro.core.agent_profiles import list_agent_profiles
-from ziro.graph.state import extract_text, is_synthetic_human
+from ziro.graph.state import extract_text, is_steer, is_synthetic_human
+from ziro.graph.steer import strip_steer_note
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine
@@ -85,7 +86,10 @@ def _save(session: ChatSession, arg: str, console: Console) -> CommandResult:
         assert session.graph is not None  # only callable inside an active session
         snapshot = session.graph.get_state(session.config)
         msgs = snapshot.values.get("messages", []) if snapshot else []
-        rows = [{"type": m.type, "content": extract_text(m.content)} for m in msgs if not is_synthetic_human(m)]
+        rows = [
+            {"type": m.type, "content": f"steer: {strip_steer_note(m)}" if is_steer(m) else extract_text(m.content)}
+            for m in msgs if not is_synthetic_human(m)
+        ]
     except Exception as exc:  # never let a transcript export crash the session
         console.print(f"[yellow]Could not read thread state: {exc}[/yellow]")
     target.write_text(
@@ -481,7 +485,8 @@ async def _print_resume_history(session: ChatSession, console: Console) -> None:
     from rich.markup import escape
 
     from ziro_cli.commands.prompt_macros import plugin_command_label
-    from ziro.graph.state import is_synthetic_human
+    from ziro.graph.state import is_steer, is_synthetic_human
+    from ziro.graph.steer import strip_steer_note
     from ziro.io.media import is_media_block
 
     msgs = await session.get_state_messages()
@@ -489,6 +494,9 @@ async def _print_resume_history(session: ChatSession, console: Console) -> None:
     for m in msgs:
         if isinstance(m, HumanMessage):
             if is_synthetic_human(m):
+                continue
+            if is_steer(m):
+                lines.append(("You", f"steer: {strip_steer_note(m)}"))
                 continue
             pname = m.additional_kwargs.get("ziro_plugin_command")
             if pname:

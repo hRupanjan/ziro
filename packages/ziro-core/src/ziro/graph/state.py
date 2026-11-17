@@ -95,6 +95,11 @@ CONTEXT_TAG = "ziro_context"
 HOOK_BLOCK_TAG = "ziro_hook_block"  # AI refusal a UserPromptSubmit hook produced; the turn ends there
 STOP_CONTINUE_TAG = "ziro_stop_continue"  # human-role message a Stop hook injected to keep the turn going
 MONITOR_WAKE = "ziro_monitor_wake"  # human-role message a plugin monitor wake injected (D101)
+# F58: a human-role correction delivered into a turn that is already running. It is
+# NOT synthetic: compaction, memory extraction and transcripts must keep it. It is
+# also not a turn boundary, so the boundary scans skip it (see is_turn_boundary_human).
+# The value is the steer's token, which is how delivery is confirmed in state.
+STEER = "ziro_steer"
 _SYNTHETIC_HUMAN_TAGS = (
     "reprompt_nudge",
     "budget_nudge",
@@ -115,6 +120,27 @@ def is_synthetic_human(m: object) -> bool:
     return any(ak.get(t) for t in _SYNTHETIC_HUMAN_TAGS)
 
 
+def is_steer(m: object) -> bool:
+    """A steer: the user's correction delivered into a turn already running (F58).
+
+    It reads as a user turn to anything that keeps content, and as part of the
+    running turn to anything that finds where a turn began."""
+    if getattr(m, "type", None) != "human":
+        return False
+    ak = getattr(m, "additional_kwargs", None) or {}
+    return bool(ak.get(STEER))
+
+
+def is_turn_boundary_human(m: object) -> bool:
+    """A human message that begins a turn: the user typed it, and it is not a steer.
+
+    The one predicate for "where does the current turn begin": a scan that resets
+    a per-turn budget or locates the turn start uses this, so a steer taken
+    mid-turn neither starts a new turn nor resets anything. A scan that reads
+    content keeps is_synthetic_human instead, and so keeps the steer."""
+    return getattr(m, "type", None) == "human" and not is_synthetic_human(m) and not is_steer(m)
+
+
 def is_turn_start(messages: list[BaseMessage]) -> bool:
     """True when no real AI reply exists since the last real user message.
 
@@ -123,14 +149,17 @@ def is_turn_start(messages: list[BaseMessage]) -> bool:
 
     A MONITOR WAKE (D101) counts as a turn start even though its message is
     synthetic: the wake IS a turn (the model is called), so the context must
-    refresh - that is how the model reads the monitor output."""
+    refresh - that is how the model reads the monitor output.
+
+    A steer (F58) is not a turn start: it continues the turn already running,
+    so a turn-boundary scan looks past it to the message the user sent."""
     for i in range(len(messages) - 1, -1, -1):
         m = messages[i]
         if m.type == "human":
             ak = getattr(m, "additional_kwargs", None) or {}
             if ak.get(MONITOR_WAKE):
                 return True
-            if not is_synthetic_human(m):
+            if is_turn_boundary_human(m):
                 return not any(
                     x.type == "ai" and not x.additional_kwargs.get(REF_EXPAND) for x in messages[i + 1 :]
                 )
@@ -152,10 +181,14 @@ def collect_turn_reply(messages: list[BaseMessage]) -> str:
     the prose: alongside tool calls, before the closer, or split across several
     assistant turns. Falls back to the last message's text if the span yields
     nothing (e.g. an empty-reply turn whose only content is the fallback message).
+
+    The span is bounded by a turn BOUNDARY human message, not by every human
+    message: a steer (F58) arrives mid-turn, and the answer text the model gave
+    before it is part of the same reply.
     """
     start = 0
     for i in range(len(messages) - 1, -1, -1):
-        if isinstance(messages[i], HumanMessage) and not is_synthetic_human(messages[i]):
+        if isinstance(messages[i], HumanMessage) and is_turn_boundary_human(messages[i]):
             start = i + 1
             break
     parts: list[str] = []

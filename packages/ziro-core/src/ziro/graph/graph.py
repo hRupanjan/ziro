@@ -18,7 +18,7 @@ from ziro.graph.nodes import (
     make_agent_node,
     make_dynamic_tool_node,
 )
-from ziro.graph.state import HOOK_BLOCK_TAG, STOP_CONTINUE_TAG, AgentState, extract_text, is_synthetic_human
+from ziro.graph.state import HOOK_BLOCK_TAG, STOP_CONTINUE_TAG, AgentState, extract_text, is_turn_boundary_human
 
 # How many times to nudge the model after an empty reply before giving up and
 # serving a fallback. 1 = one retry, then fallback. Keeps a stuck reasoning model
@@ -260,6 +260,7 @@ def _empty_reply_streak(msgs) -> int:
     Self-resetting per user turn: a genuine HumanMessage or any non-empty reply
     breaks the streak, so no persisted counter is needed — and compaction's
     ``keep_recent_min`` guarantees the recent tail is intact while a turn is stuck.
+    A steer (F58) is part of the running turn, so the streak keeps counting past it.
     """
     streak = 0
     for m in reversed(msgs):
@@ -268,8 +269,8 @@ def _empty_reply_streak(msgs) -> int:
                 streak += 1
                 continue
             break
-        # Skip the synthetic nudges we injected between empty replies.
-        if is_synthetic_human(m):
+        # Skip the synthetic nudges and the steers, which belong to this same turn.
+        if getattr(m, "type", None) == "human" and not is_turn_boundary_human(m):
             continue
         break
     return streak
