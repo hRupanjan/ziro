@@ -214,6 +214,11 @@ class _Running:
     # The command as it was vetted (the expanded one): the chain is
     # re-evaluated with it when the agent or the mode changes.
     command: str = ""
+    # The sandbox backend the monitor was spawned under, or ``None`` on the
+    # host. A later switch to another boundary (host -> sandbox, or one backend
+    # to another) stops the monitor instead of leaving it outside the boundary
+    # the session now reports.
+    sandbox: str | None = None
 
 
 def _label_part(text: str, *, fallback: str) -> str:
@@ -839,6 +844,7 @@ class MonitorManager:
 
         try:
             handle = f"mon_{next(self._seq)}"
+            sandbox = _sandbox_name(chain)
             shell = await _spawn_monitor(
                 thread_id, plugin, base, entry, workspace,
                 handle=handle, command=command, holder=holder,
@@ -885,6 +891,7 @@ class MonitorManager:
                     shell=shell,
                     task=task,
                     command=command,
+                    sandbox=sandbox,
                 )
             )
 
@@ -1010,10 +1017,50 @@ class MonitorManager:
         not keep running: its new verdict decides. A stopped monitor is not
         started again in this session (the mark stays), so the refusal is
         reported once.
+
+        F53: the boundary is part of the verdict. A monitor keeps the sandbox it
+        was spawned under, so a switch into sandbox mode (or to a different
+        backend) stops one that runs outside it; the next sync starts it again
+        through the seam, inside the new boundary. A monitor already running in
+        a sandbox is left alone when the agent goes back to the host: a stricter
+        boundary than the session needs is never a widening.
         """
         with self._lock:
             running = list(self._running)
+        sandboxed = chain.shell_cfg.mode == "sandbox"
+        wanted: str | None = None
+        unavailable = ""
+        if sandboxed:
+            # Fail closed: a chain whose backend cannot even be resolved stops
+            # every monitor rather than leaving one outside the boundary.
+            from ziro.sandbox.models import SandboxUnavailable
+            from ziro.sandbox.select import resolve_backend
+
+            try:
+                wanted = resolve_backend(chain.shell_cfg).name
+            except SandboxUnavailable as exc:
+                unavailable = exc.reason
+            except Exception:  # noqa: BLE001 - an unresolvable backend is a refusal
+                unavailable = "the sandbox backend could not be resolved"
         for r in running:
+            if sandboxed and (unavailable or r.sandbox != wanted):
+                reason = unavailable or (
+                    f"the sandbox changed to {wanted}, and it was started under "
+                    f"{r.sandbox or 'the host'}"
+                )
+                logger.info(
+                    "the plugin monitor {} is stopped: the sandbox changed: {}",
+                    r.label, reason,
+                )
+                # forget=True: the next sync starts it again through the seam,
+                # inside the boundary the session now reports.
+                self._stop_running(r, forget=True)
+                self._notify_refusal(
+                    r.thread_id, r.label,
+                    f"plugin monitor {r.label} was stopped: the sandbox changed "
+                    f"({reason})",
+                )
+                continue
             verdict, action = _shell_gate_verdict(r.command, workspace, chain=chain)
             if verdict.allow and action != "ask":
                 continue
@@ -1489,6 +1536,17 @@ def _agent_shell_chain(
     except Exception:  # noqa: BLE001
         mode_spec = None
     return _ShellChain(shell_cfg, policy, mode_spec, policy_known)
+
+
+def _sandbox_name(chain: "_ShellChain | None") -> str | None:
+    """The sandbox backend the chain's commands spawn under, or ``None`` on the
+    host. Raises ``SandboxUnavailable`` when a sandboxed chain names no usable
+    backend, so a monitor fails closed instead of starting on the host."""
+    if chain is None or chain.shell_cfg.mode != "sandbox":
+        return None
+    from ziro.sandbox.select import resolve_backend
+
+    return resolve_backend(chain.shell_cfg).name
 
 
 def _remove_monitor_files(shell: "BackgroundShell") -> None:

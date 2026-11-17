@@ -745,6 +745,56 @@ async def test_the_chain_is_re_evaluated_when_the_mode_changes(tmp_path, monkeyp
         mgr.stop_all()
 
 
+async def test_a_host_monitor_is_stopped_when_the_agent_switches_into_a_sandbox(
+    tmp_path, monkeypatch
+):
+    """I1: a monitor keeps the boundary it was spawned under.
+
+    A monitor started while the agent was on the host must not keep running on
+    the host once the agent's shell resolves to a sandbox: it is stopped, the
+    user is told why, and the next sync starts it again through the sandbox
+    seam."""
+    from ziro.plugins import monitors
+    from ziro.plugins.monitors import MonitorManager, line_label
+    from ziro.sandbox.config import SandboxConfig
+    from ziro.tools.shell_models import ShellConfig
+
+    _bash_or_skip()
+    _setup(tmp_path, monkeypatch, command=_py("import time; time.sleep(30)"))
+    sandboxed = ShellConfig(
+        enabled=True,
+        mode="sandbox",
+        workdir=str(tmp_path),
+        # The template backend keeps the test independent of an srt install: the
+        # launcher only has to keep the process alive.
+        sandbox=SandboxConfig(backend="template"),
+        sandbox_launcher="sh -c 'sleep 60'",
+    )
+    mgr = MonitorManager()
+    shown: list[str] = []
+    mgr.set_display_sink(shown.append)
+    try:
+        await mgr.sync(_cfg(tmp_path))
+        assert mgr.running_labels() == ["mon:tick"]
+        assert mgr._running[0].sandbox is None, "the monitor did not start on the host"
+        monkeypatch.setattr(
+            monitors,
+            "_agent_shell_chain",
+            lambda configurable, workspace: monitors._ShellChain(sandboxed, None, None, True),
+        )
+        # The user runs /agent into an agent whose shell is sandboxed.
+        mgr.revalidate(_cfg(tmp_path))
+        assert mgr.running_labels() == [], "a host monitor survived the switch into a sandbox"
+        assert shown and "sandbox changed" in shown[-1]
+        assert line_label(shown[-1]) == "", "the refusal was delivered as a monitor line"
+        # The next sync re-arms it, inside the new boundary.
+        await mgr.sync(_cfg(tmp_path))
+        assert mgr.running_labels() == ["mon:tick"], "the monitor was not started again"
+        assert mgr._running[0].sandbox == "template"
+    finally:
+        mgr.stop_all()
+
+
 async def test_a_monitor_refused_by_ask_starts_after_the_agent_changes(tmp_path, monkeypatch):
     """An ``ask`` refusal does not kill the monitor for the whole session.
 
