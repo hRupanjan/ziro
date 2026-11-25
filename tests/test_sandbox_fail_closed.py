@@ -409,3 +409,18 @@ def test_an_oserror_building_the_policy_is_the_sandbox_message(
     assert out.endswith(". The command was not run.")
     assert no_spawn.calls == [] and backend.ready_calls == []
 
+
+def test_a_refused_background_shell_leaves_no_output_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = _FakeBackend(Availability(False, _REASON, ()))
+    monkeypatch.setattr(shell_mod, "resolve_backend", lambda cfg: backend)
+    _NoSpawn(monkeypatch)
+
+    out = _run_shell(
+        _sandbox_cfg(persist_background=True), background=True, thread_id="sandbox-bg-files"
+    )
+
+    assert out == _error(_REASON)
+    scratch = shell_mod.resolve_scratch_dir("sandbox-bg-files", None)
+    assert list((scratch / "bg").glob("*")) == []

@@ -1186,6 +1186,7 @@ def make_shell_tool(cfg: ShellConfig):
         persist = bg_shell_persist(cfg) and scratch is not None
         out_file = err_file = bg_dir = None
         out_fh = err_fh = None
+        spawn_err: str | None = None
         if persist:
             assert scratch is not None  # persist implies scratch is not None
             bg_dir = Path(scratch) / "bg"
@@ -1204,10 +1205,10 @@ def make_shell_tool(cfg: ShellConfig):
             # Fail closed (F53): the command did not run and never falls back to
             # the host. The reason is the one-line account; the text is exact.
             logger.warning("run_shell sandbox unavailable: {}", exc.reason)
-            return None, handle, unavailable_message(exc.reason)
+            spawn_err = unavailable_message(exc.reason)
         except Exception as exc:  # spawn failure (bad executable, OS error, ...)
             logger.warning("run_shell spawn error: {}", exc)
-            return None, handle, f"[error: {exc}]"
+            spawn_err = f"[error: {exc}]"
         finally:
             # The child inherited its own fds; drop our copies so we do not pin them.
             for fh in (out_fh, err_fh):
@@ -1216,6 +1217,15 @@ def make_shell_tool(cfg: ShellConfig):
                         fh.close()
                     except Exception:  # noqa: BLE001
                         pass
+        if spawn_err is not None:
+            # Nothing ran, so the empty output files have no record to find them.
+            for f in (out_file, err_file):
+                if f is not None:
+                    try:
+                        remove_file(f)
+                    except OSError:
+                        pass
+            return None, handle, spawn_err
         meta = None
         if persist:
             import time
