@@ -154,7 +154,7 @@ def test_unavailable_returns_error_and_spawns_nothing(monkeypatch: pytest.Monkey
 
 def test_probe_failure_never_runs_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A live probe that fails is a refusal on this and every later call."""
-    from tests.test_sandbox_srt import _Toolchain
+    from tests.srt_support import _Toolchain
     from ziro.sandbox import policy as policy_mod
     from ziro.sandbox.backends.srt import SrtBackend
 
@@ -224,6 +224,15 @@ def test_every_spawn_path_goes_through_backend(
     assert backend.ready_calls and backend.wrap_calls
 
 
+class _AsWindows:
+    """``shell_mod.os`` with ``name == "nt"``, so the job branch runs on any OS."""
+
+    name = "nt"
+
+    def __getattr__(self, attr: str) -> object:
+        return getattr(os, attr)
+
+
 def test_the_windows_job_path_also_asks_the_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     """``spawn_with_config(own_job=True)`` (the monitor path) goes through the
     same ``_spawn_shell``: a refusal raises before any process starts."""
@@ -231,6 +240,8 @@ def test_the_windows_job_path_also_asks_the_backend(monkeypatch: pytest.MonkeyPa
     backend = _FakeBackend(Availability(True, "", ()), wrap_error=reason)
     monkeypatch.setattr(shell_mod, "resolve_backend", lambda cfg: backend)
     no_spawn = _NoSpawn(monkeypatch)
+    # Take the ``os.name == "nt"`` branch of spawn_with_config on any OS.
+    monkeypatch.setattr(shell_mod, "os", _AsWindows())
 
     async def _spawn() -> SandboxUnavailable:
         with pytest.raises(SandboxUnavailable) as caught:
@@ -265,7 +276,7 @@ def _monitor_chain(monkeypatch: pytest.MonkeyPatch, cfg: ShellConfig) -> None:
 
 
 def test_monitor_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from tests.test_plugin_monitors import _bash_or_skip, _cfg, _setup
+    from tests.monitor_support import _bash_or_skip, _cfg, _setup
     from ziro.plugins import monitors
 
     _bash_or_skip()
@@ -292,7 +303,7 @@ def test_monitor_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 def test_monitor_bad_config_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A shell/sandbox section that fails to load is a refusal, never the
     permissive ``ShellConfig(enabled=True)`` fallback."""
-    from tests.test_plugin_monitors import _cfg, _setup
+    from tests.monitor_support import _cfg, _setup
     from ziro.plugins import monitors
 
     agent = "sandbox-broken"

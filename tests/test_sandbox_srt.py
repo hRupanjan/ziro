@@ -32,55 +32,7 @@ from ziro.sandbox.config import SandboxConfig
 from ziro.sandbox.models import SandboxPolicy, SandboxUnavailable
 from ziro.tools.shell_models import ShellConfig
 
-
-class _Toolchain:
-    """Fake ``shutil.which``, version commands and the probe for one test."""
-
-    def __init__(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        *,
-        platform: str = "linux",
-        srt: str | None = "/opt/srt/bin/srt",
-        node: str | None = "/opt/node/bin/node",
-        srt_version: str = "0.0.83",
-        node_version: str = "v24.21.0",
-        system_tools: tuple[str, ...] = ("bwrap", "socat", "rg"),
-        probe_rc: int = 0,
-        probe_stderr: str = "",
-    ) -> None:
-        self.paths: dict[str, str | None] = {"srt": srt, "node": node}
-        self.paths.update({name: f"/usr/bin/{name}" for name in system_tools})
-        self.srt_version = srt_version
-        self.node_version = node_version
-        self.probe_rc = probe_rc
-        self.probe_stderr = probe_stderr
-        self.calls: list[tuple[list[str], dict[str, object]]] = []
-        self.platform = platform
-        monkeypatch.setattr(S, "_platform", lambda: self.platform)
-        monkeypatch.setattr(S.shutil, "which", self._which)
-        monkeypatch.setattr(S.subprocess, "run", self._run)
-        monkeypatch.setattr(
-            S, "_run_probe", lambda argv, **kwargs: self._run(argv, **kwargs)
-        )
-
-    def _which(self, name: str) -> str | None:
-        return self.paths.get(name)
-
-    def _run(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        self.calls.append((list(argv), kwargs))
-        if argv[1] == "--version":
-            version = self.srt_version if Path(argv[0]).name == "srt" else self.node_version
-            return subprocess.CompletedProcess(argv, 0, stdout=f"{version}\n", stderr="")
-        return subprocess.CompletedProcess(argv, self.probe_rc, stdout="", stderr=self.probe_stderr)
-
-    @property
-    def probes(self) -> list[tuple[list[str], dict[str, object]]]:
-        return [call for call in self.calls if len(call[0]) > 1 and call[0][1] == "--settings"]
-
-    @property
-    def version_calls(self) -> list[tuple[list[str], dict[str, object]]]:
-        return [call for call in self.calls if len(call[0]) > 1 and call[0][1] == "--version"]
+from tests.srt_support import _Toolchain
 
 
 def _roots(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
@@ -125,6 +77,24 @@ def test_render_settings_shape() -> None:
             "denyRead": ["/home/u/.ssh", "/ws/**/.env"],
         },
     }
+
+
+def test_glob_chars_in_workspace_path_stay_literal(tmp_path: Path) -> None:
+    root = tmp_path / "w[1]*"
+    root.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    user_root = tmp_path / "user-root"
+    user_root.mkdir()
+    policy = P.build_policy(
+        SandboxConfig(), root=root, scratch=None, data_dir=root / "data",
+        user_root=user_root, home=home,
+    )
+    deny = P.render_srt_settings(policy)["filesystem"]["denyWrite"]  # type: ignore[index]
+    hooks = {"path": str(root.resolve() / ".git" / "hooks"), "literal": True}
+    assert hooks in deny
+    # A secret-file glob stays a pattern (a plain string).
+    assert any(isinstance(e, str) and e.endswith(".env") for e in deny)
 
 
 def test_secret_file_globs_deny_write(tmp_path: Path) -> None:
@@ -765,8 +735,6 @@ def test_plugin_data_denied(tmp_path: Path) -> None:
 
 
 def test_plugin_config_json_and_bad_denied(tmp_path: Path) -> None:
-    import fnmatch
-
     root, home, user_root, data = _roots(tmp_path)
     policy = P.build_policy(
         SandboxConfig(), root=root, scratch=None, data_dir=data,
@@ -774,8 +742,6 @@ def test_plugin_config_json_and_bad_denied(tmp_path: Path) -> None:
     )
     pattern = str((user_root / "plugins").resolve() / "config.json*")
     assert pattern in policy.deny_read
-    assert fnmatch.fnmatch("config.json", "config.json*")
-    assert fnmatch.fnmatch("config.json.bad", "config.json*")
 
 
 def test_user_root_tmp_files_denied_without_hash_change(tmp_path: Path) -> None:
