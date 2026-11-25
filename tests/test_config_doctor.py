@@ -583,3 +583,20 @@ def test_doctor_warns_on_a_nested_shell_sandbox_key(tmp_path: Path, monkeypatch:
     got = [i for i in _mine(root) if i.path.startswith("shell.sandbox")]
     assert got, [(i.path, i.message) for i in _mine(root)]
     assert "top-level" in got[0].message or "sandbox:" in got[0].message
+
+
+def test_doctor_reports_a_policy_that_cannot_be_built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.sandbox import policy, select
+    from ziro.sandbox.backends.srt import SRT_GAPS, SrtBackend
+    from ziro.sandbox.models import Availability
+
+    root = _sandbox_project(tmp_path, monkeypatch)
+    monkeypatch.setattr(SrtBackend, "available", lambda self: Availability(True, "", SRT_GAPS))
+    monkeypatch.setattr(select, "resolve_backend", lambda cfg: SrtBackend(tmp_path / "home"))
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise OSError("cannot resolve")
+
+    monkeypatch.setattr(policy, "build_policy", boom)
+    (got,) = [i for i in _mine(root) if i.path == "sandbox"]
+    assert got.severity == "error" and "cannot resolve" in got.message

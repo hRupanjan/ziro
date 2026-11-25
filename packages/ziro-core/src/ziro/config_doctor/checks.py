@@ -692,14 +692,19 @@ def check_sandbox(agents: set[str], files: Sequence[ConfigFile] = ()) -> list[Is
             # same policy-only checks ``ready()`` applies (the common case is
             # ziro started from ``$HOME``, which puts the user root inside the
             # workspace write root). Without a thread there is no scratch.
-            policy = build_policy(
-                shell_cfg.sandbox,
-                root=Path(shell_cfg.workdir) if shell_cfg.workdir else resolve_workspace_root(),
-                scratch=None,
-                data_dir=resolve_workspace_data_dir(),
-                user_root=resolve_user_root(),
-                home=Path.home(),
-            )
+            try:
+                policy = build_policy(
+                    shell_cfg.sandbox,
+                    root=Path(shell_cfg.workdir) if shell_cfg.workdir else resolve_workspace_root(),
+                    scratch=None,
+                    data_dir=resolve_workspace_data_dir(),
+                    user_root=resolve_user_root(),
+                    home=Path.home(),
+                )
+            except Exception as exc:  # noqa: BLE001 - report it, never crash the doctor
+                out.append(Issue(where, None, layer, "error", "sandbox",
+                                 f"sandbox policy cannot be built: {exc}", E.SANDBOX_UNAVAILABLE))
+                continue
             refusal = backend.policy_refusal(policy)
             if refusal is not None:
                 out.append(Issue(where, None, layer, "error", "sandbox",
