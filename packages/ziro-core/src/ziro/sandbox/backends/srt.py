@@ -23,7 +23,7 @@ from ziro.sandbox.models import (
     SandboxUnavailable,
     Wrapped,
 )
-from ziro.sandbox.policy import render_srt_settings, write_settings
+from ziro.sandbox.policy import _within, render_srt_settings, write_settings
 
 # Tested minimums (spec 4.3). A newer version passes; the doctor warns.
 SRT_MIN_VERSION = (0, 0, 83)
@@ -56,10 +56,6 @@ def parse_version(text: str) -> tuple[int, int, int] | None:
     if match is None:
         return None
     return (int(match.group(1)), int(match.group(2)), int(match.group(3) or 0))
-
-
-def _within(child: Path, parent: Path) -> bool:
-    return child == parent or child.is_relative_to(parent)
 
 
 def _tmpdir_prefix(scratch: str) -> list[str]:

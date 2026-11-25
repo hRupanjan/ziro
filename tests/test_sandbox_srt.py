@@ -971,3 +971,17 @@ async def test_ready_resolves_srt_once(
 
     assert availability.ok, availability.reason
     assert lookups.count("srt") == 1
+
+
+def test_backend_cache_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.sandbox import select
+
+    monkeypatch.setattr(select.shutil, "which", lambda name: "/opt/srt")
+    cfg = ShellConfig(enabled=True, mode="sandbox", sandbox=SandboxConfig(backend="srt"))
+    for index in range(50):
+        home = tmp_path / f"home-{index}"
+        home.mkdir()
+        monkeypatch.setenv("ZIRO_HOME", str(home))
+        select.resolve_backend(cfg)
+
+    assert select._srt_backend.cache_info().currsize <= 16

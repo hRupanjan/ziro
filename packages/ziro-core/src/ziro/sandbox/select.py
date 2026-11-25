@@ -7,6 +7,7 @@ backend kind (a remote one) is added in this module alone.
 from __future__ import annotations
 
 import shutil
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -17,8 +18,12 @@ from ziro.sandbox.models import SandboxBackend, SandboxUnavailable
 from ziro.tools.shell_models import ShellConfig
 
 # One backend per (user root, srt install): a changed ZIRO_HOME (tests run in
-# parallel with their own homes) or a newly installed srt gets a fresh one.
-_SRT_BACKENDS: dict[tuple[Path, str | None], SrtBackend] = {}
+# parallel with their own homes) or a newly installed srt gets a fresh one. The
+# cache is bounded: the least recently used backend is dropped (it only holds
+# its probe cache, so a dropped one is simply probed again).
+@lru_cache(maxsize=8)
+def _srt_backend(user_root: Path, srt: str | None) -> SrtBackend:
+    return SrtBackend(user_root)
 
 
 def backend_kind(shell_cfg: ShellConfig) -> Literal["srt", "template"]:
@@ -43,12 +48,7 @@ def resolve_backend(shell_cfg: ShellConfig) -> SandboxBackend:
         if not launcher:
             raise SandboxUnavailable("no sandbox launcher is configured")
         return TemplateBackend(launcher, shell_cfg.sandbox_image)
-    key = (resolve_user_root(), shutil.which("srt"))
-    backend = _SRT_BACKENDS.get(key)
-    if backend is None:
-        backend = SrtBackend(key[0])
-        _SRT_BACKENDS[key] = backend
-    return backend
+    return _srt_backend(resolve_user_root(), shutil.which("srt"))
 
 
 def describe(shell_cfg: ShellConfig | None) -> str:
