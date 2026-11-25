@@ -432,6 +432,8 @@ def check_flavour(f: ConfigFile, ctx: Context) -> list[Issue]:
                 issues.append(_issue(f, parsed, (group, key), "error", "expected a mapping", E.OVERLAY_IGNORED))
             else:
                 section = SECTION_MAP[fname]
+                if section == "shell":  # the one overlay the loader strips (_trusted_flavour_overrides)
+                    issues += _untrusted_key_issues(f, ctx, parsed, section, patch, (group, key))
                 # An overlay replaces the whole backends key, so a typeless
                 # backend in it gets the loader default (openai).
                 checked = with_backend_types(patch) if section == "guardrails" else patch

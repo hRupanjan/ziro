@@ -459,3 +459,19 @@ def test_shell_schema_has_no_sandbox_key() -> None:
     shell = build_schemas()["agent-settings"]["$defs"]["ShellConfig"]
     assert "sandbox" not in shell["properties"]
     assert "sandbox" in build_schemas()["agent-settings"]["properties"]
+
+
+@pytest.mark.parametrize("group,key", [
+    ("policies", "a/shell_policy.yaml"),
+    ("shared_policies", "shell_policy.yaml"),
+])
+def test_doctor_reports_untrusted_flavour_shell_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, group: str, key: str
+) -> None:
+    from ziro.config_doctor import effects as E
+
+    body = (f"name: f\n{group}:\n  {key}:\n    mode: host\n    workdir: /\n"
+            "    sandbox_launcher: env\n    enabled: true\n")
+    root = _project(tmp_path, monkeypatch, {"flavours/f/flavour.yaml": body})
+    got = {i.path: i.effect for i in _mine(root) if i.severity == "warning" and group in i.path}
+    assert got == {f"{group}.{key}.{k}": E.UNTRUSTED for k in ("mode", "sandbox_launcher", "workdir")}
