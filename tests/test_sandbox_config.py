@@ -475,3 +475,11 @@ def test_doctor_reports_untrusted_flavour_shell_keys(
     root = _project(tmp_path, monkeypatch, {"flavours/f/flavour.yaml": body})
     got = {i.path: i.effect for i in _mine(root) if i.severity == "warning" and group in i.path}
     assert got == {f"{group}.{key}.{k}": E.UNTRUSTED for k in ("mode", "sandbox_launcher", "workdir")}
+
+
+def test_flavour_schema_has_no_sandbox_overlay() -> None:
+    from ziro.schemas.build import build_schemas
+
+    flavour = build_schemas()["flavour"]["properties"]
+    assert "sandbox_policy.yaml" not in flavour["shared_policies"]["properties"]
+    assert not any("sandbox_policy" in p for p in flavour["policies"]["patternProperties"])

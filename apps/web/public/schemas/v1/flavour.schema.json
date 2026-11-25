@@ -144,9 +144,6 @@
         "^([^/]+/)?queue_policy\\.yaml$": {
           "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/queue"
         },
-        "^([^/]+/)?sandbox_policy\\.yaml$": {
-          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/sandbox"
-        },
         "^([^/]+/)?shell_policy\\.yaml$": {
           "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/shell"
         },
@@ -252,9 +249,6 @@
         },
         "queue_policy.yaml": {
           "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/queue"
-        },
-        "sandbox_policy.yaml": {
-          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/sandbox"
         },
         "shell_policy.yaml": {
           "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/shell"
