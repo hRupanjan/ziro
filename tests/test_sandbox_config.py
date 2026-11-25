@@ -483,3 +483,23 @@ def test_flavour_schema_has_no_sandbox_overlay() -> None:
     flavour = build_schemas()["flavour"]["properties"]
     assert "sandbox_policy.yaml" not in flavour["shared_policies"]["properties"]
     assert not any("sandbox_policy" in p for p in flavour["policies"]["patternProperties"])
+
+
+@pytest.mark.parametrize("raw,level", [
+    (True, "on"), (False, "off"), ("on", "on"), ("off", "off"), ("allowlist", "allowlist"),
+])
+def test_network_level_accepts_yaml_booleans(raw: object, level: str) -> None:
+    from ziro.sandbox.config import SandboxConfig, network_level
+
+    assert network_level(raw) == (level if isinstance(raw, bool) else raw)
+    assert SandboxConfig(network=raw).network == level  # type: ignore[arg-type]
+    assert yaml.safe_load("network: off")["network"] is False  # why the shim exists
+
+
+def test_network_level_rejects_unknown() -> None:
+    from pydantic import ValidationError
+
+    from ziro.sandbox.config import SandboxConfig
+
+    with pytest.raises(ValidationError):
+        SandboxConfig(network="maybe")  # type: ignore[arg-type]
