@@ -65,6 +65,18 @@ DANGEROUS_KEYS: dict[str, frozenset[str]] = {
 # ``SpawnPolicy`` numbers and knows nothing about enumerated values.
 TIGHTEN_ONLY_VALUES: dict[str, dict[str, object]] = {"shell": {"mode": "sandbox"}}
 
+def strip_untrusted(section: str, data: dict) -> dict:
+    """``data`` minus what an untrusted layer may not set in ``section``: its
+    ``DANGEROUS_KEYS``, and a ``TIGHTEN_ONLY_VALUES`` key unless at its tightening
+    value. The one place the rule lives; callers must not re-derive it."""
+    drop = DANGEROUS_KEYS.get(section, frozenset())
+    tighten_only = TIGHTEN_ONLY_VALUES.get(section, {})
+    return {
+        k: v for k, v in data.items()
+        if k not in drop and (k not in tighten_only or v == tighten_only[k])
+    }
+
+
 # Keys an untrusted project layer may only tighten (see ``narrow_untrusted``).
 # A boolean narrows towards off (``False < True``).
 NARROW_KEYS: dict[str, frozenset[str]] = {

@@ -153,7 +153,7 @@ def _trusted_flavour_overrides(section: str, overrides: dict) -> dict:
     if not overrides:
         return overrides
     from ziro.core.flavour_runtime import active_flavour
-    from ziro.core.trust import DANGEROUS_KEYS, TIGHTEN_ONLY_VALUES
+    from ziro.core.trust import strip_untrusted
 
     manifest = active_flavour()
     untrusted = _untrusted_project_ziro()
@@ -161,13 +161,7 @@ def _trusted_flavour_overrides(section: str, overrides: dict) -> dict:
         return overrides
     if not _is_within(manifest.source_layer, untrusted):
         return overrides
-    drop = DANGEROUS_KEYS.get(section, frozenset())
-    tighten_only = TIGHTEN_ONLY_VALUES.get(section, {})
-    return {
-        key: value
-        for key, value in overrides.items()
-        if key not in drop and (key not in tighten_only or value == tighten_only[key])
-    }
+    return strip_untrusted(section, overrides)
 
 
 # Subagents are single-file ``*.agent.md`` definitions housed here, kept separate
@@ -347,6 +341,7 @@ class AgentProfile:
             DANGEROUS_SECTIONS,
             TIGHTEN_ONLY_VALUES,
             narrow_untrusted,
+            strip_untrusted,
         )
 
         legacy = _LEGACY_FILE.get(name)
@@ -381,12 +376,7 @@ class AgentProfile:
                 continue
             if contribution is not None:
                 if in_untrusted:
-                    contribution = {k: v for k, v in contribution.items() if k not in drop_keys}
-                    contribution = {
-                        k: v
-                        for k, v in contribution.items()
-                        if k not in tighten_only or v == tighten_only[k]
-                    }
+                    contribution = strip_untrusted(name, contribution)
                     contribution = narrow_untrusted(name, merged or {}, contribution)
                 merged = _deep_merge(merged or {}, contribution)
         return merged

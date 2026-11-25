@@ -151,21 +151,16 @@ def _untrusted_key_issues(f: ConfigFile, ctx: Context, parsed: Parsed, section: 
     """A key of an untrusted project's section that is dropped (``DANGEROUS_KEYS``),
     may only tighten the lower layers (``NARROW_KEYS``), or may only take its
     tightening value (``TIGHTEN_ONLY_VALUES``)."""
-    from ziro.core.trust import DANGEROUS_KEYS, NARROW_KEYS, TIGHTEN_ONLY_VALUES
+    from ziro.core.trust import NARROW_KEYS, strip_untrusted
 
     if not f.untrusted or not isinstance(data, dict):
         return []
-    dropped, narrowed = DANGEROUS_KEYS.get(section, frozenset()), NARROW_KEYS.get(section, frozenset())
-    tighten_only = TIGHTEN_ONLY_VALUES.get(section, {})
-    flagged = {
-        key for key in data
-        if isinstance(key, str)
-        and (key in dropped or key in narrowed
-             or (key in tighten_only and data[key] != tighten_only[key]))
-    }
+    narrowed = NARROW_KEYS.get(section, frozenset())
+    dropped = set(data) - set(strip_untrusted(section, data))
+    flagged = {key for key in data if isinstance(key, str) and (key in dropped or key in narrowed)}
     return [
         _issue(f, parsed, (*prefix, key), "warning", f"{section}.{key} in an untrusted project",
-               E.UNTRUSTED if key in dropped or key in tighten_only
+               E.UNTRUSTED if key in dropped
                else E.narrow_only(ctx.inherited_layer(f, (section, key))))
         for key in sorted(flagged)
     ]
