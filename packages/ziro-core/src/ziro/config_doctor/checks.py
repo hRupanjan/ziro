@@ -307,6 +307,10 @@ def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
     issues += _literal_model_issues(f, parsed, doc.get("subagents"), ("subagents",))
     issues += _untrusted_key_issues(f, ctx, parsed, "subagents", doc.get("subagents"), ("subagents",))
     issues += _untrusted_key_issues(f, ctx, parsed, "shell", doc.get("shell"), ("shell",))
+    if isinstance(doc.get("shell"), dict) and "sandbox" in doc["shell"]:
+        issues.append(_issue(f, parsed, ("shell", "sandbox"), "warning",
+                             "shell.sandbox is ignored; the sandbox is the top-level sandbox: section",
+                             E.IGNORED))
     issues += _sandbox_template_issues(f, parsed, doc.get("sandbox"), ("sandbox",))
     effective = _effective_sandbox_issue(f, ctx, parsed, doc.get("sandbox"))
     if effective is not None:

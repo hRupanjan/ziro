@@ -575,3 +575,11 @@ def test_doctor_warns_when_srt_is_newer_than_tested(
 
     messages = [i.message for i in _mine(root)]
     assert any("newer than tested" in message for message in messages), messages
+
+
+def test_doctor_warns_on_a_nested_shell_sandbox_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {"agents/a/settings.yaml":
+        "shell:\n  enabled: true\n  mode: sandbox\n  sandbox:\n    network: allowlist\n"})
+    got = [i for i in _mine(root) if i.path.startswith("shell.sandbox")]
+    assert got, [(i.path, i.message) for i in _mine(root)]
+    assert "top-level" in got[0].message or "sandbox:" in got[0].message
