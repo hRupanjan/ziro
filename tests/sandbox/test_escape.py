@@ -422,7 +422,7 @@ async def test_plugin_monitor_is_wrapped(
 ) -> None:
     """A plugin monitor starts through the same seam, so a monitor command is
     inside the agent's sandbox too."""
-    from tests.test_plugin_monitors import _cfg, _py, _setup, _wait
+    from tests.monitor_support import _cfg, _py, _setup, _wait
     from ziro.plugins import monitors
     from ziro.plugins.monitors import MonitorManager
 
