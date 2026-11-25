@@ -600,3 +600,46 @@ def test_doctor_reports_a_policy_that_cannot_be_built(tmp_path: Path, monkeypatc
     monkeypatch.setattr(policy, "build_policy", boom)
     (got,) = [i for i in _mine(root) if i.path == "sandbox"]
     assert got.severity == "error" and "cannot resolve" in got.message
+
+
+_ROOT_TEMPLATE = {"sandbox_policy.yaml": "backend: template\n"}
+
+
+def test_doctor_shadowed_agent_sandbox_file_does_not_hide_the_root_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _project(tmp_path, monkeypatch, {
+        **_ROOT_TEMPLATE,
+        "agents/a/settings.yaml": "shell:\n  enabled: true\n  mode: sandbox\nsandbox:\n  network: 'off'\n",
+        "agents/a/sandbox_policy.yaml": "backend: srt\n",
+    })
+    from ziro.core import trust
+
+    trust.record_trust(root)
+    errors = [i for i in _mine(root) if i.severity == "error"]
+    assert any(i.file.endswith("/.ziro/sandbox_policy.yaml") for i in errors), _mine(root)
+
+
+def test_doctor_unrelated_load_error_is_not_put_on_the_root_sandbox_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _project(tmp_path, monkeypatch, {
+        **_ROOT_TEMPLATE,
+        "agents/a/settings.yaml": "shell:\n  mode: bogus\n  sandbox_launcher: env\n",
+    })
+    from ziro.core import trust
+
+    trust.record_trust(root)
+    assert not [i for i in _mine(root) if i.file.endswith("/.ziro/sandbox_policy.yaml")], _mine(root)
+
+
+def test_srt_probe_hint_only_for_a_userns_failure() -> None:
+    import subprocess
+
+    from ziro.sandbox.backends.srt import _probe_reason
+
+    def run(stderr: str) -> str:
+        return _probe_reason(subprocess.CompletedProcess([], 1, "", stderr))
+
+    assert "AppArmor" in run("bwrap: setting up uid map: Permission denied")
+    assert "AppArmor" not in run("Error: ENOENT: no such file")

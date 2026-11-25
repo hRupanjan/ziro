@@ -157,7 +157,7 @@ def _untrusted_key_issues(f: ConfigFile, ctx: Context, parsed: Parsed, section: 
         return []
     dropped, narrowed = DANGEROUS_KEYS.get(section, frozenset()), NARROW_KEYS.get(section, frozenset())
     tighten_only = TIGHTEN_ONLY_VALUES.get(section, {})
-    kept = {
+    flagged = {
         key for key in data
         if isinstance(key, str)
         and (key in dropped or key in narrowed
@@ -167,7 +167,7 @@ def _untrusted_key_issues(f: ConfigFile, ctx: Context, parsed: Parsed, section: 
         _issue(f, parsed, (*prefix, key), "warning", f"{section}.{key} in an untrusted project",
                E.UNTRUSTED if key in dropped or key in tighten_only
                else E.narrow_only(ctx.inherited_layer(f, (section, key))))
-        for key in sorted(kept)
+        for key in sorted(flagged)
     ]
 
 
@@ -227,7 +227,7 @@ def _sandbox_backend_owner(agent: str, ctx: Context) -> ConfigFile | None:
     owner: ConfigFile | None = None
     best: tuple[int, int] | None = None
     for other in ctx.files:
-        if other.untrusted:
+        if other.untrusted or other.shadowed:  # a shadowed file is never read
             continue
         if other.kind == "agent" and other.agent == agent:
             specificity = 0
@@ -277,6 +277,8 @@ def _effective_sandbox_issue(f: ConfigFile, ctx: Context, parsed: Parsed,
         try:
             get_agent_profile(agent).load_shell_config()
         except ValidationError as exc:
+            if all(e["loc"] for e in exc.errors()):  # a field error belongs to its own file
+                continue
             return _issue(f, parsed, ("sandbox",) if f.kind == "agent" else (), "error",
                           _load_problem(exc), E.FAILS)
         except Exception:  # noqa: BLE001 - a YAML syntax error is reported on its own file
@@ -654,7 +656,7 @@ def check_sandbox(agents: set[str], files: Sequence[ConfigFile] = ()) -> list[Is
         resolve_workspace_data_dir,
         resolve_workspace_root,
     )
-    from ziro.sandbox.backends.srt import SRT_MIN_VERSION, SrtBackend, _parse_version
+    from ziro.sandbox.backends.srt import SRT_MIN_VERSION, SrtBackend, parse_version
     from ziro.sandbox.models import SandboxUnavailable
     from ziro.sandbox.policy import build_policy
     from ziro.sandbox.select import describe, resolve_backend
@@ -721,9 +723,9 @@ def check_sandbox(agents: set[str], files: Sequence[ConfigFile] = ()) -> list[Is
         out.append(Issue(where, None, layer, "warning", "sandbox",
                          f"sandbox backend: {describe(shell_cfg)}; does not cover: {gaps}",
                          E.SANDBOX_BACKEND))
-        version = getattr(backend, "version", None)
-        if isinstance(backend, SrtBackend) and isinstance(version, str):
-            parsed = _parse_version(version)
+        version = backend.version if isinstance(backend, SrtBackend) else None
+        if version is not None:
+            parsed = parse_version(version)
             if parsed is not None and parsed > SRT_MIN_VERSION:
                 # A separate location: the resolved backend, not the section as a
                 # whole (two issues on "sandbox" would be de-duplicated to one).

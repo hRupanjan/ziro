@@ -51,7 +51,7 @@ def _platform() -> str:
     return sys.platform
 
 
-def _parse_version(text: str) -> tuple[int, int, int] | None:
+def parse_version(text: str) -> tuple[int, int, int] | None:
     match = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", text)
     if match is None:
         return None
@@ -83,13 +83,18 @@ def _tmpdir_prefix(scratch: str) -> list[str]:
     return ["env", f"TMPDIR={tmp}"]
 
 
+_USERNS_FAILURE = re.compile(r"userns|user namespace|setgroups|uid.map|Operation not permitted|namespace", re.I)
+
+
 def _probe_reason(proc: subprocess.CompletedProcess[str]) -> str:
-    detail = next(
-        (line.strip() for line in (proc.stderr or "").splitlines() if line.strip()), ""
-    )
+    stderr = proc.stderr or ""
+    detail = next((line.strip() for line in stderr.splitlines() if line.strip()), "")
     suffix = f": {detail[:300]}" if detail else ""
+    reason = f"srt could not start the probe (exit {proc.returncode}){suffix}"
+    if not _USERNS_FAILURE.search(stderr):
+        return reason
     return (
-        f"srt could not start the probe (exit {proc.returncode}){suffix}; "
+        f"{reason}; "
         "if user namespaces are refused, set kernel.apparmor_restrict_unprivileged_userns=0 "
         "and unload Ubuntu's bwrap-userns-restrict AppArmor profile "
         "(sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict)"
@@ -120,14 +125,14 @@ class SrtBackend:
             return self._no("node is not installed; install Node 22.12 or newer")
 
         node_raw = self._version([node, "--version"])
-        node_version = _parse_version(node_raw) if node_raw is not None else None
+        node_version = parse_version(node_raw) if node_raw is not None else None
         if node_version is None:
             return self._no("could not read the node version; install Node 22.12 or newer")
         if node_version < NODE_MIN_VERSION:
             return self._no(f"node {node_raw} is older than 22.12; upgrade Node")
 
         srt_raw = self._version([srt, "--version"])
-        srt_version = _parse_version(srt_raw) if srt_raw is not None else None
+        srt_version = parse_version(srt_raw) if srt_raw is not None else None
         if srt_version is None:
             return self._no(f"could not read the srt version; run: {SRT_INSTALL}")
         if srt_version < SRT_MIN_VERSION:
