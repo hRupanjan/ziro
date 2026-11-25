@@ -301,7 +301,8 @@ every `run_shell`, background shell and plugin monitor in sandbox mode returns
 `Error: sandbox unavailable (<reason>). The command was not run.` and nothing
 runs on the host. `network: on` is refused under `srt` (the reason names
 `allowlist`). `/agent` into a sandboxed agent stops the monitors started outside
-that boundary; the next turn starts them again inside it. `ziro config doctor`
+that boundary; the next turn starts them again inside it. A background shell keeps
+the boundary it started in. `ziro config doctor`
 prints the resolved backend, the reason and the gaps; `system_info` reports
 `none`, `srt (network: <mode>)` or `template (launcher-defined)`.
 

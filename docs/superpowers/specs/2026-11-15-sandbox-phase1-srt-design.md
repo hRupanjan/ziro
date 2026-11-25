@@ -165,7 +165,9 @@ list (section 2 says why). All are extend-only.
   `TMPDIR` is set to `<scratch>/tmp` so tools that need temp files work.
 - **Denied writes inside the workspace** (literal paths, resolved when the
   command is wrapped): `<root>/.git/hooks`, `<root>/.git/config`,
-  `<root>/.github`, `<root>/.ziro`, and the data directory when it is inside a
+  `<root>/.git/modules` (a submodule's own hooks), `<root>/.github`,
+  `<root>/.ziro`, `<root>/.claude` (settings, skills and plugin enablement that
+  Ziro reads and acts on), and the data directory when it is inside a
   write root (the dev checkout's `<repo>/data`).
 - **Denied reads, credentials outside the workspace:** `~/.ssh`, `~/.aws`,
   `~/.gnupg`, `~/.netrc`, `~/.kube`, `~/.docker/config.json`, `~/.config/gh`,
@@ -177,7 +179,7 @@ list (section 2 says why). All are extend-only.
 
 Five limits follow from `srt`, and the doctor lists each:
 
-1. `.git` stays readable, and writable except `hooks` and `config`. Git needs
+1. `.git` stays readable, and writable except `hooks`, `config` and `modules`. Git needs
    that. `git remote add` and `git push -u` write `.git/config` and therefore
    fail in the sandbox.
 2. Policy files outside `<root>/.ziro` (`*_policy.yaml`, `permissions.yaml`,
