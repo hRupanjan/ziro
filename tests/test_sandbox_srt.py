@@ -20,6 +20,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -59,6 +60,9 @@ class _Toolchain:
         monkeypatch.setattr(S, "_platform", lambda: self.platform)
         monkeypatch.setattr(S.shutil, "which", self._which)
         monkeypatch.setattr(S.subprocess, "run", self._run)
+        monkeypatch.setattr(
+            S, "_run_probe", lambda argv, **kwargs: self._run(argv, **kwargs)
+        )
 
     def _which(self, name: str) -> str | None:
         return self.paths.get(name)
@@ -985,3 +989,22 @@ def test_backend_cache_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         select.resolve_backend(cfg)
 
     assert select._srt_backend.cache_info().currsize <= 16
+
+
+def test_probe_timeout_kills_the_process_group(tmp_path: Path) -> None:
+    """A timed-out probe leaves no grandchild (bwrap, socat) running."""
+    pid_file = tmp_path / "grandchild.pid"
+    script = f"sleep 60 & echo $! > {pid_file}; wait"
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        S._run_probe(["sh", "-c", script], cwd=str(tmp_path), env=dict(os.environ), timeout=1)
+
+    grandchild = int(pid_file.read_text())
+    for _ in range(50):
+        try:
+            os.kill(grandchild, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    os.kill(grandchild, 9)
+    raise AssertionError("the probe's grandchild survived the timeout")

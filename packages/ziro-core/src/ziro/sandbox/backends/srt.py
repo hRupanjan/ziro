@@ -11,8 +11,10 @@ refuses again (installing ``srt`` mid-session works without a restart).
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -77,6 +79,30 @@ def _tmpdir_prefix(scratch: str) -> list[str]:
     tmp = Path(scratch).resolve() / "tmp"
     tmp.mkdir(parents=True, exist_ok=True, mode=0o700)
     return ["env", f"TMPDIR={tmp}"]
+
+
+def _run_probe(
+    argv: list[str], *, cwd: str, env: dict[str, str], timeout: float
+) -> subprocess.CompletedProcess[str]:
+    """Run the probe in its own session; on a timeout kill the whole group.
+
+    ``subprocess.run`` kills only the direct child, which leaves bwrap and the
+    socat bridges it started running. The probe is POSIX only (srt refuses
+    Windows before this)."""
+    proc = subprocess.Popen(
+        argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, start_new_session=True,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.communicate()
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
 
 
 _USERNS_FAILURE = re.compile(r"userns|user namespace|dependencies not available|setgroups|uid.map|Operation not permitted|namespace", re.I)
@@ -206,15 +232,13 @@ class SrtBackend:
         assert srt is not None  # _available refuses a missing srt
         try:
             proc = await asyncio.to_thread(
-                subprocess.run,
+                _run_probe,
                 [
                     srt, "--settings", str(settings_path), "--",
                     *_tmpdir_prefix(scratch), "true",
                 ],
                 cwd=str(root),
                 env=dict(env),
-                capture_output=True,
-                text=True,
                 timeout=PROBE_TIMEOUT_S,
             )
         except subprocess.TimeoutExpired:
