@@ -435,19 +435,19 @@ def test_doctor_reports_untrusted_mode_host_dropped(
     )
 
 
-@pytest.mark.parametrize("rel,body", [
-    ("agents/a/settings.yaml", "sandbox:\n  network: on\n  extra_write_roots: ['/']\n"),
-    ("agents/a/sandbox_policy.yaml", "network: on\nextra_write_roots: ['/']\n"),
+@pytest.mark.parametrize("rel,body,path", [
+    ("agents/a/settings.yaml", "sandbox:\n  network: on\n  extra_write_roots: ['/']\n", "sandbox"),
+    ("agents/a/sandbox_policy.yaml", "network: on\nextra_write_roots: ['/']\n", ""),
 ])
 def test_doctor_reports_untrusted_sandbox(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rel: str, body: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rel: str, body: str, path: str
 ) -> None:
     from ziro.config_doctor import effects as E
 
     root = _project(tmp_path, monkeypatch, {rel: body})
     (i,) = [i for i in _mine(root) if i.severity == "warning"]
     assert i.effect == E.UNTRUSTED
-    assert i.path == "sandbox" or i.path == ""
+    assert i.path == path
 
 
 # --- the published schema -----------------------------------------------------
