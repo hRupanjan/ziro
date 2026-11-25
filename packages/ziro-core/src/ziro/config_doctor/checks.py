@@ -690,7 +690,7 @@ def check_sandbox(agents: set[str], files: Sequence[ConfigFile] = ()) -> list[Is
             # workspace write root). Without a thread there is no scratch.
             policy = build_policy(
                 shell_cfg.sandbox,
-                root=resolve_workspace_root(),
+                root=Path(shell_cfg.workdir) if shell_cfg.workdir else resolve_workspace_root(),
                 scratch=None,
                 data_dir=resolve_workspace_data_dir(),
                 user_root=resolve_user_root(),

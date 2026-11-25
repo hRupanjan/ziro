@@ -530,7 +530,8 @@ def test_doctor_reports_a_policy_the_runtime_refuses(
     user_root.mkdir()
     sandbox = SandboxConfig(network="on" if case == "network-on" else "off")
     cfg = ShellConfig(
-        enabled=True, mode="sandbox", workdir=str(workspace), sandbox=sandbox
+        enabled=True, mode="sandbox",
+        workdir=str(workspace if case == "network-on" else tmp_path), sandbox=sandbox,
     )
 
     class _Profile:
@@ -538,12 +539,9 @@ def test_doctor_reports_a_policy_the_runtime_refuses(
             return cfg
 
     monkeypatch.setattr(agent_profiles, "get_agent_profile", lambda agent: _Profile())
-    # ``network-on``: the user root is outside the workspace. ``user-root-inside``:
-    # ziro runs from ``$HOME``, so the workspace write root contains the user root.
-    monkeypatch.setattr(
-        paths, "resolve_workspace_root",
-        lambda: workspace if case == "network-on" else tmp_path,
-    )
+    # ``user-root-inside``: ``shell.workdir`` (the runtime's policy root) contains the
+    # user root; the ambient workspace root is clean, so only the workdir can trip it.
+    monkeypatch.setattr(paths, "resolve_workspace_root", lambda: workspace)
     monkeypatch.setattr(paths, "resolve_user_root", lambda: user_root)
     backend = SrtBackend(user_root)
     monkeypatch.setattr(SrtBackend, "available", lambda self: Availability(True, "", SRT_GAPS))
