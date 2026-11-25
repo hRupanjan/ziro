@@ -100,6 +100,8 @@ from loguru import logger
 from ziro.core.rmtree import remove_file
 from ziro.plugins.models import Plugin, PluginComponent
 from ziro.plugins.text import strip_ansi
+from ziro.sandbox.models import SandboxUnavailable, unavailable_message
+from ziro.sandbox.select import resolve_backend
 
 if TYPE_CHECKING:
     from ziro.modes.models import ModeSpec
@@ -843,8 +845,6 @@ class MonitorManager:
             return
         shell: "BackgroundShell | None" = None
         holder: list["BackgroundShell"] = []
-        from ziro.sandbox.models import SandboxUnavailable, unavailable_message
-
         try:
             handle = f"mon_{next(self._seq)}"
             sandbox = _sandbox_name(chain)
@@ -1039,9 +1039,6 @@ class MonitorManager:
         if sandboxed:
             # Fail closed: a chain whose backend cannot even be resolved stops
             # every monitor rather than leaving one outside the boundary.
-            from ziro.sandbox.models import SandboxUnavailable
-            from ziro.sandbox.select import resolve_backend
-
             try:
                 wanted = resolve_backend(chain.shell_cfg).name
             except SandboxUnavailable as exc:
@@ -1554,8 +1551,6 @@ def _sandbox_name(chain: "_ShellChain | None") -> str | None:
     backend, so a monitor fails closed instead of starting on the host."""
     if chain is None or chain.shell_cfg.mode != "sandbox":
         return None
-    from ziro.sandbox.select import resolve_backend
-
     return resolve_backend(chain.shell_cfg).name
 
 
