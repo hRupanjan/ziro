@@ -387,3 +387,25 @@ def test_audit_records_sandbox_name(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     shell_audit.log_intent(_hook_ctx(_Ctx(tool_result="", config={"agent_id": "no-such-agent-xyz"})))
     assert json.loads(path.read_text(encoding="utf-8").splitlines()[-1])["sandbox"] is None
+
+
+def test_an_oserror_building_the_policy_is_the_sandbox_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """process_scratch/build_policy touch the disk; a failure there still fails
+    closed with the exact sandbox text, not a generic ``[error: ...]``."""
+    backend = _FakeBackend(Availability(True, "", ()))
+    monkeypatch.setattr(shell_mod, "resolve_backend", lambda cfg: backend)
+
+    def boom() -> Path:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(shell_mod, "process_scratch", boom)
+    no_spawn = _NoSpawn(monkeypatch)
+
+    out = _run_shell(_sandbox_cfg())
+
+    assert out.startswith("Error: sandbox unavailable (") and "No space left" in out
+    assert out.endswith(". The command was not run.")
+    assert no_spawn.calls == [] and backend.ready_calls == []
+

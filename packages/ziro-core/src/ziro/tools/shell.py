@@ -1032,16 +1032,22 @@ async def _spawn_shell(
             # command's cwd and would become a write root). The template backend
             # keeps the raw value, byte-identical to before F53: its launcher
             # alone decides what ``{scratch}`` means ("" without a thread).
-            scratch_path = Path(scratch) if scratch else process_scratch()
-            sandbox_scratch = str(scratch_path)
-            policy = build_policy(
-                cfg.sandbox,
-                root=root,
-                scratch=scratch_path,
-                data_dir=resolve_workspace_data_dir(),
-                user_root=resolve_user_root(),
-                home=Path.home(),
-            )
+            try:
+                scratch_path = Path(scratch) if scratch else process_scratch()
+                sandbox_scratch = str(scratch_path)
+                policy = build_policy(
+                    cfg.sandbox,
+                    root=root,
+                    scratch=scratch_path,
+                    data_dir=resolve_workspace_data_dir(),
+                    user_root=resolve_user_root(),
+                    home=Path.home(),
+                )
+            except OSError as exc:
+                # Still fail closed, with the sandbox text rather than a generic error.
+                raise SandboxUnavailable(
+                    f"cannot prepare the sandbox policy: {exc.strerror or exc}"
+                ) from exc
         availability = await backend.ready(
             policy, root=root, scratch=sandbox_scratch, env=env
         )
