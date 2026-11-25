@@ -83,7 +83,7 @@ def _tmpdir_prefix(scratch: str) -> list[str]:
     return ["env", f"TMPDIR={tmp}"]
 
 
-_USERNS_FAILURE = re.compile(r"userns|user namespace|setgroups|uid.map|Operation not permitted|namespace", re.I)
+_USERNS_FAILURE = re.compile(r"userns|user namespace|dependencies not available|setgroups|uid.map|Operation not permitted|namespace", re.I)
 
 
 def _probe_reason(proc: subprocess.CompletedProcess[str]) -> str:
