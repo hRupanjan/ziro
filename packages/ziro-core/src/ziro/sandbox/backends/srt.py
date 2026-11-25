@@ -114,10 +114,12 @@ class SrtBackend:
         self._verified: set[str] = set()
 
     def available(self) -> Availability:
+        return self._available(shutil.which("srt"))
+
+    def _available(self, srt: str | None) -> Availability:
         if _platform() == "win32":
             return self._no("srt is not supported on Windows; use backend: template or WSL")
 
-        srt = shutil.which("srt")
         if srt is None:
             return self._no(f"srt is not installed; run: {SRT_INSTALL}")
         node = shutil.which("node")
@@ -147,7 +149,9 @@ class SrtBackend:
                     )
         return Availability(True, "", SRT_GAPS)
 
-    def policy_refusal(self, policy: SandboxPolicy) -> str | None:
+    def policy_refusal(
+        self, policy: SandboxPolicy, srt_path: str | None = None
+    ) -> str | None:
         """The policy-only refusals ``ready`` applies on every call, or ``None``.
 
         Synchronous and side-effect free, so the doctor can report exactly what
@@ -158,7 +162,7 @@ class SrtBackend:
         # write root under the user root would let the command replace the
         # settings file a later command reuses. The settings files and the srt
         # binary are policy too.
-        srt_path = shutil.which("srt")
+        srt_path = srt_path or shutil.which("srt")
         resolved_srt = Path(srt_path).resolve() if srt_path is not None else None
         for write_root in policy.write_roots:
             path = Path(write_root).resolve()
@@ -186,7 +190,8 @@ class SrtBackend:
     ) -> Availability:
         # Every call: the sandbox must not be able to replace its own policy or
         # the srt binary, and srt cannot express open network.
-        refusal = self.policy_refusal(policy)
+        srt = shutil.which("srt")
+        refusal = self.policy_refusal(policy, srt)
         if refusal is not None:
             return self._no(refusal)
 
@@ -199,13 +204,10 @@ class SrtBackend:
         if key in self._verified:
             return Availability(True, "", SRT_GAPS)
 
-        availability = await asyncio.to_thread(self.available)
+        availability = await asyncio.to_thread(self._available, srt)
         if not availability.ok:
             return availability
-
-        srt = shutil.which("srt")
-        if srt is None:
-            return self._no(f"srt is not installed; run: {SRT_INSTALL}")
+        assert srt is not None  # _available refuses a missing srt
         try:
             proc = await asyncio.to_thread(
                 subprocess.run,

@@ -949,3 +949,25 @@ def test_backend_cache_keyed_on_user_root(
     third = select.resolve_backend(cfg)
     assert isinstance(third, SrtBackend)
     assert third is not second
+
+
+async def test_ready_resolves_srt_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _, user_root, _ = _roots(tmp_path)
+    _Toolchain(monkeypatch)
+    lookups: list[str] = []
+    real_which = S.shutil.which
+
+    def counting(name: str) -> str | None:
+        lookups.append(name)
+        return real_which(name)
+
+    monkeypatch.setattr(S.shutil, "which", counting)
+
+    availability = await _backend(user_root).ready(
+        SandboxPolicy(write_roots=(str(root),)), root=root, scratch="", env={}
+    )
+
+    assert availability.ok, availability.reason
+    assert lookups.count("srt") == 1
