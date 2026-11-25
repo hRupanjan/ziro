@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
+from typing import Literal
 
 from ziro.core.paths import resolve_user_root
 from ziro.sandbox.backends.srt import SrtBackend
@@ -20,7 +21,7 @@ from ziro.tools.shell_models import ShellConfig
 _SRT_BACKENDS: dict[tuple[Path, str | None], SrtBackend] = {}
 
 
-def backend_kind(shell_cfg: ShellConfig) -> str:
+def backend_kind(shell_cfg: ShellConfig) -> Literal["srt", "template"]:
     """The backend ``shell_cfg`` asks for, before any availability check.
 
     ``sandbox.backend: null`` means "the launcher if there is one, else ``srt``",
