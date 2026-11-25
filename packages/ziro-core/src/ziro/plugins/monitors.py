@@ -219,6 +219,9 @@ class _Running:
     # to another) stops the monitor instead of leaving it outside the boundary
     # the session now reports.
     sandbox: str | None = None
+    # The sandbox settings it was spawned under (``_sandbox_key``): the same
+    # backend with a changed policy is a changed boundary too.
+    sandbox_key: str = ""
 
 
 def _label_part(text: str, *, fallback: str) -> str:
@@ -845,6 +848,7 @@ class MonitorManager:
         try:
             handle = f"mon_{next(self._seq)}"
             sandbox = _sandbox_name(chain)
+            sandbox_key = _sandbox_key(chain.shell_cfg) if chain is not None else ""
             shell = await _spawn_monitor(
                 thread_id, plugin, base, entry, workspace,
                 handle=handle, command=command, holder=holder,
@@ -892,6 +896,7 @@ class MonitorManager:
                     task=task,
                     command=command,
                     sandbox=sandbox,
+                    sandbox_key=sandbox_key,
                 )
             )
 
@@ -1029,6 +1034,7 @@ class MonitorManager:
             running = list(self._running)
         sandboxed = chain.shell_cfg.mode == "sandbox"
         wanted: str | None = None
+        wanted_key = _sandbox_key(chain.shell_cfg) if sandboxed else ""
         unavailable = ""
         if sandboxed:
             # Fail closed: a chain whose backend cannot even be resolved stops
@@ -1043,10 +1049,14 @@ class MonitorManager:
             except Exception:  # noqa: BLE001 - an unresolvable backend is a refusal
                 unavailable = "the sandbox backend could not be resolved"
         for r in running:
-            if sandboxed and (unavailable or r.sandbox != wanted):
+            if sandboxed and (
+                unavailable or r.sandbox != wanted or r.sandbox_key != wanted_key
+            ):
                 reason = unavailable or (
                     f"the sandbox changed to {wanted}, and it was started under "
                     f"{r.sandbox or 'the host'}"
+                    if r.sandbox != wanted
+                    else "the sandbox policy changed"
                 )
                 logger.info(
                     "the plugin monitor {} is stopped: the sandbox changed: {}",
@@ -1547,6 +1557,17 @@ def _sandbox_name(chain: "_ShellChain | None") -> str | None:
     from ziro.sandbox.select import resolve_backend
 
     return resolve_backend(chain.shell_cfg).name
+
+
+def _sandbox_key(shell_cfg: "ShellConfig") -> str:
+    """The sandbox settings a spawn is built from, comparable across a switch."""
+    return "\0".join(
+        (
+            shell_cfg.sandbox.model_dump_json(),
+            shell_cfg.sandbox_launcher or "",
+            str(shell_cfg.sandbox_image or ""),
+        )
+    )
 
 
 def _remove_monitor_files(shell: "BackgroundShell") -> None:

@@ -795,6 +795,54 @@ async def test_a_host_monitor_is_stopped_when_the_agent_switches_into_a_sandbox(
         mgr.stop_all()
 
 
+async def test_a_sandbox_policy_change_on_the_same_backend_restarts_the_monitor(
+    tmp_path, monkeypatch
+):
+    """A monitor keeps the policy it was spawned under: a changed policy on the
+    same backend stops it, and the next sync starts it under the new one."""
+    from ziro.plugins import monitors
+    from ziro.plugins.monitors import MonitorManager
+    from ziro.sandbox.config import SandboxConfig
+    from ziro.tools.shell_models import ShellConfig
+
+    _bash_or_skip()
+    _setup(tmp_path, monkeypatch, command=_py("import time; time.sleep(30)"))
+
+    def cfg_with(domains: list[str]) -> ShellConfig:
+        return ShellConfig(
+            enabled=True,
+            mode="sandbox",
+            workdir=str(tmp_path),
+            sandbox=SandboxConfig(
+                backend="template", network="allowlist", allowed_domains=domains
+            ),
+            sandbox_launcher="sh -c 'sleep 60'",
+        )
+
+    current = [cfg_with([])]
+    monkeypatch.setattr(
+        monitors,
+        "_agent_shell_chain",
+        lambda configurable, workspace: monitors._ShellChain(current[0], None, None, True),
+    )
+    mgr = MonitorManager()
+    shown: list[str] = []
+    mgr.set_display_sink(shown.append)
+    try:
+        await mgr.sync(_cfg(tmp_path))
+        assert mgr.running_labels() == ["mon:tick"]
+        mgr.revalidate(_cfg(tmp_path))
+        assert mgr.running_labels() == ["mon:tick"], "an unchanged policy stopped it"
+        current[0] = cfg_with(["pypi.org"])
+        mgr.revalidate(_cfg(tmp_path))
+        assert mgr.running_labels() == [], "a monitor kept the old sandbox policy"
+        assert shown and "sandbox policy changed" in shown[-1]
+        await mgr.sync(_cfg(tmp_path))
+        assert mgr.running_labels() == ["mon:tick"]
+    finally:
+        mgr.stop_all()
+
+
 async def test_a_monitor_refused_by_ask_starts_after_the_agent_changes(tmp_path, monkeypatch):
     """An ``ask`` refusal does not kill the monitor for the whole session.
 
