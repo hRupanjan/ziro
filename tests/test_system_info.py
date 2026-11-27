@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from ziro.context import env
 from ziro.core.config import load_system_info_config
 from ziro.profiles.spec_profile import SpecProfile
+from ziro.sandbox.config import SandboxConfig
 from ziro.spec import AgentSpec
 from ziro.tools.shell_models import ShellConfig
 from ziro.tools.system_info import make_system_info_tools
@@ -119,6 +120,22 @@ def test_env_var_never_leaks(monkeypatch):
 def test_workspace_from_config():
     out = _call(config={"configurable": {"workspace": "/w"}}, sections=["workspace"])
     assert out["workspace"] == {"root": "/w", "scratch": "tmp://"}
+
+
+def test_system_info_reports_backend():
+    assert _call(shell=ShellConfig(), sections=["sandbox"])["sandbox"] == "none"
+    assert _call(
+        shell=ShellConfig(
+            enabled=True, mode="sandbox", sandbox=SandboxConfig(network="allowlist")
+        ),
+        sections=["sandbox"],
+    )["sandbox"] == "srt (network: allowlist)"
+    assert _call(
+        shell=ShellConfig(
+            enabled=True, mode="sandbox", sandbox_launcher="wsl -e bash -lc"
+        ),
+        sections=["sandbox"],
+    )["sandbox"] == "template (launcher-defined)"
 
 
 _SHIPPED = ("analyst", "architect", "coder", "default", "product_manager", "researcher", "writer")

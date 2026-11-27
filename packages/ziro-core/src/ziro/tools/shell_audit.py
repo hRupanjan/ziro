@@ -93,6 +93,17 @@ def _ctx_ids(ctx: "HookContext") -> dict[str, Any]:
     }
 
 
+def _sandbox_name(ctx: "HookContext") -> str | None:
+    """The agent's resolved sandbox backend, or ``None`` in host mode.
+
+    Loaded per call: the hook context carries the agent id, not the config, and
+    a rebuild can change which backend the agent runs under."""
+    from ziro.sandbox.select import sandbox_name
+
+    cfg = getattr(ctx, "config", None) or {}
+    return sandbox_name(cfg.get("agent_id"))
+
+
 def log_intent(ctx: "HookContext") -> None:
     """pre_tool: record the command + cwd a shell call is about to run."""
     args = getattr(ctx, "tool_args", None) or {}
@@ -102,6 +113,7 @@ def log_intent(ctx: "HookContext") -> None:
         "tool": getattr(ctx, "tool_name", None),
         "command": args.get("command"),
         "cwd": args.get("cwd"),
+        "sandbox": _sandbox_name(ctx),
         **_ctx_ids(ctx),
     }
     _write(record)
@@ -109,6 +121,8 @@ def log_intent(ctx: "HookContext") -> None:
 
 
 def _classify(result_text: str) -> str:
+    if result_text.startswith("Error: sandbox unavailable"):
+        return "sandbox_unavailable"
     if result_text.startswith("[blocked:"):
         return "blocked"
     if result_text.startswith("[timeout:"):
@@ -143,6 +157,7 @@ def log_outcome(ctx: "HookContext") -> None:
         "exit_code": exit_code,
         "bytes_out": len(text.encode("utf-8", "replace")),
         "truncated": "...truncated" in text,
+        "sandbox": _sandbox_name(ctx),
         **_ctx_ids(ctx),
     }
     _write(record)

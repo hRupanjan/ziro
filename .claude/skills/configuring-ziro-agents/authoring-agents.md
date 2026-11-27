@@ -81,6 +81,7 @@ the dual-read split file equivalent (section key = file name minus suffix):
 | `subagents` | `subagent_policy.yaml` | spawn limits + allowed children |
 | `modes` | `modes_policy.yaml` | operating modes (plan/auto/ask) |
 | `webfetch` / `shell` / `fs` | `webfetch_policy.yaml` / `shell_policy.yaml` / `fs_policy.yaml` | capability tools |
+| `sandbox` | `sandbox_policy.yaml` | OS boundary for `shell.mode: sandbox` (`backend`, `network`, deny lists) |
 | `handoff` / `clarify` | `handoff_policy.yaml` / `clarify_policy.yaml` | HITL tools |
 | `attachments` / `voice` / `queue` | `attachment_policy.yaml` / `voice_policy.yaml` / `queue_policy.yaml` | I/O features |
 | `memory` | `memory_policy.yaml` | fact extraction + project memory |

@@ -1,0 +1,7 @@
+{
+  "$id": "https://ziro-agent.com/schemas/v1/sections/sandbox.schema.json",
+  "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/sandbox",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Legacy split file for the 'sandbox' section of settings.yaml.",
+  "title": "Ziro sandbox_policy.yaml"
+}

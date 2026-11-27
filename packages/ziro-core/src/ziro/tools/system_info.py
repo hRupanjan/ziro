@@ -25,6 +25,7 @@ from langchain_core.tools import BaseTool, InjectedToolArg, tool
 
 from ziro.context import env
 from ziro.fs.scratch import SCRATCH_PREFIX
+from ziro.sandbox.select import describe
 from ziro.tools.shell_models import ShellConfig
 from ziro.tools.system_info_models import SystemInfoConfig
 
@@ -109,7 +110,7 @@ def make_system_info_tools(cfg: SystemInfoConfig, shell_cfg: ShellConfig | None)
             "python": lambda: {"version": platform.python_version(), "implementation": sys.implementation.name},
             "shell": lambda: _shell(shell_cfg, cfg.include_identity),
             "workspace": lambda: _workspace(config),
-            "sandbox": lambda: "none",  # placeholder until F53
+            "sandbox": lambda: describe(shell_cfg),
             "resources": _resources,
             "locale": _locale,
             "identity": _identity if cfg.include_identity else lambda: "disabled",

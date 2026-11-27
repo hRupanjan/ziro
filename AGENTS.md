@@ -529,8 +529,10 @@ registering under `shell` makes it deny-by-default unless an agent `allow`s `she
 → not registered. `ShellGate` (`ziro/tools/shell.py`) is a pure verdict — non-removable `DEFAULT_DENY` +
 per-agent `deny`, optional allowlist, optional `confine` cwd. **Backstop, not a boundary.**
 
-- **Executors**: `host` (`create_subprocess_shell`) / `sandbox` (`create_subprocess_exec` with
-  `sandbox_launcher` template `{workdir}/{cwd}/{image}/{scratch}`).
+- **Executors**: `host` (`create_subprocess_shell`) / `sandbox` (one backend from `ziro/sandbox/`
+  `select.resolve_backend`: `srt` by default, or the F10 launcher as `template`) wraps the argv,
+  then one `create_subprocess_exec`. Sandbox mode fails closed: a backend that cannot start returns
+  `Error: sandbox unavailable (<reason>). The command was not run.` (also background shells and monitors).
 - **Bash parity (F27)**: `interpreter: "bash"|"host"` (default `bash`). Bash mode bypasses the shell
   launcher — `create_subprocess_exec(*_resolve_bash(cfg), command)`, command as one argv element so bash
   tokenizes identically on every OS. `_resolve_bash()`: `bash_path` → PATH bash → Git Bash → `wsl bash` →
@@ -1217,6 +1219,7 @@ list plus the files whose location surprises people.
 | `ziro/core/agent_profiles.py` | `AgentProfile` + selection; subagent + flavour resolution |
 | `ziro/core/paths.py` | `PROJECT_ROOT`+dirs; `workspace_key`/`resolve_project_dir`/`memory_layers`/`resolve_scratch_dir` |
 | `ziro/tools/registry.py` | `ToolRegistry` — source of truth; `expand()` (ns→qualified); `view(allowed)` facade |
+| `ziro/sandbox/` | OS sandbox: `SandboxConfig` (`sandbox:` section), `policy.build_policy`/`render_srt_settings`, `select` (the one backend choice), `backends/{srt,template}`; fail-closed `ready` before each spawn |
 | `ziro/spec.py` / `ziro/agent.py` | Frozen `AgentSpec` tree / the `create_agent` code-first entry |
 | `ziro/state/` | `env_store` (env layers), `threads_index`, `projects_index`, `users` |
 | `ziro_cli/cli/` | `chat_once`, `manage_agents`, `plugin`, `startup`, `show_graph`, `guard_check`, `upgrade`, `init` |

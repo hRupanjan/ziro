@@ -148,18 +148,137 @@ def _top_key_issue(f: ConfigFile, parsed: Parsed, loc: tuple[str | int, ...], un
 
 def _untrusted_key_issues(f: ConfigFile, ctx: Context, parsed: Parsed, section: str, data: object,
                           prefix: tuple[str | int, ...]) -> list[Issue]:
-    """A key of an untrusted project's section that is dropped (``DANGEROUS_KEYS``)
-    or may only tighten the lower layers (``NARROW_KEYS``)."""
-    from ziro.core.trust import DANGEROUS_KEYS, NARROW_KEYS
+    """A key of an untrusted project's section that is dropped (``DANGEROUS_KEYS``),
+    may only tighten the lower layers (``NARROW_KEYS``), or may only take its
+    tightening value (``TIGHTEN_ONLY_VALUES``)."""
+    from ziro.core.trust import NARROW_KEYS, strip_untrusted
 
     if not f.untrusted or not isinstance(data, dict):
         return []
-    dropped, narrowed = DANGEROUS_KEYS.get(section, frozenset()), NARROW_KEYS.get(section, frozenset())
+    narrowed = NARROW_KEYS.get(section, frozenset())
+    dropped = set(data) - set(strip_untrusted(section, data))
+    flagged = {key for key in data if isinstance(key, str) and (key in dropped or key in narrowed)}
     return [
         _issue(f, parsed, (*prefix, key), "warning", f"{section}.{key} in an untrusted project",
-               E.UNTRUSTED if key in dropped else E.narrow_only(ctx.inherited_layer(f, (section, key))))
-        for key in sorted(k for k in data if isinstance(k, str) and k in dropped | narrowed)
+               E.UNTRUSTED if key in dropped
+               else E.narrow_only(ctx.inherited_layer(f, (section, key))))
+        for key in sorted(flagged)
     ]
+
+
+# Sandbox keys only the srt backend applies (the template's launcher decides).
+_SANDBOX_TEMPLATE_KEYS = ("network", "allowed_domains", "deny_read", "deny_write", "extra_write_roots")
+
+
+def _sandbox_template_issues(f: ConfigFile, parsed: Parsed, section: object,
+                             prefix: tuple[str | int, ...]) -> list[Issue]:
+    """A ``sandbox:`` key the resolved template backend does not apply: the
+    launcher alone defines that boundary. An untrusted layer's section is
+    reported as ignored instead (it never reaches the runtime)."""
+    from ziro.sandbox.config import SandboxConfig
+
+    if f.untrusted or f.agent is None or not isinstance(section, dict):
+        return []
+    try:
+        cfg = SandboxConfig.model_validate(section)  # its own errors are reported already
+    except ValueError:
+        return []
+    defaults = SandboxConfig()
+    keys = [k for k in _SANDBOX_TEMPLATE_KEYS
+            if k in section and getattr(cfg, k) != getattr(defaults, k)]
+    if not keys:
+        return []
+    try:
+        from ziro.core.agent_profiles import get_agent_profile
+        from ziro.sandbox.select import backend_kind
+
+        kind = backend_kind(get_agent_profile(f.agent).load_shell_config())
+    except Exception:  # noqa: BLE001 - a load failure is reported by _effective_sandbox_issue
+        return []
+    if kind != "template":
+        return []
+    return [
+        _issue(f, parsed, (*prefix, key), "warning",
+               f"sandbox: {key} has no effect with the template backend", E.IGNORED)
+        for key in keys
+    ]
+
+
+def _sandbox_section_at(f: ConfigFile) -> object:
+    """The ``sandbox`` section a file defines: the whole file for a split
+    ``sandbox_policy.yaml``, else the section of an agent's ``settings.yaml``."""
+    return _read_whole(f) if f.kind == "split" else _read_section(f, "sandbox")
+
+
+def _sandbox_backend_owner(agent: str, ctx: Context) -> ConfigFile | None:
+    """The file whose ``sandbox.backend`` the loader resolves for ``agent``: the
+    most specific layer that sets the key, the agent's own folder winning over
+    its layer root (``AgentProfile._section_sources`` reads the two in that
+    order). A layer-root split file applies to every agent. An untrusted layer's
+    section never reaches the runtime, so it decides nothing."""
+    rank: dict[str, int] = {}
+    for i, other in enumerate(ctx.files):
+        rank.setdefault(other.layer, i)
+    owner: ConfigFile | None = None
+    best: tuple[int, int] | None = None
+    for other in ctx.files:
+        if other.untrusted or other.shadowed:  # a shadowed file is never read
+            continue
+        if other.kind == "agent" and other.agent == agent:
+            specificity = 0
+        elif other.kind == "split" and other.section == "sandbox" and other.agent in (agent, None):
+            specificity = 0 if other.agent == agent else 1
+        else:
+            continue
+        section = _sandbox_section_at(other)
+        if not isinstance(section, dict) or "backend" not in section:
+            continue
+        key = (rank[other.layer], specificity)
+        if best is None or key < best:
+            best, owner = key, other
+    return owner
+
+
+def _load_problem(exc: Exception) -> str:
+    """The loader's own message for a validation failure, on one line."""
+    from pydantic import ValidationError
+
+    if isinstance(exc, ValidationError) and exc.errors():
+        first = exc.errors()[0]
+        message = str(first.get("msg", exc)).removeprefix("Value error, ")
+        where = ".".join(str(part) for part in first.get("loc", ()))
+        return f"{where}: {message}" if where else message
+    return str(exc) or type(exc).__name__
+
+
+def _effective_sandbox_issue(f: ConfigFile, ctx: Context, parsed: Parsed,
+                             section: object) -> Issue | None:
+    """The cross-section rule (``sandbox.backend: template`` needs a
+    ``sandbox_launcher``) is only enforced when the effective ``ShellConfig`` is
+    built, which the per-section validation cannot see. Report the failing load
+    once, on the file that sets the backend, with the loader's own message. A
+    layer-root split file is the owner for every agent that does not override the
+    value, so any failing agent makes it report."""
+    if not isinstance(section, dict) or section.get("backend") != "template":
+        return None
+    from pydantic import ValidationError
+
+    from ziro.core.agent_profiles import get_agent_profile
+
+    agents = sorted(ctx.agents) if f.agent is None else [f.agent]
+    for agent in agents:
+        if _sandbox_backend_owner(agent, ctx) != f:  # a more specific layer sets the value
+            continue
+        try:
+            get_agent_profile(agent).load_shell_config()
+        except ValidationError as exc:
+            if all(e["loc"] for e in exc.errors()):  # a field error belongs to its own file
+                continue
+            return _issue(f, parsed, ("sandbox",) if f.kind == "agent" else (), "error",
+                          _load_problem(exc), E.FAILS)
+        except Exception:  # noqa: BLE001 - a YAML syntax error is reported on its own file
+            continue
+    return None
 
 
 def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
@@ -184,11 +303,28 @@ def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
         issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
     issues += _literal_model_issues(f, parsed, doc.get("subagents"), ("subagents",))
     issues += _untrusted_key_issues(f, ctx, parsed, "subagents", doc.get("subagents"), ("subagents",))
+    issues += _untrusted_key_issues(f, ctx, parsed, "shell", doc.get("shell"), ("shell",))
+    issues += _nested_sandbox_issues(f, parsed, doc.get("shell"), ("shell",))
+    issues += _sandbox_template_issues(f, parsed, doc.get("sandbox"), ("sandbox",))
+    effective = _effective_sandbox_issue(f, ctx, parsed, doc.get("sandbox"))
+    if effective is not None:
+        issues.append(effective)
     if f.untrusted:
         for section in sorted(DANGEROUS_SECTIONS & {k for k in doc if isinstance(k, str)}):
             issues.append(_issue(f, parsed, (section,), "warning",
                                  f"{section} in an untrusted project", E.UNTRUSTED))
     return issues
+
+
+def _nested_sandbox_issues(
+    f: ConfigFile, parsed: Parsed, shell: object, loc: tuple[str | int, ...]
+) -> list[Issue]:
+    """``load_shell_config`` drops a ``sandbox`` key inside a shell config on every route."""
+    if not (isinstance(shell, dict) and "sandbox" in shell):
+        return []
+    return [_issue(f, parsed, (*loc, "sandbox"), "warning",
+                   "shell.sandbox is ignored; the sandbox is the top-level sandbox: section",
+                   E.IGNORED)]
 
 
 def check_split(f: ConfigFile, ctx: Context) -> list[Issue]:
@@ -212,6 +348,13 @@ def check_split(f: ConfigFile, ctx: Context) -> list[Issue]:
         if f.section == "subagents":
             issues += _literal_model_issues(f, parsed, data, ())
         issues += _untrusted_key_issues(f, ctx, parsed, f.section, data, ())
+        if f.section == "shell":
+            issues += _nested_sandbox_issues(f, parsed, data, ())
+        if f.section == "sandbox":
+            issues += _sandbox_template_issues(f, parsed, data, ())
+            effective = _effective_sandbox_issue(f, ctx, parsed, data)
+            if effective is not None:
+                issues.append(effective)
     if f.shadowed:
         issues.append(Issue(str(f.path), None, f.layer, "warning", "",
                             f"settings.yaml in this folder has a {f.section} section", E.SHADOWED))
@@ -294,6 +437,9 @@ def check_flavour(f: ConfigFile, ctx: Context) -> list[Issue]:
                 issues.append(_issue(f, parsed, (group, key), "error", "expected a mapping", E.OVERLAY_IGNORED))
             else:
                 section = SECTION_MAP[fname]
+                if section == "shell":  # the one overlay the loader strips (_trusted_flavour_overrides)
+                    issues += _untrusted_key_issues(f, ctx, parsed, section, patch, (group, key))
+                    issues += _nested_sandbox_issues(f, parsed, patch, (group, key))
                 # An overlay replaces the whole backends key, so a typeless
                 # backend in it gets the loader default (openai).
                 checked = with_backend_types(patch) if section == "guardrails" else patch
@@ -484,6 +630,115 @@ def check_plugin_mcp() -> list[Issue]:
                 out.append(Issue(str(_plugin_dir(p) or p.id), None, "plugin", "error", name,
                                  f"the name {name!r} is reserved for built-in tools; {reserved_namespace_fix(name)}",
                                  E.SERVER_UNUSED))
+    return out
+
+
+# Spec 4.2: what an srt boundary cannot express. The doctor lists each one with
+# the gaps of spec 4.4, so a sandbox user knows what it does not cover.
+SANDBOX_LIMITS = (
+    ".git stays readable, and writable except hooks, config and modules: "
+    "git remote add and git push -u write .git/config and fail",
+    "in a git worktree .git is a file, so the deny entries under .git/ do not apply "
+    "and the worktree's real git dir (outside the write roots) is where git writes: "
+    "a commit made inside the sandbox fails",
+    "policy files outside <root>/.ziro (*_policy.yaml, permissions.yaml, hooks.yaml) "
+    "are not write-protected",
+    "on Linux a read-deny glob covers only files that exist when the command is "
+    "wrapped, and a write-deny glob is dropped (bwrap binds concrete paths): the "
+    "read deny's mask is what keeps an existing secret file",
+    "on macOS HTTPS clients that verify certificates through the system trust "
+    "service (system curl, Go programs such as gh) fail certificate checks inside "
+    "srt: srt blocks that service unless its weaker network isolation is enabled, "
+    "which ziro does not do",
+)
+
+
+def check_sandbox(agents: set[str], files: Sequence[ConfigFile] = ()) -> list[Issue]:
+    """The sandbox an agent's ``run_shell`` resolves to: its backend, whether it
+    can start here, and what its boundary does not cover (spec 4.2, 4.4)."""
+    from pathlib import Path
+
+    from ziro.core.agent_profiles import get_agent_profile
+    from ziro.core.paths import (
+        resolve_user_root,
+        resolve_workspace_data_dir,
+        resolve_workspace_root,
+    )
+    from ziro.sandbox.backends.srt import SRT_MIN_VERSION, SrtBackend, parse_version
+    from ziro.sandbox.models import SandboxUnavailable
+    from ziro.sandbox.policy import build_policy
+    from ziro.sandbox.select import describe, resolve_backend
+
+    locations: dict[str, ConfigFile] = {}
+    for f in files:  # discovery order: the most specific layer first
+        if f.kind == "agent" and f.agent:
+            locations.setdefault(f.agent, f)
+    out: list[Issue] = []
+    for agent in sorted(agents):
+        try:
+            shell_cfg = get_agent_profile(agent).load_shell_config()
+        except Exception:  # noqa: BLE001 - a broken file is reported by its own check
+            continue
+        if shell_cfg.mode != "sandbox":
+            continue
+        location = locations.get(agent)
+        where = str(location.path) if location is not None else f"agents/{agent}"
+        layer = location.layer if location is not None else "bundled"
+        try:
+            backend = resolve_backend(shell_cfg)
+        except SandboxUnavailable as exc:
+            out.append(Issue(where, None, layer, "error", "sandbox",
+                             f"sandbox unavailable: {exc.reason}", E.SANDBOX_UNAVAILABLE))
+            continue
+        availability = backend.available()
+        if not availability.ok:
+            out.append(Issue(where, None, layer, "error", "sandbox",
+                             f"sandbox unavailable ({availability.reason}); every run_shell "
+                             "call in sandbox mode is refused",
+                             E.SANDBOX_UNAVAILABLE))
+            continue
+        if isinstance(backend, SrtBackend):
+            # A config the runtime refuses on EVERY call is not healthy: run the
+            # same policy-only checks ``ready()`` applies (the common case is
+            # ziro started from ``$HOME``, which puts the user root inside the
+            # workspace write root). Without a thread there is no scratch.
+            try:
+                policy = build_policy(
+                    shell_cfg.sandbox,
+                    root=Path(shell_cfg.workdir) if shell_cfg.workdir else resolve_workspace_root(),
+                    scratch=None,
+                    data_dir=resolve_workspace_data_dir(),
+                    user_root=resolve_user_root(),
+                    home=Path.home(),
+                )
+            except Exception as exc:  # noqa: BLE001 - report it, never crash the doctor
+                out.append(Issue(where, None, layer, "error", "sandbox",
+                                 f"sandbox policy cannot be built: {exc}", E.SANDBOX_UNAVAILABLE))
+                continue
+            refusal = backend.policy_refusal(policy)
+            if refusal is not None:
+                out.append(Issue(where, None, layer, "error", "sandbox",
+                                 f"sandbox unavailable ({refusal}); every run_shell "
+                                 "call in sandbox mode is refused",
+                                 E.SANDBOX_UNAVAILABLE))
+                continue
+        if backend.name == "template":
+            out.append(Issue(where, None, layer, "warning", "sandbox",
+                             f"sandbox backend: {describe(shell_cfg)}; "
+                             "the launcher alone defines the boundary", E.SANDBOX_BACKEND))
+            continue
+        gaps = "; ".join((*availability.gaps, *SANDBOX_LIMITS))
+        out.append(Issue(where, None, layer, "warning", "sandbox",
+                         f"sandbox backend: {describe(shell_cfg)}; does not cover: {gaps}",
+                         E.SANDBOX_BACKEND))
+        version = backend.version if isinstance(backend, SrtBackend) else None
+        if version is not None:
+            parsed = parse_version(version)
+            if parsed is not None and parsed > SRT_MIN_VERSION:
+                # A separate location: the resolved backend, not the section as a
+                # whole (two issues on "sandbox" would be de-duplicated to one).
+                out.append(Issue(where, None, layer, "warning", "sandbox.backend",
+                                 f"srt {version} is newer than tested 0.0.83", E.SANDBOX_NEWER))
     return out
 
 

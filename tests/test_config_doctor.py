@@ -447,3 +447,203 @@ def test_configured_server_with_a_colon_is_told_to_rename(tmp_path: Path, monkey
         "mcp:\n  servers:\n    'fs:x':\n      command: npx\n"})
     (i,) = [i for i in _mine(root) if i.severity == "error"]
     assert "rename the server" in i.message and "plugin" not in i.message
+
+
+def _sandbox_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A project agent whose shell runs in sandbox mode (an untrusted project may
+    only tighten to ``sandbox``, which is honoured)."""
+    return _project(tmp_path, monkeypatch, {"agents/a/settings.yaml":
+                                            "shell:\n  enabled: true\n  mode: sandbox\n"})
+
+
+def test_doctor_sandbox_check_lists_gaps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.sandbox import select
+    from ziro.sandbox.backends.srt import SRT_GAPS
+    from ziro.sandbox.models import Availability
+
+    root = _sandbox_project(tmp_path, monkeypatch)
+
+    class _Backend:
+        name = "srt"
+
+        def available(self) -> Availability:
+            return Availability(True, "", SRT_GAPS)
+
+    monkeypatch.setattr(select, "resolve_backend", lambda cfg: _Backend())
+
+    issues = [i for i in _mine(root) if i.path == "sandbox"]
+    assert len(issues) == 1, [(i.path, i.message) for i in issues]
+    got = issues[0]
+    assert (got.severity, got.effect) == ("warning", E.SANDBOX_BACKEND)
+    assert "srt (network: off)" in got.message
+    for gap in SRT_GAPS:
+        assert gap in got.message
+    # Spec 4.2's limits.
+    assert ".git" in got.message and "git push" in got.message
+    assert "_policy.yaml" in got.message
+    assert "read-deny glob" in got.message
+    assert "macOS" in got.message and "certificate" in got.message
+    # CI showed `curl --cacert` still fails on macOS, so no CA-bundle remedy.
+    assert "cacert" not in got.message and "CA bundle" not in got.message
+
+
+def test_doctor_reports_sandbox_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.sandbox import select
+    from ziro.sandbox.models import Availability
+
+    root = _sandbox_project(tmp_path, monkeypatch)
+    reason = "srt is not installed; run: npm install -g @anthropic-ai/sandbox-runtime@0.0.83"
+
+    class _Backend:
+        name = "srt"
+
+        def available(self) -> Availability:
+            return Availability(False, reason, ())
+
+    monkeypatch.setattr(select, "resolve_backend", lambda cfg: _Backend())
+
+    (got,) = [i for i in _mine(root) if i.path == "sandbox"]
+    assert (got.severity, got.effect) == ("error", E.SANDBOX_UNAVAILABLE)
+    assert got.message == f"sandbox unavailable ({reason}); every run_shell call in sandbox mode is refused"
+
+
+@pytest.mark.parametrize("case", ["network-on", "user-root-inside"])
+def test_doctor_reports_a_policy_the_runtime_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """I4: a config whose every command ``ready()`` refuses is not healthy.
+
+    The doctor runs the same policy-only checks ``ready()`` applies, so the two
+    agree on ``network: on`` and on a user root inside a write root (ziro
+    started from ``$HOME`` with no project)."""
+    from ziro.core import agent_profiles, paths
+    from ziro.sandbox import select
+    from ziro.sandbox.backends.srt import SRT_GAPS, SrtBackend
+    from ziro.sandbox.config import SandboxConfig
+    from ziro.sandbox.models import Availability
+    from ziro.tools.shell_models import ShellConfig
+
+    root = _sandbox_project(tmp_path, monkeypatch)
+    workspace = tmp_path / "home"
+    workspace.mkdir()
+    user_root = tmp_path / "user-root"
+    user_root.mkdir()
+    sandbox = SandboxConfig(network="on" if case == "network-on" else "off")
+    cfg = ShellConfig(
+        enabled=True, mode="sandbox",
+        workdir=str(workspace if case == "network-on" else tmp_path), sandbox=sandbox,
+    )
+
+    class _Profile:
+        def load_shell_config(self) -> ShellConfig:
+            return cfg
+
+    monkeypatch.setattr(agent_profiles, "get_agent_profile", lambda agent: _Profile())
+    # ``user-root-inside``: ``shell.workdir`` (the runtime's policy root) contains the
+    # user root; the ambient workspace root is clean, so only the workdir can trip it.
+    monkeypatch.setattr(paths, "resolve_workspace_root", lambda: workspace)
+    monkeypatch.setattr(paths, "resolve_user_root", lambda: user_root)
+    backend = SrtBackend(user_root)
+    monkeypatch.setattr(SrtBackend, "available", lambda self: Availability(True, "", SRT_GAPS))
+    monkeypatch.setattr(select, "resolve_backend", lambda shell_cfg: backend)
+
+    (got,) = [i for i in _mine(root) if i.path == "sandbox"]
+    assert (got.severity, got.effect) == ("error", E.SANDBOX_UNAVAILABLE)
+    if case == "network-on":
+        assert got.message == (
+            "sandbox unavailable (srt cannot run with open network; use allowlist); "
+            "every run_shell call in sandbox mode is refused"
+        )
+    else:
+        # The reason names the path (the workspace write root contains it).
+        assert got.message.startswith("sandbox unavailable (")
+        assert "set ZIRO_HOME outside the workspace" in got.message
+
+
+def test_doctor_warns_when_srt_is_newer_than_tested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ziro.sandbox import select
+    from ziro.sandbox.backends.srt import SRT_GAPS, SrtBackend
+    from ziro.sandbox.models import Availability
+
+    root = _sandbox_project(tmp_path, monkeypatch)
+    backend = SrtBackend(tmp_path / "home")
+    backend.version = "0.1.0"
+    monkeypatch.setattr(SrtBackend, "available", lambda self: Availability(True, "", SRT_GAPS))
+    monkeypatch.setattr(select, "resolve_backend", lambda cfg: backend)
+
+    messages = [i.message for i in _mine(root)]
+    assert any("newer than tested" in message for message in messages), messages
+
+
+def test_doctor_warns_on_a_nested_shell_sandbox_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {"agents/a/settings.yaml":
+        "shell:\n  enabled: true\n  mode: sandbox\n  sandbox:\n    network: allowlist\n"})
+    got = [i for i in _mine(root) if i.path.startswith("shell.sandbox")]
+    assert got, [(i.path, i.message) for i in _mine(root)]
+    assert "top-level" in got[0].message or "sandbox:" in got[0].message
+
+
+def test_doctor_warns_on_a_sandbox_key_in_a_split_shell_file_and_overlay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _project(tmp_path, monkeypatch, {
+        "agents/a/shell_policy.yaml": "enabled: true\nsandbox:\n  network: allowlist\n",
+        "flavours/f/flavour.yaml": (
+            "agents: [default]\n"
+            "shared_policies:\n  shell_policy.yaml: {sandbox: {network: allowlist}}\n"
+        ),
+    })
+    got = {(Path(i.file).name, i.path): i for i in _mine(root) if "shell.sandbox is ignored" in i.message}
+    assert set(got) == {("shell_policy.yaml", "sandbox"),
+                        ("flavour.yaml", "shared_policies.shell_policy.yaml.sandbox")}, got
+    assert all(i.severity == "warning" and i.effect == E.IGNORED for i in got.values())
+
+
+def test_doctor_reports_a_policy_that_cannot_be_built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.sandbox import policy, select
+    from ziro.sandbox.backends.srt import SRT_GAPS, SrtBackend
+    from ziro.sandbox.models import Availability
+
+    root = _sandbox_project(tmp_path, monkeypatch)
+    monkeypatch.setattr(SrtBackend, "available", lambda self: Availability(True, "", SRT_GAPS))
+    monkeypatch.setattr(select, "resolve_backend", lambda cfg: SrtBackend(tmp_path / "home"))
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise OSError("cannot resolve")
+
+    monkeypatch.setattr(policy, "build_policy", boom)
+    (got,) = [i for i in _mine(root) if i.path == "sandbox"]
+    assert got.severity == "error" and "cannot resolve" in got.message
+
+
+_ROOT_TEMPLATE = {"sandbox_policy.yaml": "backend: template\n"}
+
+
+def test_doctor_shadowed_agent_sandbox_file_does_not_hide_the_root_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _project(tmp_path, monkeypatch, {
+        **_ROOT_TEMPLATE,
+        "agents/a/settings.yaml": "shell:\n  enabled: true\n  mode: sandbox\nsandbox:\n  network: 'off'\n",
+        "agents/a/sandbox_policy.yaml": "backend: srt\n",
+    })
+    from ziro.core import trust
+
+    trust.record_trust(root)
+    errors = [i for i in _mine(root) if i.severity == "error"]
+    assert any(Path(i.file).as_posix().endswith("/.ziro/sandbox_policy.yaml") for i in errors), _mine(root)
+
+
+def test_doctor_unrelated_load_error_is_not_put_on_the_root_sandbox_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _project(tmp_path, monkeypatch, {
+        **_ROOT_TEMPLATE,
+        "agents/a/settings.yaml": "shell:\n  mode: bogus\n  sandbox_launcher: env\n",
+    })
+    from ziro.core import trust
+
+    trust.record_trust(root)
+    assert not [i for i in _mine(root) if Path(i.file).as_posix().endswith("/.ziro/sandbox_policy.yaml")], _mine(root)

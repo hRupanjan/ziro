@@ -100,6 +100,8 @@ from loguru import logger
 from ziro.core.rmtree import remove_file
 from ziro.plugins.models import Plugin, PluginComponent
 from ziro.plugins.text import strip_ansi
+from ziro.sandbox.models import SandboxUnavailable, unavailable_message
+from ziro.sandbox.select import resolve_backend
 
 if TYPE_CHECKING:
     from ziro.modes.models import ModeSpec
@@ -167,6 +169,10 @@ ASK_REASON = (
     "without a human"
 )
 
+# A shell (or sandbox) section that cannot be loaded is a REFUSAL: the fallback
+# ``ShellConfig(enabled=True)`` would start the monitor under the wrong policy.
+SHELL_CONFIG_REFUSAL = "the agent's shell config could not be loaded"
+
 
 @dataclass(frozen=True)
 class MonitorEntry:
@@ -210,6 +216,14 @@ class _Running:
     # The command as it was vetted (the expanded one): the chain is
     # re-evaluated with it when the agent or the mode changes.
     command: str = ""
+    # The sandbox backend the monitor was spawned under, or ``None`` on the
+    # host. A later switch to another boundary (host -> sandbox, or one backend
+    # to another) stops the monitor instead of leaving it outside the boundary
+    # the session now reports.
+    sandbox: str | None = None
+    # The sandbox settings it was spawned under (``_sandbox_key``): the same
+    # backend with a changed policy is a changed boundary too.
+    sandbox_key: str = ""
 
 
 def _label_part(text: str, *, fallback: str) -> str:
@@ -833,6 +847,8 @@ class MonitorManager:
         holder: list["BackgroundShell"] = []
         try:
             handle = f"mon_{next(self._seq)}"
+            sandbox = _sandbox_name(chain)
+            sandbox_key = _sandbox_key(chain.shell_cfg) if chain is not None else ""
             shell = await _spawn_monitor(
                 thread_id, plugin, base, entry, workspace,
                 handle=handle, command=command, holder=holder,
@@ -852,6 +868,15 @@ class MonitorManager:
                 except Exception:  # noqa: BLE001
                     pass
             raise
+        except SandboxUnavailable as exc:
+            # F53: sandbox mode fails closed. The monitor does not run, and the
+            # user gets the exact text a sandboxed run_shell call returns.
+            self._forget(plugin.id, entry.name)
+            text = unavailable_message(exc.reason)
+            logger.warning("the plugin monitor {} was not started: {}", label, text)
+            if self._mark_refused(plugin.id, entry.name):
+                self._notify_refusal(thread_id, label, text)
+            return
         except Exception as exc:  # noqa: BLE001 - a failed spawn is a log line
             self._forget(plugin.id, entry.name)
             logger.warning("the plugin monitor {} was not started: {}", label, exc)
@@ -870,6 +895,8 @@ class MonitorManager:
                     shell=shell,
                     task=task,
                     command=command,
+                    sandbox=sandbox,
+                    sandbox_key=sandbox_key,
                 )
             )
 
@@ -995,10 +1022,52 @@ class MonitorManager:
         not keep running: its new verdict decides. A stopped monitor is not
         started again in this session (the mark stays), so the refusal is
         reported once.
+
+        F53: the boundary is part of the verdict. A monitor keeps the sandbox it
+        was spawned under, so a switch into sandbox mode (or to a different
+        backend) stops one that runs outside it; the next sync starts it again
+        through the seam, inside the new boundary. A monitor already running in
+        a sandbox is left alone when the agent goes back to the host: a stricter
+        boundary than the session needs is never a widening.
         """
         with self._lock:
             running = list(self._running)
+        sandboxed = chain.shell_cfg.mode == "sandbox"
+        wanted: str | None = None
+        wanted_key = _sandbox_key(chain.shell_cfg) if sandboxed else ""
+        unavailable = ""
+        if sandboxed:
+            # Fail closed: a chain whose backend cannot even be resolved stops
+            # every monitor rather than leaving one outside the boundary.
+            try:
+                wanted = resolve_backend(chain.shell_cfg).name
+            except SandboxUnavailable as exc:
+                unavailable = exc.reason
+            except Exception:  # noqa: BLE001 - an unresolvable backend is a refusal
+                unavailable = "the sandbox backend could not be resolved"
         for r in running:
+            if sandboxed and (
+                unavailable or r.sandbox != wanted or r.sandbox_key != wanted_key
+            ):
+                reason = unavailable or (
+                    f"the sandbox changed to {wanted}, and it was started under "
+                    f"{r.sandbox or 'the host'}"
+                    if r.sandbox != wanted
+                    else "the sandbox policy changed"
+                )
+                logger.info(
+                    "the plugin monitor {} is stopped: the sandbox changed: {}",
+                    r.label, reason,
+                )
+                # forget=True: the next sync starts it again through the seam,
+                # inside the boundary the session now reports.
+                self._stop_running(r, forget=True)
+                self._notify_refusal(
+                    r.thread_id, r.label,
+                    f"plugin monitor {r.label} was stopped: the sandbox changed "
+                    f"({reason})",
+                )
+                continue
             verdict, action = _shell_gate_verdict(r.command, workspace, chain=chain)
             if verdict.allow and action != "ask":
                 continue
@@ -1375,6 +1444,12 @@ def _shell_gate_verdict(
             None,
             False,
         )
+    if chain.refusal:
+        # The agent's own shell/sandbox config could not be loaded, so there is
+        # no chain to judge the command with. A monitor runs without a human:
+        # a missing config is a REFUSAL (fail closed), never the permissive
+        # ``ShellConfig(enabled=True)`` fallback.
+        return GateDecision(allow=False, reason=chain.refusal), "deny"
     if not chain.policy_known:
         # The agent's permission policy could not be loaded: the F06 verdict
         # is missing, so the chain cannot say "allow". A monitor runs without
@@ -1404,12 +1479,14 @@ class _ShellChain(NamedTuple):
     ``mode_spec`` the mode overlay that policy is read through.
     ``policy_known`` says whether that policy could be loaded at all: a chain
     without it refuses every command (a monitor may not run without the
-    agent's verdict)."""
+    agent's verdict). ``refusal`` stops everything for another reason, such as
+    a shell/sandbox config that could not be loaded."""
 
     shell_cfg: "ShellConfig"
     policy: "PermissionPolicy | None"
     mode_spec: "ModeSpec | None"
     policy_known: bool = True
+    refusal: str = ""
 
 
 def _agent_shell_chain(
@@ -1422,10 +1499,10 @@ def _agent_shell_chain(
     denylist, its allowlist, its confinement) and its F06 permission policy
     (with the mode overlay).
 
-    An agent that cannot be resolved, or a policy that cannot be loaded, is a
-    REFUSAL: the chain says so (``policy_known`` is False) and no monitor
-    runs, because a monitor starts without a human and the agent's verdict
-    is the only thing that says whether it may."""
+    An agent that cannot be resolved, a shell config that cannot be loaded, or a
+    policy that cannot be loaded, is a REFUSAL: no monitor runs, because a
+    monitor starts without a human and the agent's verdict is the only thing
+    that says whether it may."""
     from ziro.core.agent_profiles import get_agent_profile
     from ziro.tools.shell_models import ShellConfig
 
@@ -1438,8 +1515,12 @@ def _agent_shell_chain(
         return _ShellChain(fallback, None, None, False)
     try:
         shell_cfg = profile.load_shell_config()
-    except Exception:  # noqa: BLE001
-        shell_cfg = fallback
+    except Exception:  # noqa: BLE001 - a config that cannot be read is a REFUSAL
+        # A broken shell/sandbox section (a relative extra_write_root, a template
+        # backend without a launcher) must never start a monitor under the
+        # permissive fallback: the agent's own boundary is unknown.
+        logger.debug("the shell config of the monitor run could not be read", exc_info=True)
+        return _ShellChain(ShellConfig(), None, None, False, SHELL_CONFIG_REFUSAL)
     if not shell_cfg.workdir and workspace is not None:
         # The monitor's cwd IS the workspace: the gate's root must be the same
         # place, or a confined agent would judge the command against a
@@ -1462,6 +1543,27 @@ def _agent_shell_chain(
     except Exception:  # noqa: BLE001
         mode_spec = None
     return _ShellChain(shell_cfg, policy, mode_spec, policy_known)
+
+
+def _sandbox_name(chain: "_ShellChain | None") -> str | None:
+    """The sandbox backend the chain's commands spawn under, or ``None`` on the
+    host. Raises ``SandboxUnavailable`` when a sandboxed chain names no usable
+    backend, so a monitor fails closed instead of starting on the host."""
+    if chain is None or chain.shell_cfg.mode != "sandbox":
+        return None
+    return resolve_backend(chain.shell_cfg).name
+
+
+def _sandbox_key(shell_cfg: "ShellConfig") -> str:
+    """The sandbox settings a spawn is built from, comparable across a switch."""
+    return "\0".join(
+        (
+            shell_cfg.sandbox.model_dump_json(),
+            shell_cfg.workdir or "",  # the write root under srt, {workdir} for a template
+            shell_cfg.sandbox_launcher or "",
+            str(shell_cfg.sandbox_image or ""),
+        )
+    )
 
 
 def _remove_monitor_files(shell: "BackgroundShell") -> None:
@@ -1579,7 +1681,10 @@ async def _spawn_monitor(
     ``shell_cfg`` is the agent's own ``ShellConfig`` (the one the gate judged the
     command with) and the process starts through it, like a ``run_shell`` call:
     inside its sandbox launcher, under its interpreter, with its
-    ``env_passthrough``. A monitor never escapes a sandbox the agent has."""
+    ``env_passthrough``. A monitor never escapes a sandbox the agent has.
+
+    In sandbox mode an unavailable backend raises ``SandboxUnavailable`` before
+    anything starts (F53); the caller refuses the monitor."""
     from ziro.core.paths import resolve_scratch_dir, resolve_workspace_root
     from ziro.tools.procinfo import proc_identity
     from ziro.tools.shell import BackgroundShell, spawn_with_config

@@ -527,6 +527,18 @@ shell:
   - SYSTEMROOT
   sandbox_launcher: null
   sandbox_image: ''
+# OS sandbox for `run_shell` in mode: sandbox (F53). backend: null means the
+# template backend when shell.sandbox_launcher is set, else srt. The sandbox has
+# its own built-in deny lists; deny_read and deny_write add to them, while
+# allowed_domains and extra_write_roots widen what the command may reach.
+sandbox:
+  backend: null
+  network: 'off'
+  # e.g. pypi.org, files.pythonhosted.org, registry.npmjs.org, github.com
+  allowed_domains: []
+  deny_read: []
+  deny_write: []
+  extra_write_roots: []
 voice:
   enabled: true
   stt_backend: local

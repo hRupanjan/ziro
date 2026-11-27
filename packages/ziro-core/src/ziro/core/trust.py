@@ -37,7 +37,7 @@ from ziro.core.safepath import is_link
 # ``AgentProfile._resolve``). Conservative: an untrusted project cannot ship any
 # of these at all (so it can neither widen nor even narrow through them).
 DANGEROUS_PROJECT_FILES: frozenset[str] = frozenset(
-    {"permissions.yaml", "mcp_servers.yaml", "hooks.yaml", "plugin_config.yaml"}
+    {"permissions.yaml", "mcp_servers.yaml", "hooks.yaml", "plugin_config.yaml", "sandbox_policy.yaml"}
 )
 
 # The consolidated ``settings.yaml`` analog of ``DANGEROUS_PROJECT_FILES`` — the
@@ -45,13 +45,38 @@ DANGEROUS_PROJECT_FILES: frozenset[str] = frozenset(
 # authority or launch a subprocess. Skipped from an untrusted project layer when
 # merging per-agent sections (see ``AgentProfile._section``).
 DANGEROUS_SECTIONS: frozenset[str] = frozenset(
-    {"permissions", "mcp", "hooks", "plugins"}
+    {"permissions", "mcp", "hooks", "plugins", "sandbox"}
 )
 
 # Keys inside an otherwise safe section that an untrusted project layer may not
 # set: ``subagents.routing`` would reopen routes the user's own policy closed,
-# ``subagents.model_defaults`` would pick the models every child runs on.
-DANGEROUS_KEYS: dict[str, frozenset[str]] = {"subagents": frozenset({"routing", "model_defaults"})}
+# ``subagents.model_defaults`` would pick the models every child runs on, and the
+# shell's ``sandbox_*``/``workdir``/``env_passthrough`` keys would widen or move a
+# boundary a lower layer set (the F53 sandbox).
+DANGEROUS_KEYS: dict[str, frozenset[str]] = {
+    "subagents": frozenset({"routing", "model_defaults"}),
+    "shell": frozenset({"sandbox_launcher", "sandbox_image", "workdir", "env_passthrough"}),
+}
+
+# Keys an untrusted project layer may set ONLY to the one value that tightens:
+# ``shell.mode: sandbox`` never falls back to the host, so it is honoured, while
+# any other mode is dropped. Applied next to ``DANGEROUS_KEYS`` (see
+# ``AgentProfile._section``), never through ``narrow_untrusted``: that one clamps
+# ``SpawnPolicy`` numbers and knows nothing about enumerated values.
+TIGHTEN_ONLY_VALUES: dict[str, dict[str, object]] = {"shell": {"mode": "sandbox"}}
+
+
+def strip_untrusted(section: str, data: dict) -> dict:
+    """``data`` minus what an untrusted layer may not set in ``section``: its
+    ``DANGEROUS_KEYS``, and a ``TIGHTEN_ONLY_VALUES`` key unless at its tightening
+    value. The one place the rule lives; callers must not re-derive it."""
+    drop = DANGEROUS_KEYS.get(section, frozenset())
+    tighten_only = TIGHTEN_ONLY_VALUES.get(section, {})
+    return {
+        k: v for k, v in data.items()
+        if k not in drop and (k not in tighten_only or v == tighten_only[k])
+    }
+
 
 # Keys an untrusted project layer may only tighten (see ``narrow_untrusted``).
 # A boolean narrows towards off (``False < True``).

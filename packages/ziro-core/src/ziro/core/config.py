@@ -9,6 +9,7 @@ from pydantic import SecretStr
 
 if TYPE_CHECKING:
     from ziro.core.agent_models import PersonaConfig, ToolPolicy
+    from ziro.sandbox.config import SandboxConfig
     from ziro.tools.mcp_models import McpSelector
     from ziro.core.retry import RetryConfig
     from ziro.spec import PluginConfig
@@ -622,7 +623,11 @@ def load_plugin_config(
 
 
 def load_shell_config(
-    path: str | Path | None = None, overrides: dict | None = None, *, data: dict | None = None
+    path: str | Path | None = None,
+    overrides: dict | None = None,
+    *,
+    data: dict | None = None,
+    sandbox: "SandboxConfig | None" = None,
 ):
     """Load ``shell_policy.yaml`` → ``ShellConfig`` (F10 Shell Execution).
 
@@ -632,13 +637,19 @@ def load_shell_config(
 
     ``overrides`` (flavour-core, Task A3) is merged onto the parsed dict before
     the config is built — see ``load_webfetch_config`` for the exact contract.
+
+    ``sandbox`` (F53) is the agent's resolved ``sandbox:`` section, passed into the
+    constructor so ``_check`` sees it. A ``sandbox`` key inside ``shell:`` (or in a
+    flavour overlay) is dropped: the section is the only source.
     """
+    from ziro.sandbox.config import SandboxConfig
     from ziro.tools.shell_models import ShellConfig
 
     merged = _load_yaml_or_data(path, "shell_policy.yaml", data) or {}
     if overrides:
         merged = {**merged, **overrides}
-    return ShellConfig(**merged)
+    merged.pop("sandbox", None)
+    return ShellConfig(**merged, sandbox=sandbox or SandboxConfig())
 
 
 def load_voice_config(

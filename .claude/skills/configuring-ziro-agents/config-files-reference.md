@@ -236,6 +236,105 @@ image: `docker compose build pdf-sandbox`.
 
 ---
 
+## sandbox_policy.yaml: the OS boundary for `mode: sandbox`  (F53)
+
+`shell.mode: sandbox` picks WHO wraps a command; this section is the boundary
+itself. Both live in the same `settings.yaml` and are read per layer like every
+other section. A `sandbox` key nested **under `shell:`**, or in a flavour
+override, is ignored: the `sandbox:` section (or the split `sandbox_policy.yaml`)
+is the only source.
+
+```yaml
+sandbox:
+  backend: null            # srt | template; null = template when shell.sandbox_launcher
+                           #   is set, else srt
+  network: off             # off | allowlist | on (srt refuses on: it is allow-only)
+  allowed_domains: []      # network: allowlist only, e.g. pypi.org,
+                           #   files.pythonhosted.org, registry.npmjs.org, github.com
+  deny_read: []            # absolute, workspace-relative or ~ paths and globs,
+                           #   ADDED to the built-ins
+  deny_write: []           # absolute or workspace-relative paths, ADDED; a glob
+                           #   is a pattern (macOS only, Linux drops it)
+  extra_write_roots: []    # absolute paths outside the workspace and scratch
+```
+
+Install for the default `srt` backend:
+
+```bash
+npm install -g @anthropic-ai/sandbox-runtime
+```
+
+Needs Node `>= 22.12` and `srt >= 0.0.83`. On Linux also `bubblewrap`, `socat`
+and `ripgrep`; on Ubuntu 24.04+ allow user namespaces with
+`kernel.apparmor_restrict_unprivileged_userns=0` and unload the
+`bwrap-userns-restrict` AppArmor profile
+(`sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict`): it attaches
+to `/usr/bin/bwrap` and strips the capabilities the nested user namespace srt's
+`apply-seccomp` creates needs. A newer `srt` works, and the doctor warns that it
+is newer than tested. On Windows `srt` is unavailable: use `backend: template`
+or WSL.
+
+Built-in write roots are the workspace and the thread's scratch (`TMPDIR` points
+at `<scratch>/tmp`); built-in write denies are `.git/hooks`, `.git/config`,
+`.git/modules`, `.github`, `.ziro`, `.claude` (Ziro reads `settings*.json` and
+`skills/` there, so a write could turn a host-running plugin on) and the data
+directory when it is inside a write root. Built-in read denies are `~/.ssh`,
+`~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.kube`, `~/.docker/config.json`,
+`~/.config/gh`, every child of the user root (`~/.ziro` or `$ZIRO_HOME`) except
+`versions/`, `bin/`, `skills/` and `plugins/`
+minus `plugins/data` and `plugins/config.json*`, and
+`.env` / `.pem` / `.key` / `id_rsa*` / `id_ed25519*` inside the workspace, which
+are write-denied too (a seatbelt read deny does not deny a write into a write
+root). A `deny_read` entry is made absolute before `srt` sees it: `~` is
+expanded and a relative entry is resolved against the workspace, glob characters
+included. Every list above only adds to those.
+
+On macOS, HTTPS clients that verify certificates through the system trust
+service (system `curl`, Go programs such as `gh`) fail certificate checks inside
+the sandbox: `srt` blocks that service unless its weaker network isolation
+(`enableWeakerNetworkIsolation`, an exfiltration vector) is enabled, which Ziro
+does not do. There is no CA-bundle workaround: a bundle on disk does not help,
+so expect `gh` and other Go programs to fail TLS against an allowed domain.
+
+**Fail closed.** If a check fails or the first-use probe cannot start a sandbox,
+every `run_shell`, background shell and plugin monitor in sandbox mode returns
+`Error: sandbox unavailable (<reason>). The command was not run.` and nothing
+runs on the host. `network: on` is refused under `srt` (the reason names
+`allowlist`). `/agent` into a sandboxed agent stops the monitors started outside
+that boundary; the next turn starts them again inside it. A background shell keeps
+the boundary it started in. `ziro config doctor`
+prints the resolved backend, the reason and the gaps; `system_info` reports
+`none`, `srt (network: <mode>)` or `template (launcher-defined)`.
+
+| Protects | Does not protect |
+|---|---|
+| Writes outside the workspace and scratch | Damage inside the workspace |
+| Writes to `.git/hooks`, `.git/config`, `.ziro/`, policy and secret files | Reads of files not on the deny list |
+| Reads of the listed credential directories | Anything started by MCP, hooks or LSP |
+| Network to any host not on the allowlist | Data sent to an allowed host |
+| | Kernel or `srt` bugs; `srt` is beta |
+
+Limits, listed by `ziro config doctor`:
+
+1. `.git` stays readable, and writable except `hooks`, `config` and `modules`.
+   `git remote add` and `git push -u` write `.git/config` and fail.
+2. In a git worktree `.git` is a file, so the deny entries under `.git/` do not
+   apply. The worktree's real git dir is outside the write roots, so a commit
+   made inside the sandbox fails.
+3. Policy files outside `<root>/.ziro` (`*_policy.yaml`, `permissions.yaml`,
+   `hooks.yaml`) are not write-protected by the sandbox. `write_file` still
+   refuses them, and the gate plus approvals are the control there.
+4. On Linux a read-deny glob covers only files that exist when the command is
+   wrapped. A `.env` written by an earlier command is covered from the next
+   command on.
+
+With `backend: template` the launcher alone defines the boundary; this section's
+other keys are not applied (the doctor warns when one is set). The `sandbox:`
+section of an untrusted project layer is ignored, so a cloned repo cannot widen
+its own sandbox, and a write root must stay outside the user root.
+
+---
+
 ## fs_policy.yaml — file read/write tools  (default ON, read-only writes gated)
 
 ```yaml
