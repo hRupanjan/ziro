@@ -150,7 +150,7 @@ async def test_input_while_booting_is_queued_not_run():
             app.query_one(ChatInput).value = line
             await pilot.press("enter")
             await pilot.pause()
-        assert app._pending_input == ["hello", "world"]   # queued, in order
+        assert [item.payload for item in app._queue.items()] == ["hello", "world"]   # queued, in order
         assert app._build_ready is False
 
 
@@ -177,7 +177,7 @@ async def test_attach_runner_drains_queue_in_order():
             app.query_one(ChatInput).value = line
             await pilot.press("enter")
             await pilot.pause()
-        assert app._pending_input == ["first", "second"]
+        assert [item.payload for item in app._queue.items()] == ["first", "second"]
         assert runner.runs == []                 # nothing ran while booting
 
         app.attach_runner(runner)
@@ -187,6 +187,6 @@ async def test_attach_runner_drains_queue_in_order():
         assert app.runner is runner
         assert app._build_ready is True
         assert app.commands is not None          # commands registered on attach
-        assert app._pending_input == []          # queue drained
+        assert app._queue.items() == []          # queue drained
         # both queued lines ran, in order
         assert [h.content for h in runner.runs] == ["first", "second"]

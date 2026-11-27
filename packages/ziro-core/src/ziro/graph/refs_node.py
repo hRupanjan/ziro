@@ -19,7 +19,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 
 from ziro.fs.models import FsConfig
-from ziro.graph.state import REF_EXPAND, REF_INLINE, AgentState, is_synthetic_human
+from ziro.graph.state import REF_EXPAND, REF_INLINE, AgentState, is_turn_boundary_human
 from ziro.io.attachments import AttachmentConfig
 from ziro.io.media import is_media_block
 from ziro.permissions.models import PermissionPolicy
@@ -67,7 +67,7 @@ def make_expand_refs_node(
     async def expand_refs(state: AgentState, config: RunnableConfig) -> dict[str, object]:
         human = next(
             (m for m in reversed(state["messages"])
-             if getattr(m, "type", None) == "human" and not is_synthetic_human(m)),
+             if getattr(m, "type", None) == "human" and is_turn_boundary_human(m)),
             None,
         )
         if human is None:

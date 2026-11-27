@@ -15,7 +15,7 @@ from typing import cast
 from langchain_core.messages import AIMessage, BaseMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointMetadata, CheckpointTuple
 
-from ziro.graph.state import MONITOR_WAKE, is_synthetic_human
+from ziro.graph.state import MONITOR_WAKE, is_turn_boundary_human
 from ziro.state.snapshot import latest_values, thread_config
 from ziro.state.threads_index import fork_ancestors, fork_entry, fork_lineage, title_from_content
 
@@ -55,8 +55,8 @@ def _closes_turn(messages: Sequence[BaseMessage], i: int) -> bool:
     if nxt is None:
         return True
     ak = getattr(nxt, "additional_kwargs", None) or {}
-    # a Stop-hook continuation or nudge keeps the turn going; a monitor wake starts a new one
-    return nxt.type == "human" and (not is_synthetic_human(nxt) or bool(ak.get(MONITOR_WAKE)))
+    # a Stop-hook continuation, nudge or steer keeps the turn going; a monitor wake starts a new one
+    return nxt.type == "human" and (is_turn_boundary_human(nxt) or bool(ak.get(MONITOR_WAKE)))
 
 
 def fork_points(messages: Sequence[BaseMessage]) -> list[ForkPoint]:

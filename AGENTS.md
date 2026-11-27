@@ -38,9 +38,11 @@ First, because this file is size-capped at ingestion and these are the expensive
   `_PrintCapture.fileno()==-1` + mcp import-time errlog default once killed stdio spawns under Textual.
 - **Strong typing** — replace declared `Any` with the concrete inferred type; keep `mypy .` green.
 - **Synthetic user-role messages** (`reprompt_nudge`, `budget_nudge`, `ziro_media_followup`, `ziro_ref_inline`,
-  `ziro_monitor_wake`) are
-  not the user. Any scan for the latest user message or a turn boundary must use `is_synthetic_human`
-  (`ziro/graph/state.py`). A monitor wake (D101) is synthetic but IS a turn start
+  `ziro_monitor_wake`) are not the user. **Turn-boundary scans** (the latest real user message, a turn start,
+  a per-turn budget, the turn reply) use `is_turn_boundary_human` (`ziro/graph/state.py`), which skips these
+  AND steers (`ziro_steer`, F58): a steer continues the running turn, so it never starts one.
+  **Content scans** (compaction, memory extraction, export, replay, titles) use `is_synthetic_human` and keep
+  a steer, which is content, not a boundary. A monitor wake (D101) is synthetic but IS a turn start
   (`is_turn_start` returns True for it): the context must refresh so the model reads the monitor output.
 
 ## Commands
@@ -605,7 +607,10 @@ processes get an env allowlist (`hooks/cc.py::_ENV_ALLOW`: OS basics, locale, pr
 `plugins/text.strip_ansi` is THE one sanitiser of plugin text (monitor lines, LSP text, hook notices). TUI `TranscriptLog` writes go through `widgets.log_escape` (Rich: a backslash run before `[` or the end of the text is doubled; `escape_markup` stays for Textual `Static`s). `ziro -p --json` output has a `display_reply` key (the reply after MessageDisplay hooks).
 
 Hook chain and handlers (PR 3, Task 20): `session_start`/`pre_turn` fire from the `hooks` context provider
-(`HooksContextProvider`, key `hooks`, order 15); a `pre_turn` deny ends the turn via `TurnBlocked`. Chain order per
+(`HooksContextProvider`, key `hooks`, order 15); a `pre_turn` deny ends the turn via `TurnBlocked`. F58: each
+steer also fires `pre_turn` (UserPromptSubmit) from `agent_node`, with `event_data={"prompt": <steer text>,
+"steer": True}`; a deny drops only that steer, its notices reach `turn_notices`, its context is not injected,
+and lifecycle observers see one unmarked `pre_turn` per steer (a hook must read `event_data["steer"]`). Chain order per
 event: code hooks (`Hook`, `agent.events` deciding subscribers), native YAML hooks, then plugin Claude Code hooks
 concurrently with the results merged (D50). `parallel: true` on a YAML `HookSpec` or a code `Hook` runs that event's
 marked hooks as one concurrent group at the first one's position (`hooks/runner.py::parallel_plan`, `merge_parallel`:
@@ -717,11 +722,36 @@ re-registers tools through existing seams — **no graph-topology or `AgentState
   name another bound tool has is bound as `namespace_tool`; never re-derive a tool's name with `resolve_qualified_name`.
 - **Track E (F11–F15)** — Command system `ziro_cli/commands/` (`registry`/`session ChatSession`/`builtins`;
   `/stop` aborts the in-flight turn, both stop paths call `reset_langfuse` to clear leaked spans). Chat
-  queue `ziro/queue/` (`InflightBuffer` per-session FIFO + `WorkerPool` F13 bg jobs, `queue_policy.yaml`).
+  queue `ziro/queue/` (`SessionQueue` per-session steers/lines + `WorkerPool` F13 bg jobs, `queue_policy.yaml`).
   Voice `ziro/voice/` (all audio imports function-local; `voice_policy.yaml` default off; `voice-local`
   group). Turn core `ziro/runtime/runner.py` (`TurnRunner`; `TurnResult.to_json()` = the `chat_once` JSON
   contract; `ziro_cli/cli/runner.py` is a back-compat shim onto it). `/think <high|medium|low|off>` (F15)
   rebinds reasoning effort.
+- **F58 one session queue + `/steer`** `ziro/queue/session.py` (`SessionQueue`: ONE ordered per-session
+  queue of `steer`/`message`/`reinvoke`/`wake`; a steer goes first whatever its age, a wake last, arrival
+  order within a class, `up` rewrites that order; ONE `threading.Lock`, and a change callback NEVER runs
+  under it, so the graph thread never calls into the UI; `begin_turn()` -> `TurnSteers` (`take`/`drop`),
+  `close_turn`, `settle(handle, delivered_tokens)`, `items`/`drop_item`/`edit`/`up`, message cap,
+  `queue_policy.deliver_when: turn_end|all_idle`). `ziro/graph/steer.py` (`Steer` with a uuid `token`,
+  `SteerSource`, `steer_message`, `strip_steer_note`): `agent_node` takes steers only through
+  `configurable["steer_source"]` at the top of every model call, runs the input guard and then the
+  `pre_turn`/UserPromptSubmit hooks on the text (`event_data["steer"] = True`; a blocked steer is `drop`ped
+  with a `turn_notices` line), and writes the tokens it delivered to
+  `steers_delivered` in the SAME update as the messages. The fixed note rides in the message, never the
+  system prompt, so the cached prefix holds. Turn end order is fixed: `close_turn(handle)` BEFORE any
+  token read, then `settle(handle, runner.last_delivered_tokens)` in a nested `finally` (the runner reads
+  `steers_delivered` once the graph task has unwound); an undelivered steer goes back to waiting. A
+  `STEER` message is a turn-boundary skip (`is_turn_start`, reprompt/latest-human scans) but a content-scan
+  keep (compaction, memory extraction, export, resume replay, titles). Front-ends: TUI/REPL `/steer
+  <message>` and `/queue [drop <id|all>|edit <id> <text>|up <id>]` (`ziro_cli/commands/queue_cmds.py`
+  holds the shared parsing/listing; both are `SAFE_WHILE_BUSY_COMMANDS`; idle `/steer` sends its text as a
+  plain turn, never through command parsing). SDK: `Agent.steer(text) -> bool` puts a steer on the agent's
+  OWN steers-only queue and returns `True` only while `aturn`/`achat`/`astream` is running (never sends a
+  message itself); with no consumer for a late steer, leftovers come back in
+  `TurnResult.undelivered_steers` from `aturn` (and, for `astream`, as one final
+  `{"type": "undelivered_steers", "steers": [...]}` event before it ends). `achat`/`chat` return only
+  the reply, so a late steer there is dropped with a logged warning; so is every leftover steer of an
+  `aturn`/`achat` turn that raises (the exception propagates unchanged) and of an abandoned `astream`.
 
 ## Plugins — Track J (F32–F36, F39–F42; `ziro/plugins/`)
 

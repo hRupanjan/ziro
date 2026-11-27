@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from langgraph.store.base import BaseStore
 
     from ziro.core.agent_profiles import AgentProfile
+    from ziro.graph.steer import SteerSource
     from ziro.plugins.invocables import PendingMacro
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
@@ -213,6 +214,11 @@ class TurnResult:
     # The turn hit its step limit and stopped unfinished (resumable by "continue").
     recursion_limited: bool = False
     notices: list[str] = field(default_factory=list)  # @ref / media notices for the turn
+    # F58: steers the SDK's own queue still held at turn end (it has no consumer
+    # for a late steer), so the embedder can send them as normal messages. Only
+    # ``Agent`` fills this; the CLI front-ends settle their queue and deliver the
+    # leftovers themselves. Not part of the ``to_json`` contract.
+    undelivered_steers: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict:
         """The chat_once contract. Keys are append-only so consumers keep working."""
@@ -407,6 +413,14 @@ class TurnRunner:
         except Exception:  # noqa: BLE001 — never break a build on a marketplace
             pass
         self.left_cut_off = False  # set by resume_pending when it found a cut-off turn and left it
+        # F58: the turn's steer handle. A front-end sets it to a fresh
+        # ``SessionQueue.begin_turn()`` handle before each turn it starts with a
+        # human watching; headless runs, worker jobs and ``/side`` leave it
+        # ``None``, so the key never rides their config. ``last_delivered_tokens``
+        # is read from the thread's state once the graph task has unwound (see
+        # ``read_delivered_tokens``), never by the front-end.
+        self.steer_source: "SteerSource | None" = None
+        self.last_delivered_tokens: set[str] = set()
         self.graph: "CompiledStateGraph | None" = None
         self._store: "BaseStore | None" = None
         self._checkpointer: "BaseCheckpointSaver | None" = None
@@ -1203,10 +1217,13 @@ class TurnRunner:
             raise RuntimeError("TurnRunner.side_question needs a built session (call setup() first)")
         if thread_id is not None and thread_id != self.thread_id:
             raise ValueError(THREAD_MOVED)
+        # /side is not a turn: the steer handle an interactive turn stamped on the shared
+        # config must not ride along (only agent_node may take steers).
+        conf = {k: v for k, v in self._config.get("configurable", {}).items() if k != "steer_source"}
         return await side_question(
             self.thread_id, question, prior=prior, checkpointer=self._checkpointer,
             llm=cast("BaseChatModel", self.spawn_ctx.llm), profile=self.profile, registry=self._registry,
-            config=self._config, model=self.active_model, provider=self.active_provider)
+            config={**self._config, "configurable": conf}, model=self.active_model, provider=self.active_provider)
 
     def _sync_lsp(self, registry: "ToolRegistry", specs: "list[LspServerSpec] | None" = None) -> None:
         """Reconcile the plugin LSP servers and the ``lsp:*`` tools in ``registry`` to this thread's
@@ -1519,6 +1536,19 @@ class TurnRunner:
             })
         return human, paths
 
+    def _stamp_steer_source(self) -> None:
+        """Put this turn's steer handle on the run config, or keep the key out of it.
+
+        ``agent_node`` takes steers only through ``cfg.get("steer_source")``. The
+        key is ABSENT when the runner holds no handle (headless ``-p``, worker
+        jobs, ``/side``), so those requests stay byte-identical to before F58."""
+        conf = self._config["configurable"]
+        source = getattr(self, "steer_source", None)  # config-only stubs (object.__new__) lack it
+        if source is None:
+            conf.pop("steer_source", None)
+        else:
+            conf["steer_source"] = source
+
     async def run_turn(
         self,
         human: "HumanMessage",
@@ -1539,6 +1569,7 @@ class TurnRunner:
                 "session_id": self.thread_id,
                 "turn_id": scope.turn_id,
             })
+            self._stamp_steer_source()
             consumer: asyncio.Task[None] | None = None
             if self.queue.consumers == 0:
                 consumer = asyncio.create_task(consume(self.queue, renderer))
@@ -1559,12 +1590,39 @@ class TurnRunner:
                     with contextlib.suppress(asyncio.CancelledError):
                         await consumer
                 self.queue.drop_turn_log(scope.turn_id)
+                # F58: read the delivered steer tokens here, on the graph loop, after
+                # the graph task has fully unwound: a checkpoint committed while a
+                # stopped turn unwinds is never missed (a missed token restores a
+                # delivered steer and runs it twice).
+                self.last_delivered_tokens = await self.read_delivered_tokens()
+
+    async def read_delivered_tokens(self) -> set[str]:
+        """The steer tokens the thread's state says this turn delivered.
+
+        The one public reader: the front-end settles the session queue with it
+        (``queue.settle(handle, tokens)``), and the TUI's timeout path calls it
+        too. Never raises: an unreadable state means no token is known to have
+        been delivered, so an undelivered steer goes back to the queue (the
+        accepted residual, one duplicate at worst) instead of being lost."""
+        try:
+            graph = getattr(self, "graph", None)  # config-only stubs (object.__new__) lack it
+            if graph is None:
+                return set()
+            snapshot = await graph.aget_state(self._config)
+            values = cast("dict", (snapshot.values if snapshot is not None else None) or {})
+            return set(values.get("steers_delivered") or [])
+        except Exception as exc:  # noqa: BLE001 - a token read must never break a turn
+            logger.opt(exception=exc).warning("could not read the delivered steer tokens")
+            return set()
 
     async def _run_turn(
         self, human: "HumanMessage | None", *, renderer: Renderer, on_event: EventSink | None = None
     ) -> TurnResult:
         """Drive a turn inside the queue scope established by ``run_turn``."""
-        invoke_input: "dict | Command | None" = None if human is None else {"messages": [human], "turn_notices": []}
+        invoke_input: "dict | Command | None" = (
+            None if human is None
+            else {"messages": [human], "turn_notices": [], "steers_delivered": []}
+        )
         interrupt_log: list[dict] = []
         result: dict = {}
         await self._await_mcp()
@@ -1710,12 +1768,15 @@ class TurnRunner:
                     "ask_human": make_ask_human(self.queue, scope=scope.scope, depth=0, lineage=()),
                     "session_id": self.thread_id, "turn_id": scope.turn_id,
                 })
+                self._stamp_steer_source()
                 return await self._run_turn(None, renderer=renderer or render_non_interactive, on_event=on_event)
         finally:
             if consumer is not None:
                 consumer.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await consumer
+            # F58: same rule as run_turn's finally (the continued turn is its own graph task).
+            self.last_delivered_tokens = await self.read_delivered_tokens()
 
     async def _recursion_limited_result(self) -> dict:
         """F27: build a graceful turn result after a GraphRecursionError — the last

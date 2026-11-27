@@ -74,6 +74,17 @@ Screen {
     padding: 0 2;
 }
 
+/* F58 Task 7: the waiting session queue, directly above the chat input. Hidden
+   by the widget while the queue is empty, so an idle chat (and every committed
+   UI snapshot) is unchanged. */
+#queue-panel {
+    height: auto;
+    max-height: 5;
+    padding: 0 2;
+    background: $background;
+    color: $text-muted;
+}
+
 /* Live turn region: the streaming reasoning/answer tail, between the transcript
    and the working indicator. display:none when idle (no idle layout change). */
 #live {
