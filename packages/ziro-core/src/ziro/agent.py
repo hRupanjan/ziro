@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from ziro.memory.provider import MemoryProvider
     from ziro.permissions.models import PermissionPolicy
     from ziro.queue.models import QueuedJob
+    from ziro.queue.session import TurnSteers
     from ziro.queue.worker import JobRegistry, WorkerPool
     from ziro.runtime.runner import TurnResult, TurnRunner
     from ziro.graph.interrupts import InterruptRequest, InterruptResponse
@@ -128,6 +129,17 @@ class Agent:
         self._on_interrupt = on_interrupt
         self._stack: Optional[AsyncExitStack] = None
         self._opened = False
+        # F58: the SDK's own steers-only session queue. A steer the running turn
+        # takes lands in that turn; one it never takes is handed back at turn end
+        # (``TurnResult.undelivered_steers``), because the SDK has no consumer for a
+        # late steer and must never send a message by itself.
+        from ziro.queue.session import SessionQueue  # light: no torch
+
+        self._steer_queue = SessionQueue()
+        #: The handles of the turns running now (guarded by ``_steer_lock``); a steer
+        #: is accepted only while one is open, and may come from any thread.
+        self._steer_turns: set["TurnSteers"] = set()
+        self._steer_lock = threading.Lock()
         # Background jobs (3.2): one lazily built worker pool + its registry, and
         # the host-job handles this Agent registered (dropped at close).
         self._pool: "WorkerPool | None" = None
@@ -227,6 +239,89 @@ class Agent:
         already gone (answered or cancelled)."""
         return self._ensure_runner().queue.answer(seq, resp)
 
+    # ---- F58: steering a running turn ---------------------------------------
+
+    def steer(self, text: str) -> bool:
+        """Send ``text`` into the turn that is running now.
+
+        ``True`` only while ``aturn`` / ``achat`` / ``astream`` is running: the text
+        is queued for that turn, which takes it at its next safe point (before its
+        next model call) and carries on with the task instead of restarting.
+        ``False`` when no turn is running; nothing is queued then, because the SDK
+        never sends a message by itself: use ``chat`` / ``aturn`` for that.
+
+        Safe from any thread (a host thread steering while the turn runs on the
+        event loop is the normal case). A steer that arrives after the turn's last
+        model call is handed back rather than dropped: in
+        ``TurnResult.undelivered_steers`` for ``aturn``, and as one last
+        ``{"type": "undelivered_steers", "steers": [...]}`` event for ``astream``.
+        ``achat``/``chat`` return only the reply, so a late steer there cannot be
+        handed back: it is dropped and a warning is logged. Use ``aturn`` or
+        ``astream`` when late steers matter. A turn that raises returns nothing
+        to hand a steer back in either, so ``aturn``/``achat`` drop its leftover
+        steers and log a warning naming how many.
+        """
+        with self._steer_lock:
+            if not self._steer_turns:
+                return False
+            self._steer_queue.put("steer", text)
+        return True
+
+    def _begin_steer_turn(self) -> "TurnSteers":
+        """Open a steer handle for the turn about to run and make it the graph's source.
+
+        The handle goes on the runner before the graph is invoked, so ``agent_node``
+        takes this turn's steers through it and no other turn's.
+        """
+        runner = self._ensure_runner()
+        handle = self._steer_queue.begin_turn()
+        with self._steer_lock:
+            self._steer_turns.add(handle)
+            runner.steer_source = handle
+        return handle
+
+    def _finish_steer_turn(self, handle: "TurnSteers") -> list[str]:
+        """Close a turn's handle, settle it, and hand back the steers it never took.
+
+        The close comes first, so a step that outlives the turn cannot take a steer
+        after this point; then the settle keeps what the turn's state recorded as
+        delivered and restores the rest. Only when no other turn is running are the
+        leftovers removed and returned. Idempotent: a stream its consumer abandoned
+        settles once, and a second call for the same handle does nothing.
+        """
+        runner = self._runner
+        tokens: set[str] = set()
+        undelivered: list[str] = []
+        try:
+            try:
+                self._steer_queue.close_turn(handle)
+                if runner is not None:
+                    tokens = set(getattr(runner, "last_delivered_tokens", ()) or ())
+            finally:
+                self._steer_queue.settle(handle, tokens)
+        finally:
+            with self._steer_lock:
+                was_running = handle in self._steer_turns
+                self._steer_turns.discard(handle)
+                if runner is not None and runner.steer_source is handle:
+                    runner.steer_source = None
+                if was_running and not self._steer_turns:
+                    undelivered = self._take_waiting_steers()
+        return undelivered
+
+    def _take_waiting_steers(self) -> list[str]:
+        """Remove every steer still waiting and return its text, oldest first.
+
+        Callers hold ``_steer_lock``, so no turn can start (and no steer can be
+        queued for one) between the last turn's end and this removal."""
+        texts: list[str] = []
+        for item in self._steer_queue.items():
+            if item.kind != "steer" or item.in_flight:
+                continue
+            if isinstance(item.payload, str) and self._steer_queue.drop_item(item.id):
+                texts.append(item.payload)
+        return texts
+
     # ---- lifecycle ---------------------------------------------------------
 
     def _submit(self, coro: Any) -> Any:
@@ -324,6 +419,14 @@ class Agent:
         self, message: str, *, attach: Optional[list[str]] = None, user: Optional[str] = None
     ) -> str:
         result = await self.aturn(message, attach=attach, user=user)
+        if result.undelivered_steers:
+            from loguru import logger
+
+            logger.warning(
+                "{} steer(s) arrived after the turn's last model call and were dropped "
+                "(achat returns only the reply; use aturn or astream to get them back)",
+                len(result.undelivered_steers),
+            )
         return result.reply
 
     def chat(
@@ -336,6 +439,7 @@ class Agent:
     ) -> "TurnResult":
         """Full ``TurnResult`` (guardrail flags, interrupts, raw state).
         ``to_json()`` is the exact chat_once contract.
+        ``undelivered_steers`` lists any :meth:`steer` text the turn never took.
 
         Raises ``ziro.runtime.turns.TurnBusy`` when another ziro process is running a turn on this
         thread (it holds the thread's lease): nothing ran and the other turn is untouched. Wait and
@@ -345,7 +449,27 @@ class Agent:
         self._check_loop()
         runner = self._ensure_runner()
         human, _ = runner.make_human(message, attach)
-        return await self._track(asyncio.ensure_future(runner.run_turn(human, renderer=self._renderer())))
+        handle = self._begin_steer_turn()
+        undelivered: list[str] = []
+        completed = False
+        try:
+            result = await self._track(
+                asyncio.ensure_future(runner.run_turn(human, renderer=self._renderer()))
+            )
+            completed = True
+        finally:
+            undelivered = self._finish_steer_turn(handle)
+            if not completed and undelivered:
+                # The turn raised: there is no result to hand the steers back
+                # in, so the drop is logged rather than silent.
+                from loguru import logger
+
+                logger.warning(
+                    "{} steer(s) were dropped because the turn raised before taking them",
+                    len(undelivered),
+                )
+        result.undelivered_steers = undelivered
+        return result
 
     def turn(
         self, message: str, *, attach: Optional[list[str]] = None, user: Optional[str] = None
@@ -384,6 +508,7 @@ class Agent:
             finally:
                 queue.put_nowait(None)  # sentinel: turn done
 
+        handle = self._begin_steer_turn()
         task = self._track(asyncio.ensure_future(_drive()))
         try:
             while True:
@@ -391,8 +516,23 @@ class Agent:
                 if event is None:
                     break
                 yield event
+            undelivered = self._finish_steer_turn(handle)
+            if undelivered:
+                yield {"type": "undelivered_steers", "steers": undelivered}
         finally:
-            await task
+            try:
+                await task
+            finally:
+                # A closed or abandoned stream still settles; its leftovers have
+                # no event left to ride, so the drop is logged rather than silent.
+                dropped = self._finish_steer_turn(handle)
+                if dropped:
+                    from loguru import logger
+
+                    logger.warning(
+                        "{} steer(s) were dropped because the stream ended before taking them",
+                        len(dropped),
+                    )
 
     def stream(
         self, message: str, *, attach: Optional[list[str]] = None, user: Optional[str] = None

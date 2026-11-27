@@ -258,7 +258,7 @@ switchable mid-chat**; relaunch to change.
 | `attachment_policy.yaml` | `enabled`, `max_refs_per_turn`, `max_bytes` |
 | `memory_policy.yaml` | Fact extraction and reflection; `project_memory_enabled` |
 | `voice_policy.yaml` | `enabled`, STT and TTS backend plus model |
-| `queue_policy.yaml` | In-flight buffer (always on) and background worker (default off) |
+| `queue_policy.yaml` | Session queue (`inflight_max_depth`, `deliver_when`) and the background worker (default off) |
 | `agents_md_policy.yaml` | AGENTS.md ingestion: `enabled`, size cap |
 | `.subagents/<id>.agent.md` | Single-file subagent definition (frontmatter plus Markdown system prompt) |
 

@@ -292,9 +292,9 @@ async def test_the_ui_monitor_lines_and_wakes_are_dropped_on_a_thread_switch():
         await pilot.pause()
         app._pending_monitor_lines.append("[p:m] old thread")
         app._monitor_wake_due.add("p:m")
-        app._pending_wakes.append(object())  # type: ignore[arg-type]
+        app._queue.put("wake", object())  # type: ignore[arg-type]
         app._drop_monitor_ui_state()
-        assert app._pending_monitor_lines == [] and app._monitor_wake_due == set() and app._pending_wakes == []
+        assert app._pending_monitor_lines == [] and app._monitor_wake_due == set() and app._queue.count("wake") == 0
 
 
 async def test_a_skipped_wake_does_not_use_up_a_wake_turn():

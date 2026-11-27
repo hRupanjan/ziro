@@ -165,6 +165,14 @@ class _DraftIn(BaseModel):
 _DRAFTS = TypeAdapter(list[_DraftIn])
 
 
+def extraction_messages(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
+    """The messages the extractor may see: everything but our own synthetic injections.
+
+    A steer (F58) stays: the user said it, so it is memory material like any
+    other user line."""
+    return [m for m in messages if not is_synthetic_human(m)]
+
+
 def unseen_messages(messages: Sequence[BaseMessage], cursor: str | None) -> list[BaseMessage]:
     """Non-synthetic messages after the one whose id is ``cursor``.
 
@@ -176,7 +184,7 @@ def unseen_messages(messages: Sequence[BaseMessage], cursor: str | None) -> list
             if message.id == cursor:
                 start = i + 1
                 break
-    return [m for m in messages[start:] if not is_synthetic_human(m)]
+    return extraction_messages(messages[start:])
 
 
 def _conversation(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
@@ -361,6 +369,7 @@ __all__ = [
     "GraphNode",
     "drain_extractions",
     "extract_and_save",
+    "extraction_messages",
     "make_drop_handler",
     "make_llm_extractor",
     "make_memory_post_node",

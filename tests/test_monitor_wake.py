@@ -206,7 +206,7 @@ async def test_a_typed_line_goes_first(mgr):
     async with app.run_test() as pilot:
         await pilot.pause()
         app._busy = False
-        app._pending_input = ["hello"]
+        app._queue.put("message", "hello")
         _deliver(app, mgr, "p:m", "hi")
         await pilot.pause()
         await pilot.pause()
@@ -412,7 +412,7 @@ async def test_a_typed_line_queued_before_a_wake_still_runs(mgr):
     async with app.run_test() as pilot:
         await pilot.pause()
         app._busy = True  # a turn runs
-        app._pending_input = ["hello"]
+        app._queue.put("message", "hello")
         _deliver(app, mgr, "p:m", "hi")
         await pilot.pause()
         await pilot.pause()
@@ -638,7 +638,7 @@ async def test_a_typed_line_queued_before_a_subagent_finishes_still_runs(mgr):
         await pilot.pause()
         app._drive = _fake_drive  # type: ignore[method-assign]
         app._busy = True  # a turn runs
-        app._pending_input = ["hello"]
+        app._queue.put("message", "hello")
         app.on_subagent_done(SubagentDone(run_id="r1", agent_id="scout", status="ok"))
         await pilot.pause()
         assert completed == []

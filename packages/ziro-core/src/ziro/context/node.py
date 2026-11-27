@@ -11,7 +11,7 @@ from loguru import logger
 from ziro.context.env import env_change_note
 from ziro.context.render import context_message, render_changes, render_full
 from ziro.context.types import ContextPin, ContextProvider, ContextSnapshot, TurnBlocked, TurnContext
-from ziro.graph.state import HOOK_BLOCK_TAG, AgentState, extract_text, is_synthetic_human, is_turn_start
+from ziro.graph.state import HOOK_BLOCK_TAG, AgentState, extract_text, is_turn_boundary_human, is_turn_start
 from ziro.sources import ProfileLike
 
 PROVIDER_TIMEOUT_S = 5.0
@@ -67,7 +67,7 @@ def make_context_node(providers: Sequence[ContextProvider], profile: ProfileLike
                 out["messages"] = [context_message(body, "full")]
             return out
 
-        user_message = next((extract_text(m.content) for m in reversed(messages) if m.type == "human" and not is_synthetic_human(m)), "")
+        user_message = next((extract_text(m.content) for m in reversed(messages) if m.type == "human" and is_turn_boundary_human(m)), "")
         turn = TurnContext(config=config, profile=profile, user_message=user_message, todos=list(state.get("todos") or []),
                            messages=tuple(messages), reset=reset, state=dict(state))
         results = await asyncio.gather(
@@ -79,7 +79,7 @@ def make_context_node(providers: Sequence[ContextProvider], profile: ProfileLike
         if blocked is not None:  # pins stay as they were: the refused turn changes no context
             refusal = AIMessage(f"Prompt blocked by hook: {blocked.reason}", additional_kwargs={HOOK_BLOCK_TAG: True})
             # the blocked prompt leaves the thread (it may hold a secret); the refusal is UI-only, agent_node filters it from model input
-            erased = [RemoveMessage(id=m.id) for m in reversed(messages) if m.type == "human" and not is_synthetic_human(m) and m.id][:1]
+            erased = [RemoveMessage(id=m.id) for m in reversed(messages) if m.type == "human" and is_turn_boundary_human(m) and m.id][:1]
             return {"messages": [*erased, refusal], **notices}
         changes: list[tuple[str, str | None]] = []
         for provider, result in zip(ordered, results):

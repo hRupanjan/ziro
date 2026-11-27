@@ -29,11 +29,14 @@ TUI, and `chat_once` all recognize the same names and aliases.
 | `/stop` | `/halt` | Abort the turn currently in flight. |
 | `/quit` | `/exit`, `/q` | Exit the session. |
 
-`/stop` is the only command that is meaningful *during* a turn. The REPL
-intercepts it in the input producer (the consumer only drains between turns); the
-TUI cancels the graph-loop future. Both paths then reset the Langfuse handler,
-because a cancelled turn skips LangChain's error callbacks and would otherwise
-leave unended spans that corrupt every later turn's tracing.
+`/stop`, `/steer` and `/queue` are the commands that are meaningful *during* a
+turn. The REPL intercepts `/stop` in the input producer (the consumer only drains
+between turns). The TUI releases the input at once and cancels the turn's task
+on the graph loop; the turn end then waits a bounded time for that task to
+unwind, closes the turn's steer handle and settles the queue, so a steer the
+stopped step already delivered is not sent again. Both paths then reset the
+Langfuse handler, because a cancelled turn skips LangChain's error callbacks and
+would otherwise leave unended spans that corrupt every later turn's tracing.
 
 <Tip>
 Ctrl+S stops the running turn in the TUI without typing anything.
@@ -47,6 +50,8 @@ Ctrl+S stops the running turn in the TUI without typing anything.
 | `/agent [id]` | None | List the agents in the active flavour, or switch to one. Rebuilds the session in place, keeping the thread. |
 | `/thread [n\|id\|new\|delete <n\|id>]` | `/threads`, `/resume` | Browse this user's threads, resume by index or id, start a fresh one, or delete one. |
 | `/new` | None | Start a fresh thread on the same agent and model. |
+| `/steer <message>` | None | Correct the turn that is running, at its next safe point. With no turn running, the text is sent as a normal turn. |
+| `/queue [drop <id\|all> \| edit <id> <text> \| up <id>]` | None | List what waits for the next turn, or drop, edit, or reorder one item. |
 
 `/thread` with no argument opens a picker scoped to the active flavour, so a
 `research`-flavour thread is invisible while you are chatting in `chat`. The
@@ -62,6 +67,41 @@ currently in starts a fresh one.
 through the same code path and print the same confirmation line, so they are
 interchangeable.
 </Note>
+
+### Steering a running turn
+
+`/steer <message>` hands the running turn a correction instead of waiting for the
+next one. The model reads it before its next model call, with a fixed note that
+tells it to take the correction into account and continue the current task rather
+than start over, so a long tool loop is redirected rather than repeated. The
+correction is persisted in the thread like any other user line (rendered as
+`steer: <text>`, with the note stripped), so later turns and a resumed thread see
+it. A steer typed while an approval prompt is open is delivered after the answer,
+because the top of the model node is the only place a turn takes steers.
+
+`/queue` lists the session queue in the order it will run: `id`, kind, and the
+first 60 characters of the text. A steer goes first whatever its age, then a line
+you typed mid-turn, then a background subagent finishing, then a plugin monitor
+line; within a kind it is arrival order.
+
+```text
+/queue                    # list what is waiting
+/queue drop 3             # drop item 3 (or: /queue drop all)
+/queue edit 3 <new text>  # replace its text
+/queue up 3               # move it to the front of its kind
+```
+
+A steer the running turn has already taken is in flight, so `drop`, `edit` and
+`up` refuse it: the turn may still commit it, and dropping it would lose your
+correction. Everything else in the listing is still waiting and can be changed.
+
+A line typed during a turn is delivered at the next turn boundary. An agent that
+sets `deliver_when: all_idle` in its `queue` section (was `queue_policy.yaml`)
+holds it until that thread's background subagents finish; steers, re-invokes and
+monitor wakes still run. A line typed while no turn runs is sent at once, unless
+a held line is already waiting: then it queues behind that line, so your lines
+always reach the model in the order you typed them. The default, `turn_end`, is
+the behaviour above.
 
 ### Thread titles
 
@@ -161,11 +201,18 @@ behind the model:
 ```text
 /mcp  /skills  /help  /settings  /thread  /threads  /resume
 /user  /voice  /agent  /model  /capability  /new  /sidebar  /lsp
+/steer  /queue
 ```
 
 The **popup** opens immediately. Any **mutation** it commits (switching thread or
 user, rebinding a key or model, installing and enabling voice) is deferred and
 applied at the next turn boundary rather than racing the running turn.
+
+Two exceptions are deliberate. `/steer <text>` lands in the turn that is already
+running, at its next safe point, so a correction reaches the model without
+waiting for the turn to end. `/queue drop`, `/queue edit` and `/queue up` change
+the waiting queue at once; a steer that is already in flight belongs to the
+running turn and is refused, so nothing the turn may still commit is lost.
 
 <Info>
 This split is deliberate: reading state mid-turn is always safe, mutating the
@@ -210,8 +257,8 @@ around.
 | `chat_once` | Recognition plus the `/agent`, `/model`, and `/thread` prefixes | Shares the same registry. |
 
 Commands marked interactive-only (`/new`, `/voice`, `/mcp`, `/lsp`, `/skills`,
-`/memory`, `/scratch`, `/sidebar`) are not available in a headless run, because
-there is no session to mutate.
+`/memory`, `/scratch`, `/sidebar`, `/steer`, `/queue`) are not available in a
+headless run, because there is no session to mutate.
 
 ## Next steps
 

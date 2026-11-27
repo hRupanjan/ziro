@@ -408,8 +408,8 @@ two delivery rules above lose or duplicate steers. These replace them:
     unwound, and the front-end settles after that, unconditionally. Reading
     while a stopped turn is still unwinding could restore a steer that was
     delivered and run it twice. The end is marked by the graph-loop task's
-    done callback, and the wait is bounded (5 s, then settle as undelivered)
-    so a tool that ignores cancellation cannot stall the queue. On a timeout the
+    done callback, and the wait is bounded (5 s) so a tool that ignores
+    cancellation cannot stall the queue. On a timeout the
     tokens are read once more (2 s bound); only a step that commits after
     that read can still duplicate one steer, which is accepted and logged. A
     second `/stop` during the wait only reports that the turn is stopping.

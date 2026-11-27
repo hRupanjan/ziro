@@ -170,7 +170,7 @@ class HooksContextProvider:
             "file_path": str(path), "memory_type": "Project", "load_reason": "compact" if turn.reset else "session_start"}))
 
     async def snapshot(self, turn: TurnContext) -> ContextSnapshot | None:
-        from ziro.graph.state import is_synthetic_human  # graph.state imports ziro.context at load
+        from ziro.graph.state import is_turn_boundary_human  # graph.state imports ziro.context at load
         from ziro.hooks.registry import pop_pending_context
         from ziro.hooks.setup import fire_setup_init_async
 
@@ -196,7 +196,7 @@ class HooksContextProvider:
                     fire_setup_init_async(configurable)  # Setup never blocks the turn (D78)
         else:
             session_text = self.runner.session_text[thread]
-        last = next((m for m in reversed(turn.messages) if m.type == "human" and not is_synthetic_human(m)), None)
+        last = next((m for m in reversed(turn.messages) if m.type == "human" and is_turn_boundary_human(m)), None)
         tag = last.additional_kwargs.get("ziro_plugin_command") if last is not None else None
         turn_texts: list[str] = []
         if isinstance(tag, str) and tag and last is not None:  # D35: a `#` skill's own UserPromptSubmit hook runs on its own turn
@@ -222,7 +222,7 @@ class HooksContextProvider:
         if not session_text and not turn_text:
             return None
         ids = (_version(session_text),)
-        turns = sum(1 for m in turn.messages if m.type == "human" and not is_synthetic_human(m))
+        turns = sum(1 for m in turn.messages if m.type == "human" and is_turn_boundary_human(m))
         return HooksSnapshot(
             self.key, f"{ids[0]}:{turns if turn_text else ''}",
             prompt_block(_HOOKS_LABEL, "\n\n".join(t for t in (session_text, turn_text) if t)),

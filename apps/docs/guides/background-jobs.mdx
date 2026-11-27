@@ -6,9 +6,10 @@ keywords: ["queue", "background jobs", "worker pool", "chat_once", "submit"]
 ---
 
 This page will cover running turns in the background. Ziro has two queue levels.
-The interactive inflight buffer is always available: it captures input typed
-mid-turn and drains one line per turn at a clean boundary, so what you type is
-never lost and never jumps an open approval prompt. Separately, an opt-in worker
+The interactive session queue is always available: it captures input typed
+mid-turn, sends a `/steer` straight into the running turn, and otherwise drains
+one line per turn at a clean boundary, so what you type is never lost and never
+jumps an open approval prompt. Separately, an opt-in worker
 queue runs whole turns off-session on namespaced job threads, driving the same
 graph as an interactive turn.
 
@@ -22,8 +23,13 @@ python -m ziro_cli.cli.chat_once --user <USER_ID> --status all
 
 The page will cover the per-agent `queue` section of `settings.yaml` (was
 `queue_policy.yaml`), which gates only the cross-thread worker queue, not the
-inflight buffer, plus recovery of orphaned jobs after a crash. The worker queue
+session queue, plus recovery of orphaned jobs after a crash. The worker queue
 is off by default; `researcher` ships with it enabled as the reference opt-in.
+
+`inflight_max_depth` still bounds the session queue's typed lines, and
+`deliver_when: turn_end | all_idle` says when a line typed mid-turn is sent:
+`turn_end` is the default at the next turn boundary, and `all_idle` holds it
+until the thread's background subagents finish.
 
 The job **pool** itself (`workers` count, `max_depth` and `inflight_max_depth`
 backpressure, `job_recursion_limit`, and `result_ttl_days`) is a host resource,

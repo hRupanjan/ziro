@@ -18,7 +18,7 @@ from ziro.graph.nodes import (
     make_agent_node,
     make_dynamic_tool_node,
 )
-from ziro.graph.state import HOOK_BLOCK_TAG, STOP_CONTINUE_TAG, AgentState, extract_text, is_synthetic_human
+from ziro.graph.state import HOOK_BLOCK_TAG, STOP_CONTINUE_TAG, AgentState, extract_text, is_turn_boundary_human
 
 # How many times to nudge the model after an empty reply before giving up and
 # serving a fallback. 1 = one retry, then fallback. Keeps a stuck reasoning model
@@ -260,6 +260,7 @@ def _empty_reply_streak(msgs) -> int:
     Self-resetting per user turn: a genuine HumanMessage or any non-empty reply
     breaks the streak, so no persisted counter is needed — and compaction's
     ``keep_recent_min`` guarantees the recent tail is intact while a turn is stuck.
+    A steer (F58) is part of the running turn, so the streak keeps counting past it.
     """
     streak = 0
     for m in reversed(msgs):
@@ -268,8 +269,8 @@ def _empty_reply_streak(msgs) -> int:
                 streak += 1
                 continue
             break
-        # Skip the synthetic nudges we injected between empty replies.
-        if is_synthetic_human(m):
+        # Skip the synthetic nudges and the steers, which belong to this same turn.
+        if getattr(m, "type", None) == "human" and not is_turn_boundary_human(m):
             continue
         break
     return streak
@@ -581,6 +582,16 @@ def build_graph(
     else:
         _tool_cap = None
 
+    policies = profile.load_policies()
+    # Monorepo phase 3: a SpecProfile can inject GuardrailBackend OBJECTS
+    # (ziro.spec.Guardrails); plain AgentProfiles lack the hook. Built before the
+    # agent node because `agent_node` guards a mid-turn steer's text with the same
+    # input rules the turn's own input passed.
+    _backend_objs = getattr(profile, "guardrail_backend_objects", None)
+    evaluator = GuardrailEvaluator.from_policies(
+        policies, extra_backends=_backend_objs() if callable(_backend_objs) else None
+    )
+
     # modes_config resolved above (before core_tools) so the plan-gate core-tool
     # include has it available; reused here unchanged.
     agent_node = make_agent_node(
@@ -589,6 +600,7 @@ def build_graph(
         soft_budget=policy.soft_tool_round_budget,
         hard_budget=policy.hard_tool_round_budget,
         model=_model, provider=_prov,
+        input_guard=evaluator if policies.enable_input_guard else None,
     )
     # F06: per-agent permission policy built from the profile (missing file → safe
     # defaults: enabled, default allow, shell default-deny). Threaded into the
@@ -605,14 +617,6 @@ def build_graph(
         permission_policy=permission_policy,
         store=store,
         modes_config=modes_config,
-    )
-
-    policies = profile.load_policies()
-    # Monorepo phase 3: a SpecProfile can inject GuardrailBackend OBJECTS
-    # (ziro.spec.Guardrails); plain AgentProfiles lack the hook.
-    _backend_objs = getattr(profile, "guardrail_backend_objects", None)
-    evaluator = GuardrailEvaluator.from_policies(
-        policies, extra_backends=_backend_objs() if callable(_backend_objs) else None
     )
 
     # --- Compaction node (optional, gated by compaction_policy.yaml `enabled`) ---

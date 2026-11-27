@@ -221,6 +221,8 @@ Typed into a running session and dispatched before the LLM.
 | `/skills` | Show reachable skills, tagged `bundled` / `workspace` / `plugin` |
 | `/plugins` (`/plugin`) | Plugin panel; `install <src>` → `confirm [safe]`, `update`, `remove`, `info`, `enable`, `disable`, `marketplace …`, `reload` |
 | `/stop` (`/halt`) | Abort the turn in flight (Ctrl+S) |
+| `/steer <message>` | Correct the turn in flight at its next safe point; with no turn running, send it as a normal turn |
+| `/queue [drop <id\|all>\|edit <id> <text>\|up <id>]` | List, drop, edit, or reorder what waits for the next turn |
 | `/save [path]` | Save the transcript to JSON |
 | `/quit` (`/exit`, `/q`) | Exit the session |
 
