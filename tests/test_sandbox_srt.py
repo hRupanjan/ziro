@@ -962,8 +962,10 @@ def test_probe_timeout_kills_the_process_group(tmp_path: Path) -> None:
     pid_file = tmp_path / "grandchild.pid"
     script = f"sleep 60 & echo $! > {pid_file}; wait"
 
+    started = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired):
         S._run_probe(["sh", "-c", script], cwd=str(tmp_path), env=dict(os.environ), timeout=1)
+    assert time.monotonic() - started < 10, "the probe waited for the grandchild to exit"
 
     grandchild = int(pid_file.read_text())
     for _ in range(50):

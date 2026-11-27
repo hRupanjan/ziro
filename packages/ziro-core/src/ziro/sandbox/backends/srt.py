@@ -100,7 +100,11 @@ def _run_probe(
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        proc.communicate()
+        # wait(), not communicate(): a process outside the group may still hold the pipes
+        proc.wait()
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                pipe.close()
         raise
     return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
 
