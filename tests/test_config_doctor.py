@@ -585,6 +585,22 @@ def test_doctor_warns_on_a_nested_shell_sandbox_key(tmp_path: Path, monkeypatch:
     assert "top-level" in got[0].message or "sandbox:" in got[0].message
 
 
+def test_doctor_warns_on_a_sandbox_key_in_a_split_shell_file_and_overlay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _project(tmp_path, monkeypatch, {
+        "agents/a/shell_policy.yaml": "enabled: true\nsandbox:\n  network: allowlist\n",
+        "flavours/f/flavour.yaml": (
+            "agents: [default]\n"
+            "shared_policies:\n  shell_policy.yaml: {sandbox: {network: allowlist}}\n"
+        ),
+    })
+    got = {(Path(i.file).name, i.path): i for i in _mine(root) if "shell.sandbox is ignored" in i.message}
+    assert set(got) == {("shell_policy.yaml", "sandbox"),
+                        ("flavour.yaml", "shared_policies.shell_policy.yaml.sandbox")}, got
+    assert all(i.severity == "warning" and i.effect == E.IGNORED for i in got.values())
+
+
 def test_doctor_reports_a_policy_that_cannot_be_built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from ziro.sandbox import policy, select
     from ziro.sandbox.backends.srt import SRT_GAPS, SrtBackend

@@ -304,10 +304,7 @@ def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
     issues += _literal_model_issues(f, parsed, doc.get("subagents"), ("subagents",))
     issues += _untrusted_key_issues(f, ctx, parsed, "subagents", doc.get("subagents"), ("subagents",))
     issues += _untrusted_key_issues(f, ctx, parsed, "shell", doc.get("shell"), ("shell",))
-    if isinstance(doc.get("shell"), dict) and "sandbox" in doc["shell"]:
-        issues.append(_issue(f, parsed, ("shell", "sandbox"), "warning",
-                             "shell.sandbox is ignored; the sandbox is the top-level sandbox: section",
-                             E.IGNORED))
+    issues += _nested_sandbox_issues(f, parsed, doc.get("shell"), ("shell",))
     issues += _sandbox_template_issues(f, parsed, doc.get("sandbox"), ("sandbox",))
     effective = _effective_sandbox_issue(f, ctx, parsed, doc.get("sandbox"))
     if effective is not None:
@@ -317,6 +314,17 @@ def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
             issues.append(_issue(f, parsed, (section,), "warning",
                                  f"{section} in an untrusted project", E.UNTRUSTED))
     return issues
+
+
+def _nested_sandbox_issues(
+    f: ConfigFile, parsed: Parsed, shell: object, loc: tuple[str | int, ...]
+) -> list[Issue]:
+    """``load_shell_config`` drops a ``sandbox`` key inside a shell config on every route."""
+    if not (isinstance(shell, dict) and "sandbox" in shell):
+        return []
+    return [_issue(f, parsed, (*loc, "sandbox"), "warning",
+                   "shell.sandbox is ignored; the sandbox is the top-level sandbox: section",
+                   E.IGNORED)]
 
 
 def check_split(f: ConfigFile, ctx: Context) -> list[Issue]:
@@ -340,6 +348,8 @@ def check_split(f: ConfigFile, ctx: Context) -> list[Issue]:
         if f.section == "subagents":
             issues += _literal_model_issues(f, parsed, data, ())
         issues += _untrusted_key_issues(f, ctx, parsed, f.section, data, ())
+        if f.section == "shell":
+            issues += _nested_sandbox_issues(f, parsed, data, ())
         if f.section == "sandbox":
             issues += _sandbox_template_issues(f, parsed, data, ())
             effective = _effective_sandbox_issue(f, ctx, parsed, data)
@@ -429,6 +439,7 @@ def check_flavour(f: ConfigFile, ctx: Context) -> list[Issue]:
                 section = SECTION_MAP[fname]
                 if section == "shell":  # the one overlay the loader strips (_trusted_flavour_overrides)
                     issues += _untrusted_key_issues(f, ctx, parsed, section, patch, (group, key))
+                    issues += _nested_sandbox_issues(f, parsed, patch, (group, key))
                 # An overlay replaces the whole backends key, so a typeless
                 # backend in it gets the loader default (openai).
                 checked = with_backend_types(patch) if section == "guardrails" else patch
