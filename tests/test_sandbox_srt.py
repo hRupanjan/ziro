@@ -968,6 +968,7 @@ def test_backend_cache_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert select._srt_backend.cache_info().currsize <= 16
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups (sh, os.killpg)")
 def test_probe_timeout_kills_the_process_group(tmp_path: Path) -> None:
     """A timed-out probe leaves no grandchild (bwrap, socat) running."""
     pid_file = tmp_path / "grandchild.pid"
