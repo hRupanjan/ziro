@@ -257,7 +257,9 @@ class Agent:
         ``{"type": "undelivered_steers", "steers": [...]}`` event for ``astream``.
         ``achat``/``chat`` return only the reply, so a late steer there cannot be
         handed back: it is dropped and a warning is logged. Use ``aturn`` or
-        ``astream`` when late steers matter.
+        ``astream`` when late steers matter. A turn that raises returns nothing
+        to hand a steer back in either, so ``aturn``/``achat`` drop its leftover
+        steers and log a warning naming how many.
         """
         with self._steer_lock:
             if not self._steer_turns:
@@ -449,12 +451,23 @@ class Agent:
         human, _ = runner.make_human(message, attach)
         handle = self._begin_steer_turn()
         undelivered: list[str] = []
+        completed = False
         try:
             result = await self._track(
                 asyncio.ensure_future(runner.run_turn(human, renderer=self._renderer()))
             )
+            completed = True
         finally:
             undelivered = self._finish_steer_turn(handle)
+            if not completed and undelivered:
+                # The turn raised: there is no result to hand the steers back
+                # in, so the drop is logged rather than silent.
+                from loguru import logger
+
+                logger.warning(
+                    "{} steer(s) were dropped because the turn raised before taking them",
+                    len(undelivered),
+                )
         result.undelivered_steers = undelivered
         return result
 

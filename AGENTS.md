@@ -748,7 +748,8 @@ re-registers tools through existing seams — **no graph-topology or `AgentState
   message itself); with no consumer for a late steer, leftovers come back in
   `TurnResult.undelivered_steers` from `aturn` (and, for `astream`, as one final
   `{"type": "undelivered_steers", "steers": [...]}` event before it ends). `achat`/`chat` return only
-  the reply, so a late steer there is dropped with a logged warning.
+  the reply, so a late steer there is dropped with a logged warning; so is every leftover steer of an
+  `aturn`/`achat` turn that raises (the exception propagates unchanged).
 
 ## Plugins — Track J (F32–F36, F39–F42; `ziro/plugins/`)
 

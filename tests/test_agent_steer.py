@@ -267,3 +267,30 @@ def test_late_steer_in_chat_is_logged_not_silent(make_agent):
     assert any("1 steer(s)" in m and "dropped" in m for m in messages)
     assert agent._steer_queue.count() == 0
 
+
+def test_steers_dropped_by_a_raising_turn_are_logged(make_agent):
+    """A turn that raises cannot hand its steers back: the drop is logged, and
+    the turn's own exception still propagates unchanged."""
+    from loguru import logger
+
+    agent = make_agent()
+    runner = agent._runner
+    assert isinstance(runner, _FakeRunner)
+
+    async def body(runner: _FakeRunner, on_event) -> None:
+        assert agent.steer("use the staging DB") is True
+        assert agent.steer("and log it") is True
+        raise RuntimeError("provider down")
+
+    runner.body = body
+    messages: list[str] = []
+    sink = logger.add(lambda m: messages.append(str(m)), level="WARNING")
+    try:
+        with pytest.raises(RuntimeError, match="provider down"):
+            agent.turn("query the DB")
+    finally:
+        logger.remove(sink)
+    assert any("2 steer(s)" in m and "dropped" in m for m in messages), messages
+    assert agent._steer_queue.count() == 0
+    assert runner.steer_source is None
+
