@@ -633,7 +633,7 @@ def test_doctor_shadowed_agent_sandbox_file_does_not_hide_the_root_error(
 
     trust.record_trust(root)
     errors = [i for i in _mine(root) if i.severity == "error"]
-    assert any(i.file.endswith("/.ziro/sandbox_policy.yaml") for i in errors), _mine(root)
+    assert any(Path(i.file).as_posix().endswith("/.ziro/sandbox_policy.yaml") for i in errors), _mine(root)
 
 
 def test_doctor_unrelated_load_error_is_not_put_on_the_root_sandbox_file(
@@ -646,4 +646,4 @@ def test_doctor_unrelated_load_error_is_not_put_on_the_root_sandbox_file(
     from ziro.core import trust
 
     trust.record_trust(root)
-    assert not [i for i in _mine(root) if i.file.endswith("/.ziro/sandbox_policy.yaml")], _mine(root)
+    assert not [i for i in _mine(root) if Path(i.file).as_posix().endswith("/.ziro/sandbox_policy.yaml")], _mine(root)

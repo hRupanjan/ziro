@@ -79,6 +79,7 @@ def test_render_settings_shape() -> None:
     }
 
 
+@pytest.mark.skipif(os.name == "nt", reason="'*' is not a legal Windows filename character")
 def test_glob_chars_in_workspace_path_stay_literal(tmp_path: Path) -> None:
     root = tmp_path / "w[1]*"
     root.mkdir()

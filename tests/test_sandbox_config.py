@@ -64,13 +64,14 @@ def test_section_layers_deep_merge(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     from ziro.sandbox.config import SandboxConfig
 
     bundled, user, project = tmp_path / "bundled", tmp_path / "user", tmp_path / "project"
+    extra = (tmp_path / "x").as_posix()  # absolute on every OS
     _wr(bundled / "agents" / "tester" / "settings.yaml",
         {"sandbox": {"network": "allowlist", "allowed_domains": ["pypi.org"],
                      "deny_write": ["/ws/.env"]}})
     _wr(user / "agents" / "tester" / "settings.yaml",
         {"sandbox": {"allowed_domains": ["github.com"]}})
     _wr(project / "agents" / "tester" / "settings.yaml",
-        {"sandbox": {"deny_read": ["/secrets"], "extra_write_roots": ["/tmp/x"]}})
+        {"sandbox": {"deny_read": ["/secrets"], "extra_write_roots": [extra]}})
     _layers(monkeypatch, project, user, bundled)
 
     assert _profile().load_shell_config().sandbox == SandboxConfig(
@@ -78,7 +79,7 @@ def test_section_layers_deep_merge(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         allowed_domains=["github.com"],  # a list replaces, it does not append
         deny_write=["/ws/.env"],
         deny_read=["/secrets"],
-        extra_write_roots=["/tmp/x"],
+        extra_write_roots=[extra],
     )
 
 
@@ -268,12 +269,13 @@ def test_old_launcher_config_resolves_template() -> None:
     assert isinstance(resolve_backend(srt_cfg), SrtBackend)
 
 
-def test_relative_extra_write_root_rejected() -> None:
+def test_relative_extra_write_root_rejected(tmp_path: Path) -> None:
     from ziro.sandbox.config import SandboxConfig
 
     with pytest.raises(ValueError):
         SandboxConfig(extra_write_roots=["relative/dir"])
-    assert SandboxConfig(extra_write_roots=["/abs/dir"]).extra_write_roots == ["/abs/dir"]
+    absolute = (tmp_path / "abs" / "dir").as_posix()
+    assert SandboxConfig(extra_write_roots=[absolute]).extra_write_roots == [absolute]
 
 
 # --- config doctor ------------------------------------------------------------
@@ -303,8 +305,9 @@ def _by_path(issues: list) -> dict:
 def test_doctor_warns_template_with_sandbox_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from ziro.config_doctor import effects as E
 
+    extra = (tmp_path / "x").as_posix()  # absolute on every OS
     sandbox = ("sandbox:\n  network: allowlist\n  allowed_domains: [pypi.org]\n"
-               "  deny_read: [/secrets]\n  deny_write: [/ws/x]\n  extra_write_roots: [/tmp/x]\n")
+               f"  deny_read: [/secrets]\n  deny_write: [/ws/x]\n  extra_write_roots: ['{extra}']\n")
     root = _project(tmp_path, monkeypatch, {"agents/a/settings.yaml":
         "shell:\n  sandbox_launcher: 'wsl -e bash -lc'\n" + sandbox})
     trust.record_trust(root)  # trusted, so the sandbox section survives the layer walk
