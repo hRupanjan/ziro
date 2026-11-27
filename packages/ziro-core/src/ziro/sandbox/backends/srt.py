@@ -96,10 +96,13 @@ def _run_probe(
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        if sys.platform != "win32":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        else:  # unreachable in practice (srt refuses Windows); keeps mypy --platform win32 green
+            proc.kill()
         # wait(), not communicate(): a process outside the group may still hold the pipes
         proc.wait()
         for pipe in (proc.stdout, proc.stderr):
