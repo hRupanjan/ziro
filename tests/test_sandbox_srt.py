@@ -965,7 +965,7 @@ def test_backend_cache_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         monkeypatch.setenv("ZIRO_HOME", str(home))
         select.resolve_backend(cfg)
 
-    assert select._srt_backend.cache_info().currsize <= 16
+    assert select._srt_backend.cache_info().currsize <= 8
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process groups (sh, os.killpg)")
@@ -988,3 +988,14 @@ def test_probe_timeout_kills_the_process_group(tmp_path: Path) -> None:
         time.sleep(0.1)
     os.kill(grandchild, 9)
     raise AssertionError("the probe's grandchild survived the timeout")
+
+
+def test_srt_probe_hint_only_for_a_userns_failure() -> None:
+    from ziro.sandbox.backends.srt import _probe_reason
+
+    def run(stderr: str) -> str:
+        return _probe_reason(subprocess.CompletedProcess([], 1, "", stderr))
+
+    assert "AppArmor" in run("bwrap: setting up uid map: Permission denied")
+    assert "AppArmor" not in run("Error: ENOENT: no such file")
+    assert "AppArmor" in run("")

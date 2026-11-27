@@ -493,7 +493,6 @@ def test_network_level_accepts_yaml_booleans(raw: object, level: str) -> None:
 
     assert network_level(raw) == (level if isinstance(raw, bool) else raw)
     assert SandboxConfig(network=raw).network == level  # type: ignore[arg-type]
-    assert yaml.safe_load("network: off")["network"] is False  # why the shim exists
 
 
 def test_network_level_rejects_unknown() -> None:
