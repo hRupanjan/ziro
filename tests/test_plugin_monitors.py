@@ -747,11 +747,11 @@ async def test_a_sandbox_policy_change_on_the_same_backend_restarts_the_monitor(
     _bash_or_skip()
     _setup(tmp_path, monkeypatch, command=_py("import time; time.sleep(30)"))
 
-    def cfg_with(domains: list[str]) -> ShellConfig:
+    def cfg_with(domains: list[str], workdir: Path = tmp_path) -> ShellConfig:
         return ShellConfig(
             enabled=True,
             mode="sandbox",
-            workdir=str(tmp_path),
+            workdir=str(workdir),
             sandbox=SandboxConfig(
                 backend="template", network="allowlist", allowed_domains=domains
             ),
@@ -778,6 +778,11 @@ async def test_a_sandbox_policy_change_on_the_same_backend_restarts_the_monitor(
         assert shown and "sandbox policy changed" in shown[-1]
         await mgr.sync(_cfg(tmp_path))
         assert mgr.running_labels() == ["mon:tick"]
+        other = tmp_path / "other"
+        other.mkdir()
+        current[0] = cfg_with(["pypi.org"], workdir=other)
+        mgr.revalidate(_cfg(tmp_path))
+        assert mgr.running_labels() == [], "a monitor kept the old workdir (its write root)"
     finally:
         mgr.stop_all()
 

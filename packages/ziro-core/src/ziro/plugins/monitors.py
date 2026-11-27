@@ -1559,6 +1559,7 @@ def _sandbox_key(shell_cfg: "ShellConfig") -> str:
     return "\0".join(
         (
             shell_cfg.sandbox.model_dump_json(),
+            shell_cfg.workdir or "",  # the write root under srt, {workdir} for a template
             shell_cfg.sandbox_launcher or "",
             str(shell_cfg.sandbox_image or ""),
         )
