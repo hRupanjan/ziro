@@ -177,6 +177,19 @@ class SessionQueue:
             upto = max((item.id for item in self._items), default=0)
             return self._next_locked(upto, hold_messages) is not None
 
+    def has_held_messages(self) -> bool:
+        """Whether a typed line that ``hold_messages`` would hold is waiting.
+
+        A line typed while no turn runs is sent at once only when this is
+        ``False``: otherwise it queues behind the waiting line (and is held with
+        it), so the user's lines always reach the model in the order typed.
+        """
+        with self._lock:
+            return any(
+                i.kind == "message" and not i.in_flight and not i.hold_exempt
+                for i in self._items
+            )
+
     # ---- per-turn steers ----
 
     def begin_turn(self) -> TurnSteers:

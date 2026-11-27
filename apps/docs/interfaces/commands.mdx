@@ -31,7 +31,10 @@ TUI, and `chat_once` all recognize the same names and aliases.
 
 `/stop`, `/steer` and `/queue` are the commands that are meaningful *during* a
 turn. The REPL intercepts `/stop` in the input producer (the consumer only drains
-between turns); the TUI cancels the graph-loop future. Both paths then reset the
+between turns). The TUI releases the input at once and cancels the turn's task
+on the graph loop; the turn end then waits a bounded time for that task to
+unwind, closes the turn's steer handle and settles the queue, so a steer the
+stopped step already delivered is not sent again. Both paths then reset the
 Langfuse handler, because a cancelled turn skips LangChain's error callbacks and
 would otherwise leave unended spans that corrupt every later turn's tracing.
 
@@ -95,7 +98,10 @@ correction. Everything else in the listing is still waiting and can be changed.
 A line typed during a turn is delivered at the next turn boundary. An agent that
 sets `deliver_when: all_idle` in its `queue` section (was `queue_policy.yaml`)
 holds it until that thread's background subagents finish; steers, re-invokes and
-monitor wakes still run. The default, `turn_end`, is the behaviour above.
+monitor wakes still run. A line typed while no turn runs is sent at once, unless
+a held line is already waiting: then it queues behind that line, so your lines
+always reach the model in the order you typed them. The default, `turn_end`, is
+the behaviour above.
 
 ### Thread titles
 

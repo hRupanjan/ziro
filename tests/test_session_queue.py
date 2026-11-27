@@ -308,6 +308,21 @@ def test_hold_exempt_skips_hold():
     assert q.pop_next(q.begin_drain()).payload == "typed mid-turn"  # type: ignore[union-attr]
 
 
+def test_has_held_messages():
+    """Only a waiting, non-exempt ``message`` counts: an idle line queues behind it."""
+    q = SessionQueue()
+    assert q.has_held_messages() is False
+    q.put("steer", "s")
+    q.put("wake", HumanMessage("w"))
+    q.put("message", "typed while idle", hold_exempt=True)
+    assert q.has_held_messages() is False
+    held = q.put("message", "typed mid-turn")
+    assert held is not None
+    assert q.has_held_messages() is True
+    assert q.drop_item(held.id) is True
+    assert q.has_held_messages() is False
+
+
 def test_clear_by_kind_counts_steers():
     q = SessionQueue()
     q.put("steer", "s")

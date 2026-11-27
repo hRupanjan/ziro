@@ -17,7 +17,7 @@ import dataclasses
 import threading
 import time
 from functools import partial
-from typing import TYPE_CHECKING, Any, Callable, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Callable, Protocol, TypeVar, cast
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -44,6 +44,17 @@ if TYPE_CHECKING:
     from ziro.voice.pipeline import Recorder, VoiceSession
 
 T = TypeVar("T")
+
+
+class _TurnResultFuture(Protocol):
+    """What /stop needs of a turn's result future (``_run_stoppable``): it is
+    generic in the turn's return type, and only checked and cancelled here."""
+
+    def done(self) -> bool: ...
+
+    def cancel(self) -> bool: ...
+
+
 # NB: NOT textual.markup.escape / rich.markup.escape — both leave a lone/unclosed '['
 # (e.g. a plugin fallback title "[Context: …") UNescaped, yet Textual's visualize parser
 # still crashes on it (MarkupError). escape_markup escapes EVERY "[" (Textual widgets); log_escape is the same for
@@ -247,7 +258,7 @@ class ZiroTUI(App):
         # end can still wait for the graph task to really finish (F58).
         self._turn_active = False
         self._turn_done: "asyncio.Event | None" = None
-        self._turn_result: "asyncio.Future[Any] | None" = None
+        self._turn_result: "_TurnResultFuture | None" = None
         # True while a turn's shared finally waits for the real end and settles the
         # queue: a /stop then must not cancel the worker (it would drop the settle).
         self._settling = False
@@ -2259,7 +2270,10 @@ class ZiroTUI(App):
         # not silently discarded behind the busy guard.
         # A SCHEDULED turn (its worker has not had its first slice yet) queues the
         # line too: the turn worker is exclusive, so a new one would cancel it.
-        if not self._build_ready or self._busy or self._turn_scheduled:
+        # F58 ``all_idle``: an idle line queues too when a held line is waiting,
+        # so it cannot overtake that line (the user's lines keep their order).
+        behind_held = self._hold_messages() and self._queue.has_held_messages()
+        if not self._build_ready or self._busy or self._turn_scheduled or behind_held:
             if self._queue.put("message", text) is None:
                 # F58: the queue is capped. The line is refused, never silently
                 # dropped: the notice names the cap and the text stays in the box,
@@ -2269,8 +2283,17 @@ class ZiroTUI(App):
                     f"[yellow]queue full ({self._queue.max_messages}), line not queued[/yellow]"
                 )
                 return
-            why = "starting…" if not self._build_ready else "after current turn"
+            if not self._build_ready:
+                why = "starting…"
+            elif self._busy or self._turn_scheduled:
+                why = "after current turn"
+            else:
+                why = "behind waiting lines"
             self.query_one(TranscriptLog).write(f"[dim]queued ({why}): {text}[/dim]")
+            if behind_held and self._build_ready and not (self._busy or self._turn_scheduled):
+                # Idle: no turn end will drain it, so drain now (a held line
+                # makes this a no-op until the children finish).
+                self._drain_pending()
             return
         await self._dispatch_line(text, await_turn=False)
 

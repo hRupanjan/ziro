@@ -30,6 +30,7 @@ from ziro.queue.session import SessionQueue
 from ziro_cli.tui.app import ZiroTUI
 from ziro_cli.tui.messages import SubagentDone
 from ziro_cli.tui.queue_panel import QueuePanel
+from ziro_cli.tui.widgets import ChatInput
 from ziro.subagents.models import SpawnPolicy
 
 
@@ -195,6 +196,49 @@ def test_repl_idle_line_not_held(children):
     mid_turn = queue.items()[0]
     assert mid_turn.hold_exempt is False
     assert queue.has_ready(hold_messages=hold) is False
+
+
+def test_repl_idle_line_waits_behind_a_held_line(children):
+    """M1 is held; M2 typed while idle must not overtake it (FIFO, spec req. 7)."""
+    children.runs = _Children("running").runs
+    queue = SessionQueue()
+    console = Console(record=True, width=100)
+    session = SimpleNamespace(thread_id="t1", request_stop=lambda: False)
+    hold = repl._repl_holds_messages(QueueConfig(deliver_when="all_idle"), session)  # type: ignore[arg-type]
+    assert hold is True
+
+    repl._route_typed_line(session, queue, console, "M1", turn_running=True)  # type: ignore[arg-type]
+    repl._route_typed_line(session, queue, console, "M2", turn_running=False)  # type: ignore[arg-type]
+    assert queue.pop_next(queue.begin_drain(), hold_messages=hold) is None, "M2 ran before M1"
+    assert [item.hold_exempt for item in queue.items()] == [False, False]
+
+    # The child finished: both run, in the order they were typed.
+    assert queue.pop_next(queue.begin_drain()).payload == "M1"  # type: ignore[union-attr]
+    assert queue.pop_next(queue.begin_drain()).payload == "M2"  # type: ignore[union-attr]
+
+
+async def test_tui_idle_line_waits_behind_a_held_line(children):
+    """M1 is held; M2 typed while idle queues behind it instead of running at once."""
+    children.runs = _Children("running").runs
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._deliver_when = "all_idle"
+        app._queue.put("message", "M1")  # typed while a turn ran, now held
+        assert app._busy is False and app._turn_scheduled is False
+
+        app.query_one(ChatInput).value = "M2"
+        await pilot.press("enter")
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert runner.runs == [], "M2 ran before the held M1"
+        assert [item.payload for item in app._queue.items()] == ["M1", "M2"]
+
+        children.runs = _Children("completed").runs
+        app.post_message(SubagentDone(run_id="r0", agent_id="scout", status="completed"))
+        assert await _until(pilot, lambda: [h.content for h in runner.runs] == ["M1", "M2"])
 
 
 async def test_subagent_finish_drains_held_messages_repl(children, monkeypatch):

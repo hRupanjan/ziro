@@ -205,7 +205,9 @@ def _route_typed_line(
 
     A ``message`` is marked ``hold_exempt`` when the producer read it while no
     turn was running: ``deliver_when: all_idle`` holds lines typed DURING a turn,
-    and a line typed while idle is sent at once (user decision 2026-11-17).
+    and a line typed while idle is sent at once (user decision 2026-11-17),
+    unless a held line is already waiting: then it queues behind that line, so
+    the user's lines keep the order they were typed in.
     """
     from ziro_cli.commands.builtins import is_stop_command
     from ziro_cli.commands.queue_cmds import (
@@ -240,7 +242,12 @@ def _route_typed_line(
         for row in apply_queue(queue, arg):
             console.print(row, style="dim", markup=False)
         return
-    _queue_line(queue, console, line, hold_exempt=not turn_running)
+    # An idle line is exempt only when no held line waits: otherwise it would
+    # overtake that line, so it queues behind it and is held with it.
+    _queue_line(
+        queue, console, line,
+        hold_exempt=not turn_running and not queue.has_held_messages(),
+    )
 
 
 def _clear_switched_queue(
