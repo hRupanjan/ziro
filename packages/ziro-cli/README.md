@@ -137,6 +137,23 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
 - **Containment for autonomous agents**: agents that hold shell and write access
   do not hold web tools, cannot write to the control plane (secrets, policy
   files, `.git`), and run behind always-on egress and loop guards.
+- **OS sandbox**: with the default `srt` backend, `shell.mode: sandbox` runs
+  every command, background shell and plugin monitor it starts behind
+  [`srt`](https://github.com/anthropics/sandbox-runtime), Anthropic's
+  sandbox-runtime: writes only inside the workspace and scratch, credential
+  directories unreadable, network off unless you allowlist domains. It fails
+  closed when the backend cannot start, so a command never falls back to the
+  host. An `/agent` switch into a sandboxed agent stops host monitors, which
+  restart inside the sandbox on the next turn; a background shell keeps the
+  boundary it started in. Needs Node 22.12+ and `srt` 0.0.83+
+  (`npm install -g @anthropic-ai/sandbox-runtime`; on Linux also bubblewrap,
+  socat, ripgrep; on Ubuntu 24.04+ allow user namespaces with
+  `kernel.apparmor_restrict_unprivileged_userns=0` and unload the
+  `bwrap-userns-restrict` AppArmor profile). On macOS, HTTPS clients that verify
+  certificates through the system trust service (system `curl`, Go programs such
+  as `gh`) fail certificate checks inside the sandbox: `srt` blocks that service
+  unless its weaker network isolation is enabled, which Ziro does not do. The
+  permission gate, `ask` approvals and the deny list stay the first control.
 
 **Interface**
 

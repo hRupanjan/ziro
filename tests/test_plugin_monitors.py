@@ -14,70 +14,9 @@ from ziro.plugins.models import Plugin, PluginComponent, PluginSource
 from ziro.plugins.registry import PluginRegistry
 
 
-def _bash_or_skip() -> None:
-    from ziro.tools.shell import _resolve_bash
-    from ziro.tools.shell_models import ShellConfig
-    try:
-        _resolve_bash(ShellConfig())
-    except RuntimeError:
-        pytest.skip("no bash on this host")
+from tests.monitor_support import _alive, _bash_or_skip, _cfg, _py, _setup, _wait  # noqa: F401
 
 
-def _py(code: str) -> str:
-    return f"{shlex.quote(Path(sys.executable).as_posix())} -c {shlex.quote(code)}"
-
-
-def _setup(tmp_path, monkeypatch, *, command: str, when: str = "always", trusted: bool = True) -> Path:
-    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
-    d = tmp_path / "mon"
-    (d / ".claude-plugin").mkdir(parents=True)
-    (d / ".claude-plugin" / "plugin.json").write_text('{"name": "mon"}', encoding="utf-8")
-    plugin = Plugin(id="local/mon", name="mon", source=PluginSource(kind="local", locator=str(d)),
-                    components=[PluginComponent(kind="monitor", name="tick", path="monitors/monitors.json",
-                                                payload={"config": {"name": "tick", "command": command, "when": when},
-                                                         "origin": "monitors/monitors.json"})])
-    reg = PluginRegistry(); reg.add(plugin)
-    monkeypatch.setattr(discovery, "_REGISTRY", reg)
-    if trusted:
-        trust.record_plugin_trust("local/mon", d)
-    return d
-
-
-def _alive(pid: int) -> bool:
-    """Whether the process still exists (a zombie counts as alive)."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-def _cfg(tmp_path, **kw: object) -> dict[str, object]:
-    # An interactive session: the ``monitors`` key AND the explicit interactive
-    # marker (``plugins_headless: False``, D66). The gate fails closed, so a
-    # config without the marker starts nothing.
-    # The agent is one that ALLOWS the shell: these tests pin the mechanics of
-    # a monitor, not the policy (the policy has its own tests).
-    return {
-        "monitors": True,
-        "plugins_headless": False,
-        "thread_id": "t1",
-        "workspace": str(tmp_path),
-        "agent_id": "researcher",
-        **kw,
-    }
-
-
-async def _wait(mgr, needle: str, timeout: float = 15.0) -> str:
-    loop = asyncio.get_running_loop(); end = loop.time() + timeout; seen = ""
-    while loop.time() < end:
-        seen += mgr.drain_for_model("t1")
-        if needle in seen:
-            return seen
-        await asyncio.sleep(0.2)
-    return seen
 
 
 async def test_always_monitor_reaches_model_and_display(tmp_path, monkeypatch):
@@ -741,6 +680,109 @@ async def test_the_chain_is_re_evaluated_when_the_mode_changes(tmp_path, monkeyp
         mgr.revalidate(_cfg(tmp_path, agent_id="coder", mode="plan"))
         assert mgr.running_labels() == []
         assert mgr._running == []
+    finally:
+        mgr.stop_all()
+
+
+async def test_a_host_monitor_is_stopped_when_the_agent_switches_into_a_sandbox(
+    tmp_path, monkeypatch
+):
+    """I1: a monitor keeps the boundary it was spawned under.
+
+    A monitor started while the agent was on the host must not keep running on
+    the host once the agent's shell resolves to a sandbox: it is stopped, the
+    user is told why, and the next sync starts it again through the sandbox
+    seam."""
+    from ziro.plugins import monitors
+    from ziro.plugins.monitors import MonitorManager, line_label
+    from ziro.sandbox.config import SandboxConfig
+    from ziro.tools.shell_models import ShellConfig
+
+    _bash_or_skip()
+    _setup(tmp_path, monkeypatch, command=_py("import time; time.sleep(30)"))
+    sandboxed = ShellConfig(
+        enabled=True,
+        mode="sandbox",
+        workdir=str(tmp_path),
+        # The template backend keeps the test independent of an srt install: the
+        # launcher only has to keep the process alive.
+        sandbox=SandboxConfig(backend="template"),
+        sandbox_launcher="sh -c 'sleep 60'",
+    )
+    mgr = MonitorManager()
+    shown: list[str] = []
+    mgr.set_display_sink(shown.append)
+    try:
+        await mgr.sync(_cfg(tmp_path))
+        assert mgr.running_labels() == ["mon:tick"]
+        assert mgr._running[0].sandbox is None, "the monitor did not start on the host"
+        monkeypatch.setattr(
+            monitors,
+            "_agent_shell_chain",
+            lambda configurable, workspace: monitors._ShellChain(sandboxed, None, None, True),
+        )
+        # The user runs /agent into an agent whose shell is sandboxed.
+        mgr.revalidate(_cfg(tmp_path))
+        assert mgr.running_labels() == [], "a host monitor survived the switch into a sandbox"
+        assert shown and "sandbox changed" in shown[-1]
+        assert line_label(shown[-1]) == "", "the refusal was delivered as a monitor line"
+        # The next sync re-arms it, inside the new boundary.
+        await mgr.sync(_cfg(tmp_path))
+        assert mgr.running_labels() == ["mon:tick"], "the monitor was not started again"
+        assert mgr._running[0].sandbox == "template"
+    finally:
+        mgr.stop_all()
+
+
+async def test_a_sandbox_policy_change_on_the_same_backend_restarts_the_monitor(
+    tmp_path, monkeypatch
+):
+    """A monitor keeps the policy it was spawned under: a changed policy on the
+    same backend stops it, and the next sync starts it under the new one."""
+    from ziro.plugins import monitors
+    from ziro.plugins.monitors import MonitorManager
+    from ziro.sandbox.config import SandboxConfig
+    from ziro.tools.shell_models import ShellConfig
+
+    _bash_or_skip()
+    _setup(tmp_path, monkeypatch, command=_py("import time; time.sleep(30)"))
+
+    def cfg_with(domains: list[str], workdir: Path = tmp_path) -> ShellConfig:
+        return ShellConfig(
+            enabled=True,
+            mode="sandbox",
+            workdir=str(workdir),
+            sandbox=SandboxConfig(
+                backend="template", network="allowlist", allowed_domains=domains
+            ),
+            sandbox_launcher="sh -c 'sleep 60'",
+        )
+
+    current = [cfg_with([])]
+    monkeypatch.setattr(
+        monitors,
+        "_agent_shell_chain",
+        lambda configurable, workspace: monitors._ShellChain(current[0], None, None, True),
+    )
+    mgr = MonitorManager()
+    shown: list[str] = []
+    mgr.set_display_sink(shown.append)
+    try:
+        await mgr.sync(_cfg(tmp_path))
+        assert mgr.running_labels() == ["mon:tick"]
+        mgr.revalidate(_cfg(tmp_path))
+        assert mgr.running_labels() == ["mon:tick"], "an unchanged policy stopped it"
+        current[0] = cfg_with(["pypi.org"])
+        mgr.revalidate(_cfg(tmp_path))
+        assert mgr.running_labels() == [], "a monitor kept the old sandbox policy"
+        assert shown and "sandbox policy changed" in shown[-1]
+        await mgr.sync(_cfg(tmp_path))
+        assert mgr.running_labels() == ["mon:tick"]
+        other = tmp_path / "other"
+        other.mkdir()
+        current[0] = cfg_with(["pypi.org"], workdir=other)
+        mgr.revalidate(_cfg(tmp_path))
+        assert mgr.running_labels() == [], "a monitor kept the old workdir (its write root)"
     finally:
         mgr.stop_all()
 

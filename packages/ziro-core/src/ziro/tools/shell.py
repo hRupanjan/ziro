@@ -30,10 +30,22 @@ from loguru import logger
 
 from ziro.core.background import resolve_background
 from ziro.core.cmdline import split_command
-from ziro.core.paths import WORKSPACE_ROOT, resolve_scratch_dir
+from ziro.core.paths import (
+    WORKSPACE_ROOT,
+    resolve_scratch_dir,
+    resolve_user_root,
+    resolve_workspace_data_dir,
+)
 from ziro.core.proctree import kill_tree as _kill_tree
 from ziro.core.rmtree import remove_file
 from ziro.core.safepath import which_on_path
+from ziro.sandbox.models import (
+    SandboxPolicy,
+    SandboxUnavailable,
+    unavailable_message,
+)
+from ziro.sandbox.policy import build_policy, process_scratch
+from ziro.sandbox.select import resolve_backend
 from ziro.tools.shell_models import GateDecision, ShellConfig
 
 if TYPE_CHECKING:
@@ -1008,23 +1020,53 @@ async def _spawn_shell(
         kwargs["creationflags"] = 0x00000200 | (0x00000004 if suspended else 0)  # NEW_PROCESS_GROUP [+ SUSPENDED]
 
     if cfg.mode == "sandbox":
-        assert cfg.sandbox_launcher is not None  # validator guarantees this
-        # posix=(os.name != "nt") so a Windows launcher / interpolated workdir
-        # with backslashes isn't mangled by POSIX escape handling.
-        launcher = shlex.split(
-            cfg.sandbox_launcher.format(
-                workdir=root,
-                cwd=cwd,
-                image=cfg.sandbox_image,
-                scratch=scratch,
-            ),
-            posix=(os.name != "nt"),
+        # F53: the backend owns the wrapper, and every spawn path ends here, so a
+        # command in sandbox mode can never fall back to the host. An unavailable
+        # backend (or a policy it refuses) raises and nothing is spawned.
+        backend = resolve_backend(cfg)
+        policy = SandboxPolicy()
+        sandbox_scratch = scratch
+        if backend.applies_policy:
+            # A command with no thread has no scratch dir: it gets this
+            # process's private one, never an empty path (which resolves to the
+            # command's cwd and would become a write root). The template backend
+            # keeps the raw value, byte-identical to before F53: its launcher
+            # alone decides what ``{scratch}`` means ("" without a thread).
+            try:
+                scratch_path = Path(scratch) if scratch else process_scratch()
+                sandbox_scratch = str(scratch_path)
+                policy = build_policy(
+                    cfg.sandbox,
+                    root=root,
+                    scratch=scratch_path,
+                    data_dir=resolve_workspace_data_dir(),
+                    user_root=resolve_user_root(),
+                    home=Path.home(),
+                )
+            except (OSError, RuntimeError) as exc:
+                # Still fail closed, with the sandbox text rather than a generic error.
+                # Python < 3.13 raises RuntimeError for a symlink loop in Path.resolve().
+                raise SandboxUnavailable(
+                    "cannot prepare the sandbox policy: "
+                    f"{getattr(exc, 'strerror', None) or exc}"
+                ) from exc
+        availability = await backend.ready(
+            policy, root=root, scratch=sandbox_scratch, env=env
         )
-        # F27: run a real bash INSIDE the sandbox so pipes/redirects/heredocs are
-        # interpreted (previously the argv was split and shell features were lost).
-        return await asyncio.create_subprocess_exec(
-            *launcher, "bash", "-lc", command, **kwargs
+        if not availability.ok:
+            raise SandboxUnavailable(availability.reason)
+        wrapped = backend.wrap(
+            # F27: run a real bash INSIDE the sandbox so pipes/redirects/heredocs
+            # are interpreted (the argv is not split again, so shell features stay).
+            ["bash", "-lc", command],
+            policy,
+            root=root,
+            cwd=cwd,
+            scratch=sandbox_scratch,
+            env=env,
         )
+        kwargs["env"] = wrapped.env
+        return await asyncio.create_subprocess_exec(*wrapped.argv, **kwargs)
     if cfg.interpreter == "bash":
         # F27: hand the command verbatim to bash (Git Bash / WSL on Windows) so
         # quoting + heredocs behave identically on every OS.
@@ -1146,6 +1188,7 @@ def make_shell_tool(cfg: ShellConfig):
         persist = bg_shell_persist(cfg) and scratch is not None
         out_file = err_file = bg_dir = None
         out_fh = err_fh = None
+        spawn_err: str | None = None
         if persist:
             assert scratch is not None  # persist implies scratch is not None
             bg_dir = Path(scratch) / "bg"
@@ -1160,9 +1203,14 @@ def make_shell_tool(cfg: ShellConfig):
                 stdout=out_fh or asyncio.subprocess.PIPE,
                 stderr=err_fh or asyncio.subprocess.PIPE,
             )
+        except SandboxUnavailable as exc:
+            # Fail closed (F53): the command did not run and never falls back to
+            # the host. The reason is the one-line account; the text is exact.
+            logger.warning("run_shell sandbox unavailable: {}", exc.reason)
+            spawn_err = unavailable_message(exc.reason)
         except Exception as exc:  # spawn failure (bad executable, OS error, ...)
             logger.warning("run_shell spawn error: {}", exc)
-            return None, handle, f"[error: {exc}]"
+            spawn_err = f"[error: {exc}]"
         finally:
             # The child inherited its own fds; drop our copies so we do not pin them.
             for fh in (out_fh, err_fh):
@@ -1171,6 +1219,15 @@ def make_shell_tool(cfg: ShellConfig):
                         fh.close()
                     except Exception:  # noqa: BLE001
                         pass
+        if spawn_err is not None:
+            # Nothing ran, so the empty output files have no record to find them.
+            for f in (out_file, err_file):
+                if f is not None:
+                    try:
+                        remove_file(f)
+                    except OSError:
+                        pass
+            return None, handle, spawn_err
         meta = None
         if persist:
             import time

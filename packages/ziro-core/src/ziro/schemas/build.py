@@ -36,7 +36,8 @@ def _overlay_ref(section: str) -> JsonSchema:
 
 def _flavour_schema() -> JsonSchema:
     raw = FlavourSpec.model_json_schema(mode="validation")
-    by_file = sorted(SECTION_MAP.items())
+    # No loader reads a sandbox_policy.yaml overlay: the sandbox is settings, not a flavour policy.
+    by_file = sorted((k, v) for k, v in SECTION_MAP.items() if v != "sandbox")
     raw["properties"]["shared_policies"] = {
         **{k: v for k, v in raw["properties"]["shared_policies"].items() if k in ("description", "title")},
         "type": ["object", "null"],

@@ -11,9 +11,11 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from ziro.core.background import BackgroundMode
+from ziro.sandbox.config import SandboxConfig
 
 ExecMode = Literal["host", "sandbox"]
 Interpreter = Literal["bash", "host"]
@@ -136,6 +138,11 @@ class ShellConfig(BaseModel):
     sandbox_launcher: str | None = None
     sandbox_image: str = ""  # filled into {image}
 
+    # F53. The resolved ``sandbox:`` section: attached by the loader, never read
+    # from ``shell:`` (a ``sandbox`` key there is ignored). Excluded from dumps and
+    # from the published shell schema: the section is the only source.
+    sandbox: SkipJsonSchema[SandboxConfig] = Field(default_factory=SandboxConfig, exclude=True)
+
     @property
     def effective_deny(self) -> list[str]:
         """Shipped hardened defaults + per-agent extensions (de-duplicated)."""
@@ -146,9 +153,16 @@ class ShellConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check(self) -> "ShellConfig":
-        if self.mode == "sandbox" and self.enabled and not self.sandbox_launcher:
+        # The launcher is one backend's requirement, not sandbox mode's: a
+        # ``backend: null`` config without a launcher resolves to ``srt``.
+        if (
+            self.mode == "sandbox"
+            and self.enabled
+            and self.sandbox.backend == "template"
+            and not self.sandbox_launcher
+        ):
             raise ValueError(
-                "mode=sandbox requires a sandbox_launcher template "
+                "sandbox.backend=template requires a sandbox_launcher template "
                 "(e.g. 'docker run --rm --network none -v {workdir}:{workdir} "
                 "-w {cwd} {image}')."
             )

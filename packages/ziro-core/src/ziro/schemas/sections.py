@@ -30,6 +30,7 @@ _MODELS: dict[str, str] = {
     "agents_md": "ziro.agents_md:AgentsMdConfig",
     "fs": "ziro.fs.models:FsConfig",
     "plugins": "ziro.spec:PluginsSection",
+    "sandbox": "ziro.sandbox.config:SandboxConfig",
     "shell": "ziro.tools.shell_models:ShellConfig",
     "voice": "ziro.voice.models:VoiceConfig",
     "queue": "ziro.queue.models:QueueConfig",
