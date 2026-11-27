@@ -65,6 +65,7 @@ DANGEROUS_KEYS: dict[str, frozenset[str]] = {
 # ``SpawnPolicy`` numbers and knows nothing about enumerated values.
 TIGHTEN_ONLY_VALUES: dict[str, dict[str, object]] = {"shell": {"mode": "sandbox"}}
 
+
 def strip_untrusted(section: str, data: dict) -> dict:
     """``data`` minus what an untrusted layer may not set in ``section``: its
     ``DANGEROUS_KEYS``, and a ``TIGHTEN_ONLY_VALUES`` key unless at its tightening

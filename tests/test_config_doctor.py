@@ -659,3 +659,4 @@ def test_srt_probe_hint_only_for_a_userns_failure() -> None:
 
     assert "AppArmor" in run("bwrap: setting up uid map: Permission denied")
     assert "AppArmor" not in run("Error: ENOENT: no such file")
+    assert "AppArmor" in run("")

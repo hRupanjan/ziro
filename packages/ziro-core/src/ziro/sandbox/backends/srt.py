@@ -109,7 +109,11 @@ def _run_probe(
     return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
 
 
-_USERNS_FAILURE = re.compile(r"userns|user namespace|dependencies not available|setgroups|uid.map|Operation not permitted|namespace", re.I)
+_USERNS_FAILURE = re.compile(
+    r"userns|user namespace|dependencies not available|setgroups|uid.map"
+    r"|Operation not permitted|namespace",
+    re.I,
+)
 
 
 def _probe_reason(proc: subprocess.CompletedProcess[str]) -> str:
@@ -117,7 +121,8 @@ def _probe_reason(proc: subprocess.CompletedProcess[str]) -> str:
     detail = next((line.strip() for line in stderr.splitlines() if line.strip()), "")
     suffix = f": {detail[:300]}" if detail else ""
     reason = f"srt could not start the probe (exit {proc.returncode}){suffix}"
-    if not _USERNS_FAILURE.search(stderr):
+    # Empty stderr says nothing either way, so it still gets the hint.
+    if stderr.strip() and not _USERNS_FAILURE.search(stderr):
         return reason
     return (
         f"{reason}; "
