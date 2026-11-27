@@ -187,7 +187,7 @@ def _queue_line(
 
 def _route_typed_line(
     session: "ChatSession", queue: "SessionQueue", console: Console, line: str, *,
-    turn_running: bool,
+    turn_running: bool, all_idle: bool = False,
 ) -> None:
     """Route one line the REPL producer read (F58 Task 7).
 
@@ -250,7 +250,9 @@ def _route_typed_line(
         not turn_running and not line.startswith("/") and queue.has_held_messages()
     )
     if _queue_line(queue, console, line, hold_exempt=not turn_running and not behind_held):
-        if behind_held:
+        # The notice names a hold, so only ``all_idle`` (the one mode that holds)
+        # shows it; under ``turn_end`` the line simply runs next.
+        if behind_held and all_idle:
             console.print(f"queued (behind waiting lines): {line}", style="dim", markup=False)
 
 
@@ -603,7 +605,10 @@ async def chat(
                         # F58: /steer and /queue are the session queue's own commands,
                         # so they run here too; every other line is a message item
                         # (a command typed mid-turn must not swap the graph).
-                        _route_typed_line(session, queue, console, line, turn_running=turn_running)
+                        _route_typed_line(
+                            session, queue, console, line, turn_running=turn_running,
+                            all_idle=str(getattr(qcfg, "deliver_when", "turn_end")) == "all_idle",
+                        )
 
             async def _process(user_input: str, *, plain: bool = False) -> bool:
                 """Handle one input line. Returns True to quit the session.

@@ -215,6 +215,35 @@ def test_abandoned_astream_still_settles(make_agent):
     assert agent.steer("between turns") is False
 
 
+def test_fully_read_astream_logs_no_drop(make_agent):
+    """A stream read to its end hands a late steer back as the final event; it
+    does not also log it as dropped."""
+    from loguru import logger
+
+    agent = make_agent()
+    runner = agent._runner
+    assert isinstance(runner, _FakeRunner)
+
+    async def body(runner: _FakeRunner, on_event) -> None:
+        assert on_event is not None
+        on_event({"type": "token", "chunk": "working"})
+        assert agent.steer("too late") is True
+
+    runner.body = body
+
+    async def drive() -> list[dict]:
+        return [event async for event in agent.astream("create calc.py")]
+
+    messages: list[str] = []
+    sink = logger.add(lambda m: messages.append(str(m)), level="WARNING")
+    try:
+        events = asyncio.run(drive())
+    finally:
+        logger.remove(sink)
+    assert events[-1] == {"type": "undelivered_steers", "steers": ["too late"]}
+    assert not any("dropped" in m for m in messages), messages
+
+
 def test_steers_dropped_by_an_abandoned_astream_are_logged(make_agent):
     """A stream abandoned before its final event cannot hand a late steer back:
     the drop is logged rather than silent."""

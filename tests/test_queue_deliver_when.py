@@ -231,8 +231,21 @@ def test_repl_idle_command_is_not_held_behind_a_held_line(children):
     item = queue.pop_next(queue.begin_drain(), hold_messages=hold)
     assert item is not None and item.payload == "/tasks"
 
-    repl._route_typed_line(session, queue, console, "M2", turn_running=False)  # type: ignore[arg-type]
+    repl._route_typed_line(session, queue, console, "M2", turn_running=False, all_idle=True)  # type: ignore[arg-type]
     assert "queued (behind waiting lines): M2" in console.export_text()
+
+
+def test_repl_turn_end_shows_no_hold_notice():
+    """Under ``turn_end`` nothing is held: a line typed while an earlier one still
+    waits is queued without the "behind waiting lines" notice."""
+    queue = SessionQueue()
+    console = Console(record=True, width=100)
+    session = SimpleNamespace(thread_id="t1", request_stop=lambda: False)
+
+    repl._route_typed_line(session, queue, console, "M1", turn_running=True)  # type: ignore[arg-type]
+    repl._route_typed_line(session, queue, console, "M2", turn_running=False)  # type: ignore[arg-type]
+    assert "behind waiting lines" not in console.export_text()
+    assert [i.payload for i in queue.items()] == ["M1", "M2"]
 
 
 async def test_tui_idle_line_waits_behind_a_held_line(children):
@@ -257,6 +270,43 @@ async def test_tui_idle_line_waits_behind_a_held_line(children):
         children.runs = _Children("completed").runs
         app.post_message(SubagentDone(run_id="r0", agent_id="scout", status="completed"))
         assert await _until(pilot, lambda: [h.content for h in runner.runs] == ["M1", "M2"])
+
+
+async def test_tui_line_typed_before_subagent_done_keeps_order(children):
+    """The child already finished but SubagentDone is not handled yet: M1 is
+    still queued, so M2 typed now queues behind it and both run in order."""
+    children.runs = _Children("completed").runs
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._deliver_when = "all_idle"
+        app._queue.put("message", "M1")  # held while the child ran
+        assert app._hold_messages() is False
+
+        app.query_one(ChatInput).value = "M2"
+        await pilot.press("enter")
+        assert await _until(pilot, lambda: [h.content for h in runner.runs] == ["M1", "M2"])
+
+
+async def test_tui_idle_command_is_not_held_behind_a_held_line(children):
+    """M1 is held; an idle slash command is dispatched at once, never queued
+    behind the held line."""
+    children.runs = _Children("running").runs
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._deliver_when = "all_idle"
+        app._queue.put("message", "M1")
+
+        app.query_one(ChatInput).value = "/no-such-command"
+        await pilot.press("enter")
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert [item.payload for item in app._queue.items()] == ["M1"]
+        assert runner.runs == []
 
 
 async def test_subagent_finish_drains_held_messages_repl(children, monkeypatch):
