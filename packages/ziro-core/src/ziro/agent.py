@@ -523,7 +523,16 @@ class Agent:
             try:
                 await task
             finally:
-                self._finish_steer_turn(handle)  # a closed or abandoned stream still settles
+                # A closed or abandoned stream still settles; its leftovers have
+                # no event left to ride, so the drop is logged rather than silent.
+                dropped = self._finish_steer_turn(handle)
+                if dropped:
+                    from loguru import logger
+
+                    logger.warning(
+                        "{} steer(s) were dropped because the stream ended before taking them",
+                        len(dropped),
+                    )
 
     def stream(
         self, message: str, *, attach: Optional[list[str]] = None, user: Optional[str] = None

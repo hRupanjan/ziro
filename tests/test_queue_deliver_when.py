@@ -217,6 +217,24 @@ def test_repl_idle_line_waits_behind_a_held_line(children):
     assert queue.pop_next(queue.begin_drain()).payload == "M2"  # type: ignore[union-attr]
 
 
+def test_repl_idle_command_is_not_held_behind_a_held_line(children):
+    """M1 is held; an idle slash command still runs at once (a held `/tasks`
+    would make the REPL look hung), and an idle chat line says it is queued."""
+    children.runs = _Children("running").runs
+    queue = SessionQueue()
+    console = Console(record=True, width=100)
+    session = SimpleNamespace(thread_id="t1", request_stop=lambda: False)
+    hold = repl._repl_holds_messages(QueueConfig(deliver_when="all_idle"), session)  # type: ignore[arg-type]
+
+    repl._route_typed_line(session, queue, console, "M1", turn_running=True)  # type: ignore[arg-type]
+    repl._route_typed_line(session, queue, console, "/tasks", turn_running=False)  # type: ignore[arg-type]
+    item = queue.pop_next(queue.begin_drain(), hold_messages=hold)
+    assert item is not None and item.payload == "/tasks"
+
+    repl._route_typed_line(session, queue, console, "M2", turn_running=False)  # type: ignore[arg-type]
+    assert "queued (behind waiting lines): M2" in console.export_text()
+
+
 async def test_tui_idle_line_waits_behind_a_held_line(children):
     """M1 is held; M2 typed while idle queues behind it instead of running at once."""
     children.runs = _Children("running").runs

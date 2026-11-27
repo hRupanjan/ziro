@@ -2272,7 +2272,14 @@ class ZiroTUI(App):
         # line too: the turn worker is exclusive, so a new one would cancel it.
         # F58 ``all_idle``: an idle line queues too when a held line is waiting,
         # so it cannot overtake that line (the user's lines keep their order).
-        behind_held = self._hold_messages() and self._queue.has_held_messages()
+        # Keyed on a waiting held line, not on a child running right now: a child
+        # that just finished leaves its held lines until SubagentDone drains them.
+        # Slash commands keep their own path (a held `/tasks` would hide the child).
+        behind_held = (
+            self._deliver_when == "all_idle"
+            and not text.startswith("/")
+            and self._queue.has_held_messages()
+        )
         if not self._build_ready or self._busy or self._turn_scheduled or behind_held:
             if self._queue.put("message", text) is None:
                 # F58: the queue is capped. The line is refused, never silently

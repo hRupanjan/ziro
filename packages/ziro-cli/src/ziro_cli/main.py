@@ -242,12 +242,16 @@ def _route_typed_line(
         for row in apply_queue(queue, arg):
             console.print(row, style="dim", markup=False)
         return
-    # An idle line is exempt only when no held line waits: otherwise it would
-    # overtake that line, so it queues behind it and is held with it.
-    _queue_line(
-        queue, console, line,
-        hold_exempt=not turn_running and not queue.has_held_messages(),
+    # An idle chat line is exempt only when no held line waits: otherwise it
+    # would overtake that line, so it queues behind it and is held with it.
+    # An idle slash command stays exempt: holding `/tasks` behind a child would
+    # make the REPL look hung and hide the child that holds it.
+    behind_held = (
+        not turn_running and not line.startswith("/") and queue.has_held_messages()
     )
+    if _queue_line(queue, console, line, hold_exempt=not turn_running and not behind_held):
+        if behind_held:
+            console.print(f"queued (behind waiting lines): {line}", style="dim", markup=False)
 
 
 def _clear_switched_queue(
