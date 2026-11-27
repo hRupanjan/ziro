@@ -97,6 +97,17 @@ def test_glob_chars_in_workspace_path_stay_literal(tmp_path: Path) -> None:
     assert any(isinstance(e, str) and e.endswith(".env") for e in deny)
 
 
+def test_a_sibling_of_the_workspace_keeps_its_pattern_reading() -> None:
+    """The workspace prefix stops at a path separator: ``/w/a[1]x`` is not
+    below ``/w/a[1]``, so its ``[`` is a pattern, not part of a name."""
+    policy = SandboxPolicy(write_roots=("/w/a[1]",), deny_write=("/w/a[1]x", "/w/a[1]/y"))
+    deny = P.render_srt_settings(policy)["filesystem"]["denyWrite"]  # type: ignore[index]
+    assert deny == ["/w/a[1]x", {"path": "/w/a[1]/y", "literal": True}]
+    # No write root: no IndexError, and the entry is judged on its own.
+    bare = P.render_srt_settings(SandboxPolicy(deny_write=("/x",)))
+    assert bare["filesystem"]["denyWrite"] == [{"path": "/x", "literal": True}]  # type: ignore[index]
+
+
 def test_secret_file_globs_deny_write(tmp_path: Path) -> None:
     """The read-denied secrets are write-denied too.
 

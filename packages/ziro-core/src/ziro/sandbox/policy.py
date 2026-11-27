@@ -212,7 +212,7 @@ def _write_entry(entry: str, workspace: str) -> dict[str, object] | str:
     workspace counts: a metacharacter in the workspace path itself is a name,
     not a pattern.
     """
-    below = entry[len(workspace):] if entry.startswith(workspace) else entry
+    below = entry[len(workspace):] if workspace and _within(Path(entry), Path(workspace)) else entry
     if any(char in below for char in _GLOB_CHARS):
         return entry
     return {"path": entry, "literal": True}
@@ -234,7 +234,10 @@ def render_srt_settings(policy: SandboxPolicy) -> dict[str, object]:
         "network": {"allowedDomains": domains, "deniedDomains": []},
         "filesystem": {
             "allowWrite": [{"path": path, "literal": True} for path in policy.write_roots],
-            "denyWrite": [_write_entry(entry, policy.write_roots[0]) for entry in policy.deny_write],
+            "denyWrite": [
+                _write_entry(entry, policy.write_roots[0] if policy.write_roots else "")
+                for entry in policy.deny_write
+            ],
             "denyRead": list(policy.deny_read),
         },
     }
