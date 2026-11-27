@@ -421,6 +421,26 @@ def test_an_oserror_building_the_policy_is_the_sandbox_message(
     assert no_spawn.calls == [] and backend.ready_calls == []
 
 
+def test_a_symlink_loop_building_the_policy_is_the_sandbox_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Python < 3.13 raises RuntimeError (not OSError) for a symlink loop in
+    Path.resolve(); it still gets the sandbox text and spawns nothing."""
+    backend = _FakeBackend(Availability(True, "", ()))
+    monkeypatch.setattr(shell_mod, "resolve_backend", lambda cfg: backend)
+
+    def loop(*_a: object, **_k: object) -> object:
+        raise RuntimeError("Symlink loop from '/w/loop'")
+
+    monkeypatch.setattr(shell_mod, "build_policy", loop)
+    no_spawn = _NoSpawn(monkeypatch)
+
+    out = _run_shell(_sandbox_cfg())
+
+    assert out.startswith("Error: sandbox unavailable (") and "Symlink loop" in out
+    assert no_spawn.calls == [] and backend.ready_calls == []
+
+
 def test_a_refused_background_shell_leaves_no_output_files(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

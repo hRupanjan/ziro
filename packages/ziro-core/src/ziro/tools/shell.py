@@ -1043,10 +1043,12 @@ async def _spawn_shell(
                     user_root=resolve_user_root(),
                     home=Path.home(),
                 )
-            except OSError as exc:
+            except (OSError, RuntimeError) as exc:
                 # Still fail closed, with the sandbox text rather than a generic error.
+                # Python < 3.13 raises RuntimeError for a symlink loop in Path.resolve().
                 raise SandboxUnavailable(
-                    f"cannot prepare the sandbox policy: {exc.strerror or exc}"
+                    "cannot prepare the sandbox policy: "
+                    f"{getattr(exc, 'strerror', None) or exc}"
                 ) from exc
         availability = await backend.ready(
             policy, root=root, scratch=sandbox_scratch, env=env
