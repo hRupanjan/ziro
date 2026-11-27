@@ -3,7 +3,7 @@
 > Plan **18** · Track **F** · **Wave 5** · Hard deps: none · Size: **L**
 >
 > Roadmap card: **F18 — Universal MCP Connectors + OAuth** · new Track **F**
-> (MCP & Connectivity). See [`../../ROADMAP.md`](../../ROADMAP.md) and the index
+> (MCP & Connectivity). See [`roadmap.md`](roadmap.md) and the index
 > [`README.md`](README.md). **Downstream:** plan 17
 > ([`17-mcp-control-panel.md`](17-mcp-control-panel.md)) is the TUI panel that
 > *drives* the live connection manager this plan ships — F18 is the backbone, F17

@@ -4,7 +4,7 @@
 > Soft (rendered, never blocking): [`12-cli-revamp.md`](12-cli-revamp.md) (F12 TUI,
 > shipped — this plan adds one read-only widget to its layout and one line to its
 > stream sink). No graph topology, no `AgentState`, no compaction-policy change.
-> Roadmap card: [`../../ROADMAP.md`](../../ROADMAP.md) **F16** (Track E, Wave 5).
+> Roadmap card: [`roadmap.md`](roadmap.md) **F16** (Track E, Wave 5).
 
 ## Context
 

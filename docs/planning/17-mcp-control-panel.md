@@ -9,7 +9,7 @@
 > mirroring `ApprovalModal`, opened from `ZiroTUI`), F14 Commands shipped
 > ([`14-command-system.md`](14-command-system.md) — `/mcp` registers into the same
 > `CommandRegistry` both surfaces share).
-> Roadmap card: [`../../ROADMAP.md`](../../ROADMAP.md) **F17** (Track E + F, Wave 6).
+> Roadmap card: [`roadmap.md`](roadmap.md) **F17** (Track E + F, Wave 6).
 
 ## Context
 

@@ -39,7 +39,7 @@
 > `ZiroTUI`), F14 Commands shipped ([`14-command-system.md`](14-command-system.md)
 > — `/capability` + `/flavour` register into the same `CommandRegistry` both surfaces
 > share), F20 SDK ([`20-sdk-facade.md`] — gives the session a reachable manager handle).
-> Roadmap card: [`../../ROADMAP.md`](../../ROADMAP.md) **F23** (Track H, Wave 7).
+> Roadmap card: [`roadmap.md`](roadmap.md) **F23** (Track H, Wave 7).
 
 ## Context
 

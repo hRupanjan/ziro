@@ -5,7 +5,7 @@
 > [`02-hitl-interrupt-plumbing.md`](02-hitl-interrupt-plumbing.md) (the approval
 > modal renders its `InterruptRequest`), `08-task-execution-todo.md` (the todo
 > pane), F11 Voice (mic indicator), F13 Queue (depth), F14 Commands (palette).
-> Roadmap card: [`../../ROADMAP.md`](../../ROADMAP.md) **F12** (Track E, Wave 3).
+> Roadmap card: [`roadmap.md`](roadmap.md) **F12** (Track E, Wave 3).
 
 ## Context
 

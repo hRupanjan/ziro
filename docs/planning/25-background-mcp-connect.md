@@ -2,7 +2,7 @@
 
 > Plan **25** · Track **I** (Performance & Startup) · Hard deps: **F24** (shipped in
 > this branch) · Size: **M**
-> Roadmap card: [`../../ROADMAP.md`](../../ROADMAP.md) **F25** (Track I).
+> Roadmap card: [`roadmap.md`](roadmap.md) **F25** (Track I).
 
 ## Context
 

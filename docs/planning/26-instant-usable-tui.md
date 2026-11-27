@@ -3,7 +3,7 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 >
 > Plan **26** · Track **I** (Performance & Startup) · Hard deps: **F25** (shipped) ·
-> Size: **M/L**. Roadmap card: [`../../ROADMAP.md`](../../ROADMAP.md) **F26**.
+> Size: **M/L**. Roadmap card: [`roadmap.md`](roadmap.md) **F26**.
 
 **Goal:** Make the Textual TUI **appear in well under a second and be usable
 immediately** — accepting input, showing the transcript and footer — while the heavy
@@ -490,7 +490,7 @@ def test_startup_status_build_ready(monkeypatch):
 
 ### Task 6 — Docs + full verification
 
-**Files:** Modify [`CLAUDE.md`](../../CLAUDE.md), [`ROADMAP.md`](../../ROADMAP.md).
+**Files:** Modify [`CLAUDE.md`](../../CLAUDE.md), [`ROADMAP.md`](roadmap.md).
 
 - [ ] **Step 1:** CLAUDE.md — note the instant-usable-TUI behaviour (shell paints
   torch-free; engine builds in the background; input queues until ready) under the

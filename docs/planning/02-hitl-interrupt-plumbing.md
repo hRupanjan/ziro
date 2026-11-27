@@ -3,7 +3,7 @@
 > Plan **02** · Track **B** · **Wave 0** (foundation) · Hard deps: none · Size: **M**
 > Consumed by [`06-tool-permission-system.md`](06-tool-permission-system.md) (the `ask` path)
 > and [`07-human-handoff.md`](07-human-handoff.md) (the `request_handoff` escalation).
-> Roadmap card: [`../../ROADMAP.md`](../../ROADMAP.md) **F5**.
+> Roadmap card: [`roadmap.md`](roadmap.md) **F5**.
 
 ## Context
 

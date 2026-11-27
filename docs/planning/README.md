@@ -1,7 +1,7 @@
 # Feature Planning — Index
 
 Detailed, code-grounded implementation plans for the nineteen roadmap features
-(see [`../../ROADMAP.md`](../../ROADMAP.md) for the high-level sequencing,
+(see [`roadmap.md`](roadmap.md) for the high-level sequencing,
 parallel tracks, and dependency graph). Each plan here matches the depth of the
 existing design notes ([`../guardrails.md`](../guardrails.md),
 [`../chat-compression.md`](../chat-compression.md),

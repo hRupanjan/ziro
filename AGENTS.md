@@ -1203,5 +1203,5 @@ list plus the files whose location surprises people.
 ## Planning docs
 
 `docs/planning/` (feature plans; F10 shell + F27 bash-parity/write_file **shipped**), `ROADMAP.md`
-(sequencing), `docs/audit-log.md` (shell audit sink + sandbox launcher templates), `docs/superpowers/`
+(public roadmap), `docs/planning/roadmap.md` (internal sequencing), `docs/audit-log.md` (shell audit sink + sandbox launcher templates), `docs/superpowers/`
 (reactive-TUI, LLM-adapter, subagents, flavours, plugins design + plans).
