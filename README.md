@@ -175,6 +175,31 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
 
 ## Environment variables
 
+### API keys are stored encrypted
+
+The setup wizard and `/settings` store provider API keys (every `*_API_KEY`) in
+`secrets.enc` in your ziro home (`~/.ziro`, or `$ZIRO_HOME`), not in `.env`.
+The file is AES-GCM encrypted; its key lives in your OS credential store
+(macOS Keychain, Windows Credential Manager, Secret Service on Linux). Keys are
+read when a client is built and never put in the process environment, so MCP
+servers and shell commands do not inherit them.
+
+```bash
+ziro secrets set OPENROUTER_API_KEY   # hidden prompt, or piped on stdin
+ziro secrets list                     # names only, never values
+ziro secrets delete OPENROUTER_API_KEY
+ziro secrets migrate                  # move the keys out of an existing ~/.ziro/.env
+```
+
+On a machine with no credential store (CI, containers, headless Linux), set
+`ZIRO_SECRETS_KEY` to the output of `ziro secrets keygen`, or keep exporting
+the keys as plain environment variables, which always take precedence. A key
+left in a `.env` file still works; `ziro config doctor` warns about it. Any
+process running as your user can ask the credential store for the key, so the
+encryption protects a copied file, not a live session; the OS sandbox (F53) is
+what keeps agent commands away from the credential store.
+
+
 | Variable | Required | Purpose |
 |---|---|---|
 | `OPENROUTER_API_KEY` | Yes* | LLM access via OpenRouter (*only when the active provider is `openrouter`) |
@@ -186,6 +211,7 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
 | `ZIRO_TIME_BUDGET` | No | Seconds this run may take. When set, every model call ends with a "time left" note, and a "finish now" one in the last 20%. A subagent counts down its own window instead: how long its parent waits for it (`subagents.timeout_s`), capped by the run's time left. For harnesses that kill the run at a deadline; unset in normal use |
 | `ZIRO_REASONING_EFFORT` | No | Extended reasoning: `low` / `medium` / `high` (empty disables) |
 | `DATABASE_URL` | No | Enables the production PostgreSQL + pgvector backends |
+| `ZIRO_SECRETS_KEY` | No | The secret store key (urlsafe base64 of 32 bytes, from `ziro secrets keygen`) for a machine with no OS credential store |
 | `ZIRO_STRICT_SECURITY` | No | Force-inert all dangerous plugin components, fail-closed |
 | `ZIRO_PLUGIN_DIRS` | No | Absolute plugin folders or `.zip` files to load for the session (what `--plugin-dir` sets); relative entries are ignored |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | No | Langfuse observability |

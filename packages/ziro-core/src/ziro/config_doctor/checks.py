@@ -653,6 +653,25 @@ SANDBOX_LIMITS = (
 )
 
 
+def check_secrets() -> list[Issue]:
+    """F57: API keys still in the home's plaintext ``.env``, and a secret store that cannot be read."""
+    from ziro.secrets import SecretStoreError, default_store, is_secret_name
+    from ziro.state.env_store import read_env_file, user_env_path
+
+    out: list[Issue] = []
+    env_path = user_env_path()
+    for name in sorted(k for k, v in read_env_file(env_path).items() if v and is_secret_name(k)):
+        out.append(Issue(str(env_path), None, "user", "warning", name,
+                         "API key stored in plaintext; run `ziro secrets migrate` to encrypt it", E.SECRET_PLAINTEXT))
+    store = default_store()
+    if store.path.is_file():
+        try:
+            store.names()
+        except SecretStoreError as exc:
+            out.append(Issue(str(store.path), None, "user", "error", "", str(exc), E.SECRETS_UNREADABLE))
+    return out
+
+
 def check_sandbox(agents: set[str], files: Sequence[ConfigFile] = ()) -> list[Issue]:
     """The sandbox an agent's ``run_shell`` resolves to: its backend, whether it
     can start here, and what its boundary does not cover (spec 4.2, 4.4)."""

@@ -1,7 +1,6 @@
 import atexit
 import base64
 import binascii
-import os
 import re
 from collections.abc import Callable
 from typing import Any
@@ -10,6 +9,7 @@ from langchain_core.runnables import Runnable, RunnableConfig
 from pydantic import SecretStr
 
 from ziro.core.config import OPENROUTER_HEADERS
+from ziro.secrets import get_secret
 from ziro.guardrails.models import (
     AnyBackendConfig,
     BackendConfig,
@@ -628,7 +628,7 @@ def make_backend(cfg: AnyBackendConfig) -> Runnable:
     from langchain_openai import ChatOpenAI
 
     assert isinstance(cfg, BackendConfig)
-    api_key = SecretStr(os.getenv(cfg.api_key_env, "no-key"))
+    api_key = SecretStr(get_secret(cfg.api_key_env) or "no-key")
     llm = ChatOpenAI(
         model=cfg.model,
         api_key=api_key,

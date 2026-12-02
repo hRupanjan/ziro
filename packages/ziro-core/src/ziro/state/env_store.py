@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from dotenv import dotenv_values, find_dotenv, load_dotenv
+from loguru import logger
 
 from ziro.state.fileio import atomic_write_text
 
@@ -127,10 +128,29 @@ def persist_env(updates: dict[str, str], *, path: Path | None = None) -> Path:
     """Merge ``updates`` into the user env file (atomic) AND apply them to
     ``os.environ`` so the current process sees them immediately (the engine
     build imports config later and reads correct values). An empty-string
-    value clears the key from both."""
+    value clears the key from both.
+
+    F57: a provider API key (``is_secret_name``) goes to the home's encrypted
+    secret store instead, and leaves both the file and ``os.environ``. With no
+    credential store and no ``ZIRO_SECRETS_KEY`` it falls back to the file, as
+    before, and ``ziro config doctor`` warns about it."""
+    from ziro.secrets import SecretStoreError, default_store, is_secret_name
+
     p = path or user_env_path()
     data = read_env_file(p)
     for key, value in updates.items():
+        if path is None and is_secret_name(key):
+            try:
+                if value:
+                    default_store().set(key, value)
+                else:
+                    default_store().delete(key)
+            except SecretStoreError as exc:
+                logger.warning("{} kept in {}: {}", key, p, exc)
+            else:
+                data.pop(key, None)
+                os.environ.pop(key, None)
+                continue
         if value:
             data[key] = value
             os.environ[key] = value
@@ -189,9 +209,11 @@ def resolve_api_key(provider: str | None = None) -> str:
     the user file ``read_env_file`` sees. Empty string when unset. Use THIS (not
     ``read_env_file``) to detect an already-configured key, so a dev-mode key living
     in the repo ``.env`` / the process env is honoured instead of re-prompted."""
+    from ziro.secrets import get_secret
+
     load_env_layers()
     prov = provider if provider in _known_providers() else default_provider()
-    return os.environ.get(provider_env(prov)["key"], "")
+    return get_secret(provider_env(prov)["key"])
 
 
 def api_key_present(provider: str | None = None) -> bool:

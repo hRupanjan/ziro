@@ -17,25 +17,27 @@ def user_home(tmp_path, monkeypatch):
     (tmp_path / "ws").mkdir()
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
     return tmp_path / "home"
 
 
 def test_persist_env_creates_file_and_sets_environ(user_home, monkeypatch):
     from ziro.state.env_store import persist_env, read_env_file, user_env_path
 
-    path = persist_env({"OPENROUTER_API_KEY": "sk-or-test123"})
+    # a provider API key goes to the secret store (F57); other values still go to the file
+    path = persist_env({"LANGFUSE_SECRET_KEY": "sk-lf-test123"})
     assert path == user_env_path()
-    assert read_env_file()["OPENROUTER_API_KEY"] == "sk-or-test123"
-    assert os.environ["OPENROUTER_API_KEY"] == "sk-or-test123"
+    assert read_env_file()["LANGFUSE_SECRET_KEY"] == "sk-lf-test123"
+    assert os.environ["LANGFUSE_SECRET_KEY"] == "sk-lf-test123"
 
 
 def test_persist_env_merges_and_clears(user_home):
     from ziro.state.env_store import persist_env, read_env_file
 
-    persist_env({"OPENROUTER_API_KEY": "k1", "OPENROUTER_MODEL": "m1"})
+    persist_env({"LANGFUSE_SECRET_KEY": "k1", "OPENROUTER_MODEL": "m1"})
     persist_env({"OPENROUTER_MODEL": "m2"})
     data = read_env_file()
-    assert data == {"OPENROUTER_API_KEY": "k1", "OPENROUTER_MODEL": "m2"}
+    assert data == {"LANGFUSE_SECRET_KEY": "k1", "OPENROUTER_MODEL": "m2"}
     persist_env({"OPENROUTER_MODEL": ""})  # empty ⇒ clear
     assert "OPENROUTER_MODEL" not in read_env_file()
     assert "OPENROUTER_MODEL" not in os.environ
@@ -45,7 +47,7 @@ def test_persist_env_merges_and_clears(user_home):
 def test_persist_env_is_0600(user_home):
     from ziro.state.env_store import persist_env
 
-    path = persist_env({"OPENROUTER_API_KEY": "secret"})
+    path = persist_env({"LANGFUSE_SECRET_KEY": "secret"})
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
@@ -83,5 +85,5 @@ def test_config_get_api_key_reads_environ_dynamically(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-live-rotated")
     assert config.get_api_key() == "sk-live-rotated"
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    # falls back to the import-time constant when unset
-    assert config.get_api_key() == config.OPENROUTER_API_KEY
+    # falls back to the home's secret store (F57), empty when that has none
+    assert config.get_api_key() == ""

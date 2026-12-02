@@ -1530,6 +1530,11 @@ def main() -> None:
         from ziro_cli.cli.config import main as config_main
 
         raise SystemExit(config_main(argv[1:]))
+    if argv and argv[0] == "secrets":
+        # F57: `ziro secrets {list|set|delete|migrate|keygen}` for the current home's encrypted store.
+        from ziro_cli.cli.secrets import main as secrets_main
+
+        raise SystemExit(secrets_main(argv[1:]))
     # F28: `ziro setup` forces the wizard open (re-key, switch model/theme, …) even
     # when a key is already configured. Strip the subcommand and keep parsing flags
     # normally (e.g. `ziro setup --theme nord`).

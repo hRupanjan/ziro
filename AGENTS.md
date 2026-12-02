@@ -480,8 +480,18 @@ instant shell. `ziro setup` re-opens the wizard.
   at import). `flow.py` holds `FlowState`/`compute_steps()`/`finalize()`, the pure decision fn both
   renderers drive. Backing state lives in `ziro/state/`; screens in `ziro_cli/tui/screens/` (`wizard.py`,
   `pickers.py` — reused by the launch flow AND in-chat `/user`/`/thread`/`/agent`).
-- **State files**: `~/.ziro/.env`, `~/.ziro/users.json`, `<DATA_DIR>/threads.json` (thread meta;
-  checkpoints own content).
+- **State files**: `~/.ziro/.env`, `~/.ziro/secrets.enc` + `home.json` (F57), `~/.ziro/users.json`,
+  `<DATA_DIR>/threads.json` (thread meta; checkpoints own content).
+- **Secret store (F57 MVP)** `ziro/secrets.py`: provider API keys (`is_secret_name`: `*_API_KEY`) live in
+  `<home>/secrets.enc` (AES-GCM, AAD = the home id from `home.json`), data key in the keyring (service `ziro`,
+  account `data-key:<home-id>`, plaintext backends refused via `keyring_available`) or `ZIRO_SECRETS_KEY`.
+  **Read every key through `get_secret(name)`** (process env first, then the store; never `os.getenv`), and
+  never copy a store value into `os.environ`: child processes must not inherit it. `persist_env` routes
+  `*_API_KEY` to the store (falls back to `.env` only when there is no store) and pops it from `os.environ`; an
+  explicit `path=` writes the file only. Reads never touch the keyring while `secrets.enc` is absent. Other
+  credentials (`LANGFUSE_SECRET_KEY`, `DATABASE_URL`) stay in `.env` because third-party SDKs read them from the
+  env. CLI `ziro secrets`; doctor `check_secrets`. Deferred to the full F57: `--home`, passphrase/KMS key
+  sources, TUI modal, per-server secret grants, redaction.
 - **Launch order** `compute_steps()`: `wizard` (missing key / forced) → `user` → `flavour` (≥2) → `thread`
   (if any) → `agent` (new thread + ≥2 enabled). Skip-when-trivial throughout. Headless
   (`-p`/`--json`/`chat_once`) never runs wizard/pickers — resolves `--user`/`last_user()`, fails fast.
@@ -1222,7 +1232,8 @@ list plus the files whose location surprises people.
 | `ziro/sandbox/` | OS sandbox: `SandboxConfig` (`sandbox:` section), `policy.build_policy`/`render_srt_settings`, `select` (the one backend choice), `backends/{srt,template}`; fail-closed `ready` before each spawn |
 | `ziro/spec.py` / `ziro/agent.py` | Frozen `AgentSpec` tree / the `create_agent` code-first entry |
 | `ziro/state/` | `env_store` (env layers), `threads_index`, `projects_index`, `users` |
-| `ziro_cli/cli/` | `chat_once`, `manage_agents`, `plugin`, `startup`, `show_graph`, `guard_check`, `upgrade`, `init` |
+| `ziro/secrets.py` | F57 encrypted per-home secret store; `get_secret` is the one way to read an API key |
+| `ziro_cli/cli/` | `chat_once`, `manage_agents`, `plugin`, `startup`, `show_graph`, `guard_check`, `upgrade`, `init`, `secrets` |
 | `ziro/io/{references,media_filter}.py`, `ziro/graph/refs_node.py`, `ziro_cli/tui/path_index.py` | `@` references, send-time media filter, ref pre-read node, picker file index |
 | `ziro_cli/tui/` | Textual front-end (`app`/`store`/`messages`/`widgets`/`theme`/`demo`, `screens/`) |
 | `ziro_cli/onboarding/` | F28 flow, torch-free + config-free |

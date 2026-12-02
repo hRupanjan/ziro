@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Literal
 
 from ziro.core.paths import resolve_user_data_dir, resolve_user_root
 from ziro.llm.models import Connection, ProviderSpec
+from ziro.secrets import get_secret
 from ziro.state.env_store import persist_env, provider_env
 
 _CACHE_TTL_S = 24 * 3600
@@ -163,7 +164,7 @@ class CustomCapabilities:
         return list(self._cached) if self._cached else list(self._fallback)
 
     def _resolve(self) -> list[str]:
-        key = os.getenv(self._key_env, "")
+        key = get_secret(self._key_env)
         if not key or not self._base_url:
             return []  # no credentials/endpoint → caller uses the typed fallback
         disk = self._read_disk()
@@ -252,7 +253,7 @@ class CustomConnection:
 
     def resolve(self) -> Connection:
         return Connection(
-            api_key=os.getenv(self._key_env, ""),
+            api_key=get_secret(self._key_env),
             base_url=self._base_url,
             headers=dict(self._headers),
         )
