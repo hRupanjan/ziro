@@ -105,7 +105,7 @@ async def test_secret_never_reaches_disk_or_the_error_text(plugin, memory_keyrin
     never to the error line the modal renders."""
     from textual.widgets import Input, Static
 
-    from ziro.plugins.user_config import KEYRING_SERVICE
+    from ziro.plugins.user_config import KEYRING_SERVICE, _secret_name
     from ziro_cli.tui.plugin_panel import PluginConfigModal
 
     app, results = _host(PluginConfigModal(plugin))
@@ -118,7 +118,7 @@ async def test_secret_never_reaches_disk_or_the_error_text(plugin, memory_keyrin
         error = str(app.screen.query_one("#ucfg-error", Static).content)
     assert results == []
     assert "sk-1" not in error
-    assert memory_keyring.store[(KEYRING_SERVICE, "mkt/lf:TOKEN")] == "sk-1"
+    assert memory_keyring.store[(KEYRING_SERVICE, _secret_name("mkt/lf", "TOKEN"))] == "sk-1"
     from ziro.core.paths import resolve_user_root
 
     path = resolve_user_root() / "plugins" / "config.json"

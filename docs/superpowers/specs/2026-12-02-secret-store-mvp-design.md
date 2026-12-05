@@ -1,8 +1,8 @@
 # Secret store MVP (F57, pre-public slice): design
 
-Status: written 2026-12-02, after the implementation in
-[#289](https://github.com/hRupanjan/ziro/pull/289). It records the design that PR ships so the
-decisions in section 6 can be approved or changed before merge. Nothing here is approved yet.
+Status: written 2026-12-02 after the first implementation in
+[#289](https://github.com/hRupanjan/ziro/pull/289); decisions D1 to D7 taken 2026-12-05 (section 6a),
+and #289 updated to match. Section 6 keeps the options as they were put, for the record.
 Issue: [#196](https://github.com/hRupanjan/ziro/issues/196) (F57). Related: F53
 [#202](https://github.com/hRupanjan/ziro/issues/202) (the sandbox keeps agent commands away from
 the keyring), F52 [#201](https://github.com/hRupanjan/ziro/issues/201) (`keyring` as an optional
@@ -35,7 +35,7 @@ redaction, automatic migration, server and multi-tenant stores, `create_agent(se
 - **File.** `<home>/secrets.enc` holds `{"v": 1, "nonce": b64, "ct": b64}`. The plaintext is a JSON
   object of name to value, encrypted with AES-256-GCM (`cryptography`, now a direct dependency).
   Every write uses a fresh random 96-bit nonce.
-- **Home id.** `<home>/home.json` holds `{"id": <32 hex>}`, written once and never changed. It is the
+- **Home id.** `<home>/ziro-home.json` holds `{"id": <32 hex>}`, written once and never changed. It is the
   GCM associated data, so a `secrets.enc` copied from another home does not decrypt even under the
   same key. It also names the keyring entry, so moving the home directory keeps its key.
 - **Data key.** 32 random bytes, one per home, looked up in this order:
@@ -49,7 +49,7 @@ redaction, automatic migration, server and multi-tenant stores, `create_agent(se
   `set` reads its own write back before returning, and `migrate` relies on that before it removes
   anything from `.env`.
 - **Reads.** These are cached by the file's `(mtime_ns, size)`. While `secrets.enc` does not exist, a
-  read touches neither the keyring nor `home.json`, so a user who never stores a key never gets a
+  read touches neither the keyring nor `ziro-home.json`, so a user who never stores a key never gets a
   keyring prompt.
 - **Errors.** Every failure is a `SecretStoreError` whose message names the file or the cause and
   never a value. This covers no key, a damaged keyring entry, a wrong key, a corrupt file and an
@@ -76,7 +76,7 @@ copy a store value into `os.environ`.
 
 ## 4. Writing a key
 
-`persist_env(updates)` routes every name that `is_secret_name` accepts (section 6, D1) to the store,
+`persist_env(updates)` routes every provider key (`provider_key_names`, section 6a, D1) to the store,
 and removes it from `.env` and from `os.environ`. An empty value deletes it. This covers every
 existing writer:
 
@@ -99,7 +99,7 @@ uses that to strip keys after it has stored them.
 - **`check_secrets` in the doctor** gives one warning per API key still in `<home>/.env`, and one
   error when `secrets.enc` exists but cannot be read.
 
-## 6. Decisions to approve
+## 6. Decisions as they were put (outcomes in 6a)
 
 Each decision states what #289 does and the alternative.
 
@@ -129,12 +129,58 @@ Each decision states what #289 does and the alternative.
 - **D5. A trusted project's `.env`.** Keys in a project `.env` are still loaded into the env as
   before, and `migrate` does not touch them, because it only reads `<home>/.env`. **Recommend
   deferring.** #196 plans to offer a project's keys an import into a new home.
-- **D6. `secrets.enc` and the fs deny list.** `read_file` can read `secrets.enc` and `home.json`.
+- **D6. `secrets.enc` and the fs deny list.** `read_file` can read `secrets.enc` and the home id file.
   Both are useless without the data key. The alternative is to add both to the `fs` deny list as
   defence in depth, a one-line change. **Recommend adding them.**
 - **D7. Plugin `userConfig` secrets.** These stay in keyring service `ziro-plugins`, shared by every
   home, so two homes with the same plugin still overwrite each other's secret. **Recommend
   deferring.** This only matters once there are several homes, which needs `--home`.
+
+## 6a. Decisions taken (2026-12-05) and the changes they make
+
+- **D1, a secret is a provider API key.** `env_store.provider_key_names()` returns the key var of
+  each built-in provider plus each custom provider in `custom_providers.json`. `persist_env`
+  routing, `ziro secrets migrate` and the doctor warning all use this one rule.
+  `is_secret_name` (the `*_API_KEY` suffix) is removed. A `BRAVE_API_KEY` that an MCP server
+  inherits stays in `.env`.
+- **D2, downgrade and tell the user.** With no store, a key is still written to `.env`. Every
+  front-end then shows `env_store.plaintext_key_notice()`:
+  - at session start, as a toast in the TUI and a yellow line in the REPL. This covers both setup
+    wizards, which finish before the session starts;
+  - after `/settings` saves a key, in either front-end.
+  The notice names the keys and the file and gives the command to run. When a store is available,
+  that is `ziro secrets migrate`. When it is not, it is "set `ZIRO_SECRETS_KEY` from
+  `ziro secrets keygen`, then `ziro secrets migrate`". Headless `-p` runs show nothing;
+  `config doctor` still warns.
+- **D2, sources are pluggable.** `get_secret` reads, in order:
+  1. the process env;
+  2. each source named in `ZIRO_SECRET_STORES` (comma-separated; default `file`).
+  - `file` is the built-in `EncryptedFileStore`.
+  - Any other name is looked up in the `ziro.secret_stores` entry-point group. Its value is a
+    factory `(home: Path) -> SecretStore`, so an AWS Secrets Manager, Vault or 1Password adapter
+    ships as its own package and core takes no cloud SDK.
+  - A source that raises is logged (exception type only) and skipped.
+  - The doctor reports a name that does not resolve.
+  - Writes (`ziro secrets set`, `persist_env`) always go to the file store.
+  - Like `ZIRO_PLUGIN_DIRS`, `ZIRO_SECRET_STORES` names code to load. So only the real process env
+    may set it, never a `.env` layer.
+- **D3, defer.** How it would be done is in section 7a.
+- **D4, D5, agreed.** `ziro secrets set` and `delete` also remove the name from `<home>/.env`, so an
+  old plaintext copy (which counts as env and wins) cannot shadow the store.
+- **D6, deny list.** `secrets.enc` and the home id file join `SENSITIVE_DENY_DEFAULTS`. The home id
+  file is renamed from `home.json` to `ziro-home.json` before release: a bare `home.json` deny would
+  block unrelated project files, and deleting this file loses the home's keys.
+- **D7, plugin secrets are per home.** The keyring account becomes `<home-id>:<plugin_id>:<key>`,
+  using the same home id as the data key.
+  - **Reading an old entry.** An unnamespaced entry is still read, and copied to the new name, but
+    only for an option that this home's `config.json` marker already lists. The marker is per home
+    and gates every read, so a home that never set the option never reads another home's entry.
+  - **Removing.** `unset` and plugin removal delete both names. Deleting the old name is exactly
+    what happened before this change, so it is no regression.
+- **Also: `ZIRO_SECRETS_KEY` never reaches a child.** User MCP servers and user hooks inherit the
+  full environment, and they can read `secrets.enc`, so holding the key in `os.environ` would hand
+  them every secret. `load_env_layers` moves it into process memory
+  (`secrets.capture_env_key`), and only the real process env may set it.
 
 ## 7. Where this differs from #196
 
@@ -146,11 +192,44 @@ Each decision states what #289 does and the alternative.
 | `--home`, homes index, own-home guard | Not done |
 | Passphrase and KMS key sources | Not done |
 | `SecretsModal`, `/secrets` | Not done; the wizard and `/settings` write through `persist_env` |
-| Per-server and per-tool `secrets:` grants; user MCP servers on an allowlist env | Not done; user MCP servers lose provider keys only because keys are no longer in `os.environ` (section 6, D4) |
+| Per-server and per-tool `secrets:` grants; user MCP servers on an allowlist env | Not done; user MCP servers lose provider keys only because keys are no longer in `os.environ` (section 6, D4). `ZIRO_SECRETS_KEY` is taken out of `os.environ` so no child inherits it |
+| Plugin `userConfig` secrets namespaced by `<home-id>` | Done (section 6a, D7) |
 | Redaction to `[secret:NAME]` | Not done |
 | Automatic migration on first run | Explicit `ziro secrets migrate` (D4) |
-| `EnvSecretStore`, cloud adapters, `DbSecretStore` | Not done; the process env already wins in `get_secret`, which covers env injection for one home |
+| `EnvSecretStore`, cloud adapters through a `ziro.secret_stores` entry-point group, `DbSecretStore` | The entry-point group and `ZIRO_SECRET_STORES` are done (section 6a, D2); no adapter ships. The process env already wins in `get_secret`, which is what `EnvSecretStore` would do. No `DbSecretStore` |
 | `.env` keys as a deprecated fallback, with a doctor warning | Same |
+
+## 7a. D3: how Langfuse and database credentials would move (deferred)
+
+Both have to be read where their client is built, then passed to it explicitly, as provider keys
+now are. Nothing would be written back into `os.environ`.
+
+- **Langfuse.** ziro reads `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_HOST` in
+  `core/config.py`: at import (around line 149) and when the callback handler is built (around line
+  963).
+  - Both reads would use `get_secret`, and the handler and client would be built with
+    `public_key=`, `secret_key=` and `host=` arguments.
+  - The wizard's Langfuse section and `/settings` section 3 already write through `persist_env`, so
+    adding the two key names to the routing rule moves them.
+  - **Check first:** some Langfuse SDK versions also build their OpenTelemetry exporter from the env.
+    We would need a test that the explicit arguments are the only ones used, with the env empty.
+  - **Watch out:** evals and `tests/e2e` read Langfuse keys from the env to pull traces, so they
+    would need the same fallback the provider keys got.
+- **`DATABASE_URL`.** It is read in five places:
+  - `core/config.py` lines 53 and 133 (`DATABASE_URL`, `USE_PRODUCTION`);
+  - `state/threads_index.py`;
+  - `capabilities/audit.py`;
+  - `tools/shell_audit.py`.
+  The value holds a database password, but its presence also switches ziro into production mode.
+  So it would split in two:
+  - a non-secret `ZIRO_DATABASE=postgres` flag (or the URL without its password) stays in `.env`
+    and drives `USE_PRODUCTION`;
+  - the password, or the whole URL, comes from `get_secret("DATABASE_URL")` at each of the five
+    sites, through one `config.database_url()` helper that replaces the module constant.
+  - **Note:** this deployment is exactly where an external source (`ZIRO_SECRET_STORES=aws`) is most
+    likely, so D2's protocol already covers it once the reads go through `get_secret`.
+- **Size.** About a day: a dozen read sites, two client constructors, a migration of the two names,
+  and tests that none of the values reach `os.environ` or a child process.
 
 ## 8. Risks
 

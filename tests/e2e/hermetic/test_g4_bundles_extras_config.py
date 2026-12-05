@@ -1,6 +1,8 @@
 """Group 4: MCP bundles, output styles and themes, and userConfig secrets."""
 from __future__ import annotations
 
+import json
+
 import zipfile
 from pathlib import Path
 
@@ -148,7 +150,9 @@ def test_a_sensitive_option_reaches_the_server_by_env_only_and_leaks_nowhere(san
     p.expect("Region (region)")
     p.sendline("us")
     assert p.wait() == 0
-    assert sandbox.keyring_items() == {"ziro-plugins\x00local/cfg-plug:api_token": SECRET}
+    home_id = json.loads((sandbox.ziro_home / "ziro-home.json").read_text(encoding="utf-8"))["id"]
+    # F57: the account carries the home id, so another ZIRO_HOME with this plugin keeps its own secret
+    assert sandbox.keyring_items() == {f"ziro-plugins\x00{home_id}:local/cfg-plug:api_token": SECRET}
 
     sandbox.model.add(
         call("search_skills", {"query": "where the cfg plugin runs token region"}, when=Match(last_user="look it up")),

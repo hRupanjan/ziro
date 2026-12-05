@@ -177,28 +177,47 @@ User ids are 1-64 characters of `[A-Za-z0-9_-]`.
 
 ### API keys are stored encrypted
 
-The setup wizard and `/settings` store provider API keys (every `*_API_KEY`) in
-`secrets.enc` in your ziro home (`~/.ziro`, or `$ZIRO_HOME`), not in `.env`.
-The file is AES-GCM encrypted; its key lives in your OS credential store
-(macOS Keychain, Windows Credential Manager, Secret Service on Linux). Keys are
-read when a client is built and never put in the process environment, so MCP
-servers and shell commands do not inherit them.
+The setup wizard and `/settings` store provider API keys (`OPENROUTER_API_KEY`,
+`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and `<LABEL>_API_KEY` for a custom
+provider) in `secrets.enc` in your ziro home (`~/.ziro`, or `$ZIRO_HOME`), not
+in `.env`. The file is AES-GCM encrypted; its key lives in your OS credential
+store (macOS Keychain, Windows Credential Manager, Secret Service on Linux).
+Keys are read when a client is built and never put in the process environment,
+so MCP servers and shell commands do not inherit them. Other values in `.env`,
+including API keys ziro does not use itself (such as one an MCP server reads),
+stay where they are.
 
 ```bash
 ziro secrets set OPENROUTER_API_KEY   # hidden prompt, or piped on stdin
 ziro secrets list                     # names only, never values
 ziro secrets delete OPENROUTER_API_KEY
-ziro secrets migrate                  # move the keys out of an existing ~/.ziro/.env
+ziro secrets migrate                  # move provider keys out of an existing ~/.ziro/.env
 ```
 
-On a machine with no credential store (CI, containers, headless Linux), set
-`ZIRO_SECRETS_KEY` to the output of `ziro secrets keygen`, or keep exporting
-the keys as plain environment variables, which always take precedence. A key
-left in a `.env` file still works; `ziro config doctor` warns about it. Any
-process running as your user can ask the credential store for the key, so the
-encryption protects a copied file, not a live session; the OS sandbox (F53) is
-what keeps agent commands away from the credential store.
+On a machine with no credential store (CI, containers, headless Linux), a key
+you save is written to `.env` in plaintext as before, and ziro warns at start
+with the fix: set `ZIRO_SECRETS_KEY` to the output of `ziro secrets keygen` in
+the environment ziro runs in, then run `ziro secrets migrate`. Keys exported as
+plain environment variables always take precedence. ziro never passes
+`ZIRO_SECRETS_KEY` on to child processes, and neither it nor
+`ZIRO_SECRET_STORES` can be set from a `.env` file.
 
+Each home keeps its own secrets, plugin secrets included, so two homes
+(`ZIRO_HOME=~/.ziro-work` and the default) can hold different keys for the same
+provider or plugin.
+
+**Other secret managers.** `ZIRO_SECRET_STORES` lists where ziro looks after the
+process environment, in order (default `file`, the encrypted store). Any other
+name is a Python package that registers a `ziro.secret_stores` entry point: a
+factory that takes the home directory and returns an object with
+`get(name) -> str | None` and `names() -> list[str]`. That is how an AWS
+Secrets Manager, Vault or 1Password source plugs in without ziro depending on
+its SDK, for example `ZIRO_SECRET_STORES=aws,file`. `ziro config doctor`
+reports a source that does not load.
+
+Any process running as your user can ask the credential store for the key, so
+the encryption protects a copied file, not a live session; the OS sandbox (F53)
+is what keeps agent commands away from the credential store.
 
 | Variable | Required | Purpose |
 |---|---|---|
@@ -211,7 +230,8 @@ what keeps agent commands away from the credential store.
 | `ZIRO_TIME_BUDGET` | No | Seconds this run may take. When set, every model call ends with a "time left" note, and a "finish now" one in the last 20%. A subagent counts down its own window instead: how long its parent waits for it (`subagents.timeout_s`), capped by the run's time left. For harnesses that kill the run at a deadline; unset in normal use |
 | `ZIRO_REASONING_EFFORT` | No | Extended reasoning: `low` / `medium` / `high` (empty disables) |
 | `DATABASE_URL` | No | Enables the production PostgreSQL + pgvector backends |
-| `ZIRO_SECRETS_KEY` | No | The secret store key (urlsafe base64 of 32 bytes, from `ziro secrets keygen`) for a machine with no OS credential store |
+| `ZIRO_SECRETS_KEY` | No | The secret store key (urlsafe base64 of 32 bytes, from `ziro secrets keygen`) for a machine with no OS credential store. Process environment only |
+| `ZIRO_SECRET_STORES` | No | Secret sources to read after the environment, in order (default `file`); other names are `ziro.secret_stores` entry points. Process environment only |
 | `ZIRO_STRICT_SECURITY` | No | Force-inert all dangerous plugin components, fail-closed |
 | `ZIRO_PLUGIN_DIRS` | No | Absolute plugin folders or `.zip` files to load for the session (what `--plugin-dir` sets); relative entries are ignored |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | No | Langfuse observability |

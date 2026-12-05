@@ -296,6 +296,15 @@ def _isolate_user_root(monkeypatch, tmp_path_factory):
     its pytest tmp dir in the real ``trusted.json`` (450+ stale entries). A test
     that needs a specific home sets its own ``ZIRO_HOME``, which overrides."""
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path_factory.mktemp("ziro-home")))
+    # F57: the captured ZIRO_SECRETS_KEY and the per-home store caches are process state
+    import ziro.secrets as secrets_mod
+
+    monkeypatch.setattr(secrets_mod, "_env_key", "")
+    monkeypatch.setattr(secrets_mod, "_STORES", {})
+    monkeypatch.setattr(secrets_mod, "_SOURCES", {})
+    monkeypatch.setattr(secrets_mod, "_WARNED", set())
+    monkeypatch.delenv("ZIRO_SECRETS_KEY", raising=False)  # a developer's or CI's real key
+    monkeypatch.delenv("ZIRO_SECRET_STORES", raising=False)
 
 
 @pytest.fixture(autouse=True)

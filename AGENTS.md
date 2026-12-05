@@ -480,18 +480,25 @@ instant shell. `ziro setup` re-opens the wizard.
   at import). `flow.py` holds `FlowState`/`compute_steps()`/`finalize()`, the pure decision fn both
   renderers drive. Backing state lives in `ziro/state/`; screens in `ziro_cli/tui/screens/` (`wizard.py`,
   `pickers.py` — reused by the launch flow AND in-chat `/user`/`/thread`/`/agent`).
-- **State files**: `~/.ziro/.env`, `~/.ziro/secrets.enc` + `home.json` (F57), `~/.ziro/users.json`,
+- **State files**: `~/.ziro/.env`, `~/.ziro/secrets.enc` + `ziro-home.json` (F57), `~/.ziro/users.json`,
   `<DATA_DIR>/threads.json` (thread meta; checkpoints own content).
-- **Secret store (F57 MVP)** `ziro/secrets.py`: provider API keys (`is_secret_name`: `*_API_KEY`) live in
-  `<home>/secrets.enc` (AES-GCM, AAD = the home id from `home.json`), data key in the keyring (service `ziro`,
-  account `data-key:<home-id>`, plaintext backends refused via `keyring_available`) or `ZIRO_SECRETS_KEY`.
-  **Read every key through `get_secret(name)`** (process env first, then the store; never `os.getenv`), and
-  never copy a store value into `os.environ`: child processes must not inherit it. `persist_env` routes
-  `*_API_KEY` to the store (falls back to `.env` only when there is no store) and pops it from `os.environ`; an
-  explicit `path=` writes the file only. Reads never touch the keyring while `secrets.enc` is absent. Other
-  credentials (`LANGFUSE_SECRET_KEY`, `DATABASE_URL`) stay in `.env` because third-party SDKs read them from the
-  env. CLI `ziro secrets`; doctor `check_secrets`. Deferred to the full F57: `--home`, passphrase/KMS key
-  sources, TUI modal, per-server secret grants, redaction.
+- **Secret store (F57 MVP)** `ziro/secrets.py`, spec `docs/superpowers/specs/2026-12-02-secret-store-mvp-design.md`.
+  A secret is a PROVIDER key: `env_store.provider_key_names()` (built-ins + `custom_providers.json` labels);
+  `persist_env`, `ziro secrets migrate` and the doctor all use it, and any other `*_API_KEY` stays in `.env`.
+  Store: `<home>/secrets.enc` (AES-GCM, AAD = the id in `<home>/ziro-home.json`), data key in the keyring
+  (service `ziro`, account `data-key:<home-id>`, plaintext backends refused via `keyring_available`) or
+  `ZIRO_SECRETS_KEY`. **Read every key through `get_secret(name)`** (process env, then each source in
+  `ZIRO_SECRET_STORES`, default `file`; other names are `ziro.secret_stores` entry points
+  `(home) -> SecretStore`), never `os.getenv`, and never copy a value into `os.environ`. `load_env_layers`
+  restores `ZIRO_PLUGIN_DIRS`, `ZIRO_SECRET_STORES` and `ZIRO_SECRETS_KEY` after the file layers (process env
+  only) and then `capture_env_key()` moves the key out of `os.environ`, so user MCP servers and hooks (full
+  env) never inherit it; tests reset `_env_key` and the store caches in conftest. With no store,
+  `persist_env` writes the key to `.env` and front-ends show `plaintext_key_notice()` (TUI and REPL start,
+  both `/settings`). Reads never touch the keyring while `secrets.enc` is absent. Plugin `userConfig`
+  secrets use keyring account `<home-id>:<plugin_id>:<key>`; the pre-F57 `<plugin_id>:<key>` is read (and
+  copied) only for an option this home's `config.json` marker lists, and unset/remove delete both. Langfuse
+  and `DATABASE_URL` stay in `.env`. Deferred to the full F57: `--home`, passphrase/KMS key sources, TUI
+  modal, per-server secret grants, redaction, automatic migration.
 - **Launch order** `compute_steps()`: `wizard` (missing key / forced) → `user` → `flavour` (≥2) → `thread`
   (if any) → `agent` (new thread + ≥2 enabled). Skip-when-trivial throughout. Headless
   (`-p`/`--json`/`chat_once`) never runs wizard/pickers — resolves `--user`/`last_user()`, fails fast.

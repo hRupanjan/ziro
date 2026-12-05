@@ -12,7 +12,7 @@ import getpass
 import secrets as _random
 import sys
 
-from ziro.secrets import SecretStoreError, default_store, is_secret_name
+from ziro.secrets import STORES_ENV, SecretStoreError, default_store, source_names
 
 
 def _read_value(name: str) -> str:
@@ -21,14 +21,36 @@ def _read_value(name: str) -> str:
     return sys.stdin.readline().strip()
 
 
-def _migrate() -> int:
+def _drop_plaintext(name: str) -> bool:
+    """Remove ``name`` from the home's ``.env``: a plaintext copy is loaded into the environment,
+    which beats the store, so it would shadow the value just stored."""
     from ziro.state.env_store import persist_env, read_env_file, user_env_path
 
     env_path = user_env_path()
-    found = {k: v for k, v in read_env_file(env_path).items() if is_secret_name(k) and v}
+    if name not in read_env_file(env_path):
+        return False
+    persist_env({name: ""}, path=env_path)  # an explicit path writes the file only
+    return True
+
+
+def _migrate() -> int:
+    from ziro.state.env_store import (
+        persist_env,
+        provider_key_names,
+        read_env_file,
+        user_env_path,
+    )
+
+    env_path = user_env_path()
+    keys = provider_key_names()
+    found = {k: v for k, v in read_env_file(env_path).items() if k in keys and v}
     if not found:
-        print(f"No API keys in {env_path}.")
+        print(f"No provider API keys in {env_path}.")
         return 0
+    if "file" not in source_names():  # the moved keys would resolve to nothing
+        print(f"ziro secrets: {STORES_ENV} does not list `file`, so migrated keys would not be read; "
+              f"add `file` to it first.", file=sys.stderr)
+        return 1
     store = default_store()
     for name, value in found.items():
         store.set(name, value)  # raises before the file is touched
@@ -60,12 +82,17 @@ def main(argv: list[str] | None = None) -> int:
                 print("No value given; nothing stored.", file=sys.stderr)
                 return 2
             store.set(args.name, value)
-            print(f"Stored {args.name} in {store.path}.")
+            dropped = _drop_plaintext(args.name)
+            print(f"Stored {args.name} in {store.path}" + (", and removed its plaintext copy from .env." if dropped else "."))
+            if "file" not in source_names():
+                print(f"Note: {STORES_ENV} does not list `file`, so ziro will not read this value.", file=sys.stderr)
         elif args.command == "delete":
-            if not store.delete(args.name):
+            deleted = store.delete(args.name)
+            dropped = _drop_plaintext(args.name)
+            if not (deleted or dropped):
                 print(f"{args.name} is not stored.", file=sys.stderr)
                 return 1
-            print(f"Deleted {args.name}.")
+            print(f"Deleted {args.name}" + (" (and its plaintext copy in .env)." if dropped else "."))
         elif args.command == "migrate":
             return _migrate()
         elif args.command == "keygen":
