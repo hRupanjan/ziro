@@ -203,3 +203,4 @@ def test_every_store_less_key_read_is_reviewed() -> None:
         ("llm/providers/openai/catalog.py", '"OPENAI_API_KEY"'),
         ("llm/providers/anthropic/catalog.py", '"ANTHROPIC_API_KEY"'),
     }
+

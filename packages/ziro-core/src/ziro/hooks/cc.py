@@ -20,7 +20,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Literal
+from typing import IO, TYPE_CHECKING, Literal, cast
 
 import regex
 from loguru import logger
@@ -1160,10 +1160,9 @@ def _run_prompt(spec: HookSpec, ctx: HookContext, h: CcHandler) -> CcHookResult:
     messages = [SystemMessage(_PROMPT_RULES),
                 HumanMessage(h.prompt.replace("$ARGUMENTS", f"<hook_input>\n{args}\n</hook_input>"))]
     box: dict[str, object] = {}
-    from ziro.secrets import SecretStore as _Store  # runtime check; the annotation import is TYPE_CHECKING only
-
-    store = ctx.runtime.get("secret_store")
-    agent_store = store if isinstance(store, _Store) else None
+    # Only HookRunner sets this, from the agent's store. No isinstance gate: a get-only store
+    # would fail it and silently fall back to the process default (another tenant's env key).
+    agent_store = cast("SecretStore | None", ctx.runtime.get("secret_store"))
 
     def call() -> None:
         try:
