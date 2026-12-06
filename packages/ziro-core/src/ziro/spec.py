@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from langchain_core.tools import BaseTool
+    from ziro.secrets import SecretStore
     from langgraph.checkpoint.base import BaseCheckpointSaver
     from langgraph.graph.state import CompiledStateGraph
     from langgraph.store.base import BaseStore
@@ -197,3 +198,5 @@ class AgentSpec:
     skill_catalog_limits: tuple[int, int] = (30, 6000)
     # Host fact extractor (C4). Runs only when ``MemoryConfig.extract`` is true.
     extractor: "ExtractFn | None" = None
+    # F57: where this agent reads API keys. Set, only this store is read (not the process env).
+    secret_store: "SecretStore | None" = None

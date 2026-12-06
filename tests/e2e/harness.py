@@ -125,7 +125,8 @@ def tuitest(*args: str, check: bool = True,
 def _real_home_secret(name: str) -> str:
     """A key from the developer's real home secret store (F57). The child runs on a throwaway
     ZIRO_HOME, so the store cannot follow it; the value is handed over in its env instead."""
-    from ziro.secrets import EncryptedFileStore, SecretStoreError
+    from ziro.secrets import SecretStoreError
+    from ziro_cli.secrets_store import EncryptedFileStore
 
     try:  # the real home, as coding.env_for assumes: pytest points ZIRO_HOME at a tmp dir
         return EncryptedFileStore(Path.home() / ".ziro").get(name) or ""

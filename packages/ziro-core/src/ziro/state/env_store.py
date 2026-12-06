@@ -130,22 +130,25 @@ def persist_env(updates: dict[str, str], *, path: Path | None = None) -> Path:
     build imports config later and reads correct values). An empty-string
     value clears the key from both.
 
-    F57: a provider API key (``provider_key_names``) goes to the home's
-    encrypted secret store instead, and leaves both the file and ``os.environ``.
-    With no credential store and no ``ZIRO_SECRETS_KEY`` it is written to the
-    file, as before; front-ends then show ``plaintext_key_notice()``."""
-    from ziro.secrets import SecretStoreError, default_store
+    F57: a provider API key (``provider_key_names``) goes to the process
+    default secret store instead when the host installed a writable one (the
+    CLI's encrypted store), and leaves both the file and ``os.environ``. With
+    the plain env default, or when the store refuses (no credential store), it
+    is written to the file, as before F57."""
+    from ziro.secrets import SecretStoreError, WritableSecretStore, default_secret_store
 
     p = path or user_env_path()
     data = read_env_file(p)
-    secret_names = provider_key_names() if path is None else set()
+    default = default_secret_store()
+    store = default if path is None and isinstance(default, WritableSecretStore) else None
+    secret_names = provider_key_names() if store is not None else set()
     for key, value in updates.items():
-        if key in secret_names:
+        if store is not None and key in secret_names:
             try:
                 if value:
-                    default_store().set(key, value)
+                    store.set(key, value)
                 else:
-                    default_store().delete(key)
+                    store.delete(key)
             except SecretStoreError as exc:
                 logger.warning("{} kept in {}: {}", key, p, exc)
             else:
@@ -173,25 +176,6 @@ def provider_key_names() -> set[str]:
     return {provider_env(p)["key"] for p in (*PROVIDER_ENV, *load_custom_providers())}
 
 
-def plaintext_key_notice() -> str | None:
-    """The warning front-ends show while provider keys sit in plaintext in the
-    home's ``.env`` (saved with no credential store, or before F57), with the
-    command that fixes it. None when there are none."""
-    from ziro.secrets import KEY_ENV, store_available
-
-    p = user_env_path()
-    names = sorted(provider_key_names() & {k for k, v in read_env_file(p).items() if v})
-    if not names:
-        return None
-    one = len(names) == 1
-    what = f"{', '.join(names)} {'is' if one else 'are'} stored in plaintext in {p}."
-    if store_available():
-        return f"{what} Run `ziro secrets migrate` to encrypt {'it' if one else 'them'}."
-    return (f"{what} This machine has no OS credential store. To encrypt {'it' if one else 'them'}, "
-            f"set {KEY_ENV} to the output of `ziro secrets keygen` in the environment ziro runs in "
-            "(your shell profile, for example), then run `ziro secrets migrate`.")
-
-
 # Only the real process env may set these, never a file layer: ZIRO_PLUGIN_DIRS
 # and ZIRO_SECRET_STORES name code to load (a project .env could point them into
 # the repo), and ZIRO_SECRETS_KEY decides what key the user's secrets get.
@@ -206,8 +190,6 @@ def load_env_layers() -> None:
     with no ``.env`` up its tree loads nothing — test isolation); installed →
     the trusted project's ``.env`` if any; then ALWAYS the user ``~/.ziro/.env``
     as the lowest file layer. Real env vars beat every file (no-override)."""
-    from ziro.secrets import capture_env_key
-
     saved = {name: os.environ.get(name) for name in _PROCESS_ONLY_ENV}
     try:
         _load_env_files()
@@ -217,7 +199,6 @@ def load_env_layers() -> None:
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
-        capture_env_key()  # after the restore: the key leaves os.environ, children never inherit it
 
 
 def _load_env_files() -> None:

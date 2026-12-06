@@ -653,34 +653,6 @@ SANDBOX_LIMITS = (
 )
 
 
-def check_secrets() -> list[Issue]:
-    """F57: provider keys still in the home's plaintext ``.env``, a secret source in
-    ``ZIRO_SECRET_STORES`` that does not load, and a ``secrets.enc`` that cannot be read."""
-    from ziro.secrets import STORES_ENV, SecretStoreError, default_store, load_source, source_names, store_available
-    from ziro.state.env_store import provider_key_names, read_env_file, user_env_path
-
-    out: list[Issue] = []
-    env_path = user_env_path()
-    fix = ("run `ziro secrets migrate` to encrypt it" if store_available()
-           else "no OS credential store here: set ZIRO_SECRETS_KEY (`ziro secrets keygen`), then `ziro secrets migrate`")
-    plain = {k for k, v in read_env_file(env_path).items() if v}
-    for name in sorted(provider_key_names() & plain):
-        out.append(Issue(str(env_path), None, "user", "warning", name,
-                         f"API key stored in plaintext; {fix}", E.SECRET_PLAINTEXT))
-    for source in source_names():
-        try:
-            store = load_source(source)  # a third-party source only has to start: listing may need more rights
-            if source == "file" and default_store().path.is_file():
-                store.names()
-        except SecretStoreError as exc:
-            where = str(default_store().path) if source == "file" else STORES_ENV
-            out.append(Issue(where, None, "user", "error", source, str(exc), E.SECRETS_UNREADABLE))
-        except Exception as exc:  # noqa: BLE001, a third-party source: the type only, its message may quote data
-            out.append(Issue(STORES_ENV, None, "user", "error", source,
-                             f"secret source {source!r} failed ({type(exc).__name__})", E.SECRETS_UNREADABLE))
-    return out
-
-
 def check_sandbox(agents: set[str], files: Sequence[ConfigFile] = ()) -> list[Issue]:
     """The sandbox an agent's ``run_shell`` resolves to: its backend, whether it
     can start here, and what its boundary does not cover (spec 4.2, 4.4)."""

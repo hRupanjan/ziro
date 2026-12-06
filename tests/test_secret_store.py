@@ -10,14 +10,8 @@ from pathlib import Path
 import keyring
 import pytest
 from keyring.backends import fail
-from ziro.secrets import (
-    KEY_ENV,
-    KEYRING_SERVICE,
-    EncryptedFileStore,
-    SecretStoreError,
-    default_store,
-    get_secret,
-)
+from ziro.secrets import SecretStoreError, get_secret
+from ziro_cli.secrets_store import KEY_ENV, KEYRING_SERVICE, EncryptedFileStore, default_store
 
 
 def _home() -> Path:
@@ -146,14 +140,14 @@ def test_cli_set_list_delete_migrate(monkeypatch: pytest.MonkeyPatch, capsys: py
 
 
 def test_doctor_flags_plaintext_and_unreadable_store() -> None:
-    from ziro.config_doctor.checks import check_secrets
+    from ziro_cli.secrets_store import check_secrets
     from ziro.state.env_store import user_env_path
 
     p = user_env_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("OPENROUTER_API_KEY=sk\n")
     default_store().path.write_text("garbage")
-    issues = check_secrets()
+    _, issues = check_secrets()
     assert [(i.severity, i.path) for i in issues] == [("warning", "OPENROUTER_API_KEY"), ("error", "file")]
 
 
@@ -249,17 +243,17 @@ def test_failing_and_unknown_sources_are_skipped_without_leaking(
 
 
 def test_doctor_reports_a_source_that_does_not_load(monkeypatch: pytest.MonkeyPatch) -> None:
-    from ziro.config_doctor.checks import check_secrets
+    from ziro_cli.secrets_store import check_secrets
 
     _entry_points(monkeypatch, {})
     monkeypatch.setenv("ZIRO_SECRET_STORES", "aws")
-    issues = check_secrets()
+    _, issues = check_secrets()
     assert [(i.severity, i.path) for i in issues] == [("error", "aws")]
     assert "not installed" in issues[0].message
 
 
 def test_env_files_cannot_set_the_key_or_the_sources(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    import ziro.secrets as secrets_mod
+    import ziro_cli.secrets_store as secrets_mod
     from ziro.state.env_store import load_env_layers, user_env_path
 
     monkeypatch.chdir(tmp_path)  # no repo .env up the tree
@@ -274,12 +268,12 @@ def test_env_files_cannot_set_the_key_or_the_sources(monkeypatch: pytest.MonkeyP
 
 
 def test_process_key_leaves_environ_but_still_unlocks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from ziro.state.env_store import load_env_layers
+    from ziro_cli.secrets_store import install
 
     monkeypatch.chdir(tmp_path)
     keyring.set_keyring(fail.Keyring())
     monkeypatch.setenv(KEY_ENV, base64.urlsafe_b64encode(b"k" * 32).decode())
-    load_env_layers()
+    install()  # the CLI host moves the key out of the environment at startup
     assert KEY_ENV not in os.environ  # a child process started now does not inherit it
     store = EncryptedFileStore(_home())
     store.set("X_API_KEY", "v")
@@ -332,7 +326,8 @@ def test_set_removes_the_shadowing_plaintext_copy(monkeypatch: pytest.MonkeyPatc
 
 
 def test_plaintext_notice_names_the_fix(monkeypatch: pytest.MonkeyPatch) -> None:
-    from ziro.state.env_store import plaintext_key_notice, user_env_path
+    from ziro.state.env_store import user_env_path
+    from ziro_cli.secrets_store import plaintext_key_notice
 
     assert plaintext_key_notice() is None
     p = user_env_path()

@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
+    from ziro.secrets import SecretStore
     from ziro.llm.adapter import LLMAdapter
 
 
@@ -36,9 +37,10 @@ class GenParams:
 
 @runtime_checkable
 class ConnectionResolver(Protocol):
-    """Resolves a provider's ``Connection`` from the environment at call time."""
+    """Resolves a provider's ``Connection`` at call time. Its key comes from ``secret_store`` (the
+    agent's, passed by the host) or, when None, from the process default store."""
 
-    def resolve(self) -> Connection: ...
+    def resolve(self, secret_store: "SecretStore | None" = None) -> Connection: ...
 
 
 @runtime_checkable

@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Literal
 
 from ziro.core.paths import resolve_user_data_dir, resolve_user_root
 from ziro.llm.models import Connection, ProviderSpec
-from ziro.secrets import get_secret
+from ziro.secrets import SecretStore, get_secret
 from ziro.state.env_store import persist_env, provider_env
 
 _CACHE_TTL_S = 24 * 3600
@@ -251,9 +251,9 @@ class CustomConnection:
         self._base_url = base_url or None
         self._headers = {**gateway_session_headers(base_url), **(headers or {})}
 
-    def resolve(self) -> Connection:
+    def resolve(self, secret_store: "SecretStore | None" = None) -> Connection:
         return Connection(
-            api_key=get_secret(self._key_env),
+            api_key=get_secret(self._key_env, secret_store),
             base_url=self._base_url,
             headers=dict(self._headers),
         )

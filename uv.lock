@@ -6313,7 +6313,9 @@ wheels = [
 name = "ziro"
 source = { editable = "packages/ziro-cli" }
 dependencies = [
+    { name = "cryptography" },
     { name = "httpx" },
+    { name = "keyring" },
     { name = "loguru" },
     { name = "python-dotenv" },
     { name = "rich" },
@@ -6334,7 +6336,9 @@ voice-local = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", specifier = ">=46,<52" },
     { name = "httpx", specifier = "~=0.28.1" },
+    { name = "keyring", specifier = ">=25.6,<27" },
     { name = "loguru", specifier = "~=0.7.3" },
     { name = "python-dotenv", specifier = "~=1.2.2" },
     { name = "rich", specifier = "~=15.0.0" },
@@ -6352,7 +6356,6 @@ source = { editable = "packages/ziro-core" }
 dependencies = [
     { name = "aiosqlite" },
     { name = "cattrs" },
-    { name = "cryptography" },
     { name = "ddgs" },
     { name = "faiss-cpu" },
     { name = "httpx" },
@@ -6410,7 +6413,6 @@ voice-local = [
 requires-dist = [
     { name = "aiosqlite", specifier = "~=0.22.1" },
     { name = "cattrs", specifier = ">=23.2,<27" },
-    { name = "cryptography", specifier = ">=46,<52" },
     { name = "ddgs", specifier = ">=9,<10" },
     { name = "faiss-cpu", specifier = "~=1.14.2" },
     { name = "faster-whisper", marker = "extra == 'all'", specifier = "~=1.2.1" },

@@ -38,8 +38,9 @@ for their values. It does not know where values come from. The host passes a `se
 - Plugin `userConfig` secrets. They stay in core's `plugins/user_config.py` keyring code from #289.
   Moving them behind the store is a follow-up.
 - Voice. It is CLI-only and reads through the process default.
-- Model catalog caches (`anthropic`/`openai`/custom model lists). They take the store for the key,
-  but the cached model list is shared. It holds model ids, not secrets.
+- Model catalog fetches (`anthropic`/`openai`/custom model lists). They read the process default
+  store and the cached list is shared; it holds model ids, not secrets, and a fetch with no key
+  fails closed to the static list.
 
 ## 2. Core API (`ziro/secrets.py` after the change)
 
@@ -106,17 +107,17 @@ passed explicitly to these choke points:
    `AdapterBuild`.
 3. **`build_graph(..., secret_store=)`.** It passes the store to the compaction, reflection and
    extraction builders and to `GuardrailEvaluator.from_policies` → `make_backend(cfg, store)`. It
-   also puts the store in the run's `configurable` for the hook-prompt LLM
-   (`hooks/cc.py::_prompt_llm`).
+   sets `HookRunner.secret_store`, which hands it to prompt hooks in `runtime["secret_store"]` for
+   `hooks/cc.py::_prompt_llm`. It never enters `configurable`, which is serialized.
 4. **`TurnRunner(secret_store=)`.** It is fed from `AgentSpec.secret_store` by `Agent`, and used in
-   `_build_llm`, `_wire_graph`, `switch_provider`'s key check and `maybe_title_thread`. Every
+   `_build_llm`, `_rebuild_graph` (`SpawnContext`, `build_graph`) and `maybe_title_thread`. Every
    switch and rebuild goes through these. The store lives on the runner, not the profile, because
    `switch_agent` replaces the profile.
 5. **Subagents.** `SpawnContext.secret_store` reaches `get_child_graph` and the child's `get_llm`.
    The store's `id()` joins the `_GRAPH_CACHE` key. The route checks
    (`routes.credentialed_instances(store)`, `provider_api_key(p, store)`) take it too.
-6. **Catalogs.** `CustomCapabilities._resolve`, and the anthropic/openai `_fetch_models`, take the
-   store from whoever asks (the adapter build).
+6. **Host jobs.** `HostJobBinding.secret_store` carries the agent's store to the queue worker's
+   `SpawnContext` and `build_graph`.
 
 A `None` store anywhere means "the process default", so every CLI call path keeps working without
 change.

@@ -513,7 +513,7 @@ class ZiroTUI(App):
     async def _plaintext_key_notice(self) -> None:
         """F57: provider keys still in plaintext in the home's .env, with the command that encrypts
         them. Off the UI loop (the keyring probe can be slow). Fail-silent."""
-        from ziro.state.env_store import plaintext_key_notice
+        from ziro_cli.secrets_store import plaintext_key_notice
 
         try:
             notice = await asyncio.to_thread(plaintext_key_notice)

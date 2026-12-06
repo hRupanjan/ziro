@@ -405,7 +405,7 @@ def _fake_llm(monkeypatch, reply, calls):
             calls["prompt"] = msgs[-1].content
             return reply() if callable(reply) else AIMessage(reply)
 
-    monkeypatch.setattr(cc, "_prompt_llm", lambda provider: (calls.setdefault("provider", provider), Fake())[1])
+    monkeypatch.setattr(cc, "_prompt_llm", lambda provider, secret_store=None: (calls.setdefault("provider", provider), Fake())[1])
 
 
 def _stop(plug, **cfg):

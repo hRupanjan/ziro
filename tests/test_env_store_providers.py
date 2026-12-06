@@ -117,7 +117,7 @@ def _register_custom_acme() -> dict:
     from ziro.state.env_store import provider_env
 
     class _DummyConnection:
-        def resolve(self):  # pragma: no cover - never called in these tests
+        def resolve(self, secret_store=None):  # pragma: no cover - never called in these tests
             raise NotImplementedError
 
     env = provider_env("acme")

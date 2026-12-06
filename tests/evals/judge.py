@@ -24,8 +24,9 @@ JUDGE_REASONING = os.getenv("ZIRO_EVAL_JUDGE_REASONING", "high").lower()
 
 def make_judge() -> DeepEvalBaseLLM:
     from ziro.secrets import get_secret
+    from ziro_cli.secrets_store import CliSecretStore
 
-    key = get_secret("OPENROUTER_API_KEY")  # env first, then the home secret store (F57)
+    key = get_secret("OPENROUTER_API_KEY", CliSecretStore())  # env first, then the home secret store (F57)
     if not key:
         raise RuntimeError(
             "OPENROUTER_API_KEY is not configured — run 'ziro setup' first"
