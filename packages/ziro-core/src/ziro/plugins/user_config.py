@@ -29,11 +29,11 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
     from ziro.plugins.models import Plugin, PluginComponent
+    from ziro.secrets import PluginSecretStore
 
 OptionType = Literal["string", "number", "boolean", "directory", "file"]
 OptionValue = str | int | float | bool | list[str]
 
-KEYRING_SERVICE = "ziro-plugins"
 MAX_OPTIONS = 64
 OPTIONS_TRUNCATED_NOTE = f"userConfig has more than {MAX_OPTIONS} options; the rest are ignored"
 MAX_VALUE_LEN = 4096
@@ -309,7 +309,7 @@ def annotate_refs(components: list[PluginComponent], plugin_dir: Path) -> None:
         comp.payload["user_config_refs"] = refs_in(json.dumps(comp.payload, default=str) + text)
 
 
-# ---- storage: non-sensitive values in config.json, sensitive ones only in the OS keyring ----
+# ---- storage: non-sensitive values in config.json, sensitive ones only in the host secret store (the CLI: OS keyring) ----
 
 
 def _config_path() -> Path:
@@ -318,7 +318,7 @@ def _config_path() -> Path:
     return resolve_user_root() / "plugins" / "config.json"
 
 
-_SET_MARK = "$sensitive_set"  # not a valid option key; lists the sensitive keys held in the keyring
+_SET_MARK = "$sensitive_set"  # not a valid option key; lists the sensitive keys held in the secret store
 # not a valid option key either: the canonical hash of the marketplace SOURCE the stored values were
 # entered for. A marketplace alias is a local name, so another source under the same alias (and the
 # same plugin id) must never read or inherit them.
@@ -472,60 +472,35 @@ def _schema(plugin: object) -> dict[str, UserConfigOption]:
     return getattr(plugin, "user_config_schema", None) or {}
 
 
-def keyring_available() -> bool:
-    """True only for a real OS credential store. A plaintext or file backend (``keyrings.alt``, or one an
-    environment variable selects) does not count: "never plaintext" must hold on a headless box too."""
-    try:
-        import keyring
-        from keyring.backends import chainer, fail, null
+def _store() -> PluginSecretStore | None:
+    """The host's store when it can be used now, else None."""
+    from ziro.secrets import plugin_secret_store
 
-        backend = keyring.get_keyring()
-        if isinstance(backend, fail.Keyring | null.Keyring):
-            return False
-        if isinstance(backend, chainer.ChainerBackend):
-            # set_password goes to the first child that accepts it
-            children = list(backend.backends)
-            if not children:
-                return False
-            backend = children[0]
-        return not (type(backend).__module__.startswith("keyrings.alt") or backend.priority < 1)
-    except Exception:  # noqa: BLE001, no usable backend is the answer, not an error
-        return False
+    store = plugin_secret_store()
+    try:
+        return store if store is not None and store.available() else None
+    except Exception:  # noqa: BLE001, an unusable store is the answer, not an error
+        return None
+
+
+def secret_store_available() -> bool:
+    """True when sensitive options can be saved and read: the host installed a plugin secret store
+    (the CLI's is the OS credential store) and it is usable now."""
+    return _store() is not None
 
 
 NO_CREDENTIAL_STORE = "No OS credential store is available"
 
 
 def _secret_name(plugin_id: str, key: str) -> str:
-    """The keyring account of a plugin secret: prefixed with the home id (F57), so two homes with the
-    same plugin keep separate secrets. Raises ``SecretStoreError`` when the home id file is unreadable."""
-    from ziro.core.paths import resolve_user_root
-    from ziro.secrets import home_id
-
-    return f"{home_id(resolve_user_root(), create=True)}:{plugin_id}:{key}"
-
-
-def _legacy_secret_name(plugin_id: str, key: str) -> str:
-    """The account used before F57, shared by every home."""
+    """The store name of a plugin secret; the store scopes it to the home."""
     return f"{plugin_id}:{key}"
 
 
-def _secret_get(plugin_id: str, key: str) -> str | None:
-    """Only called for an option this home's ``config.json`` marker lists, so an entry from before F57
-    is read (and copied to this home's name) only by a home that set the option itself."""
+def _secret_get(store: PluginSecretStore, plugin_id: str, key: str) -> str | None:
+    """Only called for an option this home's ``config.json`` marker lists."""
     try:
-        import keyring
-
-        name = _secret_name(plugin_id, key)
-        value = keyring.get_password(KEYRING_SERVICE, name)
-        if value is None:
-            value = keyring.get_password(KEYRING_SERVICE, _legacy_secret_name(plugin_id, key))
-            if value is not None:
-                try:
-                    keyring.set_password(KEYRING_SERVICE, name, value)
-                except Exception:  # noqa: BLE001, the value was read: a refused copy must not lose it
-                    logger.warning("plugin option {} could not be copied to this home's name", key)
-        return value or None
+        return store.get(_secret_name(plugin_id, key)) or None
     except Exception:  # noqa: BLE001
         logger.warning("plugin option {} unreadable from the credential store", key)
         return None
@@ -545,13 +520,13 @@ def _values(plugin: object, *, include_sensitive: bool, peek: bool = False) -> d
     cc = (_cc_layer(plugin) if hasattr(plugin, "origin_key") else None) or {}  # type: ignore[arg-type]
     held = stored.get(_SET_MARK)
     held_keys = held if isinstance(held, list) else []
-    have_keyring = include_sensitive and not peek and any(k in held_keys for k, o in schema.items() if o.sensitive) \
-        and keyring_available()
+    store = _store() if include_sensitive and not peek and any(
+        k in held_keys for k, o in schema.items() if o.sensitive) else None
     out: dict[str, str] = {}
     for key, opt in schema.items():
         if opt.sensitive:
             # the marker is authoritative: a secret it does not list (removed, unset, stale) is never read
-            secret = _secret_get(pid, key) if have_keyring and key in held_keys else None
+            secret = _secret_get(store, pid, key) if store is not None and key in held_keys else None
             if peek and include_sensitive and key in held_keys:
                 out[key] = "<set>"
             elif secret is not None:
@@ -598,16 +573,15 @@ def set_value(plugin_id: str, key: str, value: str) -> None:
     except ValueError as exc:
         raise UserConfigError(f"{key}: {exc}") from None
     if opt.sensitive:
-        if not keyring_available():
+        store = _store()
+        if store is None:
             raise UserConfigError(
                 f"{NO_CREDENTIAL_STORE}, so {key} was not saved. Sensitive values are never written to disk"
                 " (a plaintext or file backend does not count)."
             )
         failure = ""
         try:
-            import keyring
-
-            keyring.set_password(KEYRING_SERVICE, _secret_name(plugin_id, key), render(typed))
+            store.set(_secret_name(plugin_id, key), render(typed))
         except Exception as exc:  # noqa: BLE001
             failure = type(exc).__name__  # raised below, outside the handler: no secret in __context__
         if failure:
@@ -638,14 +612,9 @@ def unset_value(plugin_id: str, key: str) -> None:
     opt = _option(plugin_id, key)
     if opt.sensitive:
         failure = ""
-        if keyring_available():
+        if (store := _store()) is not None:
             try:
-                import keyring
-
-                # the legacy name too: removing it is what unset did before F57
-                for name in (_secret_name(plugin_id, key), _legacy_secret_name(plugin_id, key)):
-                    if keyring.get_password(KEYRING_SERVICE, name) is not None:  # an absent entry is already unset
-                        keyring.delete_password(KEYRING_SERVICE, name)
+                store.delete(_secret_name(plugin_id, key))  # an absent entry is already unset
             except Exception as exc:  # noqa: BLE001
                 failure = type(exc).__name__
         elif key in _held_keys(plugin_id):
@@ -674,16 +643,12 @@ def forget_plugin(plugin_id: str) -> None:
     id must not inherit them). Never raises: a store that cannot be read or a keyring that refuses is logged."""
     try:
         held = [k for k in _held_keys(plugin_id) if isinstance(k, str)]
-        if held and keyring_available():
-            import keyring
-
+        if held and (store := _store()) is not None:
             for key in held:
-                for name in (_secret_name, _legacy_secret_name):
-                    try:
-                        keyring.delete_password(KEYRING_SERVICE, name(plugin_id, key))
-                    except Exception:  # noqa: BLE001, an absent entry or a refusal: the marker goes either way
-                        if name is _secret_name:
-                            logger.warning("plugin option {} could not be deleted from the credential store", key)
+                try:
+                    store.delete(_secret_name(plugin_id, key))
+                except Exception:  # noqa: BLE001, a refusal: the marker goes either way
+                    logger.warning("plugin option {} could not be deleted from the credential store", key)
         _update_store(lambda store: store.pop(plugin_id, None) is not None)
     except Exception:  # noqa: BLE001
         logger.debug("the plugin options could not be removed")

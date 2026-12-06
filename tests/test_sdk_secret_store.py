@@ -171,9 +171,7 @@ def test_persist_env_falls_back_to_dotenv_when_the_store_fails(monkeypatch: pyte
 def test_core_has_no_file_store_left() -> None:
     sources = {p: p.read_text(encoding="utf-8") for p in CORE.rglob("*.py")}
     assert not [p for p, s in sources.items() if re.search(r"^\s*(from|import) cryptography", s, re.M)]
-    keyring_users = {p.relative_to(CORE).as_posix() for p, s in sources.items()
-                     if re.search(r"^\s*(from|import) keyring", s, re.M)}
-    assert keyring_users == {"plugins/user_config.py"}  # plugin secrets: a follow-up
+    assert not [p for p, s in sources.items() if re.search(r"^\s*(from|import) keyring", s, re.M)]
     assert "entry_points" not in sources[CORE / "secrets.py"]
 
 
@@ -204,3 +202,75 @@ def test_every_store_less_key_read_is_reviewed() -> None:
         ("llm/providers/anthropic/catalog.py", '"ANTHROPIC_API_KEY"'),
     }
 
+
+
+# -- plugin secrets go through the host's PluginSecretStore ---------------------------------------
+
+
+class DictPluginStore(DictStore):
+    def __init__(self) -> None:
+        super().__init__({})
+        self.up = True
+
+    def available(self) -> bool:
+        return self.up
+
+    def set(self, name: str, value: str) -> None:
+        self.values[name] = value
+
+    def delete(self, name: str) -> bool:
+        return self.values.pop(name, None) is not None
+
+
+@pytest.fixture
+def token_plugin(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.plugins import discovery
+    from ziro.plugins.models import Plugin
+    from ziro.plugins.registry import PluginRegistry
+    from ziro.plugins.user_config import parse_user_config
+
+    schema, errors = parse_user_config(
+        {"TOKEN": {"type": "string", "title": "T", "description": "d", "sensitive": True}})
+    assert errors == []
+    reg = PluginRegistry()
+    reg.add(Plugin(id="mkt/lf", name="lf", user_config_schema=schema))
+    monkeypatch.setattr(discovery, "_REGISTRY", reg)
+
+
+def test_plugin_secrets_use_the_hosts_store(token_plugin: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.plugins import user_config as uc
+
+    store = DictPluginStore()
+    monkeypatch.setattr(secrets_mod, "_plugin_store", store)
+    uc.set_value("mkt/lf", "TOKEN", "sk-1")
+    assert store.values == {"mkt/lf:TOKEN": "sk-1"}
+    assert uc.get_values("mkt/lf", include_sensitive=True)["TOKEN"] == "sk-1"
+    uc.unset_value("mkt/lf", "TOKEN")
+    assert store.values == {}
+    uc.set_value("mkt/lf", "TOKEN", "sk-2")
+    uc.forget_plugin("mkt/lf")
+    assert store.values == {}
+
+
+def test_an_unavailable_store_refuses_like_a_missing_keyring(token_plugin: None,
+                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.plugins import user_config as uc
+
+    store = DictPluginStore()
+    monkeypatch.setattr(secrets_mod, "_plugin_store", store)
+    uc.set_value("mkt/lf", "TOKEN", "sk-1")
+    store.up = False
+    assert not uc.secret_store_available()
+    assert "TOKEN" not in uc.get_values("mkt/lf", include_sensitive=True)
+    with pytest.raises(uc.UserConfigError, match="could not be removed"):
+        uc.unset_value("mkt/lf", "TOKEN")
+
+
+def test_no_plugin_store_holds_no_sensitive_options(token_plugin: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ziro.plugins import user_config as uc
+
+    monkeypatch.setattr(secrets_mod, "_plugin_store", None)  # the SDK default
+    with pytest.raises(uc.UserConfigError, match=uc.NO_CREDENTIAL_STORE):
+        uc.set_value("mkt/lf", "TOKEN", "sk")
+    assert "TOKEN" not in uc.get_values("mkt/lf", include_sensitive=True)
+    uc.forget_plugin("mkt/lf")  # never raises

@@ -231,6 +231,10 @@ That covers the main model, summarizer, reflection, thread titles,
 guardrails, hook prompts and subagents. Without `secret_store=` an agent
 reads the process environment, or whatever store the host installed with
 `ziro.secrets.set_default_secret_store`.
+Sensitive plugin options are held only if the host installs a plugin secret
+store with `ziro.secrets.set_plugin_secret_store`; the ziro CLI installs the
+OS keyring. To read keys and plugin options the way the CLI does, call
+`ziro_cli.secrets_store.install()` once at startup.
 
 Any process running as your user can ask the credential store for the key, so
 the encryption protects a copied file, not a live session; the OS sandbox (F53)

@@ -28,7 +28,7 @@ dependencies = [
     "loguru~=0.7.3",
     "httpx~=0.28.1",
     "cryptography>=46,<52",  # AES-GCM for the F57 secret store (secrets.enc)
-    "keyring>=25.6,<27",  # holds the secret store's data key
+    "keyring>=25.6,<27",  # the secret store data key and sensitive plugin options
 ]
 
 # F19c: real PyPI extras so a `pipx install ziro[...]` opt-in works. The base
