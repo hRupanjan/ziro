@@ -284,6 +284,8 @@ class TurnRunner:
     """Async context manager: heavy setup once, many turns. The TUI holds it open
     for a whole session; ``-p`` / ``chat_once`` open it for exactly one turn."""
 
+    secret_store: "SecretStore | None" = None  # F57; set per instance in __init__ (the class value serves bare test objects)
+
     def __init__(
         self,
         user_id: str,
