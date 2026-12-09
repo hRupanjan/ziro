@@ -512,8 +512,17 @@ instant shell. `ziro setup` re-opens the wizard.
   `KeyringPluginSecrets` (installed by `install()`, and per test by conftest) keeps service `ziro-plugins`,
   account `<home-id>:<name>`, and reads, copies and deletes the pre-F57 `<name>` account, which is reached
   only for options the home's `config.json` marker lists. Langfuse and `DATABASE_URL` stay in `.env`.
-  Deferred: `--home`, passphrase/KMS key sources, TUI modal, per-server secret grants, redaction,
-  automatic migration.
+  **Console scripts enter through `ziro_cli/homes.py`** (`--home NAME|PATH` sets `ZIRO_HOME` before
+  `ziro.core.config` loads the env at import); `install()` records the home in
+  `<state dir>/ziro/homes.json` (names, never values; tests point `XDG_STATE_HOME` at a tmp dir).
+  `ZIRO_SECRETS_KEY_SOURCE` picks keyring | passphrase (scrypt, `<home>/secrets.salt`) | env | a
+  `ziro.key_sources` entry point. Redaction: `ziro/redact.py` `Redactor(store)` runs where a tool result
+  becomes a `ToolMessage` (before the cap), on loguru records (CLI patcher) and as the Langfuse `mask`.
+  Child grants: user stdio MCP servers get `allowed_env()` plus npm/venv vars plus `secrets: [NAME]`;
+  `run_shell` gets `shell.secrets` (a DANGEROUS_KEY an untrusted project cannot set). Interactive REPL
+  launch offers `migrate` once (`<home>/.secrets-migrate-declined` remembers a no; migrate keeps
+  `.env.bak`). `/secrets` (TUI: `SecretInputScreen` masked modal for `set`). Not built: `DbSecretStore`,
+  a TUI migration prompt (the TUI shows the notice), the `run_shell` grant in the approval prompt.
 - **Launch order** `compute_steps()`: `wizard` (missing key / forced) → `user` → `flavour` (≥2) → `thread`
   (if any) → `agent` (new thread + ≥2 enabled). Skip-when-trivial throughout. Headless
   (`-p`/`--json`/`chat_once`) never runs wizard/pickers — resolves `--user`/`last_user()`, fails fast.
