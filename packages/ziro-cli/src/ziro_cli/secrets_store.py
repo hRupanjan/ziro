@@ -410,6 +410,9 @@ def install() -> None:
         record["message"] = redact(record["message"])
 
     logger.configure(patcher=_patch)
+    from ziro_cli.homes import record_home
+
+    record_home()
 
 
 def plaintext_key_notice() -> str | None:

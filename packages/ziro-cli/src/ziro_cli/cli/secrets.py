@@ -13,7 +13,7 @@ import secrets as _random
 import sys
 
 from ziro.secrets import SecretStoreError
-from ziro_cli.secrets_store import STORES_ENV, default_store, source_names
+from ziro_cli.secrets_store import STORES_ENV, EncryptedFileStore, default_store, source_names
 
 
 def _read_value(name: str) -> str:
@@ -104,4 +104,17 @@ def main(argv: list[str] | None = None) -> int:
     except SecretStoreError as exc:
         print(f"ziro secrets: {exc}", file=sys.stderr)
         return 1
+    finally:
+        if args.command in ("set", "delete", "migrate"):
+            _record_names(store)
     return 0
+
+
+def _record_names(store: EncryptedFileStore) -> None:
+    from ziro_cli.homes import record_home
+
+    try:
+        names = store.names()
+    except Exception:  # noqa: BLE001, the index is a convenience
+        return
+    record_home(names)

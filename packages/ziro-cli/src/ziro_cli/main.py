@@ -1540,6 +1540,11 @@ def main() -> None:
         from ziro_cli.cli.config import main as config_main
 
         raise SystemExit(config_main(argv[1:]))
+    if argv and argv[0] == "homes":
+        # F57: the homes this user has, with their secret names (never values).
+        from ziro_cli.homes import homes_main
+
+        raise SystemExit(homes_main())
     if argv and argv[0] == "secrets":
         # F57: `ziro secrets {list|set|delete|migrate|keygen}` for the current home's encrypted store.
         from ziro_cli.cli.secrets import main as secrets_main

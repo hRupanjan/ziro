@@ -161,6 +161,7 @@ def isolated_env(home: Path, workspace: Path, *, langfuse: bool = True) -> dict[
             if dot.get(k):
                 env[k] = dot[k]
     env["ZIRO_HOME"] = str(home)
+    env["XDG_STATE_HOME"] = str(home / ".state")  # F57: the homes index stays inside the test home
     env["ZIRO_WORKSPACE"] = str(workspace)
     # ziro writes <ws>/.ziro/data on launch, which makes the throwaway workspace look like a
     # project and trips the folder-trust gate ("Trust this directory? [y/N]") BEFORE the

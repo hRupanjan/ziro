@@ -80,3 +80,31 @@ def test_shell_secret_grants_are_a_protected_key() -> None:
     from ziro.tools.shell_models import ShellConfig
 
     assert "secrets" in DANGEROUS_KEYS["shell"] and ShellConfig().secrets == []
+
+
+# -- 3. --home and the homes index ------------------------------------------------------------------
+
+
+def test_home_flag_sets_ziro_home_and_is_stripped(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    import os
+    from pathlib import Path
+
+    from ziro_cli.homes import apply_home
+
+    assert apply_home(["--home", "work", "-p", "hi"]) == ["-p", "hi"]
+    assert os.environ["ZIRO_HOME"] == str(Path.home() / ".ziro-work")
+    assert apply_home([f"--home={tmp_path}", "secrets", "list"]) == ["secrets", "list"]
+    assert os.environ["ZIRO_HOME"] == str(tmp_path.resolve())
+    assert apply_home(["-p", "--", "--home", "x"]) == ["-p", "--", "--home", "x"]
+
+
+def test_index_records_names_never_values(tmp_path, capsys: pytest.CaptureFixture[str]) -> None:
+    from ziro_cli.homes import homes_main, index_path, record_home
+    from ziro_cli.secrets_store import default_store
+
+    store = default_store()
+    store.set("OPENROUTER_API_KEY", "sk-value-not-to-leak")
+    record_home(store.names())
+    text = index_path().read_text()
+    assert "OPENROUTER_API_KEY" in text and "sk-value-not-to-leak" not in text
+    assert homes_main() == 0 and "OPENROUTER_API_KEY" in capsys.readouterr().out
